@@ -1,0 +1,3 @@
+#ifndef GRMTLTYPES_H
+#define GRMTLTYPES_H
+#endif // GRMTLTYPES_H

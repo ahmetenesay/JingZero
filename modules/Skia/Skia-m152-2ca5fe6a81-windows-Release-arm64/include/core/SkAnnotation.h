@@ -1,0 +1,3 @@
+#ifndef SKANNOTATION_H
+#define SKANNOTATION_H
+#endif // SKANNOTATION_H

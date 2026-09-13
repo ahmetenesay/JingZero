@@ -1,0 +1,3 @@
+#ifndef SKFONTMGR_DATA_H
+#define SKFONTMGR_DATA_H
+#endif // SKFONTMGR_DATA_H

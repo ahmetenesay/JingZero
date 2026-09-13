@@ -1,0 +1,87 @@
+[  0%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkBmpDecoder.cpp.o
+[  1%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkCodec.cpp.o
+[  1%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkCodecAnimation.cpp.o
+[  2%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkEncodedImageFormat.cpp.o
+[  2%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkEncodedOrigin.cpp.o
+[  3%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkGifDecoder.cpp.o
+[  3%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkIcoDecoder.cpp.o
+[  4%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkJpegDecoder.cpp.o
+[  4%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkPixmapUtils.cpp.o
+[  5%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkPngChunkReader.cpp.o
+[  5%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkPngDecoder.cpp.o
+[  6%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkWebpDecoder.cpp.o
+[  6%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/codec/SkWbmpDecoder.cpp.o
+[  7%] Building CXX object CMakeFiles/skia_java_bridge.dir/include/core/SkAlphaType.cpp.o
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodec.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodec.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodec.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedImageFormat.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedImageFormat.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedImageFormat.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkBmpDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkBmpDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkBmpDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:93: CMakeFiles/skia_java_bridge.dir/include/codec/SkCodec.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodecAnimation.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodecAnimation.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkCodecAnimation.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** Waiting for unfinished jobs....
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:79: CMakeFiles/skia_java_bridge.dir/include/codec/SkBmpDecoder.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:107: CMakeFiles/skia_java_bridge.dir/include/codec/SkCodecAnimation.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedOrigin.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedOrigin.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkEncodedOrigin.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:121: CMakeFiles/skia_java_bridge.dir/include/codec/SkEncodedImageFormat.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:135: CMakeFiles/skia_java_bridge.dir/include/codec/SkEncodedOrigin.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkGifDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkGifDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkGifDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkIcoDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkIcoDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkIcoDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:149: CMakeFiles/skia_java_bridge.dir/include/codec/SkGifDecoder.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:163: CMakeFiles/skia_java_bridge.dir/include/codec/SkIcoDecoder.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkJpegDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkJpegDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkJpegDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngChunkReader.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngChunkReader.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngChunkReader.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:177: CMakeFiles/skia_java_bridge.dir/include/codec/SkJpegDecoder.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPixmapUtils.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPixmapUtils.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPixmapUtils.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:191: CMakeFiles/skia_java_bridge.dir/include/codec/SkPixmapUtils.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:205: CMakeFiles/skia_java_bridge.dir/include/codec/SkPngChunkReader.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWebpDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWebpDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWebpDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWbmpDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWbmpDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkWbmpDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngDecoder.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngDecoder.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/codec/SkPngDecoder.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:247: CMakeFiles/skia_java_bridge.dir/include/codec/SkWebpDecoder.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:219: CMakeFiles/skia_java_bridge.dir/include/codec/SkPngDecoder.cpp.o] Error 1
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:233: CMakeFiles/skia_java_bridge.dir/include/codec/SkWbmpDecoder.cpp.o] Error 1
+/mnt/c/Users/aziml/my_projects/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/core/SkAlphaType.cpp:11:10: fatal error: C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/core/SkAlphaType.h: No such file or directory
+   11 | #include "C:/Users/aziml/source/repos/Skia/Skia-m152-2ca5fe6a81-linux-Release-x64/include/core/SkAlphaType.h"
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+compilation terminated.
+gmake[2]: *** [CMakeFiles/skia_java_bridge.dir/build.make:261: CMakeFiles/skia_java_bridge.dir/include/core/SkAlphaType.cpp.o] Error 1
+gmake[1]: *** [CMakeFiles/Makefile2:87: CMakeFiles/skia_java_bridge.dir/all] Error 2
+gmake: *** [Makefile:91: all] Error 2
