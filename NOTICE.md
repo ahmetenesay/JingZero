@@ -148,32 +148,39 @@ those expressly permitted by applicable law.
 ## 7. Third-Party Software
 
 JingZero may interface with, depend upon, dynamically link against, statically link
-against, bundle, or otherwise interact with third-party software.
+against, bundle, or otherwise interact with third-party software and technologies.
 
-Third-party software is not automatically relicensed under the JingZero license.
+Third-party software is NOT automatically relicensed under the JingZero license.
 
 Each third-party component remains subject to its own applicable license.
 
-Third-party components may include, without limitation:
+Third-party technologies used by or integrated with JingZero may include, without
+limitation:
 
 - Intel oneTBB;
 - Intel Embree;
 - Intel Open Image Denoise (OIDN);
 - Intel oneVPL;
-- OpenGL implementations;
-- operating-system libraries;
+- NVIDIA DLSS;
+- Intel XeSS;
+- OpenGL;
+- Vulkan;
 - Java and JDK components;
+- operating-system libraries;
 - platform SDKs;
 - compiler runtimes;
-- GPU drivers;
-- system libraries; and
-- other external libraries or technologies.
+- GPU drivers; and
+- other external libraries, APIs, SDKs, or technologies.
 
-Where required, the original license notices, copyright notices, attribution notices,
-and redistribution requirements of third-party software must be preserved.
+Where required, original license notices, copyright notices, attribution notices,
+redistribution requirements, patent notices, and other applicable requirements of
+third-party software must be preserved.
 
 The license of a third-party component controls that component and takes precedence
-over this Project notice where applicable.
+over this Project notice with respect to that component where applicable.
+
+JingZero does not claim ownership of any third-party technology merely because
+JingZero provides bindings, wrappers, loaders, interfaces, or integrations for it.
 
 ---
 
