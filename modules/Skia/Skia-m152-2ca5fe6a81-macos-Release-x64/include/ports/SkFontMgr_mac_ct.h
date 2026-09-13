@@ -1,0 +1,3 @@
+#ifndef SKFONTMGR_MAC_CT_H
+#define SKFONTMGR_MAC_CT_H
+#endif // SKFONTMGR_MAC_CT_H

@@ -1,0 +1,3 @@
+#ifndef SKNULLCANVAS_H
+#define SKNULLCANVAS_H
+#endif // SKNULLCANVAS_H

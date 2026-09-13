@@ -1,0 +1,3 @@
+#ifndef SKCFOBJECT_H
+#define SKCFOBJECT_H
+#endif // SKCFOBJECT_H

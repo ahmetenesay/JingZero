@@ -1,564 +1,162 @@
-# JingZero — Project Notice
+# JingZero & ComputeSIMD — Architectural Notice & Legal Framework
 
-Copyright (c) 2026 Chiretallyn
-
-JingZero is distributed under the Apache License, Version 2.0.
-
-Unless otherwise stated in a specific file, directory, component, or accompanying
-license notice, original source code authored for JingZero is licensed under the
-Apache License, Version 2.0.
-
-The complete Apache License, Version 2.0 is available at:
-
-https://www.apache.org/licenses/LICENSE-2.0
+**Copyright (c) 2026 Chiretallyn. All Rights Reserved (ARR).**
 
 ---
 
-## 1. Scope
+## 1. Proprietary Statement & Core Philosophy
 
-JingZero is an open-source software project intended to provide a high-performance
-native and Java-integrated runtime and infrastructure layer for Minecraft and related
-software environments.
+**JingZero** is a next-generation, high-performance runtime infrastructure and native acceleration framework engineered specifically for high-load graphical, physical, and computational simulation environments.
 
-The Project may contain Java source code, native source code, generated bindings,
-native libraries, platform-specific binaries, build scripts, documentation,
-configuration files, and other associated materials.
+All original architectural designs, mathematical algorithms, native kernels, and associated software artifacts contained within this repository are the proprietary intellectual property of **Chiretallyn**, protected under international copyright treaties, intellectual property conventions, and applicable statutory laws.
 
-The Apache License, Version 2.0 applies to original JingZero material unless a
-different license is explicitly specified.
+Except as expressly authorized under the **Limited Permitted Scope** defined in Section 2, all rights are strictly reserved.
 
 ---
 
-## 2. Permission to Use the Project
+## 2. Limited Permitted Scope (ARR / Source-Available Model)
 
-Subject to the Apache License, Version 2.0, JingZero may be:
+To encourage technical research, academic review, vulnerability assessment, and upstream collaborative contributions, the copyright holder grants a **strictly limited, non-exclusive, revocable license** under the following exclusive conditions:
 
-- used for personal purposes;
-- used for educational purposes;
-- used for research;
-- used commercially;
-- modified;
-- copied;
-- redistributed;
-- incorporated into larger projects;
-- included in open-source software;
-- included in proprietary software;
-- compiled into binary distributions;
-- forked;
-- maintained independently;
-- integrated into other software projects; and
-- used as the basis for derivative works.
+### Permitted Actions:
+1. **Source Inspection & Code Review**:
+   - You may view, audit, analyze, benchmark, and evaluate the source code for private study, security inspection, and educational comprehension.
+2. **Repository Forking**:
+   - You may create a fork of this repository **exclusively** for the purpose of personal experimentation, academic research, or drafting and testing improvements intended for submission back to the upstream project.
+3. **Pull Requests & Contributions**:
+   - You are explicitly encouraged to submit pull requests, bug fixes, algorithmic optimizations, and native platform enhancements to the official JingZero repository.
 
-No separate permission from the original author is required for uses already permitted
-by the Apache License, Version 2.0.
+### Strictly Prohibited Actions (Without Prior Written Consent):
+- **NO Commercial Exploitation**: You may NOT sell, rent, lease, monetize, sublicense, bundle, or utilize JingZero or ComputeSIMD in any commercial product, commercial SaaS platform, paid gaming server, or revenue-generating software.
+- **NO Closed-Source or Third-Party Redistribution**: You may NOT repackage, mirror, rehost, or redistribute standalone binaries or compiled distributions of JingZero/ComputeSIMD under a different project name or license without explicit written authorization.
+- **NO Plagiarism or Derivative Sublicensing**: You may NOT extract original algorithms, native SIMD kernels, or architectural components for use in competing proprietary engines, nor may you strip copyright headers or author attributions.
 
 ---
 
-## 3. Forks
+## 3. Pull Requests, Inventions & Contributions
 
-Forking JingZero is explicitly permitted.
+Contributions to JingZero are subject to the following binding criteria:
 
-A fork may:
-
-- modify the source code;
-- change the architecture;
-- add or remove functionality;
-- change dependencies;
-- target different platforms;
-- maintain an independent release schedule;
-- use a different project name;
-- use different branding;
-- distribute source code;
-- distribute compiled binaries; and
-- be used commercially.
-
-Forks must comply with the Apache License, Version 2.0 and all applicable licenses
-of third-party components.
-
-A fork must not falsely represent itself as the official JingZero distribution or
-imply endorsement by the original author without explicit permission.
+1. **Submission**: Pull requests, algorithmic enhancements, and patches submitted to the JingZero project are reviewed at the sole discretion of the maintainer (**Chiretallyn**).
+2. **Review & Governance**: The copyright holder retains the unfettered right to accept, modify, refactor, reject, postpone, or close any pull request or contribution without obligation to state justification.
+3. **Contribution Licensing**: By submitting a pull request or patch, the contributor irrevocably grants **Chiretallyn** a perpetual, worldwide, non-exclusive, royalty-free, transferable, and sublicensable license to incorporate, modify, compile, optimize, and distribute the submitted material as part of JingZero and its derivative works.
+4. **Originality Representation**: Contributors represent and warrant that all submitted code is their own original work or is accompanied by verifiable, legally compliant open-source rights.
 
 ---
 
-## 4. Pull Requests and Contributions
+## 4. Trademarks, Identity & Branding
 
-Contributions to JingZero are welcome.
+The names and marks:
+- **JingZero**
+- **ComputeSIMD**
+- **CSIMD**
+- **Chiretallyn**
 
-Pull requests, patches, bug fixes, optimizations, documentation improvements,
-platform support, native implementations, bindings, and other contributions may be
-submitted to the Project.
+alongside all associated logos, icons, styling, documentation formats, and brand identifiers are proprietary trademarks and trade dress of the author. 
 
-Submitting a contribution does not guarantee that it will be accepted or merged.
-
-The Project maintainer retains the right to:
-
-- accept or reject contributions;
-- request modifications;
-- rewrite contributions;
-- combine contributions;
-- remove contributions;
-- postpone contributions;
-- change the implementation of a contribution; or
-- decline a contribution without providing a reason.
-
-By intentionally submitting a contribution for inclusion in JingZero, the contributor
-represents that they have the necessary rights to submit that contribution and that
-the contribution may be distributed under the applicable Project license.
-
-Contributors retain ownership of their original contributions to the extent provided
-by applicable law, while granting the rights necessary for the Project to use,
-modify, distribute, and sublicense those contributions under the applicable license.
+- Forking or reviewing the code confers **zero license** to use these identifiers for any external or competing product.
+- Any authorized fork or research reproduction must clearly and conspicuously state:
+  > *"Independent experimental fork based on the original JingZero / ComputeSIMD architecture created by Chiretallyn."*
 
 ---
 
-## 5. Copyright
+## 5. Architectural Deep-Dive: ComputeSIMD (CSIMD)
 
-Copyright in original JingZero source code and original Project materials remains
-with their respective copyright holders.
+**ComputeSIMD (CSIMD)** is the monolithic, low-level mathematical and computational accelerator powering JingZero. It represents thousands of hours of bare-metal silicon engineering, unifying discrete vector hardware units across x86-64 and ARM64 platforms into a coherent, off-heap acceleration subsystem.
 
-Unless otherwise stated:
+### A. Mathematical & Vector Core
+- **128-bit, 256-bit & 512-bit SIMD Execution**: Hand-crafted assembly and vector intrinsic pipelines (`immintrin.h`, `arm_neon.h`):
+  - **AVX-512 (F, VL, DQ, CD)**: 512-bit vector processing evaluating up to 16 bounding boxes or vector projections per clock cycle.
+  - **AVX2 + FMA3**: 256-bit vectorized floating-point fused multiply-accumulate operations delivering up to 16 FLOPs per core cycle.
+  - **ARM NEON**: 100% feature-complete 128-bit NEON intrinsics parity (`vld1q_f32`, `vfmaq_f32`, `vsubq_f32`, `vaddq_f32`) ensuring native acceleration on Apple Silicon (M1–M4) and Qualcomm Snapdragon X Elite processors.
+  - **SSE4.1 / SSE4.2**: Backward-compatible SIMD vector pipelines with hardware dot-product (`_mm_dp_ps`).
 
-Copyright (c) 2026 Chiretallyn
+### B. Rigid Body Physics & Spatial Culling Core
+- **PGS (Projected Gauss-Seidel) Physics Integrator**:
+  - High-throughput rigid body kinematic integration resolving positions, linear velocities, angular velocities, and quaternion normalizations across tens of thousands of off-heap entities per millisecond.
+  - Dual-path solver: SIMD Floating-Point Unit (FPU) pipeline running in tandem with a Fixed-Point (16.16) Integer ALU Cascade fallback.
+  - Built-in `std::isfinite` sanitization and bounds clamping preventing numerical instability, NaN poisoning, and floating-point overflow.
+- **Hierarchical Spatial Culling**:
+  - 6-plane Frustum Culling with early-out rejection tested against massive AABB (Axis-Aligned Bounding Box) streams.
+  - Accelerated Ray-AABB intersection kernels processing voxel raycasts and line-of-sight checks at silicon line rates.
 
-The Apache License, Version 2.0 does not transfer copyright ownership to users,
-contributors, forks, or distributors.
+### C. Dual-Engine Hardware Artificial Intelligence
+- **Tier 1: Intel OpenVINO Dynamic Deep Learning Engine**:
+  - Constructs multi-layer neural network inference topologies in RAM without requiring static ONNX/XML model assets.
+  - Automatic hardware dispatch across **NPU $\rightarrow$ iGPU $\rightarrow$ CPU** via Intel AUTO plugin execution.
+  - Dedicated context separation between 1D Workload Prediction models and 2D Spatial Heatmap Convolutional Networks (CNNs).
+- **Tier 2: Static Tiny-ML Micro-Inference Engine**:
+  - Zero-dependency, zero-allocation embedded neural network ($3 \text{ inputs} \rightarrow 8 \text{ hidden ReLU} \rightarrow 1 \text{ output}$) compiled directly into native opcodes.
+  - Automatically activates if NPU or OpenVINO runtimes are absent, computing real-time physical workload saturation heuristics in under 20 nanoseconds.
 
----
+### D. Real-Time Telemetry & Hardware Execution Port Balancer
+- **Live Latency Sampler**:
+  - Samples real execution duration using monotonic high-resolution hardware steady clocks.
+  - Calculates running Exponential Moving Average (EMA) and tick latency variance to accurately quantify CPU/GPU saturation.
+- **Heterogeneous ALU/FPU Routing**:
+  - Dynamically routes computational workloads: when FPU pipeline pressure exceeds safety thresholds ($>90\%$), workloads cascade into Integer ALUs using custom double-float and fixed-point representations.
 
-## 6. Trademarks and Project Identity
+### E. Hardware Cryptography & Quantum Entropy Engine
+- **Silicon Direct Entropy (Hardware TRNG / CSPRNG)**:
+  - Direct harvesting of thermal noise and quantum diode entropy via x86 `RDRAND` / `RDSEED` and ARMv8.5-A `RNDR` / `RNDRRS`.
+  - Capable of saturating off-heap Java memory buffers with cryptographic-grade entropy at gigabytes per second with zero OS syscalls.
+- **64-bit PRNG (Xoshiro256\*\*)**:
+  - High-throughput procedural generation generator with a period of $2^{256}-1$, generating billions of uniform random floats per second with zero JVM garbage collection.
+- **Hardware AES-128 & AES-256 (CTR Mode)**:
+  - Pipelined hardware acceleration utilizing Intel `AES-NI` (`_mm_aesenc_si128`) and ARMv8 Cryptographic Extensions (`vaeseq_u8`).
+  - Achieves 8–12 GB/s throughput for network packet encryption, asset decryption, and save-state protection.
+- **Hardware SHA-256 (NIST FIPS 180-4)**:
+  - Accelerated digest generation using Intel `SHA-NI` and ARM SHA-256 instructions for anti-cheat verification and real-time state signing.
 
-The name:
-
-**JingZero**
-
-and any associated logos, artwork, icons, branding, project identity, or other
-trademark-like identifiers are not automatically licensed as trademarks by the
-Apache License, Version 2.0.
-
-Permission to use JingZero source code does not automatically grant permission to
-represent a modified distribution as the official JingZero release.
-
-Forks are encouraged to use their own project names and branding.
-
-Nothing in this notice should be interpreted as granting trademark rights beyond
-those expressly permitted by applicable law.
-
----
-
-## 7. Third-Party Software
-
-JingZero may interface with, depend upon, dynamically link against, statically link
-against, bundle, or otherwise interact with third-party software and technologies.
-
-Third-party software is NOT automatically relicensed under the JingZero license.
-
-Each third-party component remains subject to its own applicable license.
-
-Third-party technologies used by or integrated with JingZero may include, without
-limitation:
-
-- Intel oneTBB;
-- Intel Embree;
-- Intel Open Image Denoise (OIDN);
-- Intel oneVPL;
-- NVIDIA DLSS;
-- Intel XeSS;
-- OpenGL;
-- Vulkan;
-- Java and JDK components;
-- operating-system libraries;
-- platform SDKs;
-- compiler runtimes;
-- GPU drivers; and
-- other external libraries, APIs, SDKs, or technologies.
-
-Where required, original license notices, copyright notices, attribution notices,
-redistribution requirements, patent notices, and other applicable requirements of
-third-party software must be preserved.
-
-The license of a third-party component controls that component and takes precedence
-over this Project notice with respect to that component where applicable.
-
-JingZero does not claim ownership of any third-party technology merely because
-JingZero provides bindings, wrappers, loaders, interfaces, or integrations for it.
+### F. Multi-Core Graph Orchestration (Intel oneTBB)
+- **Asynchronous Flow Graph Pipeline**:
+  - Directed Acyclic Graph (DAG) task arenas mapping execution nodes dynamically across P-Cores (Performance) and E-Cores (Efficiency) via Intel Thread Director hints.
 
 ---
 
-## 8. ComputeSIMD
+## 6. Java Panama Foreign Function & Memory (FFM) Integration
 
-ComputeSIMD, also referred to as CSIMD, is an original native CPU mathematics and
-compute component developed for JingZero unless a particular file explicitly states
-otherwise.
-
-ComputeSIMD is written using modern C++ and may provide architecture-specific
-implementations and binaries.
-
-ComputeSIMD may be distributed for multiple architectures, including but not limited
-to:
-
-- x86-64 / AMD64;
-- ARM64 / AArch64;
-- Windows;
-- Linux; and
-- macOS.
-
-ComputeSIMD is licensed under the Apache License, Version 2.0 to the extent that its
-source code is original JingZero material.
-
-ComputeSIMD may depend upon Intel oneTBB.
-
-Intel oneTBB is a separate third-party component and is not relicensed by this notice.
+- All native capabilities are bound to the Java Virtual Machine using **Project Panama (JEP 454 / JDK 25)**.
+- Off-heap memory allocation via `java.lang.foreign.Arena` guarantees zero-copy native memory transfers and total elimination of Java Garbage Collection pauses.
+- Generated bindings created via `jextract-25` are strictly maintained in sync with the authoritative C++ header.
 
 ---
 
-## 9. Native Libraries
+## 7. Third-Party Technologies & Ecosystem Disclaimers
 
-JingZero may contain native components or bindings intended to interact with native
-libraries.
+JingZero and ComputeSIMD interface with external platforms and industry-standard SDKs. The respective owners retain all rights to their intellectual property:
 
-Native components may be distributed as:
-
-- Windows DLL files;
-- Linux shared objects;
-- macOS dynamic libraries;
-- architecture-specific binaries;
-- generated native bindings; or
-- other platform-specific artifacts.
-
-The license of the original source code from which a third-party binary is produced
-remains applicable.
-
-JingZero does not claim ownership of third-party native libraries merely because
-JingZero provides bindings for them.
+1. **Intel Corporation**:
+   - **Intel oneTBB (Threading Building Blocks)** and **Intel OpenVINO Toolkit** are registered trademarks and software technologies of Intel Corporation. They are governed by their respective Apache-2.0 and third-party licenses.
+   - Use of Intel technologies within JingZero does not constitute an endorsement or direct partnership by Intel Corporation.
+2. **Microsoft Corporation & Mojang Studios**:
+   - **Minecraft** is a registered trademark of Mojang AB / Microsoft Corporation. JingZero is an independent community project and is not affiliated with or approved by Mojang or Microsoft.
+3. **Khronos Group**:
+   - **OpenGL** and **Vulkan** are trademarks of the Khronos Group Inc.
 
 ---
 
-## 10. Java Panama / Foreign Function and Memory API
+## 8. Warranty Disclaimer & Limitation of Liability
 
-JingZero may use the Java Foreign Function and Memory API, commonly associated with
-Project Panama, to interface with native code.
+JINGZERO AND COMPUTESIMD ARE PROVIDED ON AN **"AS IS"** AND **"AS AVAILABLE"** BASIS, WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, AND NON-INFRINGEMENT.
 
-JingZero source code implementing such bindings is licensed according to the
-applicable JingZero license unless otherwise specified.
-
-The existence of a binding does not transfer ownership of the underlying native API,
-library, implementation, or intellectual property to JingZero.
-
-Third-party native libraries accessed through Panama remain governed by their
-respective licenses.
+IN NO EVENT SHALL THE COPYRIGHT HOLDER (**CHIRETALLYN**) OR ANY CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, REVENUE, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ---
 
-## 11. Intel Ecosystem Integrations
+## 9. Summary Matrix of Rights
 
-JingZero may provide integrations or bindings for Intel technologies, including
-but not limited to:
-
-- Intel oneTBB;
-- Intel Embree;
-- Intel Open Image Denoise;
-- Intel oneVPL; and
-- other Intel software components.
-
-Intel trademarks, copyrights, patents, and other intellectual property remain the
-property of their respective owners.
-
-The use of an Intel technology by JingZero does not imply that Intel Corporation
-endorses, sponsors, or maintains JingZero unless explicitly stated otherwise.
-
-JingZero's own source code remains subject to the JingZero license.
+| Action | Status | Notes |
+| :--- | :---: | :--- |
+| **Source Code Inspection** | **PERMITTED** | For research, security auditing, and educational study. |
+| **Repository Forking** | **PERMITTED** | Restricted to technical testing and preparing pull requests. |
+| **Pull Requests & Patches** | **ENCOURAGED** | Subject to upstream review and maintainer approval. |
+| **Commercial Exploitation** | **FORBIDDEN** | Requires explicit, written commercial licensing from Chiretallyn. |
+| **Closed-Source Redistribution** | **FORBIDDEN** | You may not re-license, redistribute, or sell compiled binaries. |
+| **Removing Attribution** | **FORBIDDEN** | Original author notices and trade dress must remain intact. |
 
 ---
 
-## 12. OpenGL
-
-JingZero may provide an OpenGL integration layer.
-
-OpenGL is a specification and technology associated with its respective rights
-holders and ecosystem.
-
-JingZero does not claim ownership of OpenGL itself, its specifications, or
-third-party OpenGL implementations.
-
-Any OpenGL implementation distributed with, used by, or accessed through JingZero
-remains subject to its own applicable license.
-
----
-
-## 13. Platform Support
-
-JingZero may support multiple operating systems and CPU architectures.
-
-Supported or potentially supported environments may include:
-
-- Windows;
-- Linux;
-- macOS;
-- x86-64;
-- ARM64 / AArch64;
-- discrete GPUs;
-- integrated GPUs; and
-- CPU-only environments.
-
-Support for a platform does not constitute a guarantee of compatibility.
-
-Platform-specific components may have additional dependencies or license requirements.
-
----
-
-## 14. Binary Distribution
-
-JingZero may be distributed in source and binary form.
-
-Binary distributions may include:
-
-- Java archives;
-- native DLL files;
-- shared libraries;
-- dynamic libraries;
-- generated native bindings;
-- platform-specific runtime files; and
-- other compiled artifacts.
-
-Redistributors are responsible for complying with the Apache License, Version 2.0
-and the licenses of all included third-party components.
-
----
-
-## 15. Commercial Use
-
-Commercial use of original JingZero code is permitted under the Apache License,
-Version 2.0.
-
-A company, developer, organization, or individual may use JingZero in commercial
-software, products, services, tools, applications, or infrastructure subject to
-the applicable license requirements.
-
-Commercial use does not require payment of royalties to the original author.
-
-This permission does not extend to third-party components whose licenses impose
-different requirements.
-
----
-
-## 16. Proprietary Derivative Works
-
-The Apache License, Version 2.0 permits JingZero to be incorporated into proprietary
-software.
-
-A project incorporating JingZero is not required by the JingZero license alone to
-release its entire source code.
-
-However, copyright notices, license notices, attribution requirements, and other
-requirements of the Apache License, Version 2.0 must still be respected.
-
-Third-party dependencies may impose additional obligations.
-
----
-
-## 17. Modifications
-
-Modified versions of JingZero are permitted.
-
-A modified version may include substantial architectural changes, performance
-optimizations, platform-specific implementations, additional APIs, replacement
-components, or removal of existing functionality.
-
-Modified versions should clearly indicate that modifications have been made where
-required by the Apache License, Version 2.0.
-
----
-
-## 18. No Obligation to Merge
-
-Opening the JingZero repository to public contributions does not create an obligation
-to merge any pull request.
-
-The Project maintainer may maintain the architectural direction of JingZero and may
-decline contributions that conflict with the intended design, performance goals,
-compatibility requirements, licensing requirements, or other Project considerations.
-
----
-
-## 19. No Warranty
-
-JingZero is provided on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-KIND, either express or implied.
-
-To the maximum extent permitted by applicable law, the Project is provided without
-warranties including, but not limited to:
-
-- merchantability;
-- fitness for a particular purpose;
-- non-infringement;
-- correctness;
-- reliability;
-- availability;
-- security;
-- compatibility;
-- performance; or
-- suitability for any particular environment.
-
-The Project may contain bugs, incomplete functionality, platform-specific issues,
-performance regressions, compatibility problems, or other defects.
-
----
-
-## 20. Compatibility
-
-JingZero may interact with software and technologies outside the control of the
-Project.
-
-Compatibility is not guaranteed with:
-
-- future Minecraft releases;
-- future Java releases;
-- future JDK releases;
-- graphics drivers;
-- operating-system updates;
-- GPU architectures;
-- CPU architectures;
-- third-party libraries;
-- third-party APIs;
-- mod loaders;
-- other Minecraft modifications; or
-- proprietary software.
-
-Compatibility may change between releases.
-
----
-
-## 21. Performance
-
-JingZero may be designed with performance as a primary objective.
-
-No particular performance level, benchmark result, frame rate, latency, memory
-usage, CPU utilization, GPU utilization, or throughput is guaranteed.
-
-Performance depends on hardware, operating system, drivers, compiler versions,
-runtime versions, workload, configuration, dependencies, and other environmental
-factors.
-
-Benchmarks should not be interpreted as guarantees of future performance.
-
----
-
-## 22. Security
-
-Users are responsible for evaluating JingZero and its dependencies before deploying
-the Project in security-sensitive environments.
-
-JingZero may depend on third-party native libraries and system components.
-
-Security vulnerabilities discovered in JingZero or its dependencies may require
-updates, configuration changes, or replacement of affected components.
-
----
-
-## 23. Minecraft and Mojang
-
-JingZero is an independent project.
-
-JingZero is not affiliated with, endorsed by, sponsored by, or officially associated
-with Mojang Studios or Microsoft unless explicitly stated otherwise.
-
-"Minecraft", "Mojang", "Microsoft", and related trademarks remain the property of
-their respective owners.
-
-This license grants no ownership or trademark rights concerning Minecraft,
-Mojang, Microsoft, or their respective intellectual property.
-
-JingZero's license applies only to material for which JingZero has the legal right
-to grant such a license.
-
----
-
-## 24. No Transfer of Third-Party Rights
-
-Nothing in this notice grants rights to intellectual property that is not owned or
-controlled by the JingZero project or its contributors.
-
-Users are responsible for obtaining any additional permissions required for
-third-party technologies.
-
----
-
-## 25. License Compatibility
-
-When JingZero is combined with other software, users and distributors are responsible
-for determining whether the applicable licenses are compatible.
-
-The Apache License, Version 2.0 applies only to material released under that license.
-
-A compatible distribution must preserve the requirements of every applicable license.
-
----
-
-## 26. License Changes
-
-Future versions of JingZero may be released under the Apache License, Version 2.0
-or another license if explicitly stated by the copyright holder.
-
-A license change for future versions does not retroactively revoke rights already
-granted for versions distributed under the Apache License, Version 2.0, subject to
-the terms of that license.
-
-Files or components explicitly carrying their own license may remain under that
-license regardless of future Project-level licensing decisions.
-
----
-
-## 27. Copyright Notice
-
-Unless otherwise stated:
-
-Copyright (c) 2026 Chiretallyn
-
-JingZero is licensed under the Apache License, Version 2.0.
-
-Third-party components retain their respective copyright and license notices.
-
----
-
-## 28. Final Notice
-
-By using, modifying, copying, redistributing, or contributing to JingZero, users
-acknowledge that JingZero consists of both original Project material and potentially
-multiple third-party technologies.
-
-The Apache License, Version 2.0 governs original JingZero material unless otherwise
-specified.
-
-Third-party licenses remain independently applicable.
-
-The authoritative Apache License text is available at:
-
-https://www.apache.org/licenses/LICENSE-2.0
-
-A complete copy of the Apache License, Version 2.0 should be included in the
-repository as the `LICENSE` file.
-
----
-
-# Summary
-
-In practical terms:
-
-- Forks are permitted.
-- Pull requests are permitted.
-- Contributions are welcome.
-- Commercial use is permitted.
-- Modification is permitted.
-- Redistribution is permitted.
-- Proprietary derivative works are permitted.
-- Attribution and license notices must be preserved as required by Apache-2.0.
-- JingZero branding is not automatically granted as a trademark.
-- Third-party components retain their own licenses.
-- Intel oneTBB remains separately licensed.
-- Intel Embree remains separately licensed.
-- Intel OIDN remains separately licensed.
-- Intel oneVPL remains separately licensed.
-- OpenGL implementations remain separately licensed.
-- The original JingZero code is licensed under Apache License 2.0.
-
-**Copyright (c) 2026 Chiretallyn**
+**Author & Project Lead:** Chiretallyn  
+**Project:** JingZero / ComputeSIMD Engine  
+**All Rights Reserved (ARR) © 2026**

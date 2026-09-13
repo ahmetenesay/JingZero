@@ -1,0 +1,3 @@
+#ifndef GRGLFUNCTIONS_H
+#define GRGLFUNCTIONS_H
+#endif // GRGLFUNCTIONS_H
