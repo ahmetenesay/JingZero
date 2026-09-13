@@ -1,3 +1,0 @@
-#ifndef SKTYPEFACE_MAC_H
-#define SKTYPEFACE_MAC_H
-#endif // SKTYPEFACE_MAC_H

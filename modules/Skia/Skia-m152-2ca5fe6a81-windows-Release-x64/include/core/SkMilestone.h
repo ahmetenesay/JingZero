@@ -1,3 +1,0 @@
-#ifndef SKMILESTONE_H
-#define SKMILESTONE_H
-#endif // SKMILESTONE_H

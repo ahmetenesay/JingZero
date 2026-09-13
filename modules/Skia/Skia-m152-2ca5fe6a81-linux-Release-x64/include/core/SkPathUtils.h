@@ -1,3 +1,0 @@
-#ifndef SKPATHUTILS_H
-#define SKPATHUTILS_H
-#endif // SKPATHUTILS_H

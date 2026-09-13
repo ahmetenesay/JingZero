@@ -1,3 +1,0 @@
-#ifndef SKUSERCONFIG_H
-#define SKUSERCONFIG_H
-#endif // SKUSERCONFIG_H

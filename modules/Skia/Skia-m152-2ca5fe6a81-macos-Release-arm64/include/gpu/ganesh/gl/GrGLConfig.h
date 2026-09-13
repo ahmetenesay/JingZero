@@ -1,3 +1,0 @@
-#ifndef GRGLCONFIG_H
-#define GRGLCONFIG_H
-#endif // GRGLCONFIG_H
