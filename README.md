@@ -1,6 +1,6 @@
 <div align="center">
 
-# ⚙️ JingZero & ComputeSIMD
+# ⚙️ JingZero
 
 **AN UNCOMPROMISING ARCHITECTURAL OVERHAUL FOR MINECRAFT JAVA EDITION.**
 
@@ -9,11 +9,15 @@
 [![License: ARR](https://img.shields.io/badge/License-All_Rights_Reserved-critical.svg?style=for-the-badge)](#)
 
 **[ CORE NATIVE MODULES ]**<br>
-[![Vulkan 1.4](https://img.shields.io/badge/Module-Vulkan_1.4-C41E3A.svg?style=for-the-badge&logo=vulkan)](#)
-[![Google Skia](https://img.shields.io/badge/Module-Skia-4285F4.svg?style=for-the-badge&logo=google)](#)
-[![ComputeSIMD](https://img.shields.io/badge/Module-ComputeSIMD-7B00FF.svg?style=for-the-badge&logo=cplusplus)](#)
-[![NVIDIA DLSS](https://img.shields.io/badge/Module-DLSS-76B900.svg?style=for-the-badge&logo=nvidia)](#)
-[![Intel XeSS](https://img.shields.io/badge/Module-XeSS-0071C5.svg?style=for-the-badge&logo=intel)](#)
+[![3D Render](https://img.shields.io/badge/3D_Pipeline-Vulkan_1.4_%7C_Geometry_%26_Compute_Shading-C41E3A.svg?style=for-the-badge&logo=vulkan)](#)
+<br>
+[![2D UI](https://img.shields.io/badge/2D_Pipeline-Google_Skia_%7C_Direct_Context_Vector_HUD-4285F4.svg?style=for-the-badge&logo=google)](#)
+<br>
+[![Compute SIMD](https://img.shields.io/badge/Compute-ComputeSIMD_%7C_Off--Heap_Math_%26_Rigid_PGS-7B00FF.svg?style=for-the-badge&logo=cplusplus)](#)
+<br>
+[![DLSS Pipeline](https://img.shields.io/badge/Upscaling-NVIDIA_DLSS_%7C_Temporal_Reconstruction-76B900.svg?style=for-the-badge&logo=nvidia)](#)
+<br>
+[![XeSS Pipeline](https://img.shields.io/badge/Upscaling-Intel_XeSS_%7C_DP4a_%2F_XMX_Execution-0071C5.svg?style=for-the-badge&logo=intel)](#)
 
 > `[ Native Base | Deep Integration | NO COMPROMISES ]`
 
