@@ -1,0 +1,77 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.5,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:jacquard12.ttf",
+      "shift": [0.0, 0.0],
+      "size": 12.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:comic_relief_regular.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_sans_old_turkic.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "space",
+      "advances": {
+        " ": 4,
+        "\t": 16,
+        "\u00a0": 4,
+        "\u2000": 4,
+        "\u2001": 4,
+        "\u2002": 4,
+        "\u2003": 4,
+        "\u2004": 4,
+        "\u2005": 4,
+        "\u2006": 4,
+        "\u2007": 4,
+        "\u2008": 4,
+        "\u2009": 4,
+        "\u200a": 4,
+        "\u200b": 0,
+        "\u200c": 0,
+        "\u200d": 0,
+        "\u200e": 0,
+        "\u200f": 0,
+        "\u2028": 0,
+        "\u2029": 0,
+        "\u202a": 0,
+        "\u202b": 0,
+        "\u202c": 0,
+        "\u202d": 0,
+        "\u202e": 0,
+        "\u202f": 4,
+        "\u2060": 0,
+        "\u2066": 0,
+        "\u2067": 0,
+        "\u2068": 0,
+        "\u2069": 0,
+        "\ufeff": 0
+      }
+    }
+  ]
+}

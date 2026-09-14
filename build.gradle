@@ -1,0 +1,237 @@
+// ==============================================================================
+// BUILD SUBSYSTEM & ARTIFACT METADATA
+// ==============================================================================
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'maven-publish'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+    id 'org.parchmentmc.librarian.forgegradle' version '1.+'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+// Enforces OpenJDK 25 toolchain compatibility. Required for cutting-edge Project Panama
+// Foreign Function & Memory (FFM) API linker capabilities, memory segment layouts,
+// and restricted native downcall handles that supersede legacy JNI overhead.
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty 'java.vm.version'} (${System.getProperty 'java.vendor'}), Arch: ${System.getProperty 'os.arch'}"
+
+// ==============================================================================
+// FORGE GRADLE & RUNTIME ENVIRONMENT PIPELINE
+// ==============================================================================
+minecraft {
+    // Upstream MCP symbol de-obfuscation channel definition.
+    mappings channel: mapping_channel, version: mapping_version
+
+    // Synchronizes processed assets and resources directly into IDE build outputs,
+    // preventing missing asset errors during in-container rapid dev iterations.
+    copyIdeResources = true
+
+    runs {
+        // Global configuration inherited by all client, server, and test run targets.
+        configureEach {
+            workingDirectory project.file('run')
+
+            // Diagnostic markers for runtime class-loading and registry validation.
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+
+            // Enforces runtime SRG-to-MCP remapping for SpongePowered Mixin refmaps.
+            property 'mixin.env.remapRefMap', 'true'
+            property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
+            args '--mixin', 'jing_zero.mixins.json'
+
+            mods {
+                "${mod_id}" {
+                    source sourceSets.main
+                }
+            }
+        }
+
+        client {
+            property 'forge.enabledGameTestNamespaces', mod_id
+            args '--username', 'B_engicisteer_Y'
+
+            // Low-latency JVM execution profile:
+            // 1. Shenandoah GC: Concurrent pause-less garbage collector preventing tick hitching.
+            // 2. Memory Prefetching: L1/L2 cacheline prefetch tuning aligned with modern x86/ARM CPU architecture.
+            // 3. Thread Schedulers: Enforces real-time OS thread priority policies for rendering and simulation loops.
+            // 4. JEP 450: Compact Object Headers to reduce memory footprint and enhance cache locality.
+            // 5. Module Reflection Overrides: Unlocks deep reflection and unrestricted native access for FFM/Panama bindings.
+            jvmArgs(
+                    '-XX:+IgnoreUnrecognizedVMOptions',
+                    '-Djdk.module.illegalAccess.silent=true',
+                    '--add-modules', 'ALL-MODULE-PATH',
+                    '-XX:+UnlockExperimentalVMOptions',
+                    '-Xms2G',
+                    '-Xmx5G',
+                    '-XX:+UnlockDiagnosticVMOptions',
+                    '-XX:+UseShenandoahGC',
+                    '-XX:ShenandoahGCHeuristics=adaptive',
+                    '-XX:TLABWasteIncrement=1',
+                    '-XX:CICompilerCount=6',
+                    '-XX:ReservedCodeCacheSize=512M',
+                    '-XX:+SegmentedCodeCache',
+                    '-XX:AllocatePrefetchStyle=1',
+                    '-XX:AllocatePrefetchLines=4',
+                    '-XX:AllocatePrefetchStepSize=64',
+                    '-XX:TLABSize=128k',
+                    '-XX:MinTLABSize=4k',
+                    '-XX:AllocatePrefetchDistance=192',
+                    '-XX:ContendedPaddingWidth=64',
+                    '-XX:CompressedClassSpaceSize=2G',
+                    '-Xss2M',
+                    '-XX:+UseThreadPriorities',
+                    '-XX:ThreadPriorityPolicy=1',
+                    '-XX:CompilerThreadPriority=3',
+                    '-XX:+UseCompactObjectHeaders',
+                    '-XX:ConcGCThreads=3',
+                    '-XX:+UseCriticalJavaThreadPriority',
+                    '-XX:VMThreadPriority=7',
+                    '-XX:+UseStringDeduplication',
+                    '-XX:+PerfDisableSharedMem',
+                    '-Dsun.net.clientAllowedEngines=http,https,socks',
+                    '-Dfml.ignoreInvalidMinecraftCertificates=true',
+                    '-Dfml.ignorePatchDiscrepancies=true',
+                    '-Djava.net.preferIPv4Stack=true',
+                    '--add-opens', 'java.base/java.lang=ALL-UNNAMED',
+                    '--add-opens', 'java.base/java.lang.reflect=ALL-UNNAMED',
+                    '--add-opens', 'java.base/java.util=ALL-UNNAMED',
+                    '--add-opens', 'java.base/sun.misc=ALL-UNNAMED',
+                    '--add-opens', 'java.base/jdk.internal.misc=ALL-UNNAMED',
+                    '-Djdk.attach.allowAttachSelf=true',
+                    '--enable-native-access=ALL-UNNAMED',
+                    '--enable-preview',
+                    '-splash:C:/Users/user1234/Downloads/Ignus-Jab-1_upscayl_3x_upscayl-standard-4x.png'
+            )
+        }
+
+        server {
+            property 'forge.enabledGameTestNamespaces', mod_id
+            args '--nogui'
+        }
+
+        gameTestServer {
+            property 'forge.enabledGameTestNamespaces', mod_id
+        }
+
+        data {
+            workingDirectory project.file('run-data')
+            args '--mod', mod_id, '--all', '--output', file('src/generated/resources/'), '--existing', file('src/main/resources/')
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'ParchmentMC'
+        url = 'https://maven.parchmentmc.org'
+    }
+}
+
+// ==============================================================================
+// DEPENDENCY REGISTRATION & BYTECODE PROCESSORS
+// ==============================================================================
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    compileOnly 'com.mojang:datafixerupper:6.0.8'
+    compileOnly 'org.joml:joml:1.10.5'
+    compileOnly 'org.lwjgl:lwjgl:3.3.1'
+    compileOnly 'org.lwjgl:lwjgl-stb:3.3.1'
+    compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
+
+    // Hardware-accelerated and zero-copy streaming decompression native libraries:
+    // Zstandard JNI for ultra-fast chunk and asset cache decompression pipelines,
+    // and Brotli decoding for high-ratio payload unpacking.
+    implementation 'org.brotli:dec:0.1.2'
+    implementation 'com.github.luben:zstd-jni:1.5.6-8'
+}
+
+// ==============================================================================
+// RESOURCE PACKAGING & TOKEN REPLACEMENT
+// ==============================================================================
+tasks.named('processResources', ProcessResources).configure {
+    filteringCharset = 'UTF-8'
+    def fixUtf8 = { Object val ->
+        if (val == null) return null
+        String s = val.toString()
+        try {
+            return new String(s.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1), java.nio.charset.StandardCharsets.UTF_8)
+        } catch (Exception ignored) {
+            return s
+        }
+    }
+    var replaceProperties = [
+            minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,
+            forge_version: forge_version, forge_version_range: forge_version_range,
+            loader_version_range: loader_version_range,
+            mod_id: mod_id, mod_name: fixUtf8(mod_name), mod_license: mod_license, mod_version: mod_version,
+            mod_authors: fixUtf8(mod_authors), mod_description: fixUtf8(mod_description),
+            mod_logo_file: mod_logo_file, mod_credits: fixUtf8(mod_credits),
+            mod_url: mod_url, mod_update_json: mod_update_json, mod_issue_tracker: mod_issue_tracker
+    ]
+    inputs.properties replaceProperties
+
+    // Injects dynamic build metadata into mod discovery manifests.
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties + [project: project]
+    }
+}
+
+// ==============================================================================
+// ARTIFACT ASSEMBLY & RE-OBFUSCATION TASK GRAPH
+// ==============================================================================
+tasks.named('jar', Jar).configure {
+    manifest {
+        attributes([
+                'Specification-Title'     : mod_id,
+                'Specification-Vendor'    : mod_authors,
+                'Specification-Version'   : '1',
+                'Implementation-Title'    : project.name,
+                'Implementation-Version'  : project.jar.archiveVersion,
+                'Implementation-Vendor'   : mod_authors,
+                'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
+                'MixinConfigs'            : 'jing_zero.mixins.json'
+        ])
+    }
+
+    // Finalizes the archive by mapping development method signatures back to production SRG names.
+    finalizedBy 'reobfJar'
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            artifact jar
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/mcmodsrepo"
+        }
+    }
+}
+
+// ==============================================================================
+// COMPILER SPECIFICATIONS & JEP INTRINSIC FLAGS
+// ==============================================================================
+tasks.named('compileJava', JavaCompile).configure {
+    options.encoding = 'UTF-8'
+    options.fork = true
+    options.forkOptions.memoryMaximumSize = '6g'
+    // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
+    // targeting the Java 25 virtual machine bytecode spec.
+    options.compilerArgs.addAll(['--enable-preview', '--release', '25'])
+}

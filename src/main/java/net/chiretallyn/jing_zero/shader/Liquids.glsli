@@ -1,0 +1,56 @@
+// ============================================================================
+// OMEGA RENDERER: Fluid Volumetrics & Caustics
+// ============================================================================
+
+vec3 ApplyFluidVolumetrics(
+    RayHit hit, 
+    vec3 accumColor, 
+    vec3 rayDir, 
+    vec3 sunDir, 
+    float sunIntensity, 
+    vec3 moonDir, 
+    float moonOpacity, 
+    float dayNightBlend, 
+    float moonPhase,
+    uint frameIndex)
+{
+    float fluidDepth = hit.hitDist - hit.fluidDist;
+    if (!hit.hit) fluidDepth = 100.0;
+    
+    // OMEGA RENDERER: Beer-Lambert Volumetric Transmission & Multiple Scattering
+    vec3 absorptionCoef = vec3(0.0, 0.0, 0.0);
+    vec3 scatteringCoef = vec3(0.0, 0.0, 0.0);
+    vec3 emitColor = vec3(0.0, 0.0, 0.0);
+    
+    if (hit.fluidType == 99u) // Water
+    {
+        // Water absorbs red strongly, scatters blue/green
+        absorptionCoef = vec3(0.3, 0.05, 0.01) * 2.0; 
+        scatteringCoef = vec3(0.01, 0.03, 0.08) * 1.5;
+    }
+    else if (hit.fluidType == 34u) // Lava
+    {
+        absorptionCoef = vec3(0.1, 0.8, 1.5) * 5.0;
+        scatteringCoef = vec3(0.5, 0.1, 0.01) * 2.0;
+        emitColor = vec3(1.5, 0.4, 0.0) * 2.0; // self-illumination
+    }
+    
+    vec3 extinctionCoef = absorptionCoef + scatteringCoef;
+    vec3 transmittance = exp(-extinctionCoef * max(0.0, fluidDepth));
+    
+    // Single + Approx Multiple Scattering integrated over the ray segment
+    vec3 inScatter = (scatteringCoef * GetSkyColor(rayDir, sunDir, sunIntensity, moonDir, moonOpacity, dayNightBlend, moonPhase) * 0.5 + emitColor);
+    vec3 scatterTerm = inScatter * (1.0 - transmittance) / max(extinctionCoef, vec3(1e-5));
+    
+    // Apply Beer-Lambert and Volumetric Scatter
+    accumColor = accumColor * transmittance + scatterTerm;
+    
+    // Surface specular caustics approximation for water
+    if (hit.fluidType == 99u && fluidDepth > 0.0 && fluidDepth < 0.4)
+    {
+        float causticPatt = sin(hit.fluidPos.x * 5.0 + float(frameIndex) * 0.05) * cos(hit.fluidPos.z * 5.0 + float(frameIndex) * 0.04);
+        accumColor += max(0.0, causticPatt) * 0.15 * sunIntensity;
+    }
+    
+    return accumColor;
+}

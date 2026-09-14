@@ -1,0 +1,44 @@
+# ==============================================================================
+# JINGZERO NATIVE ENGINE MANIFEST & FORGE METADATA
+# ==============================================================================
+# Bootstraps the Forge Mod Loader (FML) interface and declares the artifact bindings.
+
+modLoader="javafml"
+loaderVersion="${loader_version_range}"
+license="${mod_license}"
+
+# ==============================================================================
+# ARTIFACT IDENTITY & RUNTIME PARAMETERS
+# ==============================================================================
+[[mods]]
+modId="${mod_id}"
+version="${mod_version}"
+displayName="${mod_name}"
+displayURL="${mod_url}"
+# updateJSONURL="${mod_update_json}"
+issueTrackerURL="${mod_issue_tracker}"
+logoFile="${mod_logo_file}"
+credits="${mod_credits}"
+authors="${mod_authors}"
+description='''${mod_description}'''
+
+# ==============================================================================
+# KERNEL DEPENDENCIES & VERSION BOUNDARIES
+# ==============================================================================
+# Enforces strict runtime environment constraints prior to engine initialization.
+
+# Forge API / FML Runtime Contract
+[[dependencies.${mod_id}]]
+modId="forge"
+mandatory=true
+versionRange="${forge_version_range}"
+ordering="NONE"
+side="BOTH"
+
+# Vanilla Minecraft Environment Boundary
+[[dependencies.${mod_id}]]
+modId="minecraft"
+mandatory=true
+versionRange="${minecraft_version_range}"
+ordering="NONE"
+side="BOTH"
