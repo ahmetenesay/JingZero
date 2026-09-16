@@ -10,7 +10,6 @@
     "client":  [
                    "FontMixin",
                    "FontSetMixin",
-
                    "EnchantmentNamesMixin",
                    "EnchantmentTableParticleMixin",
                    "EnchantmentTableBlockMixin",

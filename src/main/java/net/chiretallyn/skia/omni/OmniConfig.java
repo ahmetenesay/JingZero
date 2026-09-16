@@ -12,7 +12,7 @@ public class OmniConfig {
         ULTRA_CINEMATIC,
         COMPETITIVE_CRISP,
         BALANCED_DEFAULT
-    }
+   }
 
     private final Map<OmniFeature, Boolean> featureStates = new EnumMap<>(OmniFeature.class);
 
