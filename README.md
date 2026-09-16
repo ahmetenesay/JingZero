@@ -1,8 +1,12 @@
 <div align="center">
 
+<img src="logo.png" alt="JingZero Logo" width="200" />
+
 # ⚙️ JingZero
 
 **AN UNCOMPROMISING ARCHITECTURAL OVERHAUL FOR MINECRAFT JAVA EDITION.**
+
+*A Forge-exclusive Minecraft performance and graphics overhaul project that replaces legacy processing pipelines with Vulkan/OpenGL, Skia, DLSS/XeSS, and ComputeSIMD via Java 25 Panama FFM. It is designed to deliver low-level control, high performance, and modern visual quality.*
 
 [![Java 25](https://img.shields.io/badge/Java-25-%23ED8B00.svg?style=for-the-badge&logo=openjdk&logoColor=white)](#)
 [![Project Panama](https://img.shields.io/badge/FFM_API-Native-blue.svg?style=for-the-badge)](#)
