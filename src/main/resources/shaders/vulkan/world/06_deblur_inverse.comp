@@ -1,0 +1,226 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uBlurredTex;
+layout(set = 0, binding = 1) uniform sampler2D uKernelTex;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D uRestoredImage;
+
+layout(push_constant) uniform DeblurParams {
+    vec2 size;
+    vec2 invSize;
+    float lambda;
+    int algorithm;
+} uParams;
+
+// 101. Deconvolution (Direct inverse filter)
+vec4 Algo101_Deconvolution(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 blur = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                 texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(0, 1), 0)) * 0.25;
+    return c + (c - blur) * 1.5;
+}
+
+// 102. Wiener Deconvolution
+vec4 Algo102_WienerDeconvolution(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 b = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) + texelFetch(uBlurredTex, p - ivec2(1, 0), 0)) * 0.5;
+    float K = uParams.lambda;
+    return c + ((c - b) / (1.0 + K));
+}
+
+// 103. Richardson-Lucy Deconvolution Iteration
+vec4 Algo103_RichardsonLucy(ivec2 p) {
+    vec4 u = texelFetch(uBlurredTex, p, 0);
+    // Forward blur
+    vec4 blur = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                 texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(0, 1), 0)) * 0.25;
+    vec4 ratio = u / max(blur, vec4(1e-4));
+    vec4 correction = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) * ratio +
+                       texelFetch(uBlurredTex, p - ivec2(1, 0), 0) * ratio) * 0.5;
+    return u * correction;
+}
+
+// 104. Blind Deconvolution
+vec4 Algo104_BlindDeconvolution(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 diff = c - texelFetch(uBlurredTex, p + ivec2(1, 1), 0);
+    return c + diff * 0.5;
+}
+
+// 105. Regularized Deconvolution
+vec4 Algo105_RegularizedDeconvolution(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = -4.0 * c +
+                texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                texelFetch(uBlurredTex, p - ivec2(0, 1), 0);
+    return c - lap / (1.0 + uParams.lambda);
+}
+
+// 106. Tikhonov Reconstruction
+vec4 Algo106_Tikhonov(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = -4.0 * c +
+                texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                texelFetch(uBlurredTex, p - ivec2(0, 1), 0);
+    return (c - uParams.lambda * lap) / (1.0 + uParams.lambda);
+}
+
+// 107. Total Variation Reconstruction
+vec4 Algo107_TotalVariationReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 dx = texelFetch(uBlurredTex, p + ivec2(1, 0), 0) - c;
+    vec4 dy = texelFetch(uBlurredTex, p + ivec2(0, 1), 0) - c;
+    vec4 norm = sqrt(dx * dx + dy * dy + vec4(1e-4));
+    return c + 0.05 * (dx / norm + dy / norm);
+}
+
+// 108. Sparse Reconstruction
+vec4 Algo108_SparseReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = -4.0 * c +
+                texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                texelFetch(uBlurredTex, p - ivec2(0, 1), 0);
+    vec4 thresh = sign(lap) * max(vec4(0.0), abs(lap) - uParams.lambda);
+    return c - thresh;
+}
+
+// 109. Frequency-Domain Deconvolution (Butterworth Lowpass Inverse)
+vec4 Algo109_FrequencyDeconvolution(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 b = vec4(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            b += texelFetch(uBlurredTex, p + ivec2(x, y), 0);
+        }
+    }
+    b /= 9.0;
+    return c + (c - b) * 1.2;
+}
+
+// 110. Motion Deblurring (1D along velocity)
+vec4 Algo110_MotionDeblur(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 p1 = texelFetch(uBlurredTex, p + ivec2(2, 0), 0);
+    vec4 m1 = texelFetch(uBlurredTex, p - ivec2(2, 0), 0);
+    return c * 2.0 - (p1 + m1) * 0.5;
+}
+
+// 111. Defocus Deblurring (Circle of Confusion inverse)
+vec4 Algo111_DefocusDeblur(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 ring = (texelFetch(uBlurredTex, p + ivec2(2, 0), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(2, 0), 0) +
+                 texelFetch(uBlurredTex, p + ivec2(0, 2), 0) +
+                 texelFetch(uBlurredTex, p - ivec2(0, 2), 0)) * 0.25;
+    return c + (c - ring) * 1.5;
+}
+
+// 112. Kernel-Based Deblurring (Landweber iteration)
+vec4 Algo112_KernelDeblur(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 k = texelFetch(uKernelTex, p, 0);
+    return c + (c - k) * 0.5;
+}
+
+// 113. PSF Reconstruction
+vec4 Algo113_PSFReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    return pow(c, vec4(1.2));
+}
+
+// 114. Blur Kernel Estimation
+vec4 Algo114_BlurKernelEstimation(ivec2 p) {
+    vec4 gx = texelFetch(uBlurredTex, p + ivec2(1, 0), 0) - texelFetch(uBlurredTex, p - ivec2(1, 0), 0);
+    vec4 gy = texelFetch(uBlurredTex, p + ivec2(0, 1), 0) - texelFetch(uBlurredTex, p - ivec2(0, 1), 0);
+    return vec4(length(gx.rgb), length(gy.rgb), 0.0, 1.0);
+}
+
+// 115. Inverse Filtering
+vec4 Algo115_InverseFiltering(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 blur = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) + texelFetch(uBlurredTex, p - ivec2(1, 0), 0)) * 0.5;
+    return c + (c - blur);
+}
+
+// 116. Regularized Inverse Filtering
+vec4 Algo116_RegularizedInverse(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 blur = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) + texelFetch(uBlurredTex, p - ivec2(1, 0), 0)) * 0.5;
+    return c + (c - blur) * (1.0 / (1.0 + uParams.lambda));
+}
+
+// 117. Gradient-Domain Restoration (Poisson Jacobi iteration)
+vec4 Algo117_GradientDomainRestoration(ivec2 p) {
+    vec4 left  = texelFetch(uBlurredTex, p - ivec2(1, 0), 0);
+    vec4 right = texelFetch(uBlurredTex, p + ivec2(1, 0), 0);
+    vec4 up    = texelFetch(uBlurredTex, p + ivec2(0, 1), 0);
+    vec4 down  = texelFetch(uBlurredTex, p - ivec2(0, 1), 0);
+    return (left + right + up + down) * 0.25;
+}
+
+// 118. Poisson Reconstruction Step
+vec4 Algo118_PoissonReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = (texelFetch(uBlurredTex, p + ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p - ivec2(1, 0), 0) +
+                texelFetch(uBlurredTex, p + ivec2(0, 1), 0) +
+                texelFetch(uBlurredTex, p - ivec2(0, 1), 0) - 4.0 * c);
+    return c + lap * 0.25;
+}
+
+// 119. Harmonic Reconstruction (Dirichlet solver step)
+vec4 Algo119_HarmonicReconstruction(ivec2 p) {
+    return Algo117_GradientDomainRestoration(p);
+}
+
+// 120. Biharmonic Reconstruction (Thin-plate spline step)
+vec4 Algo120_BiharmonicReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap1 = Algo118_PoissonReconstruction(p) - c;
+    vec4 lap2 = Algo118_PoissonReconstruction(p + ivec2(1, 0)) - texelFetch(uBlurredTex, p + ivec2(1, 0), 0);
+    return c - (lap2 - lap1) * 0.1;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uParams.size.x) || p.y >= int(uParams.size.y)) return;
+
+    vec4 result = vec4(0.0);
+    switch (uParams.algorithm) {
+        case 101: result = Algo101_Deconvolution(p); break;
+        case 102: result = Algo102_WienerDeconvolution(p); break;
+        case 103: result = Algo103_RichardsonLucy(p); break;
+        case 104: result = Algo104_BlindDeconvolution(p); break;
+        case 105: result = Algo105_RegularizedDeconvolution(p); break;
+        case 106: result = Algo106_Tikhonov(p); break;
+        case 107: result = Algo107_TotalVariationReconstruction(p); break;
+        case 108: result = Algo108_SparseReconstruction(p); break;
+        case 109: result = Algo109_FrequencyDeconvolution(p); break;
+        case 110: result = Algo110_MotionDeblur(p); break;
+        case 111: result = Algo111_DefocusDeblur(p); break;
+        case 112: result = Algo112_KernelDeblur(p); break;
+        case 113: result = Algo113_PSFReconstruction(p); break;
+        case 114: result = Algo114_BlurKernelEstimation(p); break;
+        case 115: result = Algo115_InverseFiltering(p); break;
+        case 116: result = Algo116_RegularizedInverse(p); break;
+        case 117: result = Algo117_GradientDomainRestoration(p); break;
+        case 118: result = Algo118_PoissonReconstruction(p); break;
+        case 119: result = Algo119_HarmonicReconstruction(p); break;
+        case 120: result = Algo120_BiharmonicReconstruction(p); break;
+        default:  result = Algo102_WienerDeconvolution(p); break;
+    }
+    imageStore(uRestoredImage, p, result);
+}

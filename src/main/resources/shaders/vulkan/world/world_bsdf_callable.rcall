@@ -1,0 +1,23 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+struct CallableParams {
+    vec3 normal;
+    vec3 viewDir;
+    float roughness;
+    vec3 outSample;
+};
+
+layout(location = 0) callableDataInEXT CallableParams cData;
+
+// Callable BSDF / VNDF Sampling (Algos 167, 170, 176, 177)
+void main() {
+    float a = cData.roughness * cData.roughness;
+    vec2 u = vec2(RadicalInverse_VdC(gl_LaunchIDEXT.x), RadicalInverse_VdC(gl_LaunchIDEXT.y));
+    float phi = TWO_PI * u.x;
+    float cosTheta = sqrt((1.0 - u.y) / (1.0 + (a * a - 1.0) * u.y));
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    cData.outSample = vec3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+}

@@ -125,6 +125,9 @@ public class SkiaTexture extends AbstractTexture {
             if (glTexSubImage2DHandle != null) {
                 glTexSubImage2DHandle.invokeExact(0x0DE1, 0, 0, 0, width, height, 0x1908, 0x1401, pixelBuffer);
             }
+
+            // Restore clean texture state
+            com.mojang.blaze3d.platform.GlStateManager._bindTexture(0);
         } catch (Throwable ignored) {}
     }
 

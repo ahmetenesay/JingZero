@@ -87,6 +87,15 @@ public final class VulkanContext {
             // 4. Select Physical Device (GPU)
             this.physicalDeviceInfo = VulkanDeviceSelector.selectBestDevice(this.instance, this.surface);
 
+            // 4.1 Evaluate Vulkan 1.1-1.4 Capability Ladder & Hardware Tiers (Downward-scanning fallback)
+            VulkanCapabilityLadder.evaluate(this.physicalDeviceInfo.device());
+
+            // 4.2 Probe Hardware Ray Tracing capabilities (Inline Ray Query vs SBT Pipeline)
+            net.chiretallyn.jing_zero.vulkan.rt.RayTracingPipelineManager.probeCapabilities(
+                    this.physicalDeviceInfo.device(),
+                    this.instance
+            );
+
             // 5. Create Logical Device & Queues
             createLogicalDevice();
 
@@ -127,7 +136,26 @@ public final class VulkanContext {
             VkApplicationInfo.applicationVersion(appInfo, 1);
             VkApplicationInfo.pEngineName(appInfo, arena.allocateFrom("JingZero Panama Bare-Metal"));
             VkApplicationInfo.engineVersion(appInfo, 1);
-            VkApplicationInfo.apiVersion(appInfo, Vulkan.VK_API_VERSION_1_4());
+            
+            // Adaptively negotiate Vulkan 1.1 - 1.4 based on host loader and driver capabilities
+            int targetApiVersion = Vulkan.VK_API_VERSION_1_4();
+            try {
+                MemorySegment pApi = arena.allocate(Vulkan.C_INT);
+                int verRes = Vulkan.vkEnumerateInstanceVersion(pApi);
+                if (verRes == Vulkan.VK_SUCCESS()) {
+                    int driverVersion = pApi.get(ValueLayout.JAVA_INT, 0);
+                    if (driverVersion < targetApiVersion) {
+                        targetApiVersion = driverVersion;
+                    }
+                    int maj = (targetApiVersion >> 22) & 0x7F;
+                    int min = (targetApiVersion >> 12) & 0x3FF;
+                    LOGGER.info("[VulkanContext] Negotiated Instance API Version: {}.{}", maj, min);
+                }
+            } catch (Throwable t) {
+                targetApiVersion = Vulkan.VK_API_VERSION_1_1();
+                LOGGER.info("[VulkanContext] Legacy loader detected, falling back to Vulkan 1.1");
+            }
+            VkApplicationInfo.apiVersion(appInfo, targetApiVersion);
 
             List<MemorySegment> extensions = new ArrayList<>();
             extensions.add(Vulkan.VK_KHR_SURFACE_EXTENSION_NAME());

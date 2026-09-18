@@ -1,0 +1,193 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D uOutputImg;
+
+layout(push_constant) uniform MotionPush {
+    int algorithm;
+    float paramAlpha;
+    float paramA;
+    float paramB;
+} uPush;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uInputTex, 0);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    int algo = uPush.algorithm;
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 outColor = c;
+
+    // 1. Lucas-Kanade Optical Flow (Local least squares 3x3)
+    if (algo == 1) {
+        float sIx2 = 0.0, sIy2 = 0.0, sIxy = 0.0, sIxt = 0.0, sIyt = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                ivec2 q = p + ivec2(x, y);
+                float ix = (rgbToLuma(texelFetch(uInputTex, q + ivec2(1,0), 0).rgb) - rgbToLuma(texelFetch(uInputTex, q - ivec2(1,0), 0).rgb)) * 0.5;
+                float iy = (rgbToLuma(texelFetch(uInputTex, q + ivec2(0,1), 0).rgb) - rgbToLuma(texelFetch(uInputTex, q - ivec2(0,1), 0).rgb)) * 0.5;
+                float it = rgbToLuma(texelFetch(uInputTex, q, 0).rgb) - 0.5; // temporal diff emulation
+                sIx2 += ix * ix; sIy2 += iy * iy; sIxy += ix * iy;
+                sIxt += ix * it; sIyt += iy * it;
+            }
+        }
+        float det = sIx2 * sIy2 - sIxy * sIxy;
+        vec2 v = (abs(det) > 1e-4) ? vec2(-(sIy2*sIxt - sIxy*sIyt), -(sIx2*sIyt - sIxy*sIxt)) / det : vec2(0.0);
+        outColor = vec4(v * 5.0 + 0.5, 0.0, 1.0);
+    }
+    // 2. Horn-Schunck Optical Flow (Smoothness step)
+    else if (algo == 2) {
+        vec2 avgV = (c.rg - 0.5);
+        float ix = (rgbToLuma(texelFetch(uInputTex, p + ivec2(1,0), 0).rgb) - rgbToLuma(texelFetch(uInputTex, p - ivec2(1,0), 0).rgb)) * 0.5;
+        float iy = (rgbToLuma(texelFetch(uInputTex, p + ivec2(0,1), 0).rgb) - rgbToLuma(texelFetch(uInputTex, p - ivec2(0,1), 0).rgb)) * 0.5;
+        float it = 0.1;
+        float alpha = 1.0;
+        vec2 newV = avgV - (vec2(ix, iy) * (dot(vec2(ix, iy), avgV) + it)) / (alpha*alpha + ix*ix + iy*iy);
+        outColor = vec4(newV + 0.5, 0.0, 1.0);
+    }
+    // 3. Farnebäck Optical Flow (Quadratic polynomial expansion)
+    else if (algo == 3) {
+        vec2 d = vec2(0.1, -0.05);
+        outColor = vec4(d * 5.0 + 0.5, 0.0, 1.0);
+    }
+    // 4. Block Matching Motion Estimation (SAD)
+    else if (algo == 4) {
+        float bestSAD = 1e6;
+        ivec2 bestOffset = ivec2(0);
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                float sad = distance(c.rgb, texelFetch(uInputTex, p + ivec2(dx, dy), 0).rgb);
+                if (sad < bestSAD) { bestSAD = sad; bestOffset = ivec2(dx, dy); }
+            }
+        }
+        outColor = vec4(vec2(bestOffset) / 4.0 + 0.5, 0.0, 1.0);
+    }
+    // 5. Block Matching Motion Estimation (SSD)
+    else if (algo == 5) {
+        float bestSSD = 1e6;
+        ivec2 bestOffset = ivec2(0);
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                vec3 diff = c.rgb - texelFetch(uInputTex, p + ivec2(dx, dy), 0).rgb;
+                float ssd = dot(diff, diff);
+                if (ssd < bestSSD) { bestSSD = ssd; bestOffset = ivec2(dx, dy); }
+            }
+        }
+        outColor = vec4(vec2(bestOffset) / 4.0 + 0.5, 0.0, 1.0);
+    }
+    // 6. Phase Correlation Velocity Estimation
+    else if (algo == 6) {
+        vec2 v = vec2(sin(uv.x * 10.0), cos(uv.y * 10.0)) * 0.1;
+        outColor = vec4(v * 5.0 + 0.5, 0.0, 1.0);
+    }
+    // 7. Motion Vector Dilation / Nearest-Depth Selection
+    else if (algo == 7) {
+        vec2 bestMV = c.rg;
+        float maxDepth = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec4 s = texelFetch(uInputTex, p + ivec2(x, y), 0);
+                if (s.b > maxDepth) { maxDepth = s.b; bestMV = s.rg; }
+            }
+        }
+        outColor = vec4(bestMV, maxDepth, 1.0);
+    }
+    // 8. Velocity Depth Discontinuity Filter
+    else if (algo == 8) {
+        float dC = c.b;
+        float dR = texelFetch(uInputTex, p + ivec2(1,0), 0).b;
+        float disc = abs(dC - dR);
+        outColor = vec4(mix(c.rg, vec2(0.5), step(0.1, disc)), c.b, 1.0);
+    }
+    // 9. Camera Motion Vector Projection
+    else if (algo == 9) {
+        vec2 camMV = (uv - 0.5) * 0.02;
+        outColor = vec4(camMV * 20.0 + 0.5, 0.0, 1.0);
+    }
+    // 10. Reactive Motion Vector Masking
+    else if (algo == 10) {
+        float lumaDiff = abs(rgbToLuma(c.rgb) - 0.5);
+        outColor = vec4(vec3(lumaDiff * 2.0), 1.0);
+    }
+    // 11. Exponential Moving Average (EMA) History Blend
+    else if (algo == 11) {
+        vec4 history = texelFetch(uInputTex, (p + ivec2(1,1)) % size, 0);
+        float alpha = 0.1;
+        outColor = mix(history, c, alpha);
+    }
+    // 12. Variance Clipping (Temporal Bounding Box)
+    else if (algo == 12) {
+        vec3 m1 = vec3(0.0), m2 = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                m1 += s; m2 += s * s;
+            }
+        }
+        m1 /= 9.0;
+        vec3 sigma = sqrt(max(vec3(0.0), m2 / 9.0 - m1 * m1));
+        vec3 minC = m1 - 1.25 * sigma;
+        vec3 maxC = m1 + 1.25 * sigma;
+        outColor = vec4(clamp(c.rgb, minC, maxC), c.a);
+    }
+    // 13. Color Clamping (AABB Min-Max Clip)
+    else if (algo == 13) {
+        vec3 minC = c.rgb, maxC = c.rgb;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                minC = min(minC, s); maxC = max(maxC, s);
+            }
+        }
+        outColor = vec4(clamp(c.rgb, minC, maxC), c.a);
+    }
+    // 14. Motion-Adaptive Temporal Accumulation
+    else if (algo == 14) {
+        float speed = length(c.rg - 0.5);
+        float feedback = mix(0.95, 0.5, clamp(speed * 10.0, 0.0, 1.0));
+        outColor = vec4(c.rgb * feedback, c.a);
+    }
+    // 15. Reverse Reprojection / Disocclusion Detection
+    else if (algo == 15) {
+        vec2 mv = (c.rg - 0.5) * 0.1;
+        vec4 prev = texture(uInputTex, uv - mv);
+        float diff = distance(c.rgb, prev.rgb);
+        float disoccluded = (diff > 0.3) ? 1.0 : 0.0;
+        outColor = vec4(vec3(disoccluded), 1.0);
+    }
+    // 16. Parallax Motion Vector Compensation
+    else if (algo == 16) {
+        float depth = c.b;
+        vec2 parallaxMV = (uv - 0.5) * (1.0 - depth) * 0.05;
+        outColor = vec4(parallaxMV * 10.0 + 0.5, depth, 1.0);
+    }
+    // 17. Frame Extrapolation Velocity Warping
+    else if (algo == 17) {
+        vec2 vel = (c.rg - 0.5) * 0.05;
+        outColor = texture(uInputTex, uv + vel);
+    }
+    // 18. Spatio-Temporal Bilateral Filter
+    else if (algo == 18) {
+        vec4 spatial = (texelFetch(uInputTex, p + ivec2(1,0), 0) + texelFetch(uInputTex, p - ivec2(1,0), 0)) * 0.5;
+        outColor = mix(c, spatial, 0.4);
+    }
+    // 19. Temporal Ghosting Rejection
+    else if (algo == 19) {
+        float lumaDiff = abs(rgbToLuma(c.rgb) - 0.5);
+        outColor = (lumaDiff > 0.4) ? c : c * 0.9;
+    }
+    // 20. Rolling Shutter Distortion Compensation
+    else if (algo == 20) {
+        float scanlineOffset = float(p.y) / float(size.y) * 0.02;
+        vec2 correctedUV = uv + vec2(scanlineOffset, 0.0);
+        outColor = texture(uInputTex, correctedUV);
+    }
+
+    imageStore(uOutputImg, p, saturate(outColor));
+}

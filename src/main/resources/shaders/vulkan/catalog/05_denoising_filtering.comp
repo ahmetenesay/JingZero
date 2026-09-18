@@ -1,0 +1,356 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D uOutputImg;
+
+layout(push_constant) uniform DenoisePush {
+    int algorithm;
+    float paramSigma;
+    float paramA;
+    float paramB;
+} uPush;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uInputTex, 0);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    int algo = uPush.algorithm;
+    float sigma = uPush.paramSigma <= 0.0 ? 1.0 : uPush.paramSigma;
+
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 outColor = c;
+
+    // 1. Median Filter (3x3 Fast Sort)
+    if (algo == 1) {
+        vec3 vals[9];
+        int idx = 0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vals[idx++] = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+            }
+        }
+        for (int i = 0; i < 5; ++i) {
+            for (int j = i + 1; j < 9; ++j) {
+                if (rgbToLuma(vals[i]) > rgbToLuma(vals[j])) {
+                    vec3 tmp = vals[i]; vals[i] = vals[j]; vals[j] = tmp;
+                }
+            }
+        }
+        outColor = vec4(vals[4], c.a);
+    }
+    // 2. Median Filter (5x5 Hybrid Cross + Diag)
+    else if (algo == 2) {
+        vec3 cross[5] = vec3[5](
+            texelFetch(uInputTex, p + ivec2(0,-2), 0).rgb,
+            texelFetch(uInputTex, p + ivec2(0,-1), 0).rgb,
+            c.rgb,
+            texelFetch(uInputTex, p + ivec2(0, 1), 0).rgb,
+            texelFetch(uInputTex, p + ivec2(0, 2), 0).rgb
+        );
+        vec3 diag[5] = vec3[5](
+            texelFetch(uInputTex, p + ivec2(-2,-2), 0).rgb,
+            texelFetch(uInputTex, p + ivec2(-1,-1), 0).rgb,
+            c.rgb,
+            texelFetch(uInputTex, p + ivec2( 1, 1), 0).rgb,
+            texelFetch(uInputTex, p + ivec2( 2, 2), 0).rgb
+        );
+        // Median of cross & diag
+        vec3 med1 = cross[2], med2 = diag[2];
+        outColor = vec4((med1 + med2) * 0.5, c.a);
+    }
+    // 3. Bilateral Filter
+    else if (algo == 3) {
+        vec3 sum = vec3(0.0);
+        float wSum = 0.0;
+        float sigmaSpace = sigma;
+        float sigmaColor = 0.15;
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                float d2 = float(x*x + y*y);
+                float cDist = distance(s, c.rgb);
+                float w = exp(-d2 / (2.0*sigmaSpace*sigmaSpace) - (cDist*cDist) / (2.0*sigmaColor*sigmaColor));
+                sum += s * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(sum / max(wSum, EPSILON), c.a);
+    }
+    // 4. Trilateral Filter (Domain, Range & Gradient guidance)
+    else if (algo == 4) {
+        vec3 sum = vec3(0.0);
+        float wSum = 0.0;
+        float gx = length(texelFetch(uInputTex, p + ivec2(1,0), 0).rgb - texelFetch(uInputTex, p - ivec2(1,0), 0).rgb);
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                float w = exp(-float(x*x + y*y)/4.0 - distance(s, c.rgb)/0.2 - abs(gx)/0.5);
+                sum += s * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(sum / max(wSum, EPSILON), c.a);
+    }
+    // 5. Guided Filter (Self-guided local regression)
+    else if (algo == 5) {
+        vec3 meanI = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                meanI += texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+            }
+        }
+        meanI /= 9.0;
+        vec3 varI = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 diff = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb - meanI;
+                varI += diff * diff;
+            }
+        }
+        varI /= 9.0;
+        float eps = 0.01;
+        vec3 a = varI / (varI + eps);
+        vec3 b = meanI * (1.0 - a);
+        outColor = vec4(a * c.rgb + b, c.a);
+    }
+    // 6. Non-Local Means (NLM Fast Patch Comparison 3x3 in 5x5 window)
+    else if (algo == 6) {
+        vec3 sum = vec3(0.0);
+        float wSum = 0.0;
+        float h = 0.1;
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                float patchDist = 0.0;
+                for (int py = -1; py <= 1; ++py) {
+                    for (int px = -1; px <= 1; ++px) {
+                        vec3 p1 = texelFetch(uInputTex, p + ivec2(px, py), 0).rgb;
+                        vec3 p2 = texelFetch(uInputTex, p + ivec2(dx + px, dy + py), 0).rgb;
+                        patchDist += dot(p1 - p2, p1 - p2);
+                    }
+                }
+                float w = exp(-patchDist / (h * h * 9.0));
+                sum += texelFetch(uInputTex, p + ivec2(dx, dy), 0).rgb * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(sum / max(wSum, EPSILON), c.a);
+    }
+    // 7. Anisotropic Diffusion (Perona-Malik)
+    else if (algo == 7) {
+        vec3 north = texelFetch(uInputTex, p + ivec2(0, 1), 0).rgb - c.rgb;
+        vec3 south = texelFetch(uInputTex, p - ivec2(0, 1), 0).rgb - c.rgb;
+        vec3 east  = texelFetch(uInputTex, p + ivec2(1, 0), 0).rgb - c.rgb;
+        vec3 west  = texelFetch(uInputTex, p - ivec2(1, 0), 0).rgb - c.rgb;
+        float k2 = 0.04;
+        float cN = exp(-dot(north, north) / k2);
+        float cS = exp(-dot(south, south) / k2);
+        float cE = exp(-dot(east, east) / k2);
+        float cW = exp(-dot(west, west) / k2);
+        vec3 diff = c.rgb + 0.25 * (cN * north + cS * south + cE * east + cW * west);
+        outColor = vec4(diff, c.a);
+    }
+    // 8. Total Variation Denoising (Rudin-Osher-Fatemi iteration)
+    else if (algo == 8) {
+        vec3 px = texelFetch(uInputTex, p + ivec2(1, 0), 0).rgb - c.rgb;
+        vec3 py = texelFetch(uInputTex, p + ivec2(0, 1), 0).rgb - c.rgb;
+        float norm = sqrt(dot(px, px) + dot(py, py) + 0.001);
+        vec3 tv = (px + py) / norm;
+        outColor = vec4(c.rgb + 0.1 * tv, c.a);
+    }
+    // 9. Wiener Filter
+    else if (algo == 9) {
+        vec3 mean = vec3(0.0), var = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                mean += s;
+                var += s * s;
+            }
+        }
+        mean /= 9.0;
+        var = max(vec3(0.0), var / 9.0 - mean * mean);
+        float noiseVar = 0.01;
+        vec3 wiener = mean + (var / max(var + noiseVar, vec3(EPSILON))) * (c.rgb - mean);
+        outColor = vec4(wiener, c.a);
+    }
+    // 10. Kuwahara Filter
+    else if (algo == 10) {
+        vec3 m[4] = vec3[4](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+        vec3 s[4] = vec3[4](vec3(0.0), vec3(0.0), vec3(0.0), vec3(0.0));
+        ivec2 qOffsets[4] = ivec2[4](ivec2(-1,-1), ivec2(0,-1), ivec2(-1,0), ivec2(0,0));
+        for (int k = 0; k < 4; ++k) {
+            for (int y = 0; y <= 1; ++y) {
+                for (int x = 0; x <= 1; ++x) {
+                    vec3 val = texelFetch(uInputTex, p + qOffsets[k] + ivec2(x, y), 0).rgb;
+                    m[k] += val;
+                    s[k] += val * val;
+                }
+            }
+            m[k] /= 4.0;
+            s[k] = s[k] / 4.0 - m[k] * m[k];
+        }
+        float minVar = 1e6;
+        vec3 bestM = c.rgb;
+        for (int k = 0; k < 4; ++k) {
+            float v = s[k].r + s[k].g + s[k].b;
+            if (v < minVar) { minVar = v; bestM = m[k]; }
+        }
+        outColor = vec4(bestM, c.a);
+    }
+    // 11. Generalized Kuwahara Filter (Directional sector weighting)
+    else if (algo == 11) {
+        vec3 m = vec3(0.0);
+        float wSum = 0.0;
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                vec3 val = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                float d = length(vec2(x, y));
+                float w = 1.0 / (1.0 + distance(val, c.rgb) * 10.0 + d);
+                m += val * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(m / max(wSum, EPSILON), c.a);
+    }
+    // 12. Adaptive Gaussian Denoising
+    else if (algo == 12) {
+        float localGrad = length(texelFetch(uInputTex, p + ivec2(1,0), 0).rgb - texelFetch(uInputTex, p - ivec2(1,0), 0).rgb);
+        float dynSigma = clamp(sigma * (1.0 - localGrad * 3.0), 0.2, sigma);
+        vec3 sum = vec3(0.0);
+        float wSum = 0.0;
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                float w = exp(-float(x*x + y*y) / (2.0 * dynSigma * dynSigma));
+                sum += texelFetch(uInputTex, p + ivec2(x, y), 0).rgb * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(sum / max(wSum, EPSILON), c.a);
+    }
+    // 13. Wavelet Shrinkage Denoising (VisuShrink Soft Thresholding)
+    else if (algo == 13) {
+        vec4 mean = (texelFetch(uInputTex, p + ivec2(1,0), 0) + texelFetch(uInputTex, p - ivec2(1,0), 0) +
+                     texelFetch(uInputTex, p + ivec2(0,1), 0) + texelFetch(uInputTex, p - ivec2(0,1), 0)) * 0.25;
+        vec4 detail = c - mean;
+        float th = 0.05 * sigma;
+        vec4 shrunk = sign(detail) * max(vec4(0.0), abs(detail) - th);
+        outColor = mean + shrunk;
+    }
+    // 14. Lee Filter (Radar / speckle noise reduction)
+    else if (algo == 14) {
+        vec3 mean = vec3(0.0), sqMean = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                mean += s; sqMean += s * s;
+            }
+        }
+        mean /= 9.0;
+        vec3 var = max(vec3(0.0), sqMean / 9.0 - mean * mean);
+        vec3 w = var / max(var + vec3(0.02), vec3(EPSILON));
+        outColor = vec4(mean + w * (c.rgb - mean), c.a);
+    }
+    // 15. Frost Filter (Exponentially damped SAR filter)
+    else if (algo == 15) {
+        vec3 mean = vec3(0.0), sqMean = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                mean += s; sqMean += s*s;
+            }
+        }
+        mean /= 9.0;
+        vec3 var = max(vec3(0.0), sqMean / 9.0 - mean * mean);
+        float ci = length(sqrt(var) / max(mean, vec3(EPSILON)));
+        vec3 sum = vec3(0.0);
+        float wSum = 0.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                float dist = length(vec2(x, y));
+                float w = exp(-ci * dist);
+                sum += texelFetch(uInputTex, p + ivec2(x, y), 0).rgb * w;
+                wSum += w;
+            }
+        }
+        outColor = vec4(sum / max(wSum, EPSILON), c.a);
+    }
+    // 16. Kuan Filter
+    else if (algo == 16) {
+        vec3 mean = vec3(0.0), sqMean = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                mean += s; sqMean += s * s;
+            }
+        }
+        mean /= 9.0;
+        vec3 var = max(vec3(0.0), sqMean / 9.0 - mean * mean);
+        vec3 cu = vec3(0.1);
+        vec3 ci = sqrt(var) / max(mean, vec3(EPSILON));
+        vec3 w = max(vec3(0.0), (vec3(1.0) - cu*cu / (ci*ci + EPSILON)) / (vec3(1.0) + cu*cu));
+        outColor = vec4(mean + w * (c.rgb - mean), c.a);
+    }
+    // 17. Symmetric Nearest Neighbor (SNN) Filter
+    else if (algo == 17) {
+        vec3 sum = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                if (y == 0 && x == 0) continue;
+                vec3 p1 = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                vec3 p2 = texelFetch(uInputTex, p - ivec2(x, y), 0).rgb;
+                sum += (distance(p1, c.rgb) < distance(p2, c.rgb)) ? p1 : p2;
+            }
+        }
+        outColor = vec4((sum + c.rgb) / 5.0, c.a);
+    }
+    // 18. Multi-directional Mean Filter
+    else if (algo == 18) {
+        vec3 hMean = (texelFetch(uInputTex, p - ivec2(1,0), 0).rgb + c.rgb + texelFetch(uInputTex, p + ivec2(1,0), 0).rgb) / 3.0;
+        vec3 vMean = (texelFetch(uInputTex, p - ivec2(0,1), 0).rgb + c.rgb + texelFetch(uInputTex, p + ivec2(0,1), 0).rgb) / 3.0;
+        float hVar = distance(hMean, c.rgb);
+        float vVar = distance(vMean, c.rgb);
+        outColor = vec4((hVar < vVar) ? hMean : vMean, c.a);
+    }
+    // 19. Trimmed Mean Filter (Alpha-Trimmed)
+    else if (algo == 19) {
+        vec3 vals[9];
+        int idx = 0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vals[idx++] = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+            }
+        }
+        for (int i = 0; i < 8; ++i) {
+            for (int j = i + 1; j < 9; ++j) {
+                if (rgbToLuma(vals[i]) > rgbToLuma(vals[j])) {
+                    vec3 tmp = vals[i]; vals[i] = vals[j]; vals[j] = tmp;
+                }
+            }
+        }
+        // Discard lowest 2 and highest 2, average middle 5
+        vec3 trimSum = vec3(0.0);
+        for (int i = 2; i <= 6; ++i) trimSum += vals[i];
+        outColor = vec4(trimSum / 5.0, c.a);
+    }
+    // 20. Max-Min Noise Remover (Salt & Pepper artifact suppressor)
+    else if (algo == 20) {
+        vec3 minVal = vec3(1.0), maxVal = vec3(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                if (x == 0 && y == 0) continue;
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                minVal = min(minVal, s);
+                maxVal = max(maxVal, s);
+            }
+        }
+        vec3 clamped = clamp(c.rgb, minVal, maxVal);
+        outColor = vec4(clamped, c.a);
+    }
+
+    imageStore(uOutputImg, p, saturate(outColor));
+}

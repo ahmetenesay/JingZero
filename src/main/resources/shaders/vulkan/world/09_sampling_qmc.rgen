@@ -1,0 +1,234 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT uTopLevelAS;
+layout(set = 0, binding = 1, rgba16f) uniform image2D uOutRayImage;
+layout(set = 0, binding = 2) uniform sampler2D uBlueNoiseTex;
+
+layout(location = 0) rayPayloadEXT vec4 RayPayload;
+
+layout(push_constant) uniform RayGenSamplingParams {
+    mat4 viewInverse;
+    mat4 projInverse;
+    uint frameIndex;
+    uint sampleCount;
+    int algorithm;
+} uParams;
+
+// 161. Monte Carlo Sampling (PCG Hash RNG)
+uint PCG_Hash(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+vec2 Algo161_MonteCarlo(uvec2 pixel, uint sampleIdx) {
+    uint seed = PCG_Hash(pixel.x + PCG_Hash(pixel.y + PCG_Hash(sampleIdx + uParams.frameIndex)));
+    return vec2(float(seed & 0xFFFFu) / 65535.0, float((seed >> 16u) & 0xFFFFu) / 65535.0);
+}
+
+// 162. Importance Sampling (Cosine Hemisphere)
+vec3 Algo162_ImportanceSampling(vec2 u) {
+    float phi = TWO_PI * u.x;
+    float cosTheta = sqrt(1.0 - u.y);
+    float sinTheta = sqrt(u.y);
+    return vec3(cos(phi) * sinTheta, sin(phi) * sinTheta, cosTheta);
+}
+
+// 163. Stratified Sampling
+vec2 Algo163_Stratified(uint sampleIdx, uint totalSamples) {
+    uint gridDim = uint(sqrt(float(totalSamples)));
+    uint ix = sampleIdx % gridDim;
+    uint iy = sampleIdx / gridDim;
+    return (vec2(ix, iy) + 0.5) / float(gridDim);
+}
+
+// 164. Jittered Sampling
+vec2 Algo164_Jittered(uvec2 pixel, uint sampleIdx, uint totalSamples) {
+    vec2 base = Algo163_Stratified(sampleIdx, totalSamples);
+    vec2 jitter = (Algo161_MonteCarlo(pixel, sampleIdx) - 0.5) / sqrt(float(totalSamples));
+    return clamp(base + jitter, 0.0, 1.0);
+}
+
+// 165. Poisson Disk Sampling (Lookup of 8 candidate offsets)
+vec2 Algo165_PoissonDisk(uint sampleIdx) {
+    vec2 poissonDisk[8] = vec2[8](
+        vec2(-0.326, -0.406), vec2(-0.840, -0.074),
+        vec2(-0.696,  0.457), vec2(-0.203,  0.621),
+        vec2( 0.962, -0.195), vec2( 0.473, -0.480),
+        vec2( 0.519,  0.767), vec2( 0.185, -0.893)
+    );
+    return poissonDisk[sampleIdx % 8u] * 0.5 + 0.5;
+}
+
+// 166. Blue Noise Sampling
+vec2 Algo166_BlueNoise(uvec2 pixel) {
+    vec2 uv = (vec2(pixel % 64u) + 0.5) / 64.0;
+    return texture(uBlueNoiseTex, uv).rg;
+}
+
+// 167. Low-Discrepancy Sampling (Van der Corput)
+vec2 Algo167_LowDiscrepancy(uint sampleIdx, uint totalSamples) {
+    return Hammersley(sampleIdx, totalSamples);
+}
+
+// 168. Quasi-Monte Carlo Sampling
+vec2 Algo168_QMC(uint sampleIdx, uint totalSamples) {
+    return Hammersley(sampleIdx, totalSamples);
+}
+
+// 169. Sobol Sampling 2D
+vec2 Algo169_Sobol(uint index) {
+    uint x = 0u;
+    uint y = 0u;
+    uint v_x[4] = uint[4](1u << 31u, 1u << 30u, 1u << 29u, 1u << 28u);
+    uint v_y[4] = uint[4](1u << 31u, 3u << 30u, 7u << 29u, 11u << 28u);
+    for (uint i = 0u; i < 4u; ++i) {
+        if ((index & (1u << i)) != 0u) {
+            x ^= v_x[i];
+            y ^= v_y[i];
+        }
+    }
+    return vec2(float(x) / 4294967296.0, float(y) / 4294967296.0);
+}
+
+// 170. Halton Sampling (Bases 2 & 3)
+float Halton(uint index, uint base) {
+    float f = 1.0;
+    float r = 0.0;
+    while (index > 0u) {
+        f /= float(base);
+        r += f * float(index % base);
+        index /= base;
+    }
+    return r;
+}
+
+vec2 Algo170_Halton(uint sampleIdx) {
+    return vec2(Halton(sampleIdx + 1u, 2u), Halton(sampleIdx + 1u, 3u));
+}
+
+// 171. Hammersley Sampling
+vec2 Algo171_Hammersley(uint sampleIdx, uint totalSamples) {
+    return Hammersley(sampleIdx, totalSamples);
+}
+
+// 172. Van der Corput Sampling
+float Algo172_VanDerCorput(uint bits) {
+    return RadicalInverse_VdC(bits);
+}
+
+// 173. R2 Sequence Sampling (Generalized Golden Ratio)
+vec2 Algo173_R2(uint n) {
+    const float g = 1.324717957244746;
+    const float a1 = 1.0 / g;
+    const float a2 = 1.0 / (g * g);
+    return fract(vec2(0.5) + float(n) * vec2(a1, a2));
+}
+
+// 174. Latin Hypercube Sampling
+vec2 Algo174_LHS(uint sampleIdx, uint totalSamples) {
+    float px = (float(sampleIdx) + 0.5) / float(totalSamples);
+    uint permutedY = PCG_Hash(sampleIdx) % totalSamples;
+    float py = (float(permutedY) + 0.5) / float(totalSamples);
+    return vec2(px, py);
+}
+
+// 175. Cosine-Weighted Hemisphere Sampling
+vec3 Algo175_CosineHemisphere(vec2 u) {
+    float r = sqrt(u.x);
+    float theta = TWO_PI * u.y;
+    return vec3(r * cos(theta), r * sin(theta), sqrt(max(0.0, 1.0 - u.x)));
+}
+
+// 176. GGX Importance Sampling (Half-vector)
+vec3 Algo176_GGX_Sample(vec2 u, float roughness) {
+    float a = roughness * roughness;
+    float phi = TWO_PI * u.x;
+    float cosTheta = sqrt((1.0 - u.y) / (1.0 + (a * a - 1.0) * u.y));
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    return vec3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+}
+
+// 177. GGX VNDF Sampling (Visible Normals Heitz 2018)
+vec3 Algo177_GGX_VNDF(vec3 Ve, float alpha, vec2 u) {
+    vec3 Vh = normalize(vec3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    vec3 T1 = lensq > 0.0 ? vec3(-Vh.y, Vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 T2 = cross(Vh, T1);
+    float r = sqrt(u.x);
+    float phi = TWO_PI * u.y;
+    float t1 = r * cos(phi);
+    float t2 = r * sin(phi);
+    float s = 0.5 * (1.0 + Vh.z);
+    t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+    vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+    return normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+}
+
+// 178. Beckmann Importance Sampling
+vec3 Algo178_Beckmann_Sample(vec2 u, float roughness) {
+    float a = roughness * roughness;
+    float phi = TWO_PI * u.x;
+    float tanTheta2 = -a * a * log(max(1.0 - u.y, 1e-5));
+    float cosTheta = 1.0 / sqrt(1.0 + tanTheta2);
+    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+    return vec3(sinTheta * cos(phi), sinTheta * sin(phi), cosTheta);
+}
+
+// 179. Multiple Importance Sampling (MIS Balance & Power Heuristics)
+float Algo179_MIS_PowerHeuristic(float pdfF, float pdfG) {
+    float f2 = pdfF * pdfF;
+    float g2 = pdfG * pdfG;
+    return f2 / (f2 + g2 + 1e-5);
+}
+
+// 180. Reservoir Sampling (ReSTIR Update Step)
+struct Reservoir {
+    vec4 sampleVal;
+    float weightSum;
+    float M;
+    float W;
+};
+
+Reservoir Algo180_ReSTIR_Update(Reservoir r, vec4 newSample, float weight, float randVal) {
+    r.weightSum += weight;
+    r.M += 1.0;
+    if (randVal * r.weightSum <= weight) {
+        r.sampleVal = newSample;
+    }
+    return r;
+}
+
+void main() {
+    uvec2 pixel = gl_LaunchIDEXT.xy;
+    uvec2 size = gl_LaunchSizeEXT.xy;
+
+    vec2 subpixelSample = vec2(0.5);
+    switch (uParams.algorithm) {
+        case 161: subpixelSample = Algo161_MonteCarlo(pixel, 0u); break;
+        case 163: subpixelSample = Algo163_Stratified(0u, uParams.sampleCount); break;
+        case 164: subpixelSample = Algo164_Jittered(pixel, 0u, uParams.sampleCount); break;
+        case 165: subpixelSample = Algo165_PoissonDisk(uParams.frameIndex); break;
+        case 166: subpixelSample = Algo166_BlueNoise(pixel); break;
+        case 167: subpixelSample = Algo167_LowDiscrepancy(uParams.frameIndex, uParams.sampleCount); break;
+        case 169: subpixelSample = Algo169_Sobol(uParams.frameIndex); break;
+        case 170: subpixelSample = Algo170_Halton(uParams.frameIndex); break;
+        case 171: subpixelSample = Algo171_Hammersley(uParams.frameIndex, uParams.sampleCount); break;
+        case 173: subpixelSample = Algo173_R2(uParams.frameIndex); break;
+        case 174: subpixelSample = Algo174_LHS(uParams.frameIndex, uParams.sampleCount); break;
+        default:  subpixelSample = Algo166_BlueNoise(pixel); break;
+    }
+
+    vec2 d = ((vec2(pixel) + subpixelSample) / vec2(size)) * 2.0 - 1.0;
+    vec4 origin = uParams.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);
+    vec4 target = uParams.projInverse * vec4(d.x, d.y, 1.0, 1.0);
+    vec4 direction = uParams.viewInverse * vec4(normalize(target.xyz), 0.0);
+
+    RayPayload = vec4(0.0);
+    traceRayEXT(uTopLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 0, 0, origin.xyz, 0.001, direction.xyz, 1000.0, 0);
+
+    imageStore(uOutRayImage, ivec2(pixel), RayPayload);
+}

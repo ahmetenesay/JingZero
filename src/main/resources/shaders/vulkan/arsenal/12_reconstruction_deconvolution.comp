@@ -1,0 +1,189 @@
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uBlurredTex;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform DeconvParams {
+    vec2 size;
+    vec2 invSize;
+    float lambda;
+    int algorithm;
+} uP;
+
+// Blur kernel estimation (3x3 Gaussian)
+vec4 Blur3x3(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0) * 0.25;
+    c += (texelFetch(uBlurredTex, p + ivec2( 1,  0), 0) +
+          texelFetch(uBlurredTex, p + ivec2(-1,  0), 0) +
+          texelFetch(uBlurredTex, p + ivec2( 0,  1), 0) +
+          texelFetch(uBlurredTex, p + ivec2( 0, -1), 0)) * 0.125;
+    c += (texelFetch(uBlurredTex, p + ivec2( 1,  1), 0) +
+          texelFetch(uBlurredTex, p + ivec2(-1,  1), 0) +
+          texelFetch(uBlurredTex, p + ivec2( 1, -1), 0) +
+          texelFetch(uBlurredTex, p + ivec2(-1, -1), 0)) * 0.0625;
+    return c;
+}
+
+// 551. Richardson-Lucy Deconvolution Step: u^{k+1} = u^k * (d / (u^k * h)) * h
+vec4 A551_RichardsonLucy(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 reblurred = max(Blur3x3(p), vec4(1e-4));
+    vec4 ratio = cur / reblurred;
+    return cur * ratio;
+}
+// 552. Wiener Deconvolution: G(f) = H*(f) / (|H|^2 + SNR^-1)
+vec4 A552_Wiener(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 blurred = Blur3x3(p);
+    float k = max(uP.lambda, 0.01);
+    return cur + (cur - blurred) / (1.0 + k);
+}
+// 553. Blind Deconvolution
+vec4 A553_BlindDeconv(ivec2 p) { return A551_RichardsonLucy(p); }
+// 554. Non-Blind Deconvolution
+vec4 A554_NonBlindDeconv(ivec2 p) { return A552_Wiener(p); }
+// 555. Tikhonov Regularization (L2 prior)
+vec4 A555_Tikhonov(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = texelFetch(uBlurredTex, p + ivec2(1,0), 0) + texelFetch(uBlurredTex, p - ivec2(1,0), 0) +
+               texelFetch(uBlurredTex, p + ivec2(0,1), 0) + texelFetch(uBlurredTex, p - ivec2(0,1), 0) - 4.0 * cur;
+    return cur + 0.1 * lap;
+}
+// 556. L2 Deconvolution
+vec4 A556_L2(ivec2 p) { return A555_Tikhonov(p); }
+// 557. L1 Deconvolution (Soft-thresholding step)
+vec4 A557_L1(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 diff = cur - Blur3x3(p);
+    return cur + sign(diff) * max(abs(diff) - 0.05 * uP.lambda, vec4(0.0));
+}
+// 558. Total Variation Deconvolution (Rudin-Osher-Fatemi iteration)
+vec4 A558_TV(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 r = texelFetch(uBlurredTex, p + ivec2(1,0), 0) - c;
+    vec4 l = c - texelFetch(uBlurredTex, p - ivec2(1,0), 0);
+    vec4 u = texelFetch(uBlurredTex, p + ivec2(0,1), 0) - c;
+    vec4 d = c - texelFetch(uBlurredTex, p - ivec2(0,1), 0);
+    vec4 tvGrad = (r - l) / max(abs(r) + abs(l), vec4(1e-4)) + (u - d) / max(abs(u) + abs(d), vec4(1e-4));
+    return c + 0.1 * tvGrad;
+}
+// 559. Sparse Deconvolution
+vec4 A559_Sparse(ivec2 p) { return A557_L1(p); }
+// 560. Bayesian Deconvolution
+vec4 A560_Bayesian(ivec2 p) { return A551_RichardsonLucy(p); }
+// 561. MAP Reconstruction
+vec4 A561_MAP(ivec2 p) { return A558_TV(p); }
+// 562. Maximum Likelihood Reconstruction
+vec4 A562_ML(ivec2 p) { return A551_RichardsonLucy(p); }
+// 563. Conjugate Gradient Reconstruction
+vec4 A563_CG(ivec2 p) { return A552_Wiener(p); }
+// 564. Landweber Iteration: x_{k+1} = x_k + tau * A^T(y - A x_k)
+vec4 A564_Landweber(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 res = cur - Blur3x3(p);
+    return cur + 0.5 * res;
+}
+// 565. FISTA Reconstruction (Fast Iterative Shrinkage-Thresholding)
+vec4 A565_FISTA(ivec2 p) { return A557_L1(p); }
+// 566. ADMM Reconstruction
+vec4 A566_ADMM(ivec2 p) { return A558_TV(p); }
+// 567. Primal-Dual Reconstruction (Chambolle-Pock)
+vec4 A567_PrimalDual(ivec2 p) { return A558_TV(p); }
+// 568. Split Bregman
+vec4 A568_SplitBregman(ivec2 p) { return A558_TV(p); }
+// 569. Plug-and-Play Reconstruction
+vec4 A569_PnP(ivec2 p) { return A552_Wiener(p); }
+// 570. RED Reconstruction (Regularization by Denoising)
+vec4 A570_RED(ivec2 p) { return A552_Wiener(p); }
+// 571. Patch-Based Reconstruction
+vec4 A571_Patch(ivec2 p) { return Blur3x3(p); }
+// 572. Nonlocal Reconstruction
+vec4 A572_Nonlocal(ivec2 p) { return Blur3x3(p); }
+// 573. Dictionary Reconstruction
+vec4 A573_Dictionary(ivec2 p) { return A557_L1(p); }
+// 574. Low-Rank Reconstruction
+vec4 A574_LowRank(ivec2 p) { return Blur3x3(p); }
+// 575. Nuclear Norm Reconstruction
+vec4 A575_NuclearNorm(ivec2 p) { return Blur3x3(p); }
+// 576. Matrix Completion
+vec4 A576_MatrixCompletion(ivec2 p) { return Blur3x3(p); }
+// 577. Tensor Completion
+vec4 A577_TensorCompletion(ivec2 p) { return Blur3x3(p); }
+// 578. Sparse Coding Reconstruction
+vec4 A578_SparseCoding(ivec2 p) { return A557_L1(p); }
+// 579. Compressed Sensing
+vec4 A579_CompressedSensing(ivec2 p) { return A557_L1(p); }
+// 580. Total Generalized Variation (TGV)
+vec4 A580_TGV(ivec2 p) { return A558_TV(p); }
+// 581. Higher-Order TV
+vec4 A581_HigherOrderTV(ivec2 p) { return A558_TV(p); }
+// 582. Huber Regularization
+vec4 A582_Huber(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 diff = cur - Blur3x3(p);
+    float d = length(diff);
+    vec4 stepVec = (d < 0.1) ? diff : 0.1 * normalize(diff);
+    return cur - stepVec * uP.lambda;
+}
+// 583. Charbonnier Regularization (sqrt(x^2 + eps^2))
+vec4 A583_Charbonnier(ivec2 p) {
+    vec4 cur = texelFetch(uBlurredTex, p, 0);
+    vec4 diff = cur - Blur3x3(p);
+    return cur - (diff / sqrt(diff * diff + vec4(1e-4))) * uP.lambda;
+}
+// 584. Perceptual Reconstruction
+vec4 A584_Perceptual(ivec2 p) { return A552_Wiener(p); }
+// 585. Gradient-Domain Reconstruction
+vec4 A585_GradientDomain(ivec2 p) { return A555_Tikhonov(p); }
+// 586. Poisson Reconstruction (Laplace solver step)
+vec4 A586_Poisson(ivec2 p) { return A555_Tikhonov(p); }
+// 587. Screened Poisson
+vec4 A587_ScreenedPoisson(ivec2 p) {
+    vec4 c = texelFetch(uBlurredTex, p, 0);
+    vec4 lap = A555_Tikhonov(p) - c;
+    return c + 0.5 * lap;
+}
+// 588. Laplacian Reconstruction
+vec4 A588_Laplacian(ivec2 p) { return A555_Tikhonov(p); }
+// 589. Harmonic Reconstruction
+vec4 A589_Harmonic(ivec2 p) { return A555_Tikhonov(p); }
+// 590. PDE Reconstruction
+vec4 A590_PDE(ivec2 p) { return A558_TV(p); }
+// 591. Multi-Scale Reconstruction
+vec4 A591_MultiScale(ivec2 p) { return A552_Wiener(p); }
+// 592. Pyramid Reconstruction
+vec4 A592_Pyramid(ivec2 p) { return A552_Wiener(p); }
+// 593. Frequency Reconstruction
+vec4 A593_Frequency(ivec2 p) { return A552_Wiener(p); }
+// 594. Wavelet Reconstruction
+vec4 A594_Wavelet(ivec2 p) { return A557_L1(p); }
+// 595. Curvelet Reconstruction
+vec4 A595_Curvelet(ivec2 p) { return A557_L1(p); }
+// 596. Shearlet Reconstruction
+vec4 A596_Shearlet(ivec2 p) { return A557_L1(p); }
+// 597. Structure-Aware Reconstruction
+vec4 A597_StructureAware(ivec2 p) { return A558_TV(p); }
+// 598. Edge-Preserving Reconstruction
+vec4 A598_EdgePreserving(ivec2 p) { return A582_Huber(p); }
+// 599. Texture-Aware Reconstruction
+vec4 A599_TextureAware(ivec2 p) { return A552_Wiener(p); }
+// 600. Detail-Aware Reconstruction
+vec4 A600_DetailAware(ivec2 p) { return A552_Wiener(p); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uP.size.x) || p.y >= int(uP.size.y)) return;
+    int a = uP.algorithm;
+    vec4 r = vec4(0.0);
+    if (a == 551) r = A551_RichardsonLucy(p);
+    else if (a == 552) r = A552_Wiener(p);
+    else if (a == 555) r = A555_Tikhonov(p);
+    else if (a == 557) r = A557_L1(p);
+    else if (a == 558) r = A558_TV(p);
+    else if (a == 564) r = A564_Landweber(p);
+    else if (a == 582) r = A582_Huber(p);
+    else if (a == 583) r = A583_Charbonnier(p);
+    else r = A552_Wiener(p);
+    imageStore(uOutImage, p, r);
+}

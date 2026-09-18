@@ -17,10 +17,12 @@ public class SignRendererMixin {
     @Inject(method = {"renderSignText", "m_278841_"}, at = @At("HEAD"))
     private void onRenderSignTextHead(BlockPos pos, SignText text, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, int lineHeight, int maxWidth, boolean front, CallbackInfo ci) {
         FontRouter.IS_RENDERING_SIGN.set(true);
+        FontRouter.pushContext(FontRouter.FontContext.BOOK_SIGN);
     }
 
     @Inject(method = {"renderSignText", "m_278841_"}, at = @At("RETURN"))
     private void onRenderSignTextReturn(BlockPos pos, SignText text, PoseStack poseStack, MultiBufferSource bufferSource, int packedLight, int lineHeight, int maxWidth, boolean front, CallbackInfo ci) {
         FontRouter.IS_RENDERING_SIGN.set(false);
+        FontRouter.popContext();
     }
 }

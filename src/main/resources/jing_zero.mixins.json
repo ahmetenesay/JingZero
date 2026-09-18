@@ -25,7 +25,10 @@
                    "AbstractFurnaceScreenMixin",
                    "ContainerScreenMixin",
                    "WindowMixin",
-                   "GuiGraphicsMixin"
+                   "FaviconTextureMixin",
+                   "GuiMixin",
+                   "ScreenMixin",
+                   "VideoSettingsScreenMixin"
                ],
     "injectors":  {
                       "defaultRequire":  1

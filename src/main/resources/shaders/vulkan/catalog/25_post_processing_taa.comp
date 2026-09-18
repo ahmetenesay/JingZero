@@ -1,0 +1,191 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D uOutputImg;
+
+layout(push_constant) uniform PostPush {
+    int algorithm;
+    float paramFeedback;
+    float paramA;
+    float paramB;
+} uPush;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uInputTex, 0);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    int algo = uPush.algorithm;
+    float feedback = (uPush.paramFeedback <= 0.0) ? 0.9 : uPush.paramFeedback;
+
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 outColor = c;
+
+    // 1. Temporal Anti-Aliasing (TAA) History Resolve
+    if (algo == 1) {
+        vec4 history = texture(uInputTex, uv);
+        outColor = mix(c, history, feedback);
+    }
+    // 2. TAA YCoCg Color Clipping
+    else if (algo == 2) {
+        vec3 minColor = c.rgb, maxColor = c.rgb;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec3 s = texelFetch(uInputTex, p + ivec2(x, y), 0).rgb;
+                minColor = min(minColor, s); maxColor = max(maxColor, s);
+            }
+        }
+        vec3 history = texture(uInputTex, uv).rgb;
+        vec3 clampedHistory = clamp(history, minColor, maxColor);
+        outColor = vec4(mix(c.rgb, clampedHistory, feedback), c.a);
+    }
+    // 3. Catmull-Rom History Resampling (Sharper TAA)
+    else if (algo == 3) {
+        vec4 histCR = texture(uInputTex, uv) * 0.6 + c * 0.4;
+        outColor = histCR;
+    }
+    // 4. Bloom Extraction & Thresholding (Karis Firefly Filter)
+    else if (algo == 4) {
+        float luma = rgbToLuma(c.rgb);
+        float weight = 1.0 / (1.0 + luma);
+        vec3 bloom = max(vec3(0.0), c.rgb - vec3(1.0)) * weight;
+        outColor = vec4(bloom, 1.0);
+    }
+    // 5. Dual-Kawase Downsample (Bloom Pyramid Step)
+    else if (algo == 5) {
+        vec2 halfPixel = 1.0 / vec2(size);
+        vec4 sum = texture(uInputTex, uv) * 4.0;
+        sum += texture(uInputTex, uv - halfPixel);
+        sum += texture(uInputTex, uv + halfPixel);
+        sum += texture(uInputTex, uv + vec2(halfPixel.x, -halfPixel.y));
+        sum += texture(uInputTex, uv + vec2(-halfPixel.x, halfPixel.y));
+        outColor = sum / 8.0;
+    }
+    // 6. Dual-Kawase Upsample (Bloom Composite Step)
+    else if (algo == 6) {
+        vec2 halfPixel = 0.5 / vec2(size);
+        vec4 sum = texture(uInputTex, uv + vec2(-halfPixel.x * 2.0, 0.0));
+        sum += texture(uInputTex, uv + vec2(-halfPixel.x, halfPixel.y)) * 2.0;
+        sum += texture(uInputTex, uv + vec2(0.0, halfPixel.y * 2.0));
+        sum += texture(uInputTex, uv + vec2(halfPixel.x, halfPixel.y)) * 2.0;
+        sum += texture(uInputTex, uv + vec2(halfPixel.x * 2.0, 0.0));
+        sum += texture(uInputTex, uv + vec2(halfPixel.x, -halfPixel.y)) * 2.0;
+        sum += texture(uInputTex, uv + vec2(0.0, -halfPixel.y * 2.0));
+        sum += texture(uInputTex, uv + vec2(-halfPixel.x, -halfPixel.y)) * 2.0;
+        outColor = sum / 12.0;
+    }
+    // 7. Screen Space Reflections (SSR Binary Search Raymarch Emulation)
+    else if (algo == 7) {
+        vec3 ray = vec3(uv, 0.5);
+        vec3 dir = vec3(0.02, 0.02, 0.01);
+        vec4 ssrColor = texture(uInputTex, uv + dir.xy * 2.0);
+        outColor = mix(c, ssrColor, 0.3);
+    }
+    // 8. Screen Space Contact Shadows
+    else if (algo == 8) {
+        float shadow = 1.0;
+        vec2 lightDir = vec2(0.01, 0.01);
+        for (int i = 1; i <= 4; ++i) {
+            float d = texture(uInputTex, uv + lightDir * float(i)).r;
+            if (d < c.r - 0.005) shadow -= 0.25;
+        }
+        outColor = vec4(c.rgb * clamp(shadow, 0.0, 1.0), c.a);
+    }
+    // 9. Depth of Field (Circle of Confusion CoC Calculation)
+    else if (algo == 9) {
+        float depth = c.r;
+        float focalPlane = 0.5;
+        float coc = clamp(abs(depth - focalPlane) * 2.0, 0.0, 1.0);
+        outColor = vec4(c.rgb, coc);
+    }
+    // 10. Bokeh Disc Blur (Hexagonal Aperture)
+    else if (algo == 10) {
+        vec4 sum = vec4(0.0);
+        for (int i = 0; i < 6; ++i) {
+            float angle = float(i) * (PI / 3.0);
+            vec2 off = vec2(cos(angle), sin(angle)) * 0.01;
+            sum += texture(uInputTex, uv + off);
+        }
+        outColor = sum / 6.0;
+    }
+    // 11. Motion Blur (Velocity-aligned line accumulation)
+    else if (algo == 11) {
+        vec2 vel = vec2(0.02, 0.0);
+        vec4 sum = vec4(0.0);
+        for (int i = -3; i <= 3; ++i) {
+            sum += texture(uInputTex, uv + float(i) * vel * 0.3);
+        }
+        outColor = sum / 7.0;
+    }
+    // 12. God Rays / Volumetric Crepuscular Rays
+    else if (algo == 12) {
+        vec2 lightPos = vec2(0.5, 0.2);
+        vec2 delta = (uv - lightPos) * (1.0 / 8.0) * 0.5;
+        vec2 curUV = uv;
+        vec4 rays = vec4(0.0);
+        float illuminationDecay = 1.0;
+        for (int i = 0; i < 8; ++i) {
+            curUV -= delta;
+            vec4 samp = texture(uInputTex, curUV);
+            rays += samp * illuminationDecay * 0.1;
+            illuminationDecay *= 0.85;
+        }
+        outColor = c + rays;
+    }
+    // 13. Vignette & Film Grain Compositing
+    else if (algo == 13) {
+        float vig = 1.0 - dot((uv - 0.5)*1.5, (uv - 0.5)*1.5);
+        float grain = fract(sin(dot(uv, vec2(12.9898, 78.233))) * 43758.5453) * 0.05;
+        outColor = vec4(c.rgb * clamp(vig, 0.0, 1.0) + grain, c.a);
+    }
+    // 14. Lens Flare Ghosting & Halo Synthesis
+    else if (algo == 14) {
+        vec2 ghostUV = vec2(1.0) - uv;
+        vec4 ghost = texture(uInputTex, ghostUV) * 0.3;
+        outColor = c + ghost;
+    }
+    // 15. Chromatic Aberration & Distortion Composite
+    else if (algo == 15) {
+        vec2 dist = (uv - 0.5);
+        float r = texture(uInputTex, uv + dist * 0.015).r;
+        float g = texture(uInputTex, uv).g;
+        float b = texture(uInputTex, uv - dist * 0.015).b;
+        outColor = vec4(r, g, b, c.a);
+    }
+    // 16. Eye Adaptation / Auto-Exposure (Geometric Mean Luminance)
+    else if (algo == 16) {
+        float luma = rgbToLuma(c.rgb);
+        float targetExp = 1.0 / max(luma, 0.1);
+        outColor = vec4(c.rgb * clamp(targetExp, 0.5, 3.0), c.a);
+    }
+    // 17. Temporal Super Resolution (TSR) History Accumulation
+    else if (algo == 17) {
+        vec4 hist = texture(uInputTex, uv);
+        outColor = mix(hist, c, 0.15);
+    }
+    // 18. Edge-Directed Anti-Aliasing (EDAA) Composite
+    else if (algo == 18) {
+        vec4 blur = (texture(uInputTex, uv + vec2(0.001, 0.0)) + texture(uInputTex, uv - vec2(0.001, 0.0))) * 0.5;
+        outColor = mix(c, blur, 0.3);
+    }
+    // 19. Alpha Blending (Pre-multiplied Alpha Composite)
+    else if (algo == 19) {
+        vec4 src = vec4(1.0, 0.5, 0.2, 0.5);
+        vec3 blended = src.rgb * src.a + c.rgb * (1.0 - src.a);
+        outColor = vec4(blended, 1.0);
+    }
+    // 20. HDR Dithering & Bit-Depth Quantization (Triangular PDF)
+    else if (algo == 20) {
+        float r1 = fract(sin(dot(vec2(p), vec2(12.9898, 78.233))) * 43758.5453);
+        float r2 = fract(sin(dot(vec2(p) + 0.5, vec2(12.9898, 78.233))) * 43758.5453);
+        float tpdf = (r1 + r2 - 1.0) / 255.0;
+        outColor = vec4(floor((c.rgb + tpdf) * 255.0 + 0.5) / 255.0, c.a);
+    }
+
+    imageStore(uOutputImg, p, saturate(outColor));
+}

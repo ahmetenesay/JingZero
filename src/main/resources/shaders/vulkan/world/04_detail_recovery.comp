@@ -1,0 +1,270 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform DetailParams {
+    vec2 size;
+    vec2 invSize;
+    float strength;
+    int algorithm;
+} uParams;
+
+// 61. Unsharp Mask
+vec4 Algo61_UnsharpMask(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 blur = (texelFetch(uInputTex, p + ivec2( 1, 0), 0) +
+                 texelFetch(uInputTex, p + ivec2(-1, 0), 0) +
+                 texelFetch(uInputTex, p + ivec2( 0, 1), 0) +
+                 texelFetch(uInputTex, p + ivec2( 0,-1), 0)) * 0.25;
+    return c + (c - blur) * uParams.strength;
+}
+
+// 62. High-Boost Filtering (A * c - blur)
+vec4 Algo62_HighBoost(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 blur = (texelFetch(uInputTex, p + ivec2( 1, 0), 0) +
+                 texelFetch(uInputTex, p + ivec2(-1, 0), 0) +
+                 texelFetch(uInputTex, p + ivec2( 0, 1), 0) +
+                 texelFetch(uInputTex, p + ivec2( 0,-1), 0)) * 0.25;
+    float A = 1.0 + uParams.strength;
+    return A * c - blur;
+}
+
+// 63. Laplacian Sharpening
+vec4 Algo63_LaplacianSharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 lap = -4.0 * c +
+                texelFetch(uInputTex, p + ivec2( 1, 0), 0) +
+                texelFetch(uInputTex, p + ivec2(-1, 0), 0) +
+                texelFetch(uInputTex, p + ivec2( 0, 1), 0) +
+                texelFetch(uInputTex, p + ivec2( 0,-1), 0);
+    return c - lap * (uParams.strength * 0.25);
+}
+
+// 64. Multi-Scale Sharpening (Fine, Medium, Coarse)
+vec4 Algo64_MultiScaleSharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 b1 = (texelFetch(uInputTex, p + ivec2(1, 0), 0) + texelFetch(uInputTex, p - ivec2(1, 0), 0)) * 0.5;
+    vec4 b2 = (texelFetch(uInputTex, p + ivec2(2, 0), 0) + texelFetch(uInputTex, p - ivec2(2, 0), 0)) * 0.5;
+    vec4 fine = c - b1;
+    vec4 medium = b1 - b2;
+    return c + fine * uParams.strength + medium * (uParams.strength * 0.5);
+}
+
+// 65. High-Frequency Detail Reconstruction
+vec4 Algo65_HighFrequencyReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 mean = vec4(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            mean += texelFetch(uInputTex, p + ivec2(x, y), 0);
+        }
+    }
+    mean /= 9.0;
+    vec4 highFreq = c - mean;
+    return c + sign(highFreq) * pow(abs(highFreq), vec4(0.8)) * uParams.strength;
+}
+
+// 66. Low-Frequency Reconstruction (Smooth base layer)
+vec4 Algo66_LowFrequencyReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 sum = vec4(0.0);
+    float totalW = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 tap = texelFetch(uInputTex, p + ivec2(x, y), 0);
+            float dist = float(x*x + y*y);
+            float range = length(c.rgb - tap.rgb);
+            float w = exp(-0.5 * dist - 5.0 * range);
+            sum += tap * w;
+            totalW += w;
+        }
+    }
+    return sum / max(totalW, EPSILON);
+}
+
+// 67. Local Contrast Enhancement
+vec4 Algo67_LocalContrastEnhancement(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 minC = c;
+    vec4 maxC = c;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 tap = texelFetch(uInputTex, p + ivec2(x, y), 0);
+            minC = min(minC, tap);
+            maxC = max(maxC, tap);
+        }
+    }
+    vec4 norm = (c - minC) / max(maxC - minC, vec4(1e-4));
+    return mix(c, norm, uParams.strength * 0.5);
+}
+
+// 68. Local Laplacian Enhancement
+vec4 Algo68_LocalLaplacian(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 lap = -4.0 * c +
+                texelFetch(uInputTex, p + ivec2( 1, 0), 0) +
+                texelFetch(uInputTex, p + ivec2(-1, 0), 0) +
+                texelFetch(uInputTex, p + ivec2( 0, 1), 0) +
+                texelFetch(uInputTex, p + ivec2( 0,-1), 0);
+    float luma = Luminance(c.rgb);
+    float curve = luma * luma * (3.0 - 2.0 * luma);
+    return c - lap * (uParams.strength * curve);
+}
+
+// 69. Edge-Preserving Detail Enhancement
+vec4 Algo69_EdgePreservingDetail(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 smoothBase = Algo66_LowFrequencyReconstruction(p);
+    vec4 detail = c - smoothBase;
+    return smoothBase + detail * (1.0 + uParams.strength);
+}
+
+// 70. Detail-Preserving Upscaling Step
+vec4 Algo70_DetailPreserving(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 grad = texelFetch(uInputTex, p + ivec2(1, 0), 0) - texelFetch(uInputTex, p - ivec2(1, 0), 0);
+    return c + grad * (uParams.strength * 0.5);
+}
+
+// 71. Texture Detail Amplification
+vec4 Algo71_TextureDetailAmplification(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 gx = texelFetch(uInputTex, p + ivec2(1, 0), 0) - texelFetch(uInputTex, p - ivec2(1, 0), 0);
+    vec4 gy = texelFetch(uInputTex, p + ivec2(0, 1), 0) - texelFetch(uInputTex, p - ivec2(0, 1), 0);
+    vec4 gradMag = sqrt(gx * gx + gy * gy);
+    return c + gradMag * uParams.strength;
+}
+
+// 72. Frequency-Domain Sharpening (High-pass emphasis)
+vec4 Algo72_FrequencySharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 b = vec4(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            b += texelFetch(uInputTex, p + ivec2(x, y), 0);
+        }
+    }
+    b /= 25.0;
+    return c + (c - b) * uParams.strength;
+}
+
+// 73. Gradient-Domain Sharpening (Divergence scaling)
+vec4 Algo73_GradientDomainSharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 div = (texelFetch(uInputTex, p + ivec2(1, 0), 0) +
+                texelFetch(uInputTex, p - ivec2(1, 0), 0) +
+                texelFetch(uInputTex, p + ivec2(0, 1), 0) +
+                texelFetch(uInputTex, p - ivec2(0, 1), 0) - 4.0 * c);
+    return c - div * uParams.strength;
+}
+
+// 74. Adaptive Sharpening (Inversely scaled by variance)
+vec4 Algo74_AdaptiveSharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 m1 = vec4(0.0);
+    vec4 m2 = vec4(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec4 t = texelFetch(uInputTex, p + ivec2(x, y), 0);
+            m1 += t;
+            m2 += t * t;
+        }
+    }
+    vec4 mean = m1 / 9.0;
+    vec4 variance = max(vec4(0.0), (m2 / 9.0) - mean * mean);
+    vec4 weight = 1.0 / (1.0 + variance * 50.0);
+    return c + (c - mean) * (uParams.strength * weight);
+}
+
+// 75. Bilateral Sharpening
+vec4 Algo75_BilateralSharpening(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 base = Algo66_LowFrequencyReconstruction(p);
+    return c + (c - base) * uParams.strength;
+}
+
+// 76. Contrast-Aware Sharpening (AMD CAS implementation)
+vec4 Algo76_CAS(ivec2 p) {
+    vec3 a = texelFetch(uInputTex, p + ivec2( 0, -1), 0).rgb;
+    vec3 b = texelFetch(uInputTex, p + ivec2(-1,  0), 0).rgb;
+    vec3 e = texelFetch(uInputTex, p, 0).rgb;
+    vec3 d = texelFetch(uInputTex, p + ivec2( 1,  0), 0).rgb;
+    vec3 c = texelFetch(uInputTex, p + ivec2( 0,  1), 0).rgb;
+
+    vec3 minRGB = min(min(min(a, b), min(d, c)), e);
+    vec3 maxRGB = max(max(max(a, b), max(d, c)), e);
+
+    vec3 w = -sqrt(clamp(min(minRGB, 1.0 - maxRGB) / max(maxRGB, vec3(EPSILON)), vec3(0.0), vec3(1.0))) * uParams.strength;
+    vec3 res = (a * w + b * w + c * w + d * w + e) / (1.0 + 4.0 * w);
+    return vec4(res, 1.0);
+}
+
+// 77. Edge-Aware Reconstruction
+vec4 Algo77_EdgeAwareReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    float gx = Luminance(texelFetch(uInputTex, p + ivec2(1, 0), 0).rgb) - Luminance(texelFetch(uInputTex, p - ivec2(1, 0), 0).rgb);
+    float gy = Luminance(texelFetch(uInputTex, p + ivec2(0, 1), 0).rgb) - Luminance(texelFetch(uInputTex, p - ivec2(0, 1), 0).rgb);
+    float edge = length(vec2(gx, gy));
+    return mix(c, Algo61_UnsharpMask(p), smoothstep(0.05, 0.2, edge));
+}
+
+// 78. Direction-Aware Reconstruction
+vec4 Algo78_DirectionAwareReconstruction(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    float gx = Luminance(texelFetch(uInputTex, p + ivec2(1, 0), 0).rgb) - Luminance(texelFetch(uInputTex, p - ivec2(1, 0), 0).rgb);
+    float gy = Luminance(texelFetch(uInputTex, p + ivec2(0, 1), 0).rgb) - Luminance(texelFetch(uInputTex, p - ivec2(0, 1), 0).rgb);
+    vec2 tanDir = normalize(vec2(-gy, gx) + 1e-5);
+    vec4 along = 0.5 * (texelFetch(uInputTex, p + ivec2(tanDir), 0) + texelFetch(uInputTex, p - ivec2(tanDir), 0));
+    return mix(c, along, 0.25);
+}
+
+// 79. Structure-Aware Reconstruction
+vec4 Algo79_StructureAware(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 sharp = Algo76_CAS(p);
+    return mix(c, sharp, 0.5 * uParams.strength);
+}
+
+// 80. Multi-Resolution Detail Reconstruction
+vec4 Algo80_MultiResolutionDetail(ivec2 p) {
+    vec4 l1 = Algo64_MultiScaleSharpening(p);
+    vec4 l2 = Algo76_CAS(p);
+    return mix(l1, l2, 0.5);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uParams.size.x) || p.y >= int(uParams.size.y)) return;
+
+    vec4 result = vec4(0.0);
+    switch (uParams.algorithm) {
+        case 61: result = Algo61_UnsharpMask(p); break;
+        case 62: result = Algo62_HighBoost(p); break;
+        case 63: result = Algo63_LaplacianSharpening(p); break;
+        case 64: result = Algo64_MultiScaleSharpening(p); break;
+        case 65: result = Algo65_HighFrequencyReconstruction(p); break;
+        case 66: result = Algo66_LowFrequencyReconstruction(p); break;
+        case 67: result = Algo67_LocalContrastEnhancement(p); break;
+        case 68: result = Algo68_LocalLaplacian(p); break;
+        case 69: result = Algo69_EdgePreservingDetail(p); break;
+        case 70: result = Algo70_DetailPreserving(p); break;
+        case 71: result = Algo71_TextureDetailAmplification(p); break;
+        case 72: result = Algo72_FrequencySharpening(p); break;
+        case 73: result = Algo73_GradientDomainSharpening(p); break;
+        case 74: result = Algo74_AdaptiveSharpening(p); break;
+        case 75: result = Algo75_BilateralSharpening(p); break;
+        case 76: result = Algo76_CAS(p); break;
+        case 77: result = Algo77_EdgeAwareReconstruction(p); break;
+        case 78: result = Algo78_DirectionAwareReconstruction(p); break;
+        case 79: result = Algo79_StructureAware(p); break;
+        case 80: result = Algo80_MultiResolutionDetail(p); break;
+        default: result = Algo76_CAS(p); break;
+    }
+    imageStore(uOutImage, p, result);
+}

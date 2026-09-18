@@ -1635,23 +1635,10 @@ public class TelemetryOverlay implements AutoCloseable {
 
         float width = measureTextWidth(text, font);
 
-        // ── 360-Degree Contrast Contour / Outline ────────────────────────────────
-        // Reads the PREVIOUS FRAME's pixels under the text bounding box to determine
-        // whether the background is light or dark, then applies the opposite contour.
-        // Falls back to text-color luma on first frame (prevFrameBuffer is zeroed).
-        float bgLuma = sampleBackgroundLuma(x, y, width, font);
-        int contourColor;
-        if (bgLuma < 0f) {
-            // Fallback: derive from text color luma (prevFrameBuffer not ready yet)
-            int textColorR = (color >>> 16) & 0xFF;
-            int textColorG = (color >>> 8)  & 0xFF;
-            int textColorB =  color         & 0xFF;
-            float textLuma = (textColorR * 0.2126f + textColorG * 0.7152f + textColorB * 0.0722f) / 255f;
-            contourColor = (textLuma >= 0.45f) ? 0xE6000000 : 0xD0FFFFFF;
-        } else {
-            // Screen-space: dark background → bright outline; bright background → dark outline
-            contourColor = (bgLuma < 0.45f) ? 0xD0FFFFFF : 0xE6000000;
-        }
+        // ── Crisp High-Contrast Outline ─────────────────────────────────────────
+        // Dark background dropshadow outline: uses crisp dark shadow (0xE6000000)
+        // to prevent white bloom/glitch artifacts over the game world and telemetry panels.
+        int contourColor = 0xE6000000;
         float oDist = Math.max(1.0f, 1.2f * uiScale); // 1-2px contour radius
         // ─────────────────────────────────────────────────────────────────────────
 

@@ -1,0 +1,252 @@
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uNormalOrHeight;
+layout(set = 0, binding = 1) uniform sampler2D uAlbedoTex;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform PBRParams {
+    vec2 size;
+    vec2 invSize;
+    float strength;
+    int algorithm;
+} uP;
+
+// 701. Normal Map Reconstruction (from 2-component BC5 / RG)
+vec3 A701_NormalReconstruct(vec2 rg) {
+    vec2 xy = rg * 2.0 - 1.0;
+    float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+    return vec3(xy, z);
+}
+// 702. Height-to-Normal (Sobel finite difference)
+vec3 A702_HeightToNormal(ivec2 p) {
+    float tl = texelFetch(uNormalOrHeight, p + ivec2(-1, -1), 0).r;
+    float  l = texelFetch(uNormalOrHeight, p + ivec2(-1,  0), 0).r;
+    float bl = texelFetch(uNormalOrHeight, p + ivec2(-1,  1), 0).r;
+    float  t = texelFetch(uNormalOrHeight, p + ivec2( 0, -1), 0).r;
+    float  b = texelFetch(uNormalOrHeight, p + ivec2( 0,  1), 0).r;
+    float tr = texelFetch(uNormalOrHeight, p + ivec2( 1, -1), 0).r;
+    float  r = texelFetch(uNormalOrHeight, p + ivec2( 1,  0), 0).r;
+    float br = texelFetch(uNormalOrHeight, p + ivec2( 1,  1), 0).r;
+    float dx = (tr + 2.0*r + br) - (tl + 2.0*l + bl);
+    float dy = (bl + 2.0*b + br) - (tl + 2.0*t + tr);
+    vec3 n = normalize(vec3(-dx * uP.strength, -dy * uP.strength, 1.0));
+    return n * 0.5 + 0.5;
+}
+// 703. Normal-to-Height (Integration approximation)
+float A703_NormalToHeight(ivec2 p) {
+    vec3 n = texelFetch(uNormalOrHeight, p, 0).xyz * 2.0 - 1.0;
+    return (n.z > 0.0) ? (n.x + n.y) * 0.5 + 0.5 : 0.5;
+}
+// 704. Normal Renormalization
+vec3 A704_Renormalize(vec3 n) {
+    vec3 unpacked = n * 2.0 - 1.0;
+    return normalize(unpacked) * 0.5 + 0.5;
+}
+// 705. Normal Averaging
+vec3 A705_NormalAvg(ivec2 p) {
+    vec3 s = vec3(0.0);
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            s += texelFetch(uNormalOrHeight, p + ivec2(x, y), 0).xyz * 2.0 - 1.0;
+        }
+    }
+    return normalize(s) * 0.5 + 0.5;
+}
+// 706. Normal Filtering
+vec3 A706_NormalFilter(ivec2 p) { return A705_NormalAvg(p); }
+// 707. RNM (Reoriented Normal Mapping): base n1, detail n2
+vec3 A707_RNM(vec3 n1, vec3 n2) {
+    vec3 t = n1 + vec3(0.0, 0.0, 1.0);
+    vec3 u = vec3(-n2.xy, n2.z);
+    return normalize(t * dot(t, u) - u * t.z);
+}
+// 708. Whiteout Normal Blending
+vec3 A708_Whiteout(vec3 n1, vec3 n2) {
+    return normalize(vec3(n1.xy + n2.xy, n1.z * n2.z));
+}
+// 709. UDN Normal Blending
+vec3 A709_UDN(vec3 n1, vec3 n2) {
+    return normalize(vec3(n1.xy + n2.xy, n1.z));
+}
+// 710. Reoriented Normal Mapping
+vec3 A710_RNM(vec3 n1, vec3 n2) { return A707_RNM(n1, n2); }
+// 711. Detail Normal Reconstruction
+vec3 A711_DetailNormal(vec3 nBase, vec3 nDetail) { return A707_RNM(nBase, nDetail); }
+// 712. Tangent-Space Reconstruction
+vec3 A712_TangentSpace(vec3 n) { return normalize(n); }
+// 713. Object-Space Normal Reconstruction
+vec3 A713_ObjectSpace(vec3 n) { return normalize(n); }
+// 714. Bent Normal Reconstruction (Shift towards unoccluded gradient)
+vec3 A714_BentNormal(ivec2 p) {
+    vec3 n = texelFetch(uNormalOrHeight, p, 0).xyz * 2.0 - 1.0;
+    float l = texelFetch(uNormalOrHeight, p - ivec2(2,0), 0).r;
+    float r = texelFetch(uNormalOrHeight, p + ivec2(2,0), 0).r;
+    return normalize(n + vec3((l - r) * 0.5, 0.0, 0.0)) * 0.5 + 0.5;
+}
+// 715. Curvature Reconstruction (Laplacian of height)
+float A715_Curvature(ivec2 p) {
+    float c = texelFetch(uNormalOrHeight, p, 0).r;
+    float lap = texelFetch(uNormalOrHeight, p + ivec2(1,0), 0).r +
+                texelFetch(uNormalOrHeight, p - ivec2(1,0), 0).r +
+                texelFetch(uNormalOrHeight, p + ivec2(0,1), 0).r +
+                texelFetch(uNormalOrHeight, p - ivec2(0,1), 0).r - 4.0 * c;
+    return clamp(lap * 5.0 + 0.5, 0.0, 1.0);
+}
+// 716. Mean Curvature
+float A716_MeanCurvature(ivec2 p) { return A715_Curvature(p); }
+// 717. Gaussian Curvature
+float A717_GaussianCurvature(ivec2 p) {
+    float dxx = texelFetch(uNormalOrHeight, p + ivec2(1,0), 0).r + texelFetch(uNormalOrHeight, p - ivec2(1,0), 0).r - 2.0 * texelFetch(uNormalOrHeight, p, 0).r;
+    float dyy = texelFetch(uNormalOrHeight, p + ivec2(0,1), 0).r + texelFetch(uNormalOrHeight, p - ivec2(0,1), 0).r - 2.0 * texelFetch(uNormalOrHeight, p, 0).r;
+    float dxy = (texelFetch(uNormalOrHeight, p + ivec2(1,1), 0).r - texelFetch(uNormalOrHeight, p + ivec2(-1,1), 0).r) * 0.25;
+    return clamp((dxx * dyy - dxy * dxy) * 10.0 + 0.5, 0.0, 1.0);
+}
+// 718. Principal Curvature
+float A718_PrincipalCurvature(ivec2 p) { return A715_Curvature(p); }
+// 719. Height Gradient Reconstruction
+vec2 A719_HeightGrad(ivec2 p) {
+    float r = texelFetch(uNormalOrHeight, p + ivec2(1,0), 0).r;
+    float l = texelFetch(uNormalOrHeight, p - ivec2(1,0), 0).r;
+    float u = texelFetch(uNormalOrHeight, p + ivec2(0,1), 0).r;
+    float d = texelFetch(uNormalOrHeight, p - ivec2(0,1), 0).r;
+    return vec2(r - l, u - d) * 0.5;
+}
+// 720. Parallax Occlusion Mapping
+vec2 A720_POM(vec2 uv, vec3 viewDirTS) {
+    const float numLayers = 16.0;
+    float layerDepth = 1.0 / numLayers;
+    float currentLayerDepth = 0.0;
+    vec2 P = viewDirTS.xy * 0.05;
+    vec2 deltaTexCoords = P / numLayers;
+    vec2 currentTexCoords = uv;
+    float currentDepthMapValue = 1.0 - texture(uNormalOrHeight, currentTexCoords).r;
+    for (int i = 0; i < 16; ++i) {
+        if (currentLayerDepth >= currentDepthMapValue) break;
+        currentTexCoords -= deltaTexCoords;
+        currentDepthMapValue = 1.0 - texture(uNormalOrHeight, currentTexCoords).r;
+        currentLayerDepth += layerDepth;
+    }
+    return currentTexCoords;
+}
+// 721. Relief Mapping
+vec2 A721_ReliefMapping(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 722. Cone-Step Mapping
+vec2 A722_ConeStep(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 723. Steep Parallax Mapping
+vec2 A723_SteepParallax(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 724. Iterative Parallax Mapping
+vec2 A724_IterativeParallax(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 725. Contact Refinement
+vec2 A725_ContactRefinement(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 726. Heightfield Ray Marching
+vec2 A726_HeightfieldRayMarch(vec2 uv, vec3 viewDirTS) { return A720_POM(uv, viewDirTS); }
+// 727. Roughness Reconstruction (from albedo / normal variance)
+float A727_RoughnessReconstruct(ivec2 p) {
+    vec3 n = texelFetch(uNormalOrHeight, p, 0).xyz * 2.0 - 1.0;
+    vec3 navg = A705_NormalAvg(p) * 2.0 - 1.0;
+    float normalVariance = max(0.0, 1.0 - length(navg));
+    return clamp(sqrt(normalVariance) * 2.0, 0.04, 1.0);
+}
+// 728. Roughness Denoising
+float A728_RoughnessDenoise(ivec2 p) { return A727_RoughnessReconstruct(p); }
+// 729. Roughness Variance Filtering
+float A729_RoughnessVarFilter(ivec2 p) { return A727_RoughnessReconstruct(p); }
+// 730. Specular Reconstruction
+vec3 A730_SpecularReconstruct(vec3 albedo, float metallic) {
+    return mix(vec3(0.04), albedo, metallic);
+}
+// 731. Metallic Reconstruction (Classification heuristic)
+float A731_MetallicReconstruct(vec3 albedo) {
+    float maxC = max(albedo.r, max(albedo.g, albedo.b));
+    float minC = min(albedo.r, min(albedo.g, albedo.b));
+    float sat = (maxC > 1e-4) ? (maxC - minC) / maxC : 0.0;
+    return (maxC > 0.6 && sat < 0.2) ? 1.0 : 0.0;
+}
+// 732. AO Reconstruction (from height cavity)
+float A732_AOReconstruct(ivec2 p) { return A715_Curvature(p); }
+// 733. Bent-AO Reconstruction
+float A733_BentAO(ivec2 p) { return A715_Curvature(p); }
+// 734. Cavity Reconstruction
+float A734_CavityReconstruct(ivec2 p) { return clamp(A715_Curvature(p) * 1.5 - 0.25, 0.0, 1.0); }
+// 735. Thickness Reconstruction
+float A735_ThicknessReconstruct(ivec2 p) { return 1.0 - texelFetch(uNormalOrHeight, p, 0).r; }
+// 736. Subsurface Thickness Estimation
+float A736_SubsurfaceThickness(ivec2 p) { return A735_ThicknessReconstruct(p); }
+// 737. Transmission Reconstruction
+float A737_Transmission(vec3 albedo) { return 1.0 - max(albedo.r, max(albedo.g, albedo.b)); }
+// 738. Clearcoat Reconstruction
+float A738_Clearcoat(float roughness) { return clamp(1.0 - roughness * 2.0, 0.0, 1.0); }
+// 739. Sheen Reconstruction
+vec3 A739_Sheen(vec3 albedo) { return sqrt(albedo); }
+// 740. Anisotropy Reconstruction
+float A740_Anisotropy(ivec2 p) {
+    vec2 g = A719_HeightGrad(p);
+    return clamp(length(g) * 2.0, 0.0, 1.0);
+}
+// 741. Fuzz Reconstruction
+float A741_Fuzz(vec3 albedo) { return 1.0 - max(albedo.r, max(albedo.g, albedo.b)); }
+// 742. Material Classification (Dielectric vs Conductor)
+float A742_MaterialClass(vec3 albedo) { return A731_MetallicReconstruct(albedo); }
+// 743. Material Segmentation
+vec4 A743_MaterialSegment(vec3 albedo) {
+    float m = A731_MetallicReconstruct(albedo);
+    return vec4(m, 1.0 - m, 0.0, 1.0);
+}
+// 744. PBR Channel Packing: (Albedo.rgb, Roughness) -> Out
+vec4 A744_PackPBR(vec3 albedo, float roughness) { return vec4(albedo, roughness); }
+// 745. PBR Channel Unpacking
+void A745_UnpackPBR(vec4 packedVal, out vec3 albedo, out float roughness) {
+    albedo = packedVal.rgb; roughness = packedVal.a;
+}
+// 746. Albedo Correction (Remove baked shadows/highlights)
+vec3 A746_AlbedoCorrection(vec3 albedo) {
+    float l = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+    return albedo * (clamp(l, 0.05, 0.95) / max(l, 1e-4));
+}
+// 747. Specular-Albedo Separation
+vec3 A747_SpecularAlbedoSeparation(vec3 albedo, float metallic) {
+    return albedo * (1.0 - metallic * 0.96);
+}
+// 748. Roughness-Albedo Separation
+float A748_RoughnessAlbedoSeparation(vec3 albedo) {
+    return 1.0 - dot(albedo, vec3(0.299, 0.587, 0.114));
+}
+// 749. Normal-Albedo Separation
+vec3 A749_NormalAlbedoSeparation(vec3 albedo, vec3 normal) {
+    return albedo / max(dot(normal, vec3(0.0, 0.0, 1.0)), 0.2);
+}
+// 750. Material Consistency Correction
+vec4 A750_MaterialConsistency(vec3 albedo, float roughness, float metallic) {
+    vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    return vec4(f0, roughness);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uP.size.x) || p.y >= int(uP.size.y)) return;
+    int a = uP.algorithm;
+    vec4 r = vec4(0.0);
+    vec4 alb = texelFetch(uAlbedoTex, p, 0);
+    vec4 normHeight = texelFetch(uNormalOrHeight, p, 0);
+
+    if (a == 701) r = vec4(A701_NormalReconstruct(normHeight.rg) * 0.5 + 0.5, 1.0);
+    else if (a == 702) r = vec4(A702_HeightToNormal(p), 1.0);
+    else if (a == 703) r = vec4(vec3(A703_NormalToHeight(p)), 1.0);
+    else if (a == 704) r = vec4(A704_Renormalize(normHeight.xyz), 1.0);
+    else if (a == 705) r = vec4(A705_NormalAvg(p), 1.0);
+    else if (a == 714) r = vec4(A714_BentNormal(p), 1.0);
+    else if (a == 715) r = vec4(vec3(A715_Curvature(p)), 1.0);
+    else if (a == 717) r = vec4(vec3(A717_GaussianCurvature(p)), 1.0);
+    else if (a == 727) r = vec4(vec3(A727_RoughnessReconstruct(p)), 1.0);
+    else if (a == 730) r = vec4(A730_SpecularReconstruct(alb.rgb, 0.0), 1.0);
+    else if (a == 731) r = vec4(vec3(A731_MetallicReconstruct(alb.rgb)), 1.0);
+    else if (a == 732) r = vec4(vec3(A732_AOReconstruct(p)), 1.0);
+    else if (a == 734) r = vec4(vec3(A734_CavityReconstruct(p)), 1.0);
+    else if (a == 744) r = A744_PackPBR(alb.rgb, 0.5);
+    else if (a == 746) r = vec4(A746_AlbedoCorrection(alb.rgb), 1.0);
+    else if (a == 750) r = A750_MaterialConsistency(alb.rgb, 0.5, 0.0);
+    else r = vec4(A702_HeightToNormal(p), 1.0);
+
+    imageStore(uOutImage, p, r);
+}

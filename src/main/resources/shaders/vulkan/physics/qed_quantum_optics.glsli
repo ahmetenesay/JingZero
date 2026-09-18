@@ -1,0 +1,312 @@
+// ============================================================================
+// JING ZERO: Quantum Electrodynamics (QED) & Continuous Spectrum Engine
+// Continuous Wavelengths spanning 0.001 nm (Gamma) to 10 km (VLF Radio)
+// ============================================================================
+
+#ifndef QED_QUANTUM_OPTICS_GLSLI
+#define QED_QUANTUM_OPTICS_GLSLI
+
+#define H_PLANCK_EV_S        4.135667696e-15  // Planck constant in eV*s
+#define HBAR_EV_S            6.582119569e-16  // Reduced Planck constant in eV*s
+#define C_LIGHT_M_S          299792458.0      // Speed of light in m/s
+#define HC_EV_NM             1239.841984      // h * c in eV * nm
+#define FINE_STRUCTURE_ALPHA 0.0072973525693  // Fine-structure constant alpha (1/137.036)
+#define ELECTRON_MASS_EV     510998.95        // Electron rest mass in eV/c^2
+#define COMPTON_LAMBDA_NM    0.0024263177     // Compton wavelength in nm
+#define SCHWINGER_CRIT_E_VM  1.32e18          // Schwinger critical electric field (V/m)
+#define SCHWINGER_CRIT_B_T   4.41e9           // Schwinger critical magnetic field (Tesla)
+#define PI_CONST             3.14159265358979323846
+#define TWO_PI_CONST         6.28318530717958647692
+
+// Continuous Spectral Bounds (in log10 of nanometers)
+// 0.001 nm (10^-3 nm = Gamma) -> log10 = -3.0
+// 10 km (10^4 m = 10^13 nm = VLF Radio) -> log10 = +13.0
+#define LOG10_LAMBDA_MIN     -3.0   // 0.001 nm (Ultra-hard Gamma)
+#define LOG10_LAMBDA_MAX     +13.0  // 10 km (VLF Radio)
+
+struct EMSpectrum {
+    float radio;
+    float microwave;
+    float infrared;
+    vec3  visible;
+    float ultraviolet;
+    float xray;
+    float gamma;
+};
+
+// Continuous Quantum Photon Wavepacket representation (40 bytes)
+struct ContinuousQuantumPhoton {
+    vec4  Stokes;            // S0: Total, S1: Lin H/V, S2: Lin +/-45 deg, S3: Helicity (+/-1 hbar) [offset 0..16]
+    float Log10WavelengthNm; // Log10 of wavelength in nm [-3.0 to +13.0] [offset 16..20]
+    float SpectralRadiance;  // Energy density at this exact wavelength (W / m^2 / nm) [offset 20..24]
+    float Phase;             // Quantum phase [0, 2pi] [offset 24..28]
+    float Coherence;         // Spatial coherence |g^(1)| [0.0 to 1.0] [offset 28..32]
+    float Bunching_g2;       // Temporal coherence g^(2)(0) [offset 32..36]
+    float TopologicalOAM;    // OAM charge (l * hbar) [offset 36..40]
+};
+
+// Full Quantum State of an Electromagnetic Photon Wavepacket
+struct QuantumPhotonState {
+    vec4  Stokes;         // S0: Total Intensity, S1: Lin Horiz/Vert, S2: Lin +/-45 deg, S3: Spin Helicity (+/-1 hbar)
+    float Phase;          // Quantum wave phase phi [0, 2pi]
+    float Wavelength;     // Dominant wavelength in nanometers (nm)
+    float Coherence;      // First-order spatial coherence degree |g^(1)|
+    float Bunching_g2;    // Second-order temporal coherence g^(2)(0)
+    float TopologicalOAM; // Orbital Angular Momentum topological charge
+    vec3  VelocityVector; // Relativistic source velocity beta = v/c
+};
+
+// Physical multi-spectral absorption properties for voxels (Exactly 40 bytes)
+struct BlockEMProperties {
+    vec3  visibleAbs;     // offset 0..12
+    float radioAbs;       // offset 12..16
+    float microwaveAbs;   // offset 16..20
+    float infraredAbs;    // offset 20..24
+    float ultravioletAbs; // offset 24..28
+    float xrayAbs;        // offset 28..32
+    float gammaAbs;       // offset 32..36
+    float padding1;       // offset 36..40 (Exactly 40 bytes)
+};
+
+// ----------------------------------------------------------------------------
+// CONTINUOUS WAVELENGTH & ENERGY CONVERSIONS (0.001 nm to 10 km)
+// ----------------------------------------------------------------------------
+float WavelengthToLog10(float lambdaNm)
+{
+    float clamped = clamp(lambdaNm, 0.001, 1.0e13);
+    return log(clamped) * 0.43429448190325182; // log10(x)
+}
+
+float Log10ToWavelength(float log10Lambda)
+{
+    float clamped = clamp(log10Lambda, LOG10_LAMBDA_MIN, LOG10_LAMBDA_MAX);
+    return pow(10.0, clamped);
+}
+
+// Computes exact single-photon energy: E = h * c / lambda (in eV)
+float ComputePhotonEnergy_eV(float log10Lambda)
+{
+    float lambdaNm = Log10ToWavelength(log10Lambda);
+    return float(HC_EV_NM) / max(1.0e-5, lambdaNm);
+}
+
+// Evaluates continuous absorption coefficient across any block spectrum
+float EvaluateContinuousAbsorption(BlockEMProperties props, float log10Lambda)
+{
+    // Continuous smooth interpolation across the EM bands:
+    // Gamma: log10 <= -1.0
+    // X-Ray: -1.0 to 1.0 (0.1nm - 10nm)
+    // UV: 1.0 to 2.58 (10nm - 380nm)
+    // Visible: 2.58 to 2.87 (380nm - 750nm)
+    // Infrared: 2.87 to 6.0 (750nm - 1mm)
+    // Microwave: 6.0 to 9.0 (1mm - 1m)
+    // Radio / VLF: 9.0 to 13.0 (1m - 10km)
+
+    if (log10Lambda < -1.0)
+    {
+        return props.gammaAbs;
+    }
+    else if (log10Lambda < 1.0)
+    {
+        float t = (log10Lambda - (-1.0)) / 2.0;
+        return mix(props.gammaAbs, props.xrayAbs, t);
+    }
+    else if (log10Lambda < 2.58)
+    {
+        float t = (log10Lambda - 1.0) / 1.58;
+        return mix(props.xrayAbs, props.ultravioletAbs, t);
+    }
+    else if (log10Lambda < 2.87)
+    {
+        // Visible RGB band
+        float avgVis = (props.visibleAbs.x + props.visibleAbs.y + props.visibleAbs.z) / 3.0;
+        float t = (log10Lambda - 2.58) / 0.29;
+        return mix(props.ultravioletAbs, avgVis, t);
+    }
+    else if (log10Lambda < 6.0)
+    {
+        float t = (log10Lambda - 2.87) / 3.13;
+        float avgVis = (props.visibleAbs.x + props.visibleAbs.y + props.visibleAbs.z) / 3.0;
+        return mix(avgVis, props.infraredAbs, t);
+    }
+    else if (log10Lambda < 9.0)
+    {
+        float t = (log10Lambda - 6.0) / 3.0;
+        return mix(props.infraredAbs, props.microwaveAbs, t);
+    }
+    else
+    {
+        float t = (log10Lambda - 9.0) / 4.0;
+        return mix(props.microwaveAbs, props.radioAbs, clamp(t, 0.0, 1.0));
+    }
+}
+
+EMSpectrum CreateSunSpectrum(float intensity)
+{
+    EMSpectrum s;
+    s.radio = 0.05 * intensity;
+    s.microwave = 0.1 * intensity;
+    s.infrared = 0.8 * intensity;
+    s.visible = vec3(1.5, 1.3, 1.0) * intensity;
+    s.ultraviolet = 0.3 * intensity;
+    s.xray = 0.01 * intensity;
+    s.gamma = 0.001 * intensity;
+    return s;
+}
+
+QuantumPhotonState CreateQuantumPhoton(vec3 dir, float wavelengthNm, float intensity, float g2Type, float oamCharge)
+{
+    QuantumPhotonState qp;
+    qp.Stokes = vec4(intensity, 0.0, 0.0, 0.0);
+    qp.Phase = 0.0;
+    qp.Wavelength = max(0.001, wavelengthNm);
+    qp.Coherence = (g2Type >= 1.9) ? 0.2 : 0.95;
+    qp.Bunching_g2 = g2Type;
+    qp.TopologicalOAM = oamCharge;
+    qp.VelocityVector = vec3(0.0);
+    return qp;
+}
+
+// ----------------------------------------------------------------------------
+// 1. QUANTUM VACUUM POLARIZATION & PHOTON-PHOTON SCATTERING (Heisenberg-Euler QED)
+// ----------------------------------------------------------------------------
+float ComputeHeisenbergEulerScattering(float photonEnergy1_eV, float photonEnergy2_eV, float collisionCosTheta)
+{
+    float energyRatio1 = photonEnergy1_eV / float(ELECTRON_MASS_EV);
+    float energyRatio2 = photonEnergy2_eV / float(ELECTRON_MASS_EV);
+    float sMandelstam = 2.0 * energyRatio1 * energyRatio2 * (1.0 - collisionCosTheta);
+    
+    float qedCoupling = (float(FINE_STRUCTURE_ALPHA) * float(FINE_STRUCTURE_ALPHA) * float(FINE_STRUCTURE_ALPHA) * float(FINE_STRUCTURE_ALPHA)) / (90.0 * float(PI_CONST));
+    float scatteringProb = qedCoupling * pow(max(0.0, sMandelstam), 3.0);
+    return clamp(scatteringProb, 0.0, 0.95);
+}
+
+// ----------------------------------------------------------------------------
+// 2. GROUP VELOCITY DISPERSION (GVD) & QUANTUM WAVEPACKET BROADENING
+// ----------------------------------------------------------------------------
+void ComputeQuantumWavepacketDispersion(inout float pulseWidthFemtoSec, inout float peakIntensity, float propagationDistMeters, float gvdBeta2)
+{
+    float t0 = pulseWidthFemtoSec * 1.0e-15;
+    float lDispersion = (t0 * t0) / max(1.0e-30, abs(gvdBeta2));
+    
+    float broadening = sqrt(1.0 + (propagationDistMeters / lDispersion) * (propagationDistMeters / lDispersion));
+    pulseWidthFemtoSec *= broadening;
+    peakIntensity /= max(1.0, broadening);
+}
+
+// ----------------------------------------------------------------------------
+// 3. SECOND-ORDER QUANTUM COHERENCE g^(2)(tau) & PHOTON BUNCHING (HBT EFFECT)
+// ----------------------------------------------------------------------------
+float ComputeHBTQuantumIntensityFluctuation(QuantumPhotonState qp, float timeDelayFs, float coherenceTimeFs)
+{
+    float g1 = exp(-float(PI_CONST) * (timeDelayFs * timeDelayFs) / max(1.0, coherenceTimeFs * coherenceTimeFs));
+    float g2Tau = 1.0 + (g1 * g1) * (qp.Bunching_g2 - 1.0);
+    return g2Tau;
+}
+
+// ----------------------------------------------------------------------------
+// 4. DICKE SUPERRADIANCE & STIMULATED COHERENT EMISSION (N^2 COHERENT BURST)
+// ----------------------------------------------------------------------------
+float ComputeDickeSuperradianceEmission(float excitedVoxelDensityN, float atomicDecayGamma0)
+{
+    float spontaneous = atomicDecayGamma0 * excitedVoxelDensityN;
+    float superradiant = (atomicDecayGamma0 * 0.25) * (excitedVoxelDensityN * excitedVoxelDensityN);
+    return spontaneous + superradiant;
+}
+
+// ----------------------------------------------------------------------------
+// 5. TOPOLOGICAL BERRY GEOMETRIC PHASE & OPTICAL VORTEX (SPIN-ORBIT INTERACTION)
+// ----------------------------------------------------------------------------
+void ComputePancharatnamBerryPhase(inout QuantumPhotonState qp, vec3 normalPrev, vec3 normalNext, vec3 rayDir)
+{
+    vec3 crossNorm = cross(normalPrev, normalNext);
+    float solidAngle = dot(rayDir, crossNorm) / max(0.001, 1.0 + dot(normalPrev, normalNext));
+    
+    float helicity = (qp.Stokes.x > 0.001) ? (qp.Stokes.w / qp.Stokes.x) : 0.0;
+    float deltaBerry = -helicity * solidAngle;
+    
+    qp.Phase = mod(qp.Phase + deltaBerry + float(TWO_PI_CONST), float(TWO_PI_CONST));
+    
+    if (abs(qp.TopologicalOAM) > 0.01)
+    {
+        float azimuthalAngle = atan(rayDir.y, rayDir.x);
+        qp.Phase = mod(qp.Phase + qp.TopologicalOAM * azimuthalAngle + float(TWO_PI_CONST), float(TWO_PI_CONST));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// 6. RELATIVISTIC QUANTUM DOPPLER & HEADLIGHT BEAMING (I ~ delta^4)
+// ----------------------------------------------------------------------------
+void ComputeRelativisticQuantumDoppler(inout float wavelengthNm, inout float intensity, vec3 rayDir, vec3 emitterBeta)
+{
+    float betaMag = length(emitterBeta);
+    if (betaMag < 0.001) return;
+    
+    float gammaLorentz = 1.0 / sqrt(max(0.0001, 1.0 - betaMag * betaMag));
+    float cosTheta = dot(normalize(emitterBeta), rayDir);
+    
+    float dopplerDelta = 1.0 / (gammaLorentz * (1.0 - betaMag * cosTheta));
+    wavelengthNm /= max(0.01, dopplerDelta);
+    
+    float beamingFactor = dopplerDelta * dopplerDelta * dopplerDelta * dopplerDelta;
+    intensity *= clamp(beamingFactor, 0.01, 100.0);
+}
+
+// ----------------------------------------------------------------------------
+// 7. SCHWINGER VACUUM BIREFRINGENCE IN INTENSE ELECTROMAGNETIC FIELDS
+// ----------------------------------------------------------------------------
+void ComputeSchwingerVacuumBirefringence(inout QuantumPhotonState qp, vec3 bFieldTesla, vec3 rayDir)
+{
+    float bMag = length(bFieldTesla);
+    if (bMag < 1000.0) return;
+    
+    float bRatio = bMag / float(SCHWINGER_CRIT_B_T);
+    vec3 bUnit = bFieldTesla / bMag;
+    float sinTheta2 = 1.0 - pow(dot(rayDir, bUnit), 2.0);
+    
+    float prefactor = (float(FINE_STRUCTURE_ALPHA) / (4.0 * float(PI_CONST))) * (bRatio * bRatio) * sinTheta2;
+    float deltaN = prefactor * ((14.0 / 45.0) - (8.0 / 45.0));
+    
+    float phaseRetardation = (float(TWO_PI_CONST) / (qp.Wavelength * 1.0e-9)) * deltaN * 1.0;
+    
+    float s2 = qp.Stokes.z * cos(phaseRetardation) - qp.Stokes.w * sin(phaseRetardation);
+    float s3 = qp.Stokes.z * sin(phaseRetardation) + qp.Stokes.w * cos(phaseRetardation);
+    qp.Stokes.z = s2;
+    qp.Stokes.w = s3;
+}
+
+// ----------------------------------------------------------------------------
+// 8. QUANTUM THIN-FILM INTERFERENCE & IRIDESCENCE
+// ----------------------------------------------------------------------------
+vec3 ComputeQuantumThinFilmInterference(float filmThicknessNm, float nFilm, float cosTheta, vec3 baseColor)
+{
+    const vec3 lambdaRGB = vec3(650.0, 532.0, 450.0);
+    float sinThetaT2 = (1.0 - cosTheta * cosTheta) / (nFilm * nFilm);
+    float cosThetaT = sqrt(max(0.0, 1.0 - sinThetaT2));
+    float opd = 2.0 * nFilm * filmThicknessNm * cosThetaT;
+
+    vec3 delta = (float(TWO_PI_CONST) * opd) / lambdaRGB + float(PI_CONST);
+    vec3 interference = 0.5 + 0.5 * cos(delta);
+
+    return mix(baseColor, baseColor * interference * 2.0, 0.85);
+}
+
+// ----------------------------------------------------------------------------
+// 9. COMPTON SCATTERING
+// ----------------------------------------------------------------------------
+void ComputeComptonScattering(inout float wavelengthNm, inout float photonEnergy, float scatterAngleCos)
+{
+    float deltaLambda = float(COMPTON_LAMBDA_NM) * (1.0 - scatterAngleCos);
+    photonEnergy *= max(0.05, 1.0 / (1.0 + (deltaLambda / max(0.0001, wavelengthNm))));
+    wavelengthNm += deltaLambda;
+}
+
+// ----------------------------------------------------------------------------
+// 10. STOKES SHIFT FLUORESCENCE
+// ----------------------------------------------------------------------------
+vec3 ComputeFluorescenceStokesShift(float uvAbsorbed, float quantumEfficiency, vec3 fluorColor)
+{
+    return uvAbsorbed * quantumEfficiency * fluorColor;
+}
+
+#endif // QED_QUANTUM_OPTICS_GLSLI

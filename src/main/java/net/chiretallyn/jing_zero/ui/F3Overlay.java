@@ -128,6 +128,8 @@ public class F3Overlay {
         }
 
         // 4. Composite 1:1 onto screen completely decoupled from Minecraft's GUI scale
+        guiGraphics.flush();
+
         PoseStack poseStack = guiGraphics.pose();
         poseStack.pushPose();
 
@@ -144,6 +146,10 @@ public class F3Overlay {
         // 2. Blit 100% transparent vector Skia HUD on top (gauges, metrics, graphs)
         guiGraphics.blit(OVERLAY_TEXTURE_ID, 0, 0, physW, physH, 0.0f, 0.0f, physW, physH, physW, physH);
 
+        guiGraphics.flush();
         poseStack.popPose();
+
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
+        RenderSystem.disableBlend();
     }
 }

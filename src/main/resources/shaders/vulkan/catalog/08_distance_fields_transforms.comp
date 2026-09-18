@@ -1,0 +1,262 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D uOutputImg;
+
+layout(push_constant) uniform DistPush {
+    int algorithm;
+    float paramStep;
+    float paramA;
+    float paramB;
+} uPush;
+
+// Signed distance functions
+float sdSegment(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+float sdBox(vec2 p, vec2 b) {
+    vec2 d = abs(p) - b;
+    return length(max(d, vec2(0.0))) + min(max(d.x, d.y), 0.0);
+}
+
+float sdRoundedBox(vec2 p, vec2 b, float r) {
+    return sdBox(p, b - vec2(r)) - r;
+}
+
+float sdCircle(vec2 p, float r) {
+    return length(p) - r;
+}
+
+float sdCapsule(vec2 p, vec2 a, vec2 b, float r) {
+    return sdSegment(p, a, b) - r;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uInputTex, 0);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    vec2 uv = (vec2(p) + 0.5) / vec2(size);
+    vec2 centeredUV = uv * 2.0 - 1.0;
+    int algo = uPush.algorithm;
+    float stepDist = uPush.paramStep <= 0.0 ? 1.0 : uPush.paramStep;
+
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 outColor = vec4(0.0, 0.0, 0.0, 1.0);
+
+    // 1. Exact 2D Euclidean Distance Transform (Window search approximation)
+    if (algo == 1) {
+        float minD = 1e6;
+        for (int y = -4; y <= 4; ++y) {
+            for (int x = -4; x <= 4; ++x) {
+                float val = texelFetch(uInputTex, p + ivec2(x, y), 0).r;
+                if (val > 0.5) {
+                    minD = min(minD, length(vec2(x, y)));
+                }
+            }
+        }
+        outColor = vec4(vec3(minD / 5.65), 1.0);
+    }
+    // 2. Manhattan / Taxicab Distance
+    else if (algo == 2) {
+        float minD = 1e6;
+        for (int y = -4; y <= 4; ++y) {
+            for (int x = -4; x <= 4; ++x) {
+                float val = texelFetch(uInputTex, p + ivec2(x, y), 0).r;
+                if (val > 0.5) {
+                    minD = min(minD, float(abs(x) + abs(y)));
+                }
+            }
+        }
+        outColor = vec4(vec3(minD / 8.0), 1.0);
+    }
+    // 3. Chebyshev Distance (Chessboard)
+    else if (algo == 3) {
+        float minD = 1e6;
+        for (int y = -4; y <= 4; ++y) {
+            for (int x = -4; x <= 4; ++x) {
+                float val = texelFetch(uInputTex, p + ivec2(x, y), 0).r;
+                if (val > 0.5) {
+                    minD = min(minD, float(max(abs(x), abs(y))));
+                }
+            }
+        }
+        outColor = vec4(vec3(minD / 4.0), 1.0);
+    }
+    // 4. Chamfer Distance (3-4 metric)
+    else if (algo == 4) {
+        float minD = 1e6;
+        for (int y = -3; y <= 3; ++y) {
+            for (int x = -3; x <= 3; ++x) {
+                float val = texelFetch(uInputTex, p + ivec2(x, y), 0).r;
+                if (val > 0.5) {
+                    int ax = abs(x), ay = abs(y);
+                    float d = float(min(ax, ay)) * 4.0 + float(abs(ax - ay)) * 3.0;
+                    minD = min(minD, d);
+                }
+            }
+        }
+        outColor = vec4(vec3(minD / 20.0), 1.0);
+    }
+    // 5. Signed Distance Field (SDF) from binary mask
+    else if (algo == 5) {
+        float minInside = 1e6, minOutside = 1e6;
+        for (int y = -3; y <= 3; ++y) {
+            for (int x = -3; x <= 3; ++x) {
+                float val = texelFetch(uInputTex, p + ivec2(x, y), 0).r;
+                float d = length(vec2(x, y));
+                if (val > 0.5) minInside = min(minInside, d);
+                else minOutside = min(minOutside, d);
+            }
+        }
+        float sdf = (c.r > 0.5) ? minOutside : -minInside;
+        outColor = vec4(vec3(sdf * 0.15 + 0.5), 1.0);
+    }
+    // 6. Multi-channel Signed Distance Field (MSDF Emulation)
+    else if (algo == 6) {
+        float rD = length(vec2(p % 8) - 4.0) - 2.0;
+        float gD = length(vec2((p + ivec2(2,0)) % 8) - 4.0) - 2.0;
+        float bD = length(vec2((p + ivec2(0,2)) % 8) - 4.0) - 2.0;
+        outColor = vec4(saturate(vec3(rD, gD, bD) * 0.2 + 0.5), 1.0);
+    }
+    // 7. Jump Flooding Algorithm (JFA Init)
+    else if (algo == 7) {
+        if (c.r > 0.5) {
+            outColor = vec4(vec2(p) / vec2(size), 0.0, 1.0);
+        } else {
+            outColor = vec4(-1.0, -1.0, 0.0, 1.0);
+        }
+    }
+    // 8. Jump Flooding Algorithm (JFA Step)
+    else if (algo == 8) {
+        int step = int(stepDist);
+        vec2 bestSeed = c.xy;
+        float bestDist = (bestSeed.x >= 0.0) ? distance(vec2(p), bestSeed * vec2(size)) : 1e6;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                if (x == 0 && y == 0) continue;
+                ivec2 q = p + ivec2(x, y) * step;
+                vec2 seed = texelFetch(uInputTex, q, 0).xy;
+                if (seed.x >= 0.0) {
+                    float d = distance(vec2(p), seed * vec2(size));
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestSeed = seed;
+                    }
+                }
+            }
+        }
+        outColor = vec4(bestSeed, 0.0, 1.0);
+    }
+    // 9. Voronoi Diagram via Distance Field
+    else if (algo == 9) {
+        vec2 g = floor(uv * 10.0);
+        vec2 f = fract(uv * 10.0);
+        float mDist = 1.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec2 lattice = vec2(x, y);
+                vec2 offset = fract(sin(vec2(dot(g + lattice, vec2(127.1, 311.7)),
+                                            dot(g + lattice, vec2(269.5, 183.3)))) * 43758.5453);
+                float d = distance(lattice + offset, f);
+                mDist = min(mDist, d);
+            }
+        }
+        outColor = vec4(vec3(mDist), 1.0);
+    }
+    // 10. Delaunay-Dual Distance Field
+    else if (algo == 10) {
+        vec2 g = floor(uv * 10.0);
+        vec2 f = fract(uv * 10.0);
+        float d1 = 1.0, d2 = 1.0;
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                vec2 offset = fract(sin(vec2(dot(g + vec2(x,y), vec2(127.1, 311.7)),
+                                            dot(g + vec2(x,y), vec2(269.5, 183.3)))) * 43758.5453);
+                float d = distance(vec2(x, y) + offset, f);
+                if (d < d1) { d2 = d1; d1 = d; }
+                else if (d < d2) { d2 = d; }
+            }
+        }
+        outColor = vec4(vec3(d2 - d1), 1.0);
+    }
+    // 11. Centroidal Voronoi Relaxation Step
+    else if (algo == 11) {
+        vec2 meanSeed = uv;
+        float count = 0.0;
+        for (int y = -2; y <= 2; ++y) {
+            for (int x = -2; x <= 2; ++x) {
+                vec2 seed = texelFetch(uInputTex, p + ivec2(x, y), 0).xy;
+                if (seed.x >= 0.0) { meanSeed += seed; count += 1.0; }
+            }
+        }
+        outColor = vec4(meanSeed / max(count, 1.0), 0.0, 1.0);
+    }
+    // 12. Medial Axis Transform approximation
+    else if (algo == 12) {
+        float dC = c.r;
+        float dX = abs(texelFetch(uInputTex, p + ivec2(1,0), 0).r - texelFetch(uInputTex, p - ivec2(1,0), 0).r);
+        float dY = abs(texelFetch(uInputTex, p + ivec2(0,1), 0).r - texelFetch(uInputTex, p - ivec2(0,1), 0).r);
+        float mat = (length(vec2(dX, dY)) > 0.8) ? dC : 0.0;
+        outColor = vec4(vec3(mat), 1.0);
+    }
+    // 13. Skeleton Distance Map
+    else if (algo == 13) {
+        float lap = abs(texelFetch(uInputTex, p + ivec2(1,0), 0).r + texelFetch(uInputTex, p - ivec2(1,0), 0).r +
+                        texelFetch(uInputTex, p + ivec2(0,1), 0).r + texelFetch(uInputTex, p - ivec2(0,1), 0).r - 4.0 * c.r);
+        outColor = vec4(vec3(lap * c.r * 5.0), 1.0);
+    }
+    // 14. Radial Basis Function (RBF) Distance Field
+    else if (algo == 14) {
+        float rbf = exp(-distance(centeredUV, vec2(0.0)) * 3.0) +
+                    0.5 * exp(-distance(centeredUV, vec2(0.4, 0.4)) * 5.0);
+        outColor = vec4(vec3(rbf), 1.0);
+    }
+    // 15. Segment / Line SDF
+    else if (algo == 15) {
+        float d = sdSegment(centeredUV, vec2(-0.5, -0.3), vec2(0.5, 0.3));
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.05, d)), 1.0);
+    }
+    // 16. Box / Rectangle SDF
+    else if (algo == 16) {
+        float d = sdBox(centeredUV, vec2(0.6, 0.4));
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.02, d)), 1.0);
+    }
+    // 17. Circle / Capsule SDF
+    else if (algo == 17) {
+        float d = sdCapsule(centeredUV, vec2(-0.4, 0.0), vec2(0.4, 0.0), 0.2);
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.02, d)), 1.0);
+    }
+    // 18. Rounded Box SDF
+    else if (algo == 18) {
+        float d = sdRoundedBox(centeredUV, vec2(0.5, 0.5), 0.15);
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.02, d)), 1.0);
+    }
+    // 19. Ellipse SDF
+    else if (algo == 19) {
+        vec2 ab = vec2(0.6, 0.3);
+        vec2 k = centeredUV / ab;
+        float d = (length(k) - 1.0) * min(ab.x, ab.y);
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.02, d)), 1.0);
+    }
+    // 20. Bézier Curve Distance Field (Quadratic)
+    else if (algo == 20) {
+        vec2 a = vec2(-0.6, -0.4), b = vec2(0.0, 0.6), cPt = vec2(0.6, -0.4);
+        float minD = 1e6;
+        for (int i = 0; i <= 20; ++i) {
+            float t = float(i) / 20.0;
+            vec2 pt = (1.0-t)*(1.0-t)*a + 2.0*(1.0-t)*t*b + t*t*cPt;
+            minD = min(minD, distance(centeredUV, pt));
+        }
+        outColor = vec4(vec3(1.0 - smoothstep(0.0, 0.03, minD)), 1.0);
+    }
+
+    imageStore(uOutputImg, p, outColor);
+}

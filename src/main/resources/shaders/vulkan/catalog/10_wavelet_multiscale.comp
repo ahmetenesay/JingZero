@@ -1,0 +1,180 @@
+#version 460 core
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D uOutputImg;
+
+layout(push_constant) uniform WaveletPush {
+    int algorithm;
+    float threshold;
+    float paramA;
+    float paramB;
+} uPush;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(uInputTex, 0);
+    if (p.x >= size.x || p.y >= size.y) return;
+
+    int algo = uPush.algorithm;
+    float th = uPush.threshold <= 0.0 ? 0.05 : uPush.threshold;
+
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 px = texelFetch(uInputTex, p + ivec2(1, 0), 0);
+    vec4 py = texelFetch(uInputTex, p + ivec2(0, 1), 0);
+    vec4 pxy = texelFetch(uInputTex, p + ivec2(1, 1), 0);
+
+    vec4 outColor = c;
+
+    // 1. 2D Haar Wavelet Decomposition (LL, LH, HL, HH subbands)
+    if (algo == 1) {
+        vec4 a = c, b = px, c2 = py, d = pxy;
+        vec4 ll = (a + b + c2 + d) * 0.25;
+        vec4 lh = (a - b + c2 - d) * 0.25;
+        vec4 hl = (a + b - c2 - d) * 0.25;
+        vec4 hh = (a - b - c2 + d) * 0.25;
+        outColor = vec4(ll.r, lh.r * 2.0 + 0.5, hl.r * 2.0 + 0.5, 1.0);
+    }
+    // 2. 2D Haar Wavelet Reconstruction
+    else if (algo == 2) {
+        float ll = c.r, lh = c.g - 0.5, hl = c.b - 0.5, hh = 0.0;
+        float rec = ll + lh + hl + hh;
+        outColor = vec4(vec3(rec), 1.0);
+    }
+    // 3. Daubechies 4 (Db4) Wavelet Step
+    else if (algo == 3) {
+        const float h0 = 0.4829629131445341;
+        const float h1 = 0.8365163037378077;
+        const float h2 = 0.2241438680420134;
+        const float h3 = -0.1294095225512603;
+        vec4 s0 = texelFetch(uInputTex, p - ivec2(1,0), 0);
+        vec4 s1 = c;
+        vec4 s2 = px;
+        vec4 s3 = texelFetch(uInputTex, p + ivec2(2,0), 0);
+        vec4 db4Low = s0 * h0 + s1 * h1 + s2 * h2 + s3 * h3;
+        outColor = db4Low;
+    }
+    // 4. 5/3 LeGall Biorthogonal Wavelet Transform (Lossless JPEG2000)
+    else if (algo == 4) {
+        vec4 prev = texelFetch(uInputTex, p - ivec2(1,0), 0);
+        vec4 next = px;
+        vec4 high = c - (prev + next) * 0.5;
+        outColor = high * 2.0 + 0.5;
+    }
+    // 5. 9/7 CDF Biorthogonal Wavelet Transform (Lossy JPEG2000 step)
+    else if (algo == 5) {
+        vec4 prev = texelFetch(uInputTex, p - ivec2(1,0), 0);
+        vec4 next = px;
+        const float alpha = -1.586134342;
+        vec4 d = c + (prev + next) * alpha;
+        outColor = d * 0.5 + 0.5;
+    }
+    // 6. Stationary Wavelet Transform (SWT - undecimated step)
+    else if (algo == 6) {
+        vec4 low = (c + px) * 0.5;
+        vec4 high = (c - px) * 0.5;
+        outColor = vec4(low.r, high.r * 2.0 + 0.5, 0.0, 1.0);
+    }
+    // 7. Dual-Tree Complex Wavelet Transform (DTCWT Step)
+    else if (algo == 7) {
+        vec4 tree1 = (c + px) * 0.5;
+        vec4 tree2 = (c - px) * 0.5;
+        float mag = length(vec2(tree1.r, tree2.r));
+        outColor = vec4(vec3(mag), 1.0);
+    }
+    // 8. Laplacian Pyramid Construction
+    else if (algo == 8) {
+        vec4 blur = (px + texelFetch(uInputTex, p - ivec2(1,0), 0) + py + texelFetch(uInputTex, p - ivec2(0,1), 0) + 4.0*c) * 0.125;
+        vec4 lap = c - blur;
+        outColor = lap * 2.0 + 0.5;
+    }
+    // 9. Laplacian Pyramid Reconstruction
+    else if (algo == 9) {
+        vec4 lap = (c - 0.5) * 0.5;
+        vec4 base = texelFetch(uInputTex, p / 2, 0);
+        outColor = base + lap;
+    }
+    // 10. Gaussian Pyramid Downsample (5x5 Binomial)
+    else if (algo == 10) {
+        ivec2 base = (p / 2) * 2;
+        vec4 sum = vec4(0.0);
+        for (int y = -1; y <= 1; ++y) {
+            for (int x = -1; x <= 1; ++x) {
+                sum += texelFetch(uInputTex, base + ivec2(x, y), 0);
+            }
+        }
+        outColor = sum / 9.0;
+    }
+    // 11. Gaussian Pyramid Upsample (Bilinear expansion)
+    else if (algo == 11) {
+        vec2 uv = vec2(p) / vec2(size);
+        outColor = texture(uInputTex, uv);
+    }
+    // 12. Steerable Pyramid Decomposition (Orientation bandpass)
+    else if (algo == 12) {
+        vec4 gx = px - texelFetch(uInputTex, p - ivec2(1,0), 0);
+        vec4 gy = py - texelFetch(uInputTex, p - ivec2(0,1), 0);
+        float theta = PI * 0.25;
+        vec4 steer = gx * cos(theta) + gy * sin(theta);
+        outColor = steer * 2.0 + 0.5;
+    }
+    // 13. Curvelet Transform Step (Directional wedge emulation)
+    else if (algo == 13) {
+        vec4 gx = px - texelFetch(uInputTex, p - ivec2(1,0), 0);
+        vec4 gy = py - texelFetch(uInputTex, p - ivec2(0,1), 0);
+        float curve = dot(gx.rgb, gy.rgb);
+        outColor = vec4(vec3(curve * 5.0 + 0.5), 1.0);
+    }
+    // 14. Contourlet Transform Step
+    else if (algo == 14) {
+        vec4 lap = c - (px + py) * 0.5;
+        float dir = dot(lap.rgb, vec3(0.5, 0.5, 0.0));
+        outColor = vec4(vec3(dir * 2.0 + 0.5), 1.0);
+    }
+    // 15. Wavelet Hard Thresholding
+    else if (algo == 15) {
+        vec4 detail = c - 0.5;
+        vec4 filtered = vec4(
+            abs(detail.r) > th ? detail.r : 0.0,
+            abs(detail.g) > th ? detail.g : 0.0,
+            abs(detail.b) > th ? detail.b : 0.0,
+            c.a
+        );
+        outColor = filtered + 0.5;
+    }
+    // 16. Wavelet Soft Thresholding
+    else if (algo == 16) {
+        vec4 detail = c - 0.5;
+        vec4 filtered = sign(detail) * max(vec4(0.0), abs(detail) - th);
+        outColor = filtered + 0.5;
+    }
+    // 17. Wavelet Garrote Thresholding (Non-negative garrote)
+    else if (algo == 17) {
+        vec4 detail = c - 0.5;
+        vec4 garrote = detail - (th * th) / max(detail, vec4(EPSILON));
+        outColor = garrote + 0.5;
+    }
+    // 18. Multiscale Detail Fusion
+    else if (algo == 18) {
+        vec4 coarse = (px + texelFetch(uInputTex, p - ivec2(1,0), 0) + py + texelFetch(uInputTex, p - ivec2(0,1), 0)) * 0.25;
+        vec4 fine = c - coarse;
+        outColor = coarse + fine * 1.5;
+    }
+    // 19. Wavelet Edge Enhancement
+    else if (algo == 19) {
+        vec4 detail = c - (px + py) * 0.5;
+        outColor = c + detail * 2.0;
+    }
+    // 20. Wavelet Contrast Equalization
+    else if (algo == 20) {
+        vec4 coarse = (px + texelFetch(uInputTex, p - ivec2(1,0), 0) + py + texelFetch(uInputTex, p - ivec2(0,1), 0)) * 0.25;
+        vec4 detail = c - coarse;
+        float gain = 1.0 / (length(detail.rgb) + 0.1);
+        outColor = coarse + detail * clamp(gain, 0.5, 2.5);
+    }
+
+    imageStore(uOutputImg, p, saturate(outColor));
+}

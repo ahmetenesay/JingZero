@@ -1,0 +1,59 @@
+// ============================================================================
+// JingZero Vulkan 1.4 Architecture — Core Math & Catalog Definitions
+// ============================================================================
+#ifndef JZ_COMMON_MATH_GLSL
+#define JZ_COMMON_MATH_GLSL
+
+#define PI          3.14159265358979323846
+#define TWO_PI      6.28318530717958647692
+#define HALF_PI     1.57079632679489661923
+#define INV_PI      0.31830988618379067154
+#define INV_TWO_PI  0.15915494309189533577
+#define EPSILON     1e-6
+
+// Standard Luminance Weights (Rec. 709 / sRGB)
+const vec3 LUMA_REC709 = vec3(0.2126, 0.7152, 0.0722);
+
+// Standard Luminance Weights (Rec. 2020 / HDR)
+const vec3 LUMA_REC2020 = vec3(0.2627, 0.6780, 0.0593);
+
+float rgbToLuma(vec3 rgb) {
+    return dot(rgb, LUMA_REC709);
+}
+
+float saturate(float x) {
+    return clamp(x, 0.0, 1.0);
+}
+
+vec2 saturate(vec2 x) {
+    return clamp(x, vec2(0.0), vec2(1.0));
+}
+
+vec3 saturate(vec3 x) {
+    return clamp(x, vec3(0.0), vec3(1.0));
+}
+
+vec4 saturate(vec4 x) {
+    return clamp(x, vec4(0.0), vec4(1.0));
+}
+
+// Common PBR Material Surface Definition
+struct PbrMaterial {
+    vec3 albedo;
+    float roughness;
+    float metallic;
+    float normalAO;
+    vec3 normal;
+    vec3 emissive;
+    float specular;
+};
+
+// Common Ray Definition for HWRT & Compute Traversals
+struct Ray {
+    vec3 origin;
+    vec3 direction;
+    float tMin;
+    float tMax;
+};
+
+#endif // JZ_COMMON_MATH_GLSL

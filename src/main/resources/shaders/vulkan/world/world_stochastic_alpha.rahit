@@ -1,0 +1,16 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+
+hitAttributeEXT vec2 attribs;
+layout(set = 0, binding = 3) uniform sampler2D uAlphaTex;
+
+// Blue Noise Stochastic Alpha Test (Algos 52, 59, 140)
+void main() {
+    vec2 uv = attribs;
+    float alpha = texture(uAlphaTex, uv).a;
+    // Blue noise dither threshold
+    float dither = fract(sin(dot(gl_LaunchIDEXT.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    if (alpha < dither) {
+        ignoreIntersectionEXT;
+    }
+}

@@ -1,0 +1,157 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : enable
+
+#include "qed_quantum_optics.glsli"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// Set 0, Binding 0: Spectral Absorption Data indexed by Block ID (40 bytes each)
+layout(std430, set = 0, binding = 0) readonly buffer BlockSpectralBuffer {
+    BlockEMProperties blockData[];
+};
+
+// Set 0, Binding 1: Voxel Absorbed Energy Buffer (atomic uints representing milliJoules)
+layout(std430, set = 0, binding = 1) buffer VoxelEnergyBuffer {
+    uint absorbedEnergy[];
+};
+
+// Set 0, Binding 2: Voxel Grid Data (packed block types)
+layout(std430, set = 0, binding = 2) readonly buffer VoxelWorldBuffer {
+    uint worldVoxels[];
+};
+
+// Set 0, Binding 3: Simulation & Camera Parameters
+layout(std140, set = 0, binding = 3) uniform QedParams {
+    vec4 sunDirectionAndIntensity; // xyz = dir, w = intensity
+    vec4 cameraPosAndMaxDist;      // xyz = origin, w = maxDist
+    uvec4 worldDimensions;         // x = sizeX (512), y = sizeY (753), z = sizeZ (512), w = maxSteps
+    vec4 magneticFieldAndPulse;    // xyz = B-field (Tesla), w = pulseWidthFs
+} qedUniforms;
+
+uint SampleWorld(ivec3 pos)
+{
+    if (pos.x < 0 || pos.x >= int(qedUniforms.worldDimensions.x) ||
+        pos.y < 0 || pos.y >= int(qedUniforms.worldDimensions.y) ||
+        pos.z < 0 || pos.z >= int(qedUniforms.worldDimensions.z))
+    {
+        return 0u;
+    }
+    uint idx = uint(pos.x) +
+               uint(pos.y) * qedUniforms.worldDimensions.x +
+               uint(pos.z) * qedUniforms.worldDimensions.x * qedUniforms.worldDimensions.y;
+    return worldVoxels[idx];
+}
+
+void AttenuateAndDeposit(inout EMSpectrum wave, BlockEMProperties props, float distance, uint voxelIndex)
+{
+    float rAtt = exp(-props.radioAbs * distance);
+    float mAtt = exp(-props.microwaveAbs * distance);
+    float iAtt = exp(-props.infraredAbs * distance);
+    float uAtt = exp(-props.ultravioletAbs * distance);
+    float xAtt = exp(-props.xrayAbs * distance);
+    float gAtt = exp(-props.gammaAbs * distance);
+    vec3  vAtt = exp(-props.visibleAbs * distance);
+    
+    float absorbed = 0.0;
+    absorbed += wave.radio * (1.0 - rAtt);
+    absorbed += wave.microwave * (1.0 - mAtt);
+    absorbed += wave.infrared * (1.0 - iAtt);
+    
+    float uvAbsorbed = wave.ultraviolet * (1.0 - uAtt);
+    float xrayAbsorbed = wave.xray * (1.0 - xAtt);
+    float gammaAbsorbed = wave.gamma * (1.0 - gAtt);
+
+    absorbed += uvAbsorbed;
+    absorbed += xrayAbsorbed;
+    absorbed += gammaAbsorbed;
+    
+    if (uvAbsorbed > 0.01)
+    {
+        wave.visible += ComputeFluorescenceStokesShift(uvAbsorbed, 0.35, vec3(0.2, 0.8, 1.0));
+    }
+
+    if (gammaAbsorbed > 0.01)
+    {
+        float gammaEnergy = gammaAbsorbed;
+        float gammaWavelength = 0.001;
+        ComputeComptonScattering(gammaWavelength, gammaEnergy, 0.707);
+        wave.xray += gammaEnergy * 0.4;
+    }
+
+    if (absorbed > 0.001)
+    {
+        atomicAdd(absorbedEnergy[voxelIndex], uint(absorbed * 1000.0));
+    }
+    
+    wave.radio *= rAtt;
+    wave.microwave *= mAtt;
+    wave.infrared *= iAtt;
+    wave.ultraviolet *= uAtt;
+    wave.xray *= xAtt;
+    wave.gamma *= gAtt;
+    wave.visible *= vAtt;
+}
+
+void TraceEMPhysics(vec3 origin, vec3 dir, float maxDist, float intensity)
+{
+    EMSpectrum wave = CreateSunSpectrum(intensity);
+    
+    ivec3 mapPos = ivec3(floor(origin));
+    vec3 tDelta = abs(vec3(1.0) / max(abs(dir), vec3(1.0e-7)));
+    vec3 stepDir = sign(dir);
+    vec3 isPositive = stepDir * 0.5 + 0.5;
+    vec3 tMax = mix(origin - vec3(mapPos), vec3(mapPos) + 1.0 - origin, isPositive) * tDelta;
+    
+    float currentT = 0.0;
+    uint maxSteps = min(qedUniforms.worldDimensions.w, 256u);
+    
+    for (uint i = 0u; i < maxSteps; i++)
+    {
+        if (tMax.x < tMax.y)
+        {
+            if (tMax.x < tMax.z) { currentT = tMax.x; mapPos.x += int(stepDir.x); tMax.x += tDelta.x; }
+            else                 { currentT = tMax.z; mapPos.z += int(stepDir.z); tMax.z += tDelta.z; }
+        }
+        else
+        {
+            if (tMax.y < tMax.z) { currentT = tMax.y; mapPos.y += int(stepDir.y); tMax.y += tDelta.y; }
+            else                 { currentT = tMax.z; mapPos.z += int(stepDir.z); tMax.z += tDelta.z; }
+        }
+        
+        if (currentT > maxDist) break;
+        if (mapPos.x < 0 || mapPos.x >= int(qedUniforms.worldDimensions.x) ||
+            mapPos.y < 0 || mapPos.y >= int(qedUniforms.worldDimensions.y) ||
+            mapPos.z < 0 || mapPos.z >= int(qedUniforms.worldDimensions.z))
+            break;
+            
+        uint rawVal = SampleWorld(mapPos);
+        if (rawVal != 0u)
+        {
+            uint blockType = rawVal & 255u;
+            BlockEMProperties props = blockData[blockType];
+            uint voxelIndex = uint(mapPos.x) +
+                              uint(mapPos.y) * qedUniforms.worldDimensions.x +
+                              uint(mapPos.z) * qedUniforms.worldDimensions.x * qedUniforms.worldDimensions.y;
+            
+            AttenuateAndDeposit(wave, props, 1.0, voxelIndex);
+            
+            if (wave.radio < 0.001 && wave.xray < 0.001 && wave.gamma < 0.001 && wave.microwave < 0.001)
+                break;
+        }
+    }
+}
+
+void main()
+{
+    uvec2 pixelCoord = gl_GlobalInvocationID.xy;
+    if (pixelCoord.x >= qedUniforms.worldDimensions.x || pixelCoord.y >= qedUniforms.worldDimensions.z)
+        return;
+
+    // Launch downward/diagonal sun rays across the top of the voxel column
+    vec3 rayOrigin = vec3(float(pixelCoord.x) + 0.5, float(qedUniforms.worldDimensions.y) - 1.0, float(pixelCoord.y) + 0.5);
+    vec3 rayDir = normalize(qedUniforms.sunDirectionAndIntensity.xyz);
+    float intensity = qedUniforms.sunDirectionAndIntensity.w;
+    float maxDist = qedUniforms.cameraPosAndMaxDist.w;
+
+    TraceEMPhysics(rayOrigin, rayDir, maxDist, intensity);
+}

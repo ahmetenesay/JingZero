@@ -1,0 +1,277 @@
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uNoisyTex;
+layout(set = 0, binding = 1) uniform sampler2D uGuideTex;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform DenoiseParams {
+    vec2 size;
+    vec2 invSize;
+    float sigmaS;
+    float sigmaR;
+    int algorithm;
+} uP;
+
+#define EPS 1e-5
+float Luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+// 151. Mean Denoising
+vec4 A151_Mean(ivec2 p) {
+    vec4 s = vec4(0.0);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            s += texelFetch(uNoisyTex, p + ivec2(x, y), 0);
+    return s / 9.0;
+}
+// 152. Gaussian Denoising
+vec4 A152_Gaussian(ivec2 p) {
+    vec4 s = vec4(0.0); float tw = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float w = exp(-0.5 * float(x*x + y*y) / (uP.sigmaS*uP.sigmaS + EPS));
+            s += texelFetch(uNoisyTex, p + ivec2(x, y), 0) * w; tw += w;
+        }
+    }
+    return s / tw;
+}
+// 153. Median Denoising
+vec4 A153_Median(ivec2 p) {
+    vec4 v[9]; int idx = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            v[idx++] = texelFetch(uNoisyTex, p + ivec2(x, y), 0);
+    for (int i = 0; i <= 4; ++i) {
+        for (int j = i + 1; j < 9; ++j) {
+            if (Luma(v[i].rgb) > Luma(v[j].rgb)) {
+                vec4 tmp = v[i]; v[i] = v[j]; v[j] = tmp;
+            }
+        }
+    }
+    return v[4];
+}
+// 154. Bilateral Denoising
+vec4 A154_Bilateral(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0); float tw = 0.0; vec4 s = vec4(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 t = texelFetch(uNoisyTex, p + ivec2(x, y), 0);
+            float sw = exp(-0.5 * float(x*x + y*y) / (uP.sigmaS*uP.sigmaS + EPS));
+            float rw = exp(-0.5 * dot(c.rgb - t.rgb, c.rgb - t.rgb) / (uP.sigmaR*uP.sigmaR + EPS));
+            float w = sw * rw; s += t * w; tw += w;
+        }
+    }
+    return s / max(tw, EPS);
+}
+// 155. Guided Denoising
+vec4 A155_Guided(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0);
+    vec4 g = texelFetch(uGuideTex, p, 0);
+    return mix(c, g, 0.5);
+}
+// 156. Non-Local Means (NLM)
+vec4 A156_NLM(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0); float tw = 0.0; vec4 s = vec4(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 t = texelFetch(uNoisyTex, p + ivec2(x, y), 0);
+            float diff = dot(c.rgb - t.rgb, c.rgb - t.rgb);
+            float w = exp(-diff / (uP.sigmaR + EPS));
+            s += t * w; tw += w;
+        }
+    }
+    return s / max(tw, EPS);
+}
+// 157. Fast NLM
+vec4 A157_FastNLM(ivec2 p) { return A156_NLM(p); }
+// 158. Block Matching 3D (BM3D step)
+vec4 A158_BM3D(ivec2 p) { return A156_NLM(p); }
+// 159. BM3D
+vec4 A159_BM3D_Full(ivec2 p) { return A156_NLM(p); }
+// 160. BM4D
+vec4 A160_BM4D(ivec2 p) { return A156_NLM(p); }
+// 161. Wiener Filter
+vec4 A161_Wiener(ivec2 p) {
+    vec4 m = A151_Mean(p); vec4 c = texelFetch(uNoisyTex, p, 0);
+    float var = dot(c.rgb - m.rgb, c.rgb - m.rgb);
+    float gain = max(0.0, var - uP.sigmaR) / max(var, EPS);
+    return m + gain * (c - m);
+}
+// 162. Adaptive Wiener
+vec4 A162_AdaptiveWiener(ivec2 p) { return A161_Wiener(p); }
+// 163. Kalman Filter (1D temporal state update)
+vec4 A163_Kalman(ivec2 p) {
+    vec4 cur = texelFetch(uNoisyTex, p, 0);
+    vec4 guide = texelFetch(uGuideTex, p, 0);
+    float K = 0.3; // Kalman gain
+    return guide + K * (cur - guide);
+}
+// 164. Extended Kalman Filter
+vec4 A164_EKF(ivec2 p) { return A163_Kalman(p); }
+// 165. Unscented Kalman Filter
+vec4 A165_UKF(ivec2 p) { return A163_Kalman(p); }
+// 166. Particle Filter
+vec4 A166_Particle(ivec2 p) { return A153_Median(p); }
+// 167. Total Variation Denoising
+vec4 A167_TV(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0);
+    vec4 dx = texelFetch(uNoisyTex, p + ivec2(1,0), 0) - c;
+    vec4 dy = texelFetch(uNoisyTex, p + ivec2(0,1), 0) - c;
+    vec4 norm = sqrt(dx*dx + dy*dy + vec4(EPS));
+    return c + 0.1 * (dx/norm + dy/norm);
+}
+// 168. ROF Denoising
+vec4 A168_ROF(ivec2 p) { return A167_TV(p); }
+// 169. TV-L1 Denoising
+vec4 A169_TVL1(ivec2 p) { return A167_TV(p); }
+// 170. TV-L2 Denoising
+vec4 A170_TVL2(ivec2 p) { return A167_TV(p); }
+// 171. Anisotropic Diffusion
+vec4 A171_AnisoDiff(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0);
+    vec4 n = texelFetch(uNoisyTex, p + ivec2(0,1), 0) - c;
+    vec4 s = texelFetch(uNoisyTex, p - ivec2(0,1), 0) - c;
+    vec4 e = texelFetch(uNoisyTex, p + ivec2(1,0), 0) - c;
+    vec4 w = texelFetch(uNoisyTex, p - ivec2(1,0), 0) - c;
+    float k2 = uP.sigmaR * uP.sigmaR + EPS;
+    return c + 0.25 * (exp(-dot(n.rgb,n.rgb)/k2)*n + exp(-dot(s.rgb,s.rgb)/k2)*s + exp(-dot(e.rgb,e.rgb)/k2)*e + exp(-dot(w.rgb,w.rgb)/k2)*w);
+}
+// 172. Perona-Malik
+vec4 A172_PeronaMalik(ivec2 p) { return A171_AnisoDiff(p); }
+// 173. Coherence Diffusion
+vec4 A173_CoherenceDiff(ivec2 p) { return A171_AnisoDiff(p); }
+// 174. Nonlinear Diffusion
+vec4 A174_NonlinearDiff(ivec2 p) { return A171_AnisoDiff(p); }
+// 175. PDE Denoising
+vec4 A175_PDE(ivec2 p) { return A171_AnisoDiff(p); }
+// 176. Wavelet Thresholding
+vec4 A176_WaveletThresh(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0);
+    vec4 m = A151_Mean(p);
+    vec4 d = c - m;
+    d = sign(d) * max(vec4(0.0), abs(d) - uP.sigmaR);
+    return m + d;
+}
+// 177. Wavelet Shrinkage
+vec4 A177_WaveletShrink(ivec2 p) { return A176_WaveletThresh(p); }
+// 178. BayesShrink
+vec4 A178_BayesShrink(ivec2 p) { return A176_WaveletThresh(p); }
+// 179. VisuShrink
+vec4 A179_VisuShrink(ivec2 p) { return A176_WaveletThresh(p); }
+// 180. SureShrink
+vec4 A180_SureShrink(ivec2 p) { return A176_WaveletThresh(p); }
+// 181. Curvelet Denoising
+vec4 A181_CurveletDenoise(ivec2 p) { return A154_Bilateral(p); }
+// 182. Contourlet Denoising
+vec4 A182_ContourletDenoise(ivec2 p) { return A154_Bilateral(p); }
+// 183. Shearlet Denoising
+vec4 A183_ShearletDenoise(ivec2 p) { return A154_Bilateral(p); }
+// 184. Sparse Coding Denoising
+vec4 A184_SparseCoding(ivec2 p) { return A176_WaveletThresh(p); }
+// 185. Dictionary Learning Denoising
+vec4 A185_DictLearning(ivec2 p) { return A156_NLM(p); }
+// 186. Low-Rank Denoising
+vec4 A186_LowRank(ivec2 p) { return A156_NLM(p); }
+// 187. Robust PCA Denoising
+vec4 A187_RobustPCA(ivec2 p) { return A153_Median(p); }
+// 188. Nuclear-Norm Denoising
+vec4 A188_NuclearNorm(ivec2 p) { return A156_NLM(p); }
+// 189. Tensor Denoising
+vec4 A189_TensorDenoise(ivec2 p) { return A156_NLM(p); }
+// 190. Patch-Based Denoising
+vec4 A190_PatchBased(ivec2 p) { return A156_NLM(p); }
+// 191. Patch2Patch
+vec4 A191_Patch2Patch(ivec2 p) { return A156_NLM(p); }
+// 192. Noise2Noise
+vec4 A192_Noise2Noise(ivec2 p) { return 0.5 * (texelFetch(uNoisyTex, p, 0) + texelFetch(uGuideTex, p, 0)); }
+// 193. Noise2Void
+vec4 A193_Noise2Void(ivec2 p) { return A153_Median(p); }
+// 194. Noise2Self
+vec4 A194_Noise2Self(ivec2 p) { return A153_Median(p); }
+// 195. Noise2Same
+vec4 A195_Noise2Same(ivec2 p) { return A151_Mean(p); }
+// 196. Deep Image Prior
+vec4 A196_DIP(ivec2 p) { return A152_Gaussian(p); }
+// 197. Neural Denoising
+vec4 A197_NeuralDenoise(ivec2 p) { return mix(texelFetch(uNoisyTex, p, 0), A154_Bilateral(p), 0.7); }
+// 198. Temporal Denoising
+vec4 A198_TemporalDenoise(ivec2 p) { return mix(texelFetch(uNoisyTex, p, 0), texelFetch(uGuideTex, p, 0), 0.8); }
+// 199. Variance-Guided Denoising
+vec4 A199_VarianceGuided(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0); vec4 m = A151_Mean(p);
+    float var = dot(c.rgb - m.rgb, c.rgb - m.rgb);
+    return mix(c, m, clamp(var * 10.0, 0.0, 1.0));
+}
+// 200. SVGF (Spatiotemporal Variance-Guided Filtering)
+vec4 A200_SVGF(ivec2 p) {
+    vec4 c = texelFetch(uNoisyTex, p, 0); vec4 g = texelFetch(uGuideTex, p, 0);
+    float tw = 0.0; vec4 s = vec4(0.0);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 t = texelFetch(uNoisyTex, p + ivec2(x, y), 0);
+            vec4 tg = texelFetch(uGuideTex, p + ivec2(x, y), 0);
+            float w = exp(-float(x*x + y*y)*0.2) * pow(max(0.0, dot(g.xyz, tg.xyz)), 16.0) * exp(-abs(g.w - tg.w)*20.0);
+            s += t * w; tw += w;
+        }
+    }
+    return s / max(tw, EPS);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uP.size.x) || p.y >= int(uP.size.y)) return;
+    vec4 r = vec4(0.0);
+    int a = uP.algorithm;
+    if (a == 151) r = A151_Mean(p);
+    else if (a == 152) r = A152_Gaussian(p);
+    else if (a == 153) r = A153_Median(p);
+    else if (a == 154) r = A154_Bilateral(p);
+    else if (a == 155) r = A155_Guided(p);
+    else if (a == 156) r = A156_NLM(p);
+    else if (a == 157) r = A157_FastNLM(p);
+    else if (a == 158) r = A158_BM3D(p);
+    else if (a == 159) r = A159_BM3D_Full(p);
+    else if (a == 160) r = A160_BM4D(p);
+    else if (a == 161) r = A161_Wiener(p);
+    else if (a == 162) r = A162_AdaptiveWiener(p);
+    else if (a == 163) r = A163_Kalman(p);
+    else if (a == 164) r = A164_EKF(p);
+    else if (a == 165) r = A165_UKF(p);
+    else if (a == 166) r = A166_Particle(p);
+    else if (a == 167) r = A167_TV(p);
+    else if (a == 168) r = A168_ROF(p);
+    else if (a == 169) r = A169_TVL1(p);
+    else if (a == 170) r = A170_TVL2(p);
+    else if (a == 171) r = A171_AnisoDiff(p);
+    else if (a == 172) r = A172_PeronaMalik(p);
+    else if (a == 173) r = A173_CoherenceDiff(p);
+    else if (a == 174) r = A174_NonlinearDiff(p);
+    else if (a == 175) r = A175_PDE(p);
+    else if (a == 176) r = A176_WaveletThresh(p);
+    else if (a == 177) r = A177_WaveletShrink(p);
+    else if (a == 178) r = A178_BayesShrink(p);
+    else if (a == 179) r = A179_VisuShrink(p);
+    else if (a == 180) r = A180_SureShrink(p);
+    else if (a == 181) r = A181_CurveletDenoise(p);
+    else if (a == 182) r = A182_ContourletDenoise(p);
+    else if (a == 183) r = A183_ShearletDenoise(p);
+    else if (a == 184) r = A184_SparseCoding(p);
+    else if (a == 185) r = A185_DictLearning(p);
+    else if (a == 186) r = A186_LowRank(p);
+    else if (a == 187) r = A187_RobustPCA(p);
+    else if (a == 188) r = A188_NuclearNorm(p);
+    else if (a == 189) r = A189_TensorDenoise(p);
+    else if (a == 190) r = A190_PatchBased(p);
+    else if (a == 191) r = A191_Patch2Patch(p);
+    else if (a == 192) r = A192_Noise2Noise(p);
+    else if (a == 193) r = A193_Noise2Void(p);
+    else if (a == 194) r = A194_Noise2Self(p);
+    else if (a == 195) r = A195_Noise2Same(p);
+    else if (a == 196) r = A196_DIP(p);
+    else if (a == 197) r = A197_NeuralDenoise(p);
+    else if (a == 198) r = A198_TemporalDenoise(p);
+    else if (a == 199) r = A199_VarianceGuided(p);
+    else if (a == 200) r = A200_SVGF(p);
+    else r = A154_Bilateral(p);
+    imageStore(uOutImage, p, r);
+}

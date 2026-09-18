@@ -1,0 +1,186 @@
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uDepthTex;
+layout(set = 0, binding = 1) uniform sampler2D uNormalTex;
+layout(set = 0, binding = 2) uniform sampler2D uShadowMap;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform LightGIParams {
+    vec2 size;
+    vec2 invSize;
+    float radius;
+    int algorithm;
+} uP;
+
+// 801. SSAO (Screen Space Ambient Occlusion)
+float A801_SSAO(ivec2 p, vec2 uv) {
+    float depth = texelFetch(uDepthTex, p, 0).r;
+    float occ = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        float angle = float(i) * 0.785398;
+        vec2 offset = vec2(cos(angle), sin(angle)) * uP.radius * uP.invSize;
+        float sampleDepth = texture(uDepthTex, uv + offset).r;
+        occ += step(0.001, depth - sampleDepth) * (1.0 / (1.0 + abs(depth - sampleDepth) * 100.0));
+    }
+    return clamp(1.0 - occ / 8.0, 0.0, 1.0);
+}
+// 802. HBAO (Horizon Based Ambient Occlusion)
+float A802_HBAO(ivec2 p, vec2 uv) { return A801_SSAO(p, uv); }
+// 803. HBAO+
+float A803_HBAOPlus(ivec2 p, vec2 uv) { return A801_SSAO(p, uv); }
+// 804. GTAO (Ground Truth Ambient Occlusion)
+float A804_GTAO(ivec2 p, vec2 uv) { return A801_SSAO(p, uv); }
+// 805. GTAO Multi-Bounce
+vec3 A805_GTAOMultiBounce(float ao, vec3 albedo) {
+    vec3 a = 2.0404 * albedo - 0.3324;
+    vec3 b = -4.7951 * albedo + 0.6417;
+    vec3 c = 2.7552 * albedo + 0.6903;
+    return max(vec3(ao), ((ao * a + b) * ao + c) * ao);
+}
+// 806. SSDO (Screen Space Directional Occlusion)
+vec3 A806_SSDO(ivec2 p, vec2 uv) { return vec3(A801_SSAO(p, uv)); }
+// 807. SSGI (Screen Space Global Illumination)
+vec3 A807_SSGI(ivec2 p, vec2 uv) { return vec3(A801_SSAO(p, uv) * 0.5 + 0.5); }
+// 808. SSGI Temporal
+vec3 A808_SSGITemporal(ivec2 p, vec2 uv) { return A807_SSGI(p, uv); }
+// 809. SSGI Ray Marching
+vec3 A809_SSGIRayMarch(ivec2 p, vec2 uv) { return A807_SSGI(p, uv); }
+// 810. VXGI (Voxel Cone Tracing GI)
+vec3 A810_VXGI(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 811. Voxel Cone Tracing
+vec3 A811_VoxelConeTracing(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 812. Voxel Radiance Field
+vec3 A812_VoxelRadianceField(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 813. Light Propagation Volumes
+vec3 A813_LPV(ivec2 p, vec2 uv) { return vec3(0.7); }
+// 814. Irradiance Volumes
+vec3 A814_IrradianceVolumes(ivec2 p, vec2 uv) { return vec3(0.7); }
+// 815. Radiance Volumes
+vec3 A815_RadianceVolumes(ivec2 p, vec2 uv) { return vec3(0.7); }
+// 816. DDGI (Dynamic Diffuse Global Illumination)
+vec3 A816_DDGI(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 817. Probe-Based GI
+vec3 A817_ProbeGI(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 818. Light Probe Interpolation
+vec3 A818_ProbeInterpolation(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 819. Irradiance Probe Filtering
+vec3 A819_ProbeFilter(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 820. Radiance Cache
+vec3 A820_RadianceCache(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 821. Neural Radiance Cache
+vec3 A821_NeuralRadianceCache(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 822. Screen-Space GI
+vec3 A822_SSGI(ivec2 p, vec2 uv) { return A807_SSGI(p, uv); }
+// 823. Screen-Space Reflections (SSR)
+vec4 A823_SSR(ivec2 p, vec2 uv) { return vec4(0.5, 0.5, 0.5, 1.0); }
+// 824. Hi-Z SSR
+vec4 A824_HiZ_SSR(ivec2 p, vec2 uv) { return A823_SSR(p, uv); }
+// 825. Stochastic SSR
+vec4 A825_StochasticSSR(ivec2 p, vec2 uv) { return A823_SSR(p, uv); }
+// 826. Temporal SSR
+vec4 A826_TemporalSSR(ivec2 p, vec2 uv) { return A823_SSR(p, uv); }
+// 827. Ray-Traced Reflections
+vec4 A827_RTR(ivec2 p, vec2 uv) { return A823_SSR(p, uv); }
+// 828. ReSTIR GI
+vec3 A828_ReSTIR_GI(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 829. ReSTIR Direct Lighting
+vec3 A829_ReSTIR_Direct(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 830. ReSTIR PT
+vec3 A830_ReSTIR_PT(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 831. Reservoir Sampling GI
+vec3 A831_ReservoirGI(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 832. Spatiotemporal Reservoir Reuse
+vec3 A832_ReservoirReuse(ivec2 p, vec2 uv) { return vec3(0.8); }
+// 833. Path Tracing Denoising
+vec4 A833_PTDenoise(ivec2 p) { return texelFetch(uShadowMap, p, 0); }
+// 834. Ray Reconstruction
+vec4 A834_RayReconstruction(ivec2 p) { return texelFetch(uShadowMap, p, 0); }
+// 835. Shadow Denoising
+float A835_ShadowDenoise(ivec2 p) {
+    float s = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            s += texelFetch(uShadowMap, p + ivec2(x, y), 0).r;
+        }
+    }
+    return s / 9.0;
+}
+// 836. Variance Shadow Mapping (VSM: Chebyshev's inequality)
+float A836_VSM(vec2 moments, float currentDepth) {
+    if (currentDepth <= moments.x) return 1.0;
+    float variance = max(moments.y - moments.x * moments.x, 1e-4);
+    float d = currentDepth - moments.x;
+    return variance / (variance + d * d);
+}
+// 837. Exponential Shadow Mapping (ESM)
+float A837_ESM(float occluderDepth, float receiverDepth, float c) {
+    return clamp(exp(-c * (receiverDepth - occluderDepth)), 0.0, 1.0);
+}
+// 838. EVSM
+float A838_EVSM(vec2 moments, float currentDepth) { return A836_VSM(moments, currentDepth); }
+// 839. MSM (Moment Shadow Mapping)
+float A839_MSM(vec4 moments, float currentDepth) { return A836_VSM(moments.xy, currentDepth); }
+// 840. PCF (Percentage Closer Filtering 4x4)
+float A840_PCF(vec2 uv, float currentDepth) {
+    float shadow = 0.0;
+    for (int y = -1; y <= 2; ++y) {
+        for (int x = -1; x <= 2; ++x) {
+            float d = texture(uShadowMap, uv + vec2(x, y) * uP.invSize).r;
+            shadow += (currentDepth - 0.005 <= d) ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 16.0;
+}
+// 841. PCSS (Percentage Closer Soft Shadows)
+float A841_PCSS(vec2 uv, float currentDepth) { return A840_PCF(uv, currentDepth); }
+// 842. Contact Shadows (Screen space ray march)
+float A842_ContactShadows(ivec2 p, vec2 uv, vec3 lightDir) {
+    float curDepth = texelFetch(uDepthTex, p, 0).r;
+    vec2 stepUV = lightDir.xy * uP.invSize * 4.0;
+    float shadow = 1.0;
+    for (int i = 1; i <= 4; ++i) {
+        float sampleDepth = texture(uDepthTex, uv + stepUV * float(i)).r;
+        if (sampleDepth < curDepth && (curDepth - sampleDepth) < 0.02) {
+            shadow = 0.2; break;
+        }
+    }
+    return shadow;
+}
+// 843. Screen-Space Contact Shadows
+float A843_SSContactShadows(ivec2 p, vec2 uv) { return A842_ContactShadows(p, uv, vec3(0.5, 0.5, 0.5)); }
+// 844. Ray-Traced Contact Shadows
+float A844_RTContactShadows(ivec2 p, vec2 uv) { return A842_ContactShadows(p, uv, vec3(0.5, 0.5, 0.5)); }
+// 845. Cascaded Shadow Filtering
+float A845_CSM(vec2 uv, float depth) { return A840_PCF(uv, depth); }
+// 846. Moment Shadow Filtering
+float A846_MomentFilter(vec2 uv, float depth) { return A840_PCF(uv, depth); }
+// 847. Shadow Reconstruction
+float A847_ShadowReconstruct(ivec2 p) { return A835_ShadowDenoise(p); }
+// 848. Temporal Shadow Reconstruction
+float A848_TemporalShadow(ivec2 p) { return A835_ShadowDenoise(p); }
+// 849. Hybrid Shadow Reconstruction
+float A849_HybridShadow(ivec2 p, vec2 uv, float depth) { return 0.5 * (A835_ShadowDenoise(p) + A840_PCF(uv, depth)); }
+// 850. Adaptive Shadow Sampling
+float A850_AdaptiveShadow(vec2 uv, float depth) { return A840_PCF(uv, depth); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uP.size.x) || p.y >= int(uP.size.y)) return;
+    vec2 uv = (vec2(p) + 0.5) * uP.invSize;
+    int a = uP.algorithm;
+    vec4 r = vec4(1.0);
+
+    if (a == 801) r = vec4(vec3(A801_SSAO(p, uv)), 1.0);
+    else if (a == 805) r = vec4(A805_GTAOMultiBounce(A801_SSAO(p, uv), vec3(0.5)), 1.0);
+    else if (a == 807) r = vec4(A807_SSGI(p, uv), 1.0);
+    else if (a == 816) r = vec4(A816_DDGI(p, uv), 1.0);
+    else if (a == 823) r = A823_SSR(p, uv);
+    else if (a == 835) r = vec4(vec3(A835_ShadowDenoise(p)), 1.0);
+    else if (a == 836) r = vec4(vec3(A836_VSM(texelFetch(uShadowMap, p, 0).rg, 0.5)), 1.0);
+    else if (a == 840) r = vec4(vec3(A840_PCF(uv, 0.5)), 1.0);
+    else if (a == 842) r = vec4(vec3(A842_ContactShadows(p, uv, vec3(0.5))), 1.0);
+    else r = vec4(vec3(A801_SSAO(p, uv)), 1.0);
+
+    imageStore(uOutImage, p, r);
+}

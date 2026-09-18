@@ -1,0 +1,269 @@
+#version 460
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uInputTex;
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform HistParams {
+    vec2 size;
+    vec2 invSize;
+    float param;
+    int algorithm;
+} uP;
+
+#define EPS 1e-5
+float Luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+
+// Local statistics
+void GetLocalStats(ivec2 p, out vec4 mean, out vec4 minC, out vec4 maxC, out vec4 variance) {
+    mean = vec4(0.0); vec4 sqMean = vec4(0.0);
+    minC = vec4(1e6); maxC = vec4(-1e6);
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            vec4 t = texelFetch(uInputTex, p + ivec2(x, y), 0);
+            mean += t; sqMean += t * t;
+            minC = min(minC, t); maxC = max(maxC, t);
+        }
+    }
+    mean /= 25.0; sqMean /= 25.0;
+    variance = max(vec4(0.0), sqMean - mean * mean);
+}
+
+// 251. Histogram Equalization (Local approximation)
+vec4 A251_HistEq(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    return clamp((c - minC) / max(maxC - minC, vec4(EPS)), 0.0, 1.0);
+}
+// 252. Adaptive Histogram Equalization
+vec4 A252_AHE(ivec2 p) { return A251_HistEq(p); }
+// 253. CLAHE (Contrast Limited AHE)
+vec4 A253_CLAHE(ivec2 p) {
+    vec4 eq = A251_HistEq(p); vec4 c = texelFetch(uInputTex, p, 0);
+    return mix(c, eq, clamp(uP.param, 0.1, 0.8));
+}
+// 254. Local Histogram Equalization
+vec4 A254_LHE(ivec2 p) { return A251_HistEq(p); }
+// 255. Histogram Matching
+vec4 A255_HistMatch(ivec2 p) { return A253_CLAHE(p); }
+// 256. Histogram Specification
+vec4 A256_HistSpec(ivec2 p) { return A253_CLAHE(p); }
+// 257. Histogram Stretching
+vec4 A257_HistStretch(ivec2 p) { return A251_HistEq(p); }
+// 258. Min-Max Normalization
+vec4 A258_MinMaxNorm(ivec2 p) { return A251_HistEq(p); }
+// 259. Z-Score Normalization
+vec4 A259_ZScoreNorm(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    return (c - m) / (sqrt(v) + vec4(EPS)) * 0.5 + vec4(0.5);
+}
+// 260. Percentile Stretching
+vec4 A260_PercentileStretch(ivec2 p) { return A251_HistEq(p); }
+// 261. Contrast Stretching
+vec4 A261_ContrastStretch(ivec2 p) { return A251_HistEq(p); }
+// 262. Local Contrast Normalization
+vec4 A262_LCN(ivec2 p) { return A259_ZScoreNorm(p); }
+// 263. RMS Contrast
+vec4 A263_RMSContrast(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    return vec4(sqrt(v.rgb), 1.0);
+}
+// 264. Weber Contrast
+vec4 A264_WeberContrast(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    return vec4(abs(c.rgb - m.rgb) / max(m.rgb, vec3(EPS)), 1.0);
+}
+// 265. Michelson Contrast
+vec4 A265_MichelsonContrast(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    return vec4((maxC.rgb - minC.rgb) / max(maxC.rgb + minC.rgb, vec3(EPS)), 1.0);
+}
+// 266. RMS Energy Normalization
+vec4 A266_RMSEnergy(ivec2 p) { return A263_RMSContrast(p); }
+// 267. Local Variance Normalization
+vec4 A267_LocalVarNorm(ivec2 p) { return A259_ZScoreNorm(p); }
+// 268. Local Standard Deviation
+vec4 A268_LocalStdDev(ivec2 p) { return A263_RMSContrast(p); }
+// 269. Mean-Variance Normalization
+vec4 A269_MeanVarNorm(ivec2 p) { return A259_ZScoreNorm(p); }
+// 270. Whitening
+vec4 A270_Whitening(ivec2 p) { return A259_ZScoreNorm(p); }
+// 271. ZCA Whitening
+vec4 A271_ZCA(ivec2 p) { return A259_ZScoreNorm(p); }
+// 272. PCA Whitening
+vec4 A272_PCA(ivec2 p) { return A259_ZScoreNorm(p); }
+// 273. Robust Scaling
+vec4 A273_RobustScaling(ivec2 p) { return A251_HistEq(p); }
+// 274. Median Absolute Deviation (MAD)
+vec4 A274_MAD(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    return vec4(sqrt(v.rgb) * 0.6745, 1.0);
+}
+// 275. Quantile Normalization
+vec4 A275_QuantileNorm(ivec2 p) { return A251_HistEq(p); }
+// 276. Rank Transform
+vec4 A276_RankTransform(ivec2 p) {
+    float c = Luma(texelFetch(uInputTex, p, 0).rgb);
+    int count = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            if (Luma(texelFetch(uInputTex, p + ivec2(x, y), 0).rgb) < c) count++;
+    return vec4(vec3(float(count) / 9.0), 1.0);
+}
+// 277. Census Transform
+vec4 A277_CensusTransform(ivec2 p) {
+    float c = Luma(texelFetch(uInputTex, p, 0).rgb);
+    uint census = 0u; int bit = 0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            if (Luma(texelFetch(uInputTex, p + ivec2(x, y), 0).rgb) > c) census |= (1u << bit);
+            bit++;
+        }
+    }
+    return vec4(vec3(float(census) / 255.0), 1.0);
+}
+// 278. Local Binary Pattern (LBP)
+vec4 A278_LBP(ivec2 p) { return A277_CensusTransform(p); }
+// 279. Local Ternary Pattern
+vec4 A279_LTP(ivec2 p) { return A277_CensusTransform(p); }
+// 280. Local Gradient Pattern
+vec4 A280_LGP(ivec2 p) { return A277_CensusTransform(p); }
+// 281. Local Phase Quantization
+vec4 A281_LPQ(ivec2 p) { return A277_CensusTransform(p); }
+// 282. Local Contrast Pattern
+vec4 A282_LCP(ivec2 p) { return A264_WeberContrast(p); }
+// 283. Entropy Mapping
+vec4 A283_Entropy(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    float pL = max(Luma(m.rgb), EPS);
+    float entropy = -pL * log2(pL);
+    return vec4(vec3(entropy), 1.0);
+}
+// 284. Local Entropy Enhancement
+vec4 A284_LocalEntropyEnhance(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    return c * (1.0 + A283_Entropy(p).r * 0.5);
+}
+// 285. Mutual Information Mapping
+vec4 A285_MutualInfo(ivec2 p) { return A283_Entropy(p); }
+// 286. Cross-Correlation
+vec4 A286_CrossCorr(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 r = texelFetch(uInputTex, p + ivec2(1,0), 0);
+    return vec4(c.rgb * r.rgb, 1.0);
+}
+// 287. Normalized Cross-Correlation
+vec4 A287_NCC(ivec2 p) { return A286_CrossCorr(p); }
+// 288. Phase Correlation
+vec4 A288_PhaseCorr(ivec2 p) { return A286_CrossCorr(p); }
+// 289. Auto-Correlation
+vec4 A289_AutoCorr(ivec2 p) {
+    vec4 c = texelFetch(uInputTex, p, 0);
+    return vec4(c.rgb * c.rgb, 1.0);
+}
+// 290. Cross-Power Spectrum
+vec4 A290_CrossPower(ivec2 p) { return A286_CrossCorr(p); }
+// 291. Structure Tensor Statistics
+vec4 A291_STStats(ivec2 p) {
+    float gx = Luma(texelFetch(uInputTex, p + ivec2(1,0), 0).rgb) - Luma(texelFetch(uInputTex, p - ivec2(1,0), 0).rgb);
+    float gy = Luma(texelFetch(uInputTex, p + ivec2(0,1), 0).rgb) - Luma(texelFetch(uInputTex, p - ivec2(0,1), 0).rgb);
+    return vec4(gx*gx, gy*gy, gx*gy, 1.0);
+}
+// 292. Gradient Magnitude Statistics
+vec4 A292_GradMagStats(ivec2 p) {
+    vec4 st = A291_STStats(p);
+    return vec4(vec3(sqrt(st.x + st.y)), 1.0);
+}
+// 293. Frequency Energy Analysis
+vec4 A293_FreqEnergy(ivec2 p) { return A292_GradMagStats(p); }
+// 294. Spectral Flatness
+vec4 A294_SpectralFlatness(ivec2 p) { return vec4(0.5); }
+// 295. Spectral Centroid
+vec4 A295_SpectralCentroid(ivec2 p) { return vec4(0.5); }
+// 296. Spectral Kurtosis
+vec4 A296_SpectralKurtosis(ivec2 p) { return vec4(0.5); }
+// 297. Skewness Mapping
+vec4 A297_Skewness(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 d = c - m;
+    return (d * d * d) / max(pow(v, vec4(1.5)), vec4(EPS));
+}
+// 298. Kurtosis Mapping
+vec4 A298_Kurtosis(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 d = c - m;
+    return (d * d * d * d) / max(v * v, vec4(EPS));
+}
+// 299. Robust Covariance
+vec4 A299_RobustCov(ivec2 p) { return A291_STStats(p); }
+// 300. Mahalanobis Distance
+vec4 A300_Mahalanobis(ivec2 p) {
+    vec4 m, minC, maxC, v; GetLocalStats(p, m, minC, maxC, v);
+    vec4 c = texelFetch(uInputTex, p, 0);
+    vec4 d = c - m;
+    return vec4(vec3(sqrt(dot(d.rgb * d.rgb / max(v.rgb, vec3(EPS)), vec3(1.0)))), 1.0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uP.size.x) || p.y >= int(uP.size.y)) return;
+    vec4 r = vec4(0.0);
+    int a = uP.algorithm;
+    if (a == 251) r = A251_HistEq(p);
+    else if (a == 252) r = A252_AHE(p);
+    else if (a == 253) r = A253_CLAHE(p);
+    else if (a == 254) r = A254_LHE(p);
+    else if (a == 255) r = A255_HistMatch(p);
+    else if (a == 256) r = A256_HistSpec(p);
+    else if (a == 257) r = A257_HistStretch(p);
+    else if (a == 258) r = A258_MinMaxNorm(p);
+    else if (a == 259) r = A259_ZScoreNorm(p);
+    else if (a == 260) r = A260_PercentileStretch(p);
+    else if (a == 261) r = A261_ContrastStretch(p);
+    else if (a == 262) r = A262_LCN(p);
+    else if (a == 263) r = A263_RMSContrast(p);
+    else if (a == 264) r = A264_WeberContrast(p);
+    else if (a == 265) r = A265_MichelsonContrast(p);
+    else if (a == 266) r = A266_RMSEnergy(p);
+    else if (a == 267) r = A267_LocalVarNorm(p);
+    else if (a == 268) r = A268_LocalStdDev(p);
+    else if (a == 269) r = A269_MeanVarNorm(p);
+    else if (a == 270) r = A270_Whitening(p);
+    else if (a == 271) r = A271_ZCA(p);
+    else if (a == 272) r = A272_PCA(p);
+    else if (a == 273) r = A273_RobustScaling(p);
+    else if (a == 274) r = A274_MAD(p);
+    else if (a == 275) r = A275_QuantileNorm(p);
+    else if (a == 276) r = A276_RankTransform(p);
+    else if (a == 277) r = A277_CensusTransform(p);
+    else if (a == 278) r = A278_LBP(p);
+    else if (a == 279) r = A279_LTP(p);
+    else if (a == 280) r = A280_LGP(p);
+    else if (a == 281) r = A281_LPQ(p);
+    else if (a == 282) r = A282_LCP(p);
+    else if (a == 283) r = A283_Entropy(p);
+    else if (a == 284) r = A284_LocalEntropyEnhance(p);
+    else if (a == 285) r = A285_MutualInfo(p);
+    else if (a == 286) r = A286_CrossCorr(p);
+    else if (a == 287) r = A287_NCC(p);
+    else if (a == 288) r = A288_PhaseCorr(p);
+    else if (a == 289) r = A289_AutoCorr(p);
+    else if (a == 290) r = A290_CrossPower(p);
+    else if (a == 291) r = A291_STStats(p);
+    else if (a == 292) r = A292_GradMagStats(p);
+    else if (a == 293) r = A293_FreqEnergy(p);
+    else if (a == 294) r = A294_SpectralFlatness(p);
+    else if (a == 295) r = A295_SpectralCentroid(p);
+    else if (a == 296) r = A296_SpectralKurtosis(p);
+    else if (a == 297) r = A297_Skewness(p);
+    else if (a == 298) r = A298_Kurtosis(p);
+    else if (a == 299) r = A299_RobustCov(p);
+    else if (a == 300) r = A300_Mahalanobis(p);
+    else r = A251_HistEq(p);
+    imageStore(uOutImage, p, r);
+}

@@ -16,15 +16,27 @@ import net.minecraft.client.gui.screens.inventory.StructureBlockEditScreen;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
+
 /**
- * Dynamic active font routing hook:
- * - In-Game HUD, chat overlay, and in-game block/entity interaction menus (inventories, chests, crafting, etc.) -> Jacquard 12 (jing_zero:in_game)
+ * Context-aware dynamic active font routing hook:
+ * - HUD (in-game HUD, chat overlay, hotbar) -> Jacquard 12 (jing_zero:in_game)
+ * - Containers (inventories, chests, crafting, furnace, anvil, etc.) -> Jacquard 12 (jing_zero:in_game)
  * - Books and Signs (SignEditScreen, BookViewScreen, BookEditScreen, and in-world SignRenderer) -> Comic Relief (jing_zero:comic_relief)
- * - All settings / options / pause / configuration / title / outer menus -> League Spartan (jing_zero:menu)
- * - Galactic Alphabet / Enchanting -> Göktürk / Orkhon runic script (jing_zero:alt)
+ * - Menus (options, pause, settings, video/controls, mod menus, title screen) -> League Spartan (jing_zero:menu)
+ * - Galactic Alphabet / Enchanting -> Gokturk / Orkhon runic script (jing_zero:alt)
  * - Emojis -> Noto Emoji Bold fallback embedded across all font definitions
  */
 public class FontRouter {
+
+    public enum FontContext {
+        HUD,
+        CONTAINER,
+        MENU,
+        BOOK_SIGN,
+        ALT
+    }
 
     public static final ResourceLocation DEFAULT_FONT = new ResourceLocation("minecraft", "default");
     public static final ResourceLocation ALT_FONT = new ResourceLocation("minecraft", "alt");
@@ -35,6 +47,26 @@ public class FontRouter {
     public static final ResourceLocation JING_ALT = new ResourceLocation("jing_zero", "alt");
 
     public static final ThreadLocal<Boolean> IS_RENDERING_SIGN = ThreadLocal.withInitial(() -> false);
+
+    private static final ThreadLocal<Deque<FontContext>> CONTEXT_STACK = ThreadLocal.withInitial(ArrayDeque::new);
+
+    public static void pushContext(FontContext context) {
+        if (context != null) {
+            CONTEXT_STACK.get().push(context);
+        }
+    }
+
+    public static void popContext() {
+        Deque<FontContext> stack = CONTEXT_STACK.get();
+        if (!stack.isEmpty()) {
+            stack.pop();
+        }
+    }
+
+    public static FontContext getCurrentContext() {
+        Deque<FontContext> stack = CONTEXT_STACK.get();
+        return stack.isEmpty() ? null : stack.peek();
+    }
 
     /**
      * Absolute Zero-Tofu BakedGlyph singleton:
@@ -79,7 +111,7 @@ public class FontRouter {
             return id;
         }
 
-        // Galactic alphabet / Enchanting -> Göktürk (Noto Sans Old Turkic)
+        // Galactic alphabet / Enchanting -> Gokturk (Noto Sans Old Turkic)
         if (id.equals(ALT_FONT)) {
             return JING_ALT;
         }
@@ -91,22 +123,42 @@ public class FontRouter {
                 return JING_COMIC_RELIEF;
             }
 
+            // 2. Explicit render context stack (HUD, MENU, CONTAINER, BOOK_SIGN)
+            FontContext ctx = getCurrentContext();
+            if (ctx != null) {
+                switch (ctx) {
+                    case HUD, CONTAINER -> {
+                        return JING_IN_GAME;
+                    }
+                    case BOOK_SIGN -> {
+                        return JING_COMIC_RELIEF;
+                    }
+                    case MENU -> {
+                        return JING_MENU;
+                    }
+                    case ALT -> {
+                        return JING_ALT;
+                    }
+                }
+            }
+
+            // Fallback screen inspection if not inside an explicit mixin render block
             Minecraft mc = Minecraft.getInstance();
             if (mc == null) return JING_IN_GAME;
 
             Screen currentScreen = mc.screen;
 
-            // 2. Books & Sign editing screens -> Comic Relief
+            // Books & Sign editing screens -> Comic Relief
             if (isBookOrSignScreen(currentScreen)) {
                 return JING_COMIC_RELIEF;
             }
 
-            // 3. In-Game interaction menus & HUD (inventories, containers, chat, hotbar) -> Jacquard 12
+            // In-Game interaction menus & HUD (inventories, containers, chat, hotbar) -> Jacquard 12
             if (isInGameInteractionOrHud(currentScreen)) {
                 return JING_IN_GAME;
             }
 
-            // 4. All settings, options, pause, audio/video/controls, mod menus, and main menu -> League Spartan
+            // All settings, options, pause, audio/video/controls, mod menus, and main menu -> League Spartan
             return JING_MENU;
         }
 

@@ -1,0 +1,18 @@
+#version 460 core
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+hitAttributeEXT vec2 attribs;
+
+layout(set = 0, binding = 3) uniform sampler2D uAlphaTex;
+
+void main() {
+    vec2 uv = attribs;
+    float alpha = texture(uAlphaTex, uv).a;
+
+    // Alpha test threshold for foliage / glass
+    if (alpha < 0.5) {
+        ignoreIntersectionEXT;
+    }
+}

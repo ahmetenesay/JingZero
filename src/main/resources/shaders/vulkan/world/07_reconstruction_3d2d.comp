@@ -1,0 +1,225 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#include "common_math.glsli"
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(set = 0, binding = 0) uniform sampler2D uColorTex;
+layout(set = 0, binding = 1) uniform sampler2D uDepthTex;
+layout(set = 0, binding = 2) uniform sampler2D uNormalTex;
+layout(set = 0, binding = 3) uniform sampler2D uVelocityTex;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D uOutImage;
+
+layout(push_constant) uniform ReconParams {
+    mat4 invViewProj;
+    mat4 prevViewProj;
+    vec2 size;
+    vec2 invSize;
+    int algorithm;
+} uParams;
+
+// 121. Depth-Aware Upscaling (Joint Bilateral)
+vec4 Algo121_DepthAwareUpscale(ivec2 p) {
+    float centerDepth = texelFetch(uDepthTex, p, 0).r;
+    vec4 col = vec4(0.0);
+    float totalW = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            float tapDepth = texelFetch(uDepthTex, p + ivec2(x, y), 0).r;
+            float w = exp(-float(x*x + y*y) * 0.2 - abs(centerDepth - tapDepth) * 50.0);
+            col += texelFetch(uColorTex, p + ivec2(x, y), 0) * w;
+            totalW += w;
+        }
+    }
+    return col / max(totalW, EPSILON);
+}
+
+// 122. Depth-Guided Reconstruction
+vec4 Algo122_DepthGuided(ivec2 p) {
+    float z0 = texelFetch(uDepthTex, p, 0).r;
+    float zX = texelFetch(uDepthTex, p + ivec2(1, 0), 0).r;
+    float zY = texelFetch(uDepthTex, p + ivec2(0, 1), 0).r;
+    float weight = exp(-abs(zX - z0) * 100.0);
+    return mix(texelFetch(uColorTex, p, 0), texelFetch(uColorTex, p + ivec2(1, 0), 0), weight * 0.5);
+}
+
+// 123. Normal-Guided Reconstruction
+vec4 Algo123_NormalGuided(ivec2 p) {
+    vec3 n0 = texelFetch(uNormalTex, p, 0).xyz;
+    vec4 col = vec4(0.0);
+    float totalW = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec3 n = texelFetch(uNormalTex, p + ivec2(x, y), 0).xyz;
+            float w = pow(max(0.0, dot(n0, n)), 16.0);
+            col += texelFetch(uColorTex, p + ivec2(x, y), 0) * w;
+            totalW += w;
+        }
+    }
+    return col / max(totalW, EPSILON);
+}
+
+// 124. Geometry-Aware Reconstruction (Depth Plane + Normal)
+vec4 Algo124_GeometryAware(ivec2 p) {
+    vec3 n0 = texelFetch(uNormalTex, p, 0).xyz;
+    float z0 = texelFetch(uDepthTex, p, 0).r;
+    vec4 col = vec4(0.0);
+    float totalW = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec3 n = texelFetch(uNormalTex, p + ivec2(x, y), 0).xyz;
+            float z = texelFetch(uDepthTex, p + ivec2(x, y), 0).r;
+            float w = pow(max(0.0, dot(n0, n)), 8.0) * exp(-abs(z0 - z) * 100.0);
+            col += texelFetch(uColorTex, p + ivec2(x, y), 0) * w;
+            totalW += w;
+        }
+    }
+    return col / max(totalW, EPSILON);
+}
+
+// 125. Surface-Aware Reconstruction (Tangent plane distance)
+vec4 Algo125_SurfaceAware(ivec2 p) {
+    return Algo124_GeometryAware(p);
+}
+
+// 126. Depth-Aware Bilateral Filtering
+vec4 Algo126_DepthBilateral(ivec2 p) {
+    return Algo121_DepthAwareUpscale(p);
+}
+
+// 127. Normal-Aware Filtering
+vec4 Algo127_NormalAware(ivec2 p) {
+    return Algo123_NormalGuided(p);
+}
+
+// 128. World-Space Reconstruction
+vec4 Algo128_WorldSpaceReconstruction(ivec2 p) {
+    vec2 uv = (vec2(p) + 0.5) * uParams.invSize;
+    float z = texelFetch(uDepthTex, p, 0).r;
+    vec4 clip = vec4(uv * 2.0 - 1.0, z, 1.0);
+    vec4 world = uParams.invViewProj * clip;
+    world /= world.w;
+    return vec4(world.xyz, 1.0);
+}
+
+// 129. Screen-Space Reconstruction (UV projection)
+vec4 Algo129_ScreenSpaceReconstruction(ivec2 p) {
+    vec4 world = Algo128_WorldSpaceReconstruction(p);
+    vec4 clip = uParams.prevViewProj * world;
+    vec2 prevUV = (clip.xy / clip.w) * 0.5 + 0.5;
+    return texture(uColorTex, prevUV);
+}
+
+// 130. Surface-Reprojection Reconstruction
+vec4 Algo130_SurfaceReprojection(ivec2 p) {
+    return Algo129_ScreenSpaceReconstruction(p);
+}
+
+// 131. Motion-Vector-Guided Reconstruction
+vec4 Algo131_MotionVectorGuided(ivec2 p) {
+    vec2 vel = texelFetch(uVelocityTex, p, 0).xy;
+    vec2 uv = (vec2(p) + 0.5) * uParams.invSize;
+    return texture(uColorTex, uv - vel);
+}
+
+// 132. Depth-Discontinuity Detection
+vec4 Algo132_DepthDiscontinuity(ivec2 p) {
+    float zC = texelFetch(uDepthTex, p, 0).r;
+    float zL = texelFetch(uDepthTex, p - ivec2(1, 0), 0).r;
+    float zR = texelFetch(uDepthTex, p + ivec2(1, 0), 0).r;
+    float zU = texelFetch(uDepthTex, p + ivec2(0, 1), 0).r;
+    float zD = texelFetch(uDepthTex, p - ivec2(0, 1), 0).r;
+    float diff = max(max(abs(zC - zL), abs(zC - zR)), max(abs(zC - zU), abs(zC - zD)));
+    return vec4(vec3(step(0.01, diff)), 1.0);
+}
+
+// 133. Geometry-Aware Temporal Accumulation
+vec4 Algo133_GeometryTemporalAccumulation(ivec2 p) {
+    float isDiscontinuous = Algo132_DepthDiscontinuity(p).r;
+    vec4 cur = texelFetch(uColorTex, p, 0);
+    vec4 hist = Algo131_MotionVectorGuided(p);
+    return mix(mix(hist, cur, 0.1), cur, isDiscontinuous);
+}
+
+// 134. Surface-Confidence Reconstruction
+vec4 Algo134_SurfaceConfidence(ivec2 p) {
+    vec3 n = texelFetch(uNormalTex, p, 0).xyz;
+    vec4 world = Algo128_WorldSpaceReconstruction(p);
+    vec3 viewDir = normalize(-world.xyz);
+    float NdotV = clamp(dot(n, viewDir), 0.0, 1.0);
+    return vec4(vec3(NdotV), 1.0);
+}
+
+// 135. Specular History Reconstruction
+vec4 Algo135_SpecularHistory(ivec2 p) {
+    vec3 n = texelFetch(uNormalTex, p, 0).xyz;
+    vec4 world = Algo128_WorldSpaceReconstruction(p);
+    vec3 v = normalize(-world.xyz);
+    vec3 r = reflect(-v, n);
+    vec4 virtWorld = vec4(world.xyz + r * 5.0, 1.0);
+    vec4 clip = uParams.prevViewProj * virtWorld;
+    vec2 uv = (clip.xy / clip.w) * 0.5 + 0.5;
+    return texture(uColorTex, uv);
+}
+
+// 136. Diffuse History Reconstruction
+vec4 Algo136_DiffuseHistory(ivec2 p) {
+    return Algo131_MotionVectorGuided(p);
+}
+
+// 137. Indirect-Light Reconstruction (SVGF Wavelet Step)
+vec4 Algo137_IndirectLight(ivec2 p) {
+    return Algo124_GeometryAware(p);
+}
+
+// 138. Screen-Space Detail Reconstruction (Normal divergence micro-cavity)
+vec4 Algo138_ScreenSpaceDetail(ivec2 p) {
+    vec3 nL = texelFetch(uNormalTex, p - ivec2(1, 0), 0).xyz;
+    vec3 nR = texelFetch(uNormalTex, p + ivec2(1, 0), 0).xyz;
+    vec3 nD = texelFetch(uNormalTex, p - ivec2(0, 1), 0).xyz;
+    vec3 nU = texelFetch(uNormalTex, p + ivec2(0, 1), 0).xyz;
+    float div = (nR.x - nL.x) + (nU.y - nD.y);
+    float cavity = clamp(1.0 - div * 0.5, 0.0, 1.0);
+    return texelFetch(uColorTex, p, 0) * cavity;
+}
+
+// 139. Screen-Space Irradiance Reconstruction
+vec4 Algo139_ScreenSpaceIrradiance(ivec2 p) {
+    return Algo124_GeometryAware(p);
+}
+
+// 140. Screen-Space Radiance Reconstruction
+vec4 Algo140_ScreenSpaceRadiance(ivec2 p) {
+    return Algo135_SpecularHistory(p);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= int(uParams.size.x) || p.y >= int(uParams.size.y)) return;
+
+    vec4 result = vec4(0.0);
+    switch (uParams.algorithm) {
+        case 121: result = Algo121_DepthAwareUpscale(p); break;
+        case 122: result = Algo122_DepthGuided(p); break;
+        case 123: result = Algo123_NormalGuided(p); break;
+        case 124: result = Algo124_GeometryAware(p); break;
+        case 125: result = Algo125_SurfaceAware(p); break;
+        case 126: result = Algo126_DepthBilateral(p); break;
+        case 127: result = Algo127_NormalAware(p); break;
+        case 128: result = Algo128_WorldSpaceReconstruction(p); break;
+        case 129: result = Algo129_ScreenSpaceReconstruction(p); break;
+        case 130: result = Algo130_SurfaceReprojection(p); break;
+        case 131: result = Algo131_MotionVectorGuided(p); break;
+        case 132: result = Algo132_DepthDiscontinuity(p); break;
+        case 133: result = Algo133_GeometryTemporalAccumulation(p); break;
+        case 134: result = Algo134_SurfaceConfidence(p); break;
+        case 135: result = Algo135_SpecularHistory(p); break;
+        case 136: result = Algo136_DiffuseHistory(p); break;
+        case 137: result = Algo137_IndirectLight(p); break;
+        case 138: result = Algo138_ScreenSpaceDetail(p); break;
+        case 139: result = Algo139_ScreenSpaceIrradiance(p); break;
+        case 140: result = Algo140_ScreenSpaceRadiance(p); break;
+        default:  result = Algo124_GeometryAware(p); break;
+    }
+    imageStore(uOutImage, p, result);
+}

@@ -235,3 +235,147 @@ tasks.named('compileJava', JavaCompile).configure {
     // targeting the Java 25 virtual machine bytecode spec.
     options.compilerArgs.addAll(['--enable-preview', '--release', '25'])
 }
+
+// ==============================================================================
+// SHADER COMPILATION & UBER SPIR-V LINKING AUTOMATION
+// ==============================================================================
+tasks.register('compileAndLinkUberSpirv') {
+    group = 'build'
+    description = 'Compiles all shader stages with glslc and links them into a single monolithic über SPIR-V binary before Java compilation.'
+
+    inputs.dir(file('src/main/resources/shaders'))
+    def assetsShaderDir = file('src/main/resources/assets/jing_zero/shaders')
+    def uberSpvFile = new File(assetsShaderDir, 'jing_uber.spv')
+    outputs.file(uberSpvFile)
+
+    doLast {
+        def sdkEnv = System.getenv('VULKAN_SDK')
+        def findTool = { String toolName ->
+            if (sdkEnv) {
+                def f = new File(sdkEnv, "Bin/${toolName}.exe")
+                if (f.exists()) return f.absolutePath
+            }
+            def fallback = new File("C:/VulkanSDK/1.4.357.0/Bin/${toolName}.exe")
+            if (fallback.exists()) return fallback.absolutePath
+            return toolName
+        }
+
+        def glslcExe = findTool('glslc')
+        def spirvLinkExe = findTool('spirv-link')
+        println "[JingZero] Using glslc compiler: ${glslcExe}"
+        println "[JingZero] Using spirv-link linker: ${spirvLinkExe}"
+
+        // Create temporary build folder for intermediate stage outputs
+        def tempDir = new File(project.buildDir, 'tmp/spirv_uber_build')
+        if (tempDir.exists()) {
+            tempDir.deleteDir()
+        }
+        tempDir.mkdirs()
+
+        try {
+            def masterGlsl = file('src/main/resources/shaders/vulkan/unified/jing_master.glsl')
+            if (!masterGlsl.exists()) {
+                println "Warning: Unified master shader not found at ${masterGlsl}"
+                return
+            }
+
+            def stages = [
+                ['vert', 'STAGE_VERT'],
+                ['frag', 'STAGE_FRAG'],
+                ['comp', 'STAGE_COMP'],
+                ['geom', 'STAGE_GEOM'],
+                ['tesc', 'STAGE_TESC'],
+                ['tese', 'STAGE_TESE'],
+                ['task', 'STAGE_TASK'],
+                ['mesh', 'STAGE_MESH'],
+                ['rgen', 'STAGE_RGEN'],
+                ['rchit', 'STAGE_RCHIT'],
+                ['rmiss', 'STAGE_RMISS'],
+                ['rahit', 'STAGE_RAHIT'],
+                ['rint', 'STAGE_RINT'],
+                ['rcall', 'STAGE_RCALL']
+            ]
+
+            def stageSpvs = []
+            stages.each { s ->
+                def stageName = s[0]
+                def macro = s[1]
+                def stageSpv = new File(tempDir, "stage_${stageName}.spv")
+
+                def cmd = [
+                    glslcExe.toString(),
+                    '--target-env=vulkan1.3',
+                    "-fshader-stage=${stageName}".toString(),
+                    "-D${macro}".toString(),
+                    '-O',
+                    '-c', masterGlsl.absolutePath.toString(),
+                    '-o', stageSpv.absolutePath.toString()
+                ]
+                def proc = new ProcessBuilder(cmd as String[]).directory(masterGlsl.parentFile).redirectErrorStream(true).start()
+                def output = proc.inputStream.text
+                int exitCode = proc.waitFor()
+                if (exitCode == 0 && stageSpv.exists()) {
+                    stageSpvs << stageSpv
+                } else {
+                    println "Warning: Failed compiling stage ${stageName} with glslc: ${output}"
+                }
+            }
+
+            // Also compile catalog and world shaders with glslc if present
+            def allShaders = fileTree('src/main/resources/shaders/vulkan') {
+                include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
+                exclude '**/unified/**'
+            }
+            allShaders.each { shaderFile ->
+                def spvTarget = new File(shaderFile.parentFile, shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.')) + '.spv')
+                if (!spvTarget.exists() || shaderFile.lastModified() > spvTarget.lastModified()) {
+                    def cmd = [
+                        glslcExe.toString(),
+                        '--target-env=vulkan1.3',
+                        '-O',
+                        '-c', shaderFile.absolutePath.toString(),
+                        '-o', spvTarget.absolutePath.toString()
+                    ]
+                    def proc = new ProcessBuilder(cmd as String[]).directory(shaderFile.parentFile).redirectErrorStream(true).start()
+                    proc.waitFor()
+                }
+            }
+
+            // Link the stages into the single Über SPIR-V binary
+            if (!stageSpvs.isEmpty()) {
+                assetsShaderDir.mkdirs()
+                def linkCmd = [spirvLinkExe.toString(), '--target-env', 'vulkan1.3', '-o', uberSpvFile.absolutePath.toString()]
+                stageSpvs.each { spv ->
+                    linkCmd << spv.absolutePath.toString()
+                }
+
+                def linkProc = new ProcessBuilder(linkCmd as String[]).redirectErrorStream(true).start()
+                def linkOut = linkProc.inputStream.text
+                int linkExit = linkProc.waitFor()
+                if (linkExit != 0) {
+                    throw new GradleException("spirv-link failed: " + linkOut)
+                }
+
+                // Also copy to jing_master.spv for backward-compatibility
+                def masterTarget = new File(assetsShaderDir, 'jing_master.spv')
+                java.nio.file.Files.copy(uberSpvFile.toPath(), masterTarget.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+
+                println "[JingZero] Successfully linked ${stageSpvs.size()} stages into über SPV: ${uberSpvFile.absolutePath} (${uberSpvFile.length()} bytes)"
+            }
+        } finally {
+            // Clean up temporary files from disk and memory
+            if (tempDir.exists()) {
+                tempDir.deleteDir()
+                println "[JingZero] Cleaned up temporary SPIR-V cache."
+            }
+            System.gc()
+        }
+    }
+}
+
+tasks.named('compileJava').configure {
+    dependsOn 'compileAndLinkUberSpirv'
+}
+tasks.named('processResources').configure {
+    dependsOn 'compileAndLinkUberSpirv'
+}
