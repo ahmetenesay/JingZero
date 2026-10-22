@@ -12,7 +12,7 @@ import net.minecraft.world.inventory.Slot;
 public final class CraftingTableLayoutAdapter {
 
     public static final ResourceLocation CRAFTING_TABLE_LOCATION =
-            new ResourceLocation("minecraft", "textures/gui/container/crafting_table.png");
+            new ResourceLocation("minecraft:textures/gui/container/crafting_table.png");
 
     public static final int WORKBENCH_SIZE = 240;
 

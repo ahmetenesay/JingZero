@@ -1,0 +1,613 @@
+package net.chiretallyn.jing_zero.memory;
+
+import net.chiretallyn.tbb.TBBNative;
+import net.chiretallyn.tbb.TbbLoader;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.util.concurrent.atomic.LongAdder;
+
+/**
+ * C2 JIT Critical Bare-Metal Memory Engine backed by Intel oneTBB {@code tbbmalloc}.
+ * <p>
+ * Links directly to {@link TBBNative} symbols using Java 25 Panama {@link Linker.Option#critical(boolean)}
+ * and primitive {@code long} descriptors. HotSpot C2 compiles these downcalls directly into native
+ * machine {@code CALL} instructions without JVM thread-state transitions ({@code _thread_in_Java} -&gt;
+ * {@code _thread_in_native}), safepoint polls, or {@link MemorySegment} object boxing.
+ */
+public final class TbbAllocator {
+
+    // Default huge object threshold (64 KB) and default soft native heap limit (4 GB)
+    public static final long DEFAULT_HUGE_SIZE_THRESHOLD = 64L * 1024L;
+    public static final long DEFAULT_SOFT_HEAP_LIMIT = 4L * 1024L * 1024L * 1024L;
+
+    // Raw native function addresses for C-to-C handoff (STB, GLFW, OpenAL, Vulkan callbacks)
+    private static final long ADDR_MALLOC;
+    private static final long ADDR_CALLOC;
+    private static final long ADDR_REALLOC;
+    private static final long ADDR_FREE;
+    private static final long ADDR_ALIGNED_MALLOC;
+    private static final long ADDR_ALIGNED_FREE;
+    private static final long ADDR_CACHE_ALIGNED_ALLOC;
+    private static final long ADDR_CACHE_ALIGNED_FREE;
+    private static final long ADDR_C11_ALIGNED_ALLOC_STUB;
+
+    // C2-critical zero-boxing primitive long MethodHandles
+    private static final MethodHandle MH_MALLOC_CRITICAL;
+    private static final MethodHandle MH_CALLOC_CRITICAL;
+    private static final MethodHandle MH_REALLOC_CRITICAL;
+    private static final MethodHandle MH_FREE_CRITICAL;
+    private static final MethodHandle MH_ALIGNED_MALLOC_CRITICAL;
+    private static final MethodHandle MH_ALIGNED_REALLOC_CRITICAL;
+    private static final MethodHandle MH_ALIGNED_FREE_CRITICAL;
+    private static final MethodHandle MH_CACHE_ALIGNED_ALLOC_CRITICAL;
+    private static final MethodHandle MH_CACHE_ALIGNED_FREE_CRITICAL;
+    private static final MethodHandle MH_MSIZE_CRITICAL;
+
+    private static final long CPU_CACHE_LINE_SIZE;
+    private static final boolean AVAILABLE;
+    private static final boolean CRITICAL_ACTIVE;
+
+    // Lock-free telemetry counters
+    private static final LongAdder TOTAL_ALLOC_CALLS = new LongAdder();
+    private static final LongAdder TOTAL_FREE_CALLS = new LongAdder();
+    private static final LongAdder TOTAL_REQUESTED_BYTES = new LongAdder();
+
+    static {
+        TbbLoader.ensureLoaded();
+        SymbolLookup lookup = TbbLoader.getLookup();
+        Linker linker = Linker.nativeLinker();
+        Linker.Option criticalNoHeap = Linker.Option.critical(false);
+
+        long addrMalloc = 0L;
+        long addrCalloc = 0L;
+        long addrRealloc = 0L;
+        long addrFree = 0L;
+        long addrAlignedMalloc = 0L;
+        long addrAlignedFree = 0L;
+        long addrCacheAlloc = 0L;
+        long addrCacheFree = 0L;
+        long addrC11Stub = 0L;
+        long cacheLineSize = 64L;
+
+        MethodHandle mhMalloc = null;
+        MethodHandle mhCalloc = null;
+        MethodHandle mhRealloc = null;
+        MethodHandle mhFree = null;
+        MethodHandle mhAlignedMalloc = null;
+        MethodHandle mhAlignedRealloc = null;
+        MethodHandle mhAlignedFree = null;
+        MethodHandle mhCacheAlloc = null;
+        MethodHandle mhCacheFree = null;
+        MethodHandle mhMsize = null;
+        boolean avail = false;
+        boolean crit = false;
+
+        if (lookup != null) {
+            try {
+                // 1. void* scalable_malloc(size_t size)
+                MemorySegment segMalloc = lookup.find("scalable_malloc").orElse(MemorySegment.NULL);
+                if (!segMalloc.equals(MemorySegment.NULL)) {
+                    addrMalloc = segMalloc.address();
+                    mhMalloc = downcallCriticalOrStandard(linker, segMalloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                    crit = true;
+                }
+
+                // 2. void* scalable_calloc(size_t num, size_t size)
+                MemorySegment segCalloc = lookup.find("scalable_calloc").orElse(MemorySegment.NULL);
+                if (!segCalloc.equals(MemorySegment.NULL)) {
+                    addrCalloc = segCalloc.address();
+                    mhCalloc = downcallCriticalOrStandard(linker, segCalloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 3. void* scalable_realloc(void* ptr, size_t size)
+                MemorySegment segRealloc = lookup.find("scalable_realloc").orElse(MemorySegment.NULL);
+                if (!segRealloc.equals(MemorySegment.NULL)) {
+                    addrRealloc = segRealloc.address();
+                    mhRealloc = downcallCriticalOrStandard(linker, segRealloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 4. void scalable_free(void* ptr)
+                MemorySegment segFree = lookup.find("scalable_free").orElse(MemorySegment.NULL);
+                if (!segFree.equals(MemorySegment.NULL)) {
+                    addrFree = segFree.address();
+                    mhFree = downcallCriticalOrStandard(linker, segFree,
+                            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 5. void* scalable_aligned_malloc(size_t size, size_t alignment)
+                MemorySegment segAlignedMalloc = lookup.find("scalable_aligned_malloc").orElse(MemorySegment.NULL);
+                if (!segAlignedMalloc.equals(MemorySegment.NULL)) {
+                    addrAlignedMalloc = segAlignedMalloc.address();
+                    mhAlignedMalloc = downcallCriticalOrStandard(linker, segAlignedMalloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 6. void* scalable_aligned_realloc(void* ptr, size_t size, size_t alignment)
+                MemorySegment segAlignedRealloc = lookup.find("scalable_aligned_realloc").orElse(MemorySegment.NULL);
+                if (!segAlignedRealloc.equals(MemorySegment.NULL)) {
+                    mhAlignedRealloc = downcallCriticalOrStandard(linker, segAlignedRealloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 7. void scalable_aligned_free(void* ptr)
+                MemorySegment segAlignedFree = lookup.find("scalable_aligned_free").orElse(MemorySegment.NULL);
+                if (!segAlignedFree.equals(MemorySegment.NULL)) {
+                    addrAlignedFree = segAlignedFree.address();
+                    mhAlignedFree = downcallCriticalOrStandard(linker, segAlignedFree,
+                            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 8. void* tbb_cache_aligned_allocate(size_t size)
+                MemorySegment segCacheAlloc = lookup.find("tbb_cache_aligned_allocate").orElse(MemorySegment.NULL);
+                if (!segCacheAlloc.equals(MemorySegment.NULL)) {
+                    addrCacheAlloc = segCacheAlloc.address();
+                    mhCacheAlloc = downcallCriticalOrStandard(linker, segCacheAlloc,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 9. void tbb_cache_aligned_deallocate(void* ptr)
+                MemorySegment segCacheFree = lookup.find("tbb_cache_aligned_deallocate").orElse(MemorySegment.NULL);
+                if (!segCacheFree.equals(MemorySegment.NULL)) {
+                    addrCacheFree = segCacheFree.address();
+                    mhCacheFree = downcallCriticalOrStandard(linker, segCacheFree,
+                            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 10. size_t scalable_msize(void* ptr)
+                MemorySegment segMsize = lookup.find("scalable_msize").orElse(MemorySegment.NULL);
+                if (!segMsize.equals(MemorySegment.NULL)) {
+                    mhMsize = downcallCriticalOrStandard(linker, segMsize,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), criticalNoHeap);
+                }
+
+                // 11. size_t tbb_cache_line_size()
+                try {
+                    long cls = TBBNative.tbb_cache_line_size();
+                    if (cls >= 32L && cls <= 256L && (cls & (cls - 1L)) == 0L) {
+                        cacheLineSize = cls;
+                    }
+                } catch (Throwable ignored) {}
+
+                avail = (mhMalloc != null && mhFree != null);
+
+                // Configure Intel oneTBB hardware slab modes:
+                // - Enable 2MB OS Huge Pages
+                // - Set huge-object threshold to 64 KB for direct large-block caching
+                // - Set soft heap limit to 4 GB so hot slabs stay cached in user-space
+                if (avail) {
+                    try {
+                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_USE_HUGE_PAGES(), 1L);
+                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_HUGE_SIZE_THRESHOLD(), DEFAULT_HUGE_SIZE_THRESHOLD);
+                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_SOFT_HEAP_LIMIT(), DEFAULT_SOFT_HEAP_LIMIT);
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable t) {
+                avail = false;
+            }
+        }
+
+        ADDR_MALLOC = addrMalloc;
+        ADDR_CALLOC = addrCalloc;
+        ADDR_REALLOC = addrRealloc;
+        ADDR_FREE = addrFree;
+        ADDR_ALIGNED_MALLOC = addrAlignedMalloc;
+        ADDR_ALIGNED_FREE = addrAlignedFree != 0L ? addrAlignedFree : addrFree;
+        ADDR_CACHE_ALIGNED_ALLOC = addrCacheAlloc;
+        ADDR_CACHE_ALIGNED_FREE = addrCacheFree;
+
+        MH_MALLOC_CRITICAL = mhMalloc;
+        MH_CALLOC_CRITICAL = mhCalloc;
+        MH_REALLOC_CRITICAL = mhRealloc;
+        MH_FREE_CRITICAL = mhFree;
+        MH_ALIGNED_MALLOC_CRITICAL = mhAlignedMalloc;
+        MH_ALIGNED_REALLOC_CRITICAL = mhAlignedRealloc;
+        MH_ALIGNED_FREE_CRITICAL = mhAlignedFree != null ? mhAlignedFree : mhFree;
+        MH_CACHE_ALIGNED_ALLOC_CRITICAL = mhCacheAlloc;
+        MH_CACHE_ALIGNED_FREE_CRITICAL = mhCacheFree;
+        MH_MSIZE_CRITICAL = mhMsize;
+        CPU_CACHE_LINE_SIZE = cacheLineSize;
+        AVAILABLE = avail;
+        CRITICAL_ACTIVE = crit;
+
+        // C11 aligned_alloc(size_t alignment, size_t size) ABI bridge stub for C callers (e.g., LibSTB)
+        if (avail && mhAlignedMalloc != null) {
+            try {
+                MethodHandle bridgeTarget = MethodHandles.lookup().findStatic(
+                        TbbAllocator.class,
+                        "c11AlignedAllocBridge",
+                        MethodType.methodType(long.class, long.class, long.class)
+                );
+                MemorySegment stub = linker.upcallStub(
+                        bridgeTarget,
+                        FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+                        Arena.global()
+                );
+                addrC11Stub = stub.address();
+            } catch (Throwable t) {
+                addrC11Stub = addrAlignedMalloc;
+            }
+        }
+        ADDR_C11_ALIGNED_ALLOC_STUB = addrC11Stub;
+    }
+
+    private TbbAllocator() {}
+
+    private static MethodHandle downcallCriticalOrStandard(
+            Linker linker, MemorySegment symbol, FunctionDescriptor desc, Linker.Option criticalOpt) {
+        try {
+            return linker.downcallHandle(symbol, desc, criticalOpt);
+        } catch (Throwable t) {
+            return linker.downcallHandle(symbol, desc);
+        }
+    }
+
+    /**
+     * C11 {@code aligned_alloc(size_t alignment, size_t size)} -> Intel TBB {@code scalable_aligned_malloc(size, alignment)}.
+     */
+    private static long c11AlignedAllocBridge(long alignment, long size) {
+        return alignedMallocRaw(size, alignment);
+    }
+
+    public static boolean isAvailable() {
+        return AVAILABLE;
+    }
+
+    public static boolean isCriticalActive() {
+        return CRITICAL_ACTIVE;
+    }
+
+    public static long getCacheLineSize() {
+        return CPU_CACHE_LINE_SIZE;
+    }
+
+    public static long getTotalAllocCalls() {
+        return TOTAL_ALLOC_CALLS.sum();
+    }
+
+    public static long getTotalFreeCalls() {
+        return TOTAL_FREE_CALLS.sum();
+    }
+
+    public static long getTotalRequestedBytes() {
+        return TOTAL_REQUESTED_BYTES.sum();
+    }
+
+    // =========================================================================
+    // Native Function Pointers (for C-level direct calls)
+    // =========================================================================
+
+    public static long getMallocAddress() {
+        return ADDR_MALLOC;
+    }
+
+    public static long getCallocAddress() {
+        return ADDR_CALLOC;
+    }
+
+    public static long getReallocAddress() {
+        return ADDR_REALLOC;
+    }
+
+    public static long getFreeAddress() {
+        return ADDR_FREE;
+    }
+
+    public static long getAlignedAllocAddress() {
+        return ADDR_C11_ALIGNED_ALLOC_STUB != 0L ? ADDR_C11_ALIGNED_ALLOC_STUB : ADDR_ALIGNED_MALLOC;
+    }
+
+    public static long getAlignedFreeAddress() {
+        return ADDR_ALIGNED_FREE;
+    }
+
+    public static long getCacheAlignedAllocAddress() {
+        return ADDR_CACHE_ALIGNED_ALLOC;
+    }
+
+    public static long getCacheAlignedFreeAddress() {
+        return ADDR_CACHE_ALIGNED_FREE;
+    }
+
+    // =========================================================================
+    // C2-Critical Zero-Boxing Raw Primitive Address Operations
+    // =========================================================================
+
+    public static long mallocRaw(long byteSize) {
+        long actualSize = byteSize > 0L ? byteSize : 1L;
+        if (!AVAILABLE || MH_MALLOC_CRITICAL == null) {
+            return TBBNative.scalable_malloc(actualSize).address();
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(actualSize);
+            return (long) MH_MALLOC_CRITICAL.invokeExact(actualSize);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static long callocRaw(long num, long size) {
+        long actualNum = num > 0L ? num : 1L;
+        long actualSize = size > 0L ? size : 1L;
+        if (!AVAILABLE || MH_CALLOC_CRITICAL == null) {
+            return TBBNative.scalable_calloc(actualNum, actualSize).address();
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(actualNum * actualSize);
+            return (long) MH_CALLOC_CRITICAL.invokeExact(actualNum, actualSize);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static long reallocRaw(long ptr, long newSize) {
+        if (ptr == 0L) {
+            return mallocRaw(newSize);
+        }
+        if (newSize == 0L) {
+            freeRaw(ptr);
+            return 0L;
+        }
+        if (!AVAILABLE || MH_REALLOC_CRITICAL == null) {
+            return TBBNative.scalable_realloc(MemorySegment.ofAddress(ptr), newSize).address();
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(newSize);
+            return (long) MH_REALLOC_CRITICAL.invokeExact(ptr, newSize);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static void freeRaw(long ptr) {
+        if (ptr == 0L) return;
+        if (!AVAILABLE || MH_FREE_CRITICAL == null) {
+            try {
+                TBBNative.scalable_free(MemorySegment.ofAddress(ptr));
+            } catch (Throwable ignored) {}
+            return;
+        }
+        try {
+            TOTAL_FREE_CALLS.increment();
+            MH_FREE_CRITICAL.invokeExact(ptr);
+        } catch (Throwable ignored) {}
+    }
+
+    public static long alignedMallocRaw(long byteSize, long alignment) {
+        long actualSize = byteSize > 0L ? byteSize : 1L;
+        long actualAlign = normalizeAlignment(alignment);
+        if (!AVAILABLE || MH_ALIGNED_MALLOC_CRITICAL == null) {
+            return mallocRaw(actualSize);
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(actualSize);
+            return (long) MH_ALIGNED_MALLOC_CRITICAL.invokeExact(actualSize, actualAlign);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static long alignedReallocRaw(long ptr, long byteSize, long alignment) {
+        if (ptr == 0L) {
+            return alignedMallocRaw(byteSize, alignment);
+        }
+        if (byteSize == 0L) {
+            alignedFreeRaw(ptr);
+            return 0L;
+        }
+        long actualAlign = normalizeAlignment(alignment);
+        if (!AVAILABLE || MH_ALIGNED_REALLOC_CRITICAL == null) {
+            return reallocRaw(ptr, byteSize);
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(byteSize);
+            return (long) MH_ALIGNED_REALLOC_CRITICAL.invokeExact(ptr, byteSize, actualAlign);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    public static void alignedFreeRaw(long ptr) {
+        if (ptr == 0L) return;
+        if (!AVAILABLE || MH_ALIGNED_FREE_CRITICAL == null) {
+            freeRaw(ptr);
+            return;
+        }
+        try {
+            TOTAL_FREE_CALLS.increment();
+            MH_ALIGNED_FREE_CRITICAL.invokeExact(ptr);
+        } catch (Throwable t) {
+            freeRaw(ptr);
+        }
+    }
+
+    /**
+     * Allocates memory aligned to the CPU's L1/L2 hardware cache-line boundary via
+     * {@code tbb_cache_aligned_allocate}, eliminating false sharing across threads.
+     */
+    public static long cacheAlignedMallocRaw(long byteSize) {
+        long actualSize = byteSize > 0L ? byteSize : 1L;
+        if (!AVAILABLE || MH_CACHE_ALIGNED_ALLOC_CRITICAL == null) {
+            return alignedMallocRaw(actualSize, CPU_CACHE_LINE_SIZE);
+        }
+        try {
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(actualSize);
+            return (long) MH_CACHE_ALIGNED_ALLOC_CRITICAL.invokeExact(actualSize);
+        } catch (Throwable t) {
+            return alignedMallocRaw(actualSize, CPU_CACHE_LINE_SIZE);
+        }
+    }
+
+    /**
+     * Frees memory previously allocated by {@link #cacheAlignedMallocRaw(long)} via
+     * {@code tbb_cache_aligned_deallocate}.
+     */
+    public static void cacheAlignedFreeRaw(long ptr) {
+        if (ptr == 0L) return;
+        if (!AVAILABLE || MH_CACHE_ALIGNED_FREE_CRITICAL == null) {
+            alignedFreeRaw(ptr);
+            return;
+        }
+        try {
+            TOTAL_FREE_CALLS.increment();
+            MH_CACHE_ALIGNED_FREE_CRITICAL.invokeExact(ptr);
+        } catch (Throwable t) {
+            alignedFreeRaw(ptr);
+        }
+    }
+
+    public static long msizeRaw(long ptr) {
+        if (ptr == 0L || !AVAILABLE || MH_MSIZE_CRITICAL == null) {
+            return 0L;
+        }
+        try {
+            return (long) MH_MSIZE_CRITICAL.invokeExact(ptr);
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    // =========================================================================
+    // Intel oneTBB Hardware Slab & Cache Control Modes
+    // =========================================================================
+
+    /**
+     * Configures Intel tbbmalloc soft heap limit in bytes. Above this limit,
+     * tbbmalloc eagerly releases unused slabs back to the OS kernel.
+     */
+    public static int setSoftHeapLimit(long maxBytes) {
+        try {
+            return TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_SOFT_HEAP_LIMIT(), maxBytes);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Configures Intel tbbmalloc huge object size threshold in bytes.
+     */
+    public static int setHugeSizeThreshold(long thresholdBytes) {
+        try {
+            return TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_HUGE_SIZE_THRESHOLD(), thresholdBytes);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Releases unused thread-local caches in Intel tbbmalloc back to the global pool.
+     */
+    public static int cleanThreadBuffers() {
+        try {
+            return TBBNative.scalable_allocation_command(TBBNative.TBBMALLOC_CLEAN_THREAD_BUFFERS(), MemorySegment.NULL);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    /**
+     * Releases all unused internal caches in Intel tbbmalloc back to the OS.
+     */
+    public static int cleanAllBuffers() {
+        try {
+            return TBBNative.scalable_allocation_command(TBBNative.TBBMALLOC_CLEAN_ALL_BUFFERS(), MemorySegment.NULL);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private static long normalizeAlignment(long alignment) {
+        if (alignment <= 8L) {
+            return 8L;
+        }
+        if ((alignment & (alignment - 1L)) != 0L) {
+            return Long.highestOneBit(alignment - 1L) << 1;
+        }
+        return alignment;
+    }
+
+    // =========================================================================
+    // Panama FFM MemorySegment Operations
+    // =========================================================================
+
+    public static MemorySegment allocate(long byteSize) {
+        long ptr = mallocRaw(byteSize);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("scalable_malloc failed to allocate " + byteSize + " bytes");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(byteSize);
+    }
+
+    public static MemorySegment allocateCalloc(long num, long size) {
+        long ptr = callocRaw(num, size);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("scalable_calloc failed to allocate " + num + " * " + size + " bytes");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(Math.multiplyExact(num, size));
+    }
+
+    public static MemorySegment allocateAligned(long byteSize, long alignment) {
+        long ptr = alignedMallocRaw(byteSize, alignment);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("scalable_aligned_malloc failed for " + byteSize + " bytes (align " + alignment + ")");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(byteSize);
+    }
+
+    public static MemorySegment allocateCacheAligned(long byteSize) {
+        long ptr = cacheAlignedMallocRaw(byteSize);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("tbb_cache_aligned_allocate failed for " + byteSize + " bytes");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(byteSize);
+    }
+
+    public static void free(MemorySegment segment) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) return;
+        freeRaw(segment.address());
+    }
+
+    public static void freeAligned(MemorySegment segment) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) return;
+        alignedFreeRaw(segment.address());
+    }
+
+    public static void freeCacheAligned(MemorySegment segment) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) return;
+        cacheAlignedFreeRaw(segment.address());
+    }
+
+    public static MemorySegment reallocate(MemorySegment segment, long newSize) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) {
+            return allocate(newSize);
+        }
+        long newPtr = reallocRaw(segment.address(), newSize);
+        if (newPtr == 0L && newSize > 0L) {
+            throw new OutOfMemoryError("scalable_realloc failed to resize to " + newSize + " bytes");
+        }
+        return newPtr == 0L ? MemorySegment.NULL : MemorySegment.ofAddress(newPtr).reinterpret(newSize);
+    }
+
+    public static long getUsableSize(MemorySegment segment) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) {
+            return 0L;
+        }
+        return msizeRaw(segment.address());
+    }
+}

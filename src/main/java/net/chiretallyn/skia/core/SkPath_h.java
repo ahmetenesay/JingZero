@@ -2952,6 +2952,24 @@ public class SkPath_h extends SkPath_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kAppend_AddPathMode = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_AddPathMode.kAppend_AddPathMode = 0
+     * }
+     */
+    public static int kAppend_AddPathMode() {
+        return kAppend_AddPathMode;
+    }
+    private static final int kExtend_AddPathMode = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_AddPathMode.kExtend_AddPathMode = 1
+     * }
+     */
+    public static int kExtend_AddPathMode() {
+        return kExtend_AddPathMode;
+    }
 
     private static class SkPath_makeTransform {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -3137,6 +3155,42 @@ public class SkPath_h extends SkPath_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kLine_SegmentMask = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_SegmentMask.kLine_SegmentMask = 1
+     * }
+     */
+    public static int kLine_SegmentMask() {
+        return kLine_SegmentMask;
+    }
+    private static final int kQuad_SegmentMask = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_SegmentMask.kQuad_SegmentMask = 2
+     * }
+     */
+    public static int kQuad_SegmentMask() {
+        return kQuad_SegmentMask;
+    }
+    private static final int kConic_SegmentMask = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_SegmentMask.kConic_SegmentMask = 4
+     * }
+     */
+    public static int kConic_SegmentMask() {
+        return kConic_SegmentMask;
+    }
+    private static final int kCubic_SegmentMask = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_SegmentMask.kCubic_SegmentMask = 8
+     * }
+     */
+    public static int kCubic_SegmentMask() {
+        return kCubic_SegmentMask;
+    }
 
     private static class SkPath_getSegmentMasks {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -3196,6 +3250,69 @@ public class SkPath_h extends SkPath_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kMove_Verb = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kMove_Verb = 0
+     * }
+     */
+    public static int kMove_Verb() {
+        return kMove_Verb;
+    }
+    private static final int kLine_Verb = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kLine_Verb = 1
+     * }
+     */
+    public static int kLine_Verb() {
+        return kLine_Verb;
+    }
+    private static final int kQuad_Verb = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kQuad_Verb = 2
+     * }
+     */
+    public static int kQuad_Verb() {
+        return kQuad_Verb;
+    }
+    private static final int kConic_Verb = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kConic_Verb = 3
+     * }
+     */
+    public static int kConic_Verb() {
+        return kConic_Verb;
+    }
+    private static final int kCubic_Verb = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kCubic_Verb = 4
+     * }
+     */
+    public static int kCubic_Verb() {
+        return kCubic_Verb;
+    }
+    private static final int kClose_Verb = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kClose_Verb = 5
+     * }
+     */
+    public static int kClose_Verb() {
+        return kClose_Verb;
+    }
+    private static final int kDone_Verb = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath_Verb.kDone_Verb = 6
+     * }
+     */
+    public static int kDone_Verb() {
+        return kDone_Verb;
     }
 
     private static class SkPath_setIsVolatile {
@@ -3794,6 +3911,66 @@ public class SkPath_h extends SkPath_h$shared {
                 traceDowncall("SkPath_writeToMemory", self, buffer);
             }
             return (long)mh$.invokeExact(self, buffer);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPath_serialize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPath_h.C_POINTER,
+            SkPath_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPath_serialize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPath_serialize(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPath_serialize$descriptor() {
+        return SkPath_serialize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPath_serialize(void *self)
+     * }
+     */
+    public static MethodHandle SkPath_serialize$handle() {
+        return SkPath_serialize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPath_serialize(void *self)
+     * }
+     */
+    public static MemorySegment SkPath_serialize$address() {
+        return SkPath_serialize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPath_serialize(void *self)
+     * }
+     */
+    public static MemorySegment SkPath_serialize(MemorySegment self) {
+        var mh$ = SkPath_serialize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPath_serialize", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

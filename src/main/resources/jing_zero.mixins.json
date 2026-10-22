@@ -1,36 +1,42 @@
 {
-    "required":  false,
-    "minVersion":  "0.8",
-    "package":  "net.chiretallyn.jing_zero.forge.mixin",
-    "compatibilityLevel":  "JAVA_17",
-    "refmap":  "jing_zero.refmap.json",
-    "mixins":  [
-
-               ],
-    "client":  [
-                   "FontMixin",
-                   "FontSetMixin",
-                   "EnchantmentNamesMixin",
-                   "EnchantmentTableParticleMixin",
-                   "EnchantmentTableBlockMixin",
-                   "EnchantmentTableBlockEntityMixin",
-                   "FormattedBidiReorderMixin",
-                   "SignRendererMixin",
-                   "NativeImageMixin",
-                   "AbstractContainerScreenMixin",
-                   "CraftingScreenMixin",
-                   "RecipeBookComponentMixin",
-                   "AnvilScreenMixin",
-                   "SmithingScreenMixin",
-                   "AbstractFurnaceScreenMixin",
-                   "ContainerScreenMixin",
-                   "WindowMixin",
-                   "FaviconTextureMixin",
-                   "GuiMixin",
-                   "ScreenMixin",
-                   "VideoSettingsScreenMixin"
-               ],
-    "injectors":  {
-                      "defaultRequire":  1
-                  }
+    "required": false,
+    "minVersion": "0.8",
+    "package": "net.chiretallyn.jing_zero.forge.mixin",
+    "compatibilityLevel": "JAVA_17",
+    "refmap": "jing_zero.refmap.json",
+    "mixins": [
+    ],
+    "client": [
+        "MemoryTrackerMixin",
+        "GlUtilMixin",
+        "BufferBuilderMixin",
+        "UniformMixin",
+        "TextureUtilMixin",
+        "FontMixin",
+        "FontSetMixin",
+        "VertexConsumerMixin",
+        "BakedGlyphMixin",
+        "EnchantmentNamesMixin",
+        "EnchantmentTableParticleMixin",
+        "EnchantmentTableBlockMixin",
+        "EnchantmentTableBlockEntityMixin",
+        "FormattedBidiReorderMixin",
+        "SignRendererMixin",
+        "NativeImageMixin",
+        "AbstractContainerScreenMixin",
+        "CraftingScreenMixin",
+        "RecipeBookComponentMixin",
+        "AnvilScreenMixin",
+        "SmithingScreenMixin",
+        "AbstractFurnaceScreenMixin",
+        "ContainerScreenMixin",
+        "WindowMixin",
+        "FaviconTextureMixin",
+        "GuiMixin",
+        "ScreenMixin",
+        "VideoSettingsScreenMixin"
+    ],
+    "injectors": {
+        "defaultRequire": 1
+    }
 }

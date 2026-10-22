@@ -766,6 +766,129 @@ public class SkWebpEncoder_h extends SkWebpEncoder_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+
+    private static class SkWebpEncoder_Encode_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkWebpEncoder_h.C_POINTER,
+            SkWebpEncoder_h.C_POINTER,
+            SkWebpEncoder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkWebpEncoder_Encode_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_2(void *src, void *options)
+     * }
+     */
+    public static FunctionDescriptor SkWebpEncoder_Encode_2$descriptor() {
+        return SkWebpEncoder_Encode_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_2(void *src, void *options)
+     * }
+     */
+    public static MethodHandle SkWebpEncoder_Encode_2$handle() {
+        return SkWebpEncoder_Encode_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_2(void *src, void *options)
+     * }
+     */
+    public static MemorySegment SkWebpEncoder_Encode_2$address() {
+        return SkWebpEncoder_Encode_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_2(void *src, void *options)
+     * }
+     */
+    public static MemorySegment SkWebpEncoder_Encode_2(MemorySegment src, MemorySegment options) {
+        var mh$ = SkWebpEncoder_Encode_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkWebpEncoder_Encode_2", src, options);
+            }
+            return (MemorySegment)mh$.invokeExact(src, options);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkWebpEncoder_Encode_3 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkWebpEncoder_h.C_POINTER,
+            SkWebpEncoder_h.C_POINTER,
+            SkWebpEncoder_h.C_POINTER,
+            SkWebpEncoder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkWebpEncoder_Encode_3");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_3(void *ctx, void *img, void *options)
+     * }
+     */
+    public static FunctionDescriptor SkWebpEncoder_Encode_3$descriptor() {
+        return SkWebpEncoder_Encode_3.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_3(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MethodHandle SkWebpEncoder_Encode_3$handle() {
+        return SkWebpEncoder_Encode_3.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_3(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MemorySegment SkWebpEncoder_Encode_3$address() {
+        return SkWebpEncoder_Encode_3.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkWebpEncoder_Encode_3(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MemorySegment SkWebpEncoder_Encode_3(MemorySegment ctx, MemorySegment img, MemorySegment options) {
+        var mh$ = SkWebpEncoder_Encode_3.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkWebpEncoder_Encode_3", ctx, img, options);
+            }
+            return (MemorySegment)mh$.invokeExact(ctx, img, options);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

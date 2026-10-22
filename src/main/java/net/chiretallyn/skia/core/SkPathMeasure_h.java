@@ -870,6 +870,33 @@ public class SkPathMeasure_h extends SkPathMeasure_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kGetPosition_MatrixFlag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathMeasure_MatrixFlags.kGetPosition_MatrixFlag = 1
+     * }
+     */
+    public static int kGetPosition_MatrixFlag() {
+        return kGetPosition_MatrixFlag;
+    }
+    private static final int kGetTangent_MatrixFlag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathMeasure_MatrixFlags.kGetTangent_MatrixFlag = 2
+     * }
+     */
+    public static int kGetTangent_MatrixFlag() {
+        return kGetTangent_MatrixFlag;
+    }
+    private static final int kGetPosAndTan_MatrixFlag = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathMeasure_MatrixFlags.kGetPosAndTan_MatrixFlag = 3
+     * }
+     */
+    public static int kGetPosAndTan_MatrixFlag() {
+        return kGetPosAndTan_MatrixFlag;
+    }
 
     private static class SkPathMeasure_getMatrix {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

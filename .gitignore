@@ -1,30 +1,35 @@
-# eclipse
-bin
-*.launch
-.settings
-.metadata
-.classpath
-.project
+# VCS & Git internals
+.git/
 
-# idea
-out
+# Build & compilation outputs
+build/
+bin/
+out/
+
+# Gradle runtime & wrappers
+.gradle/
+gradle/
+scratch/
+
+# IDE configurations
+.idea/
 *.ipr
 *.iws
 *.iml
-.idea
 
-# gradle
-build
-.gradle
-scratch
+# Eclipse
+.settings/
+.metadata/
+.classpath
+.project
+*.launch
+eclipse/
 
-# other
-eclipse
-run
-
-# Files from Forge MDK
+# Minecraft run directory & forge artifacts
+run/
 forge*changelog.txt
 
-#folders
+# Submodules & native binaries (keeps the repo lightweight)
 /modules/
 /natives/
+src/main/resources/natives/

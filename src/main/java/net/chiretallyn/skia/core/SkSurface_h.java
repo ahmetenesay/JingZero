@@ -1252,6 +1252,24 @@ public class SkSurface_h extends SkSurface_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kDiscard_ContentChangeMode = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_ContentChangeMode.kDiscard_ContentChangeMode = 0
+     * }
+     */
+    public static int kDiscard_ContentChangeMode() {
+        return kDiscard_ContentChangeMode;
+    }
+    private static final int kRetain_ContentChangeMode = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_ContentChangeMode.kRetain_ContentChangeMode = 1
+     * }
+     */
+    public static int kRetain_ContentChangeMode() {
+        return kRetain_ContentChangeMode;
+    }
 
     private static class SkSurface_notifyContentWillChange {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
@@ -1492,6 +1510,60 @@ public class SkSurface_h extends SkSurface_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kFlushRead = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kFlushRead = 0
+     * }
+     */
+    public static int kFlushRead() {
+        return kFlushRead;
+    }
+    private static final int kFlushWrite = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kFlushWrite = 1
+     * }
+     */
+    public static int kFlushWrite() {
+        return kFlushWrite;
+    }
+    private static final int kDiscardWrite = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kDiscardWrite = 2
+     * }
+     */
+    public static int kDiscardWrite() {
+        return kDiscardWrite;
+    }
+    private static final int kFlushRead_BackendHandleAccess = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kFlushRead_BackendHandleAccess = 0
+     * }
+     */
+    public static int kFlushRead_BackendHandleAccess() {
+        return kFlushRead_BackendHandleAccess;
+    }
+    private static final int kFlushWrite_BackendHandleAccess = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kFlushWrite_BackendHandleAccess = 1
+     * }
+     */
+    public static int kFlushWrite_BackendHandleAccess() {
+        return kFlushWrite_BackendHandleAccess;
+    }
+    private static final int kDiscardWrite_BackendHandleAccess = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurface_BackendHandleAccess.kDiscardWrite_BackendHandleAccess = 2
+     * }
+     */
+    public static int kDiscardWrite_BackendHandleAccess() {
+        return kDiscardWrite_BackendHandleAccess;
+    }
 
     private static class SkSurface_getCanvas {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -1544,6 +1616,66 @@ public class SkSurface_h extends SkSurface_h$shared {
         try {
             if (TRACE_DOWNCALLS) {
                 traceDowncall("SkSurface_getCanvas", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkSurface_capabilities {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkSurface_h.C_POINTER,
+            SkSurface_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkSurface_capabilities");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkSurface_capabilities(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkSurface_capabilities$descriptor() {
+        return SkSurface_capabilities.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkSurface_capabilities(void *self)
+     * }
+     */
+    public static MethodHandle SkSurface_capabilities$handle() {
+        return SkSurface_capabilities.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkSurface_capabilities(void *self)
+     * }
+     */
+    public static MemorySegment SkSurface_capabilities$address() {
+        return SkSurface_capabilities.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkSurface_capabilities(void *self)
+     * }
+     */
+    public static MemorySegment SkSurface_capabilities(MemorySegment self) {
+        var mh$ = SkSurface_capabilities.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkSurface_capabilities", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {

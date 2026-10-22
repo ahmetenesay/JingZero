@@ -686,6 +686,42 @@ public class SkVertices_h extends SkVertices_h$shared {
      * }
      */
     public static final AddressLayout SkVertices_handle = SkVertices_h.C_POINTER;
+    private static final int kTriangles_VertexMode = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_VertexMode.kTriangles_VertexMode = 0
+     * }
+     */
+    public static int kTriangles_VertexMode() {
+        return kTriangles_VertexMode;
+    }
+    private static final int kTriangleStrip_VertexMode = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_VertexMode.kTriangleStrip_VertexMode = 1
+     * }
+     */
+    public static int kTriangleStrip_VertexMode() {
+        return kTriangleStrip_VertexMode;
+    }
+    private static final int kTriangleFan_VertexMode = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_VertexMode.kTriangleFan_VertexMode = 2
+     * }
+     */
+    public static int kTriangleFan_VertexMode() {
+        return kTriangleFan_VertexMode;
+    }
+    private static final int kLast_VertexMode = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_VertexMode.kLast_VertexMode = 2
+     * }
+     */
+    public static int kLast_VertexMode() {
+        return kLast_VertexMode;
+    }
 
     private static class SkVertices_MakeCopy {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -815,6 +851,24 @@ public class SkVertices_h extends SkVertices_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kHasTexCoords_BuilderFlag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_BuilderFlags.kHasTexCoords_BuilderFlag = 1
+     * }
+     */
+    public static int kHasTexCoords_BuilderFlag() {
+        return kHasTexCoords_BuilderFlag;
+    }
+    private static final int kHasColors_BuilderFlag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkVertices_BuilderFlags.kHasColors_BuilderFlag = 2
+     * }
+     */
+    public static int kHasColors_BuilderFlag() {
+        return kHasColors_BuilderFlag;
     }
 
     private static class SkVertices_uniqueID {

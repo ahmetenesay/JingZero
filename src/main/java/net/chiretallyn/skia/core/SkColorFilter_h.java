@@ -994,6 +994,67 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
         }
     }
 
+    private static class SkColorFilter_makeWithWorkingColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkColorFilter_h.C_POINTER,
+            SkColorFilter_h.C_POINTER,
+            SkColorFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorFilter_makeWithWorkingColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorFilter_makeWithWorkingColorSpace(void *self, void *arg0)
+     * }
+     */
+    public static FunctionDescriptor SkColorFilter_makeWithWorkingColorSpace$descriptor() {
+        return SkColorFilter_makeWithWorkingColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorFilter_makeWithWorkingColorSpace(void *self, void *arg0)
+     * }
+     */
+    public static MethodHandle SkColorFilter_makeWithWorkingColorSpace$handle() {
+        return SkColorFilter_makeWithWorkingColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorFilter_makeWithWorkingColorSpace(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkColorFilter_makeWithWorkingColorSpace$address() {
+        return SkColorFilter_makeWithWorkingColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorFilter_makeWithWorkingColorSpace(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkColorFilter_makeWithWorkingColorSpace(MemorySegment self, MemorySegment arg0) {
+        var mh$ = SkColorFilter_makeWithWorkingColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorFilter_makeWithWorkingColorSpace", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkColorFilter_Deserialize {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkColorFilter_h.C_POINTER,
@@ -1065,7 +1126,8 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
     private static class SkColorFilters_Blend {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkColorFilter_h.C_POINTER,
-            SkColorFilter_h.C_INT,
+            SkColorFilter_h.C_POINTER,
+            SkColorFilter_h.C_POINTER,
             SkColorFilter_h.C_INT
         );
 
@@ -1077,7 +1139,7 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkColorFilters_Blend(uint32_t c, int32_t mode)
+     * void *SkColorFilters_Blend(void *c, void *arg1, int32_t mode)
      * }
      */
     public static FunctionDescriptor SkColorFilters_Blend$descriptor() {
@@ -1087,7 +1149,7 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkColorFilters_Blend(uint32_t c, int32_t mode)
+     * void *SkColorFilters_Blend(void *c, void *arg1, int32_t mode)
      * }
      */
     public static MethodHandle SkColorFilters_Blend$handle() {
@@ -1097,7 +1159,7 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkColorFilters_Blend(uint32_t c, int32_t mode)
+     * void *SkColorFilters_Blend(void *c, void *arg1, int32_t mode)
      * }
      */
     public static MemorySegment SkColorFilters_Blend$address() {
@@ -1106,14 +1168,75 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkColorFilters_Blend(uint32_t c, int32_t mode)
+     * void *SkColorFilters_Blend(void *c, void *arg1, int32_t mode)
      * }
      */
-    public static MemorySegment SkColorFilters_Blend(int c, int mode) {
+    public static MemorySegment SkColorFilters_Blend(MemorySegment c, MemorySegment arg1, int mode) {
         var mh$ = SkColorFilters_Blend.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkColorFilters_Blend", c, mode);
+                traceDowncall("SkColorFilters_Blend", c, arg1, mode);
+            }
+            return (MemorySegment)mh$.invokeExact(c, arg1, mode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkColorFilters_Blend_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkColorFilter_h.C_POINTER,
+            SkColorFilter_h.C_INT,
+            SkColorFilter_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorFilters_Blend_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Blend_2(uint32_t c, int32_t mode)
+     * }
+     */
+    public static FunctionDescriptor SkColorFilters_Blend_2$descriptor() {
+        return SkColorFilters_Blend_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Blend_2(uint32_t c, int32_t mode)
+     * }
+     */
+    public static MethodHandle SkColorFilters_Blend_2$handle() {
+        return SkColorFilters_Blend_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Blend_2(uint32_t c, int32_t mode)
+     * }
+     */
+    public static MemorySegment SkColorFilters_Blend_2$address() {
+        return SkColorFilters_Blend_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorFilters_Blend_2(uint32_t c, int32_t mode)
+     * }
+     */
+    public static MemorySegment SkColorFilters_Blend_2(int c, int mode) {
+        var mh$ = SkColorFilters_Blend_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorFilters_Blend_2", c, mode);
             }
             return (MemorySegment)mh$.invokeExact(c, mode);
         } catch (Error | RuntimeException ex) {
@@ -1121,6 +1244,24 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kNo = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkColorFilters_Clamp.kNo = 0
+     * }
+     */
+    public static int kNo() {
+        return kNo;
+    }
+    private static final int kYes = (int)-1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkColorFilters_Clamp.kYes = -1
+     * }
+     */
+    public static int kYes() {
+        return kYes;
     }
 
     private static class SkColorFilters_Matrix {
@@ -1562,6 +1703,66 @@ public class SkColorFilter_h extends SkColorFilter_h$shared {
                 traceDowncall("SkColorFilters_TableARGB", tableA, tableR, tableG, tableB);
             }
             return (MemorySegment)mh$.invokeExact(tableA, tableR, tableG, tableB);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkColorFilters_Table_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkColorFilter_h.C_POINTER,
+            SkColorFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorFilters_Table_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Table_2(void *table)
+     * }
+     */
+    public static FunctionDescriptor SkColorFilters_Table_2$descriptor() {
+        return SkColorFilters_Table_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Table_2(void *table)
+     * }
+     */
+    public static MethodHandle SkColorFilters_Table_2$handle() {
+        return SkColorFilters_Table_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorFilters_Table_2(void *table)
+     * }
+     */
+    public static MemorySegment SkColorFilters_Table_2$address() {
+        return SkColorFilters_Table_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorFilters_Table_2(void *table)
+     * }
+     */
+    public static MemorySegment SkColorFilters_Table_2(MemorySegment table) {
+        var mh$ = SkColorFilters_Table_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorFilters_Table_2", table);
+            }
+            return (MemorySegment)mh$.invokeExact(table);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

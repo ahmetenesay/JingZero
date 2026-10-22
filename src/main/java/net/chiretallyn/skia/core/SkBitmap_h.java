@@ -1167,6 +1167,66 @@ public class SkBitmap_h extends SkBitmap_h$shared {
         }
     }
 
+    private static class SkBitmap_refColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_refColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkBitmap_refColorSpace(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_refColorSpace$descriptor() {
+        return SkBitmap_refColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkBitmap_refColorSpace(void *self)
+     * }
+     */
+    public static MethodHandle SkBitmap_refColorSpace$handle() {
+        return SkBitmap_refColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkBitmap_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkBitmap_refColorSpace$address() {
+        return SkBitmap_refColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkBitmap_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkBitmap_refColorSpace(MemorySegment self) {
+        var mh$ = SkBitmap_refColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_refColorSpace", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkBitmap_bytesPerPixel {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkBitmap_h.C_INT,
@@ -1641,6 +1701,66 @@ public class SkBitmap_h extends SkBitmap_h$shared {
                 traceDowncall("SkBitmap_setAlphaType", self, alphaType);
             }
             return (boolean)mh$.invokeExact(self, alphaType);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkBitmap_setColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_setColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkBitmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_setColorSpace$descriptor() {
+        return SkBitmap_setColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkBitmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static MethodHandle SkBitmap_setColorSpace$handle() {
+        return SkBitmap_setColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkBitmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static MemorySegment SkBitmap_setColorSpace$address() {
+        return SkBitmap_setColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkBitmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static void SkBitmap_setColorSpace(MemorySegment self, MemorySegment colorSpace) {
+        var mh$ = SkBitmap_setColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_setColorSpace", self, colorSpace);
+            }
+            mh$.invokeExact(self, colorSpace);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2426,6 +2546,15 @@ public class SkBitmap_h extends SkBitmap_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kZeroPixels_AllocFlag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkBitmap_AllocFlags.kZeroPixels_AllocFlag = 1
+     * }
+     */
+    public static int kZeroPixels_AllocFlag() {
+        return kZeroPixels_AllocFlag;
     }
 
     private static class SkBitmap_tryAllocPixelsFlags {
@@ -3457,6 +3586,68 @@ public class SkBitmap_h extends SkBitmap_h$shared {
                 traceDowncall("SkBitmap_pixelRefOrigin", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkBitmap_setPixelRef {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_INT,
+            SkBitmap_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_setPixelRef");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkBitmap_setPixelRef(void *self, void *pixelRef, int32_t dx, int32_t dy)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_setPixelRef$descriptor() {
+        return SkBitmap_setPixelRef.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkBitmap_setPixelRef(void *self, void *pixelRef, int32_t dx, int32_t dy)
+     * }
+     */
+    public static MethodHandle SkBitmap_setPixelRef$handle() {
+        return SkBitmap_setPixelRef.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkBitmap_setPixelRef(void *self, void *pixelRef, int32_t dx, int32_t dy)
+     * }
+     */
+    public static MemorySegment SkBitmap_setPixelRef$address() {
+        return SkBitmap_setPixelRef.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkBitmap_setPixelRef(void *self, void *pixelRef, int32_t dx, int32_t dy)
+     * }
+     */
+    public static void SkBitmap_setPixelRef(MemorySegment self, MemorySegment pixelRef, int dx, int dy) {
+        var mh$ = SkBitmap_setPixelRef.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_setPixelRef", self, pixelRef, dx, dy);
+            }
+            mh$.invokeExact(self, pixelRef, dx, dy);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -5060,6 +5251,192 @@ public class SkBitmap_h extends SkBitmap_h$shared {
                 traceDowncall("SkBitmap_peekPixels", self, pixmap);
             }
             return (boolean)mh$.invokeExact(self, pixmap);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkBitmap_makeShader {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_INT,
+            SkBitmap_h.C_INT,
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_makeShader");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader(void *self, int32_t tmx, int32_t tmy, void *arg2, void *localMatrix)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_makeShader$descriptor() {
+        return SkBitmap_makeShader.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader(void *self, int32_t tmx, int32_t tmy, void *arg2, void *localMatrix)
+     * }
+     */
+    public static MethodHandle SkBitmap_makeShader$handle() {
+        return SkBitmap_makeShader.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader(void *self, int32_t tmx, int32_t tmy, void *arg2, void *localMatrix)
+     * }
+     */
+    public static MemorySegment SkBitmap_makeShader$address() {
+        return SkBitmap_makeShader.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader(void *self, int32_t tmx, int32_t tmy, void *arg2, void *localMatrix)
+     * }
+     */
+    public static MemorySegment SkBitmap_makeShader(MemorySegment self, int tmx, int tmy, MemorySegment arg2, MemorySegment localMatrix) {
+        var mh$ = SkBitmap_makeShader.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_makeShader", self, tmx, tmy, arg2, localMatrix);
+            }
+            return (MemorySegment)mh$.invokeExact(self, tmx, tmy, arg2, localMatrix);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkBitmap_makeShader_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_makeShader_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader_2(void *self, void *sampling, void *lm)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_makeShader_2$descriptor() {
+        return SkBitmap_makeShader_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader_2(void *self, void *sampling, void *lm)
+     * }
+     */
+    public static MethodHandle SkBitmap_makeShader_2$handle() {
+        return SkBitmap_makeShader_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader_2(void *self, void *sampling, void *lm)
+     * }
+     */
+    public static MemorySegment SkBitmap_makeShader_2$address() {
+        return SkBitmap_makeShader_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkBitmap_makeShader_2(void *self, void *sampling, void *lm)
+     * }
+     */
+    public static MemorySegment SkBitmap_makeShader_2(MemorySegment self, MemorySegment sampling, MemorySegment lm) {
+        var mh$ = SkBitmap_makeShader_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_makeShader_2", self, sampling, lm);
+            }
+            return (MemorySegment)mh$.invokeExact(self, sampling, lm);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkBitmap_asImage {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkBitmap_h.C_POINTER,
+            SkBitmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBitmap_asImage");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkBitmap_asImage(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkBitmap_asImage$descriptor() {
+        return SkBitmap_asImage.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkBitmap_asImage(void *self)
+     * }
+     */
+    public static MethodHandle SkBitmap_asImage$handle() {
+        return SkBitmap_asImage.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkBitmap_asImage(void *self)
+     * }
+     */
+    public static MemorySegment SkBitmap_asImage$address() {
+        return SkBitmap_asImage.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkBitmap_asImage(void *self)
+     * }
+     */
+    public static MemorySegment SkBitmap_asImage(MemorySegment self) {
+        var mh$ = SkBitmap_asImage.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBitmap_asImage", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

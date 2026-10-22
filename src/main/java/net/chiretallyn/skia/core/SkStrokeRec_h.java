@@ -686,6 +686,60 @@ public class SkStrokeRec_h extends SkStrokeRec_h$shared {
      * }
      */
     public static final AddressLayout SkStrokeRec_handle = SkStrokeRec_h.C_POINTER;
+    private static final int kHairline_InitStyle = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_InitStyle.kHairline_InitStyle = 0
+     * }
+     */
+    public static int kHairline_InitStyle() {
+        return kHairline_InitStyle;
+    }
+    private static final int kFill_InitStyle = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_InitStyle.kFill_InitStyle = 1
+     * }
+     */
+    public static int kFill_InitStyle() {
+        return kFill_InitStyle;
+    }
+    private static final int kHairline_Style = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_Style.kHairline_Style = 0
+     * }
+     */
+    public static int kHairline_Style() {
+        return kHairline_Style;
+    }
+    private static final int kFill_Style = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_Style.kFill_Style = 1
+     * }
+     */
+    public static int kFill_Style() {
+        return kFill_Style;
+    }
+    private static final int kStroke_Style = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_Style.kStroke_Style = 2
+     * }
+     */
+    public static int kStroke_Style() {
+        return kStroke_Style;
+    }
+    private static final int kStrokeAndFill_Style = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkStrokeRec_Style.kStrokeAndFill_Style = 3
+     * }
+     */
+    public static int kStrokeAndFill_Style() {
+        return kStrokeAndFill_Style;
+    }
 
     private static class SkStrokeRec_getStyle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

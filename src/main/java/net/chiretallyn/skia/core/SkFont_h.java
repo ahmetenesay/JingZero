@@ -686,6 +686,33 @@ public class SkFont_h extends SkFont_h$shared {
      * }
      */
     public static final AddressLayout SkFont_handle = SkFont_h.C_POINTER;
+    private static final int kAlias = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFont_Edging.kAlias = 0
+     * }
+     */
+    public static int kAlias() {
+        return kAlias;
+    }
+    private static final int kAntiAlias = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFont_Edging.kAntiAlias = 1
+     * }
+     */
+    public static int kAntiAlias() {
+        return kAntiAlias;
+    }
+    private static final int kSubpixelAntiAlias = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFont_Edging.kSubpixelAntiAlias = 2
+     * }
+     */
+    public static int kSubpixelAntiAlias() {
+        return kSubpixelAntiAlias;
+    }
 
     private static class SkFont_isForceAutoHinting {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

@@ -686,6 +686,24 @@ public class SkImageFilter_h extends SkImageFilter_h$shared {
      * }
      */
     public static final AddressLayout SkImageFilter_handle = SkImageFilter_h.C_POINTER;
+    private static final int kForward_MapDirection = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImageFilter_MapDirection.kForward_MapDirection = 0
+     * }
+     */
+    public static int kForward_MapDirection() {
+        return kForward_MapDirection;
+    }
+    private static final int kReverse_MapDirection = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImageFilter_MapDirection.kReverse_MapDirection = 1
+     * }
+     */
+    public static int kReverse_MapDirection() {
+        return kReverse_MapDirection;
+    }
 
     private static class SkImageFilter_isColorFilterNode {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

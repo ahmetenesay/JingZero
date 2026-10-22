@@ -686,6 +686,66 @@ public class PersistentPipelineStorage_h extends PersistentPipelineStorage_h$sha
      * }
      */
     public static final AddressLayout skgpu_graphite_PersistentPipelineStorage_handle = PersistentPipelineStorage_h.C_POINTER;
+
+    private static class skgpu_graphite_PersistentPipelineStorage_load {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PersistentPipelineStorage_h.C_POINTER,
+            PersistentPipelineStorage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PersistentPipelineStorage_load");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PersistentPipelineStorage_load(void *self)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PersistentPipelineStorage_load$descriptor() {
+        return skgpu_graphite_PersistentPipelineStorage_load.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PersistentPipelineStorage_load(void *self)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PersistentPipelineStorage_load$handle() {
+        return skgpu_graphite_PersistentPipelineStorage_load.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PersistentPipelineStorage_load(void *self)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PersistentPipelineStorage_load$address() {
+        return skgpu_graphite_PersistentPipelineStorage_load.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PersistentPipelineStorage_load(void *self)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PersistentPipelineStorage_load(MemorySegment self) {
+        var mh$ = skgpu_graphite_PersistentPipelineStorage_load.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PersistentPipelineStorage_load", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

@@ -2612,6 +2612,24 @@ public class SkPathBuilder_h extends SkPathBuilder_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kSmall_ArcSize = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_ArcSize.kSmall_ArcSize = 0
+     * }
+     */
+    public static int kSmall_ArcSize() {
+        return kSmall_ArcSize;
+    }
+    private static final int kLarge_ArcSize = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_ArcSize.kLarge_ArcSize = 1
+     * }
+     */
+    public static int kLarge_ArcSize() {
+        return kLarge_ArcSize;
+    }
 
     private static class SkPathBuilder_rArcTo {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -4472,6 +4490,24 @@ public class SkPathBuilder_h extends SkPathBuilder_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kExact = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_Reserve.kExact = 0
+     * }
+     */
+    public static int kExact() {
+        return kExact;
+    }
+    private static final int kGrow = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_Reserve.kGrow = 1
+     * }
+     */
+    public static int kGrow() {
+        return kGrow;
+    }
 
     private static class SkPathBuilder_iter {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -4531,6 +4567,24 @@ public class SkPathBuilder_h extends SkPathBuilder_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kDecimal = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_DumpFormat.kDecimal = 0
+     * }
+     */
+    public static int kDecimal() {
+        return kDecimal;
+    }
+    private static final int kHex = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPathBuilder_DumpFormat.kHex = 1
+     * }
+     */
+    public static int kHex() {
+        return kHex;
     }
 
     private static class SkPathBuilder_contains {

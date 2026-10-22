@@ -686,6 +686,15 @@ public class SkPaintFilterCanvas_h extends SkPaintFilterCanvas_h$shared {
      * }
      */
     public static final AddressLayout SkPaintFilterCanvas_handle = SkPaintFilterCanvas_h.C_POINTER;
+    private static final int kPicture_Type = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaintFilterCanvas_Type.kPicture_Type = 0
+     * }
+     */
+    public static int kPicture_Type() {
+        return kPicture_Type;
+    }
 
     private static class SkPaintFilterCanvas_getBaseLayerSize {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

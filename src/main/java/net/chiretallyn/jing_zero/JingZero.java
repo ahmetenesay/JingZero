@@ -1,12 +1,19 @@
 package net.chiretallyn.jing_zero;
 
-import net.chiretallyn.computesimd.ComputeSIMDLoader;
+import net.chiretallyn.jing_zero.font.SkiaFontSystem;
+import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
+import net.chiretallyn.jing_zero.memory.TbbAllocator;
 import net.chiretallyn.dlss.DlssLoader;
-import net.chiretallyn.jing_zero.ui.F3Overlay;
+import net.chiretallyn.embree.EmbreeLoader;
+import net.chiretallyn.mkl.MklLoader;
+import net.chiretallyn.oidn.OidnLoader;
 import net.chiretallyn.skia.SkiaLoader;
+import net.chiretallyn.tbb.TbbLoader;
+import net.chiretallyn.vkl.VklLoader;
 import net.chiretallyn.vulkan.VulkanLoader;
 import net.chiretallyn.xess.XessLoader;
 import net.minecraft.client.Minecraft;
+import net.chiretallyn.jing_zero.ui.F3Overlay;
 import net.minecraftforge.client.event.CustomizeGuiOverlayEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.eventbus.api.EventPriority;
@@ -28,25 +35,17 @@ public class JingZero {
         LOGGER.info("[JingZero] Initializing JingZero Bare-Metal Engine (Panama FFM + Native Pipelines)...");
         MinecraftForge.EVENT_BUS.register(ClientEvents.class);
 
-        // 1. Skia 2D Native Vector & Text Rendering Subsystem (Core UI Requirement)
+        // 0. Intel oneTBB & tbbmalloc C2-Critical Memory Engine (Foundation for all native modules)
         try {
-            SkiaLoader.load();
-            net.chiretallyn.jing_zero.font.SkiaFontSystem.init();
-            LOGGER.info("[JingZero] Skia 2D Bare-Metal Pipeline & Font System initialized successfully.");
+            TbbLoader.load();
+            JZMemoryEngine.init();
+            LOGGER.info("[JingZero] Intel oneTBB & tbbmalloc Bare-Metal Memory Engine initialized (C2-critical={}).",
+                    TbbAllocator.isCriticalActive());
         } catch (Throwable t) {
-            LOGGER.error("[JingZero] Failed initializing Skia 2D native library / fonts", t);
+            LOGGER.error("[JingZero] Failed initializing Intel oneTBB / tbbmalloc engine", t);
         }
 
-        // 2. ComputeSIMD Math & Physics Engine
-        try {
-            ComputeSIMDLoader.load();
-            LOGGER.info("[JingZero] ComputeSIMD Bare-Metal AVX-512/AVX2/NEON Engine linked successfully.");
-        } catch (Throwable t) {
-            LOGGER.warn("[JingZero] ComputeSIMD native acceleration unavailable: {}", t.getMessage());
-        }
-
-        // 3. 3D Graphics Hardware Backend (Vulkan 1.4 Bare-Metal)
-
+        // 1. 3D Graphics Hardware Backend (Vulkan 1.4 Bare-Metal Core)
         try {
             VulkanLoader.load();
             LOGGER.info("[JingZero] Vulkan 1.4 Bare-Metal runtime linked successfully.");
@@ -54,7 +53,48 @@ public class JingZero {
             LOGGER.warn("[JingZero] Vulkan native runtime unavailable: {}", t.getMessage());
         }
 
-        // 4. AI Super-Resolution Backends (NVIDIA DLSS Streamline & Intel XeSS)
+        // 2. Skia 2D Native Vector & Text Rendering Subsystem (Core UI & Typography)
+        try {
+            SkiaLoader.load();
+            SkiaFontSystem.init();
+            LOGGER.info("[JingZero] Skia 2D Bare-Metal Pipeline & Font System initialized successfully.");
+        } catch (Throwable t) {
+            LOGGER.error("[JingZero] Failed initializing Skia 2D native library / fonts", t);
+        }
+
+        // 3. Intel oneMKL Math Kernel Subsystem (BLAS, LAPACK, DFT, RNG - strictly x64)
+        try {
+            MklLoader.load();
+            LOGGER.info("[JingZero] Intel oneMKL Bare-Metal SIMD Math Engine linked successfully.");
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Intel oneMKL native acceleration unavailable: {}", t.getMessage());
+        }
+
+        // 4. Intel Embree 4 Ray Tracing Engine
+        try {
+            EmbreeLoader.load();
+            LOGGER.info("[JingZero] Intel Embree 4 Ray Tracing Engine linked successfully.");
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Intel Embree 4 native runtime unavailable: {}", t.getMessage());
+        }
+
+        // 5. Intel Open VKL Volume Kernel Subsystem (depends on TBB and Embree)
+        try {
+            VklLoader.load();
+            LOGGER.info("[JingZero] Intel Open VKL Volume Kernel Engine linked successfully.");
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Intel Open VKL native runtime unavailable: {}", t.getMessage());
+        }
+
+        // 6. Intel Open Image Denoise (OIDN) AI Filtering Subsystem (depends on TBB)
+        try {
+            OidnLoader.load();
+            LOGGER.info("[JingZero] Intel Open Image Denoise (OIDN) Engine linked successfully.");
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Intel Open Image Denoise native runtime unavailable: {}", t.getMessage());
+        }
+
+        // 8. AI Super-Resolution Backends (NVIDIA DLSS Streamline & Intel XeSS)
         try {
             DlssLoader.load();
             LOGGER.info("[JingZero] NVIDIA DLSS / Streamline SDK linked successfully.");

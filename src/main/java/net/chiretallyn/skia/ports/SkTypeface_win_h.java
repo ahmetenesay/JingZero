@@ -288,7 +288,7 @@ public class SkTypeface_win_h extends SkTypeface_win_h$shared {
     public static final OfLong intptr_t = SkTypeface_win_h.C_LONG_LONG;
     /**
      * {@snippet lang=c :
-     * typedef _Bool __vcrt_bool
+     * typedef bool __vcrt_bool
      * }
      */
     public static final OfBoolean __vcrt_bool = SkTypeface_win_h.C_BOOL;
@@ -794,6 +794,199 @@ public class SkTypeface_win_h extends SkTypeface_win_h$shared {
                 traceDowncall("sk_SkLOGFONTFromTypeface", typeface, lf);
             }
             mh$.invokeExact(typeface, lf);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_GDI()
+     * }
+     */
+    public static class sk_SkFontMgr_New_GDI {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
+                SkTypeface_win_h.C_POINTER        );
+        private static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("sk_SkFontMgr_New_GDI");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private sk_SkFontMgr_New_GDI(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * void *sk_SkFontMgr_New_GDI()
+         * }
+         */
+        public static sk_SkFontMgr_New_GDI makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new sk_SkFontMgr_New_GDI(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public MemorySegment apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("sk_SkFontMgr_New_GDI", x0);
+                }
+                return (MemorySegment) spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
+
+    private static class sk_SkFontMgr_New_DirectWrite {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkTypeface_win_h.C_POINTER,
+            SkTypeface_win_h.C_POINTER,
+            SkTypeface_win_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("sk_SkFontMgr_New_DirectWrite");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite(void *factory, void *collection)
+     * }
+     */
+    public static FunctionDescriptor sk_SkFontMgr_New_DirectWrite$descriptor() {
+        return sk_SkFontMgr_New_DirectWrite.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite(void *factory, void *collection)
+     * }
+     */
+    public static MethodHandle sk_SkFontMgr_New_DirectWrite$handle() {
+        return sk_SkFontMgr_New_DirectWrite.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite(void *factory, void *collection)
+     * }
+     */
+    public static MemorySegment sk_SkFontMgr_New_DirectWrite$address() {
+        return sk_SkFontMgr_New_DirectWrite.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite(void *factory, void *collection)
+     * }
+     */
+    public static MemorySegment sk_SkFontMgr_New_DirectWrite(MemorySegment factory, MemorySegment collection) {
+        var mh$ = sk_SkFontMgr_New_DirectWrite.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("sk_SkFontMgr_New_DirectWrite", factory, collection);
+            }
+            return (MemorySegment)mh$.invokeExact(factory, collection);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class sk_SkFontMgr_New_DirectWrite_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkTypeface_win_h.C_POINTER,
+            SkTypeface_win_h.C_POINTER,
+            SkTypeface_win_h.C_POINTER,
+            SkTypeface_win_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("sk_SkFontMgr_New_DirectWrite_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite_2(void *factory, void *collection, void *fallback)
+     * }
+     */
+    public static FunctionDescriptor sk_SkFontMgr_New_DirectWrite_2$descriptor() {
+        return sk_SkFontMgr_New_DirectWrite_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite_2(void *factory, void *collection, void *fallback)
+     * }
+     */
+    public static MethodHandle sk_SkFontMgr_New_DirectWrite_2$handle() {
+        return sk_SkFontMgr_New_DirectWrite_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite_2(void *factory, void *collection, void *fallback)
+     * }
+     */
+    public static MemorySegment sk_SkFontMgr_New_DirectWrite_2$address() {
+        return sk_SkFontMgr_New_DirectWrite_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *sk_SkFontMgr_New_DirectWrite_2(void *factory, void *collection, void *fallback)
+     * }
+     */
+    public static MemorySegment sk_SkFontMgr_New_DirectWrite_2(MemorySegment factory, MemorySegment collection, MemorySegment fallback) {
+        var mh$ = sk_SkFontMgr_New_DirectWrite_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("sk_SkFontMgr_New_DirectWrite_2", factory, collection, fallback);
+            }
+            return (MemorySegment)mh$.invokeExact(factory, collection, fallback);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

@@ -686,6 +686,24 @@ public class ContextOptions_h extends ContextOptions_h$shared {
      * }
      */
     public static final AddressLayout skgpu_graphite_ContextOptions_handle = ContextOptions_h.C_POINTER;
+    private static final int kAddingPipeline = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_ContextOptions_PipelineCacheOp.kAddingPipeline = 0
+     * }
+     */
+    public static int kAddingPipeline() {
+        return kAddingPipeline;
+    }
+    private static final int kPipelineFound = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_ContextOptions_PipelineCacheOp.kPipelineFound = 1
+     * }
+     */
+    public static int kPipelineFound() {
+        return kPipelineFound;
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

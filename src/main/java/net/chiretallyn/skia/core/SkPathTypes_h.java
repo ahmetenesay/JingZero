@@ -983,14 +983,14 @@ public class SkPathTypes_h extends SkPathTypes_h$shared {
     public static int kCCW() {
         return kCCW;
     }
-    private static final int kPathDirection_Default = (int)0L;
+    private static final int SkPathDirection_kDefault = (int)0L;
     /**
      * {@snippet lang=c :
-     * enum SkPathDirection.kPathDirection_Default = 0
+     * enum SkPathDirection.SkPathDirection_kDefault = 0
      * }
      */
-    public static int kPathDirection_Default() {
-        return kPathDirection_Default;
+    public static int SkPathDirection_kDefault() {
+        return SkPathDirection_kDefault;
     }
     private static final int kLine_SkPathSegmentMask = (int)1L;
     /**

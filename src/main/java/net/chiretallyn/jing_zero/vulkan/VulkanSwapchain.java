@@ -68,7 +68,7 @@ public final class VulkanSwapchain {
 
         MemorySegment oldSwapchain = this.swapchain;
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             // 1. Query Surface Capabilities
             MemorySegment capabilities = VkSurfaceCapabilitiesKHR.allocate(arena);
             int res = Vulkan.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, capabilities);
@@ -140,7 +140,8 @@ public final class VulkanSwapchain {
 
             // 7. Create Native Swapchain
             MemorySegment pSwapchain = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkCreateSwapchainKHR(device, createInfo, MemorySegment.NULL, pSwapchain);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+            res = Vulkan.vkCreateSwapchainKHR(device, createInfo, vkAlloc, pSwapchain);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanSwapchain] Failed to create VkSwapchainKHR: " + res);
             }
@@ -148,7 +149,7 @@ public final class VulkanSwapchain {
             // Destroy previous image views and previous swapchain
             cleanupViews();
             if (!oldSwapchain.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, MemorySegment.NULL);
+                Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
             }
 
             this.swapchain = MemorySegment.ofAddress(pSwapchain.get(ValueLayout.JAVA_LONG, 0));
@@ -260,7 +261,7 @@ public final class VulkanSwapchain {
             VkImageSubresourceRange.layerCount(range, 1);
 
             MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateImageView(device, viewInfo, MemorySegment.NULL, pView);
+            int res = Vulkan.vkCreateImageView(device, viewInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pView);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanSwapchain] Failed to create VkImageView: " + res);
             }
@@ -270,7 +271,7 @@ public final class VulkanSwapchain {
     }
 
     public int acquireNextImage(MemorySegment semaphore, MemorySegment fence, int[] outIndex) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pIndex = arena.allocate(Vulkan.C_INT);
             int res = Vulkan.vkAcquireNextImageKHR(device, swapchain, -1L /* UINT64_MAX */, semaphore, fence, pIndex);
             if (res == Vulkan.VK_SUCCESS() || res == 1000001003 /* VK_SUBOPTIMAL_KHR */) {
@@ -281,7 +282,7 @@ public final class VulkanSwapchain {
     }
 
     public int present(MemorySegment queue, MemorySegment waitSemaphore, int imageIndex) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment presentInfo = VkPresentInfoKHR.allocate(arena);
             VkPresentInfoKHR.sType(presentInfo, Vulkan.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR());
             VkPresentInfoKHR.pNext(presentInfo, MemorySegment.NULL);
@@ -311,9 +312,10 @@ public final class VulkanSwapchain {
     }
 
     private void cleanupViews() {
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
         for (MemorySegment view : swapchainImageViews) {
             if (!view.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyImageView(device, view, MemorySegment.NULL);
+                Vulkan.vkDestroyImageView(device, view, vkAlloc);
             }
         }
         swapchainImageViews.clear();
@@ -322,7 +324,7 @@ public final class VulkanSwapchain {
     public synchronized void destroy() {
         cleanupViews();
         if (!swapchain.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySwapchainKHR(device, swapchain, MemorySegment.NULL);
+            Vulkan.vkDestroySwapchainKHR(device, swapchain, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment());
             swapchain = MemorySegment.NULL;
         }
         LOGGER.info("[VulkanSwapchain] Swapchain destroyed successfully.");

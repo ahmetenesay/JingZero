@@ -748,6 +748,67 @@ public class PrecompileShader_h extends PrecompileShader_h$shared {
         }
     }
 
+    private static class skgpu_graphite_PrecompileShader_makeWithColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PrecompileShader_h.C_POINTER,
+            PrecompileShader_h.C_POINTER,
+            PrecompileShader_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PrecompileShader_makeWithColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PrecompileShader_makeWithColorFilter$descriptor() {
+        return skgpu_graphite_PrecompileShader_makeWithColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PrecompileShader_makeWithColorFilter$handle() {
+        return skgpu_graphite_PrecompileShader_makeWithColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileShader_makeWithColorFilter$address() {
+        return skgpu_graphite_PrecompileShader_makeWithColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileShader_makeWithColorFilter(MemorySegment self, MemorySegment arg0) {
+        var mh$ = skgpu_graphite_PrecompileShader_makeWithColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PrecompileShader_makeWithColorFilter", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class skgpu_graphite_PrecompileShader_makeWithWorkingColorSpace {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             PrecompileShader_h.C_POINTER,
@@ -1063,14 +1124,14 @@ public class PrecompileShader_h extends PrecompileShader_h$shared {
     public static int kNoAlphaNoCubic() {
         return kNoAlphaNoCubic;
     }
-    private static final int skgpu_graphite_YUV_kNone = (int)0L;
+    private static final int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kNone = (int)0L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.skgpu_graphite_YUV_kNone = 0
+     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kNone = 0
      * }
      */
-    public static int skgpu_graphite_YUV_kNone() {
-        return skgpu_graphite_YUV_kNone;
+    public static int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kNone() {
+        return skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kNone;
     }
     private static final int kHardwareSamplingNoSwizzle = (int)2L;
     /**
@@ -1099,23 +1160,23 @@ public class PrecompileShader_h extends PrecompileShader_h$shared {
     public static int kShaderBasedSampling() {
         return kShaderBasedSampling;
     }
-    private static final int kYUV_CubicSampling = (int)16L;
+    private static final int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kCubicSampling = (int)16L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.kYUV_CubicSampling = 16
+     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kCubicSampling = 16
      * }
      */
-    public static int kYUV_CubicSampling() {
-        return kYUV_CubicSampling;
+    public static int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kCubicSampling() {
+        return skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kCubicSampling;
     }
-    private static final int kYUV_ExcludeCubic = (int)14L;
+    private static final int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kExcludeCubic = (int)14L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.kYUV_ExcludeCubic = 14
+     * enum skgpu_graphite_PrecompileShaders_YUVImageShaderFlags.skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kExcludeCubic = 14
      * }
      */
-    public static int kYUV_ExcludeCubic() {
-        return kYUV_ExcludeCubic;
+    public static int skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kExcludeCubic() {
+        return skgpu_graphite_PrecompileShaders_YUVImageShaderFlags_kExcludeCubic;
     }
     private static final int kNoCubicNoNonSwizzledHW = (int)10L;
     /**
@@ -1266,14 +1327,14 @@ public class PrecompileShader_h extends PrecompileShader_h$shared {
             }
         }
     }
-    private static final int skgpu_graphite_Gradient_kNone = (int)0L;
+    private static final int skgpu_graphite_PrecompileShaders_GradientShaderFlags_kNone = (int)0L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_PrecompileShaders_GradientShaderFlags.skgpu_graphite_Gradient_kNone = 0
+     * enum skgpu_graphite_PrecompileShaders_GradientShaderFlags.skgpu_graphite_PrecompileShaders_GradientShaderFlags_kNone = 0
      * }
      */
-    public static int skgpu_graphite_Gradient_kNone() {
-        return skgpu_graphite_Gradient_kNone;
+    public static int skgpu_graphite_PrecompileShaders_GradientShaderFlags_kNone() {
+        return skgpu_graphite_PrecompileShaders_GradientShaderFlags_kNone;
     }
     private static final int kSmall = (int)2L;
     /**
@@ -1302,14 +1363,14 @@ public class PrecompileShader_h extends PrecompileShader_h$shared {
     public static int kLarge() {
         return kLarge;
     }
-    private static final int kGradient_All = (int)14L;
+    private static final int skgpu_graphite_PrecompileShaders_GradientShaderFlags_kAll = (int)14L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_PrecompileShaders_GradientShaderFlags.kGradient_All = 14
+     * enum skgpu_graphite_PrecompileShaders_GradientShaderFlags.skgpu_graphite_PrecompileShaders_GradientShaderFlags_kAll = 14
      * }
      */
-    public static int kGradient_All() {
-        return kGradient_All;
+    public static int skgpu_graphite_PrecompileShaders_GradientShaderFlags_kAll() {
+        return skgpu_graphite_PrecompileShaders_GradientShaderFlags_kAll;
     }
     private static final int kNoLarge = (int)6L;
     /**

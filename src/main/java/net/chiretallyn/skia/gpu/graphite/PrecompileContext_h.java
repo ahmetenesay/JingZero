@@ -686,6 +686,24 @@ public class PrecompileContext_h extends PrecompileContext_h$shared {
      * }
      */
     public static final AddressLayout skgpu_graphite_PrecompileContext_handle = PrecompileContext_h.C_POINTER;
+    private static final int kPrecompile = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileContext_StatOptions.kPrecompile = 0
+     * }
+     */
+    public static int kPrecompile() {
+        return kPrecompile;
+    }
+    private static final int kPipelineCache = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileContext_StatOptions.kPipelineCache = 1
+     * }
+     */
+    public static int kPipelineCache() {
+        return kPipelineCache;
+    }
 
     private static class skgpu_graphite_PrecompileContext_reportPipelineStats {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
@@ -740,6 +758,155 @@ public class PrecompileContext_h extends PrecompileContext_h$shared {
                 traceDowncall("skgpu_graphite_PrecompileContext_reportPipelineStats", self, option);
             }
             mh$.invokeExact(self, option);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class skgpu_graphite_PrecompileContext_precompile {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PrecompileContext_h.C_BOOL,
+            PrecompileContext_h.C_POINTER,
+            PrecompileContext_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PrecompileContext_precompile");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * _Bool skgpu_graphite_PrecompileContext_precompile(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PrecompileContext_precompile$descriptor() {
+        return skgpu_graphite_PrecompileContext_precompile.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * _Bool skgpu_graphite_PrecompileContext_precompile(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PrecompileContext_precompile$handle() {
+        return skgpu_graphite_PrecompileContext_precompile.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * _Bool skgpu_graphite_PrecompileContext_precompile(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileContext_precompile$address() {
+        return skgpu_graphite_PrecompileContext_precompile.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * _Bool skgpu_graphite_PrecompileContext_precompile(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static boolean skgpu_graphite_PrecompileContext_precompile(MemorySegment self, MemorySegment serializedPipelineKey) {
+        var mh$ = skgpu_graphite_PrecompileContext_precompile.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PrecompileContext_precompile", self, serializedPipelineKey);
+            }
+            return (boolean)mh$.invokeExact(self, serializedPipelineKey);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+    private static final int kInvalid = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileContext_ExternalFormatResult.kInvalid = 0
+     * }
+     */
+    public static int kInvalid() {
+        return kInvalid;
+    }
+    private static final int kNoExternalFormat = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileContext_ExternalFormatResult.kNoExternalFormat = 1
+     * }
+     */
+    public static int kNoExternalFormat() {
+        return kNoExternalFormat;
+    }
+    private static final int kHasExternalFormat = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileContext_ExternalFormatResult.kHasExternalFormat = 2
+     * }
+     */
+    public static int kHasExternalFormat() {
+        return kHasExternalFormat;
+    }
+
+    private static class skgpu_graphite_PrecompileContext_containsExternalFormat {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PrecompileContext_h.C_INT,
+            PrecompileContext_h.C_POINTER,
+            PrecompileContext_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PrecompileContext_containsExternalFormat");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int32_t skgpu_graphite_PrecompileContext_containsExternalFormat(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PrecompileContext_containsExternalFormat$descriptor() {
+        return skgpu_graphite_PrecompileContext_containsExternalFormat.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int32_t skgpu_graphite_PrecompileContext_containsExternalFormat(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PrecompileContext_containsExternalFormat$handle() {
+        return skgpu_graphite_PrecompileContext_containsExternalFormat.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int32_t skgpu_graphite_PrecompileContext_containsExternalFormat(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileContext_containsExternalFormat$address() {
+        return skgpu_graphite_PrecompileContext_containsExternalFormat.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int32_t skgpu_graphite_PrecompileContext_containsExternalFormat(void *self, void *serializedPipelineKey)
+     * }
+     */
+    public static int skgpu_graphite_PrecompileContext_containsExternalFormat(MemorySegment self, MemorySegment serializedPipelineKey) {
+        var mh$ = skgpu_graphite_PrecompileContext_containsExternalFormat.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PrecompileContext_containsExternalFormat", self, serializedPipelineKey);
+            }
+            return (int)mh$.invokeExact(self, serializedPipelineKey);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

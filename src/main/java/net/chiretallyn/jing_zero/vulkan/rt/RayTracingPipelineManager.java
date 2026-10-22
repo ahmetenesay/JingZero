@@ -42,7 +42,7 @@ public final class RayTracingPipelineManager {
      * Queries physical device extensions and properties for Hardware Ray Tracing support.
      */
     public static synchronized void probeCapabilities(MemorySegment physicalDevice, MemorySegment instance) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pExtCount = arena.allocate(Vulkan.C_INT);
             int res = Vulkan.vkEnumerateDeviceExtensionProperties(physicalDevice, MemorySegment.NULL, pExtCount, MemorySegment.NULL);
             if (res != Vulkan.VK_SUCCESS()) return;

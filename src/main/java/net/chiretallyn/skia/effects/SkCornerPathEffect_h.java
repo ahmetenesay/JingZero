@@ -687,6 +687,66 @@ public class SkCornerPathEffect_h extends SkCornerPathEffect_h$shared {
      */
     public static final AddressLayout SkCornerPathEffect_handle = SkCornerPathEffect_h.C_POINTER;
 
+    private static class SkCornerPathEffect_Make {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkCornerPathEffect_h.C_POINTER,
+            SkCornerPathEffect_h.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkCornerPathEffect_Make");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkCornerPathEffect_Make(float radius)
+     * }
+     */
+    public static FunctionDescriptor SkCornerPathEffect_Make$descriptor() {
+        return SkCornerPathEffect_Make.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkCornerPathEffect_Make(float radius)
+     * }
+     */
+    public static MethodHandle SkCornerPathEffect_Make$handle() {
+        return SkCornerPathEffect_Make.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkCornerPathEffect_Make(float radius)
+     * }
+     */
+    public static MemorySegment SkCornerPathEffect_Make$address() {
+        return SkCornerPathEffect_Make.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkCornerPathEffect_Make(float radius)
+     * }
+     */
+    public static MemorySegment SkCornerPathEffect_Make(float radius) {
+        var mh$ = SkCornerPathEffect_Make.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkCornerPathEffect_Make", radius);
+            }
+            return (MemorySegment)mh$.invokeExact(radius);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     /**
      * Variadic invoker class for:
      * {@snippet lang=c :

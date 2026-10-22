@@ -816,6 +816,33 @@ public class SkEventTracer_h extends SkEventTracer_h$shared {
             }
         }
     }
+    private static final int kEnabledForRecording_CategoryGroupEnabledFlags = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkEventTracer_CategoryGroupEnabledFlags.kEnabledForRecording_CategoryGroupEnabledFlags = 1
+     * }
+     */
+    public static int kEnabledForRecording_CategoryGroupEnabledFlags() {
+        return kEnabledForRecording_CategoryGroupEnabledFlags;
+    }
+    private static final int kEnabledForMonitoring_CategoryGroupEnabledFlags = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkEventTracer_CategoryGroupEnabledFlags.kEnabledForMonitoring_CategoryGroupEnabledFlags = 2
+     * }
+     */
+    public static int kEnabledForMonitoring_CategoryGroupEnabledFlags() {
+        return kEnabledForMonitoring_CategoryGroupEnabledFlags;
+    }
+    private static final int kEnabledForEventCallback_CategoryGroupEnabledFlags = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkEventTracer_CategoryGroupEnabledFlags.kEnabledForEventCallback_CategoryGroupEnabledFlags = 4
+     * }
+     */
+    public static int kEnabledForEventCallback_CategoryGroupEnabledFlags() {
+        return kEnabledForEventCallback_CategoryGroupEnabledFlags;
+    }
 
     private static class SkEventTracer_getCategoryGroupEnabled {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

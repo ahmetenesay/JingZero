@@ -686,6 +686,60 @@ public class GraphiteTypes_h extends GraphiteTypes_h$shared {
      * }
      */
     public static final AddressLayout skgpu_graphite_InsertStatus_handle = GraphiteTypes_h.C_POINTER;
+    private static final int kSuccess = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kSuccess = 0
+     * }
+     */
+    public static int kSuccess() {
+        return kSuccess;
+    }
+    private static final int kInvalidRecording = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kInvalidRecording = 1
+     * }
+     */
+    public static int kInvalidRecording() {
+        return kInvalidRecording;
+    }
+    private static final int kPromiseImageInstantiationFailed = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kPromiseImageInstantiationFailed = 2
+     * }
+     */
+    public static int kPromiseImageInstantiationFailed() {
+        return kPromiseImageInstantiationFailed;
+    }
+    private static final int kAddCommandsFailed = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kAddCommandsFailed = 3
+     * }
+     */
+    public static int kAddCommandsFailed() {
+        return kAddCommandsFailed;
+    }
+    private static final int kAsyncShaderCompilesFailed = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kAsyncShaderCompilesFailed = 4
+     * }
+     */
+    public static int kAsyncShaderCompilesFailed() {
+        return kAsyncShaderCompilesFailed;
+    }
+    private static final int kOutOfOrderRecording = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_InsertStatus_V.kOutOfOrderRecording = 5
+     * }
+     */
+    public static int kOutOfOrderRecording() {
+        return kOutOfOrderRecording;
+    }
     /**
      * {@snippet lang=c :
      * typedef void *skgpu_graphite_InsertRecordingInfo_handle
@@ -899,14 +953,14 @@ public class GraphiteTypes_h extends GraphiteTypes_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
-    private static final int skgpu_graphite_DrawType_kNone = (int)0L;
+    private static final int skgpu_graphite_DrawTypeFlags_kNone = (int)0L;
     /**
      * {@snippet lang=c :
-     * enum skgpu_graphite_DrawTypeFlags.skgpu_graphite_DrawType_kNone = 0
+     * enum skgpu_graphite_DrawTypeFlags.skgpu_graphite_DrawTypeFlags_kNone = 0
      * }
      */
-    public static int skgpu_graphite_DrawType_kNone() {
-        return skgpu_graphite_DrawType_kNone;
+    public static int skgpu_graphite_DrawTypeFlags_kNone() {
+        return skgpu_graphite_DrawTypeFlags_kNone;
     }
     private static final int kBitmapText_Mask = (int)1L;
     /**

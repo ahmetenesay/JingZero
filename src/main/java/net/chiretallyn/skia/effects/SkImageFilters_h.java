@@ -817,6 +817,69 @@ public class SkImageFilters_h extends SkImageFilters_h$shared {
         }
     }
 
+    private static class SkImageFilters_Blend_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageFilters_Blend_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_Blend_2(void *blender, void *background, void *foreground, void *cropRect)
+     * }
+     */
+    public static FunctionDescriptor SkImageFilters_Blend_2$descriptor() {
+        return SkImageFilters_Blend_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_Blend_2(void *blender, void *background, void *foreground, void *cropRect)
+     * }
+     */
+    public static MethodHandle SkImageFilters_Blend_2$handle() {
+        return SkImageFilters_Blend_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_Blend_2(void *blender, void *background, void *foreground, void *cropRect)
+     * }
+     */
+    public static MemorySegment SkImageFilters_Blend_2$address() {
+        return SkImageFilters_Blend_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageFilters_Blend_2(void *blender, void *background, void *foreground, void *cropRect)
+     * }
+     */
+    public static MemorySegment SkImageFilters_Blend_2(MemorySegment blender, MemorySegment background, MemorySegment foreground, MemorySegment cropRect) {
+        var mh$ = SkImageFilters_Blend_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageFilters_Blend_2", blender, background, foreground, cropRect);
+            }
+            return (MemorySegment)mh$.invokeExact(blender, background, foreground, cropRect);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkImageFilters_Blur {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageFilters_h.C_POINTER,
@@ -937,6 +1000,68 @@ public class SkImageFilters_h extends SkImageFilters_h$shared {
                 traceDowncall("SkImageFilters_Blur_2", sigmaX, sigmaY, input, cropRect);
             }
             return (MemorySegment)mh$.invokeExact(sigmaX, sigmaY, input, cropRect);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageFilters_ColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER,
+            SkImageFilters_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageFilters_ColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_ColorFilter(void *cf, void *input, void *cropRect)
+     * }
+     */
+    public static FunctionDescriptor SkImageFilters_ColorFilter$descriptor() {
+        return SkImageFilters_ColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_ColorFilter(void *cf, void *input, void *cropRect)
+     * }
+     */
+    public static MethodHandle SkImageFilters_ColorFilter$handle() {
+        return SkImageFilters_ColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageFilters_ColorFilter(void *cf, void *input, void *cropRect)
+     * }
+     */
+    public static MemorySegment SkImageFilters_ColorFilter$address() {
+        return SkImageFilters_ColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageFilters_ColorFilter(void *cf, void *input, void *cropRect)
+     * }
+     */
+    public static MemorySegment SkImageFilters_ColorFilter(MemorySegment cf, MemorySegment input, MemorySegment cropRect) {
+        var mh$ = SkImageFilters_ColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageFilters_ColorFilter", cf, input, cropRect);
+            }
+            return (MemorySegment)mh$.invokeExact(cf, input, cropRect);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -1841,6 +1966,24 @@ public class SkImageFilters_h extends SkImageFilters_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kNo = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImageFilters_Dither.kNo = 0
+     * }
+     */
+    public static int kNo() {
+        return kNo;
+    }
+    private static final int kYes = (int)-1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImageFilters_Dither.kYes = -1
+     * }
+     */
+    public static int kYes() {
+        return kYes;
     }
 
     private static class SkImageFilters_Shader {

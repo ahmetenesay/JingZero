@@ -86,7 +86,7 @@ public final class DlssLoader {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         if (!os.contains("win")) {
             LOGGER.warning("[DlssLoader] NVIDIA Streamline / DLSS is only supported on Windows.");
-            return;
+            throw new UnsatisfiedLinkError("[DlssLoader] NVIDIA Streamline / DLSS is only supported on Windows.");
         }
 
         currentPlatform = Platform.WINDOWS_X64;
@@ -140,7 +140,9 @@ public final class DlssLoader {
             if (lastError == null) lastError = t;
         }
 
-        LOGGER.warning("[DlssLoader] NVIDIA Streamline native binaries (sl.interposer.dll) not found on library path.");
+        LOGGER.severe("[DlssLoader] NVIDIA Streamline native binaries (sl.interposer.dll) not found on library path.");
+        throw new UnsatisfiedLinkError("[DlssLoader] Could not load NVIDIA Streamline native library (sl.interposer.dll) for platform "
+                + currentPlatform.getId() + ". Last error: " + (lastError != null ? lastError.getMessage() : "not found"));
     }
 
     private static void tryLoadFromDirectory(Path dir) {

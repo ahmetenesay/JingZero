@@ -869,6 +869,67 @@ public class SkShader_h extends SkShader_h$shared {
         }
     }
 
+    private static class SkShader_makeWithColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkShader_h.C_POINTER,
+            SkShader_h.C_POINTER,
+            SkShader_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkShader_makeWithColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static FunctionDescriptor SkShader_makeWithColorFilter$descriptor() {
+        return SkShader_makeWithColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MethodHandle SkShader_makeWithColorFilter$handle() {
+        return SkShader_makeWithColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkShader_makeWithColorFilter$address() {
+        return SkShader_makeWithColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkShader_makeWithColorFilter(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkShader_makeWithColorFilter(MemorySegment self, MemorySegment arg0) {
+        var mh$ = SkShader_makeWithColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkShader_makeWithColorFilter", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkShader_makeWithWorkingColorSpace {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkShader_h.C_POINTER,
@@ -1177,6 +1238,68 @@ public class SkShader_h extends SkShader_h$shared {
                 traceDowncall("SkShaders_Blend", mode, dst, src);
             }
             return (MemorySegment)mh$.invokeExact(mode, dst, src);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkShaders_Blend_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkShader_h.C_POINTER,
+            SkShader_h.C_POINTER,
+            SkShader_h.C_POINTER,
+            SkShader_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkShaders_Blend_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkShaders_Blend_2(void *arg0, void *dst, void *src)
+     * }
+     */
+    public static FunctionDescriptor SkShaders_Blend_2$descriptor() {
+        return SkShaders_Blend_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkShaders_Blend_2(void *arg0, void *dst, void *src)
+     * }
+     */
+    public static MethodHandle SkShaders_Blend_2$handle() {
+        return SkShaders_Blend_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkShaders_Blend_2(void *arg0, void *dst, void *src)
+     * }
+     */
+    public static MemorySegment SkShaders_Blend_2$address() {
+        return SkShaders_Blend_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkShaders_Blend_2(void *arg0, void *dst, void *src)
+     * }
+     */
+    public static MemorySegment SkShaders_Blend_2(MemorySegment arg0, MemorySegment dst, MemorySegment src) {
+        var mh$ = SkShaders_Blend_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkShaders_Blend_2", arg0, dst, src);
+            }
+            return (MemorySegment)mh$.invokeExact(arg0, dst, src);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

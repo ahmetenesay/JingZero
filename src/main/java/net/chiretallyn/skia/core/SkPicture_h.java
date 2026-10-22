@@ -1053,7 +1053,7 @@ public class SkPicture_h extends SkPicture_h$shared {
     }
 
     private static class SkPicture_serialize {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPicture_h.C_POINTER,
             SkPicture_h.C_POINTER,
             SkPicture_h.C_POINTER
@@ -1067,7 +1067,7 @@ public class SkPicture_h extends SkPicture_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void SkPicture_serialize(void *self, void *stream, void *procs)
+     * void *SkPicture_serialize(void *self, void *procs)
      * }
      */
     public static FunctionDescriptor SkPicture_serialize$descriptor() {
@@ -1077,7 +1077,7 @@ public class SkPicture_h extends SkPicture_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void SkPicture_serialize(void *self, void *stream, void *procs)
+     * void *SkPicture_serialize(void *self, void *procs)
      * }
      */
     public static MethodHandle SkPicture_serialize$handle() {
@@ -1087,7 +1087,7 @@ public class SkPicture_h extends SkPicture_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void SkPicture_serialize(void *self, void *stream, void *procs)
+     * void *SkPicture_serialize(void *self, void *procs)
      * }
      */
     public static MemorySegment SkPicture_serialize$address() {
@@ -1096,14 +1096,75 @@ public class SkPicture_h extends SkPicture_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void SkPicture_serialize(void *self, void *stream, void *procs)
+     * void *SkPicture_serialize(void *self, void *procs)
      * }
      */
-    public static void SkPicture_serialize(MemorySegment self, MemorySegment stream, MemorySegment procs) {
+    public static MemorySegment SkPicture_serialize(MemorySegment self, MemorySegment procs) {
         var mh$ = SkPicture_serialize.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkPicture_serialize", self, stream, procs);
+                traceDowncall("SkPicture_serialize", self, procs);
+            }
+            return (MemorySegment)mh$.invokeExact(self, procs);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPicture_serialize_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPicture_h.C_POINTER,
+            SkPicture_h.C_POINTER,
+            SkPicture_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPicture_serialize_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPicture_serialize_2(void *self, void *stream, void *procs)
+     * }
+     */
+    public static FunctionDescriptor SkPicture_serialize_2$descriptor() {
+        return SkPicture_serialize_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPicture_serialize_2(void *self, void *stream, void *procs)
+     * }
+     */
+    public static MethodHandle SkPicture_serialize_2$handle() {
+        return SkPicture_serialize_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPicture_serialize_2(void *self, void *stream, void *procs)
+     * }
+     */
+    public static MemorySegment SkPicture_serialize_2$address() {
+        return SkPicture_serialize_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPicture_serialize_2(void *self, void *stream, void *procs)
+     * }
+     */
+    public static void SkPicture_serialize_2(MemorySegment self, MemorySegment stream, MemorySegment procs) {
+        var mh$ = SkPicture_serialize_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPicture_serialize_2", self, stream, procs);
             }
             mh$.invokeExact(self, stream, procs);
         } catch (Error | RuntimeException ex) {

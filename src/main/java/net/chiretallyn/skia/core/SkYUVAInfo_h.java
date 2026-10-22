@@ -686,6 +686,258 @@ public class SkYUVAInfo_h extends SkYUVAInfo_h$shared {
      * }
      */
     public static final AddressLayout SkYUVAInfo_handle = SkYUVAInfo_h.C_POINTER;
+    private static final int kY = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_YUVAChannels.kY = 0
+     * }
+     */
+    public static int kY() {
+        return kY;
+    }
+    private static final int kU = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_YUVAChannels.kU = 1
+     * }
+     */
+    public static int kU() {
+        return kU;
+    }
+    private static final int kV = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_YUVAChannels.kV = 2
+     * }
+     */
+    public static int kV() {
+        return kV;
+    }
+    private static final int kA = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_YUVAChannels.kA = 3
+     * }
+     */
+    public static int kA() {
+        return kA;
+    }
+    private static final int kLast = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_YUVAChannels.kLast = 3
+     * }
+     */
+    public static int kLast() {
+        return kLast;
+    }
+    private static final int kUnknown = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kUnknown = 0
+     * }
+     */
+    public static int kUnknown() {
+        return kUnknown;
+    }
+    private static final int kY_U_V = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_U_V = 1
+     * }
+     */
+    public static int kY_U_V() {
+        return kY_U_V;
+    }
+    private static final int kY_V_U = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_V_U = 2
+     * }
+     */
+    public static int kY_V_U() {
+        return kY_V_U;
+    }
+    private static final int kY_UV = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_UV = 3
+     * }
+     */
+    public static int kY_UV() {
+        return kY_UV;
+    }
+    private static final int kY_VU = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_VU = 4
+     * }
+     */
+    public static int kY_VU() {
+        return kY_VU;
+    }
+    private static final int kYUV = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kYUV = 5
+     * }
+     */
+    public static int kYUV() {
+        return kYUV;
+    }
+    private static final int kUYV = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kUYV = 6
+     * }
+     */
+    public static int kUYV() {
+        return kUYV;
+    }
+    private static final int kY_U_V_A = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_U_V_A = 7
+     * }
+     */
+    public static int kY_U_V_A() {
+        return kY_U_V_A;
+    }
+    private static final int kY_V_U_A = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_V_U_A = 8
+     * }
+     */
+    public static int kY_V_U_A() {
+        return kY_V_U_A;
+    }
+    private static final int kY_UV_A = (int)9L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_UV_A = 9
+     * }
+     */
+    public static int kY_UV_A() {
+        return kY_UV_A;
+    }
+    private static final int kY_VU_A = (int)10L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kY_VU_A = 10
+     * }
+     */
+    public static int kY_VU_A() {
+        return kY_VU_A;
+    }
+    private static final int kYUVA = (int)11L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kYUVA = 11
+     * }
+     */
+    public static int kYUVA() {
+        return kYUVA;
+    }
+    private static final int kUYVA = (int)12L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.kUYVA = 12
+     * }
+     */
+    public static int kUYVA() {
+        return kUYVA;
+    }
+    private static final int SkYUVAInfo_PlaneConfig_kLast = (int)12L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_PlaneConfig.SkYUVAInfo_PlaneConfig_kLast = 12
+     * }
+     */
+    public static int SkYUVAInfo_PlaneConfig_kLast() {
+        return SkYUVAInfo_PlaneConfig_kLast;
+    }
+    private static final int SkYUVAInfo_Subsampling_kUnknown = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.SkYUVAInfo_Subsampling_kUnknown = 0
+     * }
+     */
+    public static int SkYUVAInfo_Subsampling_kUnknown() {
+        return SkYUVAInfo_Subsampling_kUnknown;
+    }
+    private static final int k444 = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k444 = 1
+     * }
+     */
+    public static int k444() {
+        return k444;
+    }
+    private static final int k422 = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k422 = 2
+     * }
+     */
+    public static int k422() {
+        return k422;
+    }
+    private static final int k420 = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k420 = 3
+     * }
+     */
+    public static int k420() {
+        return k420;
+    }
+    private static final int k440 = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k440 = 4
+     * }
+     */
+    public static int k440() {
+        return k440;
+    }
+    private static final int k411 = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k411 = 5
+     * }
+     */
+    public static int k411() {
+        return k411;
+    }
+    private static final int k410 = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.k410 = 6
+     * }
+     */
+    public static int k410() {
+        return k410;
+    }
+    private static final int SkYUVAInfo_Subsampling_kLast = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Subsampling.SkYUVAInfo_Subsampling_kLast = 6
+     * }
+     */
+    public static int SkYUVAInfo_Subsampling_kLast() {
+        return SkYUVAInfo_Subsampling_kLast;
+    }
+    private static final int kCentered = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAInfo_Siting.kCentered = 0
+     * }
+     */
+    public static int kCentered() {
+        return kCentered;
+    }
 
     private static class SkYUVAInfo_PlaneDimensions {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

@@ -300,7 +300,7 @@ public class OmniPostShader implements AutoCloseable {
     public synchronized void recordPostProcess(MemorySegment cmd, int width, int height, OmniConfig config, float motionX, float motionY) {
         if (cmd == null || cmd.equals(MemorySegment.NULL)) return;
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pc = buildPushConstants(arena, width, height, config, motionX, motionY);
 
             if (!pipelineLayout.equals(MemorySegment.NULL)) {

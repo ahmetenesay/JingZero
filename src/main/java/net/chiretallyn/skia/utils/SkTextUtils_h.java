@@ -686,6 +686,33 @@ public class SkTextUtils_h extends SkTextUtils_h$shared {
      * }
      */
     public static final AddressLayout SkTextUtils_handle = SkTextUtils_h.C_POINTER;
+    private static final int kLeft_Align = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTextUtils_Align.kLeft_Align = 0
+     * }
+     */
+    public static int kLeft_Align() {
+        return kLeft_Align;
+    }
+    private static final int kCenter_Align = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTextUtils_Align.kCenter_Align = 1
+     * }
+     */
+    public static int kCenter_Align() {
+        return kCenter_Align;
+    }
+    private static final int kRight_Align = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTextUtils_Align.kRight_Align = 2
+     * }
+     */
+    public static int kRight_Align() {
+        return kRight_Align;
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

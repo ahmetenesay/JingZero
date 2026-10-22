@@ -731,6 +731,68 @@ public class SkJpegEncoder_h extends SkJpegEncoder_h$shared {
      * }
      */
     public static final AddressLayout SkJpegEncoder_Options_handle = SkJpegEncoder_h.C_POINTER;
+
+    private static class SkJpegEncoder_Encode {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkJpegEncoder_h.C_POINTER,
+            SkJpegEncoder_h.C_POINTER,
+            SkJpegEncoder_h.C_POINTER,
+            SkJpegEncoder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkJpegEncoder_Encode");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkJpegEncoder_Encode(void *ctx, void *img, void *options)
+     * }
+     */
+    public static FunctionDescriptor SkJpegEncoder_Encode$descriptor() {
+        return SkJpegEncoder_Encode.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkJpegEncoder_Encode(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MethodHandle SkJpegEncoder_Encode$handle() {
+        return SkJpegEncoder_Encode.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkJpegEncoder_Encode(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MemorySegment SkJpegEncoder_Encode$address() {
+        return SkJpegEncoder_Encode.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkJpegEncoder_Encode(void *ctx, void *img, void *options)
+     * }
+     */
+    public static MemorySegment SkJpegEncoder_Encode(MemorySegment ctx, MemorySegment img, MemorySegment options) {
+        var mh$ = SkJpegEncoder_Encode.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkJpegEncoder_Encode", ctx, img, options);
+            }
+            return (MemorySegment)mh$.invokeExact(ctx, img, options);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

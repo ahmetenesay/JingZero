@@ -246,7 +246,7 @@ public class HardwareMonitor {
 
                     int initRes = (int) nvmlInitHandle.invoke();
                     if (initRes == 0) {
-                        try (Arena arena = Arena.ofConfined()) {
+                        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                             MemorySegment pDev = arena.allocate(ValueLayout.ADDRESS);
                             int hRes = (int) nvmlDeviceGetHandleByIndexHandle.invoke(0, pDev);
                             if (hRes == 0) {
@@ -430,7 +430,7 @@ public class HardwareMonitor {
 
     private static void pollCpu(com.sun.management.OperatingSystemMXBean osBean) {
         if (IS_WINDOWS && winGetSystemTimesHandle != null) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment pIdle = arena.allocate(ValueLayout.JAVA_LONG);
                 MemorySegment pKernel = arena.allocate(ValueLayout.JAVA_LONG);
                 MemorySegment pUser = arena.allocate(ValueLayout.JAVA_LONG);
@@ -508,7 +508,7 @@ public class HardwareMonitor {
 
     private static void pollRam(com.sun.management.OperatingSystemMXBean osBean) {
         if (IS_WINDOWS && winGlobalMemoryStatusExHandle != null) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment memBuf = arena.allocate(64);
                 memBuf.set(ValueLayout.JAVA_INT, 0, 64);
                 int res = (int) winGlobalMemoryStatusExHandle.invoke(memBuf);
@@ -585,7 +585,7 @@ public class HardwareMonitor {
 
     private static void pollGpu() {
         if (nvmlReady && nvmlGpuDevice != null && !nvmlGpuDevice.equals(MemorySegment.NULL)) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 if (nvmlDeviceGetTemperatureHandle != null) {
                     MemorySegment pTemp = arena.allocate(ValueLayout.JAVA_INT);
                     if ((int) nvmlDeviceGetTemperatureHandle.invoke(nvmlGpuDevice, 0, pTemp) == 0) {

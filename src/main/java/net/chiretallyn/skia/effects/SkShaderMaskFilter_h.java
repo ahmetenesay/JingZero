@@ -686,6 +686,66 @@ public class SkShaderMaskFilter_h extends SkShaderMaskFilter_h$shared {
      * }
      */
     public static final AddressLayout SkShaderMaskFilter_handle = SkShaderMaskFilter_h.C_POINTER;
+
+    private static class SkShaderMaskFilter_Make {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkShaderMaskFilter_h.C_POINTER,
+            SkShaderMaskFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkShaderMaskFilter_Make");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkShaderMaskFilter_Make(void *shader)
+     * }
+     */
+    public static FunctionDescriptor SkShaderMaskFilter_Make$descriptor() {
+        return SkShaderMaskFilter_Make.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkShaderMaskFilter_Make(void *shader)
+     * }
+     */
+    public static MethodHandle SkShaderMaskFilter_Make$handle() {
+        return SkShaderMaskFilter_Make.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkShaderMaskFilter_Make(void *shader)
+     * }
+     */
+    public static MemorySegment SkShaderMaskFilter_Make$address() {
+        return SkShaderMaskFilter_Make.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkShaderMaskFilter_Make(void *shader)
+     * }
+     */
+    public static MemorySegment SkShaderMaskFilter_Make(MemorySegment shader) {
+        var mh$ = SkShaderMaskFilter_Make.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkShaderMaskFilter_Make", shader);
+            }
+            return (MemorySegment)mh$.invokeExact(shader);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

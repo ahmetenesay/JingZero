@@ -101,7 +101,7 @@ public final class VulkanCapabilityLadder {
             return createFallbackReport(1, 1, 0, HardwareTier.TIER_1_BASELINE_COMPATIBILITY);
         }
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             // 1. Query API Version
             MemorySegment props = VkPhysicalDeviceProperties.allocate(arena);
             Vulkan.vkGetPhysicalDeviceProperties(physicalDevice, props);

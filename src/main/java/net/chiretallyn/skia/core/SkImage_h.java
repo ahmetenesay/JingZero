@@ -680,6 +680,69 @@ public class SkImage_h extends SkImage_h$shared {
      * }
      */
     public static final OfDouble max_align_t = SkImage_h.C_DOUBLE;
+
+    private static class SkImages_RasterFromCompressedTextureData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_INT,
+            SkImage_h.C_INT,
+            SkImage_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImages_RasterFromCompressedTextureData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromCompressedTextureData(void *data, int32_t width, int32_t height, int32_t type)
+     * }
+     */
+    public static FunctionDescriptor SkImages_RasterFromCompressedTextureData$descriptor() {
+        return SkImages_RasterFromCompressedTextureData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromCompressedTextureData(void *data, int32_t width, int32_t height, int32_t type)
+     * }
+     */
+    public static MethodHandle SkImages_RasterFromCompressedTextureData$handle() {
+        return SkImages_RasterFromCompressedTextureData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromCompressedTextureData(void *data, int32_t width, int32_t height, int32_t type)
+     * }
+     */
+    public static MemorySegment SkImages_RasterFromCompressedTextureData$address() {
+        return SkImages_RasterFromCompressedTextureData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromCompressedTextureData(void *data, int32_t width, int32_t height, int32_t type)
+     * }
+     */
+    public static MemorySegment SkImages_RasterFromCompressedTextureData(MemorySegment data, int width, int height, int type) {
+        var mh$ = SkImages_RasterFromCompressedTextureData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImages_RasterFromCompressedTextureData", data, width, height, type);
+            }
+            return (MemorySegment)mh$.invokeExact(data, width, height, type);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int kU8 = (int)0L;
     /**
      * {@snippet lang=c :
@@ -697,6 +760,133 @@ public class SkImage_h extends SkImage_h$shared {
      */
     public static int kF16() {
         return kF16;
+    }
+
+    private static class SkImages_DeferredFromPicture {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_INT,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImages_DeferredFromPicture");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImages_DeferredFromPicture(void *picture, void *dimensions, void *matrix, void *paint, int32_t bitDepth, void *colorSpace)
+     * }
+     */
+    public static FunctionDescriptor SkImages_DeferredFromPicture$descriptor() {
+        return SkImages_DeferredFromPicture.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImages_DeferredFromPicture(void *picture, void *dimensions, void *matrix, void *paint, int32_t bitDepth, void *colorSpace)
+     * }
+     */
+    public static MethodHandle SkImages_DeferredFromPicture$handle() {
+        return SkImages_DeferredFromPicture.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImages_DeferredFromPicture(void *picture, void *dimensions, void *matrix, void *paint, int32_t bitDepth, void *colorSpace)
+     * }
+     */
+    public static MemorySegment SkImages_DeferredFromPicture$address() {
+        return SkImages_DeferredFromPicture.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImages_DeferredFromPicture(void *picture, void *dimensions, void *matrix, void *paint, int32_t bitDepth, void *colorSpace)
+     * }
+     */
+    public static MemorySegment SkImages_DeferredFromPicture(MemorySegment picture, MemorySegment dimensions, MemorySegment matrix, MemorySegment paint, int bitDepth, MemorySegment colorSpace) {
+        var mh$ = SkImages_DeferredFromPicture.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImages_DeferredFromPicture", picture, dimensions, matrix, paint, bitDepth, colorSpace);
+            }
+            return (MemorySegment)mh$.invokeExact(picture, dimensions, matrix, paint, bitDepth, colorSpace);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImages_RasterFromData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImages_RasterFromData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromData(void *info, void *pixels, uint64_t rowBytes)
+     * }
+     */
+    public static FunctionDescriptor SkImages_RasterFromData$descriptor() {
+        return SkImages_RasterFromData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromData(void *info, void *pixels, uint64_t rowBytes)
+     * }
+     */
+    public static MethodHandle SkImages_RasterFromData$handle() {
+        return SkImages_RasterFromData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromData(void *info, void *pixels, uint64_t rowBytes)
+     * }
+     */
+    public static MemorySegment SkImages_RasterFromData$address() {
+        return SkImages_RasterFromData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImages_RasterFromData(void *info, void *pixels, uint64_t rowBytes)
+     * }
+     */
+    public static MemorySegment SkImages_RasterFromData(MemorySegment info, MemorySegment pixels, long rowBytes) {
+        var mh$ = SkImages_RasterFromData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImages_RasterFromData", info, pixels, rowBytes);
+            }
+            return (MemorySegment)mh$.invokeExact(info, pixels, rowBytes);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
     }
 
     private static class SkImages_MakeWithFilter {
@@ -1310,6 +1500,66 @@ public class SkImage_h extends SkImage_h$shared {
         }
     }
 
+    private static class SkImage_refColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImage_refColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImage_refColorSpace(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkImage_refColorSpace$descriptor() {
+        return SkImage_refColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImage_refColorSpace(void *self)
+     * }
+     */
+    public static MethodHandle SkImage_refColorSpace$handle() {
+        return SkImage_refColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImage_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkImage_refColorSpace$address() {
+        return SkImage_refColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImage_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkImage_refColorSpace(MemorySegment self) {
+        var mh$ = SkImage_refColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImage_refColorSpace", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkImage_isAlphaOnly {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImage_h.C_BOOL,
@@ -1671,6 +1921,24 @@ public class SkImage_h extends SkImage_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kAllow_CachingHint = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_CachingHint.kAllow_CachingHint = 0
+     * }
+     */
+    public static int kAllow_CachingHint() {
+        return kAllow_CachingHint;
+    }
+    private static final int kDisallow_CachingHint = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_CachingHint.kDisallow_CachingHint = 1
+     * }
+     */
+    public static int kDisallow_CachingHint() {
+        return kDisallow_CachingHint;
+    }
 
     private static class SkImage_readPixels {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -1798,6 +2066,120 @@ public class SkImage_h extends SkImage_h$shared {
                 traceDowncall("SkImage_readPixels_2", self, dstInfo, dstPixels, dstRowBytes, srcX, srcY, cachingHint);
             }
             return (boolean)mh$.invokeExact(self, dstInfo, dstPixels, dstRowBytes, srcX, srcY, cachingHint);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+    private static final int kSrc = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleGamma.kSrc = 0
+     * }
+     */
+    public static int kSrc() {
+        return kSrc;
+    }
+    private static final int kLinear = (int)-1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleGamma.kLinear = -1
+     * }
+     */
+    public static int kLinear() {
+        return kLinear;
+    }
+    private static final int kNearest = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleMode.kNearest = 0
+     * }
+     */
+    public static int kNearest() {
+        return kNearest;
+    }
+    private static final int SkImage_RescaleMode_kLinear = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleMode.SkImage_RescaleMode_kLinear = 1
+     * }
+     */
+    public static int SkImage_RescaleMode_kLinear() {
+        return SkImage_RescaleMode_kLinear;
+    }
+    private static final int kRepeatedLinear = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleMode.kRepeatedLinear = 2
+     * }
+     */
+    public static int kRepeatedLinear() {
+        return kRepeatedLinear;
+    }
+    private static final int kRepeatedCubic = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_RescaleMode.kRepeatedCubic = 3
+     * }
+     */
+    public static int kRepeatedCubic() {
+        return kRepeatedCubic;
+    }
+
+    private static class SkImage_refEncodedData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImage_refEncodedData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImage_refEncodedData(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkImage_refEncodedData$descriptor() {
+        return SkImage_refEncodedData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImage_refEncodedData(void *self)
+     * }
+     */
+    public static MethodHandle SkImage_refEncodedData$handle() {
+        return SkImage_refEncodedData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImage_refEncodedData(void *self)
+     * }
+     */
+    public static MemorySegment SkImage_refEncodedData$address() {
+        return SkImage_refEncodedData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImage_refEncodedData(void *self)
+     * }
+     */
+    public static MemorySegment SkImage_refEncodedData(MemorySegment self) {
+        var mh$ = SkImage_refEncodedData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImage_refEncodedData", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2231,6 +2613,15 @@ public class SkImage_h extends SkImage_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kRO_LegacyBitmapMode = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkImage_LegacyBitmapMode.kRO_LegacyBitmapMode = 0
+     * }
+     */
+    public static int kRO_LegacyBitmapMode() {
+        return kRO_LegacyBitmapMode;
+    }
 
     private static class SkImage_asLegacyBitmap {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -2347,6 +2738,194 @@ public class SkImage_h extends SkImage_h$shared {
                 traceDowncall("SkImage_isLazyGenerated", self);
             }
             return (boolean)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImage_makeColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImage_makeColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorSpace(void *self, void *arg0, void *targetColorSpace, void *arg2)
+     * }
+     */
+    public static FunctionDescriptor SkImage_makeColorSpace$descriptor() {
+        return SkImage_makeColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorSpace(void *self, void *arg0, void *targetColorSpace, void *arg2)
+     * }
+     */
+    public static MethodHandle SkImage_makeColorSpace$handle() {
+        return SkImage_makeColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorSpace(void *self, void *arg0, void *targetColorSpace, void *arg2)
+     * }
+     */
+    public static MemorySegment SkImage_makeColorSpace$address() {
+        return SkImage_makeColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImage_makeColorSpace(void *self, void *arg0, void *targetColorSpace, void *arg2)
+     * }
+     */
+    public static MemorySegment SkImage_makeColorSpace(MemorySegment self, MemorySegment arg0, MemorySegment targetColorSpace, MemorySegment arg2) {
+        var mh$ = SkImage_makeColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImage_makeColorSpace", self, arg0, targetColorSpace, arg2);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0, targetColorSpace, arg2);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImage_makeColorTypeAndColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_INT,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImage_makeColorTypeAndColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorTypeAndColorSpace(void *self, void *arg0, int32_t targetColorType, void *targetColorSpace, void *arg3)
+     * }
+     */
+    public static FunctionDescriptor SkImage_makeColorTypeAndColorSpace$descriptor() {
+        return SkImage_makeColorTypeAndColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorTypeAndColorSpace(void *self, void *arg0, int32_t targetColorType, void *targetColorSpace, void *arg3)
+     * }
+     */
+    public static MethodHandle SkImage_makeColorTypeAndColorSpace$handle() {
+        return SkImage_makeColorTypeAndColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImage_makeColorTypeAndColorSpace(void *self, void *arg0, int32_t targetColorType, void *targetColorSpace, void *arg3)
+     * }
+     */
+    public static MemorySegment SkImage_makeColorTypeAndColorSpace$address() {
+        return SkImage_makeColorTypeAndColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImage_makeColorTypeAndColorSpace(void *self, void *arg0, int32_t targetColorType, void *targetColorSpace, void *arg3)
+     * }
+     */
+    public static MemorySegment SkImage_makeColorTypeAndColorSpace(MemorySegment self, MemorySegment arg0, int targetColorType, MemorySegment targetColorSpace, MemorySegment arg3) {
+        var mh$ = SkImage_makeColorTypeAndColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImage_makeColorTypeAndColorSpace", self, arg0, targetColorType, targetColorSpace, arg3);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0, targetColorType, targetColorSpace, arg3);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImage_reinterpretColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER,
+            SkImage_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImage_reinterpretColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImage_reinterpretColorSpace(void *self, void *newColorSpace)
+     * }
+     */
+    public static FunctionDescriptor SkImage_reinterpretColorSpace$descriptor() {
+        return SkImage_reinterpretColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImage_reinterpretColorSpace(void *self, void *newColorSpace)
+     * }
+     */
+    public static MethodHandle SkImage_reinterpretColorSpace$handle() {
+        return SkImage_reinterpretColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImage_reinterpretColorSpace(void *self, void *newColorSpace)
+     * }
+     */
+    public static MemorySegment SkImage_reinterpretColorSpace$address() {
+        return SkImage_reinterpretColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImage_reinterpretColorSpace(void *self, void *newColorSpace)
+     * }
+     */
+    public static MemorySegment SkImage_reinterpretColorSpace(MemorySegment self, MemorySegment newColorSpace) {
+        var mh$ = SkImage_reinterpretColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImage_reinterpretColorSpace", self, newColorSpace);
+            }
+            return (MemorySegment)mh$.invokeExact(self, newColorSpace);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

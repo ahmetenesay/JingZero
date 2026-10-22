@@ -686,6 +686,24 @@ public class SkArc_h extends SkArc_h$shared {
      * }
      */
     public static final AddressLayout SkArc_handle = SkArc_h.C_POINTER;
+    private static final int kArc = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkArc_Type.kArc = 0
+     * }
+     */
+    public static int kArc() {
+        return kArc;
+    }
+    private static final int kWedge = (int)-1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkArc_Type.kWedge = -1
+     * }
+     */
+    public static int kWedge() {
+        return kWedge;
+    }
 
     private static class SkArc_oval {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

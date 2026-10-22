@@ -19,7 +19,7 @@ public class SkiaTexture extends AbstractTexture {
     private static MethodHandle glBindTextureHandle = null;
     private static MethodHandle glTexImage2DHandle = null;
     private static MethodHandle glTexSubImage2DHandle = null;
-    private static MethodHandle glTexParameteriHandle = null;
+    private static MethodHandle glTexParameterHandle = null;
 
     static {
         try {
@@ -36,7 +36,7 @@ public class SkiaTexture extends AbstractTexture {
                             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)));
 
             glLookup.find("glTexParameteri").ifPresent(addr ->
-                    glTexParameteriHandle = LINKER.downcallHandle(addr,
+                    glTexParameterHandle = LINKER.downcallHandle(addr,
                             FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)));
 
             glLookup.find("glTexImage2D").ifPresent(addr ->
@@ -105,15 +105,15 @@ public class SkiaTexture extends AbstractTexture {
             com.mojang.blaze3d.platform.GlStateManager._bindTexture(texId);
 
             if (!initialized) {
-                if (glTexParameteriHandle != null) {
+                if (glTexParameterHandle != null) {
                     // GL_TEXTURE_MIN_FILTER (0x2801) = GL_LINEAR (0x2601)
                     // GL_TEXTURE_MAG_FILTER (0x2800) = GL_LINEAR (0x2601)
                     // GL_TEXTURE_WRAP_S (0x2802) = GL_CLAMP_TO_EDGE (0x812F)
                     // GL_TEXTURE_WRAP_T (0x2803) = GL_CLAMP_TO_EDGE (0x812F)
-                    glTexParameteriHandle.invokeExact(0x0DE1, 0x2801, 0x2601);
-                    glTexParameteriHandle.invokeExact(0x0DE1, 0x2800, 0x2601);
-                    glTexParameteriHandle.invokeExact(0x0DE1, 0x2802, 0x812F);
-                    glTexParameteriHandle.invokeExact(0x0DE1, 0x2803, 0x812F);
+                    glTexParameterHandle.invokeExact(0x0DE1, 0x2801, 0x2601);
+                    glTexParameterHandle.invokeExact(0x0DE1, 0x2800, 0x2601);
+                    glTexParameterHandle.invokeExact(0x0DE1, 0x2802, 0x812F);
+                    glTexParameterHandle.invokeExact(0x0DE1, 0x2803, 0x812F);
                 }
                 if (glTexImage2DHandle != null) {
                     // GL_RGBA8 = 0x8058, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401

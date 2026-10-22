@@ -809,6 +809,67 @@ public class SkFontMgr_h extends SkFontMgr_h$shared {
         }
     }
 
+    private static class SkFontStyleSet_createTypeface {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFontStyleSet_createTypeface");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkFontStyleSet_createTypeface(void *self, int32_t index)
+     * }
+     */
+    public static FunctionDescriptor SkFontStyleSet_createTypeface$descriptor() {
+        return SkFontStyleSet_createTypeface.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkFontStyleSet_createTypeface(void *self, int32_t index)
+     * }
+     */
+    public static MethodHandle SkFontStyleSet_createTypeface$handle() {
+        return SkFontStyleSet_createTypeface.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkFontStyleSet_createTypeface(void *self, int32_t index)
+     * }
+     */
+    public static MemorySegment SkFontStyleSet_createTypeface$address() {
+        return SkFontStyleSet_createTypeface.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkFontStyleSet_createTypeface(void *self, int32_t index)
+     * }
+     */
+    public static MemorySegment SkFontStyleSet_createTypeface(MemorySegment self, int index) {
+        var mh$ = SkFontStyleSet_createTypeface.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFontStyleSet_createTypeface", self, index);
+            }
+            return (MemorySegment)mh$.invokeExact(self, index);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     /**
      * Variadic invoker class for:
      * {@snippet lang=c :
@@ -1121,6 +1182,252 @@ public class SkFontMgr_h extends SkFontMgr_h$shared {
                 traceDowncall("SkFontMgr_matchFamily", self, familyName);
             }
             return (MemorySegment)mh$.invokeExact(self, familyName);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkFontMgr_match {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFontMgr_match");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_match(void *self, void *arg0)
+     * }
+     */
+    public static FunctionDescriptor SkFontMgr_match$descriptor() {
+        return SkFontMgr_match.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_match(void *self, void *arg0)
+     * }
+     */
+    public static MethodHandle SkFontMgr_match$handle() {
+        return SkFontMgr_match.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_match(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkFontMgr_match$address() {
+        return SkFontMgr_match.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkFontMgr_match(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkFontMgr_match(MemorySegment self, MemorySegment arg0) {
+        var mh$ = SkFontMgr_match.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFontMgr_match", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkFontMgr_fallback {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFontMgr_fallback");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_fallback(void *self, void *arg0)
+     * }
+     */
+    public static FunctionDescriptor SkFontMgr_fallback$descriptor() {
+        return SkFontMgr_fallback.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_fallback(void *self, void *arg0)
+     * }
+     */
+    public static MethodHandle SkFontMgr_fallback$handle() {
+        return SkFontMgr_fallback.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_fallback(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkFontMgr_fallback$address() {
+        return SkFontMgr_fallback.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkFontMgr_fallback(void *self, void *arg0)
+     * }
+     */
+    public static MemorySegment SkFontMgr_fallback(MemorySegment self, MemorySegment arg0) {
+        var mh$ = SkFontMgr_fallback.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFontMgr_fallback", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkFontMgr_makeFromData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFontMgr_makeFromData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromData(void *self, void *arg0, int32_t ttcIndex)
+     * }
+     */
+    public static FunctionDescriptor SkFontMgr_makeFromData$descriptor() {
+        return SkFontMgr_makeFromData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromData(void *self, void *arg0, int32_t ttcIndex)
+     * }
+     */
+    public static MethodHandle SkFontMgr_makeFromData$handle() {
+        return SkFontMgr_makeFromData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromData(void *self, void *arg0, int32_t ttcIndex)
+     * }
+     */
+    public static MemorySegment SkFontMgr_makeFromData$address() {
+        return SkFontMgr_makeFromData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromData(void *self, void *arg0, int32_t ttcIndex)
+     * }
+     */
+    public static MemorySegment SkFontMgr_makeFromData(MemorySegment self, MemorySegment arg0, int ttcIndex) {
+        var mh$ = SkFontMgr_makeFromData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFontMgr_makeFromData", self, arg0, ttcIndex);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0, ttcIndex);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkFontMgr_makeFromFile {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_POINTER,
+            SkFontMgr_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFontMgr_makeFromFile");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromFile(void *self, void *path, int32_t ttcIndex)
+     * }
+     */
+    public static FunctionDescriptor SkFontMgr_makeFromFile$descriptor() {
+        return SkFontMgr_makeFromFile.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromFile(void *self, void *path, int32_t ttcIndex)
+     * }
+     */
+    public static MethodHandle SkFontMgr_makeFromFile$handle() {
+        return SkFontMgr_makeFromFile.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromFile(void *self, void *path, int32_t ttcIndex)
+     * }
+     */
+    public static MemorySegment SkFontMgr_makeFromFile$address() {
+        return SkFontMgr_makeFromFile.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkFontMgr_makeFromFile(void *self, void *path, int32_t ttcIndex)
+     * }
+     */
+    public static MemorySegment SkFontMgr_makeFromFile(MemorySegment self, MemorySegment path, int ttcIndex) {
+        var mh$ = SkFontMgr_makeFromFile.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFontMgr_makeFromFile", self, path, ttcIndex);
+            }
+            return (MemorySegment)mh$.invokeExact(self, path, ttcIndex);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

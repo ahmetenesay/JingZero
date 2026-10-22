@@ -988,6 +988,68 @@ public class SkCanvas_h extends SkCanvas_h$shared {
         }
     }
 
+    private static class SkCanvas_makeSurface {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkCanvas_h.C_POINTER,
+            SkCanvas_h.C_POINTER,
+            SkCanvas_h.C_POINTER,
+            SkCanvas_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkCanvas_makeSurface");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkCanvas_makeSurface(void *self, void *info, void *props)
+     * }
+     */
+    public static FunctionDescriptor SkCanvas_makeSurface$descriptor() {
+        return SkCanvas_makeSurface.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkCanvas_makeSurface(void *self, void *info, void *props)
+     * }
+     */
+    public static MethodHandle SkCanvas_makeSurface$handle() {
+        return SkCanvas_makeSurface.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkCanvas_makeSurface(void *self, void *info, void *props)
+     * }
+     */
+    public static MemorySegment SkCanvas_makeSurface$address() {
+        return SkCanvas_makeSurface.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkCanvas_makeSurface(void *self, void *info, void *props)
+     * }
+     */
+    public static MemorySegment SkCanvas_makeSurface(MemorySegment self, MemorySegment info, MemorySegment props) {
+        var mh$ = SkCanvas_makeSurface.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkCanvas_makeSurface", self, info, props);
+            }
+            return (MemorySegment)mh$.invokeExact(self, info, props);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkCanvas_recordingContext {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkCanvas_h.C_POINTER,
@@ -1848,6 +1910,33 @@ public class SkCanvas_h extends SkCanvas_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kPreserveLCDText_SaveLayerFlag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_SaveLayerFlagsSet.kPreserveLCDText_SaveLayerFlag = 2
+     * }
+     */
+    public static int kPreserveLCDText_SaveLayerFlag() {
+        return kPreserveLCDText_SaveLayerFlag;
+    }
+    private static final int kInitWithPrevious_SaveLayerFlag = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_SaveLayerFlagsSet.kInitWithPrevious_SaveLayerFlag = 4
+     * }
+     */
+    public static int kInitWithPrevious_SaveLayerFlag() {
+        return kInitWithPrevious_SaveLayerFlag;
+    }
+    private static final int kF16ColorType = (int)16L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_SaveLayerFlagsSet.kF16ColorType = 16
+     * }
+     */
+    public static int kF16ColorType() {
+        return kF16ColorType;
     }
 
     private static class SkCanvas_saveLayer_3 {
@@ -2999,6 +3088,67 @@ public class SkCanvas_h extends SkCanvas_h$shared {
         }
     }
 
+    private static class SkCanvas_clipShader {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkCanvas_h.C_POINTER,
+            SkCanvas_h.C_POINTER,
+            SkCanvas_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkCanvas_clipShader");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkCanvas_clipShader(void *self, void *arg0, int32_t arg1)
+     * }
+     */
+    public static FunctionDescriptor SkCanvas_clipShader$descriptor() {
+        return SkCanvas_clipShader.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkCanvas_clipShader(void *self, void *arg0, int32_t arg1)
+     * }
+     */
+    public static MethodHandle SkCanvas_clipShader$handle() {
+        return SkCanvas_clipShader.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkCanvas_clipShader(void *self, void *arg0, int32_t arg1)
+     * }
+     */
+    public static MemorySegment SkCanvas_clipShader$address() {
+        return SkCanvas_clipShader.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkCanvas_clipShader(void *self, void *arg0, int32_t arg1)
+     * }
+     */
+    public static void SkCanvas_clipShader(MemorySegment self, MemorySegment arg0, int arg1) {
+        var mh$ = SkCanvas_clipShader.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkCanvas_clipShader", self, arg0, arg1);
+            }
+            mh$.invokeExact(self, arg0, arg1);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkCanvas_quickReject {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkCanvas_h.C_BOOL,
@@ -3661,6 +3811,33 @@ public class SkCanvas_h extends SkCanvas_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kPoints_PointMode = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_PointMode.kPoints_PointMode = 0
+     * }
+     */
+    public static int kPoints_PointMode() {
+        return kPoints_PointMode;
+    }
+    private static final int kLines_PointMode = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_PointMode.kLines_PointMode = 1
+     * }
+     */
+    public static int kLines_PointMode() {
+        return kLines_PointMode;
+    }
+    private static final int kPolygon_PointMode = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_PointMode.kPolygon_PointMode = 2
+     * }
+     */
+    public static int kPolygon_PointMode() {
+        return kPolygon_PointMode;
     }
 
     private static class SkCanvas_drawPoint {
@@ -4469,6 +4646,24 @@ public class SkCanvas_h extends SkCanvas_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kStrict_SrcRectConstraint = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_SrcRectConstraint.kStrict_SrcRectConstraint = 0
+     * }
+     */
+    public static int kStrict_SrcRectConstraint() {
+        return kStrict_SrcRectConstraint;
+    }
+    private static final int kFast_SrcRectConstraint = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_SrcRectConstraint.kFast_SrcRectConstraint = 1
+     * }
+     */
+    public static int kFast_SrcRectConstraint() {
+        return kFast_SrcRectConstraint;
+    }
 
     private static class SkCanvas_drawImage_2 {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
@@ -4850,6 +5045,60 @@ public class SkCanvas_h extends SkCanvas_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kLeft_QuadAAFlag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kLeft_QuadAAFlag = 1
+     * }
+     */
+    public static int kLeft_QuadAAFlag() {
+        return kLeft_QuadAAFlag;
+    }
+    private static final int kTop_QuadAAFlag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kTop_QuadAAFlag = 2
+     * }
+     */
+    public static int kTop_QuadAAFlag() {
+        return kTop_QuadAAFlag;
+    }
+    private static final int kRight_QuadAAFlag = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kRight_QuadAAFlag = 4
+     * }
+     */
+    public static int kRight_QuadAAFlag() {
+        return kRight_QuadAAFlag;
+    }
+    private static final int kBottom_QuadAAFlag = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kBottom_QuadAAFlag = 8
+     * }
+     */
+    public static int kBottom_QuadAAFlag() {
+        return kBottom_QuadAAFlag;
+    }
+    private static final int kNone_QuadAAFlags = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kNone_QuadAAFlags = 0
+     * }
+     */
+    public static int kNone_QuadAAFlags() {
+        return kNone_QuadAAFlags;
+    }
+    private static final int kAll_QuadAAFlags = (int)15L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCanvas_QuadAAFlags.kAll_QuadAAFlags = 15
+     * }
+     */
+    public static int kAll_QuadAAFlags() {
+        return kAll_QuadAAFlags;
     }
 
     private static class SkCanvas_experimental_DrawEdgeAAQuad {

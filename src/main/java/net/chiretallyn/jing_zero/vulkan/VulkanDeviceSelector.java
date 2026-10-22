@@ -38,7 +38,7 @@ public final class VulkanDeviceSelector {
      * Enumerates and selects the highest performing GPU supporting the given surface.
      */
     public static PhysicalDeviceInfo selectBestDevice(MemorySegment instance, MemorySegment surface) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pDeviceCount = arena.allocate(Vulkan.C_INT);
             int res = Vulkan.vkEnumeratePhysicalDevices(instance, pDeviceCount, MemorySegment.NULL);
             if (res != Vulkan.VK_SUCCESS()) {

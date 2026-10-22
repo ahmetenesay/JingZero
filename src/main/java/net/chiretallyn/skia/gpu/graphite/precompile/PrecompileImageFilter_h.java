@@ -810,6 +810,68 @@ public class PrecompileImageFilter_h extends PrecompileImageFilter_h$shared {
         }
     }
 
+    private static class skgpu_graphite_PrecompileImageFilters_Blend_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PrecompileImageFilter_h.C_POINTER,
+            PrecompileImageFilter_h.C_POINTER,
+            PrecompileImageFilter_h.C_POINTER,
+            PrecompileImageFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PrecompileImageFilters_Blend_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_Blend_2(void *blender, void *background, void *foreground)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PrecompileImageFilters_Blend_2$descriptor() {
+        return skgpu_graphite_PrecompileImageFilters_Blend_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_Blend_2(void *blender, void *background, void *foreground)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PrecompileImageFilters_Blend_2$handle() {
+        return skgpu_graphite_PrecompileImageFilters_Blend_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_Blend_2(void *blender, void *background, void *foreground)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileImageFilters_Blend_2$address() {
+        return skgpu_graphite_PrecompileImageFilters_Blend_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_Blend_2(void *blender, void *background, void *foreground)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileImageFilters_Blend_2(MemorySegment blender, MemorySegment background, MemorySegment foreground) {
+        var mh$ = skgpu_graphite_PrecompileImageFilters_Blend_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PrecompileImageFilters_Blend_2", blender, background, foreground);
+            }
+            return (MemorySegment)mh$.invokeExact(blender, background, foreground);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class skgpu_graphite_PrecompileImageFilters_Blur {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             PrecompileImageFilter_h.C_POINTER,
@@ -863,6 +925,67 @@ public class PrecompileImageFilter_h extends PrecompileImageFilter_h$shared {
                 traceDowncall("skgpu_graphite_PrecompileImageFilters_Blur", input);
             }
             return (MemorySegment)mh$.invokeExact(input);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class skgpu_graphite_PrecompileImageFilters_ColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            PrecompileImageFilter_h.C_POINTER,
+            PrecompileImageFilter_h.C_POINTER,
+            PrecompileImageFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("skgpu_graphite_PrecompileImageFilters_ColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_ColorFilter(void *colorFilter, void *input)
+     * }
+     */
+    public static FunctionDescriptor skgpu_graphite_PrecompileImageFilters_ColorFilter$descriptor() {
+        return skgpu_graphite_PrecompileImageFilters_ColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_ColorFilter(void *colorFilter, void *input)
+     * }
+     */
+    public static MethodHandle skgpu_graphite_PrecompileImageFilters_ColorFilter$handle() {
+        return skgpu_graphite_PrecompileImageFilters_ColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_ColorFilter(void *colorFilter, void *input)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileImageFilters_ColorFilter$address() {
+        return skgpu_graphite_PrecompileImageFilters_ColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *skgpu_graphite_PrecompileImageFilters_ColorFilter(void *colorFilter, void *input)
+     * }
+     */
+    public static MemorySegment skgpu_graphite_PrecompileImageFilters_ColorFilter(MemorySegment colorFilter, MemorySegment input) {
+        var mh$ = skgpu_graphite_PrecompileImageFilters_ColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("skgpu_graphite_PrecompileImageFilters_ColorFilter", colorFilter, input);
+            }
+            return (MemorySegment)mh$.invokeExact(colorFilter, input);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

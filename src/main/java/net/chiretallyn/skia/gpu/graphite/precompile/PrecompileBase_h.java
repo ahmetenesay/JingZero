@@ -686,6 +686,51 @@ public class PrecompileBase_h extends PrecompileBase_h$shared {
      * }
      */
     public static final AddressLayout skgpu_graphite_PrecompileBase_handle = PrecompileBase_h.C_POINTER;
+    private static final int kBlender = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileBase_Type.kBlender = 0
+     * }
+     */
+    public static int kBlender() {
+        return kBlender;
+    }
+    private static final int kColorFilter = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileBase_Type.kColorFilter = 1
+     * }
+     */
+    public static int kColorFilter() {
+        return kColorFilter;
+    }
+    private static final int kImageFilter = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileBase_Type.kImageFilter = 2
+     * }
+     */
+    public static int kImageFilter() {
+        return kImageFilter;
+    }
+    private static final int kMaskFilter = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileBase_Type.kMaskFilter = 3
+     * }
+     */
+    public static int kMaskFilter() {
+        return kMaskFilter;
+    }
+    private static final int kShader = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum skgpu_graphite_PrecompileBase_Type.kShader = 4
+     * }
+     */
+    public static int kShader() {
+        return kShader;
+    }
 
     private static class skgpu_graphite_PrecompileBase_type {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

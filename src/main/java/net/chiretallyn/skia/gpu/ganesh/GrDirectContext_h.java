@@ -1106,6 +1106,66 @@ public class GrDirectContext_h extends GrDirectContext_h$shared {
         }
     }
 
+    private static class GrDirectContext_threadSafeProxy {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            GrDirectContext_h.C_POINTER,
+            GrDirectContext_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("GrDirectContext_threadSafeProxy");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *GrDirectContext_threadSafeProxy(void *self)
+     * }
+     */
+    public static FunctionDescriptor GrDirectContext_threadSafeProxy$descriptor() {
+        return GrDirectContext_threadSafeProxy.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *GrDirectContext_threadSafeProxy(void *self)
+     * }
+     */
+    public static MethodHandle GrDirectContext_threadSafeProxy$handle() {
+        return GrDirectContext_threadSafeProxy.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *GrDirectContext_threadSafeProxy(void *self)
+     * }
+     */
+    public static MemorySegment GrDirectContext_threadSafeProxy$address() {
+        return GrDirectContext_threadSafeProxy.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *GrDirectContext_threadSafeProxy(void *self)
+     * }
+     */
+    public static MemorySegment GrDirectContext_threadSafeProxy(MemorySegment self) {
+        var mh$ = GrDirectContext_threadSafeProxy.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("GrDirectContext_threadSafeProxy", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class GrDirectContext_oomed {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             GrDirectContext_h.C_BOOL,

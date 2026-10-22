@@ -686,6 +686,33 @@ public class SkRuntimeEffect_h extends SkRuntimeEffect_h$shared {
      * }
      */
     public static final AddressLayout SkRuntimeEffect_handle = SkRuntimeEffect_h.C_POINTER;
+    private static final int kShader = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRuntimeEffect_ChildType.kShader = 0
+     * }
+     */
+    public static int kShader() {
+        return kShader;
+    }
+    private static final int kColorFilter = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRuntimeEffect_ChildType.kColorFilter = 1
+     * }
+     */
+    public static int kColorFilter() {
+        return kColorFilter;
+    }
+    private static final int kBlender = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRuntimeEffect_ChildType.kBlender = 2
+     * }
+     */
+    public static int kBlender() {
+        return kBlender;
+    }
 
     private static class SkRuntimeEffect_MakeForColorFilter {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

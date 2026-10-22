@@ -101,7 +101,7 @@ public final class VulkanWindowBridge {
         if (os.contains("win")) {
             long hwnd = getWin32Window(windowHandle);
             if (hwnd != 0L) {
-                try (Arena arena = Arena.ofConfined()) {
+                try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                     MemorySegment createInfo = VkWin32SurfaceCreateInfoKHR.allocate(arena);
                     VkWin32SurfaceCreateInfoKHR.sType(createInfo, Vulkan.VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR());
                     VkWin32SurfaceCreateInfoKHR.pNext(createInfo, MemorySegment.NULL);
@@ -110,7 +110,7 @@ public final class VulkanWindowBridge {
                     VkWin32SurfaceCreateInfoKHR.hwnd(createInfo, MemorySegment.ofAddress(hwnd));
 
                     MemorySegment pSurface = arena.allocate(Vulkan.C_POINTER);
-                    int res = Vulkan.vkCreateWin32SurfaceKHR(instance, createInfo, MemorySegment.NULL, pSurface);
+                    int res = Vulkan.vkCreateWin32SurfaceKHR(instance, createInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pSurface);
                     if (res == Vulkan.VK_SUCCESS()) {
                         long surfaceHandle = pSurface.get(ValueLayout.JAVA_LONG, 0);
                         LOGGER.info("[VulkanWindowBridge] Bare-Metal Win32 VkSurfaceKHR created: 0x{} (HWND: 0x{})",

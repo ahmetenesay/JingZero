@@ -756,6 +756,105 @@ public class SkCodec_h extends SkCodec_h$shared {
             }
         }
     }
+    private static final int kSuccess = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kSuccess = 0
+     * }
+     */
+    public static int kSuccess() {
+        return kSuccess;
+    }
+    private static final int kIncompleteInput = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kIncompleteInput = 1
+     * }
+     */
+    public static int kIncompleteInput() {
+        return kIncompleteInput;
+    }
+    private static final int kErrorInInput = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kErrorInInput = 2
+     * }
+     */
+    public static int kErrorInInput() {
+        return kErrorInInput;
+    }
+    private static final int kInvalidConversion = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kInvalidConversion = 3
+     * }
+     */
+    public static int kInvalidConversion() {
+        return kInvalidConversion;
+    }
+    private static final int kInvalidScale = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kInvalidScale = 4
+     * }
+     */
+    public static int kInvalidScale() {
+        return kInvalidScale;
+    }
+    private static final int kInvalidParameters = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kInvalidParameters = 5
+     * }
+     */
+    public static int kInvalidParameters() {
+        return kInvalidParameters;
+    }
+    private static final int kInvalidInput = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kInvalidInput = 6
+     * }
+     */
+    public static int kInvalidInput() {
+        return kInvalidInput;
+    }
+    private static final int kCouldNotRewind = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kCouldNotRewind = 7
+     * }
+     */
+    public static int kCouldNotRewind() {
+        return kCouldNotRewind;
+    }
+    private static final int kInternalError = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kInternalError = 8
+     * }
+     */
+    public static int kInternalError() {
+        return kInternalError;
+    }
+    private static final int kUnimplemented = (int)9L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kUnimplemented = 9
+     * }
+     */
+    public static int kUnimplemented() {
+        return kUnimplemented;
+    }
+    private static final int kOutOfMemory = (int)10L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_Result.kOutOfMemory = 10
+     * }
+     */
+    public static int kOutOfMemory() {
+        return kOutOfMemory;
+    }
 
     private static class SkCodec_ResultToString {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -815,6 +914,24 @@ public class SkCodec_h extends SkCodec_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kPreferStillImage = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_SelectionPolicy.kPreferStillImage = 0
+     * }
+     */
+    public static int kPreferStillImage() {
+        return kPreferStillImage;
+    }
+    private static final int kPreferAnimation = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_SelectionPolicy.kPreferAnimation = 1
+     * }
+     */
+    public static int kPreferAnimation() {
+        return kPreferAnimation;
     }
 
     private static class SkCodec_getInfo {
@@ -1417,6 +1534,24 @@ public class SkCodec_h extends SkCodec_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kYes_ZeroInitialized = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_ZeroInitialized.kYes_ZeroInitialized = 0
+     * }
+     */
+    public static int kYes_ZeroInitialized() {
+        return kYes_ZeroInitialized;
+    }
+    private static final int kNo_ZeroInitialized = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_ZeroInitialized.kNo_ZeroInitialized = 1
+     * }
+     */
+    public static int kNo_ZeroInitialized() {
+        return kNo_ZeroInitialized;
     }
 
     private static class SkCodec_getPixels {
@@ -2165,6 +2300,24 @@ public class SkCodec_h extends SkCodec_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kTopDown_SkScanlineOrder = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_SkScanlineOrder.kTopDown_SkScanlineOrder = 0
+     * }
+     */
+    public static int kTopDown_SkScanlineOrder() {
+        return kTopDown_SkScanlineOrder;
+    }
+    private static final int kBottomUp_SkScanlineOrder = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_SkScanlineOrder.kBottomUp_SkScanlineOrder = 1
+     * }
+     */
+    public static int kBottomUp_SkScanlineOrder() {
+        return kBottomUp_SkScanlineOrder;
+    }
 
     private static class SkCodec_getScanlineOrder {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -2527,6 +2680,33 @@ public class SkCodec_h extends SkCodec_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kYes = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_IsAnimated.kYes = 0
+     * }
+     */
+    public static int kYes() {
+        return kYes;
+    }
+    private static final int kNo = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_IsAnimated.kNo = 1
+     * }
+     */
+    public static int kNo() {
+        return kNo;
+    }
+    private static final int kUnknown = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkCodec_IsAnimated.kUnknown = 2
+     * }
+     */
+    public static int kUnknown() {
+        return kUnknown;
     }
 
     private static class SkCodec_isAnimated {

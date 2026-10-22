@@ -79,7 +79,7 @@ public final class Vulkan2DRenderer {
             destroyBuffer();
 
             long allocSize = Math.max(requiredBytes, 1920L * 1080L * 4L); // Allocate at least 1080p
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 // 1. Create Staging Buffer (TRANSFER_SRC)
                 MemorySegment bufInfo = VkBufferCreateInfo.allocate(arena);
                 VkBufferCreateInfo.sType(bufInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
@@ -147,7 +147,7 @@ public final class Vulkan2DRenderer {
     }
 
     private int findMemoryType(int typeFilter, int properties) {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
             Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDevice, memProps);
 
@@ -172,7 +172,7 @@ public final class Vulkan2DRenderer {
      */
     public synchronized boolean recordTransfer(MemorySegment cmd, MemorySegment swapchainImage, int targetWidth, int targetHeight) {
         if (stagingBuffer.equals(MemorySegment.NULL) || bufferWidth <= 0 || bufferHeight <= 0) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 transitionImageLayout(cmd, swapchainImage,
                         0 /* VK_IMAGE_LAYOUT_UNDEFINED */,
                         1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */,
@@ -184,7 +184,7 @@ public final class Vulkan2DRenderer {
             return true;
         }
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             // 1. Barrier: Transition swapchain image to TRANSFER_DST_OPTIMAL (7)
             transitionImageLayout(cmd, swapchainImage,
                     0 /* VK_IMAGE_LAYOUT_UNDEFINED */,

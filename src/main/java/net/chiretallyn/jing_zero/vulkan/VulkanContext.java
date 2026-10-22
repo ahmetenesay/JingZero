@@ -128,7 +128,7 @@ public final class VulkanContext {
     }
 
     private void createInstance() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment appInfo = VkApplicationInfo.allocate(arena);
             VkApplicationInfo.sType(appInfo, Vulkan.VK_STRUCTURE_TYPE_APPLICATION_INFO());
             VkApplicationInfo.pNext(appInfo, MemorySegment.NULL);
@@ -181,7 +181,7 @@ public final class VulkanContext {
             VkInstanceCreateInfo.ppEnabledExtensionNames(instInfo, pExtNames);
 
             MemorySegment pInstance = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateInstance(instInfo, MemorySegment.NULL, pInstance);
+            int res = Vulkan.vkCreateInstance(instInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pInstance);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanContext] vkCreateInstance failed with code: " + res);
             }
@@ -192,7 +192,7 @@ public final class VulkanContext {
     }
 
     private void createLogicalDevice() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             int gFamily = physicalDeviceInfo.graphicsQueueFamily();
             int pFamily = physicalDeviceInfo.presentQueueFamily();
 
@@ -244,7 +244,7 @@ public final class VulkanContext {
             VkDeviceCreateInfo.pEnabledFeatures(devInfo, deviceFeatures);
 
             MemorySegment pDevice = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateDevice(physicalDeviceInfo.device(), devInfo, MemorySegment.NULL, pDevice);
+            int res = Vulkan.vkCreateDevice(physicalDeviceInfo.device(), devInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pDevice);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanContext] vkCreateDevice failed with code: " + res);
             }
@@ -267,7 +267,7 @@ public final class VulkanContext {
     }
 
     private void createCommandPoolAndBuffers() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment poolInfo = VkCommandPoolCreateInfo.allocate(arena);
             VkCommandPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO());
             VkCommandPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
@@ -275,7 +275,7 @@ public final class VulkanContext {
             VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, physicalDeviceInfo.graphicsQueueFamily());
 
             MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateCommandPool(device, poolInfo, MemorySegment.NULL, pPool);
+            int res = Vulkan.vkCreateCommandPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pPool);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanContext] Failed to create command pool: " + res);
             }
@@ -305,7 +305,7 @@ public final class VulkanContext {
     }
 
     private void createSyncObjects() {
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
             VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
             VkSemaphoreCreateInfo.pNext(semInfo, MemorySegment.NULL);
@@ -317,15 +317,16 @@ public final class VulkanContext {
             VkFenceCreateInfo.flags(fenceInfo, Vulkan.VK_FENCE_CREATE_SIGNALED_BIT()); // Start signaled
 
             MemorySegment pHandle = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
 
             for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-                Vulkan.vkCreateSemaphore(device, semInfo, MemorySegment.NULL, pHandle);
+                Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
                 imageAvailableSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
 
-                Vulkan.vkCreateSemaphore(device, semInfo, MemorySegment.NULL, pHandle);
+                Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
                 renderFinishedSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
 
-                Vulkan.vkCreateFence(device, fenceInfo, MemorySegment.NULL, pHandle);
+                Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pHandle);
                 inFlightFences[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
             }
 
@@ -352,7 +353,7 @@ public final class VulkanContext {
     public synchronized int beginFrame() {
         if (!initialized || swapchain == null) return -1;
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pFence = arena.allocate(Vulkan.C_POINTER);
             pFence.set(ValueLayout.JAVA_LONG, 0, inFlightFences[currentFrame].address());
 
@@ -381,7 +382,7 @@ public final class VulkanContext {
     public synchronized void endFrame(int imageIndex) {
         if (!initialized || swapchain == null || imageIndex < 0) return;
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment cmd = commandBuffers[currentFrame];
             Vulkan.vkResetCommandBuffer(cmd, 0);
 
@@ -452,20 +453,22 @@ public final class VulkanContext {
             Vulkan.vkDeviceWaitIdle(device);
         }
 
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
             if (inFlightFences[i] != null && !inFlightFences[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyFence(device, inFlightFences[i], MemorySegment.NULL);
+                Vulkan.vkDestroyFence(device, inFlightFences[i], vkAlloc);
             }
             if (imageAvailableSemaphores[i] != null && !imageAvailableSemaphores[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySemaphore(device, imageAvailableSemaphores[i], MemorySegment.NULL);
+                Vulkan.vkDestroySemaphore(device, imageAvailableSemaphores[i], vkAlloc);
             }
             if (renderFinishedSemaphores[i] != null && !renderFinishedSemaphores[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySemaphore(device, renderFinishedSemaphores[i], MemorySegment.NULL);
+                Vulkan.vkDestroySemaphore(device, renderFinishedSemaphores[i], vkAlloc);
             }
         }
 
         if (commandPool != null && !commandPool.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyCommandPool(device, commandPool, MemorySegment.NULL);
+            Vulkan.vkDestroyCommandPool(device, commandPool, vkAlloc);
             commandPool = MemorySegment.NULL;
         }
 
@@ -477,17 +480,17 @@ public final class VulkanContext {
         Vulkan2DRenderer.getInstance().destroyBuffer();
 
         if (!device.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyDevice(device, MemorySegment.NULL);
+            Vulkan.vkDestroyDevice(device, vkAlloc);
             device = MemorySegment.NULL;
         }
 
         if (!surface.equals(MemorySegment.NULL) && !instance.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySurfaceKHR(instance, surface, MemorySegment.NULL);
+            Vulkan.vkDestroySurfaceKHR(instance, surface, vkAlloc);
             surface = MemorySegment.NULL;
         }
 
         if (!instance.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyInstance(instance, MemorySegment.NULL);
+            Vulkan.vkDestroyInstance(instance, vkAlloc);
             instance = MemorySegment.NULL;
         }
 

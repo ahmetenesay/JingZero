@@ -11,7 +11,7 @@ import net.minecraft.world.inventory.Slot;
 public final class AnvilLayoutAdapter {
 
     public static final ResourceLocation ANVIL_LOCATION =
-            new ResourceLocation("minecraft", "textures/gui/container/anvil.png");
+            new ResourceLocation("minecraft:textures/gui/container/anvil.png");
 
     public static final int WORKBENCH_SIZE = 240;
 

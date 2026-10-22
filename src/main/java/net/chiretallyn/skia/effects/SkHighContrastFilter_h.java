@@ -686,6 +686,42 @@ public class SkHighContrastFilter_h extends SkHighContrastFilter_h$shared {
      * }
      */
     public static final AddressLayout SkHighContrastConfig_handle = SkHighContrastFilter_h.C_POINTER;
+    private static final int kNoInvert = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkHighContrastConfig_InvertStyle.kNoInvert = 0
+     * }
+     */
+    public static int kNoInvert() {
+        return kNoInvert;
+    }
+    private static final int kInvertBrightness = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkHighContrastConfig_InvertStyle.kInvertBrightness = 1
+     * }
+     */
+    public static int kInvertBrightness() {
+        return kInvertBrightness;
+    }
+    private static final int kInvertLightness = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkHighContrastConfig_InvertStyle.kInvertLightness = 2
+     * }
+     */
+    public static int kInvertLightness() {
+        return kInvertLightness;
+    }
+    private static final int kLast = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkHighContrastConfig_InvertStyle.kLast = 2
+     * }
+     */
+    public static int kLast() {
+        return kLast;
+    }
 
     private static class SkHighContrastConfig_isValid {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -752,6 +788,66 @@ public class SkHighContrastFilter_h extends SkHighContrastFilter_h$shared {
      * }
      */
     public static final AddressLayout SkHighContrastFilter_handle = SkHighContrastFilter_h.C_POINTER;
+
+    private static class SkHighContrastFilter_Make {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkHighContrastFilter_h.C_POINTER,
+            SkHighContrastFilter_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkHighContrastFilter_Make");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkHighContrastFilter_Make(void *config)
+     * }
+     */
+    public static FunctionDescriptor SkHighContrastFilter_Make$descriptor() {
+        return SkHighContrastFilter_Make.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkHighContrastFilter_Make(void *config)
+     * }
+     */
+    public static MethodHandle SkHighContrastFilter_Make$handle() {
+        return SkHighContrastFilter_Make.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkHighContrastFilter_Make(void *config)
+     * }
+     */
+    public static MemorySegment SkHighContrastFilter_Make$address() {
+        return SkHighContrastFilter_Make.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkHighContrastFilter_Make(void *config)
+     * }
+     */
+    public static MemorySegment SkHighContrastFilter_Make(MemorySegment config) {
+        var mh$ = SkHighContrastFilter_Make.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkHighContrastFilter_Make", config);
+            }
+            return (MemorySegment)mh$.invokeExact(config);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

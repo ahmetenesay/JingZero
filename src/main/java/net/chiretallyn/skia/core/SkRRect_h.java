@@ -686,6 +686,69 @@ public class SkRRect_h extends SkRRect_h$shared {
      * }
      */
     public static final AddressLayout SkRRect_handle = SkRRect_h.C_POINTER;
+    private static final int kEmpty_Type = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kEmpty_Type = 0
+     * }
+     */
+    public static int kEmpty_Type() {
+        return kEmpty_Type;
+    }
+    private static final int kRect_Type = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kRect_Type = 1
+     * }
+     */
+    public static int kRect_Type() {
+        return kRect_Type;
+    }
+    private static final int kOval_Type = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kOval_Type = 2
+     * }
+     */
+    public static int kOval_Type() {
+        return kOval_Type;
+    }
+    private static final int kSimple_Type = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kSimple_Type = 3
+     * }
+     */
+    public static int kSimple_Type() {
+        return kSimple_Type;
+    }
+    private static final int kNinePatch_Type = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kNinePatch_Type = 4
+     * }
+     */
+    public static int kNinePatch_Type() {
+        return kNinePatch_Type;
+    }
+    private static final int kComplex_Type = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kComplex_Type = 5
+     * }
+     */
+    public static int kComplex_Type() {
+        return kComplex_Type;
+    }
+    private static final int kLastType = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Type.kLastType = 5
+     * }
+     */
+    public static int kLastType() {
+        return kLastType;
+    }
 
     private static class SkRRect_getType {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -2024,6 +2087,42 @@ public class SkRRect_h extends SkRRect_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kUpperLeft_Corner = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Corner.kUpperLeft_Corner = 0
+     * }
+     */
+    public static int kUpperLeft_Corner() {
+        return kUpperLeft_Corner;
+    }
+    private static final int kUpperRight_Corner = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Corner.kUpperRight_Corner = 1
+     * }
+     */
+    public static int kUpperRight_Corner() {
+        return kUpperRight_Corner;
+    }
+    private static final int kLowerRight_Corner = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Corner.kLowerRight_Corner = 2
+     * }
+     */
+    public static int kLowerRight_Corner() {
+        return kLowerRight_Corner;
+    }
+    private static final int kLowerLeft_Corner = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRRect_Corner.kLowerLeft_Corner = 3
+     * }
+     */
+    public static int kLowerLeft_Corner() {
+        return kLowerLeft_Corner;
     }
 
     private static class SkRRect_rect {

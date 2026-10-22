@@ -686,6 +686,24 @@ public class SkTraceMemoryDump_h extends SkTraceMemoryDump_h$shared {
      * }
      */
     public static final AddressLayout SkTraceMemoryDump_handle = SkTraceMemoryDump_h.C_POINTER;
+    private static final int kLight_LevelOfDetail = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTraceMemoryDump_LevelOfDetail.kLight_LevelOfDetail = 0
+     * }
+     */
+    public static int kLight_LevelOfDetail() {
+        return kLight_LevelOfDetail;
+    }
+    private static final int kObjectsBreakdowns_LevelOfDetail = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTraceMemoryDump_LevelOfDetail.kObjectsBreakdowns_LevelOfDetail = 1
+     * }
+     */
+    public static int kObjectsBreakdowns_LevelOfDetail() {
+        return kObjectsBreakdowns_LevelOfDetail;
+    }
 
     private static class SkTraceMemoryDump_dumpNumericValue {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(

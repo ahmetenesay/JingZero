@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
-import net.chiretallyn.jing_zero.ui.video.JingVideoSettingsScreen;
+import net.chiretallyn.jing_zero.ui.video.JZVideoSettingsScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.OptionsSubScreen;
 import net.minecraft.client.gui.screens.Screen;
@@ -25,7 +25,7 @@ public abstract class VideoSettingsScreenMixin extends OptionsSubScreen {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
             ci.cancel();
-            mc.setScreen(new JingVideoSettingsScreen(this.lastScreen, this.options));
+            mc.setScreen(new JZVideoSettingsScreen(this.lastScreen, this.options));
         }
     }
 }

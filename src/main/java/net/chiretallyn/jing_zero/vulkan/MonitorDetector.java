@@ -98,7 +98,7 @@ public final class MonitorDetector {
                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS)
             );
 
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 int displayDeviceSize = 424;
                 MemorySegment displayDevice = arena.allocate(displayDeviceSize);
 

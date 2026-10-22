@@ -846,131 +846,131 @@ public class SkColorSpace_h extends SkColorSpace_h$shared {
     public static int kITU_T_H273_Value22() {
         return kITU_T_H273_Value22;
     }
-    private static final int kTransfer_Rec709 = (int)1L;
+    private static final int SkNamedTransferFn_CicpId_kRec709 = (int)1L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec709 = 1
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kRec709 = 1
      * }
      */
-    public static int kTransfer_Rec709() {
-        return kTransfer_Rec709;
+    public static int SkNamedTransferFn_CicpId_kRec709() {
+        return SkNamedTransferFn_CicpId_kRec709;
     }
-    private static final int kTransfer_Rec470SystemM = (int)4L;
+    private static final int SkNamedTransferFn_CicpId_kRec470SystemM = (int)4L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec470SystemM = 4
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kRec470SystemM = 4
      * }
      */
-    public static int kTransfer_Rec470SystemM() {
-        return kTransfer_Rec470SystemM;
+    public static int SkNamedTransferFn_CicpId_kRec470SystemM() {
+        return SkNamedTransferFn_CicpId_kRec470SystemM;
     }
-    private static final int kTransfer_Rec470SystemBG = (int)5L;
+    private static final int SkNamedTransferFn_CicpId_kRec470SystemBG = (int)5L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec470SystemBG = 5
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kRec470SystemBG = 5
      * }
      */
-    public static int kTransfer_Rec470SystemBG() {
-        return kTransfer_Rec470SystemBG;
+    public static int SkNamedTransferFn_CicpId_kRec470SystemBG() {
+        return SkNamedTransferFn_CicpId_kRec470SystemBG;
     }
-    private static final int kTransfer_Rec601 = (int)6L;
+    private static final int SkNamedTransferFn_CicpId_kRec601 = (int)6L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec601 = 6
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kRec601 = 6
      * }
      */
-    public static int kTransfer_Rec601() {
-        return kTransfer_Rec601;
+    public static int SkNamedTransferFn_CicpId_kRec601() {
+        return SkNamedTransferFn_CicpId_kRec601;
     }
-    private static final int kTransfer_SMPTE_ST_240 = (int)7L;
+    private static final int SkNamedTransferFn_CicpId_kSMPTE_ST_240 = (int)7L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_SMPTE_ST_240 = 7
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kSMPTE_ST_240 = 7
      * }
      */
-    public static int kTransfer_SMPTE_ST_240() {
-        return kTransfer_SMPTE_ST_240;
+    public static int SkNamedTransferFn_CicpId_kSMPTE_ST_240() {
+        return SkNamedTransferFn_CicpId_kSMPTE_ST_240;
     }
-    private static final int kTransfer_Linear = (int)8L;
+    private static final int kLinear = (int)8L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Linear = 8
+     * enum SkNamedTransferFn_CicpId.kLinear = 8
      * }
      */
-    public static int kTransfer_Linear() {
-        return kTransfer_Linear;
+    public static int kLinear() {
+        return kLinear;
     }
-    private static final int kTransfer_IEC61966_2_4 = (int)11L;
+    private static final int kIEC61966_2_4 = (int)11L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_IEC61966_2_4 = 11
+     * enum SkNamedTransferFn_CicpId.kIEC61966_2_4 = 11
      * }
      */
-    public static int kTransfer_IEC61966_2_4() {
-        return kTransfer_IEC61966_2_4;
+    public static int kIEC61966_2_4() {
+        return kIEC61966_2_4;
     }
-    private static final int kTransfer_IEC61966_2_1 = (int)13L;
+    private static final int kIEC61966_2_1 = (int)13L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_IEC61966_2_1 = 13
+     * enum SkNamedTransferFn_CicpId.kIEC61966_2_1 = 13
      * }
      */
-    public static int kTransfer_IEC61966_2_1() {
-        return kTransfer_IEC61966_2_1;
+    public static int kIEC61966_2_1() {
+        return kIEC61966_2_1;
     }
-    private static final int kTransfer_SRGB = (int)13L;
+    private static final int kSRGB = (int)13L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_SRGB = 13
+     * enum SkNamedTransferFn_CicpId.kSRGB = 13
      * }
      */
-    public static int kTransfer_SRGB() {
-        return kTransfer_SRGB;
+    public static int kSRGB() {
+        return kSRGB;
     }
-    private static final int kTransfer_Rec2020_10bit = (int)14L;
+    private static final int kRec2020_10bit = (int)14L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec2020_10bit = 14
+     * enum SkNamedTransferFn_CicpId.kRec2020_10bit = 14
      * }
      */
-    public static int kTransfer_Rec2020_10bit() {
-        return kTransfer_Rec2020_10bit;
+    public static int kRec2020_10bit() {
+        return kRec2020_10bit;
     }
-    private static final int kTransfer_Rec2020_12bit = (int)15L;
+    private static final int kRec2020_12bit = (int)15L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_Rec2020_12bit = 15
+     * enum SkNamedTransferFn_CicpId.kRec2020_12bit = 15
      * }
      */
-    public static int kTransfer_Rec2020_12bit() {
-        return kTransfer_Rec2020_12bit;
+    public static int kRec2020_12bit() {
+        return kRec2020_12bit;
     }
-    private static final int kTransfer_PQ = (int)16L;
+    private static final int kPQ = (int)16L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_PQ = 16
+     * enum SkNamedTransferFn_CicpId.kPQ = 16
      * }
      */
-    public static int kTransfer_PQ() {
-        return kTransfer_PQ;
+    public static int kPQ() {
+        return kPQ;
     }
-    private static final int kTransfer_SMPTE_ST_428_1 = (int)17L;
+    private static final int SkNamedTransferFn_CicpId_kSMPTE_ST_428_1 = (int)17L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_SMPTE_ST_428_1 = 17
+     * enum SkNamedTransferFn_CicpId.SkNamedTransferFn_CicpId_kSMPTE_ST_428_1 = 17
      * }
      */
-    public static int kTransfer_SMPTE_ST_428_1() {
-        return kTransfer_SMPTE_ST_428_1;
+    public static int SkNamedTransferFn_CicpId_kSMPTE_ST_428_1() {
+        return SkNamedTransferFn_CicpId_kSMPTE_ST_428_1;
     }
-    private static final int kTransfer_HLG = (int)18L;
+    private static final int kHLG = (int)18L;
     /**
      * {@snippet lang=c :
-     * enum SkNamedTransferFn_CicpId.kTransfer_HLG = 18
+     * enum SkNamedTransferFn_CicpId.kHLG = 18
      * }
      */
-    public static int kTransfer_HLG() {
-        return kTransfer_HLG;
+    public static int kHLG() {
+        return kHLG;
     }
     /**
      * {@snippet lang=c :
@@ -1896,6 +1896,66 @@ public class SkColorSpace_h extends SkColorSpace_h$shared {
                 traceDowncall("SkColorSpace_isSRGB", self);
             }
             return (boolean)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkColorSpace_serialize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkColorSpace_h.C_POINTER,
+            SkColorSpace_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorSpace_serialize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorSpace_serialize(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkColorSpace_serialize$descriptor() {
+        return SkColorSpace_serialize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorSpace_serialize(void *self)
+     * }
+     */
+    public static MethodHandle SkColorSpace_serialize$handle() {
+        return SkColorSpace_serialize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorSpace_serialize(void *self)
+     * }
+     */
+    public static MemorySegment SkColorSpace_serialize$address() {
+        return SkColorSpace_serialize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorSpace_serialize(void *self)
+     * }
+     */
+    public static MemorySegment SkColorSpace_serialize(MemorySegment self) {
+        var mh$ = SkColorSpace_serialize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorSpace_serialize", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

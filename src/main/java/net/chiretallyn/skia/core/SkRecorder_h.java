@@ -686,6 +686,33 @@ public class SkRecorder_h extends SkRecorder_h$shared {
      * }
      */
     public static final AddressLayout SkRecorder_handle = SkRecorder_h.C_POINTER;
+    private static final int kCPU = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRecorder_Type.kCPU = 0
+     * }
+     */
+    public static int kCPU() {
+        return kCPU;
+    }
+    private static final int kGanesh = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRecorder_Type.kGanesh = 1
+     * }
+     */
+    public static int kGanesh() {
+        return kGanesh;
+    }
+    private static final int kGraphite = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRecorder_Type.kGraphite = 2
+     * }
+     */
+    public static int kGraphite() {
+        return kGraphite;
+    }
 
     private static class SkRecorder_type {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

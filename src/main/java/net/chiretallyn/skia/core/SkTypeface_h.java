@@ -1298,6 +1298,33 @@ public class SkTypeface_h extends SkTypeface_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kDoIncludeData = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTypeface_SerializeBehavior.kDoIncludeData = 0
+     * }
+     */
+    public static int kDoIncludeData() {
+        return kDoIncludeData;
+    }
+    private static final int kDontIncludeData = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTypeface_SerializeBehavior.kDontIncludeData = 1
+     * }
+     */
+    public static int kDontIncludeData() {
+        return kDontIncludeData;
+    }
+    private static final int kIncludeDataIfLocal = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkTypeface_SerializeBehavior.kIncludeDataIfLocal = 2
+     * }
+     */
+    public static int kIncludeDataIfLocal() {
+        return kIncludeDataIfLocal;
+    }
 
     private static class SkTypeface_serialize {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -1354,6 +1381,67 @@ public class SkTypeface_h extends SkTypeface_h$shared {
                 traceDowncall("SkTypeface_serialize", self, arg0, arg1);
             }
             return (boolean)mh$.invokeExact(self, arg0, arg1);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkTypeface_serialize_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkTypeface_h.C_POINTER,
+            SkTypeface_h.C_POINTER,
+            SkTypeface_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkTypeface_serialize_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkTypeface_serialize_2(void *self, int32_t arg0)
+     * }
+     */
+    public static FunctionDescriptor SkTypeface_serialize_2$descriptor() {
+        return SkTypeface_serialize_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkTypeface_serialize_2(void *self, int32_t arg0)
+     * }
+     */
+    public static MethodHandle SkTypeface_serialize_2$handle() {
+        return SkTypeface_serialize_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkTypeface_serialize_2(void *self, int32_t arg0)
+     * }
+     */
+    public static MemorySegment SkTypeface_serialize_2$address() {
+        return SkTypeface_serialize_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkTypeface_serialize_2(void *self, int32_t arg0)
+     * }
+     */
+    public static MemorySegment SkTypeface_serialize_2(MemorySegment self, int arg0) {
+        var mh$ = SkTypeface_serialize_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkTypeface_serialize_2", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -1660,6 +1748,67 @@ public class SkTypeface_h extends SkTypeface_h$shared {
                 traceDowncall("SkTypeface_getTableData", self, tag, offset, length, data);
             }
             return (long)mh$.invokeExact(self, tag, offset, length, data);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkTypeface_copyTableData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkTypeface_h.C_POINTER,
+            SkTypeface_h.C_POINTER,
+            SkTypeface_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkTypeface_copyTableData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkTypeface_copyTableData(void *self, uint32_t tag)
+     * }
+     */
+    public static FunctionDescriptor SkTypeface_copyTableData$descriptor() {
+        return SkTypeface_copyTableData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkTypeface_copyTableData(void *self, uint32_t tag)
+     * }
+     */
+    public static MethodHandle SkTypeface_copyTableData$handle() {
+        return SkTypeface_copyTableData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkTypeface_copyTableData(void *self, uint32_t tag)
+     * }
+     */
+    public static MemorySegment SkTypeface_copyTableData$address() {
+        return SkTypeface_copyTableData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkTypeface_copyTableData(void *self, uint32_t tag)
+     * }
+     */
+    public static MemorySegment SkTypeface_copyTableData(MemorySegment self, int tag) {
+        var mh$ = SkTypeface_copyTableData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkTypeface_copyTableData", self, tag);
+            }
+            return (MemorySegment)mh$.invokeExact(self, tag);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

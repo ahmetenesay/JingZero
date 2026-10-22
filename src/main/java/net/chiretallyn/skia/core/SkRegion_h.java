@@ -2146,6 +2146,69 @@ public class SkRegion_h extends SkRegion_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kDifference_Op = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kDifference_Op = 0
+     * }
+     */
+    public static int kDifference_Op() {
+        return kDifference_Op;
+    }
+    private static final int kIntersect_Op = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kIntersect_Op = 1
+     * }
+     */
+    public static int kIntersect_Op() {
+        return kIntersect_Op;
+    }
+    private static final int kUnion_Op = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kUnion_Op = 2
+     * }
+     */
+    public static int kUnion_Op() {
+        return kUnion_Op;
+    }
+    private static final int kXOR_Op = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kXOR_Op = 3
+     * }
+     */
+    public static int kXOR_Op() {
+        return kXOR_Op;
+    }
+    private static final int kReverseDifference_Op = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kReverseDifference_Op = 4
+     * }
+     */
+    public static int kReverseDifference_Op() {
+        return kReverseDifference_Op;
+    }
+    private static final int kReplace_Op = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kReplace_Op = 5
+     * }
+     */
+    public static int kReplace_Op() {
+        return kReplace_Op;
+    }
+    private static final int kLastOp = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkRegion_Op.kLastOp = 5
+     * }
+     */
+    public static int kLastOp() {
+        return kLastOp;
+    }
 
     private static class SkRegion_op {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

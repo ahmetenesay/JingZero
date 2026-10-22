@@ -703,7 +703,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbh)
      * }
      */
     public static FunctionDescriptor SkPictureRecorder_beginRecording$descriptor() {
@@ -713,7 +713,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbh)
      * }
      */
     public static MethodHandle SkPictureRecorder_beginRecording$handle() {
@@ -723,7 +723,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbh)
      * }
      */
     public static MemorySegment SkPictureRecorder_beginRecording$address() {
@@ -732,16 +732,16 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording(void *self, void *bounds, void *bbh)
      * }
      */
-    public static MemorySegment SkPictureRecorder_beginRecording(MemorySegment self, MemorySegment bounds, MemorySegment bbhFactory) {
+    public static MemorySegment SkPictureRecorder_beginRecording(MemorySegment self, MemorySegment bounds, MemorySegment bbh) {
         var mh$ = SkPictureRecorder_beginRecording.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkPictureRecorder_beginRecording", self, bounds, bbhFactory);
+                traceDowncall("SkPictureRecorder_beginRecording", self, bounds, bbh);
             }
-            return (MemorySegment)mh$.invokeExact(self, bounds, bbhFactory);
+            return (MemorySegment)mh$.invokeExact(self, bounds, bbh);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -753,8 +753,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPictureRecorder_h.C_POINTER,
             SkPictureRecorder_h.C_POINTER,
-            SkPictureRecorder_h.C_FLOAT,
-            SkPictureRecorder_h.C_FLOAT,
+            SkPictureRecorder_h.C_POINTER,
             SkPictureRecorder_h.C_POINTER
         );
 
@@ -766,7 +765,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording_2(void *self, float width, float height, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording_2(void *self, void *bounds, void *bbhFactory)
      * }
      */
     public static FunctionDescriptor SkPictureRecorder_beginRecording_2$descriptor() {
@@ -776,7 +775,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording_2(void *self, float width, float height, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording_2(void *self, void *bounds, void *bbhFactory)
      * }
      */
     public static MethodHandle SkPictureRecorder_beginRecording_2$handle() {
@@ -786,7 +785,7 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording_2(void *self, float width, float height, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording_2(void *self, void *bounds, void *bbhFactory)
      * }
      */
     public static MemorySegment SkPictureRecorder_beginRecording_2$address() {
@@ -795,14 +794,77 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkPictureRecorder_beginRecording_2(void *self, float width, float height, void *bbhFactory)
+     * void *SkPictureRecorder_beginRecording_2(void *self, void *bounds, void *bbhFactory)
      * }
      */
-    public static MemorySegment SkPictureRecorder_beginRecording_2(MemorySegment self, float width, float height, MemorySegment bbhFactory) {
+    public static MemorySegment SkPictureRecorder_beginRecording_2(MemorySegment self, MemorySegment bounds, MemorySegment bbhFactory) {
         var mh$ = SkPictureRecorder_beginRecording_2.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkPictureRecorder_beginRecording_2", self, width, height, bbhFactory);
+                traceDowncall("SkPictureRecorder_beginRecording_2", self, bounds, bbhFactory);
+            }
+            return (MemorySegment)mh$.invokeExact(self, bounds, bbhFactory);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPictureRecorder_beginRecording_3 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_FLOAT,
+            SkPictureRecorder_h.C_FLOAT,
+            SkPictureRecorder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPictureRecorder_beginRecording_3");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_beginRecording_3(void *self, float width, float height, void *bbhFactory)
+     * }
+     */
+    public static FunctionDescriptor SkPictureRecorder_beginRecording_3$descriptor() {
+        return SkPictureRecorder_beginRecording_3.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_beginRecording_3(void *self, float width, float height, void *bbhFactory)
+     * }
+     */
+    public static MethodHandle SkPictureRecorder_beginRecording_3$handle() {
+        return SkPictureRecorder_beginRecording_3.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_beginRecording_3(void *self, float width, float height, void *bbhFactory)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_beginRecording_3$address() {
+        return SkPictureRecorder_beginRecording_3.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_beginRecording_3(void *self, float width, float height, void *bbhFactory)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_beginRecording_3(MemorySegment self, float width, float height, MemorySegment bbhFactory) {
+        var mh$ = SkPictureRecorder_beginRecording_3.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPictureRecorder_beginRecording_3", self, width, height, bbhFactory);
             }
             return (MemorySegment)mh$.invokeExact(self, width, height, bbhFactory);
         } catch (Error | RuntimeException ex) {
@@ -863,6 +925,187 @@ public class SkPictureRecorder_h extends SkPictureRecorder_h$shared {
         try {
             if (TRACE_DOWNCALLS) {
                 traceDowncall("SkPictureRecorder_getRecordingCanvas", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPictureRecorder_finishRecordingAsPicture {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPictureRecorder_finishRecordingAsPicture");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPicture(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPictureRecorder_finishRecordingAsPicture$descriptor() {
+        return SkPictureRecorder_finishRecordingAsPicture.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPicture(void *self)
+     * }
+     */
+    public static MethodHandle SkPictureRecorder_finishRecordingAsPicture$handle() {
+        return SkPictureRecorder_finishRecordingAsPicture.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPicture(void *self)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsPicture$address() {
+        return SkPictureRecorder_finishRecordingAsPicture.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPicture(void *self)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsPicture(MemorySegment self) {
+        var mh$ = SkPictureRecorder_finishRecordingAsPicture.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPictureRecorder_finishRecordingAsPicture", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPictureRecorder_finishRecordingAsPictureWithCull {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPictureRecorder_finishRecordingAsPictureWithCull");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPictureWithCull(void *self, void *cullRect)
+     * }
+     */
+    public static FunctionDescriptor SkPictureRecorder_finishRecordingAsPictureWithCull$descriptor() {
+        return SkPictureRecorder_finishRecordingAsPictureWithCull.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPictureWithCull(void *self, void *cullRect)
+     * }
+     */
+    public static MethodHandle SkPictureRecorder_finishRecordingAsPictureWithCull$handle() {
+        return SkPictureRecorder_finishRecordingAsPictureWithCull.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPictureWithCull(void *self, void *cullRect)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsPictureWithCull$address() {
+        return SkPictureRecorder_finishRecordingAsPictureWithCull.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsPictureWithCull(void *self, void *cullRect)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsPictureWithCull(MemorySegment self, MemorySegment cullRect) {
+        var mh$ = SkPictureRecorder_finishRecordingAsPictureWithCull.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPictureRecorder_finishRecordingAsPictureWithCull", self, cullRect);
+            }
+            return (MemorySegment)mh$.invokeExact(self, cullRect);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPictureRecorder_finishRecordingAsDrawable {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPictureRecorder_h.C_POINTER,
+            SkPictureRecorder_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPictureRecorder_finishRecordingAsDrawable");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsDrawable(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPictureRecorder_finishRecordingAsDrawable$descriptor() {
+        return SkPictureRecorder_finishRecordingAsDrawable.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsDrawable(void *self)
+     * }
+     */
+    public static MethodHandle SkPictureRecorder_finishRecordingAsDrawable$handle() {
+        return SkPictureRecorder_finishRecordingAsDrawable.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsDrawable(void *self)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsDrawable$address() {
+        return SkPictureRecorder_finishRecordingAsDrawable.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPictureRecorder_finishRecordingAsDrawable(void *self)
+     * }
+     */
+    public static MemorySegment SkPictureRecorder_finishRecordingAsDrawable(MemorySegment self) {
+        var mh$ = SkPictureRecorder_finishRecordingAsDrawable.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPictureRecorder_finishRecordingAsDrawable", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {

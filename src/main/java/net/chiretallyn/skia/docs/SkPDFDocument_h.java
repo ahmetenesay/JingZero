@@ -1074,6 +1074,87 @@ public class SkPDFDocument_h extends SkPDFDocument_h$shared {
      * }
      */
     public static final AddressLayout SkPDF_Metadata_handle = SkPDFDocument_h.C_POINTER;
+    private static final int None = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_Outline.None = 0
+     * }
+     */
+    public static int None() {
+        return None;
+    }
+    private static final int StructureElementHeaders = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_Outline.StructureElementHeaders = 1
+     * }
+     */
+    public static int StructureElementHeaders() {
+        return StructureElementHeaders;
+    }
+    private static final int StructureElements = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_Outline.StructureElements = 2
+     * }
+     */
+    public static int StructureElements() {
+        return StructureElements;
+    }
+    private static final int Default = (int)-1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_CompressionLevel.Default = -1
+     * }
+     */
+    public static int Default() {
+        return Default;
+    }
+    private static final int SkPDF_Metadata_CompressionLevel_None = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_CompressionLevel.SkPDF_Metadata_CompressionLevel_None = 0
+     * }
+     */
+    public static int SkPDF_Metadata_CompressionLevel_None() {
+        return SkPDF_Metadata_CompressionLevel_None;
+    }
+    private static final int LowButFast = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_CompressionLevel.LowButFast = 1
+     * }
+     */
+    public static int LowButFast() {
+        return LowButFast;
+    }
+    private static final int Average = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_CompressionLevel.Average = 6
+     * }
+     */
+    public static int Average() {
+        return Average;
+    }
+    private static final int HighButSlow = (int)9L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_CompressionLevel.HighButSlow = 9
+     * }
+     */
+    public static int HighButSlow() {
+        return HighButSlow;
+    }
+    private static final int kHarfbuzz_Subsetter = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPDF_Metadata_Subsetter.kHarfbuzz_Subsetter = 0
+     * }
+     */
+    public static int kHarfbuzz_Subsetter() {
+        return kHarfbuzz_Subsetter;
+    }
 
     private static class SkPDF_SetNodeId {
         public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(

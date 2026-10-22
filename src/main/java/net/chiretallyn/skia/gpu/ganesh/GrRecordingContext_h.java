@@ -1110,6 +1110,66 @@ public class GrRecordingContext_h extends GrRecordingContext_h$shared {
         }
     }
 
+    private static class GrRecordingContext_skCapabilities {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            GrRecordingContext_h.C_POINTER,
+            GrRecordingContext_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("GrRecordingContext_skCapabilities");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *GrRecordingContext_skCapabilities(void *self)
+     * }
+     */
+    public static FunctionDescriptor GrRecordingContext_skCapabilities$descriptor() {
+        return GrRecordingContext_skCapabilities.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *GrRecordingContext_skCapabilities(void *self)
+     * }
+     */
+    public static MethodHandle GrRecordingContext_skCapabilities$handle() {
+        return GrRecordingContext_skCapabilities.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *GrRecordingContext_skCapabilities(void *self)
+     * }
+     */
+    public static MemorySegment GrRecordingContext_skCapabilities$address() {
+        return GrRecordingContext_skCapabilities.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *GrRecordingContext_skCapabilities(void *self)
+     * }
+     */
+    public static MemorySegment GrRecordingContext_skCapabilities(MemorySegment self) {
+        var mh$ = GrRecordingContext_skCapabilities.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("GrRecordingContext_skCapabilities", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class GrRecordingContext_asRecorder {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             GrRecordingContext_h.C_POINTER,

@@ -686,6 +686,78 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
      * }
      */
     public static final AddressLayout SkFlattenable_handle = SkFlattenable_h.C_POINTER;
+    private static final int kSkColorFilter_Type = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkColorFilter_Type = 0
+     * }
+     */
+    public static int kSkColorFilter_Type() {
+        return kSkColorFilter_Type;
+    }
+    private static final int kSkBlender_Type = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkBlender_Type = 1
+     * }
+     */
+    public static int kSkBlender_Type() {
+        return kSkBlender_Type;
+    }
+    private static final int kSkDrawable_Type = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkDrawable_Type = 2
+     * }
+     */
+    public static int kSkDrawable_Type() {
+        return kSkDrawable_Type;
+    }
+    private static final int kSkDrawLooper_Type = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkDrawLooper_Type = 3
+     * }
+     */
+    public static int kSkDrawLooper_Type() {
+        return kSkDrawLooper_Type;
+    }
+    private static final int kSkImageFilter_Type = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkImageFilter_Type = 4
+     * }
+     */
+    public static int kSkImageFilter_Type() {
+        return kSkImageFilter_Type;
+    }
+    private static final int kSkMaskFilter_Type = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkMaskFilter_Type = 5
+     * }
+     */
+    public static int kSkMaskFilter_Type() {
+        return kSkMaskFilter_Type;
+    }
+    private static final int kSkPathEffect_Type = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkPathEffect_Type = 6
+     * }
+     */
+    public static int kSkPathEffect_Type() {
+        return kSkPathEffect_Type;
+    }
+    private static final int kSkShader_Type = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFlattenable_Type.kSkShader_Type = 7
+     * }
+     */
+    public static int kSkShader_Type() {
+        return kSkShader_Type;
+    }
 
     private static class SkFlattenable_getTypeName {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -809,10 +881,8 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
 
     private static class SkFlattenable_serialize {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            SkFlattenable_h.C_LONG_LONG,
             SkFlattenable_h.C_POINTER,
             SkFlattenable_h.C_POINTER,
-            SkFlattenable_h.C_LONG_LONG,
             SkFlattenable_h.C_POINTER
         );
 
@@ -824,7 +894,7 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * uint64_t SkFlattenable_serialize(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * void *SkFlattenable_serialize(void *self, void *arg0)
      * }
      */
     public static FunctionDescriptor SkFlattenable_serialize$descriptor() {
@@ -834,7 +904,7 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * uint64_t SkFlattenable_serialize(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * void *SkFlattenable_serialize(void *self, void *arg0)
      * }
      */
     public static MethodHandle SkFlattenable_serialize$handle() {
@@ -844,7 +914,7 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * uint64_t SkFlattenable_serialize(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * void *SkFlattenable_serialize(void *self, void *arg0)
      * }
      */
     public static MemorySegment SkFlattenable_serialize$address() {
@@ -853,14 +923,77 @@ public class SkFlattenable_h extends SkFlattenable_h$shared {
 
     /**
      * {@snippet lang=c :
-     * uint64_t SkFlattenable_serialize(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * void *SkFlattenable_serialize(void *self, void *arg0)
      * }
      */
-    public static long SkFlattenable_serialize(MemorySegment self, MemorySegment memory, long memory_size, MemorySegment arg2) {
+    public static MemorySegment SkFlattenable_serialize(MemorySegment self, MemorySegment arg0) {
         var mh$ = SkFlattenable_serialize.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkFlattenable_serialize", self, memory, memory_size, arg2);
+                traceDowncall("SkFlattenable_serialize", self, arg0);
+            }
+            return (MemorySegment)mh$.invokeExact(self, arg0);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkFlattenable_serialize_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkFlattenable_h.C_LONG_LONG,
+            SkFlattenable_h.C_POINTER,
+            SkFlattenable_h.C_POINTER,
+            SkFlattenable_h.C_LONG_LONG,
+            SkFlattenable_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkFlattenable_serialize_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * uint64_t SkFlattenable_serialize_2(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * }
+     */
+    public static FunctionDescriptor SkFlattenable_serialize_2$descriptor() {
+        return SkFlattenable_serialize_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * uint64_t SkFlattenable_serialize_2(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * }
+     */
+    public static MethodHandle SkFlattenable_serialize_2$handle() {
+        return SkFlattenable_serialize_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * uint64_t SkFlattenable_serialize_2(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * }
+     */
+    public static MemorySegment SkFlattenable_serialize_2$address() {
+        return SkFlattenable_serialize_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * uint64_t SkFlattenable_serialize_2(void *self, void *memory, uint64_t memory_size, void *arg2)
+     * }
+     */
+    public static long SkFlattenable_serialize_2(MemorySegment self, MemorySegment memory, long memory_size, MemorySegment arg2) {
+        var mh$ = SkFlattenable_serialize_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkFlattenable_serialize_2", self, memory, memory_size, arg2);
             }
             return (long)mh$.invokeExact(self, memory, memory_size, arg2);
         } catch (Error | RuntimeException ex) {

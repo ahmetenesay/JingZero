@@ -288,7 +288,7 @@ public class SkLumaColorFilter_h extends SkLumaColorFilter_h$shared {
     public static final OfLong intptr_t = SkLumaColorFilter_h.C_LONG_LONG;
     /**
      * {@snippet lang=c :
-     * typedef _Bool __vcrt_bool
+     * typedef bool __vcrt_bool
      * }
      */
     public static final OfBoolean __vcrt_bool = SkLumaColorFilter_h.C_BOOL;
@@ -686,6 +686,76 @@ public class SkLumaColorFilter_h extends SkLumaColorFilter_h$shared {
      * }
      */
     public static final AddressLayout SkLumaColorFilter_handle = SkLumaColorFilter_h.C_POINTER;
+
+    /**
+     * Variadic invoker class for:
+     * {@snippet lang=c :
+     * void *SkLumaColorFilter_Make()
+     * }
+     */
+    public static class SkLumaColorFilter_Make {
+        private static final FunctionDescriptor BASE_DESC = FunctionDescriptor.of(
+                SkLumaColorFilter_h.C_POINTER        );
+        private static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkLumaColorFilter_Make");
+
+        private final MethodHandle handle;
+        private final FunctionDescriptor descriptor;
+        private final MethodHandle spreader;
+
+        private SkLumaColorFilter_Make(MethodHandle handle, FunctionDescriptor descriptor, MethodHandle spreader) {
+            this.handle = handle;
+            this.descriptor = descriptor;
+            this.spreader = spreader;
+        }
+
+        /**
+         * Variadic invoker factory for:
+         * {@snippet lang=c :
+         * void *SkLumaColorFilter_Make()
+         * }
+         */
+        public static SkLumaColorFilter_Make makeInvoker(MemoryLayout... layouts) {
+            FunctionDescriptor desc$ = BASE_DESC.appendArgumentLayouts(layouts);
+            Linker.Option fva$ = Linker.Option.firstVariadicArg(BASE_DESC.argumentLayouts().size());
+            var mh$ = Linker.nativeLinker().downcallHandle(ADDR, desc$, fva$);
+            var spreader$ = mh$.asSpreader(Object[].class, layouts.length);
+            return new SkLumaColorFilter_Make(mh$, desc$, spreader$);
+        }
+
+        /**
+         * {@return the address}
+         */
+        public static MemorySegment address() {
+            return ADDR;
+        }
+
+        /**
+         * {@return the specialized method handle}
+         */
+        public MethodHandle handle() {
+            return handle;
+        }
+
+        /**
+         * {@return the specialized descriptor}
+         */
+        public FunctionDescriptor descriptor() {
+            return descriptor;
+        }
+
+        public MemorySegment apply(Object... x0) {
+            try {
+                if (TRACE_DOWNCALLS) {
+                    traceDowncall("SkLumaColorFilter_Make", x0);
+                }
+                return (MemorySegment) spreader.invokeExact(x0);
+            } catch(IllegalArgumentException | ClassCastException ex$)  {
+                throw ex$; // rethrow IAE from passing wrong number/type of args
+            } catch (Throwable ex$) {
+               throw new AssertionError("should not reach here", ex$);
+            }
+        }
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

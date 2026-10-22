@@ -872,6 +872,24 @@ public class SkMesh_h extends SkMesh_h$shared {
      * }
      */
     public static final AddressLayout SkMesh_handle = SkMesh_h.C_POINTER;
+    private static final int kTriangles = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMesh_Mode.kTriangles = 0
+     * }
+     */
+    public static int kTriangles() {
+        return kTriangles;
+    }
+    private static final int kTriangleStrip = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMesh_Mode.kTriangleStrip = 1
+     * }
+     */
+    public static int kTriangleStrip() {
+        return kTriangleStrip;
+    }
 
     private static class SkMesh_refSpec {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

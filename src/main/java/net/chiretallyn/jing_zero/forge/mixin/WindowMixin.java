@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.platform.Window;
+import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -22,7 +23,7 @@ public abstract class WindowMixin {
     private int lastWidth = 0;
     private int lastHeight = 0;
 
-    @Inject(method = "<init>", at = @At("HEAD"))
+    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwDefaultWindowHints()V", remap = false))
     private void onBeforeWindowCreated(CallbackInfo ci) {
         try {
             LOGGER.info("[WindowMixin] Pre-window creation hook: stripping OpenGL context and configuring pure bare-metal Vulkan hints...");
@@ -71,6 +72,8 @@ public abstract class WindowMixin {
             }
         } catch (Throwable t) {
             LOGGER.warn("[WindowMixin] Vulkan frame presentation cycle error:", t);
+        } finally {
+            JZMemoryEngine.onFrameEnd();
         }
     }
 

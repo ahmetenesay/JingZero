@@ -686,6 +686,60 @@ public class GrContextOptions_h extends GrContextOptions_h$shared {
      * }
      */
     public static final AddressLayout GrContextOptions_handle = GrContextOptions_h.C_POINTER;
+    private static final int kNo = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_Enable.kNo = 0
+     * }
+     */
+    public static int kNo() {
+        return kNo;
+    }
+    private static final int kYes = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_Enable.kYes = 1
+     * }
+     */
+    public static int kYes() {
+        return kYes;
+    }
+    private static final int kDefault = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_Enable.kDefault = 2
+     * }
+     */
+    public static int kDefault() {
+        return kDefault;
+    }
+    private static final int kSkSL = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_ShaderCacheStrategy.kSkSL = 0
+     * }
+     */
+    public static int kSkSL() {
+        return kSkSL;
+    }
+    private static final int kBackendSource = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_ShaderCacheStrategy.kBackendSource = 1
+     * }
+     */
+    public static int kBackendSource() {
+        return kBackendSource;
+    }
+    private static final int kBackendBinary = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum GrContextOptions_ShaderCacheStrategy.kBackendBinary = 2
+     * }
+     */
+    public static int kBackendBinary() {
+        return kBackendBinary;
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

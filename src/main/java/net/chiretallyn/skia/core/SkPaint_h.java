@@ -985,6 +985,33 @@ public class SkPaint_h extends SkPaint_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kFill_Style = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Style.kFill_Style = 0
+     * }
+     */
+    public static int kFill_Style() {
+        return kFill_Style;
+    }
+    private static final int kStroke_Style = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Style.kStroke_Style = 1
+     * }
+     */
+    public static int kStroke_Style() {
+        return kStroke_Style;
+    }
+    private static final int kStrokeAndFill_Style = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Style.kStrokeAndFill_Style = 2
+     * }
+     */
+    public static int kStrokeAndFill_Style() {
+        return kStrokeAndFill_Style;
+    }
 
     private static class SkPaint_getStyle {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -2010,6 +2037,96 @@ public class SkPaint_h extends SkPaint_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kButt_Cap = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Cap.kButt_Cap = 0
+     * }
+     */
+    public static int kButt_Cap() {
+        return kButt_Cap;
+    }
+    private static final int kRound_Cap = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Cap.kRound_Cap = 1
+     * }
+     */
+    public static int kRound_Cap() {
+        return kRound_Cap;
+    }
+    private static final int kSquare_Cap = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Cap.kSquare_Cap = 2
+     * }
+     */
+    public static int kSquare_Cap() {
+        return kSquare_Cap;
+    }
+    private static final int kLast_Cap = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Cap.kLast_Cap = 2
+     * }
+     */
+    public static int kLast_Cap() {
+        return kLast_Cap;
+    }
+    private static final int kDefault_Cap = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Cap.kDefault_Cap = 0
+     * }
+     */
+    public static int kDefault_Cap() {
+        return kDefault_Cap;
+    }
+    private static final int kMiter_Join = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Join.kMiter_Join = 0
+     * }
+     */
+    public static int kMiter_Join() {
+        return kMiter_Join;
+    }
+    private static final int kRound_Join = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Join.kRound_Join = 1
+     * }
+     */
+    public static int kRound_Join() {
+        return kRound_Join;
+    }
+    private static final int kBevel_Join = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Join.kBevel_Join = 2
+     * }
+     */
+    public static int kBevel_Join() {
+        return kBevel_Join;
+    }
+    private static final int kLast_Join = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Join.kLast_Join = 2
+     * }
+     */
+    public static int kLast_Join() {
+        return kLast_Join;
+    }
+    private static final int kDefault_Join = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPaint_Join.kDefault_Join = 0
+     * }
+     */
+    public static int kDefault_Join() {
+        return kDefault_Join;
+    }
 
     private static class SkPaint_getStrokeCap {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -2311,6 +2428,126 @@ public class SkPaint_h extends SkPaint_h$shared {
         }
     }
 
+    private static class SkPaint_refShader {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refShader");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refShader(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refShader$descriptor() {
+        return SkPaint_refShader.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refShader(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refShader$handle() {
+        return SkPaint_refShader.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refShader(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refShader$address() {
+        return SkPaint_refShader.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refShader(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refShader(MemorySegment self) {
+        var mh$ = SkPaint_refShader.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refShader", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setShader {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setShader");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setShader(void *self, void *shader)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setShader$descriptor() {
+        return SkPaint_setShader.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setShader(void *self, void *shader)
+     * }
+     */
+    public static MethodHandle SkPaint_setShader$handle() {
+        return SkPaint_setShader.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setShader(void *self, void *shader)
+     * }
+     */
+    public static MemorySegment SkPaint_setShader$address() {
+        return SkPaint_setShader.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setShader(void *self, void *shader)
+     * }
+     */
+    public static void SkPaint_setShader(MemorySegment self, MemorySegment shader) {
+        var mh$ = SkPaint_setShader.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setShader", self, shader);
+            }
+            mh$.invokeExact(self, shader);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkPaint_getColorFilter {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPaint_h.C_POINTER,
@@ -2364,6 +2601,126 @@ public class SkPaint_h extends SkPaint_h$shared {
                 traceDowncall("SkPaint_getColorFilter", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_refColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refColorFilter(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refColorFilter$descriptor() {
+        return SkPaint_refColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refColorFilter(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refColorFilter$handle() {
+        return SkPaint_refColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refColorFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refColorFilter$address() {
+        return SkPaint_refColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refColorFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refColorFilter(MemorySegment self) {
+        var mh$ = SkPaint_refColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refColorFilter", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setColorFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setColorFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setColorFilter(void *self, void *colorFilter)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setColorFilter$descriptor() {
+        return SkPaint_setColorFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setColorFilter(void *self, void *colorFilter)
+     * }
+     */
+    public static MethodHandle SkPaint_setColorFilter$handle() {
+        return SkPaint_setColorFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setColorFilter(void *self, void *colorFilter)
+     * }
+     */
+    public static MemorySegment SkPaint_setColorFilter$address() {
+        return SkPaint_setColorFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setColorFilter(void *self, void *colorFilter)
+     * }
+     */
+    public static void SkPaint_setColorFilter(MemorySegment self, MemorySegment colorFilter) {
+        var mh$ = SkPaint_setColorFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setColorFilter", self, colorFilter);
+            }
+            mh$.invokeExact(self, colorFilter);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2612,6 +2969,126 @@ public class SkPaint_h extends SkPaint_h$shared {
         }
     }
 
+    private static class SkPaint_refBlender {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refBlender");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refBlender(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refBlender$descriptor() {
+        return SkPaint_refBlender.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refBlender(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refBlender$handle() {
+        return SkPaint_refBlender.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refBlender(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refBlender$address() {
+        return SkPaint_refBlender.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refBlender(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refBlender(MemorySegment self) {
+        var mh$ = SkPaint_refBlender.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refBlender", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setBlender {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setBlender");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setBlender(void *self, void *blender)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setBlender$descriptor() {
+        return SkPaint_setBlender.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setBlender(void *self, void *blender)
+     * }
+     */
+    public static MethodHandle SkPaint_setBlender$handle() {
+        return SkPaint_setBlender.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setBlender(void *self, void *blender)
+     * }
+     */
+    public static MemorySegment SkPaint_setBlender$address() {
+        return SkPaint_setBlender.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setBlender(void *self, void *blender)
+     * }
+     */
+    public static void SkPaint_setBlender(MemorySegment self, MemorySegment blender) {
+        var mh$ = SkPaint_setBlender.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setBlender", self, blender);
+            }
+            mh$.invokeExact(self, blender);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkPaint_getPathEffect {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPaint_h.C_POINTER,
@@ -2665,6 +3142,126 @@ public class SkPaint_h extends SkPaint_h$shared {
                 traceDowncall("SkPaint_getPathEffect", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_refPathEffect {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refPathEffect");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refPathEffect(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refPathEffect$descriptor() {
+        return SkPaint_refPathEffect.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refPathEffect(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refPathEffect$handle() {
+        return SkPaint_refPathEffect.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refPathEffect(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refPathEffect$address() {
+        return SkPaint_refPathEffect.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refPathEffect(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refPathEffect(MemorySegment self) {
+        var mh$ = SkPaint_refPathEffect.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refPathEffect", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setPathEffect {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setPathEffect");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setPathEffect(void *self, void *pathEffect)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setPathEffect$descriptor() {
+        return SkPaint_setPathEffect.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setPathEffect(void *self, void *pathEffect)
+     * }
+     */
+    public static MethodHandle SkPaint_setPathEffect$handle() {
+        return SkPaint_setPathEffect.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setPathEffect(void *self, void *pathEffect)
+     * }
+     */
+    public static MemorySegment SkPaint_setPathEffect$address() {
+        return SkPaint_setPathEffect.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setPathEffect(void *self, void *pathEffect)
+     * }
+     */
+    public static void SkPaint_setPathEffect(MemorySegment self, MemorySegment pathEffect) {
+        var mh$ = SkPaint_setPathEffect.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setPathEffect", self, pathEffect);
+            }
+            mh$.invokeExact(self, pathEffect);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2732,6 +3329,126 @@ public class SkPaint_h extends SkPaint_h$shared {
         }
     }
 
+    private static class SkPaint_refMaskFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refMaskFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refMaskFilter(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refMaskFilter$descriptor() {
+        return SkPaint_refMaskFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refMaskFilter(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refMaskFilter$handle() {
+        return SkPaint_refMaskFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refMaskFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refMaskFilter$address() {
+        return SkPaint_refMaskFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refMaskFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refMaskFilter(MemorySegment self) {
+        var mh$ = SkPaint_refMaskFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refMaskFilter", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setMaskFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setMaskFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setMaskFilter(void *self, void *maskFilter)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setMaskFilter$descriptor() {
+        return SkPaint_setMaskFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setMaskFilter(void *self, void *maskFilter)
+     * }
+     */
+    public static MethodHandle SkPaint_setMaskFilter$handle() {
+        return SkPaint_setMaskFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setMaskFilter(void *self, void *maskFilter)
+     * }
+     */
+    public static MemorySegment SkPaint_setMaskFilter$address() {
+        return SkPaint_setMaskFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setMaskFilter(void *self, void *maskFilter)
+     * }
+     */
+    public static void SkPaint_setMaskFilter(MemorySegment self, MemorySegment maskFilter) {
+        var mh$ = SkPaint_setMaskFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setMaskFilter", self, maskFilter);
+            }
+            mh$.invokeExact(self, maskFilter);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkPaint_getImageFilter {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPaint_h.C_POINTER,
@@ -2785,6 +3502,126 @@ public class SkPaint_h extends SkPaint_h$shared {
                 traceDowncall("SkPaint_getImageFilter", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_refImageFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_refImageFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPaint_refImageFilter(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_refImageFilter$descriptor() {
+        return SkPaint_refImageFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPaint_refImageFilter(void *self)
+     * }
+     */
+    public static MethodHandle SkPaint_refImageFilter$handle() {
+        return SkPaint_refImageFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPaint_refImageFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refImageFilter$address() {
+        return SkPaint_refImageFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPaint_refImageFilter(void *self)
+     * }
+     */
+    public static MemorySegment SkPaint_refImageFilter(MemorySegment self) {
+        var mh$ = SkPaint_refImageFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_refImageFilter", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPaint_setImageFilter {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPaint_h.C_POINTER,
+            SkPaint_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPaint_setImageFilter");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPaint_setImageFilter(void *self, void *imageFilter)
+     * }
+     */
+    public static FunctionDescriptor SkPaint_setImageFilter$descriptor() {
+        return SkPaint_setImageFilter.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPaint_setImageFilter(void *self, void *imageFilter)
+     * }
+     */
+    public static MethodHandle SkPaint_setImageFilter$handle() {
+        return SkPaint_setImageFilter.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPaint_setImageFilter(void *self, void *imageFilter)
+     * }
+     */
+    public static MemorySegment SkPaint_setImageFilter$address() {
+        return SkPaint_setImageFilter.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPaint_setImageFilter(void *self, void *imageFilter)
+     * }
+     */
+    public static void SkPaint_setImageFilter(MemorySegment self, MemorySegment imageFilter) {
+        var mh$ = SkPaint_setImageFilter.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPaint_setImageFilter", self, imageFilter);
+            }
+            mh$.invokeExact(self, imageFilter);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

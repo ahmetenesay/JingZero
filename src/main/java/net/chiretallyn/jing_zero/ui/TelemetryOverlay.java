@@ -1,11 +1,12 @@
 package net.chiretallyn.jing_zero.ui;
 
+import net.chiretallyn.jing_zero.font.SkiaFontSystem;
 import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.skia.Skia;
 import net.chiretallyn.skia.SkiaCanvas;
 import net.chiretallyn.skia.SkiaSurface;
 import net.chiretallyn.skia.core.SkTextBlob_h;
-import net.chiretallyn.skia.ports.SkTypeface_win_h;
 
 import java.io.File;
 import java.io.InputStream;
@@ -82,7 +83,6 @@ public class TelemetryOverlay implements AutoCloseable {
     private final java.lang.foreign.MemorySegment prevFrameBuffer; // width * height * 4 bytes (ARGB)
 
     // Typeface handles across Spartan weights
-    private static volatile boolean fontsRegistered = false;
     private MemorySegment typefaceSpartanBlack = MemorySegment.NULL;
     private MemorySegment typefaceSpartanExtraBold = MemorySegment.NULL;
     private MemorySegment typefaceSpartanBold = MemorySegment.NULL;
@@ -186,18 +186,18 @@ public class TelemetryOverlay implements AutoCloseable {
         this.width = width;
         this.height = height;
         this.uiScale = Math.max(1.0f, (float) height / 640.0f);
-        this.overlayArena = Arena.ofConfined();
+        this.overlayArena = TbbArena.ofConfined();
 
         // 1. Create native Skia off-heap raster surface
         this.surface = new SkiaSurface(width, height);
         this.canvas = surface.getCanvas();
 
         // Screen-space previous-frame buffer (width × height × 4 bytes, initially zeroed)
-        this.prevFrameArena = Arena.ofConfined();
+        this.prevFrameArena = TbbArena.ofConfined();
         this.prevFrameBuffer = prevFrameArena.allocate((long) width * height * 4);
 
         // 2. Initialize fonts across the entire League Spartan family
-        registerCustomFonts();
+        SkiaFontSystem.init();
         initTypefaces();
 
         this.fontTitle = overlayArena.allocate(64);
@@ -306,95 +306,15 @@ public class TelemetryOverlay implements AutoCloseable {
         Skia.SkFont_setForceAutoHinting(font, false);
     }
 
-    private synchronized void registerCustomFonts() {
-        if (fontsRegistered) return;
-        fontsRegistered = true;
-
-        if (!HardwareMonitor.IS_WINDOWS) return;
-
-        try {
-            Linker linker = Linker.nativeLinker();
-            SymbolLookup gdi = SymbolLookup.libraryLookup("gdi32.dll", Arena.global());
-            var optMem = gdi.find("AddFontMemResourceEx");
-            if (optMem.isPresent()) {
-                MethodHandle addFontMem = linker.downcallHandle(
-                    optMem.get(),
-                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS)
-                );
-
-                String[] spartanVariants = {
-                    "LeagueSpartan-Thin.ttf",
-                    "LeagueSpartan-ExtraLight.ttf",
-                    "LeagueSpartan-Light.ttf",
-                    "LeagueSpartan-Regular.ttf",
-                    "LeagueSpartan-Medium.ttf",
-                    "LeagueSpartan-SemiBold.ttf",
-                    "LeagueSpartan-Bold.ttf",
-                    "LeagueSpartan-ExtraBold.ttf",
-                    "LeagueSpartan-Black.ttf"
-                };
-                for (String variant : spartanVariants) {
-                    registerFontMemory(addFontMem, "/fonts/League_Spartan/static/" + variant);
-                }
-                registerFontMemory(addFontMem, "/assets/jing_zero/font/ConcertOne-Regular.ttf");
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    /**
-     * 100% Pure in-memory font registration:
-     * Reads TTF stream directly from mod JAR resources into RAM without touching disk or creating temp files.
-     */
-    private void registerFontMemory(MethodHandle addFontMem, String resourcePath) {
-        try {
-            byte[] bytes = null;
-            File devFile = new File("src/main/resources" + resourcePath);
-            if (devFile.exists()) {
-                bytes = Files.readAllBytes(devFile.toPath());
-            } else {
-                try (InputStream in = getClass().getResourceAsStream(resourcePath)) {
-                    if (in != null) bytes = in.readAllBytes();
-                }
-            }
-
-            if (bytes != null && bytes.length > 0) {
-                try (Arena tempArena = Arena.ofConfined()) {
-                    MemorySegment fontSeg = tempArena.allocateFrom(ValueLayout.JAVA_BYTE, bytes);
-                    MemorySegment pcFonts = tempArena.allocate(ValueLayout.JAVA_INT);
-                    addFontMem.invokeExact(fontSeg, bytes.length, MemorySegment.NULL, pcFonts);
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
     private void initTypefaces() {
-        if (HardwareMonitor.IS_WINDOWS) {
-            this.typefaceSpartanBlack = createLogFontTypeface("League Spartan", 900, false);
-            this.typefaceSpartanExtraBold = createLogFontTypeface("League Spartan", 800, false);
-            this.typefaceSpartanBold = createLogFontTypeface("League Spartan", 700, false);
-            this.typefaceSpartanSemiBold = createLogFontTypeface("League Spartan", 600, false);
-            this.typefaceSpartanMedium = createLogFontTypeface("League Spartan", 500, false);
-            this.typefaceSpartanRegular = createLogFontTypeface("League Spartan", 400, false);
-            this.typefaceSpartanLight = createLogFontTypeface("League Spartan", 300, false);
-            this.typefaceConcertOne = createLogFontTypeface("Concert One", 700, false);
-        }
-    }
-
-    private MemorySegment createLogFontTypeface(String familyName, int weight, boolean italic) {
-        try {
-            MemorySegment logFont = overlayArena.allocate(92);
-            logFont.set(ValueLayout.JAVA_INT, 0, -16);
-            logFont.set(ValueLayout.JAVA_INT, 16, weight);
-            if (italic) {
-                logFont.set(ValueLayout.JAVA_BYTE, 20, (byte) 1);
-            }
-            byte[] nameBytes = familyName.getBytes(StandardCharsets.UTF_16LE);
-            MemorySegment faceNameSeg = overlayArena.allocateFrom(ValueLayout.JAVA_BYTE, nameBytes);
-            MemorySegment.copy(faceNameSeg, 0, logFont, 28, Math.min(faceNameSeg.byteSize(), 62));
-            return SkTypeface_win_h.sk_SkCreateTypefaceFromLOGFONT(logFont);
-        } catch (Throwable t) {
-            return MemorySegment.NULL;
-        }
+        this.typefaceSpartanBlack = SkiaFontSystem.getTypeface("League Spartan", 900, false);
+        this.typefaceSpartanExtraBold = SkiaFontSystem.getTypeface("League Spartan", 800, false);
+        this.typefaceSpartanBold = SkiaFontSystem.getTypeface("League Spartan", 700, false);
+        this.typefaceSpartanSemiBold = SkiaFontSystem.getTypeface("League Spartan", 600, false);
+        this.typefaceSpartanMedium = SkiaFontSystem.getTypeface("League Spartan", 500, false);
+        this.typefaceSpartanRegular = SkiaFontSystem.getTypeface("League Spartan", 400, false);
+        this.typefaceSpartanLight = SkiaFontSystem.getTypeface("League Spartan", 300, false);
+        this.typefaceConcertOne = SkiaFontSystem.getTypeface("Concert One", 700, false);
     }
 
     public MemorySegment getPixelBuffer() {
@@ -1644,7 +1564,7 @@ public class TelemetryOverlay implements AutoCloseable {
 
         setPaintColor(formatPaint, color);
 
-        try (Arena localArena = Arena.ofConfined()) {
+        try (Arena localArena = TbbArena.ofConfined()) {
             byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
             MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
             MemorySegment blob = SkTextBlob_h.SkTextBlob_MakeFromText(textSeg, (long) utf8.length, font, 0);
@@ -1696,7 +1616,7 @@ public class TelemetryOverlay implements AutoCloseable {
     private float measureTextWidth(String text, MemorySegment font) {
         if (text == null || text.isEmpty()) return 0f;
         text = net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeForSkia(text);
-        try (Arena localArena = Arena.ofConfined()) {
+        try (Arena localArena = TbbArena.ofConfined()) {
             byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
             MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
             return Skia.SkFont_measureText(font, textSeg, (long) utf8.length, 0, MemorySegment.NULL);
@@ -1838,7 +1758,7 @@ public class TelemetryOverlay implements AutoCloseable {
     private void drawText(String text, MemorySegment font, float x, float y, MemorySegment paint, boolean shadow) {
         if (text == null || text.isEmpty()) return;
         text = net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeForSkia(text);
-        try (Arena localArena = Arena.ofConfined()) {
+        try (Arena localArena = TbbArena.ofConfined()) {
             byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
             MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
             MemorySegment blob = SkTextBlob_h.SkTextBlob_MakeFromText(textSeg, (long) utf8.length, font, 0);

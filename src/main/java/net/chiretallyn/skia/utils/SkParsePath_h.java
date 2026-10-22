@@ -747,6 +747,24 @@ public class SkParsePath_h extends SkParsePath_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int Absolute = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkParsePath_PathEncoding.Absolute = 0
+     * }
+     */
+    public static int Absolute() {
+        return Absolute;
+    }
+    private static final int Relative = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkParsePath_PathEncoding.Relative = 1
+     * }
+     */
+    public static int Relative() {
+        return Relative;
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

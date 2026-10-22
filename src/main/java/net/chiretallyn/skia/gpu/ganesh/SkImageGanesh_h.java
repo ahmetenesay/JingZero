@@ -681,6 +681,72 @@ public class SkImageGanesh_h extends SkImageGanesh_h$shared {
      */
     public static final OfDouble max_align_t = SkImageGanesh_h.C_DOUBLE;
 
+    private static class SkImages_TextureFromCompressedTextureData {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageGanesh_h.C_POINTER,
+            SkImageGanesh_h.C_POINTER,
+            SkImageGanesh_h.C_POINTER,
+            SkImageGanesh_h.C_INT,
+            SkImageGanesh_h.C_INT,
+            SkImageGanesh_h.C_INT,
+            SkImageGanesh_h.C_INT,
+            SkImageGanesh_h.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImages_TextureFromCompressedTextureData");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImages_TextureFromCompressedTextureData(void *direct, void *data, int32_t width, int32_t height, int32_t type, int32_t mipmapped, int32_t isProtected)
+     * }
+     */
+    public static FunctionDescriptor SkImages_TextureFromCompressedTextureData$descriptor() {
+        return SkImages_TextureFromCompressedTextureData.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImages_TextureFromCompressedTextureData(void *direct, void *data, int32_t width, int32_t height, int32_t type, int32_t mipmapped, int32_t isProtected)
+     * }
+     */
+    public static MethodHandle SkImages_TextureFromCompressedTextureData$handle() {
+        return SkImages_TextureFromCompressedTextureData.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImages_TextureFromCompressedTextureData(void *direct, void *data, int32_t width, int32_t height, int32_t type, int32_t mipmapped, int32_t isProtected)
+     * }
+     */
+    public static MemorySegment SkImages_TextureFromCompressedTextureData$address() {
+        return SkImages_TextureFromCompressedTextureData.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImages_TextureFromCompressedTextureData(void *direct, void *data, int32_t width, int32_t height, int32_t type, int32_t mipmapped, int32_t isProtected)
+     * }
+     */
+    public static MemorySegment SkImages_TextureFromCompressedTextureData(MemorySegment direct, MemorySegment data, int width, int height, int type, int mipmapped, int isProtected) {
+        var mh$ = SkImages_TextureFromCompressedTextureData.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImages_TextureFromCompressedTextureData", direct, data, width, height, type, mipmapped, isProtected);
+            }
+            return (MemorySegment)mh$.invokeExact(direct, data, width, height, type, mipmapped, isProtected);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkImages_TextureFromImage {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageGanesh_h.C_POINTER,

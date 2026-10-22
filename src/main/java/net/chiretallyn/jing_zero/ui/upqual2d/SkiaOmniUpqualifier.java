@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.ui.upqual2d;
 
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.vulkan.Vulkan2DRenderer;
 import net.chiretallyn.skia.SkiaSurface;
 
@@ -138,8 +139,8 @@ public final class SkiaOmniUpqualifier {
             if (historyArena != null) {
                 historyArena.close();
             }
-            historyArena = Arena.ofShared();
-            historyBuffer = historyArena.allocate(byteSize, 16L);
+            historyArena = TbbArena.ofShared();
+            historyBuffer = historyArena.allocate(byteSize, 64L);
             historyWidth = width;
             historyHeight = height;
         }

@@ -686,6 +686,51 @@ public class SkFontMetrics_h extends SkFontMetrics_h$shared {
      * }
      */
     public static final AddressLayout SkFontMetrics_handle = SkFontMetrics_h.C_POINTER;
+    private static final int kUnderlineThicknessIsValid_Flag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontMetrics_FontMetricsFlags.kUnderlineThicknessIsValid_Flag = 1
+     * }
+     */
+    public static int kUnderlineThicknessIsValid_Flag() {
+        return kUnderlineThicknessIsValid_Flag;
+    }
+    private static final int kUnderlinePositionIsValid_Flag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontMetrics_FontMetricsFlags.kUnderlinePositionIsValid_Flag = 2
+     * }
+     */
+    public static int kUnderlinePositionIsValid_Flag() {
+        return kUnderlinePositionIsValid_Flag;
+    }
+    private static final int kStrikeoutThicknessIsValid_Flag = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontMetrics_FontMetricsFlags.kStrikeoutThicknessIsValid_Flag = 4
+     * }
+     */
+    public static int kStrikeoutThicknessIsValid_Flag() {
+        return kStrikeoutThicknessIsValid_Flag;
+    }
+    private static final int kStrikeoutPositionIsValid_Flag = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontMetrics_FontMetricsFlags.kStrikeoutPositionIsValid_Flag = 8
+     * }
+     */
+    public static int kStrikeoutPositionIsValid_Flag() {
+        return kStrikeoutPositionIsValid_Flag;
+    }
+    private static final int kBoundsInvalid_Flag = (int)16L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontMetrics_FontMetricsFlags.kBoundsInvalid_Flag = 16
+     * }
+     */
+    public static int kBoundsInvalid_Flag() {
+        return kBoundsInvalid_Flag;
+    }
 
     private static class SkFontMetrics_hasUnderlineThickness {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

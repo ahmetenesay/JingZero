@@ -1295,6 +1295,66 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
         }
     }
 
+    private static class SkColorInfo_refColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorInfo_refColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_refColorSpace(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkColorInfo_refColorSpace$descriptor() {
+        return SkColorInfo_refColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MethodHandle SkColorInfo_refColorSpace$handle() {
+        return SkColorInfo_refColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkColorInfo_refColorSpace$address() {
+        return SkColorInfo_refColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkColorInfo_refColorSpace(MemorySegment self) {
+        var mh$ = SkColorInfo_refColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorInfo_refColorSpace", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkColorInfo_colorType {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_INT,
@@ -1657,6 +1717,67 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
         }
     }
 
+    private static class SkColorInfo_makeColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkColorInfo_makeColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static FunctionDescriptor SkColorInfo_makeColorSpace$descriptor() {
+        return SkColorInfo_makeColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MethodHandle SkColorInfo_makeColorSpace$handle() {
+        return SkColorInfo_makeColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkColorInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MemorySegment SkColorInfo_makeColorSpace$address() {
+        return SkColorInfo_makeColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkColorInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MemorySegment SkColorInfo_makeColorSpace(MemorySegment self, MemorySegment cs) {
+        var mh$ = SkColorInfo_makeColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkColorInfo_makeColorSpace", self, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(self, cs);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkColorInfo_bytesPerPixel {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_INT,
@@ -1849,9 +1970,11 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     private static class SkImageInfo_Make_2 {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_POINTER,
-            SkImageInfo_h.C_POINTER,
             SkImageInfo_h.C_INT,
-            SkImageInfo_h.C_INT
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_POINTER
         );
 
         public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_Make_2");
@@ -1862,7 +1985,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_2(void *dimensions, int32_t ct, int32_t at)
+     * void *SkImageInfo_Make_2(int32_t width, int32_t height, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static FunctionDescriptor SkImageInfo_Make_2$descriptor() {
@@ -1872,7 +1995,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_2(void *dimensions, int32_t ct, int32_t at)
+     * void *SkImageInfo_Make_2(int32_t width, int32_t height, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static MethodHandle SkImageInfo_Make_2$handle() {
@@ -1882,7 +2005,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_2(void *dimensions, int32_t ct, int32_t at)
+     * void *SkImageInfo_Make_2(int32_t width, int32_t height, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static MemorySegment SkImageInfo_Make_2$address() {
@@ -1891,16 +2014,16 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_2(void *dimensions, int32_t ct, int32_t at)
+     * void *SkImageInfo_Make_2(int32_t width, int32_t height, int32_t ct, int32_t at, void *cs)
      * }
      */
-    public static MemorySegment SkImageInfo_Make_2(MemorySegment dimensions, int ct, int at) {
+    public static MemorySegment SkImageInfo_Make_2(int width, int height, int ct, int at, MemorySegment cs) {
         var mh$ = SkImageInfo_Make_2.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkImageInfo_Make_2", dimensions, ct, at);
+                traceDowncall("SkImageInfo_Make_2", width, height, ct, at, cs);
             }
-            return (MemorySegment)mh$.invokeExact(dimensions, ct, at);
+            return (MemorySegment)mh$.invokeExact(width, height, ct, at, cs);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -1912,7 +2035,8 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_POINTER,
             SkImageInfo_h.C_POINTER,
-            SkImageInfo_h.C_POINTER
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT
         );
 
         public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_Make_3");
@@ -1923,7 +2047,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_3(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_3(void *dimensions, int32_t ct, int32_t at)
      * }
      */
     public static FunctionDescriptor SkImageInfo_Make_3$descriptor() {
@@ -1933,7 +2057,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_3(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_3(void *dimensions, int32_t ct, int32_t at)
      * }
      */
     public static MethodHandle SkImageInfo_Make_3$handle() {
@@ -1943,7 +2067,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_3(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_3(void *dimensions, int32_t ct, int32_t at)
      * }
      */
     public static MemorySegment SkImageInfo_Make_3$address() {
@@ -1952,16 +2076,16 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_3(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_3(void *dimensions, int32_t ct, int32_t at)
      * }
      */
-    public static MemorySegment SkImageInfo_Make_3(MemorySegment dimensions, MemorySegment colorInfo) {
+    public static MemorySegment SkImageInfo_Make_3(MemorySegment dimensions, int ct, int at) {
         var mh$ = SkImageInfo_Make_3.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkImageInfo_Make_3", dimensions, colorInfo);
+                traceDowncall("SkImageInfo_Make_3", dimensions, ct, at);
             }
-            return (MemorySegment)mh$.invokeExact(dimensions, colorInfo);
+            return (MemorySegment)mh$.invokeExact(dimensions, ct, at);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -1973,6 +2097,8 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_POINTER,
             SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
             SkImageInfo_h.C_POINTER
         );
 
@@ -1984,7 +2110,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_4(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_4(void *dimensions, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static FunctionDescriptor SkImageInfo_Make_4$descriptor() {
@@ -1994,7 +2120,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_4(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_4(void *dimensions, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static MethodHandle SkImageInfo_Make_4$handle() {
@@ -2004,7 +2130,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_4(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_4(void *dimensions, int32_t ct, int32_t at, void *cs)
      * }
      */
     public static MemorySegment SkImageInfo_Make_4$address() {
@@ -2013,14 +2139,136 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkImageInfo_Make_4(void *dimensions, void *colorInfo)
+     * void *SkImageInfo_Make_4(void *dimensions, int32_t ct, int32_t at, void *cs)
      * }
      */
-    public static MemorySegment SkImageInfo_Make_4(MemorySegment dimensions, MemorySegment colorInfo) {
+    public static MemorySegment SkImageInfo_Make_4(MemorySegment dimensions, int ct, int at, MemorySegment cs) {
         var mh$ = SkImageInfo_Make_4.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkImageInfo_Make_4", dimensions, colorInfo);
+                traceDowncall("SkImageInfo_Make_4", dimensions, ct, at, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(dimensions, ct, at, cs);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_Make_5 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_Make_5");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_5(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_Make_5$descriptor() {
+        return SkImageInfo_Make_5.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_5(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MethodHandle SkImageInfo_Make_5$handle() {
+        return SkImageInfo_Make_5.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_5(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MemorySegment SkImageInfo_Make_5$address() {
+        return SkImageInfo_Make_5.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_5(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MemorySegment SkImageInfo_Make_5(MemorySegment dimensions, MemorySegment colorInfo) {
+        var mh$ = SkImageInfo_Make_5.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_Make_5", dimensions, colorInfo);
+            }
+            return (MemorySegment)mh$.invokeExact(dimensions, colorInfo);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_Make_6 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_Make_6");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_6(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_Make_6$descriptor() {
+        return SkImageInfo_Make_6.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_6(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MethodHandle SkImageInfo_Make_6$handle() {
+        return SkImageInfo_Make_6.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_6(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MemorySegment SkImageInfo_Make_6$address() {
+        return SkImageInfo_Make_6.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_Make_6(void *dimensions, void *colorInfo)
+     * }
+     */
+    public static MemorySegment SkImageInfo_Make_6(MemorySegment dimensions, MemorySegment colorInfo) {
+        var mh$ = SkImageInfo_Make_6.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_Make_6", dimensions, colorInfo);
             }
             return (MemorySegment)mh$.invokeExact(dimensions, colorInfo);
         } catch (Error | RuntimeException ex) {
@@ -2085,6 +2333,69 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
                 traceDowncall("SkImageInfo_MakeN32", width, height, at);
             }
             return (MemorySegment)mh$.invokeExact(width, height, at);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_MakeN32_2 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_MakeN32_2");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32_2(int32_t width, int32_t height, int32_t at, void *cs)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_MakeN32_2$descriptor() {
+        return SkImageInfo_MakeN32_2.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32_2(int32_t width, int32_t height, int32_t at, void *cs)
+     * }
+     */
+    public static MethodHandle SkImageInfo_MakeN32_2$handle() {
+        return SkImageInfo_MakeN32_2.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32_2(int32_t width, int32_t height, int32_t at, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32_2$address() {
+        return SkImageInfo_MakeN32_2.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32_2(int32_t width, int32_t height, int32_t at, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32_2(int width, int height, int at, MemorySegment cs) {
+        var mh$ = SkImageInfo_MakeN32_2.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_MakeN32_2", width, height, at, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(width, height, at, cs);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2218,6 +2529,8 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     private static class SkImageInfo_MakeN32Premul_2 {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_INT,
+            SkImageInfo_h.C_INT,
             SkImageInfo_h.C_POINTER
         );
 
@@ -2229,7 +2542,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Function descriptor for:
      * {@snippet lang=c :
-     * void *SkImageInfo_MakeN32Premul_2(void *dimensions)
+     * void *SkImageInfo_MakeN32Premul_2(int32_t width, int32_t height, void *cs)
      * }
      */
     public static FunctionDescriptor SkImageInfo_MakeN32Premul_2$descriptor() {
@@ -2239,7 +2552,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Downcall method handle for:
      * {@snippet lang=c :
-     * void *SkImageInfo_MakeN32Premul_2(void *dimensions)
+     * void *SkImageInfo_MakeN32Premul_2(int32_t width, int32_t height, void *cs)
      * }
      */
     public static MethodHandle SkImageInfo_MakeN32Premul_2$handle() {
@@ -2249,7 +2562,7 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
     /**
      * Address for:
      * {@snippet lang=c :
-     * void *SkImageInfo_MakeN32Premul_2(void *dimensions)
+     * void *SkImageInfo_MakeN32Premul_2(int32_t width, int32_t height, void *cs)
      * }
      */
     public static MemorySegment SkImageInfo_MakeN32Premul_2$address() {
@@ -2258,16 +2571,137 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
 
     /**
      * {@snippet lang=c :
-     * void *SkImageInfo_MakeN32Premul_2(void *dimensions)
+     * void *SkImageInfo_MakeN32Premul_2(int32_t width, int32_t height, void *cs)
      * }
      */
-    public static MemorySegment SkImageInfo_MakeN32Premul_2(MemorySegment dimensions) {
+    public static MemorySegment SkImageInfo_MakeN32Premul_2(int width, int height, MemorySegment cs) {
         var mh$ = SkImageInfo_MakeN32Premul_2.HANDLE;
         try {
             if (TRACE_DOWNCALLS) {
-                traceDowncall("SkImageInfo_MakeN32Premul_2", dimensions);
+                traceDowncall("SkImageInfo_MakeN32Premul_2", width, height, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(width, height, cs);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_MakeN32Premul_3 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_MakeN32Premul_3");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_3(void *dimensions)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_MakeN32Premul_3$descriptor() {
+        return SkImageInfo_MakeN32Premul_3.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_3(void *dimensions)
+     * }
+     */
+    public static MethodHandle SkImageInfo_MakeN32Premul_3$handle() {
+        return SkImageInfo_MakeN32Premul_3.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_3(void *dimensions)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32Premul_3$address() {
+        return SkImageInfo_MakeN32Premul_3.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_3(void *dimensions)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32Premul_3(MemorySegment dimensions) {
+        var mh$ = SkImageInfo_MakeN32Premul_3.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_MakeN32Premul_3", dimensions);
             }
             return (MemorySegment)mh$.invokeExact(dimensions);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_MakeN32Premul_4 {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_MakeN32Premul_4");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_4(void *dimensions, void *cs)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_MakeN32Premul_4$descriptor() {
+        return SkImageInfo_MakeN32Premul_4.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_4(void *dimensions, void *cs)
+     * }
+     */
+    public static MethodHandle SkImageInfo_MakeN32Premul_4$handle() {
+        return SkImageInfo_MakeN32Premul_4.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_4(void *dimensions, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32Premul_4$address() {
+        return SkImageInfo_MakeN32Premul_4.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_MakeN32Premul_4(void *dimensions, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_MakeN32Premul_4(MemorySegment dimensions, MemorySegment cs) {
+        var mh$ = SkImageInfo_MakeN32Premul_4.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_MakeN32Premul_4", dimensions, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(dimensions, cs);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {
@@ -2818,6 +3252,66 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
         try {
             if (TRACE_DOWNCALLS) {
                 traceDowncall("SkImageInfo_colorSpace", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_refColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_refColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_refColorSpace(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_refColorSpace$descriptor() {
+        return SkImageInfo_refColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MethodHandle SkImageInfo_refColorSpace$handle() {
+        return SkImageInfo_refColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkImageInfo_refColorSpace$address() {
+        return SkImageInfo_refColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkImageInfo_refColorSpace(MemorySegment self) {
+        var mh$ = SkImageInfo_refColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_refColorSpace", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {
@@ -3425,6 +3919,67 @@ public class SkImageInfo_h extends SkImageInfo_h$shared {
                 traceDowncall("SkImageInfo_makeColorType", self, newColorType);
             }
             return (MemorySegment)mh$.invokeExact(self, newColorType);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkImageInfo_makeColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER,
+            SkImageInfo_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkImageInfo_makeColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static FunctionDescriptor SkImageInfo_makeColorSpace$descriptor() {
+        return SkImageInfo_makeColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MethodHandle SkImageInfo_makeColorSpace$handle() {
+        return SkImageInfo_makeColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkImageInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_makeColorSpace$address() {
+        return SkImageInfo_makeColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkImageInfo_makeColorSpace(void *self, void *cs)
+     * }
+     */
+    public static MemorySegment SkImageInfo_makeColorSpace(MemorySegment self, MemorySegment cs) {
+        var mh$ = SkImageInfo_makeColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkImageInfo_makeColorSpace", self, cs);
+            }
+            return (MemorySegment)mh$.invokeExact(self, cs);
         } catch (Error | RuntimeException ex) {
            throw ex;
         } catch (Throwable ex$) {

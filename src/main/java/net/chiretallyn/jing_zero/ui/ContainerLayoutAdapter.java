@@ -12,9 +12,9 @@ import net.minecraft.world.inventory.Slot;
 public final class ContainerLayoutAdapter {
 
     public static final ResourceLocation CONTAINER_27_LOCATION =
-            new ResourceLocation("minecraft", "textures/gui/container/generic_27.png");
+            new ResourceLocation("minecraft:textures/gui/container/generic_27.png");
     public static final ResourceLocation CONTAINER_54_LOCATION =
-            new ResourceLocation("minecraft", "textures/gui/container/generic_54.png");
+            new ResourceLocation("minecraft:textures/gui/container/generic_54.png");
 
     public static final int WORKBENCH_SIZE = 240;
 

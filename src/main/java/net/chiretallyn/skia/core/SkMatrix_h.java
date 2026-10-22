@@ -1233,6 +1233,42 @@ public class SkMatrix_h extends SkMatrix_h$shared {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+    private static final int kFill_ScaleToFit = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_ScaleToFit.kFill_ScaleToFit = 0
+     * }
+     */
+    public static int kFill_ScaleToFit() {
+        return kFill_ScaleToFit;
+    }
+    private static final int kStart_ScaleToFit = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_ScaleToFit.kStart_ScaleToFit = 1
+     * }
+     */
+    public static int kStart_ScaleToFit() {
+        return kStart_ScaleToFit;
+    }
+    private static final int kCenter_ScaleToFit = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_ScaleToFit.kCenter_ScaleToFit = 2
+     * }
+     */
+    public static int kCenter_ScaleToFit() {
+        return kCenter_ScaleToFit;
+    }
+    private static final int kEnd_ScaleToFit = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_ScaleToFit.kEnd_ScaleToFit = 3
+     * }
+     */
+    public static int kEnd_ScaleToFit() {
+        return kEnd_ScaleToFit;
+    }
 
     private static class SkMatrix_MakeAll {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
@@ -1300,6 +1336,51 @@ public class SkMatrix_h extends SkMatrix_h$shared {
         } catch (Throwable ex$) {
            throw new AssertionError("should not reach here", ex$);
         }
+    }
+    private static final int kIdentity_Mask = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_TypeMask.kIdentity_Mask = 0
+     * }
+     */
+    public static int kIdentity_Mask() {
+        return kIdentity_Mask;
+    }
+    private static final int kTranslate_Mask = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_TypeMask.kTranslate_Mask = 1
+     * }
+     */
+    public static int kTranslate_Mask() {
+        return kTranslate_Mask;
+    }
+    private static final int kScale_Mask = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_TypeMask.kScale_Mask = 2
+     * }
+     */
+    public static int kScale_Mask() {
+        return kScale_Mask;
+    }
+    private static final int kAffine_Mask = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_TypeMask.kAffine_Mask = 4
+     * }
+     */
+    public static int kAffine_Mask() {
+        return kAffine_Mask;
+    }
+    private static final int kPerspective_Mask = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkMatrix_TypeMask.kPerspective_Mask = 8
+     * }
+     */
+    public static int kPerspective_Mask() {
+        return kPerspective_Mask;
     }
 
     private static class SkMatrix_getType {

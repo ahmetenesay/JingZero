@@ -686,6 +686,42 @@ public class Sk1DPathEffect_h extends Sk1DPathEffect_h$shared {
      * }
      */
     public static final AddressLayout SkPath1DPathEffect_handle = Sk1DPathEffect_h.C_POINTER;
+    private static final int kTranslate_Style = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath1DPathEffect_Style.kTranslate_Style = 0
+     * }
+     */
+    public static int kTranslate_Style() {
+        return kTranslate_Style;
+    }
+    private static final int kRotate_Style = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath1DPathEffect_Style.kRotate_Style = 1
+     * }
+     */
+    public static int kRotate_Style() {
+        return kRotate_Style;
+    }
+    private static final int kMorph_Style = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath1DPathEffect_Style.kMorph_Style = 2
+     * }
+     */
+    public static int kMorph_Style() {
+        return kMorph_Style;
+    }
+    private static final int kLastEnum_Style = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkPath1DPathEffect_Style.kLastEnum_Style = 2
+     * }
+     */
+    public static int kLastEnum_Style() {
+        return kLastEnum_Style;
+    }
 
     /**
      * Variadic invoker class for:

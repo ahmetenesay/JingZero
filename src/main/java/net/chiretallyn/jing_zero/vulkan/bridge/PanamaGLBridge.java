@@ -54,7 +54,7 @@ public final class PanamaGLBridge {
         }
 
         if (wglGetProcAddressHandle != null) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment str = arena.allocateFrom(functionName);
                 MemorySegment addr = (MemorySegment) wglGetProcAddressHandle.invokeExact(str);
                 if (addr != null && !addr.equals(MemorySegment.NULL) && addr.address() != 0L && addr.address() != 1L && addr.address() != 2L && addr.address() != 3L && addr.address() != -1L) {

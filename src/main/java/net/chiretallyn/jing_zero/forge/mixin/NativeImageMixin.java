@@ -1,10 +1,13 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.foreign.MemorySegment;
@@ -17,8 +20,53 @@ public abstract class NativeImageMixin {
     @Shadow(aliases = {"m_84982_", "getWidth"}) public abstract int getWidth();
     @Shadow(aliases = {"m_85084_", "getHeight"}) public abstract int getHeight();
 
-    @Inject(method = {"copyFromFont", "m_85068_"}, at = @At("TAIL"))
-    private void onCopyFromFont(org.lwjgl.stb.STBTTFontinfo fontInfo, int glyphIndex, int width, int height,
+    @Redirect(
+            method = "<init>(Lcom/mojang/blaze3d/platform/NativeImage$Format;IIZ)V",
+            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemCalloc(JJ)J"),
+            require = 0
+    )
+    private long redirectCallocPixels(long num, long size) {
+        return JZMemoryEngine.callocRaw(num, size);
+    }
+
+    @Redirect(
+            method = "<init>(Lcom/mojang/blaze3d/platform/NativeImage$Format;IIZ)V",
+            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemAlloc(J)J"),
+            require = 0
+    )
+    private long redirectAllocPixels(long size) {
+        return JZMemoryEngine.mallocRaw(size);
+    }
+
+    @Redirect(
+            method = "close",
+            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemFree(J)V"),
+            require = 0
+    )
+    private void redirectFreePixels(long address) {
+        JZMemoryEngine.freeAddress(address);
+    }
+
+    @Redirect(
+            method = "close",
+            at = @At(value = "INVOKE", target = "Lorg/lwjgl/stb/STBImage;nstbi_image_free(J)V"),
+            require = 0
+    )
+    private void redirectStbFreePixels(long address) {
+        JZMemoryEngine.freeAddress(address);
+    }
+
+    @Redirect(
+            method = {"copyFrom", "m_85055_"},
+            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;memCopy(JJJ)V"),
+            require = 0
+    )
+    private void redirectMemCopy(long src, long dst, long bytes) {
+        JZMemoryEngine.copyMemory(src, dst, bytes);
+    }
+
+    @Inject(method = {"copyFromFont", "m_85068_"}, at = @At("TAIL"), require = 0)
+    private void onCopyFromFont(@Coerce Object fontInfo, int glyphIndex, int width, int height,
                                 float scaleX, float scaleY, float shiftX, float shiftY,
                                 int x, int y, CallbackInfo ci) {
         if (this.pixels == 0 || width <= 0 || height <= 0) return;

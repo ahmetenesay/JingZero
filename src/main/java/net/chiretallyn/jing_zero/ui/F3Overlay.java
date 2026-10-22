@@ -20,8 +20,8 @@ import java.util.List;
  */
 public class F3Overlay {
 
-    public static final ResourceLocation FRAME_TEXTURE_ID = new ResourceLocation("jing_zero", "textures/gui_f3/telemetry_frame.png");
-    public static final ResourceLocation OVERLAY_TEXTURE_ID = new ResourceLocation("jing_zero", "textures/gui_f3/telemetry_content.png");
+    public static final ResourceLocation FRAME_TEXTURE_ID = new ResourceLocation("jing_zero:textures/gui_f3/telemetry_frame.png");
+    public static final ResourceLocation OVERLAY_TEXTURE_ID = new ResourceLocation("jing_zero:textures/gui_f3/telemetry_content.png");
 
     private static int currentW = 0;
     private static int currentH = 0;

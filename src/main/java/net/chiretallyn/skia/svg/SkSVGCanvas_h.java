@@ -686,6 +686,33 @@ public class SkSVGCanvas_h extends SkSVGCanvas_h$shared {
      * }
      */
     public static final AddressLayout SkSVGCanvas_handle = SkSVGCanvas_h.C_POINTER;
+    private static final int kConvertTextToPaths_Flag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSVGCanvas_Flags.kConvertTextToPaths_Flag = 1
+     * }
+     */
+    public static int kConvertTextToPaths_Flag() {
+        return kConvertTextToPaths_Flag;
+    }
+    private static final int kNoPrettyXML_Flag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSVGCanvas_Flags.kNoPrettyXML_Flag = 2
+     * }
+     */
+    public static int kNoPrettyXML_Flag() {
+        return kNoPrettyXML_Flag;
+    }
+    private static final int kRelativePathEncoding_Flag = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSVGCanvas_Flags.kRelativePathEncoding_Flag = 4
+     * }
+     */
+    public static int kRelativePathEncoding_Flag() {
+        return kRelativePathEncoding_Flag;
+    }
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int)4514L;
     /**
      * {@snippet lang=c :

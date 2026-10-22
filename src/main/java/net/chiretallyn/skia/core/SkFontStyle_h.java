@@ -686,6 +686,213 @@ public class SkFontStyle_h extends SkFontStyle_h$shared {
      * }
      */
     public static final AddressLayout SkFontStyle_handle = SkFontStyle_h.C_POINTER;
+    private static final int kInvisible_Weight = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kInvisible_Weight = 0
+     * }
+     */
+    public static int kInvisible_Weight() {
+        return kInvisible_Weight;
+    }
+    private static final int kThin_Weight = (int)100L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kThin_Weight = 100
+     * }
+     */
+    public static int kThin_Weight() {
+        return kThin_Weight;
+    }
+    private static final int kExtraLight_Weight = (int)200L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kExtraLight_Weight = 200
+     * }
+     */
+    public static int kExtraLight_Weight() {
+        return kExtraLight_Weight;
+    }
+    private static final int kLight_Weight = (int)300L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kLight_Weight = 300
+     * }
+     */
+    public static int kLight_Weight() {
+        return kLight_Weight;
+    }
+    private static final int kNormal_Weight = (int)400L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kNormal_Weight = 400
+     * }
+     */
+    public static int kNormal_Weight() {
+        return kNormal_Weight;
+    }
+    private static final int kMedium_Weight = (int)500L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kMedium_Weight = 500
+     * }
+     */
+    public static int kMedium_Weight() {
+        return kMedium_Weight;
+    }
+    private static final int kSemiBold_Weight = (int)600L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kSemiBold_Weight = 600
+     * }
+     */
+    public static int kSemiBold_Weight() {
+        return kSemiBold_Weight;
+    }
+    private static final int kBold_Weight = (int)700L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kBold_Weight = 700
+     * }
+     */
+    public static int kBold_Weight() {
+        return kBold_Weight;
+    }
+    private static final int kExtraBold_Weight = (int)800L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kExtraBold_Weight = 800
+     * }
+     */
+    public static int kExtraBold_Weight() {
+        return kExtraBold_Weight;
+    }
+    private static final int kBlack_Weight = (int)900L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kBlack_Weight = 900
+     * }
+     */
+    public static int kBlack_Weight() {
+        return kBlack_Weight;
+    }
+    private static final int kExtraBlack_Weight = (int)1000L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Weight.kExtraBlack_Weight = 1000
+     * }
+     */
+    public static int kExtraBlack_Weight() {
+        return kExtraBlack_Weight;
+    }
+    private static final int kUltraCondensed_Width = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kUltraCondensed_Width = 1
+     * }
+     */
+    public static int kUltraCondensed_Width() {
+        return kUltraCondensed_Width;
+    }
+    private static final int kExtraCondensed_Width = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kExtraCondensed_Width = 2
+     * }
+     */
+    public static int kExtraCondensed_Width() {
+        return kExtraCondensed_Width;
+    }
+    private static final int kCondensed_Width = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kCondensed_Width = 3
+     * }
+     */
+    public static int kCondensed_Width() {
+        return kCondensed_Width;
+    }
+    private static final int kSemiCondensed_Width = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kSemiCondensed_Width = 4
+     * }
+     */
+    public static int kSemiCondensed_Width() {
+        return kSemiCondensed_Width;
+    }
+    private static final int kNormal_Width = (int)5L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kNormal_Width = 5
+     * }
+     */
+    public static int kNormal_Width() {
+        return kNormal_Width;
+    }
+    private static final int kSemiExpanded_Width = (int)6L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kSemiExpanded_Width = 6
+     * }
+     */
+    public static int kSemiExpanded_Width() {
+        return kSemiExpanded_Width;
+    }
+    private static final int kExpanded_Width = (int)7L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kExpanded_Width = 7
+     * }
+     */
+    public static int kExpanded_Width() {
+        return kExpanded_Width;
+    }
+    private static final int kExtraExpanded_Width = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kExtraExpanded_Width = 8
+     * }
+     */
+    public static int kExtraExpanded_Width() {
+        return kExtraExpanded_Width;
+    }
+    private static final int kUltraExpanded_Width = (int)9L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Width.kUltraExpanded_Width = 9
+     * }
+     */
+    public static int kUltraExpanded_Width() {
+        return kUltraExpanded_Width;
+    }
+    private static final int kUpright_Slant = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Slant.kUpright_Slant = 0
+     * }
+     */
+    public static int kUpright_Slant() {
+        return kUpright_Slant;
+    }
+    private static final int kItalic_Slant = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Slant.kItalic_Slant = 1
+     * }
+     */
+    public static int kItalic_Slant() {
+        return kItalic_Slant;
+    }
+    private static final int kOblique_Slant = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkFontStyle_Slant.kOblique_Slant = 2
+     * }
+     */
+    public static int kOblique_Slant() {
+        return kOblique_Slant;
+    }
 
     private static class SkFontStyle_weight {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

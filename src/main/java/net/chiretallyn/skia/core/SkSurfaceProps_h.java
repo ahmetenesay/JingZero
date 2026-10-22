@@ -971,6 +971,51 @@ public class SkSurfaceProps_h extends SkSurfaceProps_h$shared {
      * }
      */
     public static final AddressLayout SkSurfaceProps_handle = SkSurfaceProps_h.C_POINTER;
+    private static final int kDefault_Flag = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurfaceProps_Flags.kDefault_Flag = 0
+     * }
+     */
+    public static int kDefault_Flag() {
+        return kDefault_Flag;
+    }
+    private static final int kUseDeviceIndependentFonts_Flag = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurfaceProps_Flags.kUseDeviceIndependentFonts_Flag = 1
+     * }
+     */
+    public static int kUseDeviceIndependentFonts_Flag() {
+        return kUseDeviceIndependentFonts_Flag;
+    }
+    private static final int kDynamicMSAA_Flag = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurfaceProps_Flags.kDynamicMSAA_Flag = 2
+     * }
+     */
+    public static int kDynamicMSAA_Flag() {
+        return kDynamicMSAA_Flag;
+    }
+    private static final int kAlwaysDither_Flag = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurfaceProps_Flags.kAlwaysDither_Flag = 4
+     * }
+     */
+    public static int kAlwaysDither_Flag() {
+        return kAlwaysDither_Flag;
+    }
+    private static final int kPreservesTransparentDraws_Flag = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum SkSurfaceProps_Flags.kPreservesTransparentDraws_Flag = 8
+     * }
+     */
+    public static int kPreservesTransparentDraws_Flag() {
+        return kPreservesTransparentDraws_Flag;
+    }
 
     private static class SkSurfaceProps_cloneWithPixelGeometry {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

@@ -2394,6 +2394,24 @@ public class SkM44_h extends SkM44_h$shared {
      * }
      */
     public static final AddressLayout SkM44_handle = SkM44_h.C_POINTER;
+    private static final int kUninitialized_Constructor = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkM44_Uninitialized_Constructor.kUninitialized_Constructor = 0
+     * }
+     */
+    public static int kUninitialized_Constructor() {
+        return kUninitialized_Constructor;
+    }
+    private static final int kNaN_Constructor = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkM44_NaN_Constructor.kNaN_Constructor = 0
+     * }
+     */
+    public static int kNaN_Constructor() {
+        return kNaN_Constructor;
+    }
 
     private static class SkM44_Rows {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

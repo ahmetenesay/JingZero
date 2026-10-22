@@ -707,41 +707,41 @@ public class SkSamplingOptions_h extends SkSamplingOptions_h$shared {
     public static int kLast() {
         return kLast;
     }
-    private static final int kMipmap_None = (int)0L;
+    private static final int kNone = (int)0L;
     /**
      * {@snippet lang=c :
-     * enum SkMipmapMode.kMipmap_None = 0
+     * enum SkMipmapMode.kNone = 0
      * }
      */
-    public static int kMipmap_None() {
-        return kMipmap_None;
+    public static int kNone() {
+        return kNone;
     }
-    private static final int kMipmap_Nearest = (int)1L;
+    private static final int SkMipmapMode_kNearest = (int)1L;
     /**
      * {@snippet lang=c :
-     * enum SkMipmapMode.kMipmap_Nearest = 1
+     * enum SkMipmapMode.SkMipmapMode_kNearest = 1
      * }
      */
-    public static int kMipmap_Nearest() {
-        return kMipmap_Nearest;
+    public static int SkMipmapMode_kNearest() {
+        return SkMipmapMode_kNearest;
     }
-    private static final int kMipmap_Linear = (int)2L;
+    private static final int SkMipmapMode_kLinear = (int)2L;
     /**
      * {@snippet lang=c :
-     * enum SkMipmapMode.kMipmap_Linear = 2
+     * enum SkMipmapMode.SkMipmapMode_kLinear = 2
      * }
      */
-    public static int kMipmap_Linear() {
-        return kMipmap_Linear;
+    public static int SkMipmapMode_kLinear() {
+        return SkMipmapMode_kLinear;
     }
-    private static final int kMipmap_Last = (int)2L;
+    private static final int SkMipmapMode_kLast = (int)2L;
     /**
      * {@snippet lang=c :
-     * enum SkMipmapMode.kMipmap_Last = 2
+     * enum SkMipmapMode.SkMipmapMode_kLast = 2
      * }
      */
-    public static int kMipmap_Last() {
-        return kMipmap_Last;
+    public static int SkMipmapMode_kLast() {
+        return SkMipmapMode_kLast;
     }
     /**
      * {@snippet lang=c :

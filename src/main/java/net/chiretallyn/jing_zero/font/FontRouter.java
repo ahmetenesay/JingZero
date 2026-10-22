@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.font;
 
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.font.GlyphRenderTypes;
 import net.minecraft.client.gui.font.glyphs.BakedGlyph;
@@ -14,19 +13,20 @@ import net.minecraft.client.gui.screens.inventory.JigsawBlockEditScreen;
 import net.minecraft.client.gui.screens.inventory.SignEditScreen;
 import net.minecraft.client.gui.screens.inventory.StructureBlockEditScreen;
 import net.minecraft.resources.ResourceLocation;
-import org.joml.Matrix4f;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * Context-aware dynamic active font routing hook:
- * - HUD (in-game HUD, chat overlay, hotbar) -> Jacquard 12 (jing_zero:in_game)
- * - Containers (inventories, chests, crafting, furnace, anvil, etc.) -> Jacquard 12 (jing_zero:in_game)
- * - Books and Signs (SignEditScreen, BookViewScreen, BookEditScreen, and in-world SignRenderer) -> Comic Relief (jing_zero:comic_relief)
- * - Menus (options, pause, settings, video/controls, mod menus, title screen) -> League Spartan (jing_zero:menu)
- * - Galactic Alphabet / Enchanting -> Gokturk / Orkhon runic script (jing_zero:alt)
- * - Emojis -> Noto Emoji Bold fallback embedded across all font definitions
+ * Unified active font routing hook:
+ * Directs all game typography to the master unified font definition (jing_zero:jz_main).
+ * Master jz_main seamlessly combines:
+ * - Modern crisp UI (League Spartan)
+ * - Pixel / container world (Jacquard 12)
+ * - Books and Signs (Comic Relief)
+ * - Accents & Titles (Concert One, Jacques Francois Shadow, Wire One)
+ * - Ancient Runes / Enchanting (Noto Sans Old Turkic)
+ * - Zero-Tofu Emojis (Noto Emoji full weights)
  */
 public class FontRouter {
 
@@ -38,13 +38,18 @@ public class FontRouter {
         ALT
     }
 
-    public static final ResourceLocation DEFAULT_FONT = new ResourceLocation("minecraft", "default");
-    public static final ResourceLocation ALT_FONT = new ResourceLocation("minecraft", "alt");
+    public static final ResourceLocation DEFAULT_FONT = new ResourceLocation("minecraft:default");
+    public static final ResourceLocation ALT_FONT = new ResourceLocation("minecraft:alt");
 
-    public static final ResourceLocation JING_IN_GAME = new ResourceLocation("jing_zero", "in_game");
-    public static final ResourceLocation JING_MENU = new ResourceLocation("jing_zero", "menu");
-    public static final ResourceLocation JING_COMIC_RELIEF = new ResourceLocation("jing_zero", "comic_relief");
-    public static final ResourceLocation JING_ALT = new ResourceLocation("jing_zero", "alt");
+    // Unified master font definition (jz_main.json)
+    public static final ResourceLocation JZ_MAIN = new ResourceLocation("jing_zero:jz_main");
+    public static final ResourceLocation JING_MAIN = JZ_MAIN;
+
+    // Backward-compatibility aliases all mapped to JZ_MAIN
+    public static final ResourceLocation JING_IN_GAME = JZ_MAIN;
+    public static final ResourceLocation JING_MENU = JZ_MAIN;
+    public static final ResourceLocation JING_COMIC_RELIEF = JZ_MAIN;
+    public static final ResourceLocation JING_ALT = JZ_MAIN;
 
     public static final ThreadLocal<Boolean> IS_RENDERING_SIGN = ThreadLocal.withInitial(() -> false);
 
@@ -70,18 +75,13 @@ public class FontRouter {
 
     /**
      * Absolute Zero-Tofu BakedGlyph singleton:
-     * Overrides render() to guarantee ZERO vertices and zero draw calls are emitted.
+     * Managed by BakedGlyphMixin and FontMixin to guarantee ZERO vertices and zero draw calls are emitted.
      * Prevents any missing, control, or unmapped Unicode character from EVER displaying as a tofu box.
      */
     public static final BakedGlyph EMPTY_BAKED_GLYPH = new BakedGlyph(
-        GlyphRenderTypes.createForIntensityTexture(new ResourceLocation("minecraft", "empty")),
+        GlyphRenderTypes.createForIntensityTexture(new ResourceLocation("minecraft:empty")),
         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
-    ) {
-        @Override
-        public void render(boolean italic, float x, float y, Matrix4f pose, VertexConsumer consumer, float r, float g, float b, float a, int light) {
-            // Absolute zero rendering: zero draw calls, guaranteeing 100% immunity against tofu boxes.
-        }
-    };
+    );
 
     private static final ThreadLocal<Boolean> IS_RESOLVING_FALLBACK = ThreadLocal.withInitial(() -> false);
 
@@ -104,62 +104,21 @@ public class FontRouter {
     }
 
     public static ResourceLocation resolve(ResourceLocation id) {
-        if (id == null) return DEFAULT_FONT;
+        if (id == null) return JZ_MAIN;
 
         // Bypass redirection when resolving cross-font fallbacks
         if (isResolvingFallback()) {
             return id;
         }
 
-        // Galactic alphabet / Enchanting -> Gokturk (Noto Sans Old Turkic)
+        // Galactic alphabet / Enchanting -> unified jz_main (includes Noto Sans Old Turkic)
         if (id.equals(ALT_FONT)) {
-            return JING_ALT;
+            return JZ_MAIN;
         }
 
-        // Default font routing
-        if (id.equals(DEFAULT_FONT)) {
-            // 1. In-world sign rendering (SignRenderer & HangingSignRenderer)
-            if (IS_RENDERING_SIGN.get()) {
-                return JING_COMIC_RELIEF;
-            }
-
-            // 2. Explicit render context stack (HUD, MENU, CONTAINER, BOOK_SIGN)
-            FontContext ctx = getCurrentContext();
-            if (ctx != null) {
-                switch (ctx) {
-                    case HUD, CONTAINER -> {
-                        return JING_IN_GAME;
-                    }
-                    case BOOK_SIGN -> {
-                        return JING_COMIC_RELIEF;
-                    }
-                    case MENU -> {
-                        return JING_MENU;
-                    }
-                    case ALT -> {
-                        return JING_ALT;
-                    }
-                }
-            }
-
-            // Fallback screen inspection if not inside an explicit mixin render block
-            Minecraft mc = Minecraft.getInstance();
-            if (mc == null) return JING_IN_GAME;
-
-            Screen currentScreen = mc.screen;
-
-            // Books & Sign editing screens -> Comic Relief
-            if (isBookOrSignScreen(currentScreen)) {
-                return JING_COMIC_RELIEF;
-            }
-
-            // In-Game interaction menus & HUD (inventories, containers, chat, hotbar) -> Jacquard 12
-            if (isInGameInteractionOrHud(currentScreen)) {
-                return JING_IN_GAME;
-            }
-
-            // All settings, options, pause, audio/video/controls, mod menus, and main menu -> League Spartan
-            return JING_MENU;
+        // Default font routing -> unified jz_main
+        if (id.equals(DEFAULT_FONT) || id.getNamespace().equals("jing_zero")) {
+            return JZ_MAIN;
         }
 
         return id;

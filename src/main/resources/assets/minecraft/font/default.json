@@ -2,14 +2,77 @@
   "providers": [
     {
       "type": "ttf",
-      "file": "jing_zero:league_spartan.ttf",
+      "file": "jing_zero:league_spartan_regular.ttf",
       "shift": [0.0, 0.0],
-      "size": 10.5,
+      "size": 11.0,
       "oversample": 6.0
     },
     {
       "type": "ttf",
-      "file": "jing_zero:jacquard12.ttf",
+      "file": "jing_zero:league_spartan_medium.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_semi_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_extra_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_black.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_light.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_extra_light.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_thin.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:league_spartan_variable.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:jacquard12_regular.ttf",
       "shift": [0.0, 0.0],
       "size": 12.0,
       "oversample": 6.0
@@ -18,19 +81,82 @@
       "type": "ttf",
       "file": "jing_zero:comic_relief_regular.ttf",
       "shift": [0.0, 0.0],
-      "size": 10.0,
+      "size": 10.5,
       "oversample": 6.0
     },
     {
       "type": "ttf",
-      "file": "jing_zero:noto_sans_old_turkic.ttf",
+      "file": "jing_zero:comic_relief_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.5,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:concert_one_regular.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:jacques_francois_shadow_regular.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:wire_one_regular.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_sans_old_turkic_regular.ttf",
+      "shift": [0.0, 0.0],
+      "size": 11.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji_regular.ttf",
       "shift": [0.0, 0.0],
       "size": 10.0,
       "oversample": 6.0
     },
     {
       "type": "ttf",
-      "file": "jing_zero:noto_emoji.ttf",
+      "file": "jing_zero:noto_emoji_medium.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji_semi_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji_bold.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji_light.ttf",
+      "shift": [0.0, 0.0],
+      "size": 10.0,
+      "oversample": 6.0
+    },
+    {
+      "type": "ttf",
+      "file": "jing_zero:noto_emoji_variable.ttf",
       "shift": [0.0, 0.0],
       "size": 10.0,
       "oversample": 6.0

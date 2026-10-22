@@ -686,6 +686,51 @@ public class SkYUVAPixmaps_h extends SkYUVAPixmaps_h$shared {
      * }
      */
     public static final AddressLayout SkYUVAPixmapInfo_handle = SkYUVAPixmaps_h.C_POINTER;
+    private static final int kUnorm8 = (int)0L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAPixmapInfo_DataType.kUnorm8 = 0
+     * }
+     */
+    public static int kUnorm8() {
+        return kUnorm8;
+    }
+    private static final int kUnorm16 = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAPixmapInfo_DataType.kUnorm16 = 1
+     * }
+     */
+    public static int kUnorm16() {
+        return kUnorm16;
+    }
+    private static final int kFloat16 = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAPixmapInfo_DataType.kFloat16 = 2
+     * }
+     */
+    public static int kFloat16() {
+        return kFloat16;
+    }
+    private static final int kUnorm10_Unorm2 = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAPixmapInfo_DataType.kUnorm10_Unorm2 = 3
+     * }
+     */
+    public static int kUnorm10_Unorm2() {
+        return kUnorm10_Unorm2;
+    }
+    private static final int kLast = (int)3L;
+    /**
+     * {@snippet lang=c :
+     * enum SkYUVAPixmapInfo_DataType.kLast = 3
+     * }
+     */
+    public static int kLast() {
+        return kLast;
+    }
 
     private static class SkYUVAPixmapInfo_DefaultColorTypeForDataType {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(

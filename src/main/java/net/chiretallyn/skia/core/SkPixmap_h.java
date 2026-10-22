@@ -808,6 +808,66 @@ public class SkPixmap_h extends SkPixmap_h$shared {
         }
     }
 
+    private static class SkPixmap_setColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            SkPixmap_h.C_POINTER,
+            SkPixmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPixmap_setColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void SkPixmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static FunctionDescriptor SkPixmap_setColorSpace$descriptor() {
+        return SkPixmap_setColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void SkPixmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static MethodHandle SkPixmap_setColorSpace$handle() {
+        return SkPixmap_setColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void SkPixmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static MemorySegment SkPixmap_setColorSpace$address() {
+        return SkPixmap_setColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void SkPixmap_setColorSpace(void *self, void *colorSpace)
+     * }
+     */
+    public static void SkPixmap_setColorSpace(MemorySegment self, MemorySegment colorSpace) {
+        var mh$ = SkPixmap_setColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPixmap_setColorSpace", self, colorSpace);
+            }
+            mh$.invokeExact(self, colorSpace);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
     private static class SkPixmap_extractSubset {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
             SkPixmap_h.C_BOOL,
@@ -1461,6 +1521,66 @@ public class SkPixmap_h extends SkPixmap_h$shared {
         try {
             if (TRACE_DOWNCALLS) {
                 traceDowncall("SkPixmap_colorSpace", self);
+            }
+            return (MemorySegment)mh$.invokeExact(self);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class SkPixmap_refColorSpace {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            SkPixmap_h.C_POINTER,
+            SkPixmap_h.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkPixmap_refColorSpace");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void *SkPixmap_refColorSpace(void *self)
+     * }
+     */
+    public static FunctionDescriptor SkPixmap_refColorSpace$descriptor() {
+        return SkPixmap_refColorSpace.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void *SkPixmap_refColorSpace(void *self)
+     * }
+     */
+    public static MethodHandle SkPixmap_refColorSpace$handle() {
+        return SkPixmap_refColorSpace.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void *SkPixmap_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkPixmap_refColorSpace$address() {
+        return SkPixmap_refColorSpace.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void *SkPixmap_refColorSpace(void *self)
+     * }
+     */
+    public static MemorySegment SkPixmap_refColorSpace(MemorySegment self) {
+        var mh$ = SkPixmap_refColorSpace.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkPixmap_refColorSpace", self);
             }
             return (MemorySegment)mh$.invokeExact(self);
         } catch (Error | RuntimeException ex) {

@@ -81,10 +81,10 @@ public abstract class FontSetMixin {
                             }
                         }
 
-                        // Check JING_MENU for comprehensive Latin/Turkish/symbols
-                        FontSet menuSet = accessor.jz$getFontSet(FontRouter.JING_MENU);
-                        if (menuSet != null && menuSet != (Object) this && menuSet != defaultSet) {
-                            BakedGlyph fallback = menuSet.getGlyph(ch);
+                        // Check JZ_MAIN for comprehensive Latin/Turkish/symbols/emojis/runes
+                        FontSet mainSet = accessor.jz$getFontSet(FontRouter.JZ_MAIN);
+                        if (mainSet != null && mainSet != (Object) this && mainSet != defaultSet) {
+                            BakedGlyph fallback = mainSet.getGlyph(ch);
                             if (fallback != null && fallback != this.missingGlyph && fallback != FontRouter.EMPTY_BAKED_GLYPH) {
                                 cir.setReturnValue(fallback);
                                 return;

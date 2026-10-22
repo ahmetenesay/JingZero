@@ -38,7 +38,8 @@ public abstract class FontMixin implements FontSetAccessor {
 
     @Inject(method = {"renderChar", "m_92837_"}, at = @At("HEAD"), cancellable = true)
     private void onRenderChar(net.minecraft.client.gui.font.glyphs.BakedGlyph glyph, boolean bold, boolean italic,
-                             float boldOffset, float x, float y, org.joml.Matrix4f pose,
+                             float boldOffset, float x, float y,
+                             @org.spongepowered.asm.mixin.injection.Coerce Object pose,
                              com.mojang.blaze3d.vertex.VertexConsumer consumer,
                              float r, float g, float b, float a, int light,
                              org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
