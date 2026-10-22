@@ -17,7 +17,17 @@
 <br>
 [![2D UI](https://img.shields.io/badge/2D_Pipeline-Google_Skia_%7C_Direct_Context_Vector_HUD-4285F4.svg?style=for-the-badge&logo=google)](#)
 <br>
-[![Compute SIMD](https://img.shields.io/badge/Compute-ComputeSIMD_%7C_Off--Heap_Math_%26_Rigid_PGS-7B00FF.svg?style=for-the-badge&logo=cplusplus)](#)
+[![Threading](https://img.shields.io/badge/Concurrency-Intel_oneTBB_%7C_Task_Graph_%26_Work--Stealing-0071C5.svg?style=for-the-badge&logo=intel)](#)
+<br>
+[![Linear Algebra](https://img.shields.io/badge/Math_Kernel-Intel_oneMKL_%7C_AVX--512_Vector_BLAS-0071C5.svg?style=for-the-badge&logo=intel)](#)
+<br>
+[![Ray Tracing](https://img.shields.io/badge/Ray_Tracing-Intel_Embree_4_%7C_BVH_Traversal_%26_Intersection-0071C5.svg?style=for-the-badge&logo=intel)](#)
+<br>
+[![Denoising](https://img.shields.io/badge/Denoising-Intel_OIDN_2_%7C_Neural_Ray_Filter-0071C5.svg?style=for-the-badge&logo=intel)](#)
+<br>
+[![Volumetric Kernel](https://img.shields.io/badge/Volume_Compute-Intel_Open_VKL_%7C_Volumetric_Sampling-0071C5.svg?style=for-the-badge&logo=intel)](#)
+<br>
+[![AI Runtime](https://img.shields.io/badge/Inference-Intel_OpenVINO_%7C_NPU_%26_GPU_Runtime-00549F.svg?style=for-the-badge&logo=intel)](#)
 <br>
 [![DLSS Pipeline](https://img.shields.io/badge/Upscaling-NVIDIA_DLSS_%7C_Temporal_Reconstruction-76B900.svg?style=for-the-badge&logo=nvidia)](#)
 <br>
