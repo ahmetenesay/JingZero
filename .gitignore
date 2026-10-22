@@ -28,8 +28,3 @@ eclipse/
 # Minecraft run directory & forge artifacts
 run/
 forge*changelog.txt
-
-# Submodules & native binaries (keeps the repo lightweight)
-/modules/
-/natives/
-src/main/resources/natives/
