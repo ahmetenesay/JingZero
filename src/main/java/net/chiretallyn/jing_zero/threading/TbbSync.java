@@ -5,6 +5,7 @@ import net.chiretallyn.tbb.TBBNative;
 import net.chiretallyn.tbb.TbbLoader;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.Cleaner;
 import java.util.ArrayDeque;
 import java.util.concurrent.TimeUnit;
@@ -67,6 +68,7 @@ public final class TbbSync {
                     tokenStack.get().push(token);
                 }
             }
+            VarHandle.acquireFence();
         }
 
         @Override
@@ -75,15 +77,18 @@ public final class TbbSync {
                 MemorySegment token = TBBNative.tbb_mutex_try_lock(handle);
                 if (isLockAcquired(token)) {
                     tokenStack.get().push(token);
+                    VarHandle.acquireFence();
                     return true;
                 }
                 return false;
             }
+            VarHandle.acquireFence();
             return true;
         }
 
         @Override
         public void unlock() {
+            VarHandle.releaseFence();
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
                 ArrayDeque<MemorySegment> stack = tokenStack.get();
                 if (!stack.isEmpty()) {
@@ -99,7 +104,9 @@ public final class TbbSync {
             MemorySegment token = (handle != null && !handle.equals(MemorySegment.NULL))
                     ? TBBNative.tbb_mutex_lock(handle)
                     : MemorySegment.NULL;
+            VarHandle.acquireFence();
             return () -> {
+                VarHandle.releaseFence();
                 if (isLockAcquired(token)) {
                     TBBNative.tbb_mutex_unlock(token);
                 }
@@ -108,6 +115,7 @@ public final class TbbSync {
 
         @Override
         public void close() {
+            VarHandle.releaseFence();
             if (closed.compareAndSet(false, true)) {
                 if (cleanable != null) {
                     cleanable.clean();
@@ -143,18 +151,25 @@ public final class TbbSync {
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
                 TBBNative.tbb_spin_mutex_lock(handle);
             }
+            VarHandle.acquireFence();
         }
 
         @Override
         public boolean tryLock() {
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
-                return TBBNative.tbb_spin_mutex_try_lock(handle) != 0;
+                boolean ok = TBBNative.tbb_spin_mutex_try_lock(handle) != 0;
+                if (ok) {
+                    VarHandle.acquireFence();
+                }
+                return ok;
             }
+            VarHandle.acquireFence();
             return true;
         }
 
         @Override
         public void unlock() {
+            VarHandle.releaseFence();
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
                 TBBNative.tbb_spin_mutex_unlock(handle);
             }
@@ -167,6 +182,7 @@ public final class TbbSync {
 
         @Override
         public void close() {
+            VarHandle.releaseFence();
             if (closed.compareAndSet(false, true)) {
                 if (cleanable != null) {
                     cleanable.clean();
@@ -200,6 +216,7 @@ public final class TbbSync {
                         readTokenStack.get().push(token);
                     }
                 }
+                VarHandle.acquireFence();
             }
 
             @Override
@@ -208,15 +225,18 @@ public final class TbbSync {
                     MemorySegment token = TBBNative.tbb_rw_mutex_try_lock_shared(handle);
                     if (isLockAcquired(token)) {
                         readTokenStack.get().push(token);
+                        VarHandle.acquireFence();
                         return true;
                     }
                     return false;
                 }
+                VarHandle.acquireFence();
                 return true;
             }
 
             @Override
             public void unlock() {
+                VarHandle.releaseFence();
                 if (handle != null && !handle.equals(MemorySegment.NULL)) {
                     ArrayDeque<MemorySegment> stack = readTokenStack.get();
                     if (!stack.isEmpty()) {
@@ -242,6 +262,7 @@ public final class TbbSync {
                         writeTokenStack.get().push(token);
                     }
                 }
+                VarHandle.acquireFence();
             }
 
             @Override
@@ -250,15 +271,18 @@ public final class TbbSync {
                     MemorySegment token = TBBNative.tbb_rw_mutex_try_lock(handle);
                     if (isLockAcquired(token)) {
                         writeTokenStack.get().push(token);
+                        VarHandle.acquireFence();
                         return true;
                     }
                     return false;
                 }
+                VarHandle.acquireFence();
                 return true;
             }
 
             @Override
             public void unlock() {
+                VarHandle.releaseFence();
                 if (handle != null && !handle.equals(MemorySegment.NULL)) {
                     ArrayDeque<MemorySegment> stack = writeTokenStack.get();
                     if (!stack.isEmpty()) {
@@ -291,7 +315,9 @@ public final class TbbSync {
             MemorySegment token = (handle != null && !handle.equals(MemorySegment.NULL))
                     ? TBBNative.tbb_rw_mutex_lock_shared(handle)
                     : MemorySegment.NULL;
+            VarHandle.acquireFence();
             return () -> {
+                VarHandle.releaseFence();
                 if (isLockAcquired(token)) {
                     TBBNative.tbb_rw_mutex_unlock(token);
                 }
@@ -302,7 +328,9 @@ public final class TbbSync {
             MemorySegment token = (handle != null && !handle.equals(MemorySegment.NULL))
                     ? TBBNative.tbb_rw_mutex_lock(handle)
                     : MemorySegment.NULL;
+            VarHandle.acquireFence();
             return () -> {
+                VarHandle.releaseFence();
                 if (isLockAcquired(token)) {
                     TBBNative.tbb_rw_mutex_unlock(token);
                 }
@@ -314,13 +342,19 @@ public final class TbbSync {
             if (!stack.isEmpty()) {
                 MemorySegment token = stack.peek();
                 if (isLockAcquired(token)) {
-                    return TBBNative.tbb_rw_mutex_upgrade_to_writer(token) != 0;
+                    boolean ok = TBBNative.tbb_rw_mutex_upgrade_to_writer(token) != 0;
+                    if (ok) {
+                        VarHandle.acquireFence();
+                    }
+                    return ok;
                 }
             }
+            VarHandle.acquireFence();
             return true;
         }
 
         public void downgradeToReader() {
+            VarHandle.releaseFence();
             ArrayDeque<MemorySegment> stack = readTokenStack.get();
             if (!stack.isEmpty()) {
                 MemorySegment token = stack.peek();
@@ -332,6 +366,7 @@ public final class TbbSync {
 
         @Override
         public void close() {
+            VarHandle.releaseFence();
             if (closed.compareAndSet(false, true)) {
                 if (cleanable != null) {
                     cleanable.clean();
@@ -367,6 +402,7 @@ public final class TbbSync {
                     tokenStack.get().push(token);
                 }
             }
+            VarHandle.acquireFence();
         }
 
         @Override
@@ -375,15 +411,18 @@ public final class TbbSync {
                 MemorySegment token = TBBNative.tbb_queuing_mutex_try_lock(handle);
                 if (isLockAcquired(token)) {
                     tokenStack.get().push(token);
+                    VarHandle.acquireFence();
                     return true;
                 }
                 return false;
             }
+            VarHandle.acquireFence();
             return true;
         }
 
         @Override
         public void unlock() {
+            VarHandle.releaseFence();
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
                 ArrayDeque<MemorySegment> stack = tokenStack.get();
                 if (!stack.isEmpty()) {
@@ -399,7 +438,9 @@ public final class TbbSync {
             MemorySegment token = (handle != null && !handle.equals(MemorySegment.NULL))
                     ? TBBNative.tbb_queuing_mutex_lock(handle)
                     : MemorySegment.NULL;
+            VarHandle.acquireFence();
             return () -> {
+                VarHandle.releaseFence();
                 if (isLockAcquired(token)) {
                     TBBNative.tbb_queuing_mutex_unlock(token);
                 }
@@ -408,6 +449,7 @@ public final class TbbSync {
 
         @Override
         public void close() {
+            VarHandle.releaseFence();
             if (closed.compareAndSet(false, true)) {
                 if (cleanable != null) {
                     cleanable.clean();
@@ -447,6 +489,7 @@ public final class TbbSync {
                     tokenStack.get().push(token);
                 }
             }
+            VarHandle.acquireFence();
         }
 
         @Override
@@ -455,15 +498,18 @@ public final class TbbSync {
                 MemorySegment token = TBBNative.tbb_speculative_spin_mutex_try_lock(handle);
                 if (isLockAcquired(token)) {
                     tokenStack.get().push(token);
+                    VarHandle.acquireFence();
                     return true;
                 }
                 return false;
             }
+            VarHandle.acquireFence();
             return true;
         }
 
         @Override
         public void unlock() {
+            VarHandle.releaseFence();
             if (handle != null && !handle.equals(MemorySegment.NULL)) {
                 ArrayDeque<MemorySegment> stack = tokenStack.get();
                 if (!stack.isEmpty()) {
@@ -479,7 +525,9 @@ public final class TbbSync {
             MemorySegment token = (handle != null && !handle.equals(MemorySegment.NULL))
                     ? TBBNative.tbb_speculative_spin_mutex_lock(handle)
                     : MemorySegment.NULL;
+            VarHandle.acquireFence();
             return () -> {
+                VarHandle.releaseFence();
                 if (isLockAcquired(token)) {
                     TBBNative.tbb_speculative_spin_mutex_unlock(token);
                 }
@@ -488,6 +536,7 @@ public final class TbbSync {
 
         @Override
         public void close() {
+            VarHandle.releaseFence();
             if (closed.compareAndSet(false, true)) {
                 if (cleanable != null) {
                     cleanable.clean();

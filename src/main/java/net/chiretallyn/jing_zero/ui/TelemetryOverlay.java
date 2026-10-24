@@ -8,14 +8,18 @@ import net.chiretallyn.skia.SkiaCanvas;
 import net.chiretallyn.skia.SkiaSurface;
 import net.chiretallyn.skia.core.SkTextBlob_h;
 
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+
 import java.io.File;
 import java.io.InputStream;
 import java.lang.foreign.*;
 import java.lang.invoke.MethodHandle;
+import java.lang.ref.Cleaner;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Pure Skia-based Dual-Pane F3 Telemetry & Live Bare-Metal Hardware Monitor.
@@ -81,6 +85,8 @@ public class TelemetryOverlay implements AutoCloseable {
     // read during drawSpan() to determine contour color from the background luma.
     private final Arena prevFrameArena;
     private final java.lang.foreign.MemorySegment prevFrameBuffer; // width * height * 4 bytes (ARGB)
+    private final Cleaner.Cleanable cleanable;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
     // Typeface handles across Spartan weights
     private MemorySegment typefaceSpartanBlack = MemorySegment.NULL;
@@ -186,15 +192,20 @@ public class TelemetryOverlay implements AutoCloseable {
         this.width = width;
         this.height = height;
         this.uiScale = Math.max(1.0f, (float) height / 640.0f);
-        this.overlayArena = TbbArena.ofConfined();
+        this.overlayArena = TbbArena.ofShared();
 
         // 1. Create native Skia off-heap raster surface
         this.surface = new SkiaSurface(width, height);
         this.canvas = surface.getCanvas();
 
         // Screen-space previous-frame buffer (width × height × 4 bytes, initially zeroed)
-        this.prevFrameArena = TbbArena.ofConfined();
+        this.prevFrameArena = TbbArena.ofShared();
         this.prevFrameBuffer = prevFrameArena.allocate((long) width * height * 4);
+        long prevFrameBytes = (long) width * height * 4L;
+        VulkanVramCleaner.onOffHeapAllocated(prevFrameBytes);
+
+        this.cleanable = VulkanVramCleaner.getCleaner().register(this, new TelemetryCleanupAction(
+                surface, overlayArena, prevFrameArena, prevFrameBytes));
 
         // 2. Initialize fonts across the entire League Spartan family
         SkiaFontSystem.init();
@@ -1803,10 +1814,33 @@ public class TelemetryOverlay implements AutoCloseable {
         return "Towards positive X";
     }
 
+    private record TelemetryCleanupAction(
+            SkiaSurface surface,
+            Arena overlayArena,
+            Arena prevFrameArena,
+            long prevFrameBytes
+    ) implements Runnable {
+        @Override
+        public void run() {
+            try {
+                if (surface != null) surface.close();
+            } catch (Throwable ignored) {}
+            try {
+                if (overlayArena != null) overlayArena.close();
+            } catch (Throwable ignored) {}
+            try {
+                if (prevFrameArena != null) prevFrameArena.close();
+            } catch (Throwable ignored) {}
+            VulkanVramCleaner.onOffHeapFreed(prevFrameBytes);
+        }
+    }
+
     @Override
     public void close() {
-        surface.close();
-        overlayArena.close();
-        prevFrameArena.close();
+        if (closed.compareAndSet(false, true)) {
+            if (cleanable != null) {
+                cleanable.clean();
+            }
+        }
     }
 }

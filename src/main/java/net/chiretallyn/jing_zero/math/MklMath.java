@@ -34,12 +34,117 @@ public final class MklMath {
     private static final int CBLAS_ROW_MAJOR = 101;
     private static final int CBLAS_NO_TRANS = 111;
 
+    private static final MethodHandle MH_SGEMM_CRITICAL;
+    private static final MethodHandle MH_SGEMV_CRITICAL;
+    private static final MethodHandle MH_SDOT_CRITICAL;
+    private static final MethodHandle MH_VS_SIN_CRITICAL;
+    private static final MethodHandle MH_VS_COS_CRITICAL;
+    private static final MethodHandle MH_VS_TAN_CRITICAL;
+    private static final MethodHandle MH_VS_SQRT_CRITICAL;
+    private static final MethodHandle MH_VS_INVSQRT_CRITICAL;
+    private static final MethodHandle MH_VS_ATAN2_CRITICAL;
+    private static final MethodHandle MH_VD_SIN_CRITICAL;
+    private static final MethodHandle MH_VD_COS_CRITICAL;
+    private static final MethodHandle MH_VD_TAN_CRITICAL;
+    private static final MethodHandle MH_VD_SQRT_CRITICAL;
+    private static final MethodHandle MH_VD_INVSQRT_CRITICAL;
+    private static final MethodHandle MH_VD_ATAN2_CRITICAL;
+
+    private static MethodHandle findCriticalHandle(
+            java.lang.foreign.SymbolLookup lookup,
+            java.lang.foreign.Linker linker,
+            String name,
+            java.lang.foreign.FunctionDescriptor desc) {
+        if (lookup == null) return null;
+        try {
+            MemorySegment sym = lookup.find(name).orElse(MemorySegment.NULL);
+            if (!sym.equals(MemorySegment.NULL)) {
+                return linker.downcallHandle(sym, desc, java.lang.foreign.Linker.Option.critical(false));
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     static {
         try {
-            MklLoader.load();
+            net.chiretallyn.tbb.TbbLoader.ensureLoaded();
+            MklLoader.ensureLoaded();
         } catch (Throwable t) {
             // MKL fallback mode active
         }
+
+        java.lang.foreign.SymbolLookup lookup = null;
+        java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+        try {
+            lookup = MklLoader.getLookup().or(MKLNative_28.SYMBOL_LOOKUP).or(linker.defaultLookup());
+        } catch (Throwable ignored) {
+            lookup = MklLoader.getLookup();
+        }
+
+        // 1. cblas_sgemm
+        java.lang.foreign.FunctionDescriptor descSgemm = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMM_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemm", descSgemm);
+
+        // 2. cblas_sgemv
+        java.lang.foreign.FunctionDescriptor descSgemv = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMV_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemv", descSgemv);
+
+        // 3. cblas_sdot
+        java.lang.foreign.FunctionDescriptor descSdot = java.lang.foreign.FunctionDescriptor.of(
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SDOT_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sdot", descSdot);
+
+        // 4. VML single-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vsSin", descVmlUnaryFloat);
+        MH_VS_COS_CRITICAL = findCriticalHandle(lookup, linker, "vsCos", descVmlUnaryFloat);
+        MH_VS_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vsTan", descVmlUnaryFloat);
+        MH_VS_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsSqrt", descVmlUnaryFloat);
+        MH_VS_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsInvSqrt", descVmlUnaryFloat);
+
+        // 5. VML single-precision binary: vsAtan2(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vsAtan2", descVmlBinaryFloat);
+
+        // 6. VML double-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vdSin", descVmlUnaryDouble);
+        MH_VD_COS_CRITICAL = findCriticalHandle(lookup, linker, "vdCos", descVmlUnaryDouble);
+        MH_VD_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vdTan", descVmlUnaryDouble);
+        MH_VD_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdSqrt", descVmlUnaryDouble);
+        MH_VD_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdInvSqrt", descVmlUnaryDouble);
+
+        // 7. VML double-precision binary: vdAtan2(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vdAtan2", descVmlBinaryDouble);
     }
 
     public static void ensureLoaded() {
@@ -48,13 +153,19 @@ public final class MklMath {
         }
     }
 
-    // Thread-confined zero-allocation memory scratchpad for scalar VML/BLAS downcalls
+    // Thread-confined zero-allocation memory scratchpad for scalar & batch VML/BLAS downcalls
     private static final class ThreadScratch {
         final Arena arena = Arena.ofConfined();
-        final MemorySegment floatIn = arena.allocate(ValueLayout.JAVA_FLOAT, 8);
-        final MemorySegment floatOut = arena.allocate(ValueLayout.JAVA_FLOAT, 8);
-        final MemorySegment doubleIn = arena.allocate(ValueLayout.JAVA_DOUBLE, 4);
-        final MemorySegment doubleOut = arena.allocate(ValueLayout.JAVA_DOUBLE, 4);
+        final MemorySegment matA = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
+        final MemorySegment matB = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
+        final MemorySegment matC = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
+        final MemorySegment vecA = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
+        final MemorySegment vecB = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
+        final MemorySegment vecOut = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
+        final MemorySegment floatIn = arena.allocate(ValueLayout.JAVA_FLOAT, 32);
+        final MemorySegment floatOut = arena.allocate(ValueLayout.JAVA_FLOAT, 32);
+        final MemorySegment doubleIn = arena.allocate(ValueLayout.JAVA_DOUBLE, 8);
+        final MemorySegment doubleOut = arena.allocate(ValueLayout.JAVA_DOUBLE, 8);
     }
     private static final ThreadLocal<ThreadScratch> SCRATCH = ThreadLocal.withInitial(ThreadScratch::new);
 
@@ -375,7 +486,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, x);
-                MKLNative.vsSin(1, s.floatIn, s.floatOut);
+                if (MH_VS_SIN_CRITICAL != null) {
+                    MH_VS_SIN_CRITICAL.invokeExact(1, s.floatIn, s.floatOut);
+                } else {
+                    MKLNative.vsSin(1, s.floatIn, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -387,7 +502,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, x);
-                MKLNative.vsCos(1, s.floatIn, s.floatOut);
+                if (MH_VS_COS_CRITICAL != null) {
+                    MH_VS_COS_CRITICAL.invokeExact(1, s.floatIn, s.floatOut);
+                } else {
+                    MKLNative.vsCos(1, s.floatIn, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -399,7 +518,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, x);
-                MKLNative.vsTan(1, s.floatIn, s.floatOut);
+                if (MH_VS_TAN_CRITICAL != null) {
+                    MH_VS_TAN_CRITICAL.invokeExact(1, s.floatIn, s.floatOut);
+                } else {
+                    MKLNative.vsTan(1, s.floatIn, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -411,7 +534,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, x);
-                MKLNative.vsSqrt(1, s.floatIn, s.floatOut);
+                if (MH_VS_SQRT_CRITICAL != null) {
+                    MH_VS_SQRT_CRITICAL.invokeExact(1, s.floatIn, s.floatOut);
+                } else {
+                    MKLNative.vsSqrt(1, s.floatIn, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -423,7 +550,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, x);
-                MKLNative.vsInvSqrt(1, s.floatIn, s.floatOut);
+                if (MH_VS_INVSQRT_CRITICAL != null) {
+                    MH_VS_INVSQRT_CRITICAL.invokeExact(1, s.floatIn, s.floatOut);
+                } else {
+                    MKLNative.vsInvSqrt(1, s.floatIn, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -436,7 +567,13 @@ public final class MklMath {
                 ThreadScratch s = SCRATCH.get();
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 0, y);
                 s.floatIn.set(ValueLayout.JAVA_FLOAT, 4, x);
-                MKLNative.vsAtan2(1, s.floatIn.asSlice(0, 4), s.floatIn.asSlice(4, 4), s.floatOut);
+                MemorySegment segY = s.floatIn.asSlice(0, 4);
+                MemorySegment segX = s.floatIn.asSlice(4, 4);
+                if (MH_VS_ATAN2_CRITICAL != null) {
+                    MH_VS_ATAN2_CRITICAL.invokeExact(1, segY, segX, s.floatOut);
+                } else {
+                    MKLNative.vsAtan2(1, segY, segX, s.floatOut);
+                }
                 return s.floatOut.get(ValueLayout.JAVA_FLOAT, 0);
             } catch (Throwable ignored) {}
         }
@@ -448,7 +585,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, x);
-                MKLNative.vdSin(1, s.doubleIn, s.doubleOut);
+                if (MH_VD_SIN_CRITICAL != null) {
+                    MH_VD_SIN_CRITICAL.invokeExact(1, s.doubleIn, s.doubleOut);
+                } else {
+                    MKLNative.vdSin(1, s.doubleIn, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -460,7 +601,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, x);
-                MKLNative.vdCos(1, s.doubleIn, s.doubleOut);
+                if (MH_VD_COS_CRITICAL != null) {
+                    MH_VD_COS_CRITICAL.invokeExact(1, s.doubleIn, s.doubleOut);
+                } else {
+                    MKLNative.vdCos(1, s.doubleIn, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -472,7 +617,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, x);
-                MKLNative.vdTan(1, s.doubleIn, s.doubleOut);
+                if (MH_VD_TAN_CRITICAL != null) {
+                    MH_VD_TAN_CRITICAL.invokeExact(1, s.doubleIn, s.doubleOut);
+                } else {
+                    MKLNative.vdTan(1, s.doubleIn, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -484,7 +633,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, x);
-                MKLNative.vdSqrt(1, s.doubleIn, s.doubleOut);
+                if (MH_VD_SQRT_CRITICAL != null) {
+                    MH_VD_SQRT_CRITICAL.invokeExact(1, s.doubleIn, s.doubleOut);
+                } else {
+                    MKLNative.vdSqrt(1, s.doubleIn, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -496,7 +649,11 @@ public final class MklMath {
             try {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, x);
-                MKLNative.vdInvSqrt(1, s.doubleIn, s.doubleOut);
+                if (MH_VD_INVSQRT_CRITICAL != null) {
+                    MH_VD_INVSQRT_CRITICAL.invokeExact(1, s.doubleIn, s.doubleOut);
+                } else {
+                    MKLNative.vdInvSqrt(1, s.doubleIn, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -509,7 +666,13 @@ public final class MklMath {
                 ThreadScratch s = SCRATCH.get();
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 0, y);
                 s.doubleIn.set(ValueLayout.JAVA_DOUBLE, 8, x);
-                MKLNative.vdAtan2(1, s.doubleIn.asSlice(0, 8), s.doubleIn.asSlice(8, 8), s.doubleOut);
+                MemorySegment segY = s.doubleIn.asSlice(0, 8);
+                MemorySegment segX = s.doubleIn.asSlice(8, 8);
+                if (MH_VD_ATAN2_CRITICAL != null) {
+                    MH_VD_ATAN2_CRITICAL.invokeExact(1, segY, segX, s.doubleOut);
+                } else {
+                    MKLNative.vdAtan2(1, segY, segX, s.doubleOut);
+                }
                 return s.doubleOut.get(ValueLayout.JAVA_DOUBLE, 0);
             } catch (Throwable ignored) {}
         }
@@ -525,13 +688,31 @@ public final class MklMath {
         if (in == null || out == null || count <= 0) return;
         int n = Math.min(count, Math.min(in.length, out.length));
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
-                MKLNative.vsSin(n, segIn, segOut);
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
-                return;
-            } catch (Throwable ignored) {}
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(in, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0, n);
+                    if (MH_VS_SIN_CRITICAL != null) {
+                        MH_VS_SIN_CRITICAL.invokeExact(n, s.floatIn, s.floatOut);
+                    } else {
+                        MKLNative.vsSin(n, s.floatIn, s.floatOut);
+                    }
+                    MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            } else {
+                try (Arena arena = TbbArena.ofConfined()) {
+                    MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
+                    MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    if (MH_VS_SIN_CRITICAL != null) {
+                        MH_VS_SIN_CRITICAL.invokeExact(n, segIn, segOut);
+                    } else {
+                        MKLNative.vsSin(n, segIn, segOut);
+                    }
+                    MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            }
         }
         for (int i = 0; i < n; i++) out[i] = (float) Math.sin(in[i]);
     }
@@ -540,13 +721,31 @@ public final class MklMath {
         if (in == null || out == null || count <= 0) return;
         int n = Math.min(count, Math.min(in.length, out.length));
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
-                MKLNative.vsCos(n, segIn, segOut);
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
-                return;
-            } catch (Throwable ignored) {}
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(in, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0, n);
+                    if (MH_VS_COS_CRITICAL != null) {
+                        MH_VS_COS_CRITICAL.invokeExact(n, s.floatIn, s.floatOut);
+                    } else {
+                        MKLNative.vsCos(n, s.floatIn, s.floatOut);
+                    }
+                    MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            } else {
+                try (Arena arena = TbbArena.ofConfined()) {
+                    MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
+                    MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    if (MH_VS_COS_CRITICAL != null) {
+                        MH_VS_COS_CRITICAL.invokeExact(n, segIn, segOut);
+                    } else {
+                        MKLNative.vsCos(n, segIn, segOut);
+                    }
+                    MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            }
         }
         for (int i = 0; i < n; i++) out[i] = (float) Math.cos(in[i]);
     }
@@ -555,13 +754,31 @@ public final class MklMath {
         if (in == null || out == null || count <= 0) return;
         int n = Math.min(count, Math.min(in.length, out.length));
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
-                MKLNative.vsSqrt(n, segIn, segOut);
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
-                return;
-            } catch (Throwable ignored) {}
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(in, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0, n);
+                    if (MH_VS_SQRT_CRITICAL != null) {
+                        MH_VS_SQRT_CRITICAL.invokeExact(n, s.floatIn, s.floatOut);
+                    } else {
+                        MKLNative.vsSqrt(n, s.floatIn, s.floatOut);
+                    }
+                    MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            } else {
+                try (Arena arena = TbbArena.ofConfined()) {
+                    MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
+                    MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    if (MH_VS_SQRT_CRITICAL != null) {
+                        MH_VS_SQRT_CRITICAL.invokeExact(n, segIn, segOut);
+                    } else {
+                        MKLNative.vsSqrt(n, segIn, segOut);
+                    }
+                    MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            }
         }
         for (int i = 0; i < n; i++) out[i] = (float) Math.sqrt(in[i]);
     }
@@ -570,13 +787,31 @@ public final class MklMath {
         if (in == null || out == null || count <= 0) return;
         int n = Math.min(count, Math.min(in.length, out.length));
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
-                MKLNative.vsInvSqrt(n, segIn, segOut);
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
-                return;
-            } catch (Throwable ignored) {}
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(in, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0, n);
+                    if (MH_VS_INVSQRT_CRITICAL != null) {
+                        MH_VS_INVSQRT_CRITICAL.invokeExact(n, s.floatIn, s.floatOut);
+                    } else {
+                        MKLNative.vsInvSqrt(n, s.floatIn, s.floatOut);
+                    }
+                    MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            } else {
+                try (Arena arena = TbbArena.ofConfined()) {
+                    MemorySegment segIn = arena.allocateFrom(ValueLayout.JAVA_FLOAT, in);
+                    MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    if (MH_VS_INVSQRT_CRITICAL != null) {
+                        MH_VS_INVSQRT_CRITICAL.invokeExact(n, segIn, segOut);
+                    } else {
+                        MKLNative.vsInvSqrt(n, segIn, segOut);
+                    }
+                    MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {}
+            }
         }
         for (int i = 0; i < n; i++) out[i] = 1.0f / (float) Math.sqrt(in[i]);
     }
@@ -589,22 +824,34 @@ public final class MklMath {
         if (a == null || b == null || c == null || a.length < 16 || b.length < 16 || c.length < 16) return;
 
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segA = arena.allocateFrom(ValueLayout.JAVA_FLOAT, a);
-                MemorySegment segB = arena.allocateFrom(ValueLayout.JAVA_FLOAT, b);
-                MemorySegment segC = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(a, 0, s.matA, ValueLayout.JAVA_FLOAT, 0, 16);
+                MemorySegment.copy(b, 0, s.matB, ValueLayout.JAVA_FLOAT, 0, 16);
 
-                MKLNative.cblas_sgemm(
-                    CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
-                    4, 4, 4,
-                    1.0f,
-                    segA, 4,
-                    segB, 4,
-                    0.0f,
-                    segC, 4
-                );
+                if (MH_SGEMM_CRITICAL != null) {
+                    MH_SGEMM_CRITICAL.invokeExact(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                        4, 4, 4,
+                        1.0f,
+                        s.matA, 4,
+                        s.matB, 4,
+                        0.0f,
+                        s.matC, 4
+                    );
+                } else {
+                    MKLNative.cblas_sgemm(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                        4, 4, 4,
+                        1.0f,
+                        s.matA, 4,
+                        s.matB, 4,
+                        0.0f,
+                        s.matC, 4
+                    );
+                }
 
-                MemorySegment.copy(segC, ValueLayout.JAVA_FLOAT, 0, c, 0, 16);
+                MemorySegment.copy(s.matC, ValueLayout.JAVA_FLOAT, 0, c, 0, 16);
                 return;
             } catch (Throwable ignored) {}
         }
@@ -625,22 +872,34 @@ public final class MklMath {
         if (a == null || b == null || c == null || a.length < 9 || b.length < 9 || c.length < 9) return;
 
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segA = arena.allocateFrom(ValueLayout.JAVA_FLOAT, a);
-                MemorySegment segB = arena.allocateFrom(ValueLayout.JAVA_FLOAT, b);
-                MemorySegment segC = arena.allocate(ValueLayout.JAVA_FLOAT, 9);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(a, 0, s.matA, ValueLayout.JAVA_FLOAT, 0, 9);
+                MemorySegment.copy(b, 0, s.matB, ValueLayout.JAVA_FLOAT, 0, 9);
 
-                MKLNative.cblas_sgemm(
-                    CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
-                    3, 3, 3,
-                    1.0f,
-                    segA, 3,
-                    segB, 3,
-                    0.0f,
-                    segC, 3
-                );
+                if (MH_SGEMM_CRITICAL != null) {
+                    MH_SGEMM_CRITICAL.invokeExact(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                        3, 3, 3,
+                        1.0f,
+                        s.matA, 3,
+                        s.matB, 3,
+                        0.0f,
+                        s.matC, 3
+                    );
+                } else {
+                    MKLNative.cblas_sgemm(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                        3, 3, 3,
+                        1.0f,
+                        s.matA, 3,
+                        s.matB, 3,
+                        0.0f,
+                        s.matC, 3
+                    );
+                }
 
-                MemorySegment.copy(segC, ValueLayout.JAVA_FLOAT, 0, c, 0, 9);
+                MemorySegment.copy(s.matC, ValueLayout.JAVA_FLOAT, 0, c, 0, 9);
                 return;
             } catch (Throwable ignored) {}
         }
@@ -664,22 +923,34 @@ public final class MklMath {
         if (m == null || v == null || out == null || m.length < 16 || v.length < 4 || out.length < 4) return;
 
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segM = arena.allocateFrom(ValueLayout.JAVA_FLOAT, m);
-                MemorySegment segV = arena.allocateFrom(ValueLayout.JAVA_FLOAT, v);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, 4);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(m, 0, s.matA, ValueLayout.JAVA_FLOAT, 0, 16);
+                MemorySegment.copy(v, 0, s.vecA, ValueLayout.JAVA_FLOAT, 0, 4);
 
-                MKLNative.cblas_sgemv(
-                    CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
-                    4, 4,
-                    1.0f,
-                    segM, 4,
-                    segV, 1,
-                    0.0f,
-                    segOut, 1
-                );
+                if (MH_SGEMV_CRITICAL != null) {
+                    MH_SGEMV_CRITICAL.invokeExact(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
+                        4, 4,
+                        1.0f,
+                        s.matA, 4,
+                        s.vecA, 1,
+                        0.0f,
+                        s.vecOut, 1
+                    );
+                } else {
+                    MKLNative.cblas_sgemv(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
+                        4, 4,
+                        1.0f,
+                        s.matA, 4,
+                        s.vecA, 1,
+                        0.0f,
+                        s.vecOut, 1
+                    );
+                }
 
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, 4);
+                MemorySegment.copy(s.vecOut, ValueLayout.JAVA_FLOAT, 0, out, 0, 4);
                 return;
             } catch (Throwable ignored) {}
         }
@@ -694,22 +965,34 @@ public final class MklMath {
         if (m == null || v == null || out == null || m.length < 9 || v.length < 3 || out.length < 3) return;
 
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segM = arena.allocateFrom(ValueLayout.JAVA_FLOAT, m);
-                MemorySegment segV = arena.allocateFrom(ValueLayout.JAVA_FLOAT, v);
-                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, 3);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(m, 0, s.matA, ValueLayout.JAVA_FLOAT, 0, 9);
+                MemorySegment.copy(v, 0, s.vecA, ValueLayout.JAVA_FLOAT, 0, 3);
 
-                MKLNative.cblas_sgemv(
-                    CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
-                    3, 3,
-                    1.0f,
-                    segM, 3,
-                    segV, 1,
-                    0.0f,
-                    segOut, 1
-                );
+                if (MH_SGEMV_CRITICAL != null) {
+                    MH_SGEMV_CRITICAL.invokeExact(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
+                        3, 3,
+                        1.0f,
+                        s.matA, 3,
+                        s.vecA, 1,
+                        0.0f,
+                        s.vecOut, 1
+                    );
+                } else {
+                    MKLNative.cblas_sgemv(
+                        CBLAS_ROW_MAJOR, CBLAS_NO_TRANS,
+                        3, 3,
+                        1.0f,
+                        s.matA, 3,
+                        s.vecA, 1,
+                        0.0f,
+                        s.vecOut, 1
+                    );
+                }
 
-                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0, out, 0, 3);
+                MemorySegment.copy(s.vecOut, ValueLayout.JAVA_FLOAT, 0, out, 0, 3);
                 return;
             } catch (Throwable ignored) {}
         }
@@ -753,10 +1036,15 @@ public final class MklMath {
     public static float dot3(float[] a, float[] b) {
         if (a == null || b == null || a.length < 3 || b.length < 3) return 0f;
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segA = arena.allocateFrom(ValueLayout.JAVA_FLOAT, a);
-                MemorySegment segB = arena.allocateFrom(ValueLayout.JAVA_FLOAT, b);
-                return MKLNative.cblas_sdot(3, segA, 1, segB, 1);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(a, 0, s.vecA, ValueLayout.JAVA_FLOAT, 0, 3);
+                MemorySegment.copy(b, 0, s.vecB, ValueLayout.JAVA_FLOAT, 0, 3);
+                if (MH_SDOT_CRITICAL != null) {
+                    return (float) MH_SDOT_CRITICAL.invokeExact(3, s.vecA, 1, s.vecB, 1);
+                } else {
+                    return MKLNative.cblas_sdot(3, s.vecA, 1, s.vecB, 1);
+                }
             } catch (Throwable ignored) {}
         }
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -765,10 +1053,15 @@ public final class MklMath {
     public static float dot4(float[] a, float[] b) {
         if (a == null || b == null || a.length < 4 || b.length < 4) return 0f;
         if (MklLoader.isLoaded()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segA = arena.allocateFrom(ValueLayout.JAVA_FLOAT, a);
-                MemorySegment segB = arena.allocateFrom(ValueLayout.JAVA_FLOAT, b);
-                return MKLNative.cblas_sdot(4, segA, 1, segB, 1);
+            try {
+                ThreadScratch s = SCRATCH.get();
+                MemorySegment.copy(a, 0, s.vecA, ValueLayout.JAVA_FLOAT, 0, 4);
+                MemorySegment.copy(b, 0, s.vecB, ValueLayout.JAVA_FLOAT, 0, 4);
+                if (MH_SDOT_CRITICAL != null) {
+                    return (float) MH_SDOT_CRITICAL.invokeExact(4, s.vecA, 1, s.vecB, 1);
+                } else {
+                    return MKLNative.cblas_sdot(4, s.vecA, 1, s.vecB, 1);
+                }
             } catch (Throwable ignored) {}
         }
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];

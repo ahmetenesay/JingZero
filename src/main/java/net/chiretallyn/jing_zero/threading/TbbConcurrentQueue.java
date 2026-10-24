@@ -7,6 +7,7 @@ import net.chiretallyn.tbb.TbbLoader;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.Cleaner;
 import java.util.AbstractQueue;
 import java.util.Iterator;
@@ -53,6 +54,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
 
         long id = idGen.getAndIncrement();
         elementRegistry.put(id, e);
+        VarHandle.releaseFence();
         try {
             TBBNative.tbb_concurrent_queue_push(handle, MemorySegment.ofAddress(id));
             return true;
@@ -71,6 +73,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment outItem = arena.allocate(ValueLayout.ADDRESS);
             if (TBBNative.tbb_concurrent_queue_try_pop(handle, outItem) != 0) {
+                VarHandle.acquireFence();
                 MemorySegment seg = outItem.get(ValueLayout.ADDRESS, 0);
                 if (seg != null && !seg.equals(MemorySegment.NULL)) {
                     return elementRegistry.remove(seg.address());
@@ -174,6 +177,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
             if (item == null || handle == null || handle.equals(MemorySegment.NULL) || closed.get()) return false;
             long id = idGen.getAndIncrement();
             registry.put(id, item);
+            VarHandle.releaseFence();
             if (TBBNative.tbb_concurrent_bounded_queue_try_push(handle, MemorySegment.ofAddress(id)) != 0) {
                 return true;
             }
@@ -186,6 +190,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment outItem = arena.allocate(ValueLayout.ADDRESS);
                 if (TBBNative.tbb_concurrent_bounded_queue_try_pop(handle, outItem) != 0) {
+                    VarHandle.acquireFence();
                     MemorySegment seg = outItem.get(ValueLayout.ADDRESS, 0);
                     if (seg != null && !seg.equals(MemorySegment.NULL)) {
                         return registry.remove(seg.address());

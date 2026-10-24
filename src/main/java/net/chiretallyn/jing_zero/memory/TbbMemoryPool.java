@@ -10,6 +10,9 @@ import java.lang.foreign.SegmentAllocator;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.ref.Cleaner;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Hardware-Accelerated Intel oneTBB {@code tbb::memory_pool} and {@code tbb::fixed_pool} Engine.
@@ -85,10 +88,17 @@ public final class TbbMemoryPool implements SegmentAllocator, AutoCloseable {
 
     private volatile long poolHandle;
     private final long fixedBufferAddress;
+    private final long fixedCapacity;
+    private final Cleaner.Cleanable cleanable;
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    private TbbMemoryPool(long poolHandle, long fixedBufferAddress) {
+    private TbbMemoryPool(long poolHandle, long fixedBufferAddress, long fixedCapacity) {
         this.poolHandle = poolHandle;
         this.fixedBufferAddress = fixedBufferAddress;
+        this.fixedCapacity = fixedCapacity;
+        this.cleanable = (poolHandle != 0L || fixedBufferAddress != 0L)
+                ? VulkanVramCleaner.getCleaner().register(this, new PoolCleanupAction(poolHandle, fixedBufferAddress, fixedCapacity))
+                : null;
     }
 
     /**
@@ -99,7 +109,7 @@ public final class TbbMemoryPool implements SegmentAllocator, AutoCloseable {
         if (handle.equals(MemorySegment.NULL)) {
             throw new OutOfMemoryError("[TbbMemoryPool] Failed to create tbb_memory_pool");
         }
-        return new TbbMemoryPool(handle.address(), 0L);
+        return new TbbMemoryPool(handle.address(), 0L, 0L);
     }
 
     /**
@@ -118,7 +128,8 @@ public final class TbbMemoryPool implements SegmentAllocator, AutoCloseable {
             TbbAllocator.alignedFreeRaw(backingAddr);
             throw new OutOfMemoryError("[TbbMemoryPool] Failed to create tbb_fixed_pool");
         }
-        return new TbbMemoryPool(handle.address(), backingAddr);
+        VulkanVramCleaner.onOffHeapAllocated(capacityBytes);
+        return new TbbMemoryPool(handle.address(), backingAddr, capacityBytes);
     }
 
     public long handle() {
@@ -224,14 +235,46 @@ public final class TbbMemoryPool implements SegmentAllocator, AutoCloseable {
 
     @Override
     public synchronized void close() {
-        long h = this.poolHandle;
-        if (h != 0L) {
+        if (closed.compareAndSet(false, true)) {
             this.poolHandle = 0L;
-            try {
-                TBBNative.tbb_memory_pool_destroy(MemorySegment.ofAddress(h));
-            } catch (Throwable ignored) {}
-            if (fixedBufferAddress != 0L) {
-                TbbAllocator.alignedFreeRaw(fixedBufferAddress);
+            if (cleanable != null) {
+                cleanable.clean();
+            } else {
+                if (fixedBufferAddress != 0L && fixedCapacity > 0L) {
+                    TbbAllocator.alignedFreeRaw(fixedBufferAddress);
+                    VulkanVramCleaner.onOffHeapFreed(fixedCapacity);
+                }
+            }
+        }
+    }
+
+    private static final class PoolCleanupAction implements Runnable {
+        private final AtomicLong poolHandle;
+        private final AtomicLong fixedBufferAddress;
+        private final long fixedCapacity;
+
+        PoolCleanupAction(long poolHandle, long fixedBufferAddress, long fixedCapacity) {
+            this.poolHandle = new AtomicLong(poolHandle);
+            this.fixedBufferAddress = new AtomicLong(fixedBufferAddress);
+            this.fixedCapacity = fixedCapacity;
+        }
+
+        @Override
+        public void run() {
+            long h = poolHandle.getAndSet(0L);
+            if (h != 0L) {
+                try {
+                    TBBNative.tbb_memory_pool_destroy(MemorySegment.ofAddress(h));
+                } catch (Throwable ignored) {}
+            }
+            long addr = fixedBufferAddress.getAndSet(0L);
+            if (addr != 0L) {
+                try {
+                    TbbAllocator.alignedFreeRaw(addr);
+                } catch (Throwable ignored) {}
+                if (fixedCapacity > 0L) {
+                    VulkanVramCleaner.onOffHeapFreed(fixedCapacity);
+                }
             }
         }
     }

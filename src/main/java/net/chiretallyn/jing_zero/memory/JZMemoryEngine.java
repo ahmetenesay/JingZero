@@ -42,7 +42,6 @@ public final class JZMemoryEngine {
 
     private static final VarHandle VH_BUFFER_ADDRESS;
     private static final ByteOrder NATIVE_ORDER = ByteOrder.nativeOrder();
-    private static final Cleaner TBB_CLEANER = Cleaner.create();
     private static final AtomicLong FRAME_COUNTER = new AtomicLong();
 
     private static volatile boolean initialized = false;
@@ -232,7 +231,7 @@ public final class JZMemoryEngine {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_malloc failed for " + capacity + " bytes");
         }
         ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
-        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        VulkanVramCleaner.registerOffHeap(buf, ptr, capacity);
         return buf;
     }
 
@@ -250,7 +249,7 @@ public final class JZMemoryEngine {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_calloc failed for " + capacity + " bytes");
         }
         ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
-        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        VulkanVramCleaner.registerOffHeap(buf, ptr, capacity);
         return buf;
     }
 
@@ -282,7 +281,7 @@ public final class JZMemoryEngine {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_aligned_malloc failed for " + capacity + " bytes");
         }
         ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
-        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        VulkanVramCleaner.registerOffHeap(buf, ptr, capacity);
         return buf;
     }
 
@@ -299,7 +298,9 @@ public final class JZMemoryEngine {
         if (ptr == 0L) {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc tbb_cache_aligned_allocate failed for " + capacity + " bytes");
         }
-        return wrapAddressAsByteBuffer(ptr, capacity);
+        ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
+        VulkanVramCleaner.registerOffHeap(buf, ptr, capacity);
+        return buf;
     }
 
     /**
@@ -359,7 +360,10 @@ public final class JZMemoryEngine {
                     long copyBytes = Math.min(oldCap, newCapacity);
                     copyMemory(oldPtr, newPtr, copyBytes);
                     JvmNativeTbbHook.onCNativeFree(oldPtr);
+                    VulkanVramCleaner.deregisterForRealloc(oldPtr, oldCap);
                 }
+            } else {
+                VulkanVramCleaner.deregisterForRealloc(oldPtr, oldCap);
             }
         }
 
@@ -368,7 +372,7 @@ public final class JZMemoryEngine {
                     + oldCap + " to " + newCapacity + " bytes");
         }
         ByteBuffer newBuf = wrapAddressAsByteBuffer(newPtr, newCapacity);
-        TBB_CLEANER.register(newBuf, new FreeAction(newPtr));
+        VulkanVramCleaner.registerOffHeap(newBuf, newPtr, newCapacity);
         return newBuf;
     }
 
@@ -395,8 +399,10 @@ public final class JZMemoryEngine {
         if (buffer == null) return;
         long ptr = getBufferAddress(buffer);
         if (ptr != 0L) {
-            if (!JvmNativeTbbHook.freeTracked(ptr)) {
-                JvmNativeTbbHook.onCNativeFree(ptr);
+            if (!VulkanVramCleaner.freeOffHeap(ptr)) {
+                if (!JvmNativeTbbHook.freeTracked(ptr)) {
+                    JvmNativeTbbHook.onCNativeFree(ptr);
+                }
             }
         }
     }

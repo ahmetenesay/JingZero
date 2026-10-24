@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.ui.upqual2d;
 import net.chiretallyn.jing_zero.font.AdvancedTextShaper;
 import net.chiretallyn.jing_zero.font.SkiaFontSystem;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
 import net.chiretallyn.jing_zero.vulkan.Vulkan2DRenderer;
 import net.chiretallyn.skia.Skia;
 import net.chiretallyn.skia.SkiaCanvas;
@@ -99,6 +100,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
     private float velocityY = 0;
 
     // Thread-safe 3D in-world sign distance tracking
+    public static final ScopedValue<Double> SCOPED_SIGN_DISTANCE = ScopedValue.newInstance();
     private static final ThreadLocal<Double> CURRENT_SIGN_DISTANCE = ThreadLocal.withInitial(() -> 0.0);
 
     // Root off-heap Skia surface & canvas for 2D UI composition
@@ -520,7 +522,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
     }
 
     public double getCurrentSignDistance() {
-        return CURRENT_SIGN_DISTANCE.get();
+        return SCOPED_SIGN_DISTANCE.isBound() ? SCOPED_SIGN_DISTANCE.get() : CURRENT_SIGN_DISTANCE.get();
     }
 
     /**
@@ -615,9 +617,11 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         if (historyBuffer.equals(MemorySegment.NULL) || historyWidth != width || historyHeight != height) {
             if (historyArena != null) {
                 historyArena.close();
+                VulkanVramCleaner.onOffHeapFreed((long) historyWidth * historyHeight * 4L);
             }
             historyArena = TbbArena.ofShared();
             historyBuffer = historyArena.allocate(byteSize, 64L);
+            VulkanVramCleaner.onOffHeapAllocated(byteSize);
             historyWidth = width;
             historyHeight = height;
         }
@@ -646,6 +650,8 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         }
         if (historyArena != null) {
             historyArena.close();
+            VulkanVramCleaner.onOffHeapFreed((long) historyWidth * historyHeight * 4L);
+            historyArena = null;
         }
         engineArena.close();
     }

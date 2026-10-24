@@ -81,6 +81,7 @@ minecraft {
                     '-XX:+UseShenandoahGC',
                     '-XX:ShenandoahGCMode=generational',
                     '-XX:ShenandoahGCHeuristics=adaptive',
+                    '-XX:+ExplicitGCInvokesConcurrent',
 
                     // Metaspace & Class Data for 4.5M lines / 8.6K classes (Intel oneAPI, Vulkan, Skia)
                     '-XX:CompressedClassSpaceSize=2G',

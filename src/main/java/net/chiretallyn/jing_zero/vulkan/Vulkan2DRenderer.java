@@ -264,23 +264,45 @@ public final class Vulkan2DRenderer {
 
     public synchronized void destroyBuffer() {
         if (!device.equals(MemorySegment.NULL)) {
-            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-            if (!mappedSegment.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, stagingMemory);
-                mappedSegment = MemorySegment.NULL;
-            }
-            if (!stagingBuffer.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyBuffer(device, stagingBuffer, vkAlloc);
-                stagingBuffer = MemorySegment.NULL;
-            }
-            if (!stagingMemory.equals(MemorySegment.NULL)) {
-                Vulkan.vkFreeMemory(device, stagingMemory, vkAlloc);
-                stagingMemory = MemorySegment.NULL;
-            }
-        }
-        if (bufferCapacity > 0) {
-            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramFreed(bufferCapacity);
+            MemorySegment dev = device;
+            MemorySegment buf = stagingBuffer;
+            MemorySegment mem = stagingMemory;
+            MemorySegment mapped = mappedSegment;
+            long cap = bufferCapacity;
+
+            stagingBuffer = MemorySegment.NULL;
+            stagingMemory = MemorySegment.NULL;
+            mappedSegment = MemorySegment.NULL;
             bufferCapacity = 0;
+
+            Runnable destroyAction = () -> {
+                MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+                if (mapped != null && !mapped.equals(MemorySegment.NULL)) {
+                    try {
+                        Vulkan.vkUnmapMemory(dev, mem);
+                    } catch (Throwable ignored) {}
+                }
+                if (buf != null && !buf.equals(MemorySegment.NULL)) {
+                    try {
+                        Vulkan.vkDestroyBuffer(dev, buf, vkAlloc);
+                    } catch (Throwable ignored) {}
+                }
+                if (mem != null && !mem.equals(MemorySegment.NULL)) {
+                    try {
+                        Vulkan.vkFreeMemory(dev, mem, vkAlloc);
+                    } catch (Throwable ignored) {}
+                }
+                if (cap > 0) {
+                    net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramFreed(cap);
+                }
+            };
+
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                ctx.enqueueDeferredDestruction(destroyAction);
+            } else {
+                destroyAction.run();
+            }
         }
     }
 

@@ -51,7 +51,15 @@ public class FontRouter {
     public static final ResourceLocation JING_COMIC_RELIEF = JZ_MAIN;
     public static final ResourceLocation JING_ALT = JZ_MAIN;
 
+    public static final ScopedValue<Boolean> SCOPED_IS_RENDERING_SIGN = ScopedValue.newInstance();
+    public static final ScopedValue<Boolean> SCOPED_IS_RESOLVING_FALLBACK = ScopedValue.newInstance();
+    public static final ScopedValue<FontContext> SCOPED_FONT_CONTEXT = ScopedValue.newInstance();
+
     public static final ThreadLocal<Boolean> IS_RENDERING_SIGN = ThreadLocal.withInitial(() -> false);
+
+    public static boolean isRenderingSign() {
+        return SCOPED_IS_RENDERING_SIGN.isBound() ? SCOPED_IS_RENDERING_SIGN.get() : IS_RENDERING_SIGN.get();
+    }
 
     private static final ThreadLocal<Deque<FontContext>> CONTEXT_STACK = ThreadLocal.withInitial(ArrayDeque::new);
 
@@ -69,6 +77,9 @@ public class FontRouter {
     }
 
     public static FontContext getCurrentContext() {
+        if (SCOPED_FONT_CONTEXT.isBound()) {
+            return SCOPED_FONT_CONTEXT.get();
+        }
         Deque<FontContext> stack = CONTEXT_STACK.get();
         return stack.isEmpty() ? null : stack.peek();
     }
@@ -86,7 +97,7 @@ public class FontRouter {
     private static final ThreadLocal<Boolean> IS_RESOLVING_FALLBACK = ThreadLocal.withInitial(() -> false);
 
     public static boolean isResolvingFallback() {
-        return IS_RESOLVING_FALLBACK.get();
+        return SCOPED_IS_RESOLVING_FALLBACK.isBound() ? SCOPED_IS_RESOLVING_FALLBACK.get() : IS_RESOLVING_FALLBACK.get();
     }
 
     public static void setResolvingFallback(boolean val) {

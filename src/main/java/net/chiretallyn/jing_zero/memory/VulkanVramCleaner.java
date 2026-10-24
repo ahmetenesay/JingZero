@@ -9,6 +9,8 @@ import org.apache.logging.log4j.Logger;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.lang.ref.Cleaner;
 import java.nio.ByteBuffer;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -48,10 +50,21 @@ public final class VulkanVramCleaner {
     private static final AtomicLong TOTAL_OFFHEAP_BYTES = new AtomicLong(0L);
     private static final AtomicInteger ACTIVE_OFFHEAP_ALLOCATIONS = new AtomicInteger(0);
 
-    // Adaptive Pressure Thresholds
-    private static final long VRAM_PRESSURE_THRESHOLD_BYTES = 2500L * 1024L * 1024L; // 2.5 GB
-    private static final long OFFHEAP_PRESSURE_THRESHOLD_BYTES = 3500L * 1024L * 1024L; // 3.5 GB
+    // Adaptive Emergency Pressure Thresholds (Option 2 Fallback: >90% heap or >3.5 GB off-heap or >2.5 GB VRAM)
+    private static final long VRAM_PRESSURE_THRESHOLD_BYTES = (long) (2.5 * 1024 * 1024 * 1024); // 2.5 GB
+    private static final long OFFHEAP_PRESSURE_THRESHOLD_BYTES = (long) (3.5 * 1024 * 1024 * 1024); // 3.5 GB
     private static volatile long lastGcSuggestionTime = 0L;
+    private static final VarHandle VH_LAST_GC_TIME;
+    static {
+        try {
+            VH_LAST_GC_TIME = MethodHandles.lookup().findStaticVarHandle(VulkanVramCleaner.class, "lastGcSuggestionTime", long.class);
+        } catch (ReflectiveOperationException e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    // Active off-heap Cleaner cleanup actions mapped by native address
+    private static final java.util.concurrent.ConcurrentHashMap<Long, OffHeapCleanupAction> ACTIVE_OFFHEAP_ACTIONS = new java.util.concurrent.ConcurrentHashMap<>();
 
     // =========================================================================
     // On-Heap Ghost Carrier Classes
@@ -62,11 +75,20 @@ public final class VulkanVramCleaner {
      * When collected by Shenandoah GC, handles are freed via the frames-in-flight deferred destruction ring.
      */
     public static final class VulkanBufferCarrier implements AutoCloseable {
+        private static final VarHandle VH_CLOSED;
+        static {
+            try {
+                VH_CLOSED = MethodHandles.lookup().findVarHandle(VulkanBufferCarrier.class, "closed", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         private final MemorySegment device;
         private final long bufferHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
@@ -86,24 +108,26 @@ public final class VulkanVramCleaner {
         public long sizeBytes() { return sizeBytes; }
 
         public void copyFrom(MemorySegment src, long bytes) {
-            if (device == null || device.equals(MemorySegment.NULL) || memoryHandle == 0L || bytes <= 0L) return;
+            if (isClosed() || device == null || device.equals(MemorySegment.NULL) || memoryHandle == 0L || bytes <= 0L) return;
+            long copyLen = Math.min(bytes, sizeBytes);
             try (Arena arena = TbbArena.ofConfined()) {
                 MemorySegment ppData = arena.allocate(Vulkan.C_POINTER);
-                int res = Vulkan.vkMapMemory(device, MemorySegment.ofAddress(memoryHandle), 0L, bytes, 0, ppData);
+                int res = Vulkan.vkMapMemory(device, MemorySegment.ofAddress(memoryHandle), 0L, copyLen, 0, ppData);
                 if (res == Vulkan.VK_SUCCESS()) {
                     long mappedAddr = ppData.get(ValueLayout.JAVA_LONG, 0);
-                    MemorySegment mappedSeg = MemorySegment.ofAddress(mappedAddr).reinterpret(bytes);
-                    MemorySegment.copy(src, 0L, mappedSeg, 0L, Math.min(bytes, sizeBytes));
+                    MemorySegment mappedSeg = MemorySegment.ofAddress(mappedAddr).reinterpret(copyLen);
+                    MemorySegment.copy(src, 0L, mappedSeg, 0L, copyLen);
                     Vulkan.vkUnmapMemory(device, MemorySegment.ofAddress(memoryHandle));
                 }
             }
         }
 
-        public boolean isClosed() { return closed.get(); }
+        public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
 
         @Override
         public void close() {
-            if (closed.compareAndSet(false, true)) {
+            if (VH_CLOSED.compareAndSet(this, 0, 1)) {
+                VarHandle.releaseFence();
                 Cleaner.Cleanable c = this.cleanable;
                 if (c != null) {
                     c.clean();
@@ -116,12 +140,21 @@ public final class VulkanVramCleaner {
      * On-heap carrier wrapping native Vulkan VkImage, VkImageView, and VkDeviceMemory handles.
      */
     public static final class VulkanImageCarrier implements AutoCloseable {
+        private static final VarHandle VH_CLOSED;
+        static {
+            try {
+                VH_CLOSED = MethodHandles.lookup().findVarHandle(VulkanImageCarrier.class, "closed", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         private final MemorySegment device;
         private final long imageHandle;
         private final long imageViewHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanImageCarrier(MemorySegment device, long imageHandle, long imageViewHandle, long memoryHandle, long sizeBytes) {
@@ -141,11 +174,12 @@ public final class VulkanVramCleaner {
         public long imageViewHandle() { return imageViewHandle; }
         public long memoryHandle() { return memoryHandle; }
         public long sizeBytes() { return sizeBytes; }
-        public boolean isClosed() { return closed.get(); }
+        public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
 
         @Override
         public void close() {
-            if (closed.compareAndSet(false, true)) {
+            if (VH_CLOSED.compareAndSet(this, 0, 1)) {
+                VarHandle.releaseFence();
                 Cleaner.Cleanable c = this.cleanable;
                 if (c != null) {
                     c.clean();
@@ -158,10 +192,19 @@ public final class VulkanVramCleaner {
      * On-heap carrier wrapping a generic off-heap native memory allocation.
      */
     public static final class OffHeapCarrier implements AutoCloseable {
+        private static final VarHandle VH_CLOSED;
+        static {
+            try {
+                VH_CLOSED = MethodHandles.lookup().findVarHandle(OffHeapCarrier.class, "closed", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
         private final long address;
         private final long sizeBytes;
         private final MemorySegment segment;
-        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         OffHeapCarrier(long address, long sizeBytes) {
@@ -183,15 +226,17 @@ public final class VulkanVramCleaner {
         }
 
         public void copyFrom(MemorySegment src, long bytes) {
-            if (address == 0L || src == null || bytes <= 0L) return;
-            MemorySegment.copy(src, 0L, segment, 0L, Math.min(bytes, sizeBytes));
+            if (isClosed() || address == 0L || src == null || bytes <= 0L) return;
+            long copyLen = Math.min(bytes, sizeBytes);
+            MemorySegment.copy(src, 0L, segment, 0L, copyLen);
         }
 
-        public boolean isClosed() { return closed.get(); }
+        public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
 
         @Override
         public void close() {
-            if (closed.compareAndSet(false, true)) {
+            if (VH_CLOSED.compareAndSet(this, 0, 1)) {
+                VarHandle.releaseFence();
                 Cleaner.Cleanable c = this.cleanable;
                 if (c != null) {
                     c.clean();
@@ -319,7 +364,39 @@ public final class VulkanVramCleaner {
         ACTIVE_OFFHEAP_ALLOCATIONS.incrementAndGet();
         checkOffHeapPressure();
 
-        return VRAM_CLEANER.register(owner, new OffHeapCleanupAction(nativeAddress, sizeBytes));
+        OffHeapCleanupAction action = new OffHeapCleanupAction(nativeAddress, sizeBytes);
+        ACTIVE_OFFHEAP_ACTIONS.put(nativeAddress, action);
+        return VRAM_CLEANER.register(owner, action);
+    }
+
+    /**
+     * Explicitly frees an off-heap native address, immediately triggering its Cleaner action
+     * to safely deregister it from Shenandoah GC and update atomic tracking.
+     *
+     * @return true if an active Cleaner registration was found and cleaned; false otherwise
+     */
+    public static boolean freeOffHeap(long nativeAddress) {
+        if (nativeAddress == 0L) return true;
+        OffHeapCleanupAction action = ACTIVE_OFFHEAP_ACTIONS.remove(nativeAddress);
+        if (action != null) {
+            action.run();
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Invalidates an existing off-heap Cleaner registration during reallocation so the old
+     * address won't be freed when the previous wrapper object is garbage collected.
+     */
+    public static void deregisterForRealloc(long oldAddress, long oldSizeBytes) {
+        if (oldAddress == 0L) return;
+        OffHeapCleanupAction action = ACTIVE_OFFHEAP_ACTIONS.remove(oldAddress);
+        if (action != null) {
+            action.invalidate();
+            TOTAL_OFFHEAP_BYTES.addAndGet(-action.sizeBytes());
+            ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
+        }
     }
 
     /**
@@ -365,29 +442,41 @@ public final class VulkanVramCleaner {
 
     public static void checkVramPressure() {
         long current = TOTAL_ALLOCATED_VRAM.get();
-        if (current > VRAM_PRESSURE_THRESHOLD_BYTES) {
-            triggerPacingGc("High VRAM usage", current, VRAM_PRESSURE_THRESHOLD_BYTES);
+        long usedHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        long maxHeap = Runtime.getRuntime().maxMemory();
+        boolean heapPressure = maxHeap > 0 && usedHeap > (long) (maxHeap * 0.90);
+        if (heapPressure) {
+            triggerEmergencyGc("Critical Heap usage (>90%)", usedHeap, (long) (maxHeap * 0.90));
+        } else if (current > VRAM_PRESSURE_THRESHOLD_BYTES) {
+            triggerEmergencyGc("Critical VRAM usage", current, VRAM_PRESSURE_THRESHOLD_BYTES);
         }
     }
 
     public static void checkOffHeapPressure() {
         long current = TOTAL_OFFHEAP_BYTES.get();
-        if (current > OFFHEAP_PRESSURE_THRESHOLD_BYTES) {
-            triggerPacingGc("High off-heap usage", current, OFFHEAP_PRESSURE_THRESHOLD_BYTES);
+        long usedHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+        long maxHeap = Runtime.getRuntime().maxMemory();
+        boolean heapPressure = maxHeap > 0 && usedHeap > (long) (maxHeap * 0.90);
+        if (heapPressure) {
+            triggerEmergencyGc("Critical Heap usage (>90%)", usedHeap, (long) (maxHeap * 0.90));
+        } else if (current > OFFHEAP_PRESSURE_THRESHOLD_BYTES) {
+            triggerEmergencyGc("Critical off-heap usage", current, OFFHEAP_PRESSURE_THRESHOLD_BYTES);
         }
     }
 
-    private static void triggerPacingGc(String reason, long currentBytes, long threshold) {
+    private static void triggerEmergencyGc(String reason, long currentBytes, long threshold) {
         long now = System.currentTimeMillis();
-        if (now - lastGcSuggestionTime > 4000L) {
-            lastGcSuggestionTime = now;
-            LOGGER.info("[VulkanVramCleaner] {} detected ({} MB). Pacing Generational Shenandoah GC concurrent sweep...",
-                    reason, currentBytes / (1024 * 1024));
-            System.gc();
-            JZMemoryEngine.trimCaches(false);
-        }
-        if (currentBytes > (long) (threshold * 1.5)) {
-            Thread.yield();
+        // Option 1 (Primary): Generational Shenandoah sweeps on-heap ghost carriers naturally during young-gen cycles.
+        // Option 2 (Fallback): Explicit GC is invoked only as an emergency brake under extreme pressure (>90% heap, >3.5 GB off-heap, >2.5 GB VRAM)
+        // throttled to at most once per 30 seconds under -XX:+ExplicitGCInvokesConcurrent.
+        long last = (long) VH_LAST_GC_TIME.getOpaque();
+        if (now - last > 30_000L) {
+            if (VH_LAST_GC_TIME.compareAndSet(last, now)) {
+                LOGGER.warn("[VulkanVramCleaner] {} detected ({} MB > {} MB). Emergency GC invoked...",
+                        reason, currentBytes / (1024 * 1024), threshold / (1024 * 1024));
+                System.gc();
+                JZMemoryEngine.trimCaches(true);
+            }
         }
     }
 
@@ -515,19 +604,48 @@ public final class VulkanVramCleaner {
         }
     }
 
-    private record OffHeapCleanupAction(long nativeAddress, long sizeBytes) implements Runnable {
+    private static final class OffHeapCleanupAction implements Runnable {
+        private static final VarHandle VH_NATIVE_ADDRESS;
+        static {
+            try {
+                VH_NATIVE_ADDRESS = MethodHandles.lookup().findVarHandle(OffHeapCleanupAction.class, "nativeAddress", long.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
+        private volatile long nativeAddress;
+        private final long sizeBytes;
+
+        OffHeapCleanupAction(long nativeAddress, long sizeBytes) {
+            this.nativeAddress = nativeAddress;
+            this.sizeBytes = sizeBytes;
+        }
+
+        void invalidate() {
+            VH_NATIVE_ADDRESS.setOpaque(this, 0L);
+            VarHandle.releaseFence();
+        }
+
+        long sizeBytes() {
+            return sizeBytes;
+        }
+
         @Override
         public void run() {
-            try {
-                if (nativeAddress != 0L) {
-                    JZMemoryEngine.freeAddress(nativeAddress);
+            long addr = (long) VH_NATIVE_ADDRESS.getAndSet(this, 0L);
+            if (addr != 0L) {
+                VarHandle.fullFence();
+                ACTIVE_OFFHEAP_ACTIONS.remove(addr, this);
+                try {
+                    JZMemoryEngine.freeAddress(addr);
+                } catch (Throwable t) {
+                    LOGGER.warn("[VulkanVramCleaner] Error releasing off-heap native address 0x{}: {}",
+                            Long.toHexString(addr), t.getMessage());
+                } finally {
+                    TOTAL_OFFHEAP_BYTES.addAndGet(-sizeBytes);
+                    ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
                 }
-            } catch (Throwable t) {
-                LOGGER.warn("[VulkanVramCleaner] Error releasing off-heap native address 0x{}: {}",
-                        Long.toHexString(nativeAddress), t.getMessage());
-            } finally {
-                TOTAL_OFFHEAP_BYTES.addAndGet(-sizeBytes);
-                ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
             }
         }
     }
