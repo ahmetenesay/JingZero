@@ -4,9 +4,9 @@
 package net.chiretallyn.openvino;
 
 /**
- * Main class for adding pre- and post- processing steps to existing {@link Model}
+ * Main class for adding pre- and post-processing steps to existing {@link Model}
  *
- * <p>This is a helper class for writing easy pre- and post- processing operations on {@link Model}
+ * <p>This is a helper class for writing easy pre- and post-processing operations on {@link Model}
  * object assuming that any preprocess operation takes one input and produces one output.
  *
  * <p>For advanced preprocessing scenarios, like combining several functions with multiple

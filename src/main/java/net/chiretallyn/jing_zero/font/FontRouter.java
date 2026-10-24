@@ -38,11 +38,11 @@ public class FontRouter {
         ALT
     }
 
-    public static final ResourceLocation DEFAULT_FONT = new ResourceLocation("minecraft:default");
-    public static final ResourceLocation ALT_FONT = new ResourceLocation("minecraft:alt");
+    public static final ResourceLocation DEFAULT_FONT = ResourceLocation.fromNamespaceAndPath("minecraft", "default");
+    public static final ResourceLocation ALT_FONT = ResourceLocation.fromNamespaceAndPath("minecraft", "alt");
 
     // Unified master font definition (jz_main.json)
-    public static final ResourceLocation JZ_MAIN = new ResourceLocation("jing_zero:jz_main");
+    public static final ResourceLocation JZ_MAIN = ResourceLocation.fromNamespaceAndPath("jing_zero", "jz_main");
     public static final ResourceLocation JING_MAIN = JZ_MAIN;
 
     // Backward-compatibility aliases all mapped to JZ_MAIN
@@ -79,7 +79,7 @@ public class FontRouter {
      * Prevents any missing, control, or unmapped Unicode character from EVER displaying as a tofu box.
      */
     public static final BakedGlyph EMPTY_BAKED_GLYPH = new BakedGlyph(
-        GlyphRenderTypes.createForIntensityTexture(new ResourceLocation("minecraft:empty")),
+        GlyphRenderTypes.createForIntensityTexture(ResourceLocation.fromNamespaceAndPath("minecraft", "empty")),
         0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
     );
 

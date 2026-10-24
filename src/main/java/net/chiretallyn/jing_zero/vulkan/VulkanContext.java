@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.vulkan;
 
 import net.chiretallyn.vulkan.*;
+import net.chiretallyn.vulkan.VulkanLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -55,7 +56,15 @@ public final class VulkanContext {
     private int currentFrame = 0;
     private boolean framebufferResized = false;
 
-    private VulkanContext() {}
+    // Deferred destruction ring per frame slot (MAX_FRAMES_IN_FLIGHT = 2)
+    @SuppressWarnings("unchecked")
+    private final java.util.concurrent.ConcurrentLinkedQueue<Runnable>[] deferredReleaseQueues = new java.util.concurrent.ConcurrentLinkedQueue[MAX_FRAMES_IN_FLIGHT];
+
+    private VulkanContext() {
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            deferredReleaseQueues[i] = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        }
+    }
 
     /**
      * Initializes the full bare-metal Vulkan pipeline on the given window.
@@ -89,12 +98,6 @@ public final class VulkanContext {
 
             // 4.1 Evaluate Vulkan 1.1-1.4 Capability Ladder & Hardware Tiers (Downward-scanning fallback)
             VulkanCapabilityLadder.evaluate(this.physicalDeviceInfo.device());
-
-            // 4.2 Probe Hardware Ray Tracing capabilities (Inline Ray Query vs SBT Pipeline)
-            net.chiretallyn.jing_zero.vulkan.rt.RayTracingPipelineManager.probeCapabilities(
-                    this.physicalDeviceInfo.device(),
-                    this.instance
-            );
 
             // 5. Create Logical Device & Queues
             createLogicalDevice();
@@ -360,6 +363,9 @@ public final class VulkanContext {
             // 1. Wait for previous frame using this slot
             Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), -1L /* UINT64_MAX */);
 
+            // 1.1 Drain deferred destruction actions for this frame slot (fence retired)
+            drainDeferredQueue(currentFrame);
+
             // 2. Acquire Next Image
             int[] imageIndex = new int[]{-1};
             int res = swapchain.acquireNextImage(imageAvailableSemaphores[currentFrame], MemorySegment.NULL, imageIndex);
@@ -453,6 +459,11 @@ public final class VulkanContext {
             Vulkan.vkDeviceWaitIdle(device);
         }
 
+        // Drain all deferred queues after vkDeviceWaitIdle
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            drainDeferredQueue(i);
+        }
+
         MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
 
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
@@ -496,6 +507,121 @@ public final class VulkanContext {
 
         this.initialized = false;
         LOGGER.info("[VulkanContext] Bare-Metal Vulkan pipeline cleanly shut down.");
+    }
+
+    private void drainDeferredQueue(int slot) {
+        java.util.concurrent.ConcurrentLinkedQueue<Runnable> queue = deferredReleaseQueues[slot];
+        if (queue != null) {
+            Runnable action;
+            while ((action = queue.poll()) != null) {
+                try {
+                    action.run();
+                } catch (Throwable t) {
+                    LOGGER.warn("[VulkanContext] Deferred resource destruction error:", t);
+                }
+            }
+        }
+    }
+
+    /**
+     * Enqueues a GPU resource cleanup action to be executed only after the GPU fence retires
+     * for the target frame slot, preventing in-flight use-after-free and device lost errors.
+     */
+    public void enqueueDeferredDestruction(Runnable cleanupAction) {
+        if (!initialized || device.equals(MemorySegment.NULL)) {
+            try {
+                cleanupAction.run();
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanContext] Immediate cleanup error:", t);
+            }
+            return;
+        }
+
+        int targetSlot = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        java.util.concurrent.ConcurrentLinkedQueue<Runnable> queue = deferredReleaseQueues[targetSlot];
+        if (queue != null) {
+            queue.offer(cleanupAction);
+        } else {
+            cleanupAction.run();
+        }
+    }
+
+    public int findMemoryType(int typeFilter, int properties) {
+        if (physicalDeviceInfo == null || physicalDeviceInfo.device() == null) return -1;
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+            Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
+
+            int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
+            MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+
+            for (int i = 0; i < typeCount; i++) {
+                if ((typeFilter & (1 << i)) != 0) {
+                    MemorySegment typeSlice = VkMemoryType.asSlice(memTypes, i);
+                    int flags = VkMemoryType.propertyFlags(typeSlice);
+                    if ((flags & properties) == properties) {
+                        return i;
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier createBufferCarrier(
+            long sizeBytes, int usageFlags, int propertyFlags) {
+        if (!initialized || device.equals(MemorySegment.NULL) || sizeBytes <= 0L) {
+            throw new IllegalStateException("[VulkanContext] Cannot allocate buffer: context not ready or invalid size");
+        }
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment bufInfo = VkBufferCreateInfo.allocate(arena);
+            VkBufferCreateInfo.sType(bufInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
+            VkBufferCreateInfo.pNext(bufInfo, MemorySegment.NULL);
+            VkBufferCreateInfo.flags(bufInfo, 0);
+            VkBufferCreateInfo.size(bufInfo, sizeBytes);
+            VkBufferCreateInfo.usage(bufInfo, usageFlags);
+            VkBufferCreateInfo.sharingMode(bufInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
+            VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 0);
+            VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, MemorySegment.NULL);
+
+            MemorySegment pBuf = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+            int res = Vulkan.vkCreateBuffer(device, bufInfo, vkAlloc, pBuf);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanContext] Failed to create VkBuffer: " + res);
+            }
+            long bufferHandle = pBuf.get(ValueLayout.JAVA_LONG, 0);
+
+            MemorySegment memReqs = VkMemoryRequirements.allocate(arena);
+            Vulkan.vkGetBufferMemoryRequirements(device, MemorySegment.ofAddress(bufferHandle), memReqs);
+            long reqSize = VkMemoryRequirements.size(memReqs);
+            int typeFilter = VkMemoryRequirements.memoryTypeBits(memReqs);
+
+            int memTypeIndex = findMemoryType(typeFilter, propertyFlags);
+            if (memTypeIndex == -1) {
+                Vulkan.vkDestroyBuffer(device, MemorySegment.ofAddress(bufferHandle), vkAlloc);
+                throw new IllegalStateException("[VulkanContext] No suitable memory type found for buffer");
+            }
+
+            MemorySegment allocInfo = VkMemoryAllocateInfo.allocate(arena);
+            VkMemoryAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
+            VkMemoryAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+            VkMemoryAllocateInfo.allocationSize(allocInfo, reqSize);
+            VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memTypeIndex);
+
+            MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
+            res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
+            if (res != Vulkan.VK_SUCCESS()) {
+                Vulkan.vkDestroyBuffer(device, MemorySegment.ofAddress(bufferHandle), vkAlloc);
+                throw new IllegalStateException("[VulkanContext] Failed to allocate device memory: " + res);
+            }
+            long memoryHandle = pMem.get(ValueLayout.JAVA_LONG, 0);
+
+            Vulkan.vkBindBufferMemory(device, MemorySegment.ofAddress(bufferHandle), MemorySegment.ofAddress(memoryHandle), 0L);
+
+            return net.chiretallyn.jing_zero.memory.VulkanVramCleaner.createBufferCarrier(device, bufferHandle, memoryHandle, reqSize);
+        }
     }
 
     public boolean isInitialized() { return initialized; }

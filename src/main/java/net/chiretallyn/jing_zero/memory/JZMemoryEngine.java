@@ -188,6 +188,18 @@ public final class JZMemoryEngine {
     }
 
     /**
+     * Allocates an off-heap {@link MemorySegment} automatically bound to Shenandoah GC {@link java.lang.ref.Cleaner}.
+     * When the returned segment object is collected by the GC, the native memory is freed via {@code scalable_free}.
+     */
+    public static MemorySegment allocateAutoSegment(long bytes) {
+        ensureInitialized();
+        long ptr = mallocRaw(bytes);
+        MemorySegment seg = MemorySegment.ofAddress(ptr).reinterpret(bytes);
+        VulkanVramCleaner.registerOffHeap(seg, ptr, bytes);
+        return seg;
+    }
+
+    /**
      * Copies {@code bytes} from {@code srcAddress} to {@code dstAddress} using HotSpot C2's
      * vectorized AVX-256/AVX-512 {@link MemorySegment#copy} intrinsic.
      */
@@ -219,7 +231,9 @@ public final class JZMemoryEngine {
         if (ptr == 0L) {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_malloc failed for " + capacity + " bytes");
         }
-        return wrapAddressAsByteBuffer(ptr, capacity);
+        ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
+        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        return buf;
     }
 
     /**
@@ -235,7 +249,9 @@ public final class JZMemoryEngine {
         if (ptr == 0L) {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_calloc failed for " + capacity + " bytes");
         }
-        return wrapAddressAsByteBuffer(ptr, capacity);
+        ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
+        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        return buf;
     }
 
     /**
@@ -265,7 +281,9 @@ public final class JZMemoryEngine {
         if (ptr == 0L) {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_aligned_malloc failed for " + capacity + " bytes");
         }
-        return wrapAddressAsByteBuffer(ptr, capacity);
+        ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
+        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        return buf;
     }
 
     /**
@@ -286,7 +304,7 @@ public final class JZMemoryEngine {
 
     /**
      * Allocates a GC-managed off-heap {@link ByteBuffer} (drop-in replacement for {@link ByteBuffer#allocateDirect(int)})
-     * zero-initialized via {@code scalable_calloc} and automatically freed when unreachable.
+     * zero-initialized via {@code scalable_calloc} and automatically freed by Shenandoah GC when unreachable.
      */
     public static ByteBuffer allocateAutoDirectByteBuffer(int capacity) {
         if (capacity < 0) {
@@ -298,15 +316,21 @@ public final class JZMemoryEngine {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_calloc failed for " + capacity + " bytes");
         }
         ByteBuffer buf = wrapAddressAsByteBuffer(ptr, capacity);
-        TBB_CLEANER.register(buf, new FreeAction(ptr));
+        VulkanVramCleaner.registerOffHeap(buf, ptr, capacity);
         return buf;
     }
 
-    private record FreeAction(long address) implements Runnable {
-        @Override
-        public void run() {
-            JvmNativeTbbHook.freeTracked(address);
+    /**
+     * Binds an existing direct {@link ByteBuffer} to Shenandoah GC Cleaner so its native off-heap
+     * memory is safely reclaimed when unreachable.
+     */
+    public static ByteBuffer asAutoDirectByteBuffer(ByteBuffer buffer) {
+        if (buffer == null || !buffer.isDirect()) return buffer;
+        long ptr = getBufferAddress(buffer);
+        if (ptr != 0L) {
+            VulkanVramCleaner.registerOffHeap(buffer, ptr, buffer.capacity());
         }
+        return buffer;
     }
 
     /**
@@ -343,7 +367,9 @@ public final class JZMemoryEngine {
             throw new OutOfMemoryError("[JingMemoryEngine] tbbmalloc scalable_realloc failed from "
                     + oldCap + " to " + newCapacity + " bytes");
         }
-        return wrapAddressAsByteBuffer(newPtr, newCapacity);
+        ByteBuffer newBuf = wrapAddressAsByteBuffer(newPtr, newCapacity);
+        TBB_CLEANER.register(newBuf, new FreeAction(newPtr));
+        return newBuf;
     }
 
     /**
@@ -369,7 +395,9 @@ public final class JZMemoryEngine {
         if (buffer == null) return;
         long ptr = getBufferAddress(buffer);
         if (ptr != 0L) {
-            JvmNativeTbbHook.onCNativeFree(ptr);
+            if (!JvmNativeTbbHook.freeTracked(ptr)) {
+                JvmNativeTbbHook.onCNativeFree(ptr);
+            }
         }
     }
 

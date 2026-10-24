@@ -9,7 +9,7 @@ import java.nio.Buffer;
 import java.nio.ByteBuffer;
 
 /**
- * Bypasses LWJGL {@code MemoryUtil} inside Minecraft's {@link GlUtil}, routing off-heap
+ * Bypasses legacy memory systems inside Minecraft's {@link GlUtil}, routing off-heap
  * memory allocations and deallocations directly to Intel oneTBB {@code tbbmalloc}.
  */
 @Mixin(value = GlUtil.class, remap = false)
@@ -21,7 +21,7 @@ public class GlUtilMixin {
      */
     @Overwrite(aliases = {"m_166247_", "allocateMemory"})
     public static ByteBuffer allocateMemory(int size) {
-        return JZMemoryEngine.createDirectByteBuffer(size);
+        return JZMemoryEngine.allocateAutoDirectByteBuffer(size);
     }
 
     /**

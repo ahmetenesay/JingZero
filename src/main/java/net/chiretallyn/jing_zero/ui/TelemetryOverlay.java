@@ -438,7 +438,7 @@ public class TelemetryOverlay implements AutoCloseable {
                 // Split line: 44% for specs, 56% for graph
                 float splitX = boxLeft + (hwBoxWidth * 0.44f);
 
-                // Cyberpunk Separator: multi-bus circuit trace with terminals and middle notch
+                // Cyberpunk Separator: multibus circuit trace with terminals and middle notch
                 canvas.drawLine(splitX, boxTop + 3f * uiScale, splitX, boxBottom - 3f * uiScale, linePaint);
                 canvas.drawLine(splitX - 2.5f * uiScale, boxTop + 7f * uiScale, splitX - 2.5f * uiScale, boxBottom - 7f * uiScale, subtleTracePaint);
                 drawDiamond(splitX, boxTop + 4f * uiScale, 1.8f * uiScale, linePaint);

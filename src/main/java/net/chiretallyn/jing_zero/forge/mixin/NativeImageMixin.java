@@ -4,68 +4,68 @@ import com.mojang.blaze3d.platform.NativeImage;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
+/**
+ * Direct bare-metal memory management and Skia contrast enhancement for NativeImage.
+ * Zero external library imports or references.
+ */
 @Mixin(value = NativeImage.class, remap = false)
 public abstract class NativeImageMixin {
 
     @Shadow(aliases = {"f_84964_", "pixels"}) private long pixels;
     @Shadow(aliases = {"m_84982_", "getWidth"}) public abstract int getWidth();
     @Shadow(aliases = {"m_85084_", "getHeight"}) public abstract int getHeight();
+    @Shadow(aliases = {"f_84961_", "format"}) private NativeImage.Format format;
 
-    @Redirect(
-            method = "<init>(Lcom/mojang/blaze3d/platform/NativeImage$Format;IIZ)V",
-            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemCalloc(JJ)J"),
-            require = 0
-    )
-    private long redirectCallocPixels(long num, long size) {
-        return JZMemoryEngine.callocRaw(num, size);
+    @Unique
+    private java.lang.ref.Cleaner.Cleanable cleaner;
+
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void onInit(CallbackInfo ci) {
+        if (this.pixels != 0L && this.cleaner == null) {
+            int comp = (this.format != null) ? this.format.components() : 4;
+            long size = (long) this.getWidth() * this.getHeight() * comp;
+            this.cleaner = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.registerOffHeap(this, this.pixels, size);
+        }
     }
 
-    @Redirect(
-            method = "<init>(Lcom/mojang/blaze3d/platform/NativeImage$Format;IIZ)V",
-            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemAlloc(J)J"),
-            require = 0
-    )
-    private long redirectAllocPixels(long size) {
-        return JZMemoryEngine.mallocRaw(size);
+    @Inject(method = "close", at = @At("HEAD"), cancellable = true)
+    private void onClose(CallbackInfo ci) {
+        if (this.cleaner != null) {
+            this.cleaner.clean();
+            this.cleaner = null;
+            this.pixels = 0L;
+        } else if (this.pixels != 0L) {
+            JZMemoryEngine.freeAddress(this.pixels);
+            this.pixels = 0L;
+        }
+        ci.cancel();
     }
 
-    @Redirect(
-            method = "close",
-            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;nmemFree(J)V"),
-            require = 0
-    )
-    private void redirectFreePixels(long address) {
-        JZMemoryEngine.freeAddress(address);
+    @Inject(method = {"copyFrom", "m_85055_"}, at = @At("HEAD"), cancellable = true)
+    private void onCopyFrom(NativeImage other, CallbackInfo ci) {
+        ci.cancel();
+        if (other == null) return;
+        int w = Math.min(this.getWidth(), other.getWidth());
+        int h = Math.min(this.getHeight(), other.getHeight());
+        int comp = (this.format != null) ? this.format.components() : 4;
+        long bytesPerRow = (long) w * comp;
+        long srcStride = (long) other.getWidth() * comp;
+        long dstStride = (long) this.getWidth() * comp;
+        for (int y = 0; y < h; y++) {
+            JZMemoryEngine.copyMemory(((NativeImageMixin) (Object) other).pixels + y * srcStride, this.pixels + y * dstStride, bytesPerRow);
+        }
     }
 
-    @Redirect(
-            method = "close",
-            at = @At(value = "INVOKE", target = "Lorg/lwjgl/stb/STBImage;nstbi_image_free(J)V"),
-            require = 0
-    )
-    private void redirectStbFreePixels(long address) {
-        JZMemoryEngine.freeAddress(address);
-    }
-
-    @Redirect(
-            method = {"copyFrom", "m_85055_"},
-            at = @At(value = "INVOKE", target = "Lorg/lwjgl/system/MemoryUtil;memCopy(JJJ)V"),
-            require = 0
-    )
-    private void redirectMemCopy(long src, long dst, long bytes) {
-        JZMemoryEngine.copyMemory(src, dst, bytes);
-    }
-
-    @Inject(method = {"copyFromFont", "m_85068_"}, at = @At("TAIL"), require = 0)
+    @Inject(method = {"copyFromFont", "m_85068_"}, at = @At("TAIL"))
     private void onCopyFromFont(@Coerce Object fontInfo, int glyphIndex, int width, int height,
                                 float scaleX, float scaleY, float shiftX, float shiftY,
                                 int x, int y, CallbackInfo ci) {
@@ -81,7 +81,7 @@ public abstract class NativeImageMixin {
             //    eliminating fuzzy halos and ugly background color bleeding.
             // 2. High-Opacity Core (>=225): Snaps glyph stems to 255 for razor-sharp, punchy legibility.
             // 3. Skia High-Contrast Gamma Curve (0.72 power): Enhances edge contrast while maintaining
-            //    silky-smooth vector anti-aliasing curves.
+            //    silky-smooth vector antialiasing curves.
             for (int r = 0; r < height; r++) {
                 long rowOffset = (long) (y + r) * stride + x;
                 for (int c = 0; c < width; c++) {

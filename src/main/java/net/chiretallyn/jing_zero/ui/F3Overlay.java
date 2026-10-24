@@ -2,7 +2,6 @@ package net.chiretallyn.jing_zero.ui;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
-import net.chiretallyn.skia.SkiaTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
@@ -20,8 +19,8 @@ import java.util.List;
  */
 public class F3Overlay {
 
-    public static final ResourceLocation FRAME_TEXTURE_ID = new ResourceLocation("jing_zero:textures/gui_f3/telemetry_frame.png");
-    public static final ResourceLocation OVERLAY_TEXTURE_ID = new ResourceLocation("jing_zero:textures/gui_f3/telemetry_content.png");
+    public static final ResourceLocation FRAME_TEXTURE_ID = ResourceLocation.fromNamespaceAndPath("jing_zero", "textures/gui_f3/telemetry_frame.png");
+    public static final ResourceLocation OVERLAY_TEXTURE_ID = ResourceLocation.fromNamespaceAndPath("jing_zero", "textures/gui_f3/telemetry_content.png");
 
     private static int currentW = 0;
     private static int currentH = 0;

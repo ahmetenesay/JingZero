@@ -2,10 +2,12 @@ package net.chiretallyn.jing_zero.ui.upqual2d;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.stream.IntStream;
 
 /**
  * High-performance off-heap / SIMD-capable CPU raster processor for the Omni Uber Upqualifier.
- * Operates directly on native Skia memory segments and integer/float pixel arrays.
+ * Operates directly on native Skia memory segments and integer/float pixel arrays with
+ * multicore CPU parallel scanlines.
  */
 public final class OmniCpuProcessor {
 
@@ -77,7 +79,7 @@ public final class OmniCpuProcessor {
             pixels = applyFxaa(pixels, width, height);
         }
 
-        // 4. Color Grading, HDR & Tone Mapping Pass
+        // 4. Color Grading, HDR & Tone Mapping Pass (Multi-Core Parallel Scanlines)
         boolean hdr = config.isFeatureEnabled(OmniFeature.HDR);
         boolean tonemap = config.isFeatureEnabled(OmniFeature.TONE_MAPPING);
         boolean grading = config.isFeatureEnabled(OmniFeature.COLOR_GRADING);
@@ -88,76 +90,83 @@ public final class OmniCpuProcessor {
         float vib = config.getVibrance();
         float temp = config.getColorTemperature();
 
-        for (int i = 0; i < pixels.length; i++) {
-            int argb = pixels[i];
-            int a = (argb >> 24) & 0xFF;
-            float r = ((argb >> 16) & 0xFF) / 255.0f;
-            float g = ((argb >> 8) & 0xFF) / 255.0f;
-            float b = (argb & 0xFF) / 255.0f;
+        final int[] finalPixels = pixels;
+        final int[] finalBloom = bloomBuffer;
 
-            // Convert to linear space
-            r = srgbToLinear(r);
-            g = srgbToLinear(g);
-            b = srgbToLinear(b);
+        IntStream.range(0, height).parallel().forEach(y -> {
+            int yOffset = y * width;
+            for (int x = 0; x < width; x++) {
+                int i = yOffset + x;
+                int argb = finalPixels[i];
+                int a = (argb >> 24) & 0xFF;
+                float r = ((argb >> 16) & 0xFF) / 255.0f;
+                float g = ((argb >> 8) & 0xFF) / 255.0f;
+                float b = (argb & 0xFF) / 255.0f;
 
-            // Add Bloom contribution
-            if (bloomBuffer != null) {
-                int bColor = bloomBuffer[i];
-                float br = ((bColor >> 16) & 0xFF) / 255.0f;
-                float bg = ((bColor >> 8) & 0xFF) / 255.0f;
-                float bb = (bColor & 0xFF) / 255.0f;
-                r += br * config.getBloomIntensity();
-                g += bg * config.getBloomIntensity();
-                b += bb * config.getBloomIntensity();
+                // Convert to linear space
+                r = srgbToLinear(r);
+                g = srgbToLinear(g);
+                b = srgbToLinear(b);
+
+                // Add Bloom contribution
+                if (finalBloom != null) {
+                    int bColor = finalBloom[i];
+                    float br = ((bColor >> 16) & 0xFF) / 255.0f;
+                    float bg = ((bColor >> 8) & 0xFF) / 255.0f;
+                    float bb = (bColor & 0xFF) / 255.0f;
+                    r += br * config.getBloomIntensity();
+                    g += bg * config.getBloomIntensity();
+                    b += bb * config.getBloomIntensity();
+                }
+
+                // HDR Exposure
+                if (hdr) {
+                    r *= exposure;
+                    g *= exposure;
+                    b *= exposure;
+                }
+
+                // Color Grading: White Balance (Temperature)
+                if (grading) {
+                    r *= (1.0f + temp);
+                    b *= (1.0f - temp);
+
+                    // Contrast (S-Curve around midpoint 0.18)
+                    r = (r - 0.18f) * contrast + 0.18f;
+                    g = (g - 0.18f) * contrast + 0.18f;
+                    b = (b - 0.18f) * contrast + 0.18f;
+
+                    // Saturation & Vibrance
+                    float luma = getLuminance(r, g, b);
+                    float maxChannel = Math.max(r, Math.max(g, b));
+                    float minChannel = Math.min(r, Math.min(g, b));
+                    float satAmount = maxChannel > 0.0001f ? (maxChannel - minChannel) / maxChannel : 0.0f;
+                    float vibFactor = 1.0f + (vib - 1.0f) * (1.0f - satAmount);
+
+                    r = luma + (r - luma) * sat * vibFactor;
+                    g = luma + (g - luma) * sat * vibFactor;
+                    b = luma + (b - luma) * sat * vibFactor;
+                }
+
+                // ACES Filmic Tone Mapping
+                if (tonemap) {
+                    r = acesFilmic(r);
+                    g = acesFilmic(g);
+                    b = acesFilmic(b);
+                }
+
+                // Back to sRGB gamma
+                r = linearToSrgb(Math.clamp(r, 0.0f, 1.0f));
+                g = linearToSrgb(Math.clamp(g, 0.0f, 1.0f));
+                b = linearToSrgb(Math.clamp(b, 0.0f, 1.0f));
+
+                int ir = (int) (r * 255.0f + 0.5f);
+                int ig = (int) (g * 255.0f + 0.5f);
+                int ib = (int) (b * 255.0f + 0.5f);
+
+                finalPixels[i] = (a << 24) | (ir << 16) | (ig << 8) | ib;
             }
-
-            // HDR Exposure
-            if (hdr) {
-                r *= exposure;
-                g *= exposure;
-                b *= exposure;
-            }
-
-            // Color Grading: White Balance (Temperature)
-            if (grading) {
-                r *= (1.0f + temp);
-                b *= (1.0f - temp);
-
-                // Contrast (S-Curve around midpoint 0.18)
-                r = (r - 0.18f) * contrast + 0.18f;
-                g = (g - 0.18f) * contrast + 0.18f;
-                b = (b - 0.18f) * contrast + 0.18f;
-
-                // Saturation & Vibrance
-                float luma = getLuminance(r, g, b);
-                float maxChannel = Math.max(r, Math.max(g, b));
-                float minChannel = Math.min(r, Math.min(g, b));
-                float satAmount = maxChannel > 0.0001f ? (maxChannel - minChannel) / maxChannel : 0.0f;
-                float vibFactor = 1.0f + (vib - 1.0f) * (1.0f - satAmount);
-
-                r = luma + (r - luma) * sat * vibFactor;
-                g = luma + (g - luma) * sat * vibFactor;
-                b = luma + (b - luma) * sat * vibFactor;
-            }
-
-            // ACES Filmic Tone Mapping
-            if (tonemap) {
-                r = acesFilmic(r);
-                g = acesFilmic(g);
-                b = acesFilmic(b);
-            }
-
-            // Back to sRGB gamma
-            r = linearToSrgb(Math.clamp(r, 0.0f, 1.0f));
-            g = linearToSrgb(Math.clamp(g, 0.0f, 1.0f));
-            b = linearToSrgb(Math.clamp(b, 0.0f, 1.0f));
-
-            int ir = (int) (r * 255.0f + 0.5f);
-            int ig = (int) (g * 255.0f + 0.5f);
-            int ib = (int) (b * 255.0f + 0.5f);
-
-            pixels[i] = (a << 24) | (ir << 16) | (ig << 8) | ib;
-        }
+        });
 
         // 5. RCAS (Robust Contrast Adaptive Sharpening)
         if (config.isFeatureEnabled(OmniFeature.SHARPENING)) {
@@ -175,7 +184,7 @@ public final class OmniCpuProcessor {
         int[] dst = new int[src.length];
         float peak = -0.125f * sharpness;
 
-        for (int y = 0; y < h; y++) {
+        IntStream.range(0, h).parallel().forEach(y -> {
             int ym1 = Math.max(0, y - 1) * w;
             int y0 = y * w;
             int yp1 = Math.min(h - 1, y + 1) * w;
@@ -199,7 +208,7 @@ public final class OmniCpuProcessor {
 
                 dst[y0 + x] = (a << 24) | (r << 16) | (g << 8) | b;
             }
-        }
+        });
         return dst;
     }
 
@@ -223,8 +232,9 @@ public final class OmniCpuProcessor {
      */
     public static int[] applyFxaa(int[] src, int w, int h) {
         int[] dst = new int[src.length];
+        System.arraycopy(src, 0, dst, 0, src.length);
 
-        for (int y = 1; y < h - 1; y++) {
+        IntStream.range(1, h - 1).parallel().forEach(y -> {
             int y0 = y * w;
             int ym1 = (y - 1) * w;
             int yp1 = (y + 1) * w;
@@ -261,7 +271,7 @@ public final class OmniCpuProcessor {
 
                 dst[y0 + x] = (c & 0xFF000000) | (r << 16) | (g << 8) | b;
             }
-        }
+        });
         return dst;
     }
 

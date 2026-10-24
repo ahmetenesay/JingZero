@@ -1,7 +1,9 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.chiretallyn.jing_zero.font.FontRouter;
 import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.minecraft.client.gui.font.glyphs.BakedGlyph;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -11,11 +13,13 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
+ * <h1>BakedGlyphMixin</h1>
  * Hardware-accelerates Minecraft glyph rendering using Intel oneMKL AVX-512 BLAS.
  * <p>
  * Transforms all 4 quad corner vertices of every character glyph simultaneously
  * using Intel oneMKL cblas_sgemm (GEMM 4x4 matrix multiplication), completely eliminating
  * scalar Java CPU math on the render thread with zero external math library dependencies.
+ * Applies distance-adaptive anisotropic filtering for 3D sign glyphs.
  */
 @Mixin(value = BakedGlyph.class, remap = false)
 public abstract class BakedGlyphMixin {
@@ -33,9 +37,11 @@ public abstract class BakedGlyphMixin {
     private void onRender(boolean italic, float x, float y, @Coerce Object matrix, VertexConsumer buffer,
                           float red, float green, float blue, float alpha, int packedLight, CallbackInfo ci) {
         ci.cancel();
-        if ((Object) this == net.chiretallyn.jing_zero.font.FontRouter.EMPTY_BAKED_GLYPH) {
+        if ((Object) this == FontRouter.EMPTY_BAKED_GLYPH) {
             return;
         }
+
+
 
         float f = x + this.left;
         float g = x + this.right;

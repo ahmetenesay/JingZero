@@ -70,14 +70,26 @@ public final class VulkanWindowBridge {
      * before the window is even created.
      */
     public static void configureBareMetalWindowHints() {
+        if (glfwWindowHintHandle == null) {
+            LOADER_LOOKUP.find("glfwWindowHint").ifPresent(addr ->
+                    glfwWindowHintHandle = LINKER.downcallHandle(addr,
+                            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)));
+        }
+
         if (glfwWindowHintHandle != null) {
             try {
                 // 0x00022001 = GLFW_CLIENT_API, 0 = GLFW_NO_API
                 glfwWindowHintHandle.invokeExact(0x00022001, 0);
-                LOGGER.info("[VulkanWindowBridge] GLFW_CLIENT_API hint set to GLFW_NO_API (OpenGL stripped from window creation).");
+                // 0x00020003 = GLFW_RESIZABLE, 1 = true
+                glfwWindowHintHandle.invokeExact(0x00020003, 1);
+                // 0x00020004 = GLFW_VISIBLE, 1 = true
+                glfwWindowHintHandle.invokeExact(0x00020004, 1);
+                LOGGER.info("[VulkanWindowBridge] Bare-metal Vulkan window hints applied (GLFW_CLIENT_API=GLFW_NO_API, RESIZABLE=1, VISIBLE=1).");
             } catch (Throwable t) {
                 LOGGER.warn("[VulkanWindowBridge] Could not set GLFW_NO_API hint: {}", t.getMessage());
             }
+        } else {
+            LOGGER.debug("[VulkanWindowBridge] glfwWindowHint downcall handle not yet resolved.");
         }
     }
 

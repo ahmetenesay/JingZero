@@ -91,8 +91,9 @@ public final class Vulkan2DRenderer {
                 VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 0);
                 VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, MemorySegment.NULL);
 
+                MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
                 MemorySegment pBuf = arena.allocate(Vulkan.C_POINTER);
-                int res = Vulkan.vkCreateBuffer(device, bufInfo, MemorySegment.NULL, pBuf);
+                int res = Vulkan.vkCreateBuffer(device, bufInfo, vkAlloc, pBuf);
                 if (res != Vulkan.VK_SUCCESS()) {
                     LOGGER.error("[Vulkan2DRenderer] Failed to create staging buffer: {}", res);
                     return;
@@ -120,7 +121,7 @@ public final class Vulkan2DRenderer {
                 VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memTypeIndex);
 
                 MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
-                res = Vulkan.vkAllocateMemory(device, allocInfo, MemorySegment.NULL, pMem);
+                res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
                 if (res != Vulkan.VK_SUCCESS()) {
                     LOGGER.error("[Vulkan2DRenderer] Failed allocating staging memory: {}", res);
                     return;
@@ -140,6 +141,7 @@ public final class Vulkan2DRenderer {
                 long mappedAddr = ppData.get(ValueLayout.JAVA_LONG, 0);
                 this.mappedSegment = MemorySegment.ofAddress(mappedAddr).reinterpret(reqSize);
                 this.bufferCapacity = reqSize;
+                net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramAllocated(reqSize);
 
                 LOGGER.info("[Vulkan2DRenderer] Host-visible staging buffer allocated: {} MB", (reqSize / (1024 * 1024)));
             }
@@ -262,20 +264,24 @@ public final class Vulkan2DRenderer {
 
     public synchronized void destroyBuffer() {
         if (!device.equals(MemorySegment.NULL)) {
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             if (!mappedSegment.equals(MemorySegment.NULL)) {
                 Vulkan.vkUnmapMemory(device, stagingMemory);
                 mappedSegment = MemorySegment.NULL;
             }
             if (!stagingBuffer.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyBuffer(device, stagingBuffer, MemorySegment.NULL);
+                Vulkan.vkDestroyBuffer(device, stagingBuffer, vkAlloc);
                 stagingBuffer = MemorySegment.NULL;
             }
             if (!stagingMemory.equals(MemorySegment.NULL)) {
-                Vulkan.vkFreeMemory(device, stagingMemory, MemorySegment.NULL);
+                Vulkan.vkFreeMemory(device, stagingMemory, vkAlloc);
                 stagingMemory = MemorySegment.NULL;
             }
         }
-        bufferCapacity = 0;
+        if (bufferCapacity > 0) {
+            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramFreed(bufferCapacity);
+            bufferCapacity = 0;
+        }
     }
 
     public boolean hasPendingFrame() {

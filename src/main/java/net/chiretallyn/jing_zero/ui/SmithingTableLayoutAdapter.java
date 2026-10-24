@@ -12,7 +12,7 @@ import net.minecraft.world.inventory.SmithingMenu;
 public final class SmithingTableLayoutAdapter {
 
     public static final ResourceLocation SMITHING_TABLE_LOCATION =
-            new ResourceLocation("minecraft:textures/gui/container/smithing.png");
+            ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/smithing.png");
 
     public static final int WORKBENCH_SIZE = 240;
 

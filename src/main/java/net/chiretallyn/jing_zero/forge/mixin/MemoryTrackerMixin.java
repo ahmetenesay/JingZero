@@ -8,8 +8,7 @@ import org.spongepowered.asm.mixin.Overwrite;
 import java.nio.ByteBuffer;
 
 /**
- * Bypasses LWJGL {@code MemoryUtil} and {@code jemalloc} inside Minecraft's {@link MemoryTracker},
- * routing all chunk mesh, vertex buffer, and Blaze3D off-heap allocations directly to
+ * Routes all chunk mesh, vertex buffer, and Blaze3D off-heap allocations directly to
  * {@link JZMemoryEngine} (Intel oneTBB {@code tbbmalloc} C2-critical downcalls).
  */
 @Mixin(value = MemoryTracker.class, remap = false)
@@ -21,7 +20,7 @@ public class MemoryTrackerMixin {
      */
     @Overwrite(aliases = {"m_182527_", "create"})
     public static ByteBuffer create(int size) {
-        return JZMemoryEngine.createDirectByteBuffer(size);
+        return JZMemoryEngine.allocateAutoDirectByteBuffer(size);
     }
 
     /**

@@ -2,6 +2,8 @@
 
 package net.chiretallyn.tbb;
 
+import net.chiretallyn.tbb.callbacks.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;
@@ -39,7 +41,7 @@ public class TBBNative$shared {
          System.out.printf("%s(%s)\n", name, traceArgs);
     }
 
-    static MethodHandle upcallHandle(Class<?> fi, String name, FunctionDescriptor fdesc) {
+    public static MethodHandle upcallHandle(Class<?> fi, String name, FunctionDescriptor fdesc) {
         try {
             return MethodHandles.lookup().findVirtual(fi, name, fdesc.toMethodType());
         } catch (ReflectiveOperationException ex) {
@@ -47,7 +49,7 @@ public class TBBNative$shared {
         }
     }
 
-    static MemoryLayout align(MemoryLayout layout, long align) {
+    public static MemoryLayout align(MemoryLayout layout, long align) {
         return switch (layout) {
             case PaddingLayout p -> p;
             case ValueLayout v -> v.withByteAlignment(align);

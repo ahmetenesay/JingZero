@@ -15,11 +15,11 @@ import net.minecraft.world.inventory.Slot;
 public final class FurnaceLayoutAdapter {
 
     public static final ResourceLocation FURNACE_LOCATION =
-            new ResourceLocation("minecraft:textures/gui/container/furnace.png");
+            ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/furnace.png");
     public static final ResourceLocation SMOKER_LOCATION =
-            new ResourceLocation("minecraft:textures/gui/container/smoker.png");
+            ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/smoker.png");
     public static final ResourceLocation BLAST_FURNACE_LOCATION =
-            new ResourceLocation("minecraft:textures/gui/container/blast_furnace.png");
+            ResourceLocation.fromNamespaceAndPath("minecraft", "textures/gui/container/blast_furnace.png");
 
     public static final int WORKBENCH_SIZE = 240;
 

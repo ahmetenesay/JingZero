@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
@@ -8,26 +9,34 @@ import net.minecraft.network.chat.Component;
 import java.util.function.Consumer;
 
 /**
- * Cyberpunk Animated Switch Button for JingZero Settings.
+ * Switch Widget using exclusively the 37-color palette (Acacia Bark & Dark Diamond Blue).
  * <p>
- * Replaces primitive vanilla toggle buttons with high-tech illuminated sliding toggle switches.
- * Styled with Blockbench palette:
- * - Inactive Track: #000722 / #000e3c
- * - Active Track: #00285f / #00337c
- * - Active Glow / Thumb: #17458f / #ffffff
- * - Border / Cyber Accent: #003d7c / #504b40
+ * Displays the required "0 |" text indicator:
+ * - Inactive state: Acacia bark tones (Track: BARK_800, Border: BARK_600, Thumb: BARK_500, Text "0 |": BARK_300)
+ * - Active state: Dark diamond blue tones (Track: BLUE_800, Border: BLUE_550, Thumb: BLUE_400, Text "0 |": BLUE_150)
  */
 public class CyberSwitchWidget extends AbstractWidget {
 
     private boolean state;
-    private float animationProgress; // 0.0f = OFF, 1.0f = ON
+    private float animationProgress;
     private final Consumer<Boolean> onToggle;
+    private final Consumer<String> onHover;
+    private final String description;
 
-    public CyberSwitchWidget(int x, int y, int width, int height, Component label, boolean initialState, Consumer<Boolean> onToggle) {
+    public CyberSwitchWidget(int x, int y, int width, int height, Component label,
+                              boolean initialState, Consumer<Boolean> onToggle,
+                              String description, Consumer<String> onHover) {
         super(x, y, width, height, label);
         this.state = initialState;
         this.animationProgress = initialState ? 1.0f : 0.0f;
         this.onToggle = onToggle;
+        this.description = description;
+        this.onHover = onHover;
+    }
+
+    public CyberSwitchWidget(int x, int y, int width, int height, Component label,
+                              boolean initialState, Consumer<Boolean> onToggle) {
+        this(x, y, width, height, label, initialState, onToggle, null, null);
     }
 
     public boolean getState() {
@@ -49,7 +58,10 @@ public class CyberSwitchWidget extends AbstractWidget {
 
     @Override
     protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        // Smooth linear interpolation for the switch toggle animation
+        if (isHoveredOrFocused() && onHover != null && description != null) {
+            onHover.accept(description);
+        }
+
         float target = state ? 1.0f : 0.0f;
         float speed = 0.25f;
         if (Math.abs(animationProgress - target) > 0.001f) {
@@ -63,10 +75,10 @@ public class CyberSwitchWidget extends AbstractWidget {
         int w = getWidth();
         int h = getHeight();
 
-        // 1. Label on the left
-        int textColor = isHoveredOrFocused() ? 0xFFFFFFFF : 0xFFC5C0B8;
+        // 1. Label on the left: Acacia bark or Blue when active/hovered
+        int textColor = isHoveredOrFocused() ? JZVideoPalette.PALETTE_17458F : (state ? JZVideoPalette.PALETTE_133A72 : JZVideoPalette.PALETTE_7B7368);
         guiGraphics.drawString(
-                net.minecraft.client.Minecraft.getInstance().font,
+                Minecraft.getInstance().font,
                 getMessage(),
                 x + 4,
                 y + (h - 8) / 2,
@@ -74,26 +86,18 @@ public class CyberSwitchWidget extends AbstractWidget {
                 false
         );
 
-        // 2. Switch track on the right (Width: 38, Height: 16)
-        int trackW = 38;
+        // 2. Switch track on the right (Width: 46, Height: 16)
+        int trackW = 46;
         int trackH = Math.min(16, h - 4);
         int trackX = x + w - trackW - 6;
         int trackY = y + (h - trackH) / 2;
 
-        // Dynamic background color interpolated between OFF (#000e3c) and ON (#00337c)
-        int rOff = 0x00, gOff = 0x0E, bOff = 0x3C;
-        int rOn  = 0x00, gOn  = 0x33, bOn  = 0x7C;
-        int curR = (int) (rOff + (rOn - rOff) * animationProgress);
-        int curG = (int) (gOff + (gOn - gOff) * animationProgress);
-        int curB = (int) (bOff + (bOn - bOff) * animationProgress);
-        int trackColor = 0xFF000000 | (curR << 16) | (curG << 8) | curB;
+        int trackBg = state ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_241E1F;
+        int trackBorder = state ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_504B40;
 
         // Draw track body
-        guiGraphics.fill(trackX, trackY, trackX + trackW, trackY + trackH, trackColor);
-
-        // Track border: #003d7c when hovered/focused, else #00214a
-        int borderColor = isHoveredOrFocused() ? 0xFF003D7C : 0xFF00214A;
-        guiGraphics.renderOutline(trackX, trackY, trackW, trackH, borderColor);
+        guiGraphics.fill(trackX, trackY, trackX + trackW, trackY + trackH, trackBg);
+        guiGraphics.renderOutline(trackX, trackY, trackW, trackH, trackBorder);
 
         // 3. Sliding Thumb / Indicator
         int thumbW = 16;
@@ -103,38 +107,27 @@ public class CyberSwitchWidget extends AbstractWidget {
         int thumbX = (int) (thumbMinX + (thumbMaxX - thumbMinX) * animationProgress);
         int thumbY = trackY + 1;
 
-        // Thumb color: Pure White #ffffff with Cyber Cyan accent #17458F when ON
-        int thumbColor = state ? 0xFF17458F : 0xFF7A7164;
+        int thumbColor = state ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_655D53;
         guiGraphics.fill(thumbX, thumbY, thumbX + thumbW, thumbY + thumbH, thumbColor);
 
-        // Crisp inner LED core inside thumb
-        int coreW = 6;
-        int coreH = thumbH - 4;
-        int coreX = thumbX + (thumbW - coreW) / 2;
-        int coreY = thumbY + 2;
-        int ledColor = state ? 0xFFFFFFFF : 0xFF3C3232;
-        guiGraphics.fill(coreX, coreY, coreX + coreW, coreY + coreH, ledColor);
+        // Inner thumb core
+        int coreColor = state ? JZVideoPalette.PALETTE_133A72 : JZVideoPalette.PALETTE_585349;
+        guiGraphics.fill(thumbX + 2, thumbY + 2, thumbX + thumbW - 2, thumbY + thumbH - 2, coreColor);
 
-        // State indicator text (ON / OFF) inside the switch track
-        if (animationProgress < 0.2f) {
-            guiGraphics.drawString(
-                    net.minecraft.client.Minecraft.getInstance().font,
-                    "OFF",
-                    trackX + trackW - 18,
-                    trackY + (trackH - 7) / 2,
-                    0xFF655D53,
-                    false
-            );
-        } else if (animationProgress > 0.8f) {
-            guiGraphics.drawString(
-                    net.minecraft.client.Minecraft.getInstance().font,
-                    "ON",
-                    trackX + 5,
-                    trackY + (trackH - 7) / 2,
-                    0xFFFFFFFF,
-                    false
-            );
-        }
+        // 4. "0 |" text: Inactive = Acacia bark (#7A7164), Active = Blue (#17458F)
+        String switchText = "0 |";
+        int textDrawColor = state ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_7A7164;
+        int textX = state ? (trackX + 5) : (trackX + trackW - 18);
+        int textY = trackY + (trackH - 8) / 2;
+
+        guiGraphics.drawString(
+                Minecraft.getInstance().font,
+                switchText,
+                textX,
+                textY,
+                textDrawColor,
+                false
+        );
     }
 
     @Override

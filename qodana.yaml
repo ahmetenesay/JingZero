@@ -1,0 +1,117 @@
+#===============================================================================#
+#               Qodana Static Analysis Configuration for JingZero               #
+#        Architecture: Bare-Metal Native Bypass (Panama FFM + JNI + Mixin)      #
+#===============================================================================#
+version: "1.0"
+
+# Base profile: Recommended ruleset stripped of enterprise OOP pedantry,
+# tailored for high-frequency native downcalls and off-heap memory management.
+profile:
+  name: qodana.recommended
+
+# Matches OpenJDK 25 toolchain with Panama FFM and Preview features
+projectJDK: "25"
+
+#-------------------------------------------------------------------------------#
+# CRITICAL INSPECTIONS TO ENFORCE (Performance, Concurrency & Memory Safety)    #
+#-------------------------------------------------------------------------------#
+include:
+  # Crucial for zero-allocation hot loops: catches accidental autoboxing (Integer/Float)
+  # and hidden heap allocations inside Vulkan/Skia/Embree render & simulation ticks.
+  - name: AutoBoxing
+  - name: AutoUnboxing
+  - name: JavaPerformance
+
+  # Concurrency & Thread safety across Intel oneTBB worker bridges and Shenandoah GC threads.
+  - name: DoubleCheckedLocking
+  - name: NonAtomicOperationOnVolatileField
+  - name: VolatileArrayField
+  - name: BusyWait
+
+  # Resource & Descriptor leak detection for off-heap Arena/MemorySegment and native handles.
+  - name: AutoCloseableResource
+  - name: IOResource
+
+  # Bitwise & shift precision errors in SIMD/AVX-512 bitmask and SPIR-V buffer packing.
+  - name: ShiftOutOfRange
+  - name: NumericOverflow
+
+#-------------------------------------------------------------------------------#
+# SUPPRESSED INSPECTIONS (Intentional Low-Level & Mixin Bypass Patterns)        #
+#-------------------------------------------------------------------------------#
+exclude:
+  # Mixin Architecture: SpongePowered Mixin classes use private/unused shadow methods,
+  # target injections, and synthetic accessors that trigger dead-code false positives.
+  - name: UnusedDeclaration
+  - name: UnusedReturnValue
+  - name: FieldMayBeFinal
+  - name: CanBeFinal
+  - name: ClassInitializerMayBeStatic
+
+  # Deep JVM Manipulation & Native Bindings: Suppress warnings for sun.misc.Unsafe,
+  # jdk.internal.misc, JNI header bridges, and restricted Panama FFM downcall handles.
+  - name: SunApi
+  - name: Java9ReflectionClassVisibility
+  - name: RedundantSuppression
+  - name: NativeMethods
+
+  # Hardware-Near Math & Vulkan/SIMD Kernels: Bitwise magic numbers, deep branching in
+  # DIBSS culling / BVH traversal, and high parameter counts in native C-ABI calls
+  # (DLSS, XeSS, MKL, OIDN, OpenVKL, Embree, TBB, tbbmalloc) are strictly intentional.
+  - name: MagicNumber
+  - name: MethodComplexity
+  - name: CyclomaticComplexity
+  - name: NestingDepth
+  - name: TooBroadScope
+  - name: ParameterHidesMemberVariable
+  - name: ExcessiveLambdaUsage
+
+  # Low-level Native Interop & Spelling Noise:
+  # Avoid thousands of false warnings on C-ABI identifiers, raw parameterized types,
+  # and intentional bitwise flag masking.
+  - name: SpellCheckingInspection
+  - name: RawUseOfParameterizedType
+  - name: SuspiciousNameCombination
+  - name: PointlessBitwiseExpression
+  - name: HardcodedFileSeparator
+
+  # Package-Specific Exclusions for Native C-ABI Wrapper Subsystems:
+  # Prevents linter noise on raw memory layout structs, function descriptors, and JNI/FFM glue code.
+  - name: All
+    paths:
+      # Auto-generated Forge/Parchment mappings, SRG outputs, and SPIR-V build caches
+      - "build"
+      - ".gradle"
+      - "run"
+      - "run-data"
+      - "mcmodsrepo"
+      - "src/generated"
+      - "qodana"
+      # Monolithic Uber-Shader GLSL, compiled SPIR-V binaries (.spv), and heavy native binaries
+      - "src/main/resources/shaders"
+      - "src/main/resources/assets/jing_zero/shaders"
+      - "src/main/resources/natives"
+
+  # Relax naming conventions and structural pedantry on raw C-API binding packages
+  # (Intel MKL, oneTBB/tbbmalloc, Embree, OIDN, OpenVKL, Skia, Vulkan, DLSS, XeSS)
+  - name: StandardVariableNames
+    paths:
+      - "src/main/java/net/chiretallyn/dlss"
+      - "src/main/java/net/chiretallyn/embree"
+      - "src/main/java/net/chiretallyn/mkl"
+      - "src/main/java/net/chiretallyn/oidn"
+      - "src/main/java/net/chiretallyn/skia"
+      - "src/main/java/net/chiretallyn/tbb"
+      - "src/main/java/net/chiretallyn/vkl"
+      - "src/main/java/net/chiretallyn/vulkan"
+      - "src/main/java/net/chiretallyn/xess"
+
+#-------------------------------------------------------------------------------#
+# PRE-ANALYSIS BOOTSTRAP & LINTER ENGINE                                        #
+#-------------------------------------------------------------------------------#
+# Ensures the monolithic Uber SPIR-V binary (jing_uber.spv) and SRG mappings are
+# generated before Qodana resolves classpath symbols.
+bootstrap: ./gradlew compileAndLinkUberSpirv
+
+# Community JVM linter container (runs locally via Docker or Qodana CLI)
+linter: jetbrains/qodana-jvm-community:2024.3

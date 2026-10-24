@@ -36,6 +36,11 @@ public abstract class FontMixin implements FontSetAccessor {
         cir.setReturnValue(net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeBidirectional(text));
     }
 
+    @org.spongepowered.asm.mixin.injection.ModifyVariable(method = {"renderChar", "m_92837_"}, at = @At("HEAD"), ordinal = 0, argsOnly = true)
+    private boolean cancelArtificialBold(boolean bold) {
+        return false;
+    }
+
     @Inject(method = {"renderChar", "m_92837_"}, at = @At("HEAD"), cancellable = true)
     private void onRenderChar(net.minecraft.client.gui.font.glyphs.BakedGlyph glyph, boolean bold, boolean italic,
                              float boldOffset, float x, float y,

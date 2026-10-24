@@ -190,7 +190,7 @@ graph TD
 - [x] **Adapted GUI Layouts:**
   - Custom vector adapters for containers: generic 27/54 chest, anvil, crafting table, furnace, smoker, blast furnace, and smithing table.
 - [ ] **Jolt Physics Integration:**
-  - Replacing Minecraft vanilla axis-aligned bounding box (AABB) collisions with Jolt Physics rigid bodies, spatial queries, and multi-threaded collision detection.
+  - Replacing Minecraft vanilla axis-aligned bounding box (AABB) collisions with Jolt Physics rigid bodies, spatial queries, and multithreaded collision detection.
 
 ---
 

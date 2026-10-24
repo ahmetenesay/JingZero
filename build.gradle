@@ -255,10 +255,11 @@ publishing {
 // ==============================================================================
 // COMPILER SPECIFICATIONS & JEP INTRINSIC FLAGS
 // ==============================================================================
-tasks.named('compileJava', JavaCompile).configure {
+tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.fork = true
-    options.forkOptions.memoryMaximumSize = '6g'
+    options.forkOptions.memoryMaximumSize = '2g'
+    options.forkOptions.jvmArgs = ['-Xss16m']
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
     options.compilerArgs.addAll(['--enable-preview', '--release', '25'])
@@ -277,6 +278,15 @@ tasks.register('compileAndLinkUberSpirv') {
     outputs.file(uberSpvFile)
 
     doLast {
+        if (uberSpvFile.exists() && uberSpvFile.length() > 0) {
+            def shaderFiles = fileTree('src/main/resources/shaders').files
+            long maxShaderMod = shaderFiles ? shaderFiles.collect { it.lastModified() }.max() : 0L
+            if (uberSpvFile.lastModified() >= maxShaderMod) {
+                println "[JingZero] Über SPV is already up-to-date: ${uberSpvFile.absolutePath} (${uberSpvFile.length()} bytes)"
+                return
+            }
+        }
+
         def sdkEnv = System.getenv('VULKAN_SDK')
         def findTool = { String toolName ->
             if (sdkEnv) {
@@ -406,4 +416,56 @@ tasks.named('compileJava').configure {
 }
 tasks.named('processResources').configure {
     dependsOn 'compileAndLinkUberSpirv'
+}
+
+tasks.named('test').configure {
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite'
+}
+
+tasks.register('runGameplayMechanicsTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.gameplay.GameplayMechanicsVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runMklMathTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.math.MklMathVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runSkiaTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifierTestSuite'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runDibssTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.terrain.DibssCullerVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runTbbTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.threading.TbbThreadingTestSuite'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runJingZeroVerificationSuite', JavaExec) {
+    dependsOn 'compileJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.test.JingZeroVerificationSuite'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
 }

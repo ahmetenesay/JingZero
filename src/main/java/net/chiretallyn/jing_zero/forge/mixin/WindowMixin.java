@@ -22,8 +22,7 @@ public abstract class WindowMixin {
 
     private int lastWidth = 0;
     private int lastHeight = 0;
-
-    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwDefaultWindowHints()V", remap = false))
+    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwCreateWindow(IILjava/lang/CharSequence;JJ)J"))
     private void onBeforeWindowCreated(CallbackInfo ci) {
         try {
             LOGGER.info("[WindowMixin] Pre-window creation hook: stripping OpenGL context and configuring pure bare-metal Vulkan hints...");
@@ -75,6 +74,14 @@ public abstract class WindowMixin {
         } finally {
             JZMemoryEngine.onFrameEnd();
         }
+    }
+
+    @Inject(method = "defaultErrorCallback", at = @At("HEAD"), cancellable = true)
+    private void onDefaultErrorCallback(int error, long description, CallbackInfo ci) {
+        try {
+            net.chiretallyn.jing_zero.NativeAPIEventHandler.handleGlfwError(error, description);
+        } catch (Throwable ignored) {}
+        ci.cancel();
     }
 
     @Inject(method = "close", at = @At("HEAD"))

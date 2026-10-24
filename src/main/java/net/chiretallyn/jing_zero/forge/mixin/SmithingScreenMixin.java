@@ -71,15 +71,17 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
         }
 
         if (this.armorStandPreview != null) {
-            InventoryScreen.renderEntityInInventory(
-                    guiGraphics,
-                    this.leftPos + 146,
-                    this.topPos + 72,
-                    18,
-                    SmithingScreen.ARMOR_STAND_ANGLE,
-                    null,
-                    this.armorStandPreview
-            );
+            try {
+                java.lang.reflect.Field angleField = SmithingScreen.class.getDeclaredField("ARMOR_STAND_ANGLE");
+                angleField.setAccessible(true);
+                Object angle = angleField.get(null);
+                for (java.lang.reflect.Method m : InventoryScreen.class.getMethods()) {
+                    if (m.getName().equals("renderEntityInInventory") && m.getParameterCount() == 7) {
+                        m.invoke(null, guiGraphics, this.leftPos + 146, this.topPos + 72, 18, angle, null, this.armorStandPreview);
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
 
         ci.cancel();

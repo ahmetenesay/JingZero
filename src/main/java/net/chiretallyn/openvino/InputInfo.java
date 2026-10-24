@@ -24,7 +24,7 @@ public class InputInfo extends Wrapper {
     /**
      * Get current input preprocess information with ability to add more preprocessing steps
      *
-     * @return Reference to current preprocess steps structure
+     * @return Reference to currently preprocess steps structure
      */
     public PreProcessSteps preprocess() {
         return new PreProcessSteps(preprocess(nativeObj));

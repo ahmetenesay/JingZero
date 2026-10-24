@@ -77,9 +77,9 @@ public final class SkiaFontSystem {
                     loadedCount++;
                 }
             }
-            JingZero.LOGGER.info("[SkiaFontSystem] 100% Pure Skia in-memory font pipeline initialized (" + loadedCount + "/" + EMBEDDED_FONTS.length + " SkTypefaces created via SkData -> SkFontMgr_makeFromData).");
+            JingZero.LOGGER.info("[SkiaFontSystem] 100% Pure Skia in-memory font pipeline initialized ({}/{} SkTypefaces created via SkData -> SkFontMgr_makeFromData).", loadedCount, EMBEDDED_FONTS.length);
         } catch (Throwable t) {
-            JingZero.LOGGER.warn("[SkiaFontSystem] Skia font pipeline initialization notice: " + t.getMessage());
+            JingZero.LOGGER.warn("[SkiaFontSystem] Skia font pipeline initialization notice: {}", t.getMessage());
         }
     }
 
@@ -130,9 +130,13 @@ public final class SkiaFontSystem {
             if (skData == null || skData.equals(MemorySegment.NULL)) {
                 return MemorySegment.NULL;
             }
-            return SkFontMgr_h.SkFontMgr_makeFromData(fontMgrHandle, skData, 0);
+            try {
+                return SkFontMgr_h.SkFontMgr_makeFromData(fontMgrHandle, skData, 0);
+            } finally {
+                net.chiretallyn.skia.Skia.SkRefCntBase_unref(skData);
+            }
         } catch (Throwable t) {
-            JingZero.LOGGER.warn("[SkiaFontSystem] SkFontMgr_makeFromData failed for " + resPath + ": " + t.getMessage());
+            JingZero.LOGGER.warn("[SkiaFontSystem] SkFontMgr_makeFromData failed for {}: {}", resPath, t.getMessage());
             return MemorySegment.NULL;
         }
     }

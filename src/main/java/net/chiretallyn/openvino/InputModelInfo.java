@@ -5,7 +5,7 @@ package net.chiretallyn.openvino;
 
 /**
  * Information about model's input tensor. If all information is already included to loaded model,
- * this info may not be needed. However it can be set to specify additional information about model,
+ * this info may not be needed. However, it can be set to specify additional information about model,
  * like 'layout'.
  */
 public class InputModelInfo extends Wrapper {

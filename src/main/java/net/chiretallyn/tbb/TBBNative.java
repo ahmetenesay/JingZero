@@ -2,6 +2,8 @@
 
 package net.chiretallyn.tbb;
 
+import net.chiretallyn.tbb.callbacks.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;

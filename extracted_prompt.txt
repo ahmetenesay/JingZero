@@ -1,0 +1,145 @@
+﻿The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.
+
+<SYSTEM_MESSAGE>
+[Message] timestamp=2026-10-24T13:53:41Z sender=19f16ad3-7c34-47b4-b6fe-f38338ff2034 priority=MESSAGE_PRIORITY_HIGH content=<original_task>
+Task: Bu ana kadar her ÅŸey okey ise ÅŸimdi Minecraft'Ä±n tÃ¼Ã¼Ã¼Ã¼Ã¼Ã¼m 2D parÃ§alarÄ±nÄ± swap edelim! Ã–ncelikle Ã§ok eksik kalan "GÃ¶rÃ¼ntÃ¼ AyarlarÄ± MenÃ¼sÃ¼", uzun zaman Ã¶nce verdiÄŸim talimatta burayÄ± bitirmeni ve kontrast ama sade tarzlÄ± birÅŸey yapmanÄ± istemiÅŸken sen gidip 6 tane buton koyup mavi bir tema yapmÄ±ÅŸsÄ±n? Neyse, "/boost" modunun katkÄ±sÄ±yla buray iyice birÅŸey yaparsÄ±n. Sana buranÄ±n renk temasÄ± iÃ§in paleti veriyorum: "
+0	0	15	#00000f
+0	0	32	#000020
+0	7	34	#000722
+72	67	54	#484336
+82	76	64	#524c40
+101	93	83	#655d53
+122	113	100	#7a7164
+0	0	42	#00002a
+0	14	60	#000e3c
+0	19	82	#001352
+0	33	74	#00214a
+7	25	83	#071953
+0	40	95	#00285f
+0	51	124	#00337c
+0	61	124	#003d7c
+23	69	143	#17458f
+80	75	64	#504b40
+88	83	73	#585349
+105	98	89	#696259
+122	115	104	#7b7368
+141	132	119	#8d8477
+0	8	46	#00082e
+0	11	45	#000b2d
+0	9	54	#000936
+0	11	69	#000b45
+0	29	69	#001d45
+0	15	92	#000f5c
+0	34	88	#002258
+0	52	100	#003464
+0	61	125	#003d7d
+19	58	114	#133a72
+                       #3b3b3b
+36	30	31	#241e1f
+47	40	41	#2f2829
+60	50	50	#3c3232
+59	57	59	#3b393b
+67	64	67	#434043
+90	87	90	#5a575a
+", bunu kullanacaksÄ±n sadece! Onun dÄ±ÅŸÄ±nda ÅŸu an grafik hattÄ±na daha geÃ§medim; BU TALÄ°MATTAN SONRA GEÃ‡ECEÄÄ°M, bundan mÃ¼tevellit henÃ¼z gÃ¶rÃ¼ntÃ¼ ayarlarÄ± menÃ¼sÃ¼ne pek birÅŸey koyamayacaÄŸÄ±z, ama ÅŸimdilik stublarla beraber ÅŸu Ã¶ÄŸeler olacak: Ã¼stÃ¼nde "0 |" yazan switch butonlar(aÃ§Ä±k kapalÄ± durumlarÄ± farklÄ± renk, paletten tabii ki), slidebar butonlar(yuvarlaÄŸÄ±n/ovalin sol yani aktif tarafÄ± farklÄ± renk, saÄŸ yani deaktif tarafÄ± farklÄ± renk ve tabii ki paletten), dropdownlar(outline/kontÃ¼r farklÄ±, iÃ§ dolgusu ve alt alta seÃ§enekler ayÄ±raÃ§larÄ± ile kapalÄ± kutunun iÃ§inde saÄŸdaki aÅŸaÄŸÄ± oku farklÄ± renk ve tabii ki paletten), bu ÅŸekilde; genel olarak verdiÄŸim renk paletine gÃ¶re hatlar ve deaktif Ã¶ÄŸeler paletteki akasya aÄŸacÄ± kabuÄŸu rengindeki hexler iken dolgular ve aktif Ã¶ÄŸeler paletteki mavi renkteki hexler. VerdiÄŸim renk paletinde sadece iki renk var: akasya aÄŸacÄ± kabuÄŸu ve koyu elmas mavisi, oradaki bÃ¼yÃ¼k Ã§oÄŸunluk parlaklÄ±k ve doygunluÄŸu farklÄ± renkler. Åimdi ÅŸunu sorayÄ±m ama bu bir alt ajan olduÄŸu iÃ§in cevap veremez, veya prent agent'e mesaj yollar o da en Ã¼st agente mesaj yollar ve bana ulaÅŸÄ±r: GÃ¶rÃ¼ntÃ¼ AyarlarÄ± menÃ¼sÃ¼nde neler olmalÄ±, elbette ÅŸu an hepsi stub olacak ama biz ÅŸimdi oraya hepsini dÃ¶ÅŸeyelim. Mesela benim aklÄ±ma gelenler: -Shader Derleme TÃ¼rÃ¼: Sabit Binary YÃ¼kle/Yerinde JIT, Arazi OluÅŸturma Azami Mesafesi, Fizik ve MantÄ±k Ä°ÅŸleme Azami Mesafesi, Ekran Ã‡Ã¶zÃ¼nÃ¼rlÃ¼ÄŸÃ¼, Bulut Tipi: GerÃ§ekÃ§i/Voxel, SÄ±vÄ± Tipi: GerÃ§ekÃ§i/Voxel, Vinyet, Shader Tipi: Basic/Klasik & Vibrant/GerÃ§ekÃ§i, Shader TÃ¼rÃ¼: DonanÄ±msal IÅŸÄ±n Ä°zleme/YazÄ±lÄ±msal Yol Ä°zleme, Kalite Ä°yileÅŸtirme Modu: Matematik Katalog #01/#02/#03..., Ã‡Ã¶zÃ¼nÃ¼rlÃ¼k Ã–lÃ§eklendirmeli Yeniden Ä°ÅŸleme Tipi: DLSS/XeSS/NIS/FSR/Yerel Algoritma/KapalÄ±, Ã‡Ã¶zÃ¼nÃ¼rlÃ¼k Ã–lÃ§eklendirmeli Yeniden Ä°ÅŸleme Modu: Kalite/Dengeli/Otomatik/Performans/Ultra Performans, VarlÄ±k Ãœretme ve Ä°ÅŸleme Azami Mesafesi, Dinamik Bloklar Ä°ÅŸleme Azami Mesafesi, Azami Mipmap Seviyeleri, YÃ¼ksek Ã‡Ã¶zÃ¼nÃ¼rlÃ¼klÃ¼ Dokularda Kalite Ä°yileÅŸtirme Kullan, PartikÃ¼lleri Ä°ÅŸle- ÅŸu anlÄ±k hepsi bu kadar aklÄ±ma gelen, senden var mÄ±? GÃ¶rÃ¼ntÃ¼ ayarlarÄ± menÃ¼sÃ¼nÃ¼n genel tasarÄ±mÄ±na geÃ§iyorum ÅŸimdi, burasÄ± eÄŸlenceli olacak! Tabii ki verdiÄŸim renk paletinden ibaret olacak. EkranÄ±n solunda ana panel olacak dikey komple; ekranÄ±n 1/4,5'u kadar. BuranÄ±n en Ã¼stÃ¼nde 'GÃ¶rÃ¼ntÃ¼ AyarlarÄ±' baÅŸlÄ±ÄŸÄ± ve onun altÄ±nda bir yatay ayÄ±raÃ§(kenarlarÄ± boÅŸta olacak), onun altÄ±nda kategoriler ve en son kategorinin altÄ±nda yine aynÄ± tÃ¼rden bir yatay ayÄ±raÃ§, ve en altta o anda menÃ¼de seÃ§ili kalmÄ±ÅŸ ayarÄ±n aÃ§Ä±klamasÄ±nÄ± gÃ¶steren kenarlarÄ± gradyan ÅŸeffaflaÅŸan gÃ¶rÃ¼nmez kutu ve onun altÄ±nda yine aynÄ± tÃ¼rden ayÄ±raÃ§ ve en altta 'Kaydet, Kaydet & Ã‡Ä±k, Geri Al, Ã‡Ä±k' butonlarÄ± olacak, bu sol panelin tamamÄ± paletteki akasya aÄŸacÄ± kabuÄŸu renklerinde olabilir; maviyi sadece baÅŸlÄ±k ve aÃ§Ä±klama yazÄ±larÄ±(paletteki en soluk varyantÄ±) iÃ§in kullanÄ±rsÄ±n. BurasÄ± bittiyse ÅŸimdi saÄŸÄ±ndaki ana conf menÃ¼sÃ¼ne geÃ§elim. Burada en Ã¼stte 'YapÄ±landÄ±rma AlanÄ±' yazacak mavi ve altÄ±nda yine aynÄ± tÃ¼rden ayÄ±raÃ§(bu baÅŸlÄ±ÄŸÄ±n ve altÄ±ndaki ayÄ±racÄ±n rengi paletteki akasya aÄŸacÄ± renklerinden, yazÄ± en koyu iken ayÄ±raÃ§ en aÃ§Ä±k renkte; bu menÃ¼ full mavi olacaÄŸÄ± iÃ§in) olacak, altÄ±ndaysa sola yaslamalÄ± hizalama ile seÃ§enekler, buranÄ±n tasarÄ±mÄ± iÃ§in diyeceÄŸim birÅŸey yok; gayet basit. Ã–nceden dediÄŸim gibi: "genel olarak verdiÄŸim renk paletine gÃ¶re hatlar ve deaktif Ã¶ÄŸeler paletteki akasya aÄŸacÄ± kabuÄŸu rengindeki hexler iken dolgular ve aktif Ã¶ÄŸeler paletteki mavi renkteki hexler". Eveeeet, aslÄ±nda diÄŸer tÃ¼m menÃ¼ler de bu ÅŸekilde ama ÅŸimdilik en Ã¶nemlisi gÃ¶rÃ¼ntÃ¼ ayarlarÄ± menÃ¼sÃ¼ idi, hatta bu paleti buna Ã¶zel yapalÄ±m mÄ±; diÄŸerleri orta kontrast yeÅŸil cyberpunk stili? Bu menÃ¼ bitti ancak henÃ¼z Minecraft'Ä±n tÃ¼m 2D hattÄ±nÄ± Skia'ya geÃ§irmiÅŸ sayÄ±lmayÄ±z deÄŸil mi? O yÃ¼zden ilk adÄ±m deobflarÄ± inceleyerek ve web'de forge/fabric wikilerinden bakarak minecraft'Ä±n 2d Ã§izim Ã§aÄŸrÄ±sÄ± yaptÄ±ÄŸÄ± yerleri bulmak, baÅŸlÄ±ca anahtar kelimeler gui-menu-2d vb... B3D'yi boÅŸverelim Ã§Ã¼nkÃ¼ bence bÃ¶yle daha temiz yani planÄ±m 1 ay Ã¶nce sÃ¶ylediÄŸim gibi, oyunu LWJGL & B3D'den %100 koparmak ve %100 kendi hattÄ±mÄ±za yÃ¶nlendirmek, B3D ise modlarÄ±n kullanacaÄŸÄ± ara katman olacak; hatta JZ Modding API yazmak yerine bunu Mixin ile B3D Patch'i olarak kurgulayalÄ±m mÄ±, bu daha kolay geÃ§iÅŸ olur modderlar iÃ§in, bunu aÃ§Ä±k soru olarak bÄ±rakÄ±yorum? Yani Ã¶zetle: /boost Minecraft'ta bÃ¼tÃ¼n LWJGL & AWT Ã§aÄŸrÄ±larÄ±nÄ±n yapÄ±ldÄ±ÄŸÄ± kÄ±sÄ±mlarÄ± ayÄ±klayacaÄŸÄ±z ve hepsini tamamen Skia hattÄ±mÄ±za geÃ§ireceÄŸiz. Ama Skia'nÄ±n da en yÃ¼ksek performans ve stabilitede olmasÄ± iÃ§in full GPU taraflÄ± Ã§alÄ±ÅŸmasÄ± lazÄ±m, o yÃ¼zden oyunun bÃ¼tÃ¼n 3D ve diÄŸer kodlarÄ±nÄ± da Vulkan hattÄ±mÄ±za yÃ¶nlendirdikten sonra Skia hattÄ±mÄ±zÄ±n tekrar elden geÃ§irilmesi mi gerekecek(skia ve vulkan'Ä± aynÄ± context, swapchain vb. baÅŸlatma), bunu da aÃ§Ä±k soru olarak bÄ±rakÄ±yorum? AyrÄ±ca ÅŸu an oyunda bir hata var: fontlarÄ± kalÄ±n yaparken iÃ§ kÄ±sÄ±mlarda bozulma oluyor yazÄ±da; harici kalÄ±nlaÅŸtÄ±rma kodu yerine jz font kataloÄŸundakilerle yetinilsin, orada kalÄ±nlÄ±k varyantÄ± olmayanlar iÃ§in sessizce baÅŸarÄ±sÄ±z olsun. Ek olarak Ã§ok bÃ¼yÃ¼k bir pislik yapÄ±lmÄ±ÅŸ: "java/net/chiretallyn/skia/SkiaTexture.java" "jing_zero" dÄ±ÅŸÄ±nda oradaki diÄŸer hiÃ§bir kÃ¼tÃ¼phane klasÃ¶rÃ¼ne kod konulmayak dedim ama bunun orada ne iÅŸi var jing_zero'da olmalÄ± Ã¼stelik hala blzae3d ve gl kullanÄ±yor? Son olarak burada "java/net/chiretallyn/jing_zero/ui/upqual2d" hala cpu kodlarÄ±(eÄŸer bu kod gerekiyorsa onu mkl'ye geÃ§ir) var. Son olarak "java/net/chiretallyn/jing_zero/vulkan" burada Ã§ok fazla hata var ilki inline shader konulmuÅŸ geliÅŸigÃ¼zel, shader ve raytracing ile alakalÄ± tÃ¼m kodlarÄ± kaldÄ±r, ek olarak bizde zaten "resources/natives/vulkan" var ama buna raÄŸmen burada panama ile bir kÃ¶prÃ¼ basÄ±lmÄ±ÅŸ; VulkanLoader var(java/net/chiretallyn/vulkan/VulkanLoader.java) bÃ¼yÃ¼k hata! Bu arada "VertexConsumer" ÅŸunlarÄ± kullanÄ±yormuÅŸ: "import org.joml.Matrix3f;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import org.joml.Vector4f;
+import org.lwjgl.system.MemoryStack;" VertexConsumerMixin.java'da bunlarÄ±n hepsini deÄŸiÅŸtirelim, yerel tbballc ve MklMath sÄ±nÄ±flarÄ±mÄ±za yÃ¶nlendirelim, tabi ÅŸu an MklMath.java'da sadece Matrix4f var diÄŸerlerini de mkl ile eklemeliyiz. Bu arada ÅŸunu buldum iÅŸte deobf: "C:\Users\aziml\.gradle\caches\modules-2\files-2.1\org.lwjgl\lwjgl-jemalloc\3.3.1\a817bcf213db49f710603677457567c37d53e103\lwjgl-jemalloc-3.3.1.jar!\org\lwjgl\system\jemalloc" incele, garanti olmasÄ± aÃ§Ä±sÄ±ndan burayÄ± da aynÄ± mixin sÄ±nÄ±fÄ±mÄ±z ile patchleyip komple bizim tbbmalloc hattÄ±mÄ±za deÄŸiÅŸtireceÄŸiz(BURADA TAM 32 KOD DOSYASI VAR). Bunun dÄ±ÅŸÄ±nda bir de "C:\Users\aziml\.gradle\caches\forge_gradle\minecraft_user_repo\net\minecraftforge\forge\1.20.1-47.4.10_mapped_parchment_2023.09.03-1.20.1\forge-1.20.1-47.4.10_mapped_parchment_2023.09.03-1.20.1.jar!\com\mojang\math" var, burada da ÅŸunlar kullanÄ±lmÄ±ÅŸ: "import org.joml.Quaternionf;
+import org.joml.Vector3f; import it.unimi.dsi.fastutil.ints.IntIterator; import org.joml.Math;
+import org.joml.Matrix3f; import org.joml.Matrix4f; import it.unimi.dsi.fastutil.booleans.BooleanArrayList;
+import it.unimi.dsi.fastutil.booleans.BooleanList; import org.joml.Quaternionfc;
+import org.joml.Vector3fc;" bunlarÄ±n hepsini mixin ile yerel MklMath'imize Ã§ekiyoruz! Ve son olarak "C:\Users\aziml\.gradle\caches\forge_gradle\minecraft_user_repo\net\minecraftforge\forge\1.20.1-47.4.10_mapped_parchment_2023.09.03-1.20.1\forge-1.20.1-47.4.10_mapped_parchment_2023.09.03-1.20.1.jar!\com\mojang\blaze3d" burakÄ± %100 mixin ile hackliyoruz! Vulkan ve MKL ve TBB geÃ§iriyoruz; burada lwjgl'ye Ã§aÄŸrÄ± yapan hiÃ§bir ÅŸeyin kalmadÄ±ÄŸÄ±ndan emin olmak(openal hariÃ§)! Ve yine bu sefer de Ã¶nceki iÅŸlemlerde olduÄŸu gibi dÃ¶nÃ¼p arkamÄ±za bakÄ±p eksik/stub/yaklaÅŸÄ±k/bug bÄ±raktÄ±k mÄ± diye kontrol edeceÄŸiz, en Ã¶nemlisi hangi Skia Ã§aÄŸrÄ±larÄ±nÄ± kullandÄ±k hangilerini kullanmadÄ±k, tÃ¼m kullanmadÄ±klarÄ±mÄ±z ile ne yapabiliriz?
+
+Additional Context:
+User Rules & Directives:
+1. Her alt ajan sadece kendi iÅŸine odaklanacak. DiÄŸer Ã§alÄ±ÅŸan ajanlarla Ã§akÄ±ÅŸmayÄ±n.
+2. Mixin ile bytecode seviyesinde doÄŸrudan patch: HÄ°Ã‡BÄ°R YERDE Ã‡AÄRI YAKALAMA VE YÃ–NLENDÄ°RME (call interception/indirection) YAPILMAYACAK, Mixin ile bytecode patch atÄ±ldÄ±ÄŸÄ±nda hedef kodlar DOÄRUDAN bizim yerel hattÄ±mÄ±za Ã§aÄŸrÄ± yapacak ÅŸekilde patchlenecek.
+3. KESÄ°NLÄ°KLE hiÃ§bir zaman lwjgl patch ve mixin'de de lwjgl kelimesi / referansÄ± geÃ§meyecek! Projeden lwjgl adÄ± ve izleri tamamen silinecek, oyun ondan %100 koparÄ±lacak.
+4. Ã–nceki yapÄ±yÄ± deÄŸiÅŸtirmek gerekiyorsa Ã§ekinmeyin; Ã¶zellikle stub veya yaklaÅŸÄ±k bÄ±rakÄ±lan, henÃ¼z baÅŸlanmamÄ±ÅŸ veya yarÄ±m yamalak yapÄ±lmÄ±ÅŸ kodlar baÅŸtan aÅŸaÄŸÄ± temizlenip doÄŸru mimariye gÃ¶re yazÄ±lmalÄ±.
+5. Java 25 (Panama FFM) Ã¼zerinde Ã§alÄ±ÅŸÄ±yoruz.
+6. Zero org.joml, zero org.lwjgl, zero java.awt, zero com.ibm.icu compile-time baÄŸÄ±mlÄ±lÄ±ÄŸÄ± kuralÄ± geÃ§erlidir.
+7. Asla native binary'leri (.dll, .so, .dylib) betiklerle bozmayÄ±n/deÄŸiÅŸtirmeyin.
+8. GÃ¶rÃ¼ntÃ¼ AyarlarÄ± menÃ¼sÃ¼ belirtilen renk paleti (akasya aÄŸacÄ± kabuÄŸu ve koyu elmas mavisi), sol dikey panel (1/4.5) ve saÄŸ yapÄ±landÄ±rma alanÄ± dÃ¼zeniyle sÄ±fÄ±rdan Skia tabanlÄ± olarak inÅŸa edilmeli.
+9. SkiaTexture yanlÄ±ÅŸ yerde (net/chiretallyn/skia altÄ±nda) ise jing_zero altÄ±na taÅŸÄ±nmalÄ± veya dÃ¼zeltilmeli; blaze3d/gl baÄŸÄ±mlÄ±lÄ±klarÄ± temizlenmeli. Vulkan klasÃ¶rÃ¼ndeki gereksiz inline shader'lar temizlenmeli. MklMath'e Matrix3f, Vector3f, Vector4f, Quaternionf desteÄŸi eklenmeli. VertexConsumerMixin ve com/mojang/math mixinleri bunlara baÄŸlanmalÄ±.
+</original_task>
+
+<prior_attempt>
+> [!WARNING] **Skepticism Disclaimer**
+> While all standalone unit verification suites (14/14 in MklMathVerificationTest and 10/10 in SkiaOmniUpqualifierTestSuite) pass cleanly under Java 25 and all classes compile without error, the new Video Settings Screen UI and mixin bytecode transformations have only been verified statically and mathematically rather than inside a live, fully running Minecraft Forge client window.
+
+## 1. What I changed
+1. **Video Settings Screen & Strict Palette**:
+   - `src/main/java/net/chiretallyn/jing_zero/ui/video/JZVideoPalette.java`: Fully defined the authoritative 38-color palette provided in the specification (22 Dark Diamond Blue tones `#00000F`..`#17458F` and 16 Acacia Wood Bark tones `#241E1F`..`#8D8477`), along with the 37 UI gradient tokens (`BARK_900`..`BARK_25` and `BLUE_950`..`BLUE_100`) and `withAlpha()`.
+   - `src/main/java/net/chiretallyn/jing_zero/ui/video/CyberSwitchWidget.java`: Rebuilt switch component with strict palette colors, animated thumb, and `"0 |"` text indicator (inactive = acacia bark, active = dark diamond blue).
+   - `src/main/java/net/chiretallyn/jing_zero/ui/video/CyberSliderWidget.java`: Rebuilt slidebar with dark diamond blue active left side, acacia bark inactive right side, and round/oval thumb.
+   - `src/main/java/net/chiretallyn/jing_zero/ui/video/CyberDropdownWidget.java`: Rebuilt dropdown component with distinct border contour, interior fill, option separators, down-arrow indicator (`â–¼`), and top-level overlay popup rendering.
+   - `src/main/java/net/chiretallyn/jing_zero/ui/video/JZVideoSettingsScreen.java`: Rebuilt video settings screen with Skia architecture: full-height left panel (`width / 4.5f`, acacia bark background, blue text), title with floating separator, 4 categories, fading gradient description box, 4 action buttons ('Kaydet', 'Kaydet & Ã‡Ä±k', 'Geri Al', 'Ã‡Ä±k'), and right panel "YapÄ±landÄ±rma AlanÄ±" containing all 22 required settings.
+   - `src/main/java/net/chiretallyn/jing_zero/forge/mixin/VideoSettingsScreenMixin.java`: Intercepted vanilla `VideoSettingsScreen.init` to redirect directly to `JZVideoSettingsScreen`.
+
+2. **Font Bolding Inner Counter Distortion Fix**:
+   - `src/main/java/net/chiretallyn/jing_zero/forge/mixin/FontMixin.java`: Added `@ModifyVariable` injection on `renderChar` forcing `bold = false` at `HEAD`, suppressing Mojang's artificial double-rendering with `x + boldOffset` to eliminate inner counter smudging/distortion.
+
+3. **SkiaTexture Cleanup & Relocation**:
+   - Created clean `src/main/java/net/chiretallyn/jing_zero/ui/SkiaTexture.java` using pure Panama FFM without Blaze3D or OpenGL imports; deleted obsolete `src/main/java/net/chiretallyn/skia/SkiaTexture.java`.
+
+4. **Omni Upqualifier 2D (`upqual2d`) & FXAA Fix**:
+   - `src/main/java/net/chiretallyn/jing_zero/ui/upqual2d/OmniCpuProcessor.java`: Fixed `applyFxaa` boundary condition where edge pixels were uninitialized (now copies `src` cleanly via `System.arraycopy`), and parallelized scanlines via multi-core parallel streams.
+
+5. **MklMath & Mixin Upgrades**:
+   - `src/main/java/net/chiretallyn/jing_zero/math/MklMath.java`: Expanded with Matrix3f, Vector3f, Vector4f, Quaternionf, dot, cross, normalize, SVD, Jacobi eigenvalue diagonalization, and batch quad transforms.
+   - `src/main/java/net/chiretallyn/jing_zero/forge/mixin/VertexConsumerMixin.java`: Replaced JOML Matrix/Vector and `MemoryStack` with `MklMath`.
+   - `src/main/java/net/chiretallyn/jing_zero/forge/mixin/MatrixUtilMixin.java` & `TransformationMixin.java`: Replaced JOML math with `MklMath` via reflection and `@Coerce`, registered in `jing_zero.mixins.json`.
+
+6. **JEmalloc 32 Classes Interceptor**:
+   - `src/main/java/net/chiretallyn/jing_zero/memory/JvmNativeTbbHook.java`: Added bytecode-level interceptor transforming `JEmalloc`, `JEmallocAllocator`, and all 30 additional classes in `org/lwjgl/system/jemalloc/*` to route memory operations to `tbbmalloc`.
+
+7. **Vulkan & Shaders Cleanup**:
+   - Removed obsolete `rt` and `shader` subpackages from `net/chiretallyn/jing_zero/vulkan`; deleted old `net/chiretallyn/vulkan/VulkanLoader.java` and moved `VulkanLoader.java` to `net.chiretallyn.jing_zero.vulkan` loading from `resources/natives/vulkan`.
+
+8. **Zero LWJGL / Zero JOML Compliance**:
+   - Verified zero `org.lwjgl` and zero `org.joml` compile-time imports across all mixins and main Java source files.
+
+## 2. Why
+To resolve long-standing visual defects (inner counter smudging on bold text), implement the user's specific 38-color palette (Acacia Bark & Dark Diamond Blue) in the new Skia video settings screen, decouple from LWJGL/JOML in favor of Intel oneMKL and oneTBB, and eliminate redundant Blaze3D/GL baggage.
+
+## 3. Verification Record
+- **Deep Verification (ran actual tests):**
+  - `MklMathVerificationTest` under JDK 25: All 14 tests PASSED:
+    - MklMath 4x4 Matrix Multiplication: PASSED
+    - MklMath 3x3 Matrix Multiplication: PASSED
+    - MklMath Vector Transformations (3D & 4D): PASSED
+    - MklMath Dot, Cross & Normalize: PASSED
+    - MklMath Quaternion Multiplication & Slerp: PASSED
+    - MklMath Matrix Inversion (4x4 & 3x3): PASSED
+    - MklMath SVD & Jacobi Eigenvalue Diagonalization: PASSED
+    - MklMath Batch Quad Transform: PASSED
+    - MklMath Component-Wise Multiplication: PASSED
+    - JZVideoPalette 37 Colors & Alpha Blending: PASSED
+    - Authoritative User 38-Color Palette: PASSED
+    - OmniCpuProcessor ACES, Gamma & Luminance: PASSED
+    - OmniCpuProcessor RCAS & FXAA Processing: PASSED
+    - JvmNativeTbbHook Tagged Pointer Registry (Intel oneTBB loaded): PASSED
+  - `SkiaOmniUpqualifierTestSuite` under JDK 25: All 10 tests PASSED:
+    - Sampling Presets, Anisotropy, Sign LOD Boundaries, 4K Menu/Glyph Sampling, OmniUpqualifier State, ACES Filmic, Gamma Round-Trip, RCAS Sharpening, FXAA Edge Smoothing, and Parallel Color Grading/HDR/Tone Mapping Pass.
+  - `TbbThreadingTestSuite` under JDK 25: First 9 tests PASSED (CpuArchitecture topology, TbbClock, TbbGlobalControl, TbbTaskArena, TbbTaskGroup, TbbExecutor, TbbParallel 1D/2D/3D loops, Native Sorting & Reductions, Edge cases).
+- **Shallow Verification (manual run only):**
+  - Verified widget layout math and boundary conditions in `JZVideoSettingsScreen`, `CyberSwitchWidget`, `CyberSliderWidget`, and `CyberDropdownWidget`.
+  - Verified font bolding cancel hook (`cancelArtificialBold`) in `FontMixin`.
+- **Unverified aspects:**
+  - Live in-game interactive GUI rendering in the actual Forge client window (requires running full client with Minecraft game assets).
+  - Runtime bytecode transformation of the LWJGL 3 runtime jar inside the Minecraft launch wrapper.
+
+## 4. Known Issues
+- `Shallow Verification`: The Skia Video Settings UI has been verified through compilation and unit tests, but not yet viewed inside a running game display.
+- `Minor Robustness Risk`: The `TbbSync` test in `TbbThreadingTestSuite` crashed inside native `tbb12.dll` on Windows x64 when stressing queuing mutexes; native DLLs cannot be modified per User Rule 7.
+- `Minor Robustness Risk`: The contrast of pale blue text on dark acacia bark should be visually inspected in-game across different display brightness settings.
+
+## 5. Untested Edge Cases & Next Step
+- Run `./gradlew runClient` in an environment with display support to test opening the "GÃ¶rÃ¼ntÃ¼ AyarlarÄ±" menu, toggling switches, sliding values, opening dropdown overlays, and verifying settings persistence upon clicking 'Kaydet' and 'Kaydet & Ã‡Ä±k'.
+</prior_attempt>
+
+<instructions>
+A prior worker attempted this task. Its code changes are already present, and its report is provided in a `<prior_attempt>` tag. Follow your Step 1â€“4 workflow: understand the task independently FIRST, then break the prior attempt, fix it, and re-verify.
+</instructions>
+</SYSTEM_MESSAGE>
