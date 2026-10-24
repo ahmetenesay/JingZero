@@ -22,7 +22,7 @@ public abstract class WindowMixin {
 
     private int lastWidth = 0;
     private int lastHeight = 0;
-    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwCreateWindow(IILjava/lang/CharSequence;JJ)J"))
+    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/minecraftforge/fml/loading/ImmediateWindowHandler;setupMinecraftWindow(Ljava/util/function/IntSupplier;Ljava/util/function/IntSupplier;Ljava/util/function/Supplier;Ljava/util/function/LongSupplier;)J"))
     private void onBeforeWindowCreated(CallbackInfo ci) {
         try {
             LOGGER.info("[WindowMixin] Pre-window creation hook: stripping OpenGL context and configuring pure bare-metal Vulkan hints...");

@@ -76,7 +76,8 @@ public final class MklMath {
         java.lang.foreign.SymbolLookup lookup = null;
         java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
         try {
-            lookup = MklLoader.getLookup().or(MKLNative_28.SYMBOL_LOOKUP).or(linker.defaultLookup());
+            java.lang.foreign.SymbolLookup mklLookup = MklLoader.getLookup();
+            lookup = mklLookup != null ? mklLookup.or(linker.defaultLookup()) : linker.defaultLookup();
         } catch (Throwable ignored) {
             lookup = MklLoader.getLookup();
         }
