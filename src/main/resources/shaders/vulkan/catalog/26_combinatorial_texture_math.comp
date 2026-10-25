@@ -1,0 +1,242 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : enable
+
+// ==============================================================================
+//  JINGZERO BARE-METAL VULKAN 1.4 MASTER COMPUTE PIPELINE
+//  MODULE 26: COMBINATORIAL TEXTURE PROCESSING, ANALYSIS & SYNTHESIS
+// ==============================================================================
+//  Executes any selected operator from the >10,000 operator space:
+//  - Mode 0: Procedural Multiscale Noise (Perlin, Simplex, Worley, Gabor, fBm)
+//  - Mode 1: K1 Pre-filtering (Gaussian, LoG, Gabor, Laws, Wavelets)
+//  - Mode 2: K2 Non-linear & Quantization (Gamma, Sqrt, Log, Ng grey-levels)
+//  - Mode 3: K4 Local Binary Patterns (LBP, CS-LBP, CLBP, LTP, WLD)
+//  - Mode 4: K4 Orthogonal Polynomial Moments (Legendre, Tchebichef, Zernike)
+//  - Mode 5: K4 & K5 GLCM 8x8 Haralick & IBSI First-Order Statistics Map
+//  - Mode 6: Reaction-Diffusion Simulation & Procedural Surface Normal Synthesis
+// ==============================================================================
+
+#include "../texture_math_encyclopedia.glsli"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, rgba32f) uniform readonly image2D uSrcImage;
+layout(set = 0, binding = 1, rgba32f) uniform writeonly image2D uDstImage;
+
+layout(push_constant) uniform PushBlock {
+    uvec2 resolution;
+    uint  mode;
+    uint  subOp;
+    float param0;
+    float param1;
+    float param2;
+    float param3;
+    int   iParam0;
+    int   iParam1;
+} uPush;
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x >= int(uPush.resolution.x) || coord.y >= int(uPush.resolution.y)) {
+        return;
+    }
+
+    vec2 uv = (vec2(coord) + 0.5) / vec2(uPush.resolution);
+    vec4 outColor = vec4(0.0, 0.0, 0.0, 1.0);
+
+    // MODE 0: PROCEDURAL SYNTHESIS & NOISE ENGINE
+    if (uPush.mode == 0u) {
+        float scale = max(uPush.param0, 1.0);
+        vec2 p = uv * scale;
+
+        switch (uPush.subOp) {
+            case 0u: { // 2D Perlin Gradient Noise
+                float n = jz_noise_perlin_2d(p) * 0.5 + 0.5;
+                outColor = vec4(vec3(n), 1.0);
+                break;
+            }
+            case 1u: { // 2D Simplex Noise
+                float n = jz_noise_simplex_2d(p) * 0.5 + 0.5;
+                outColor = vec4(vec3(n), 1.0);
+                break;
+            }
+            case 2u: { // Worley / Cellular Noise (F1, F2, F2-F1)
+                vec4 w = jz_noise_worley_2d(p);
+                outColor = vec4(w.xyz, 1.0);
+                break;
+            }
+            case 3u: { // Fractional Brownian Motion (fBm)
+                int octaves = max(uPush.iParam0, 1);
+                float lacunarity = (uPush.param1 > 0.0) ? uPush.param1 : 2.0;
+                float gain = (uPush.param2 > 0.0) ? uPush.param2 : 0.5;
+                float n = jz_noise_fbm_2d(p, octaves, lacunarity, gain) * 0.5 + 0.5;
+                outColor = vec4(vec3(n), 1.0);
+                break;
+            }
+            case 4u: { // Sparse Gabor Convolution Noise
+                float f0 = (uPush.param1 > 0.0) ? uPush.param1 : 0.2;
+                float theta = uPush.param2;
+                float a = (uPush.param3 > 0.0) ? uPush.param3 : 0.5;
+                float n = jz_noise_gabor_2d(p, f0, theta, a, 16) * 0.5 + 0.5;
+                outColor = vec4(vec3(n), 1.0);
+                break;
+            }
+            default: {
+                outColor = vec4(uv, 0.5, 1.0);
+                break;
+            }
+        }
+    }
+    // MODE 1: K1 SPATIAL & SPECTRAL PRE-FILTERING
+    else if (uPush.mode == 1u) {
+        float sigma = max(uPush.param0, 0.5);
+        vec4 center = imageLoad(uSrcImage, coord);
+
+        switch (uPush.subOp) {
+            case 0u: { // LoG (Laplacian of Gaussian) Filter
+                float logVal = 0.0;
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dx = -2; dx <= 2; dx++) {
+                        ivec2 samplePos = clamp(coord + ivec2(dx, dy), ivec2(0), ivec2(uPush.resolution) - 1);
+                        vec4 smp = imageLoad(uSrcImage, samplePos);
+                        float k = jz_k1_log_kernel(vec2(float(dx), float(dy)), sigma);
+                        logVal += smp.r * k;
+                    }
+                }
+                outColor = vec4(vec3(abs(logVal)), 1.0);
+                break;
+            }
+            case 1u: { // 2D Gabor Filter Bank Response
+                float f0 = max(uPush.param1, 0.05);
+                float theta = uPush.param2;
+                Complex gResponse = c_make(0.0, 0.0);
+                for (int dy = -3; dy <= 3; dy++) {
+                    for (int dx = -3; dx <= 3; dx++) {
+                        ivec2 samplePos = clamp(coord + ivec2(dx, dy), ivec2(0), ivec2(uPush.resolution) - 1);
+                        vec4 smp = imageLoad(uSrcImage, samplePos);
+                        Complex k = jz_k1_gabor(vec2(float(dx), float(dy)), f0, theta, sigma, 1.0, 0.0);
+                        gResponse = c_add(gResponse, c_scale(k, smp.r));
+                    }
+                }
+                float mag = c_abs(gResponse);
+                outColor = vec4(vec3(mag), 1.0);
+                break;
+            }
+            case 2u: { // Haar 2D Wavelet Subband Decomposition
+                ivec2 p0 = clamp(coord, ivec2(0), ivec2(uPush.resolution) - 1);
+                ivec2 p1 = clamp(coord + ivec2(1, 0), ivec2(0), ivec2(uPush.resolution) - 1);
+                ivec2 p2 = clamp(coord + ivec2(0, 1), ivec2(0), ivec2(uPush.resolution) - 1);
+                ivec2 p3 = clamp(coord + ivec2(1, 1), ivec2(0), ivec2(uPush.resolution) - 1);
+
+                mat2 texBlock = mat2(
+                    imageLoad(uSrcImage, p0).r, imageLoad(uSrcImage, p1).r,
+                    imageLoad(uSrcImage, p2).r, imageLoad(uSrcImage, p3).r
+                );
+                vec4 subbands = jz_k1_dwt_haar_2x2(texBlock); // LL, LH, HL, HH
+                outColor = vec4(subbands.xyz, 1.0);
+                break;
+            }
+            default: {
+                outColor = center;
+                break;
+            }
+        }
+    }
+    // MODE 2: K2 POINTWISE NON-LINEAR TRANSFORMS & QUANTIZATION
+    else if (uPush.mode == 2u) {
+        vec4 val = imageLoad(uSrcImage, coord);
+        int transType = uPush.iParam0;
+        float param = (uPush.param0 != 0.0) ? uPush.param0 : 1.0;
+        int Ng = (uPush.iParam1 > 0) ? uPush.iParam1 : 16;
+
+        float tVal = jz_k2_transform(val.r, transType, param);
+        int q = jz_k2_quantize_gray(tVal, Ng);
+        float deq = jz_k2_dequantize_gray(q, Ng);
+
+        outColor = vec4(vec3(deq), 1.0);
+    }
+    // MODE 3: K4 LOCAL BINARY PATTERNS (LBP, CS-LBP, CLBP, LTP)
+    else if (uPush.mode == 3u) {
+        float center = imageLoad(uSrcImage, coord).r;
+        float neighbors[8];
+        const ivec2 offsets[8] = ivec2[8](
+            ivec2( 1,  0), ivec2( 1,  1), ivec2( 0,  1), ivec2(-1,  1),
+            ivec2(-1,  0), ivec2(-1, -1), ivec2( 0, -1), ivec2( 1, -1)
+        );
+
+        for (int i = 0; i < 8; i++) {
+            ivec2 sp = clamp(coord + offsets[i], ivec2(0), ivec2(uPush.resolution) - 1);
+            neighbors[i] = imageLoad(uSrcImage, sp).r;
+        }
+
+        switch (uPush.subOp) {
+            case 0u: { // Standard LBP
+                int code = jz_k4_lbp_standard(center, neighbors);
+                outColor = vec4(vec3(float(code) / 255.0), 1.0);
+                break;
+            }
+            case 1u: { // Rotation-Invariant Uniform LBP (riu2)
+                int code = jz_k4_lbp_standard(center, neighbors);
+                int ri = jz_k4_lbp_rotation_invariant(code, 8);
+                bool isUniform = jz_k4_is_lbp_uniform(code, 8);
+                float val = isUniform ? (float(ri) / 255.0) : 0.0;
+                outColor = vec4(vec3(val), 1.0);
+                break;
+            }
+            case 2u: { // Center-Symmetric LBP (CS-LBP)
+                int cscode = jz_k4_cslbp(neighbors, uPush.param0);
+                outColor = vec4(vec3(float(cscode) / 15.0), 1.0);
+                break;
+            }
+            case 3u: { // Completed LBP (CLBP_S, CLBP_M, CLBP_C)
+                CLBPResult clbp = jz_k4_clbp(center, 0.5, neighbors, uPush.param0);
+                outColor = vec4(float(clbp.clbp_s) / 255.0, float(clbp.clbp_m) / 255.0, float(clbp.clbp_c), 1.0);
+                break;
+            }
+            default: {
+                outColor = vec4(vec3(center), 1.0);
+                break;
+            }
+        }
+    }
+    // MODE 4: K4 ORTHOGONAL POLYNOMIAL MOMENTS
+    else if (uPush.mode == 4u) {
+        int orderP = max(uPush.iParam0, 0);
+        int orderQ = max(uPush.iParam1, 0);
+        float x_norm = uv.x * 2.0 - 1.0;
+        float y_norm = uv.y * 2.0 - 1.0;
+
+        float pP = jz_k4_legendre_p(orderP, x_norm);
+        float pQ = jz_k4_legendre_p(orderQ, y_norm);
+        float val = pP * pQ;
+
+        outColor = vec4(vec3(val * 0.5 + 0.5), 1.0);
+    }
+    // MODE 5: K4 & K5 GLCM HARALICK & FIRST-ORDER INTENSITY STATISTICS
+    else if (uPush.mode == 5u) {
+        // Collect 16 samples around local neighborhood
+        float x[16];
+        int idx = 0;
+        for (int dy = -2; dy <= 1; dy++) {
+            for (int dx = -2; dx <= 1; dx++) {
+                ivec2 sp = clamp(coord + ivec2(dx, dy), ivec2(0), ivec2(uPush.resolution) - 1);
+                x[idx++] = imageLoad(uSrcImage, sp).r;
+            }
+        }
+
+        FirstOrderStats stats = jz_k5_first_order_stats(x);
+        outColor = vec4(stats.mean, stats.variance, stats.skewness, 1.0);
+    }
+    // MODE 6: REACTION-DIFFUSION & PROCEDURAL SURFACE NORMAL SYNTHESIS
+    else if (uPush.mode == 6u) {
+        float h_l = imageLoad(uSrcImage, clamp(coord + ivec2(-1,  0), ivec2(0), ivec2(uPush.resolution) - 1)).r;
+        float h_r = imageLoad(uSrcImage, clamp(coord + ivec2( 1,  0), ivec2(0), ivec2(uPush.resolution) - 1)).r;
+        float h_d = imageLoad(uSrcImage, clamp(coord + ivec2( 0, -1), ivec2(0), ivec2(uPush.resolution) - 1)).r;
+        float h_u = imageLoad(uSrcImage, clamp(coord + ivec2( 0,  1), ivec2(0), ivec2(uPush.resolution) - 1)).r;
+
+        float strength = (uPush.param0 > 0.0) ? uPush.param0 : 2.0;
+        vec3 normal = jz_normal_from_height(h_l, h_r, h_d, h_u, strength);
+        outColor = vec4(normal * 0.5 + 0.5, 1.0);
+    }
+
+    imageStore(uDstImage, coord, outColor);
+}

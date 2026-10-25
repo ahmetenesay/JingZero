@@ -31,6 +31,7 @@ public final class VulkanContext {
     }
 
     public static final int MAX_FRAMES_IN_FLIGHT = 2;
+    public static final Object QUEUE_LOCK = new Object();
 
     private boolean initialized = false;
     private long windowHandle = 0L;
@@ -121,6 +122,24 @@ public final class VulkanContext {
 
             // 8. Create Sync Primitives
             createSyncObjects();
+
+            // 9. Initialize Native Texture Subsystem
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().init(
+                this.device,
+                this.physicalDeviceInfo,
+                this.graphicsQueue,
+                this.commandPool
+            );
+
+            // 10. Initialize Graphics Pipeline and Draw Bridge
+            VulkanGraphicsPipeline.getInstance().init(
+                this.device,
+                this.swapchain.getImageFormat(),
+                this.swapchain.getImageViews(),
+                this.windowWidth,
+                this.windowHeight
+            );
+            VulkanDrawBridge.getInstance().init(this.device, this.physicalDeviceInfo.device());
 
             this.initialized = true;
             LOGGER.info("[VulkanContext] Vulkan 1.4 Bare-Metal Engine successfully active and rendering ready!");
@@ -363,8 +382,12 @@ public final class VulkanContext {
             MemorySegment pFence = arena.allocate(Vulkan.C_POINTER);
             pFence.set(ValueLayout.JAVA_LONG, 0, inFlightFences[currentFrame].address());
 
-            // 1. Wait for previous frame using this slot
-            Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), -1L /* UINT64_MAX */);
+            // 1. Wait for previous frame using this slot (2 seconds timeout to prevent indefinite hang)
+            int waitRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 2_000_000_000L /* 2 seconds */);
+            if (waitRes != Vulkan.VK_SUCCESS()) {
+                LOGGER.warn("[VulkanContext] vkWaitForFences returned code {}, resetting fence for slot {}", waitRes, currentFrame);
+                Vulkan.vkResetFences(device, 1, pFence);
+            }
 
             // 1.1 Drain deferred destruction actions for this frame slot (fence retired)
             long retiredFrame = slotSubmittedFrame[currentFrame];
@@ -377,6 +400,11 @@ public final class VulkanContext {
             if (res == 1000001004 /* VK_ERROR_OUT_OF_DATE_KHR */ || framebufferResized) {
                 framebufferResized = false;
                 swapchain.recreate(windowWidth, windowHeight);
+                VulkanGraphicsPipeline.getInstance().createFramebuffers(
+                    swapchain.getImageViews(),
+                    windowWidth,
+                    windowHeight
+                );
                 return -1;
             }
 
@@ -404,8 +432,11 @@ public final class VulkanContext {
             Vulkan.vkBeginCommandBuffer(cmd, beginInfo);
 
             if (imageIndex < swapchain.getImages().size()) {
-                MemorySegment currentSwapchainImage = swapchain.getImages().get(imageIndex);
-                Vulkan2DRenderer.getInstance().recordTransfer(cmd, currentSwapchainImage, windowWidth, windowHeight);
+                try {
+                    VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
+                } catch (Throwable t) {
+                    LOGGER.error("[VulkanContext] Error flushing VulkanDrawBridge in frame {}: ", currentFrame, t);
+                }
             }
 
             Vulkan.vkEndCommandBuffer(cmd);
@@ -436,19 +467,34 @@ public final class VulkanContext {
             pSignal.set(ValueLayout.JAVA_LONG, 0, renderFinishedSemaphores[currentFrame].address());
             VkSubmitInfo.pSignalSemaphores(submitInfo, pSignal);
 
-            int res = Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, inFlightFences[currentFrame]);
+            int res;
+            synchronized (QUEUE_LOCK) {
+                res = Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, inFlightFences[currentFrame]);
+            }
             if (res != Vulkan.VK_SUCCESS()) {
                 LOGGER.error("[VulkanContext] Failed submitting graphics queue: {}", res);
             }
 
             // Present frame
-            res = swapchain.present(presentQueue, renderFinishedSemaphores[currentFrame], imageIndex);
+            synchronized (QUEUE_LOCK) {
+                res = swapchain.present(presentQueue, renderFinishedSemaphores[currentFrame], imageIndex);
+            }
             if (res == 1000001004 /* VK_ERROR_OUT_OF_DATE_KHR */ || res == 1000001003 /* VK_SUBOPTIMAL_KHR */ || framebufferResized) {
                 framebufferResized = false;
                 swapchain.recreate(windowWidth, windowHeight);
+                VulkanGraphicsPipeline.getInstance().createFramebuffers(
+                    swapchain.getImageViews(),
+                    windowWidth,
+                    windowHeight
+                );
             }
 
-            slotSubmittedFrame[currentFrame] = currentFrameIndex.getAndIncrement();
+            long totalFrames = currentFrameIndex.getAndIncrement();
+            slotSubmittedFrame[currentFrame] = totalFrames;
+            if (totalFrames > 0 && totalFrames % 300 == 0) {
+                LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}).",
+                        totalFrames, windowWidth, windowHeight);
+            }
             currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
         }
     }
@@ -491,6 +537,9 @@ public final class VulkanContext {
             swapchain = null;
         }
 
+        VulkanDrawBridge.getInstance().destroyBuffers();
+        VulkanGraphicsPipeline.getInstance().destroy();
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
         Vulkan2DRenderer.getInstance().destroyBuffer();
 
         if (!device.equals(MemorySegment.NULL)) {
@@ -547,6 +596,10 @@ public final class VulkanContext {
      * Enqueues a GPU resource cleanup action to be executed only after the GPU fence retires
      * for the frame in which it was freed, preventing in-flight use-after-free and device lost errors.
      */
+    public void deferCleanup(Runnable cleanupAction) {
+        enqueueDeferredDestruction(cleanupAction);
+    }
+
     public void enqueueDeferredDestruction(Runnable cleanupAction) {
         if (cleanupAction == null) return;
         if (!initialized || device.equals(MemorySegment.NULL)) {

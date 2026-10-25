@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class VulkanGlBridge {
 
     private static final AtomicInteger ID_GENERATOR = new AtomicInteger(100);
-    private static final ByteBuffer DUMMY_MAP_BUFFER = JZMemoryEngine.createDirectByteBuffer(65536);
+    private static volatile ByteBuffer mapBuffer = JZMemoryEngine.createDirectByteBuffer(32 * 1024 * 1024); // 32MB direct
 
     private VulkanGlBridge() {}
 
@@ -21,7 +21,11 @@ public final class VulkanGlBridge {
         return ID_GENERATOR.getAndIncrement();
     }
 
-    public static ByteBuffer getDummyMapBuffer() {
-        return DUMMY_MAP_BUFFER;
+    public static synchronized ByteBuffer getDummyMapBuffer() {
+        if (mapBuffer == null) {
+            mapBuffer = JZMemoryEngine.createDirectByteBuffer(32 * 1024 * 1024);
+        }
+        mapBuffer.clear();
+        return mapBuffer;
     }
 }

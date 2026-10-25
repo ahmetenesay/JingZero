@@ -47,13 +47,22 @@ public abstract class GlStateManagerMixin {
     }
 
     @Overwrite
-    public static void _deleteTexture(int texture) {}
+    public static void _deleteTexture(int texture) {
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().deleteTexture(texture);
+    }
 
     @Overwrite
-    public static void _deleteTextures(int[] textures) {}
+    public static void _deleteTextures(int[] textures) {
+        if (textures == null) return;
+        for (int t : textures) {
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().deleteTexture(t);
+        }
+    }
 
     @Overwrite
-    public static void _bindTexture(int texture) {}
+    public static void _bindTexture(int texture) {
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().bindTexture(texture);
+    }
 
     @Overwrite
     public static int _getActiveTexture() {
@@ -78,10 +87,27 @@ public abstract class GlStateManagerMixin {
     }
 
     @Overwrite
-    public static void _texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, @Nullable IntBuffer pixels) {}
+    public static void _texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, @Nullable IntBuffer pixels) {
+        int texId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+        if (width <= 0 || height <= 0) return;
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().prepareTexture(texId, width, height);
+        if (pixels != null && pixels.hasRemaining()) {
+            try {
+                long addr = JZMemoryEngine.getBufferAddress(pixels);
+                if (addr != 0) {
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().uploadSubImage(texId, level, 0, 0, width, height, addr);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
 
     @Overwrite
-    public static void _texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels) {}
+    public static void _texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels) {
+        int texId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+        if (pixels != 0 && width > 0 && height > 0) {
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().uploadSubImage(texId, level, xOffset, yOffset, width, height, pixels);
+        }
+    }
 
     @Overwrite
     public static void _glCopyTexSubImage2D(int target, int level, int xOffset, int yOffset, int x, int y, int width, int height) {}
@@ -400,7 +426,9 @@ public abstract class GlStateManagerMixin {
     public static void _glDrawPixels(int width, int height, int format, int type, long pixels) {}
 
     @Overwrite
-    public static void _pixelStore(int pname, int param) {}
+    public static void _pixelStore(int pname, int param) {
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().pixelStore(pname, param);
+    }
 
     @Overwrite
     public static void _readPixels(int x, int y, int width, int height, int format, int type, ByteBuffer pixels) {}

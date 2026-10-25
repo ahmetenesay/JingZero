@@ -175,11 +175,37 @@ public final class Vulkan2DRenderer {
     public synchronized boolean recordTransfer(MemorySegment cmd, MemorySegment swapchainImage, int targetWidth, int targetHeight) {
         if (stagingBuffer.equals(MemorySegment.NULL) || bufferWidth <= 0 || bufferHeight <= 0) {
             try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                // 1. Barrier: Transition to TRANSFER_DST_OPTIMAL
                 transitionImageLayout(cmd, swapchainImage,
                         0 /* VK_IMAGE_LAYOUT_UNDEFINED */,
-                        1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */,
-                        0, 0,
+                        7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
+                        0, 2 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
                         Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
+                        arena);
+
+                // 2. Clear Swapchain Surface to Cyberpunk Dark Background (#0F111A)
+                MemorySegment clearColor = VkClearColorValue.allocate(arena);
+                VkClearColorValue.float32(clearColor, 0, 0.058f);
+                VkClearColorValue.float32(clearColor, 1, 0.066f);
+                VkClearColorValue.float32(clearColor, 2, 0.102f);
+                VkClearColorValue.float32(clearColor, 3, 1.0f);
+
+                MemorySegment range = VkImageSubresourceRange.allocate(arena);
+                VkImageSubresourceRange.aspectMask(range, 1 /* VK_IMAGE_ASPECT_COLOR_BIT */);
+                VkImageSubresourceRange.baseMipLevel(range, 0);
+                VkImageSubresourceRange.levelCount(range, 1);
+                VkImageSubresourceRange.baseArrayLayer(range, 0);
+                VkImageSubresourceRange.layerCount(range, 1);
+
+                Vulkan.vkCmdClearColorImage(cmd, swapchainImage, 7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */, clearColor, 1, range);
+
+                // 3. Barrier: Transition to PRESENT_SRC_KHR
+                transitionImageLayout(cmd, swapchainImage,
+                        7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
+                        1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */,
+                        2 /* VK_ACCESS_TRANSFER_WRITE_BIT */, 0,
+                        Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
                         Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
                         arena);
             }

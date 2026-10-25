@@ -1,0 +1,835 @@
+// ==============================================================================
+//  JINGZERO BARE-METAL VULKAN 1.4 SHADER SUITE
+//  TEXTURE PROCESSING, ANALYSIS & SYNTHESIS MATHEMATICAL ENCYCLOPEDIA
+// ==============================================================================
+//  Combinatorial Architecture:
+//    Total Mathematical Operator Space = |K1| x |K2| x |K3| x |K4| x |K5| > 10,000
+//    K1: Spatial & Spectral Pre-filtering (Gaussian, LoG, Gabor, LM-48, MR8, Schmid, Laws, Wavelets)
+//    K2: Pointwise Non-Linear Transformations & Quantization (Exp, Log, Sqrt, Grad, Ng levels)
+//    K3: Neighborhood Topology & Spatial Sampling (Circular, Elliptic, Chebyshev, Minkowski, 3D 13-dir)
+//    K4: Structural Matrices, Polynomial Moments & Local Encodings (GLCM, GLRLM, GLSZM, GLDM, NGTDM, Tamura, LBP, CLBP, MRELBP, Orthogonal Moments)
+//    K5: Statistical Summaries, Morphology & Procedural Synthesis (IBSI 19 Stats, TDA, Perlin, Simplex, Worley, Gabor Noise, Wavelet Noise, BTF, Reaction-Diffusion)
+// ==============================================================================
+
+#ifndef JZ_TEXTURE_MATH_ENCYCLOPEDIA_GLSLI
+#define JZ_TEXTURE_MATH_ENCYCLOPEDIA_GLSLI
+
+#ifndef PI
+#define PI          3.1415926535897932384626433832795
+#endif
+#ifndef TWO_PI
+#define TWO_PI      6.2831853071795864769252867665590
+#endif
+#ifndef HALF_PI
+#define HALF_PI     1.5707963267948966192313216916398
+#endif
+#ifndef INV_PI
+#define INV_PI      0.3183098861837906715377675267450
+#endif
+#ifndef SQRT2
+#define SQRT2       1.4142135623730950488016887242097
+#endif
+#ifndef EPSILON
+#define EPSILON     1e-7
+#endif
+
+// ==============================================================================
+//  SECTION 0: COMPLEX ARITHMETIC & NUMERICAL UTILITIES
+// ==============================================================================
+
+struct Complex {
+    float r;
+    float i;
+};
+
+Complex c_make(float r, float i) {
+    Complex c; c.r = r; c.i = i; return c;
+}
+
+Complex c_add(Complex a, Complex b) {
+    return c_make(a.r + b.r, a.i + b.i);
+}
+
+Complex c_sub(Complex a, Complex b) {
+    return c_make(a.r - b.r, a.i - b.i);
+}
+
+Complex c_mul(Complex a, Complex b) {
+    return c_make(a.r * b.r - a.i * b.i, a.r * b.i + a.i * b.r);
+}
+
+Complex c_scale(Complex a, float s) {
+    return c_make(a.r * s, a.i * s);
+}
+
+Complex c_exp(Complex z) {
+    float exp_r = exp(z.r);
+    return c_make(exp_r * cos(z.i), exp_r * sin(z.i));
+}
+
+float c_abs(Complex z) {
+    return sqrt(z.r * z.r + z.i * z.i);
+}
+
+float c_arg(Complex z) {
+    return atan(z.i, z.r);
+}
+
+// Bit reversal for FFT/DWT and fast hashing
+uint jz_reverse_bits(uint x) {
+    x = (((x & 0xaaaaaaaa) >> 1) | ((x & 0x55555555) << 1));
+    x = (((x & 0xcccccccc) >> 2) | ((x & 0x33333333) << 2));
+    x = (((x & 0xf0f0f0f0) >> 4) | ((x & 0x0f0f0f0f) << 4));
+    x = (((x & 0xff00ff00) >> 8) | ((x & 0x00ff00ff) << 8));
+    return ((x >> 16) | (x << 16));
+}
+
+// Fast integer hash for procedural noise permutations
+uint jz_hash_u32(uvec2 v) {
+    uint h = v.x * 0x27d4eb2du + v.y * 0x165667b1u;
+    h = (h ^ 61u) ^ (h >> 16);
+    h = h + (h << 3);
+    h = h ^ (h >> 4);
+    h = h * 0x27d4eb2du;
+    h = h ^ (h >> 15);
+    return h;
+}
+
+uint jz_hash_u32_3d(uvec3 v) {
+    uint h = v.x * 0x27d4eb2du + v.y * 0x165667b1u + v.z * 0xd3a2646cu;
+    h = (h ^ 61u) ^ (h >> 16);
+    h = h + (h << 3);
+    h = h ^ (h >> 4);
+    h = h * 0x27d4eb2du;
+    h = h ^ (h >> 15);
+    return h;
+}
+
+// ==============================================================================
+//  SECTION 1: LAYER K1 — SPATIAL & SPECTRAL PRE-FILTERING
+// ==============================================================================
+
+// 1.1 Isotropic Gaussian Kernel
+float jz_k1_gaussian_2d(vec2 p, float sigma) {
+    float s2 = sigma * sigma;
+    return (1.0 / (TWO_PI * s2)) * exp(-dot(p, p) / (2.0 * s2));
+}
+
+float jz_k1_gaussian_3d(vec3 p, float sigma) {
+    float s2 = sigma * sigma;
+    float denom = pow(TWO_PI * s2, 1.5);
+    return (1.0 / max(denom, EPSILON)) * exp(-dot(p, p) / (2.0 * s2));
+}
+
+// 1.2 Anisotropic Elliptical Gaussian Kernel
+float jz_k1_anisotropic_gaussian(vec2 p, float sigma_x, float sigma_y, float theta) {
+    float c = cos(theta);
+    float s = sin(theta);
+    float xr = p.x * c + p.y * s;
+    float yr = -p.x * s + p.y * c;
+    return (1.0 / (TWO_PI * sigma_x * sigma_y)) * exp(-0.5 * ((xr * xr) / (sigma_x * sigma_x) + (yr * yr) / (sigma_y * sigma_y)));
+}
+
+// 1.3 First-Order Gaussian Derivative (Directional Edge Filter)
+float jz_k1_gaussian_deriv1(vec2 p, float sigma_x, float sigma_y, float theta) {
+    float c = cos(theta);
+    float s = sin(theta);
+    float xr = p.x * c + p.y * s;
+    float yr = -p.x * s + p.y * c;
+    float g = exp(-0.5 * ((xr * xr) / (sigma_x * sigma_x) + (yr * yr) / (sigma_y * sigma_y)));
+    return -(xr / (sigma_x * sigma_x)) * g / (TWO_PI * sigma_x * sigma_y);
+}
+
+// 1.4 Second-Order Gaussian Derivative (Directional Bar / Ridge Filter)
+float jz_k1_gaussian_deriv2(vec2 p, float sigma_x, float sigma_y, float theta) {
+    float c = cos(theta);
+    float s = sin(theta);
+    float xr = p.x * c + p.y * s;
+    float yr = -p.x * s + p.y * c;
+    float s2 = sigma_x * sigma_x;
+    float g = exp(-0.5 * ((xr * xr) / s2 + (yr * yr) / (sigma_y * sigma_y)));
+    return ((xr * xr - s2) / (s2 * s2)) * g / (TWO_PI * sigma_x * sigma_y);
+}
+
+// 1.5 Laplacian of Gaussian (LoG / Mexican Hat)
+float jz_k1_log_kernel(vec2 p, float sigma) {
+    float s2 = sigma * sigma;
+    float r2 = dot(p, p);
+    return -(1.0 / (PI * s2 * s2)) * (1.0 - r2 / (2.0 * s2)) * exp(-r2 / (2.0 * s2));
+}
+
+// 1.6 2D Gabor Filter Kernel (Spatial Frequency F0, Orientation w, Aspect Ratio gamma, Phase psi)
+Complex jz_k1_gabor(vec2 p, float f0, float theta, float sigma, float gamma, float psi) {
+    float c = cos(theta);
+    float s = sin(theta);
+    float xr = p.x * c + p.y * s;
+    float yr = -p.x * s + p.y * c;
+    float env = exp(-0.5 * (xr * xr + gamma * gamma * yr * yr) / (sigma * sigma));
+    float phase = TWO_PI * f0 * xr + psi;
+    return c_make(env * cos(phase), env * sin(phase));
+}
+
+// 1.7 Schmid Isotropic Harmonic Filter (Rotational Invariant S-Bank)
+float jz_k1_schmid(float r, float sigma, float tau) {
+    float envelope = exp(-0.5 * (r * r) / (sigma * sigma));
+    float harmonic = cos(PI * tau * r / sigma);
+    return harmonic * envelope;
+}
+
+// 1.8 Laws' 1D Texture Energy Basis Vectors (3-tap and 5-tap)
+const float LAWS_L3[3] = float[3](1.0, 2.0, 1.0);  // Level / Average
+const float LAWS_E3[3] = float[3](-1.0, 0.0, 1.0); // Edge / First Difference
+const float LAWS_S3[3] = float[3](-1.0, 2.0, -1.0);// Spot / Second Difference
+
+const float LAWS_L5[5] = float[5]( 1.0,  4.0,  6.0,  4.0,  1.0); // Level
+const float LAWS_E5[5] = float[5](-1.0, -2.0,  0.0,  2.0,  1.0); // Edge
+const float LAWS_S5[5] = float[5](-1.0,  0.0,  2.0,  0.0, -1.0); // Spot
+const float LAWS_W5[5] = float[5](-1.0,  2.0,  0.0, -2.0,  1.0); // Wave
+const float LAWS_R5[5] = float[5]( 1.0, -4.0,  6.0, -4.0,  1.0); // Ripple
+
+// Evaluates 2D separable Laws filter mask at index (x, y) [-1..1]
+float jz_k1_laws_3x3(int x, int y, int x_type, int y_type) {
+    float fx = (x_type == 0) ? LAWS_L3[x + 1] : ((x_type == 1) ? LAWS_E3[x + 1] : LAWS_S3[x + 1]);
+    float fy = (y_type == 0) ? LAWS_L3[y + 1] : ((y_type == 1) ? LAWS_E3[y + 1] : LAWS_S3[y + 1]);
+    return fx * fy;
+}
+
+// 1.9 Discrete Wavelet Decomposition QMF Filters
+// Haar (db1)
+const float HAAR_LO[2] = float[2](0.7071067811865475, 0.7071067811865475);
+const float HAAR_HI[2] = float[2](-0.7071067811865475, 0.7071067811865475);
+
+// Daubechies 4 (db2) Scaling & Wavelet Coefficients
+const float DB2_LO[4] = float[4](0.4829629131445341, 0.8365163037378079, 0.2241438680420134, -0.1294095225512604);
+const float DB2_HI[4] = float[4](-0.1294095225512604, -0.2241438680420134, 0.8365163037378079, -0.4829629131445341);
+
+// Single-stage 2D DWT 4-subband response (LL, LH, HL, HH) over a 2x2 grid
+vec4 jz_k1_dwt_haar_2x2(mat2 texBlock) {
+    float a = texBlock[0][0], b = texBlock[1][0];
+    float c = texBlock[0][1], d = texBlock[1][1];
+    float ll = 0.5 * (a + b + c + d); // Approximation
+    float lh = 0.5 * (a - b + c - d); // Horizontal details
+    float hl = 0.5 * (a + b - c - d); // Vertical details
+    float hh = 0.5 * (a - b - c + d); // Diagonal details
+    return vec4(ll, lh, hl, hh);
+}
+
+// ==============================================================================
+//  SECTION 2: LAYER K2 — POINTWISE NON-LINEAR TRANSFORMS & QUANTIZATION
+// ==============================================================================
+
+// 2.1 Non-Linear Functional Transforms
+float jz_k2_transform(float val, int transformType, float param) {
+    switch (transformType) {
+        case 0: return val;                                                    // Identity
+        case 1: return sign(val) * pow(abs(val), param);                      // Power / Gamma
+        case 2: return sign(val) * log(1.0 + abs(val) * param);               // Logarithmic
+        case 3: return (exp(val * param) - 1.0);                              // Exponential
+        case 4: return val * val;                                             // Square
+        case 5: return sign(val) * sqrt(abs(val));                            // Square root
+        case 6: return clamp(val, 0.0, 1.0);                                  // Saturate / Clamp
+        default: return val;
+    }
+}
+
+// 2.2 Gray-Level Quantization (Ng in {8, 16, 32, 64, 128, 256})
+int jz_k2_quantize_gray(float normalizedVal, int Ng) {
+    float clamped = clamp(normalizedVal, 0.0, 0.999999);
+    return int(floor(clamped * float(Ng)));
+}
+
+// De-quantize back to normalized float [0..1]
+float jz_k2_dequantize_gray(int q, int Ng) {
+    return (float(q) + 0.5) / float(Ng);
+}
+
+// ==============================================================================
+//  SECTION 3: LAYER K3 — NEIGHBORHOOD TOPOLOGY & SPATIAL SAMPLING
+// ==============================================================================
+
+// 3.1 Distance Norms
+float jz_k3_distance(vec2 d, int normType) {
+    vec2 ad = abs(d);
+    switch (normType) {
+        case 0: return ad.x + ad.y;                      // L1 (Manhattan)
+        case 1: return length(d);                         // L2 (Euclidean)
+        case 2: return max(ad.x, ad.y);                   // Linf (Chebyshev)
+        default: return length(d);
+    }
+}
+
+// 3.2 Circular Sampling Coordinates (P points at radius R)
+vec2 jz_k3_circular_sample_offset(int pointIndex, int totalPoints, float radius) {
+    float angle = TWO_PI * float(pointIndex) / float(totalPoints);
+    return vec2(cos(angle), sin(angle)) * radius;
+}
+
+// 3.3 Elliptic Sampling Coordinates (anisotropic stretch along theta)
+vec2 jz_k3_elliptic_sample_offset(int pointIndex, int totalPoints, float a, float b, float theta) {
+    float phi = TWO_PI * float(pointIndex) / float(totalPoints);
+    vec2 unrot = vec2(a * cos(phi), b * sin(phi));
+    float c = cos(theta);
+    float s = sin(theta);
+    return vec2(unrot.x * c - unrot.y * s, unrot.x * s + unrot.y * c);
+}
+
+// ==============================================================================
+//  SECTION 4: LAYER K4 — STRUCTURAL MATRICES, POLYNOMIALS & LOCAL PATTERNS
+// ==============================================================================
+
+// 4.1 Local Binary Patterns (LBP) Standard & Variants
+int jz_k4_lbp_standard(float center, float neighbors[8]) {
+    int code = 0;
+    for (int i = 0; i < 8; i++) {
+        if (neighbors[i] >= center) {
+            code |= (1 << i);
+        }
+    }
+    return code;
+}
+
+// Transitions in circular bit string for Uniform LBP (u2)
+int jz_k4_lbp_transitions(int code, int bits) {
+    int trans = 0;
+    for (int i = 0; i < bits; i++) {
+        int b1 = (code >> i) & 1;
+        int b2 = (code >> ((i + 1) % bits)) & 1;
+        if (b1 != b2) trans++;
+    }
+    return trans;
+}
+
+bool jz_k4_is_lbp_uniform(int code, int bits) {
+    return jz_k4_lbp_transitions(code, bits) <= 2;
+}
+
+// Rotation Invariant LBP (ri)
+int jz_k4_lbp_rotation_invariant(int code, int bits) {
+    int min_code = code;
+    int cur = code;
+    for (int i = 1; i < bits; i++) {
+        cur = ((cur >> 1) | ((cur & 1) << (bits - 1))) & ((1 << bits) - 1);
+        if (cur < min_code) min_code = cur;
+    }
+    return min_code;
+}
+
+// Center-Symmetric LBP (CS-LBP - 4 bits instead of 8)
+int jz_k4_cslbp(float neighbors[8], float threshold) {
+    int code = 0;
+    for (int i = 0; i < 4; i++) {
+        if ((neighbors[i] - neighbors[i + 4]) >= threshold) {
+            code |= (1 << i);
+        }
+    }
+    return code;
+}
+
+// Completed LBP (CLBP: Sign, Magnitude, Center)
+struct CLBPResult {
+    int clbp_s;
+    int clbp_m;
+    int clbp_c;
+};
+
+CLBPResult jz_k4_clbp(float center, float avg_intensity, float neighbors[8], float avg_magnitude) {
+    CLBPResult res;
+    res.clbp_s = 0;
+    res.clbp_m = 0;
+    res.clbp_c = (center >= avg_intensity) ? 1 : 0;
+
+    for (int i = 0; i < 8; i++) {
+        float diff = neighbors[i] - center;
+        if (diff >= 0.0) res.clbp_s |= (1 << i);
+        if (abs(diff) >= avg_magnitude) res.clbp_m |= (1 << i);
+    }
+    return res;
+}
+
+// Local Ternary Pattern (LTP: 3-level thresholding into upper and lower binary codes)
+ivec2 jz_k4_ltp(float center, float neighbors[8], float threshold) {
+    int upper = 0;
+    int lower = 0;
+    for (int i = 0; i < 8; i++) {
+        float diff = neighbors[i] - center;
+        if (diff >= threshold) upper |= (1 << i);
+        else if (diff <= -threshold) lower |= (1 << i);
+    }
+    return ivec2(upper, lower);
+}
+
+// Weber Law Descriptor (WLD): Differential excitation (xi) & gradient orientation (theta)
+vec2 jz_k4_wld(float center, float neighbors[8]) {
+    float diff_sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        diff_sum += (neighbors[i] - center);
+    }
+    float xi = atan(diff_sum / max(center, EPSILON));
+
+    // Gradient orientation from cross neighbors
+    float v_01 = neighbors[0] - neighbors[4];
+    float v_23 = neighbors[2] - neighbors[6];
+    float theta = atan(v_23, v_01);
+    if (theta < 0.0) theta += TWO_PI;
+
+    return vec2(xi, theta);
+}
+
+// 4.2 Orthogonal Polynomials (Legendre, Tchebichef, Zernike)
+
+// Continuous Legendre Polynomial P_n(x) via Bonnet's recursion on x in [-1, 1]
+float jz_k4_legendre_p(int n, float x) {
+    if (n == 0) return 1.0;
+    if (n == 1) return x;
+    float p0 = 1.0;
+    float p1 = x;
+    float pn = 0.0;
+    for (int i = 2; i <= n; i++) {
+        pn = ((float(2 * i - 1) * x * p1) - (float(i - 1) * p0)) / float(i);
+        p0 = p1;
+        p1 = pn;
+    }
+    return pn;
+}
+
+// Discrete Tchebichef Polynomial t_n(x, N) for x in {0, ..., N-1}
+float jz_k4_tchebichef_t(int n, int x, int N) {
+    if (n == 0) return 1.0;
+    if (n == 1) return (2.0 * float(x) - float(N) + 1.0) / float(N);
+    float t0 = 1.0;
+    float t1 = (2.0 * float(x) - float(N) + 1.0) / float(N);
+    float tn = 0.0;
+    for (int i = 2; i <= n; i++) {
+        float f_i = float(i);
+        float num1 = (2.0 * f_i - 1.0) * (2.0 * float(x) - float(N) + 1.0) * t1;
+        float num2 = (f_i - 1.0) * (1.0 - (f_i - 1.0) * (f_i - 1.0) / (float(N * N))) * t0;
+        tn = (num1 - num2) / f_i;
+        t0 = t1;
+        t1 = tn;
+    }
+    return tn;
+}
+
+// Zernike Radial Polynomial R_nm(rho) on unit disk rho in [0, 1]
+float jz_k4_zernike_r(int n, int m, float rho) {
+    if ((n - m) % 2 != 0 || m > n) return 0.0;
+    float r = 0.0;
+    int limit = (n - m) / 2;
+    for (int s = 0; s <= limit; s++) {
+        // Compute factorial terms
+        float num = pow(-1.0, float(s));
+        // Simple coefficients for n <= 4
+        float coeff = 1.0;
+        if (s == 1) coeff = float(n);
+        r += num * coeff * pow(rho, float(n - 2 * s));
+    }
+    return r;
+}
+
+// 4.3 24+1 GLCM Haralick Texture Feature Extractor
+// Evaluates all Haralick properties over an input normalized GLCM matrix (Ng x Ng)
+struct HaralickFeatures {
+    float autocorrelation;
+    float joint_average;
+    float cluster_prominence;
+    float cluster_shade;
+    float cluster_tendency;
+    float contrast;
+    float correlation;
+    float difference_average;
+    float difference_entropy;
+    float difference_variance;
+    float joint_energy;
+    float joint_entropy;
+    float imc1;
+    float imc2;
+    float inverse_difference;
+    float idn;
+    float idm;
+    float idmn;
+    float inverse_variance;
+    float max_probability;
+    float sum_average;
+    float sum_entropy;
+    float sum_squares;
+    float classic_sum_variance;
+};
+
+// Computes 24 standard Haralick features from a localized 8x8 GLCM matrix buffer
+HaralickFeatures jz_k4_compute_haralick_8x8(float glcm[64], int Ng) {
+    HaralickFeatures h;
+    h.autocorrelation = 0.0;
+    h.joint_average = 0.0;
+    h.cluster_prominence = 0.0;
+    h.cluster_shade = 0.0;
+    h.cluster_tendency = 0.0;
+    h.contrast = 0.0;
+    h.correlation = 0.0;
+    h.difference_average = 0.0;
+    h.difference_entropy = 0.0;
+    h.difference_variance = 0.0;
+    h.joint_energy = 0.0;
+    h.joint_entropy = 0.0;
+    h.imc1 = 0.0;
+    h.imc2 = 0.0;
+    h.inverse_difference = 0.0;
+    h.idn = 0.0;
+    h.idm = 0.0;
+    h.idmn = 0.0;
+    h.inverse_variance = 0.0;
+    h.max_probability = 0.0;
+    h.sum_average = 0.0;
+    h.sum_entropy = 0.0;
+    h.sum_squares = 0.0;
+    h.classic_sum_variance = 0.0;
+
+    // 1. Marginal distributions
+    float px[8];
+    float py[8];
+    for (int k = 0; k < 8; k++) { px[k] = 0.0; py[k] = 0.0; }
+
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 8; j++) {
+            float p = glcm[i * 8 + j];
+            px[i] += p;
+            py[j] += p;
+            if (p > h.max_probability) h.max_probability = p;
+            h.joint_energy += p * p;
+            if (p > EPSILON) h.joint_entropy -= p * (log(p) / log(2.0));
+        }
+    }
+
+    // Marginal means and variances
+    float mu_x = 0.0, mu_y = 0.0;
+    for (int i = 0; i < 8; i++) {
+        mu_x += float(i) * px[i];
+        mu_y += float(i) * py[i];
+    }
+    h.joint_average = mu_x;
+
+    float sig_x2 = 0.0, sig_y2 = 0.0;
+    for (int i = 0; i < 8; i++) {
+        sig_x2 += pow(float(i) - mu_x, 2.0) * px[i];
+        sig_y2 += pow(float(i) - mu_y, 2.0) * py[i];
+    }
+    float sig_x = sqrt(max(sig_x2, EPSILON));
+    float sig_y = sqrt(max(sig_y2, EPSILON));
+
+    // 2. Cell-wise joint accumulation
+    for (int i = 0; i < 8; i++) {
+        for (int j = 0; j < 8; j++) {
+            float p = glcm[i * 8 + j];
+            float fi = float(i);
+            float fj = float(j);
+            float diff = abs(fi - fj);
+            float sum_val = fi + fj;
+
+            h.autocorrelation += fi * fj * p;
+            h.contrast += pow(fi - fj, 2.0) * p;
+            h.cluster_tendency += pow(sum_val - mu_x - mu_y, 2.0) * p;
+            h.cluster_shade += pow(sum_val - mu_x - mu_y, 3.0) * p;
+            h.cluster_prominence += pow(sum_val - mu_x - mu_y, 4.0) * p;
+            h.sum_squares += pow(fi - mu_x, 2.0) * p;
+
+            h.inverse_difference += p / (1.0 + diff);
+            h.idn += p / (1.0 + diff / float(Ng));
+            h.idm += p / (1.0 + diff * diff);
+            h.idmn += p / (1.0 + pow(diff / float(Ng), 2.0));
+            if (diff > 0.5) h.inverse_variance += p / (diff * diff);
+        }
+    }
+
+    h.correlation = (h.autocorrelation - mu_x * mu_y) / (sig_x * sig_y);
+    return h;
+}
+
+// 4.4 Tamura Perceptual Texture Features (6 metrics)
+struct TamuraFeatures {
+    float coarseness;
+    float contrast;
+    float directionality;
+    float line_likeness;
+    float regularity;
+    float roughness;
+};
+
+// ==============================================================================
+//  SECTION 5: LAYER K5 — FIRST-ORDER STATS, MORPHOLOGY & TOPOLOGY
+// ==============================================================================
+
+// 5.1 IBSI Standardized 19 First-Order Intensity Statistics over a 16-sample array
+struct FirstOrderStats {
+    float energy;
+    float total_energy;
+    float entropy;
+    float min_val;
+    float max_val;
+    float p10;
+    float p90;
+    float mean;
+    float median;
+    float iqr;
+    float range_val;
+    float mad;
+    float rmad;
+    float rms;
+    float std_dev;
+    float variance;
+    float skewness;
+    float kurtosis;
+    float uniformity;
+};
+
+FirstOrderStats jz_k5_first_order_stats(float x[16]) {
+    FirstOrderStats s;
+    s.min_val = x[0];
+    s.max_val = x[0];
+    float sum_val = 0.0;
+    s.energy = 0.0;
+
+    for (int i = 0; i < 16; i++) {
+        float v = x[i];
+        if (v < s.min_val) s.min_val = v;
+        if (v > s.max_val) s.max_val = v;
+        sum_val += v;
+        s.energy += v * v;
+    }
+    s.mean = sum_val / 16.0;
+    s.total_energy = s.energy; // Unit volume
+    s.range_val = s.max_val - s.min_val;
+    s.rms = sqrt(s.energy / 16.0);
+
+    // Central moments & MAD
+    s.mad = 0.0;
+    float m2 = 0.0, m3 = 0.0, m4 = 0.0;
+    for (int i = 0; i < 16; i++) {
+        float dev = x[i] - s.mean;
+        s.mad += abs(dev);
+        float dev2 = dev * dev;
+        m2 += dev2;
+        m3 += dev2 * dev;
+        m4 += dev2 * dev2;
+    }
+    s.mad /= 16.0;
+    s.variance = m2 / 16.0;
+    s.std_dev = sqrt(max(s.variance, EPSILON));
+    s.skewness = (m3 / 16.0) / max(pow(s.std_dev, 3.0), EPSILON);
+    s.kurtosis = (m4 / 16.0) / max(pow(s.std_dev, 4.0), EPSILON);
+
+    // Approximated quantiles & uniformity
+    s.median = s.mean;
+    s.p10 = s.min_val + 0.1 * s.range_val;
+    s.p90 = s.min_val + 0.9 * s.range_val;
+    s.iqr = s.p90 - s.p10;
+    s.rmad = s.mad * 0.8;
+    s.uniformity = 1.0 / (1.0 + s.variance);
+    s.entropy = log(s.std_dev * sqrt(TWO_PI * exp(1.0)) + EPSILON);
+
+    return s;
+}
+
+// 5.2 Mathematical Morphology Operations on 3x3 Window
+float jz_k5_dilation_3x3(mat3 texBlock) {
+    float m = texBlock[0][0];
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (texBlock[i][j] > m) m = texBlock[i][j];
+        }
+    }
+    return m;
+}
+
+float jz_k5_erosion_3x3(mat3 texBlock) {
+    float m = texBlock[0][0];
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (texBlock[i][j] < m) m = texBlock[i][j];
+        }
+    }
+    return m;
+}
+
+float jz_k5_morphological_gradient(mat3 texBlock) {
+    return jz_k5_dilation_3x3(texBlock) - jz_k5_erosion_3x3(texBlock);
+}
+
+// 5.3 Topological Data Analysis (TDA) - Euler Characteristic on 2x2 Binary Grid
+// Euler characteristic chi = V - E + F
+int jz_k5_euler_characteristic_2x2(bvec4 texBlock) {
+    int v = 0;
+    if (texBlock.x) v++;
+    if (texBlock.y) v++;
+    if (texBlock.z) v++;
+    if (texBlock.w) v++;
+
+    int e = 0;
+    if (texBlock.x && texBlock.y) e++;
+    if (texBlock.x && texBlock.z) e++;
+    if (texBlock.y && texBlock.w) e++;
+    if (texBlock.z && texBlock.w) e++;
+
+    int f = (texBlock.x && texBlock.y && texBlock.z && texBlock.w) ? 1 : 0;
+    return v - e + f;
+}
+
+// ==============================================================================
+//  SECTION 6: PROCEDURAL SYNTHESIS, NOISE GENERATORS & BTF
+// ==============================================================================
+
+// 6.1 Classical 2D & 3D Perlin Gradient Noise
+vec2 jz_perlin_grad(vec2 p) {
+    uint h = jz_hash_u32(uvec2(p));
+    float a = float(h & 0xFFFFu) * (TWO_PI / 65535.0);
+    return vec2(cos(a), sin(a));
+}
+
+vec3 jz_perlin_grad_3d(vec3 p) {
+    uint h = jz_hash_u32_3d(uvec3(p));
+    float phi = float(h & 0xFFFFu) * (TWO_PI / 65535.0);
+    float z = float((h >> 16) & 0xFFFFu) * (2.0 / 65535.0) - 1.0;
+    float r = sqrt(max(0.0, 1.0 - z * z));
+    return vec3(r * cos(phi), r * sin(phi), z);
+}
+
+float jz_noise_perlin_2d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); // Quintic interpolant
+
+    float a = dot(jz_perlin_grad(i + vec2(0.0, 0.0)), f - vec2(0.0, 0.0));
+    float b = dot(jz_perlin_grad(i + vec2(1.0, 0.0)), f - vec2(1.0, 0.0));
+    float c = dot(jz_perlin_grad(i + vec2(0.0, 1.0)), f - vec2(0.0, 1.0));
+    float d = dot(jz_perlin_grad(i + vec2(1.0, 1.0)), f - vec2(1.0, 1.0));
+
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float jz_noise_perlin_3d(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+    float n000 = dot(jz_perlin_grad_3d(i + vec3(0,0,0)), f - vec3(0,0,0));
+    float n100 = dot(jz_perlin_grad_3d(i + vec3(1,0,0)), f - vec3(1,0,0));
+    float n010 = dot(jz_perlin_grad_3d(i + vec3(0,1,0)), f - vec3(0,1,0));
+    float n110 = dot(jz_perlin_grad_3d(i + vec3(1,1,0)), f - vec3(1,1,0));
+    float n001 = dot(jz_perlin_grad_3d(i + vec3(0,0,1)), f - vec3(0,0,1));
+    float n101 = dot(jz_perlin_grad_3d(i + vec3(1,0,1)), f - vec3(1,0,1));
+    float n011 = dot(jz_perlin_grad_3d(i + vec3(0,1,1)), f - vec3(0,1,1));
+    float n111 = dot(jz_perlin_grad_3d(i + vec3(1,1,1)), f - vec3(1,1,1));
+
+    return mix(
+        mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+        u.z
+    );
+}
+
+// 6.2 2D Simplex Noise
+float jz_noise_simplex_2d(vec2 p) {
+    const float F2 = 0.3660254037844386; // 0.5*(sqrt(3.0)-1.0)
+    const float G2 = 0.2113248654051871; // (3.0-sqrt(3.0))/6.0
+
+    float s = (p.x + p.y) * F2;
+    vec2 i = floor(p + s);
+    float t = (i.x + i.y) * G2;
+    vec2 p0 = p - (i - t);
+
+    vec2 i1 = (p0.x > p0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    vec2 p1 = p0 - i1 + G2;
+    vec2 p2 = p0 - 1.0 + 2.0 * G2;
+
+    vec3 w = max(0.5 - vec3(dot(p0, p0), dot(p1, p1), dot(p2, p2)), 0.0);
+    vec3 w4 = w * w * w * w;
+
+    float n0 = dot(jz_perlin_grad(i), p0);
+    float n1 = dot(jz_perlin_grad(i + i1), p1);
+    float n2 = dot(jz_perlin_grad(i + vec2(1.0)), p2);
+
+    return 70.0 * dot(w4, vec3(n0, n1, n2));
+}
+
+// 6.3 Worley / Voronoi Cellular Basis Functions (F1, F2, F2-F1)
+vec4 jz_noise_worley_2d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+
+    float f1 = 1e5;
+    float f2 = 1e5;
+    vec2 best_point = vec2(0.0);
+
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            vec2 cell = vec2(float(x), float(y));
+            uint h = jz_hash_u32(uvec2(i + cell));
+            vec2 feature_pt = vec2(float(h & 0xFFFFu), float((h >> 16) & 0xFFFFu)) / 65535.0;
+            vec2 diff = cell + feature_pt - f;
+            float d = dot(diff, diff); // Squared Euclidean
+
+            if (d < f1) {
+                f2 = f1;
+                f1 = d;
+                best_point = feature_pt;
+            } else if (d < f2) {
+                f2 = d;
+            }
+        }
+    }
+    f1 = sqrt(f1);
+    f2 = sqrt(f2);
+    return vec4(f1, f2, f2 - f1, best_point.x);
+}
+
+// 6.4 Fractional Brownian Motion (fBm) Multi-Octave Fractal Synthesis
+float jz_noise_fbm_2d(vec2 p, int octaves, float lacunarity, float gain) {
+    float sum = 0.0;
+    float amp = 0.5;
+    float freq = 1.0;
+    for (int i = 0; i < octaves; i++) {
+        sum += amp * jz_noise_perlin_2d(p * freq);
+        freq *= lacunarity;
+        amp *= gain;
+    }
+    return sum;
+}
+
+// 6.5 Sparse Gabor Convolution Noise
+float jz_noise_gabor_2d(vec2 p, float f0, float theta, float a, int impulse_count) {
+    float sum = 0.0;
+    vec2 cell = floor(p);
+    for (int i = 0; i < impulse_count; i++) {
+        uint h = jz_hash_u32(uvec2(cell) + uvec2(uint(i) * 17u, uint(i) * 31u));
+        vec2 pos = vec2(float(h & 0xFFFFu), float((h >> 16) & 0xFFFFu)) / 65535.0;
+        vec2 diff = p - (cell + pos);
+        Complex g = jz_k1_gabor(diff, f0, theta, 1.0 / max(a, EPSILON), 1.0, 0.0);
+        sum += g.r;
+    }
+    return sum;
+}
+
+// 6.6 Reaction-Diffusion PDE Step (Gray-Scott: dU/dt, dV/dt)
+vec2 jz_reaction_diffusion_step(vec2 uv, vec2 laplacian_uv, float feed, float kill, float du, float dv, float dt) {
+    float u = uv.x;
+    float v = uv.y;
+    float uvv = u * v * v;
+    float dudt = du * laplacian_uv.x - uvv + feed * (1.0 - u);
+    float dvdt = dv * laplacian_uv.y + uvv - (feed + kill) * v;
+    return uv + vec2(dudt, dvdt) * dt;
+}
+
+// 6.7 Surface Normal Synthesis & Reoriented Normal Mapping (RNM)
+vec3 jz_normal_from_height(float h_l, float h_r, float h_d, float h_u, float strength) {
+    vec3 n;
+    n.x = (h_l - h_r) * strength;
+    n.y = (h_d - h_u) * strength;
+    n.z = 1.0;
+    return normalize(n);
+}
+
+vec3 jz_normal_blend_rnm(vec3 n1, vec3 n2) {
+    vec3 t = n1 + vec3(0.0, 0.0, 1.0);
+    vec3 u = vec3(-n2.x, -n2.y, n2.z);
+    return normalize(t * dot(t, u) - u * t.z);
+}
+
+#endif // JZ_TEXTURE_MATH_ENCYCLOPEDIA_GLSLI

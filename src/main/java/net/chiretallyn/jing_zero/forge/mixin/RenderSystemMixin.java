@@ -2,10 +2,14 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.Tesselator;
+import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.skia.SkiaSurface;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+
+import java.lang.foreign.MemorySegment;
 
 /**
  * <h1>RenderSystemMixin</h1>
@@ -45,6 +49,15 @@ public abstract class RenderSystemMixin {
 
     /**
      * @author JingZero
+     * @reason Suppress legacy OpenGL shader lighting setup in pure Vulkan mode
+     */
+    @Overwrite
+    public static void setupShaderLights(net.minecraft.client.renderer.ShaderInstance shader) {
+        // Pure Vulkan lighting pipeline bypass (prevents null Vector3f crash during hand rendering)
+    }
+
+    /**
+     * @author JingZero
      * @reason Replace legacy OpenGL glfwSwapBuffers with atomic Bare-Metal Vulkan swapchain presentation
      */
     @Overwrite
@@ -53,7 +66,19 @@ public abstract class RenderSystemMixin {
         RenderSystem.replayQueue();
         Tesselator.getInstance().getBuilder().clear();
 
-        // 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
+        // 1. Upload Skia 2D raster buffer to Vulkan staging pipeline
+        try {
+            SkiaOmniUpqualifier upqual = SkiaOmniUpqualifier.getInstance();
+            SkiaSurface root = upqual.getRootSurface();
+            if (root != null) {
+                MemorySegment pixels = root.getPixelBuffer();
+                if (pixels != null && !pixels.equals(MemorySegment.NULL)) {
+                    upqual.presentUpqualifiedFrame(pixels, root.getWidth(), root.getHeight());
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
         try {
             VulkanContext ctx = VulkanContext.getInstance();
             if (ctx.isInitialized()) {
@@ -62,7 +87,9 @@ public abstract class RenderSystemMixin {
                     ctx.endFrame(img);
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
+        }
 
         pollEvents();
     }

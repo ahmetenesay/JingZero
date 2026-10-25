@@ -35,6 +35,12 @@ public abstract class WindowMixin {
             GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
             return;
         }
+        if (hint == GLFW.GLFW_OPENGL_PROFILE || hint == GLFW.GLFW_OPENGL_FORWARD_COMPAT ||
+            hint == GLFW.GLFW_CONTEXT_VERSION_MAJOR || hint == GLFW.GLFW_CONTEXT_VERSION_MINOR ||
+            hint == GLFW.GLFW_CONTEXT_CREATION_API) {
+            // Suppress OpenGL context hints in pure Vulkan mode
+            return;
+        }
         GLFW.glfwWindowHint(hint, value);
     }
 
@@ -53,8 +59,8 @@ public abstract class WindowMixin {
     private void onWindowInit(CallbackInfo ci) {
         try {
             long handle = this.getWindow();
-            int w = this.getWidth();
-            int h = this.getHeight();
+            int w = Math.max(this.getWidth(), 854);
+            int h = Math.max(this.getHeight(), 480);
             this.lastWidth = w;
             this.lastHeight = h;
 

@@ -143,38 +143,55 @@ public final class VulkanWindowBridge {
      * Resolves Win32 HWND directly via Panama FFM (Zero LWJGL).
      */
     public static long getWin32Window(long windowHandle) {
-        // 1. Native glfwGetWin32Window downcall via Panama FFM (0 LWJGL)
-        if (glfwGetWin32WindowHandle != null && windowHandle != 0L) {
-            try {
-                MemorySegment hwndSeg = (MemorySegment) glfwGetWin32WindowHandle.invokeExact(MemorySegment.ofAddress(windowHandle));
-                if (isValidWindow(hwndSeg)) {
-                    LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama FFM glfwGetWin32Window: 0x{}",
-                            Long.toHexString(hwndSeg.address()));
-                    return hwndSeg.address();
-                }
-            } catch (Throwable t) {
-                LOGGER.debug("[VulkanWindowBridge] glfwGetWin32Window native downcall failed: {}", t.getMessage());
+        if (windowHandle == 0L) return 0L;
+
+        // 1. Direct GLFWNativeWin32 call to obtain the exact Win32 HWND of the GLFW window
+        try {
+            long hwnd = org.lwjgl.glfw.GLFWNativeWin32.glfwGetWin32Window(windowHandle);
+            if (hwnd != 0L && isValidWindow(MemorySegment.ofAddress(hwnd))) {
+                LOGGER.info("[VulkanWindowBridge] Successfully resolved EXACT Win32 HWND via GLFWNativeWin32: 0x{} (GLFW: 0x{})",
+                        Long.toHexString(hwnd), Long.toHexString(windowHandle));
+                return hwnd;
             }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanWindowBridge] Direct GLFWNativeWin32 resolution failed: {}", t.getMessage());
         }
 
-        // 2. Win32 User32 GetActiveWindow via Panama FFM
+        // 2. Panama FFM downcall via GLFWNativeWin32.Functions.GetWin32Window
+        try {
+            long funcPtr = org.lwjgl.glfw.GLFWNativeWin32.Functions.GetWin32Window;
+            if (funcPtr != 0L) {
+                MethodHandle handle = LINKER.downcallHandle(MemorySegment.ofAddress(funcPtr),
+                        FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+                MemorySegment hwndSeg = (MemorySegment) handle.invokeExact(MemorySegment.ofAddress(windowHandle));
+                if (isValidWindow(hwndSeg)) {
+                    LOGGER.info("[VulkanWindowBridge] Successfully resolved EXACT Win32 HWND via Panama downcall: 0x{} (GLFW: 0x{})",
+                            Long.toHexString(hwndSeg.address()), Long.toHexString(windowHandle));
+                    return hwndSeg.address();
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanWindowBridge] Panama GetWin32Window failed: {}", t.getMessage());
+        }
+
+        // 3. Win32 User32 GetActiveWindow via Panama FFM (Fallback only)
         if (getActiveWindowHandle != null) {
             try {
                 MemorySegment active = (MemorySegment) getActiveWindowHandle.invokeExact();
                 if (isValidWindow(active)) {
-                    LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetActiveWindow: 0x{}",
+                    LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetActiveWindow fallback: 0x{}",
                             Long.toHexString(active.address()));
                     return active.address();
                 }
             } catch (Throwable ignored) {}
         }
 
-        // 3. Win32 User32 GetForegroundWindow via Panama FFM
+        // 4. Win32 User32 GetForegroundWindow via Panama FFM (Fallback only)
         if (getForegroundWindowHandle != null) {
             try {
                 MemorySegment foreground = (MemorySegment) getForegroundWindowHandle.invokeExact();
                 if (isValidWindow(foreground)) {
-                    LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetForegroundWindow: 0x{}",
+                    LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetForegroundWindow fallback: 0x{}",
                             Long.toHexString(foreground.address()));
                     return foreground.address();
                 }
