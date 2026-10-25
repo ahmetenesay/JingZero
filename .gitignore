@@ -8,7 +8,7 @@ out/
 
 # Gradle runtime & wrappers
 .gradle/
-gradle/
+gradle/wrapper/
 scratch/
 
 # IDE configurations
