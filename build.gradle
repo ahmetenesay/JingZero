@@ -7,6 +7,7 @@ plugins {
     id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0,6.2)'
     id 'org.parchmentmc.librarian.forgegradle' version '1.+'
+    id 'net.chiretallyn.gradle.zstd' apply false
 }
 
 version = mod_version
@@ -246,6 +247,35 @@ tasks.named('jar', Jar).configure {
 
     // Finalizes the archive by mapping development method signatures back to production SRG names.
     finalizedBy 'reobfJar'
+}
+
+// ==============================================================================
+// ZSTD22 SUPERCOMPRESSION — Custom JAR Packaging
+// ==============================================================================
+// Applies the GradleJargenZstd plugin to produce a single-pass Zstd22
+// supercompressed JAR archive. Replaces the standard ZIP-based JAR format
+// with a custom binary format for maximum compression ratio.
+//
+// Format: [MZ] [JZSTD22] [Metadata] [Entry Table] [Compressed Data Blocks]
+// Compression: Zstd level 22 ultra mode (~70% ratio on 2.5 GB JAR)
+// ==============================================================================
+apply plugin: 'net.chiretallyn.gradle.zstd'
+
+zstdJar {
+    compressionLevel = 22
+    superCompression = true
+    outputDirectory = "${buildDir}/zstd"
+    archiveFileName = "${mod_id}-${mod_version}"
+}
+
+// Ensure zstdJar runs after the JAR task completes
+tasks.named('zstdJar', net.chiretallyn.gradle.zstd.ZstdJarTask).configure {
+    mustRunAfter 'jar'
+}
+
+// Make the build task also trigger Zstd compression
+tasks.named('build').configure {
+    finalizedBy 'zstdJar'
 }
 
 publishing {

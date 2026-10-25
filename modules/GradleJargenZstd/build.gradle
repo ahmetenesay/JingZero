@@ -1,0 +1,51 @@
+// ==============================================================================
+// GRADLE ZSTD JAR PLUGIN — GradleJargenZstd
+// ==============================================================================
+// Custom Gradle plugin that replaces the standard ZIP-based JAR format with a
+// single-pass Zstandard (zstd) supercompression archive.
+//
+// Instead of ZIP → Zstd wrapper (two-pass entropy loss), this plugin writes
+// a direct Zstd22 supercompressed JAR with a custom binary header:
+//
+//   [MZ DOS Stub] [JZSTD22 Magic] [Metadata Block] [Entry 1 zstd frame] [Entry 2...]
+//
+// Compression level: 22 (ultra mode with chain-of-dictionaries multi-pass)
+// Decompression: Single-pass, ~600 MB/s via zstd-jni native library
+//
+// This plugin is designed for JingZero's 2.5 GB mod JAR distribution.
+// ==============================================================================
+
+plugins {
+    id 'java-gradle-plugin'
+    id 'groovy'
+}
+
+group = 'net.chiretallyn.gradle.zstd'
+version = '1.0.0'
+
+// Plugin compiles against the Gradle daemon's JVM (Java 22+).
+// The plugin itself is pure Groovy/Gradle API — no Java 25 FFM features needed.
+// The OUTPUT JAR it compresses is Java 25, but the plugin code runs on any JVM.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation 'com.github.luben:zstd-jni:1.5.7-14'
+    implementation localGroovy()
+}
+
+gradlePlugin {
+    plugins {
+        zstdJar {
+            id = 'net.chiretallyn.gradle.zstd'
+            implementationClass = 'net.chiretallyn.gradle.zstd.ZstdPlugin'
+        }
+    }
+}
