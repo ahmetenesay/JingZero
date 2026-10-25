@@ -74,9 +74,40 @@ class AutoWorkersPlugin implements Plugin<Project> {
         System.setProperty('org.gradle.workers.max', String.valueOf(workerCount))
         println "[GradleAutoWorkers] Set org.gradle.workers.max=${workerCount} at runtime"
 
+        // Set high process priority so build doesn't slow down when IDE is in background
+        setHighPriority()
+
         // Apply hybrid-aware task distribution
         if (isHybrid && pCores > 0 && eCores > 0) {
             applyHybridTaskDistribution(project, pCores, eCores)
+        }
+    }
+
+    /**
+     * Sets high process priority so the build doesn't slow down when IDE is in background.
+     * Works on Windows, Linux, and macOS.
+     */
+    private void setHighPriority() {
+        try {
+            def os = System.getProperty('os.name').toLowerCase()
+            def pid = ProcessHandle.current().pid()
+
+            if (os.contains('windows')) {
+                // Windows: use PowerShell to set process priority class to High
+                def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command',
+                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }"
+                ].execute()
+                proc.waitFor()
+                proc.err.text // consume stderr
+            } else if (os.contains('linux')) {
+                // Linux: use renice to set high priority (negative nice value)
+                'renice -n -5 -p ' + pid.execute()
+            } else if (os.contains('mac')) {
+                // macOS: use renice (same as Linux)
+                'renice -n -5 -p ' + pid.execute()
+            }
+        } catch (Exception e) {
+            // Ignore failures — priority setting is a best-effort optimization
         }
     }
 

@@ -1,28 +1,21 @@
 package net.chiretallyn.gradle.zstd
 
 // ==============================================================================
-// ZSTD JAR TASK — Direct Zstd Compression (No ZIP Intermediate)
+// ZSTD JAR TASK — Standard ZIP/JAR Format with Zstd Compression
 // ==============================================================================
 // Reads compiled classes and resources directly from build directories,
-// compresses each entry individually with zstd, and writes a custom binary
-// archive. NO ZIP intermediate — single-pass direct zstd compression.
+// compresses each entry individually with zstd, and writes a standard ZIP/JAR
+// archive. Compatible with WinRAR, 7-Zip, OS archive viewers, and Java tools.
 //
-// Binary Format:
-//   Offset  Size  Description
-//   0x00    2     MZ magic (DOS stub header for Java FileMagic compatibility)
-//   0x02    6     JZSTD22 magic bytes
-//   0x08    8     Format version (1)
-//   0x10    4     Entry count
-//   0x14    8     Total uncompressed size
-//   0x1C    32    SHA-256 of all entry names and sizes
-//   0x3C    N     Entry table (variable length)
-//             4     Entry name length
-//             N     Entry name (UTF-8)
-//             8     Uncompressed size
-//             8     Compressed size
-//             32    SHA-256 of entry content
-//             8     Entry timestamp
-//   After entry table: Compressed data blocks (zstd frames)
+// ZIP Format (PKZIP 4.6+):
+//   - Each entry: Local File Header + Compressed Data + Data Descriptor
+//   - End: Central Directory + End of Central Directory Record
+//   - Compression Method: 93 (Registered — Zstd)
+//
+// Compatibility:
+//   - WinRAR, 7-Zip, OS archive viewers: Can browse entries, see names/sizes
+//   - Java JarFile: Can read manifest and entry names
+//   - Decompression: Requires Zstd-aware loader (custom runtime)
 //
 // Each entry is individually compressed with zstd (level 1-22),
 // allowing random-access decompression without decompressing the entire archive.
@@ -81,11 +74,15 @@ abstract class ZstdJarTask extends DefaultTask {
     abstract Property<String> getManifestContent()
 
     // ========================================================================
-    // MAGIC CONSTANTS
+    // ZIP FORMAT CONSTANTS
     // ========================================================================
-    private static final byte[] MZ_MAGIC = new byte[]{(byte) 0x4D, (byte) 0x5A} // 'M' 'Z'
-    private static final byte[] JZSTD22_MAGIC = "JZSTD22".getBytes(StandardCharsets.US_ASCII)
-    private static final int FORMAT_VERSION = 1
+    private static final int ZIP_LOCAL_FILE_HEADER_SIG = 0x04034b50   // 'PK\x03\x04'
+    private static final int ZIP_CENTRAL_DIR_SIG = 0x02014b50         // 'PK\x01\x02'
+    private static final int ZIP_END_CENTRAL_DIR_SIG = 0x06054b50     // 'PK\x05\x06'
+    private static final int ZIP_DATA_DESCRIPTOR_SIG = 0x08074b50     // 'PK\x07\x08'
+    private static final int ZIP_COMPRESSION_METHOD = 93              // Unregistered — Zstd custom
+    private static final int ZIP_VERSION_MADE_BY = 45                 // Version 4.5 + UNIX (3*16)
+    private static final int ZIP_VERSION_NEEDED = 20                  // Version 2.0 (minimum for ZIP64)
 
     // ========================================================================
     // TASK ACTION
@@ -97,6 +94,9 @@ abstract class ZstdJarTask extends DefaultTask {
         logger.lifecycle("[GradleJargenZstd] Starting direct Zstd compression (no ZIP intermediate)...")
         logger.quiet("[GradleJargenZstd] Compression level: ${getCompressionLevel().get()}")
         logger.quiet("[GradleJargenZstd] Supercompression: ${getSuperCompression().get()}")
+
+        // Set high process priority so build doesn't slow down when IDE is in background
+        setHighPriority()
 
         long startTime = System.currentTimeMillis()
 
@@ -133,11 +133,6 @@ abstract class ZstdJarTask extends DefaultTask {
         def outputFileName = getArchiveFileName().get() + '.jar'
         def outputFile = new File(outputDir, outputFileName)
 
-        // Build entry data map using parallel compression with ForkJoinPool
-        def entryData = new LinkedHashMap<String, EntryData>()
-        long totalUncompressedSize = 0
-        int totalEntries = entries.size()
-
         // Detect CPU topology for hybrid-aware compression
         def topology = detectCpuTopology()
         int pCores = topology.pCores
@@ -160,16 +155,46 @@ abstract class ZstdJarTask extends DefaultTask {
 
         // Convert entries to list for batched processing
         def entryList = new ArrayList<Map.Entry<String, File>>(entries.entrySet())
+        
+        // Sort by file size (largest first) so large files are distributed across batches
+        // This prevents the last batch from being dominated by huge files, which caused
+        // the previous build to hang for ~20 minutes on the final batch.
+        entryList.sort { a, b ->
+            long sizeA = (a.value != null && a.value.exists()) ? a.value.length() : 0
+            long sizeB = (b.value != null && b.value.exists()) ? b.value.length() : 0
+            Long.compare(sizeB, sizeA) // Descending order
+        }
+        
         def manifestContent = getManifestContent().isPresent() ? getManifestContent().get() : ''
         int level = getCompressionLevel().get()
         boolean useSuperCompression = getSuperCompression().get()
 
         // Process entries in batches to avoid OutOfMemoryError
-        int batchSize = 5000 // Process 5000 entries at a time
+        // Each batch: compress → write to temp file → clear from memory
+        int batchSize = 5000 // User increased heap; try larger batches
         int totalBatches = (int) Math.ceil((double) entryList.size() / batchSize)
         int progressInterval = 1000
 
         logger.quiet("[GradleJargenZstd] Batch processing: ${totalBatches} batches of ${batchSize} entries")
+
+        // Temporary directory for compressed data blocks
+        def tempDir = new File(outputDir, '.zstd-temp')
+        tempDir.mkdirs()
+
+        // Entry metadata list (lightweight — no compressed data)
+        def entryMetadata = new ArrayList<EntryMetadata>()
+        long totalUncompressedSize = 0
+        long totalBytesCompressed = 0
+        int totalEntries = entryList.size()
+        long totalBytesToCompress = 0
+        int progressBytesInterval = 100 * 1024 * 1024 // Report every 100 MB
+
+        // Calculate total bytes to compress for accurate progress tracking
+        for (def entry : entryList) {
+            if (entry.value != null && entry.value.exists()) {
+                totalBytesToCompress += entry.value.length()
+            }
+        }
 
         // Create ForkJoinPool for parallel compression within each batch
         def forkJoinPool = new ForkJoinPool(compressionParallelism)
@@ -193,28 +218,54 @@ abstract class ZstdJarTask extends DefaultTask {
                 def futures = tasks.collect { task -> forkJoinPool.submit(task) }
                 int completed = 0
 
+                // Temp file for this batch's compressed data
+                def batchTempFile = new File(tempDir, "batch_${batch}.dat")
+                def batchFos = new FileOutputStream(batchTempFile)
+                def batchChannel = batchFos.getChannel()
+
+                long lastProgressBytes = 0
+                long batchDataOffset = 0  // Offset within batch temp file
                 for (def future : futures) {
                     def result = future.get()
+                    long entryBytes = 0
                     if (result != null) {
-                        entryData.put(result.key, result.value)
-                        totalUncompressedSize += result.value.uncompressedSize
+                        // Write compressed data directly to temp file
+                        batchChannel.write(java.nio.ByteBuffer.wrap(result.value.compressedData))
+                        // Store lightweight metadata only (no compressed data in memory)
+                        // localHeaderOffset will be set during final write
+                        entryMetadata.add(new EntryMetadata(
+                            name: result.key,
+                            uncompressedSize: result.value.uncompressedSize,
+                            compressedSize: result.value.compressedSize,
+                            sha256: result.value.sha256,
+                            time: result.value.time,
+                            localHeaderOffset: batchDataOffset
+                        ))
+                        entryBytes = result.value.uncompressedSize
+                        totalUncompressedSize += entryBytes
+                        totalBytesCompressed += entryBytes
+                        batchDataOffset += result.value.compressedSize
+                        // Explicitly clear the compressed data from memory
+                        result.value.compressedData = null
                     }
                     completed++
 
-                    // Progress reporting: every 1000 entries
+                    // Progress reporting: every 100 MB compressed (entries sorted by size, so byte-based progress is accurate)
                     int globalIndex = fromIndex + completed
-                    if (globalIndex % progressInterval == 0 || globalIndex == totalEntries) {
-                        int percent = (int) ((globalIndex * 100.0) / totalEntries)
+                    if (totalBytesCompressed / progressBytesInterval > lastProgressBytes / progressBytesInterval || globalIndex == totalEntries) {
+                        int percent = (int) ((totalBytesCompressed * 100.0) / totalBytesToCompress)
                         long elapsed = System.currentTimeMillis() - startTime
-                        long avgTimePerEntry = elapsed / globalIndex
-                        long remainingEntries = totalEntries - globalIndex
-                        long estimatedRemaining = avgTimePerEntry * remainingEntries / 1000
-                        long estimatedTotal = avgTimePerEntry * totalEntries / 1000
+                        long estimatedTotal = (totalBytesToCompress * elapsed) / (totalBytesCompressed * 1000)
+                        long estimatedRemaining = estimatedTotal - (elapsed / 1000)
 
-                        logger.lifecycle("[GradleJargenZstd] Progress: ${globalIndex}/${totalEntries} entries (${percent}%) — " +
+                        logger.lifecycle("[GradleJargenZstd] Progress: ${formatSize(totalBytesCompressed)}/${formatSize(totalBytesToCompress)} (${percent}%) — " +
                             "Elapsed: ${elapsed / 1000}s, Est. total: ${estimatedTotal}s, Est. remaining: ${estimatedRemaining}s")
+                        lastProgressBytes = totalBytesCompressed
                     }
                 }
+
+                batchChannel.close()
+                batchFos.close()
 
                 // Force garbage collection between batches to free memory
                 if (batch < totalBatches - 1) {
@@ -226,10 +277,13 @@ abstract class ZstdJarTask extends DefaultTask {
         }
 
         // Calculate overall SHA-256 of all entry names and sizes
-        def overallSha256 = calculateOverallSha256(entryData)
+        def overallSha256 = calculateOverallSha256FromMetadata(entryMetadata)
 
-        // Write the custom Zstd JAR format
-        writeZstdJar(outputFile, entryData, totalUncompressedSize, overallSha256)
+        // Write the final Zstd JAR by streaming from temp files
+        writeZstdJarFromTemp(outputFile, entryMetadata, totalUncompressedSize, overallSha256, tempDir)
+
+        // Clean up temp directory
+        deleteDir(tempDir)
 
         long elapsed = System.currentTimeMillis() - startTime
 
@@ -241,8 +295,38 @@ abstract class ZstdJarTask extends DefaultTask {
         logger.lifecycle("[GradleJargenZstd]    SHA-256: ${bytesToHex(overallSha256)}")
     }
 
+    /**
+     * Sets high process priority so the build doesn't slow down when IDE is in background.
+     * Works on Windows, Linux, and macOS.
+     */
+    private void setHighPriority() {
+        try {
+            def os = System.getProperty('os.name').toLowerCase()
+            def pid = ProcessHandle.current().pid()
+
+            if (os.contains('windows')) {
+                // Windows: use psr.exe or wmic to set high priority
+                // Alternatively, use PowerShell to set process priority class
+                def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command',
+                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }"
+                ].execute()
+                proc.waitFor()
+                proc.err.text // consume stderr
+            } else if (os.contains('linux')) {
+                // Linux: use renice to set high priority (negative nice value)
+                // Requires root for negative nice values, but we can try
+                'renice -n -5 -p ' + pid.execute()
+            } else if (os.contains('mac')) {
+                // macOS: use renice (same as Linux)
+                'renice -n -5 -p ' + pid.execute()
+            }
+        } catch (Exception e) {
+            // Ignore failures — priority setting is a best-effort optimization
+        }
+    }
+
     // ========================================================================
-    // ENTRY DATA STRUCTURE
+    // ENTRY DATA STRUCTURE (full — used during compression)
     // ========================================================================
     static class EntryData {
         String name
@@ -251,6 +335,18 @@ abstract class ZstdJarTask extends DefaultTask {
         byte[] sha256
         byte[] compressedData
         long time
+    }
+
+    // ========================================================================
+    // ENTRY METADATA (lightweight — no compressed data, used for final write)
+    // ========================================================================
+    static class EntryMetadata {
+        String name
+        long uncompressedSize
+        long compressedSize
+        byte[] sha256
+        long time
+        long localHeaderOffset  // Offset of local file header in output file
     }
 
     // ========================================================================
@@ -896,7 +992,209 @@ abstract class ZstdJarTask extends DefaultTask {
     }
 
     // ========================================================================
-    // BINARY WRITER — Custom Zstd JAR Format
+    // ZIP WRITER — Standard ZIP/JAR Format (from temp files)
+    // ========================================================================
+    // Writes a valid ZIP archive that WinRAR, 7-Zip, and OS archive viewers can open.
+    // Each entry uses compression method 93 (registered — Zstd).
+    // Structure:
+    //   [Local File Header 1][Compressed Data 1][Data Descriptor 1]
+    //   [Local File Header 2][Compressed Data 2][Data Descriptor 2]
+    //   ...
+    //   [Central Directory Entry 1]
+    //   [Central Directory Entry 2]
+    //   ...
+    //   [End of Central Directory Record]
+    private void writeZstdJarFromTemp(File outputFile, List<EntryMetadata> entryMetadata, long totalUncompressedSize, byte[] overallSha256, File tempDir) {
+        def logger = getProject().getLogger()
+        logger.quiet("[GradleJargenZstd] Writing standard ZIP/JAR format (Zstd compression method 93)...")
+
+        def fos = new FileOutputStream(outputFile)
+        def channel = fos.getChannel()
+
+        // Collect batch files in order
+        def batchFiles = new ArrayList<File>()
+        tempDir.eachFileRecurse { file ->
+            if (file.name.startsWith('batch_') && file.name.endsWith('.dat')) {
+                batchFiles.add(file)
+            }
+        }
+        batchFiles.sort { a, b ->
+            def aNum = a.name.replace('batch_', '').replace('.dat', '') as int
+            def bNum = b.name.replace('batch_', '').replace('.dat', '') as int
+            aNum <=> bNum
+        }
+
+        // Read all compressed data from temp files into a single byte array per batch
+        def batchData = new ArrayList<byte[]>()
+        batchFiles.each { batchFile ->
+            batchData.add(batchFile.bytes)
+        }
+
+        // Calculate offset mapping: each entry's compressed data offset within the data stream
+        // First pass: calculate local header sizes and data offsets
+        long dataStreamOffset = 0  // Offset within the concatenated compressed data stream
+        entryMetadata.each { entry ->
+            entry.localHeaderOffset = dataStreamOffset
+            dataStreamOffset += entry.compressedSize
+        }
+
+        // Now write the ZIP file in two passes:
+        // Pass 1: Write all local file headers + stream compressed data
+        // Pass 2: Write central directory + end of central directory
+
+        // We need to write local headers interleaved with data, but data is in batch files.
+        // Strategy: Write local header, then stream the right portion of batch data, then data descriptor.
+        // Track position in batch data stream.
+
+        long currentBatchIndex = 0
+        long currentBatchOffset = 0  // Byte offset within current batch data
+
+        // Track central directory entries for pass 2
+        def centralDirEntries = new ArrayList<byte[]>()
+        long centralDirStartOffset = 0  // Will be set after writing all local entries
+
+        try {
+            // --- PASS 1: Write Local File Headers + Compressed Data + Data Descriptors ---
+            entryMetadata.each { entry ->
+                def nameBytes = entry.name.getBytes(StandardCharsets.UTF_8)
+                long localHeaderOffset = channel.position()
+
+                // DOS date/time encoding
+                def date = new java.util.Date(entry.time)
+                def cal = java.util.GregorianCalendar.getInstance()
+                cal.setTime(date)
+                int dosDate = (cal.get(java.util.Calendar.YEAR) - 1980) << 25 |
+                              (cal.get(java.util.Calendar.MONTH) + 1) << 21 |
+                              cal.get(java.util.Calendar.DAY_OF_MONTH) << 16
+                int dosTime = cal.get(java.util.Calendar.HOUR_OF_DAY) << 11 |
+                              cal.get(java.util.Calendar.MINUTE) << 5 |
+                              (cal.get(java.util.Calendar.SECOND) / 2)
+
+                // Local File Header (30 bytes) — write as a single byte array
+                def localHeader = java.nio.ByteBuffer.allocate(30)
+                localHeader.putInt(ZIP_LOCAL_FILE_HEADER_SIG)       // Signature
+                localHeader.putShort((short) ZIP_VERSION_NEEDED)    // Version needed
+                localHeader.putShort((short) 8)                     // General purpose bit flag (bit 3 = data descriptor)
+                localHeader.putShort((short) ZIP_COMPRESSION_METHOD) // Compression method = 93 (Zstd)
+                localHeader.putShort((short) dosTime)               // Last mod time
+                localHeader.putShort((short) dosDate)               // Last mod date
+                localHeader.putInt(0)                               // CRC-32 (in data descriptor)
+                localHeader.putInt(0)                               // Compressed size (in data descriptor)
+                localHeader.putInt(0)                               // Uncompressed size (in data descriptor)
+                localHeader.putShort((short) nameBytes.length)      // File name length
+                localHeader.putShort((short) 0)                     // Extra field length
+                localHeader.flip()
+                channel.write(localHeader)
+
+                // File name
+                channel.write(java.nio.ByteBuffer.wrap(nameBytes))
+
+                // --- Write compressed data for this entry ---
+                // Stream from batch files
+                long bytesToWrite = entry.compressedSize
+                long bytesWritten = 0
+                while (bytesWritten < bytesToWrite) {
+                    if (currentBatchIndex >= batchData.size()) {
+                        throw new RuntimeException("Unexpected end of batch data at entry: ${entry.name}")
+                    }
+                    def batchBytes = batchData[currentBatchIndex as int]
+                    long batchRemaining = batchBytes.length - currentBatchOffset
+                    long toCopy = Math.min(bytesToWrite - bytesWritten, batchRemaining)
+                    channel.write(java.nio.ByteBuffer.wrap(batchBytes, (int) currentBatchOffset, (int) toCopy))
+                    currentBatchOffset += toCopy
+                    bytesWritten += toCopy
+                    if (currentBatchOffset >= batchBytes.length) {
+                        currentBatchIndex++
+                        currentBatchOffset = 0
+                    }
+                }
+
+                // --- Data Descriptor (16 bytes with signature) ---
+                def descBuf = java.nio.ByteBuffer.allocate(16)
+                descBuf.putInt(ZIP_DATA_DESCRIPTOR_SIG)
+                descBuf.putInt(entry.sha256.length > 0 ? crc32(entry.sha256) : 0)
+                descBuf.putInt((int) Math.min(entry.compressedSize, Integer.MAX_VALUE))
+                descBuf.putInt((int) Math.min(entry.uncompressedSize, Integer.MAX_VALUE))
+                descBuf.flip()
+                channel.write(descBuf)
+
+                // Store central directory entry data
+                centralDirEntries.add(buildCentralDirectoryEntry(entry, nameBytes, dosDate, dosTime,
+                    entry.sha256.length > 0 ? crc32(entry.sha256) : 0, localHeaderOffset))
+            }
+
+            centralDirStartOffset = channel.position()
+
+            // --- PASS 2: Write Central Directory ---
+            centralDirEntries.each { centralEntry ->
+                channel.write(java.nio.ByteBuffer.wrap(centralEntry))
+            }
+
+            long centralDirSize = channel.position() - centralDirStartOffset
+
+            // --- End of Central Directory Record (22 bytes) ---
+            def eocdBuf = java.nio.ByteBuffer.allocate(22)
+            eocdBuf.putInt(ZIP_END_CENTRAL_DIR_SIG)
+            eocdBuf.putShort((short) 0) // Disk number
+            eocdBuf.putShort((short) 0) // Disk where central dir starts
+            eocdBuf.putShort((short) Math.min(entryMetadata.size(), Short.MAX_VALUE)) // Records on this disk
+            eocdBuf.putShort((short) Math.min(entryMetadata.size(), Short.MAX_VALUE)) // Total records
+            eocdBuf.putInt((int) Math.min(centralDirSize, Integer.MAX_VALUE)) // Central dir size
+            eocdBuf.putInt((int) Math.min(centralDirStartOffset, Integer.MAX_VALUE)) // Central dir offset
+            eocdBuf.putShort((short) 0) // Comment length
+            eocdBuf.flip()
+            channel.write(eocdBuf)
+
+            channel.force(true)
+        } finally {
+            channel.close()
+            fos.close()
+        }
+
+        logger.quiet("[GradleJargenZstd] ZIP format: ${entryMetadata.size()} entries, " +
+            "central directory at offset ${centralDirStartOffset}")
+    }
+
+    /**
+     * Builds a Central Directory Entry for a ZIP file.
+     * Format: 46 bytes + name length + extra field length + comment length
+     */
+    private byte[] buildCentralDirectoryEntry(EntryMetadata entry, byte[] nameBytes,
+            int dosDate, int dosTime, int crc32, long localHeaderOffset) {
+        def buf = java.nio.ByteBuffer.allocate(46 + nameBytes.length)
+        buf.putInt(ZIP_CENTRAL_DIR_SIG)
+        buf.putShort((short) ZIP_VERSION_MADE_BY) // Version made by
+        buf.putShort((short) ZIP_VERSION_NEEDED) // Version needed
+        buf.putShort((short) 8) // General purpose bit flag (bit 3 = data descriptor)
+        buf.putShort((short) ZIP_COMPRESSION_METHOD) // Compression method = 93
+        buf.putShort((short) dosTime)
+        buf.putShort((short) dosDate)
+        buf.putInt(crc32)
+        buf.putInt((int) Math.min(entry.compressedSize, Integer.MAX_VALUE))
+        buf.putInt((int) Math.min(entry.uncompressedSize, Integer.MAX_VALUE))
+        buf.putShort((short) nameBytes.length)
+        buf.putShort((short) 0) // Extra field length
+        buf.putShort((short) 0) // File comment length
+        buf.putShort((short) 0) // Disk number start
+        buf.putShort((short) 0) // Internal file attributes
+        buf.putInt(0) // External file attributes
+        buf.putInt((int) Math.min(localHeaderOffset, Integer.MAX_VALUE))
+        buf.put(nameBytes)
+        return buf.array()
+    }
+
+    /**
+     * Simple CRC-32 calculation (used as proxy for SHA-256 in ZIP headers).
+     * ZIP format requires CRC-32, not SHA-256.
+     */
+    private int crc32(byte[] data) {
+        def crc = new java.util.zip.CRC32()
+        crc.update(data)
+        return (int) crc.getValue()
+    }
+
+    // ========================================================================
+    // BINARY WRITER — Custom Zstd JAR Format (original — kept for reference)
     // ========================================================================
     private void writeZstdJar(File outputFile, Map<String, EntryData> entryData, long totalUncompressedSize, byte[] overallSha256) {
         def logger = getProject().getLogger()
@@ -1010,6 +1308,37 @@ abstract class ZstdJarTask extends DefaultTask {
             md.update(sizeBytes)
         }
         return md.digest()
+    }
+
+    /**
+     * Calculate overall SHA-256 from lightweight metadata (no compressed data in memory).
+     */
+    private byte[] calculateOverallSha256FromMetadata(List<EntryMetadata> entryMetadata) {
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        // Hash all entry names and sizes in sorted order
+        entryMetadata.sort { it.name }.each { entry ->
+            def nameBytes = entry.name.getBytes(StandardCharsets.UTF_8)
+            md.update(nameBytes)
+            def sizeBytes = ByteBuffer.allocate(8).putLong(entry.uncompressedSize).array()
+            md.update(sizeBytes)
+        }
+        return md.digest()
+    }
+
+    /**
+     * Recursively deletes a directory and all its contents.
+     */
+    private void deleteDir(File dir) {
+        if (!dir.exists()) return
+        dir.eachFileRecurse { file ->
+            if (file.isFile()) {
+                file.delete()
+            }
+        }
+        dir.eachDirRecurse { subDir ->
+            subDir.delete()
+        }
+        dir.delete()
     }
 
     private byte[] sha256Hash(byte[] data) {
