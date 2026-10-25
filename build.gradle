@@ -57,6 +57,7 @@ minecraft {
 
         client {
             property 'forge.enabledGameTestNamespaces', mod_id
+            property 'forge.earlywindow', 'false'
             args '--username', 'B_engicisteer_Y'
 
             // Low-latency JVM execution profile:
@@ -66,6 +67,7 @@ minecraft {
             // 4. JEP 450: Compact Object Headers to reduce memory footprint and enhance cache locality.
             // 5. Module Reflection Overrides: Unlocks deep reflection and unrestricted native access for FFM/Panama bindings.
             jvmArgs(
+                    '-Dforge.earlywindow=false',
                     '-XX:+IgnoreUnrecognizedVMOptions',
                     '-Djdk.module.illegalAccess.silent=true',
                     '--add-modules', 'ALL-MODULE-PATH',
@@ -146,11 +148,13 @@ minecraft {
 
         server {
             property 'forge.enabledGameTestNamespaces', mod_id
+            property 'forge.earlywindow', 'false'
             args '--nogui'
         }
 
         gameTestServer {
             property 'forge.enabledGameTestNamespaces', mod_id
+            property 'forge.earlywindow', 'false'
         }
 
         data {
@@ -179,6 +183,8 @@ dependencies {
 
     compileOnly 'com.mojang:datafixerupper:6.0.8'
     compileOnly 'com.mojang:brigadier:1.0.18'
+    compileOnly 'org.joml:joml:1.10.5'
+    compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
 
 
     // Hardware-accelerated and zero-copy streaming decompression native libraries:

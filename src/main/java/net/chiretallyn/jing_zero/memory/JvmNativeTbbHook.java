@@ -94,9 +94,11 @@ public final class JvmNativeTbbHook {
     private static MethodHandle mhOrigReallocate0;
     private static MethodHandle mhOrigFree0;
 
-    // Lazy fallback handles for pre-init jemalloc pointers (resolved reflectively only if needed)
+    // Lazy fallback handles for pre-init pointers (resolved reflectively only if needed)
     private static volatile MethodHandle mhOrigJemallocFree;
     private static volatile MethodHandle mhOrigJemallocRealloc;
+    private static volatile MethodHandle mhOrigLibcFree;
+    private static volatile MethodHandle mhOrigLibcRealloc;
 
     // Native C upcall function pointers for C libraries (e.g. STB) that track pointers in our registry
     private static final long FN_TRACKED_MALLOC;
@@ -502,7 +504,7 @@ public final class JvmNativeTbbHook {
         if (resized != 0L) {
             return resized;
         }
-        return invokeOrigJemallocRealloc(ptr, size);
+        return invokeOrigFallbackRealloc(ptr, size);
     }
 
     public static boolean onLwjglFree(long ptr) {
@@ -510,7 +512,8 @@ public final class JvmNativeTbbHook {
             return true;
         }
         LEGACY_FALLBACK_FREES.increment();
-        return false;
+        invokeOrigFallbackFree(ptr);
+        return true;
     }
 
     public static long onLwjglAlignedAlloc(long alignment, long size) {
@@ -522,51 +525,79 @@ public final class JvmNativeTbbHook {
             return true;
         }
         LEGACY_FALLBACK_FREES.increment();
-        return false;
+        invokeOrigFallbackFree(ptr);
+        return true;
     }
 
     public static void onCNativeFree(long ptr) {
         if (!freeTracked(ptr)) {
             LEGACY_FALLBACK_FREES.increment();
-            invokeOrigJemallocFree(ptr);
+            invokeOrigFallbackFree(ptr);
         }
     }
 
     public static void onCNativeAlignedFree(long ptr) {
         if (!freeTracked(ptr)) {
             LEGACY_FALLBACK_FREES.increment();
-            invokeOrigJemallocFree(ptr);
+            invokeOrigFallbackFree(ptr);
         }
     }
 
-    public static void invokeOrigJemallocFree(long ptr) {
+    public static void invokeOrigFallbackFree(long ptr) {
         if (ptr == 0L) return;
         try {
-            MethodHandle mh = mhOrigJemallocFree;
+            MethodHandle mh = mhOrigLibcFree;
             if (mh == null) {
-                Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
-                mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_free",
-                        MethodType.methodType(void.class, long.class));
-                mhOrigJemallocFree = mh;
+                try {
+                    Class<?> libcClass = Class.forName("org.lwjgl.system.libc.LibCStdlib");
+                    mh = MethodHandles.publicLookup().findStatic(libcClass, "nfree",
+                            MethodType.methodType(void.class, long.class));
+                } catch (Throwable t) {
+                    Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
+                    mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_free",
+                            MethodType.methodType(void.class, long.class));
+                }
+                mhOrigLibcFree = mh;
             }
             mh.invokeExact(ptr);
         } catch (Throwable ignored) {
         }
     }
 
-    public static long invokeOrigJemallocRealloc(long ptr, long size) {
-        try {
-            MethodHandle mh = mhOrigJemallocRealloc;
-            if (mh == null) {
-                Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
-                mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_realloc",
-                        MethodType.methodType(long.class, long.class, long.class));
-                mhOrigJemallocRealloc = mh;
-            }
-            return (long) mh.invokeExact(ptr, size);
-        } catch (Throwable ignored) {
-            return 0L;
+    public static long invokeOrigFallbackRealloc(long ptr, long size) {
+        if (ptr == 0L) {
+            return allocateTracked(size);
         }
+        try {
+            MethodHandle mh = mhOrigLibcRealloc;
+            if (mh == null) {
+                try {
+                    Class<?> libcClass = Class.forName("org.lwjgl.system.libc.LibCStdlib");
+                    mh = MethodHandles.publicLookup().findStatic(libcClass, "nrealloc",
+                            MethodType.methodType(long.class, long.class, long.class));
+                } catch (Throwable t) {
+                    Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
+                    mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_realloc",
+                            MethodType.methodType(long.class, long.class, long.class));
+                }
+                mhOrigLibcRealloc = mh;
+            }
+            long res = (long) mh.invokeExact(ptr, size);
+            if (res != 0L) {
+                return res;
+            }
+        } catch (Throwable ignored) {
+        }
+        // Fallback: If original CRT realloc returned 0 or failed, allocate fresh tracked buffer
+        return allocateTracked(size);
+    }
+
+    public static void invokeOrigJemallocFree(long ptr) {
+        invokeOrigFallbackFree(ptr);
+    }
+
+    public static long invokeOrigJemallocRealloc(long ptr, long size) {
+        return invokeOrigFallbackRealloc(ptr, size);
     }
 
     public static long getInterceptedAllocCount() {

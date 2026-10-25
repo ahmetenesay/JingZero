@@ -22,15 +22,6 @@ public abstract class WindowMixin {
 
     private int lastWidth = 0;
     private int lastHeight = 0;
-    @Inject(method = "<init>", at = @At(value = "INVOKE", target = "Lnet/minecraftforge/fml/loading/ImmediateWindowHandler;setupMinecraftWindow(Ljava/util/function/IntSupplier;Ljava/util/function/IntSupplier;Ljava/util/function/Supplier;Ljava/util/function/LongSupplier;)J"))
-    private void onBeforeWindowCreated(CallbackInfo ci) {
-        try {
-            LOGGER.info("[WindowMixin] Pre-window creation hook: stripping OpenGL context and configuring pure bare-metal Vulkan hints...");
-            net.chiretallyn.jing_zero.vulkan.VulkanWindowBridge.configureBareMetalWindowHints();
-        } catch (Throwable t) {
-            LOGGER.warn("[WindowMixin] Failed configuring bare-metal window hints:", t);
-        }
-    }
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void onWindowInit(CallbackInfo ci) {
@@ -43,6 +34,9 @@ public abstract class WindowMixin {
 
             LOGGER.info("[WindowMixin] Minecraft Window created (GLFW: 0x{}, Viewport: {}x{}). Linking Vulkan Bare-Metal Context...",
                     Long.toHexString(handle), w, h);
+
+            org.lwjgl.glfw.GLFW.glfwShowWindow(handle);
+            org.lwjgl.glfw.GLFW.glfwFocusWindow(handle);
 
             VulkanContext.getInstance().init(handle, w, h);
         } catch (Throwable t) {

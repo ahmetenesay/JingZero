@@ -25,30 +25,7 @@ public abstract class NativeImageMixin {
     @Shadow(aliases = {"m_85084_", "getHeight"}) public abstract int getHeight();
     @Shadow(aliases = {"f_84961_", "format"}) private NativeImage.Format format;
 
-    @Unique
-    private java.lang.ref.Cleaner.Cleanable cleaner;
 
-    @Inject(method = "<init>", at = @At("RETURN"))
-    private void onInit(CallbackInfo ci) {
-        if (this.pixels != 0L && this.cleaner == null) {
-            int comp = (this.format != null) ? this.format.components() : 4;
-            long size = (long) this.getWidth() * this.getHeight() * comp;
-            this.cleaner = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.registerOffHeap(this, this.pixels, size);
-        }
-    }
-
-    @Inject(method = "close", at = @At("HEAD"), cancellable = true)
-    private void onClose(CallbackInfo ci) {
-        if (this.cleaner != null) {
-            this.cleaner.clean();
-            this.cleaner = null;
-            this.pixels = 0L;
-        } else if (this.pixels != 0L) {
-            JZMemoryEngine.freeAddress(this.pixels);
-            this.pixels = 0L;
-        }
-        ci.cancel();
-    }
 
     @Inject(method = {"copyFrom", "m_85055_"}, at = @At("HEAD"), cancellable = true)
     private void onCopyFrom(NativeImage other, CallbackInfo ci) {

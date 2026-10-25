@@ -243,9 +243,9 @@ public final class MklMath {
                             "m02", "m12", "m22", "m32",
                             "m03", "m13", "m23", "m33"
                         };
+                        MethodType mt = MethodType.methodType(cls, float.class);
                         for (int i = 0; i < 16; i++) {
-                            var field = cls.getField(names[i]);
-                            setters[i] = lookup.unreflectSetter(field);
+                            setters[i] = lookup.findVirtual(cls, names[i], mt);
                         }
                         MATRIX4_SETTERS = setters;
                     }
@@ -315,9 +315,9 @@ public final class MklMath {
                             "m01", "m11", "m21",
                             "m02", "m12", "m22"
                         };
+                        MethodType mt = MethodType.methodType(cls, float.class);
                         for (int i = 0; i < 9; i++) {
-                            var field = cls.getField(names[i]);
-                            setters[i] = lookup.unreflectSetter(field);
+                            setters[i] = lookup.findVirtual(cls, names[i], mt);
                         }
                         MATRIX3_SETTERS = setters;
                     }
@@ -1168,15 +1168,15 @@ public final class MklMath {
         float wx = w * x2, wy = w * y2, wz = w * z2;
 
         m[0] = 1.0f - (yy + zz);
-        m[1] = xy + wz;
-        m[2] = xz - wy;
+        m[1] = xy - wz;
+        m[2] = xz + wy;
 
-        m[3] = xy - wz;
+        m[3] = xy + wz;
         m[4] = 1.0f - (xx + zz);
-        m[5] = yz + wx;
+        m[5] = yz - wx;
 
-        m[6] = xz + wy;
-        m[7] = yz - wx;
+        m[6] = xz - wy;
+        m[7] = yz + wx;
         m[8] = 1.0f - (xx + yy);
     }
 
