@@ -286,6 +286,11 @@ tasks.named('build').configure {
     finalizedBy 'zstdJar'
 }
 
+// Make assemble task also trigger Zstd supercompression (level 22) for final distribution
+tasks.named('assemble').configure {
+    finalizedBy 'zstdJar'
+}
+
 publishing {
     publications {
         register('mavenJava', MavenPublication) {
@@ -300,6 +305,19 @@ publishing {
 }
 
 // ==============================================================================
+// JAVA TOOLCHAIN — Java 25 Compilation (Gradle daemon runs on Java 22)
+// ==============================================================================
+// Gradle 8.10 Groovy runtime cannot load Java 25 class files (major version 69).
+// The Gradle daemon stays on Java 22 (set in gradle.properties), while Java code
+// is compiled using the Java 25 toolchain auto-provisioned by Gradle.
+// This ensures --enable-preview, --release 25, and FFM/Panama APIs work correctly.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+// ==============================================================================
 // COMPILER SPECIFICATIONS & JEP INTRINSIC FLAGS
 // ==============================================================================
 tasks.withType(JavaCompile).configureEach {
@@ -309,7 +327,8 @@ tasks.withType(JavaCompile).configureEach {
     options.forkOptions.jvmArgs = ['-Xss16m']
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
-    options.compilerArgs.addAll(['--enable-preview', '--release', '25'])
+    // --release is handled by the toolchain above; --enable-preview is still needed.
+    options.compilerArgs.addAll(['--enable-preview'])
 }
 
 // ==============================================================================
