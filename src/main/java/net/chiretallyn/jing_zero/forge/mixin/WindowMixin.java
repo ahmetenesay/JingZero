@@ -5,10 +5,14 @@ import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
+import org.lwjgl.glfw.GLFW;
+import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GLCapabilities;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = Window.class, remap = false)
@@ -23,6 +27,28 @@ public abstract class WindowMixin {
     private int lastWidth = 0;
     private int lastHeight = 0;
 
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwWindowHint(II)V"))
+    private void redirectGlfwWindowHint(int hint, int value) {
+        if (hint == GLFW.GLFW_CLIENT_API) {
+            LOGGER.info("[WindowMixin] Overriding GLFW_CLIENT_API ({}) -> GLFW_NO_API for 100% Pure Bare-Metal Vulkan Window!", value);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
+            return;
+        }
+        GLFW.glfwWindowHint(hint, value);
+    }
+
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwMakeContextCurrent(J)V"))
+    private void redirectMakeContextCurrent(long window) {
+        LOGGER.info("[WindowMixin] Bare-metal Vulkan active: Suppressed GLFW.glfwMakeContextCurrent(0x{})!", Long.toHexString(window));
+    }
+
+    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL;createCapabilities()Lorg/lwjgl/opengl/GLCapabilities;"))
+    private GLCapabilities redirectCreateCapabilities() {
+        LOGGER.info("[WindowMixin] Bare-metal Vulkan active: Suppressed GL.createCapabilities()!");
+        return null;
+    }
+
     @Inject(method = "<init>", at = @At("RETURN"))
     private void onWindowInit(CallbackInfo ci) {
         try {
@@ -35,8 +61,8 @@ public abstract class WindowMixin {
             LOGGER.info("[WindowMixin] Minecraft Window created (GLFW: 0x{}, Viewport: {}x{}). Linking Vulkan Bare-Metal Context...",
                     Long.toHexString(handle), w, h);
 
-            org.lwjgl.glfw.GLFW.glfwShowWindow(handle);
-            org.lwjgl.glfw.GLFW.glfwFocusWindow(handle);
+            GLFW.glfwShowWindow(handle);
+            GLFW.glfwFocusWindow(handle);
 
             VulkanContext.getInstance().init(handle, w, h);
         } catch (Throwable t) {
@@ -54,20 +80,7 @@ public abstract class WindowMixin {
             LOGGER.info("[WindowMixin] Viewport dimension changed to {}x{}. Rebuilding swapchain...", w, h);
             VulkanContext.getInstance().resize(w, h);
         }
-
-        try {
-            VulkanContext ctx = VulkanContext.getInstance();
-            if (ctx.isInitialized()) {
-                int img = ctx.beginFrame();
-                if (img >= 0) {
-                    ctx.endFrame(img);
-                }
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[WindowMixin] Vulkan frame presentation cycle error:", t);
-        } finally {
-            JZMemoryEngine.onFrameEnd();
-        }
+        JZMemoryEngine.onFrameEnd();
     }
 
     @Inject(method = "defaultErrorCallback", at = @At("HEAD"), cancellable = true)

@@ -19,7 +19,8 @@
         "ExplosionPhysicsMixin",
         "LivingEntityPhysicsMixin",
         "ItemMixin",
-        "ItemStackMixin"
+        "ItemStackMixin",
+        "AquiferMixin"
     ],
     "client": [
         "MemoryTrackerMixin",
@@ -52,7 +53,10 @@
         "TransformationMixin",
         "VideoSettingsScreenMixin",
         "VertexConsumerMixin",
-        "PoseStackMixin"
+        "PoseStackMixin",
+        "GlStateManagerMixin",
+        "RenderSystemMixin",
+        "TimerQueryMixin"
     ],
     "injectors": {
         "defaultRequire": 1

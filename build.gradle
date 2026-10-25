@@ -184,6 +184,8 @@ dependencies {
     compileOnly 'com.mojang:datafixerupper:6.0.8'
     compileOnly 'com.mojang:brigadier:1.0.18'
     compileOnly 'org.joml:joml:1.10.5'
+    compileOnly 'org.lwjgl:lwjgl:3.3.1'
+    compileOnly 'org.lwjgl:lwjgl-glfw:3.3.1'
     compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
 
 
