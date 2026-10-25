@@ -7,7 +7,8 @@ plugins {
     id 'maven-publish'
     id 'net.minecraftforge.gradle' version '[6.0,6.2)'
     id 'org.parchmentmc.librarian.forgegradle' version '1.+'
-    id 'net.chiretallyn.gradle.zstd' apply false
+    id 'net.chiretallyn.gradle.zstd'
+    id 'net.chiretallyn.gradle.autoworkers'
 }
 
 version = mod_version
@@ -250,27 +251,34 @@ tasks.named('jar', Jar).configure {
 }
 
 // ==============================================================================
-// ZSTD22 SUPERCOMPRESSION — Custom JAR Packaging
+// ZSTD22 SUPERCOMPRESSION — Direct Zstd JAR Packaging (No ZIP Intermediate)
 // ==============================================================================
-// Applies the GradleJargenZstd plugin to produce a single-pass Zstd22
-// supercompressed JAR archive. Replaces the standard ZIP-based JAR format
-// with a custom binary format for maximum compression ratio.
+// The plugin is applied automatically via plugins {} block above.
+// Reads compiled classes and resources directly from build directories —
+// NO ZIP intermediate archive. Single-pass direct zstd compression.
 //
 // Format: [MZ] [JZSTD22] [Metadata] [Entry Table] [Compressed Data Blocks]
 // Compression: Zstd level 22 ultra mode (~70% ratio on 2.5 GB JAR)
 // ==============================================================================
-apply plugin: 'net.chiretallyn.gradle.zstd'
 
 zstdJar {
     compressionLevel = 22
     superCompression = true
-    outputDirectory = "${buildDir}/zstd"
+    outputDirectory = layout.buildDirectory.dir('zstd')
     archiveFileName = "${mod_id}-${mod_version}"
 }
 
-// Ensure zstdJar runs after the JAR task completes
+// ==============================================================================
+// AUTO WORKERS — CPU Topology Detection (Applied via plugins {} block)
+// ==============================================================================
+// Automatically detects physical CPU cores and sets org.gradle.workers.max
+// Supports homogeneous (SMT/non-SMT) and hybrid (P-core/E-core) CPUs.
+// ==============================================================================
+
+// Ensure zstdJar runs after reobfJar completes (Forge reobfuscation)
+// This ensures we compress the final SRG-remapped classes, not dev MCP classes
 tasks.named('zstdJar', net.chiretallyn.gradle.zstd.ZstdJarTask).configure {
-    mustRunAfter 'jar'
+    mustRunAfter 'reobfJar'
 }
 
 // Make the build task also trigger Zstd compression

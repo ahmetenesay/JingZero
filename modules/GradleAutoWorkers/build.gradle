@@ -1,0 +1,42 @@
+// ==============================================================================
+// GRADLE AUTO WORKERS PLUGIN — GradleAutoWorkers
+// ==============================================================================
+// Automatically sets org.gradle.workers.max based on physical CPU topology.
+// Supports homogeneous (SMT/non-SMT) and hybrid (P-core/E-core) CPUs.
+//
+// Strategy:
+//   - Homogeneous SMT:       physical_cores * 2 (all logical threads)
+//   - Homogeneous non-SMT:   physical_cores (1 thread per core)
+//   - Hybrid SMT:            p_cores * 2 + e_cores * 2 (all logical threads)
+//   - Hybrid non-SMT:        p_cores + e_cores (1 thread per core)
+//
+// Usage in build.gradle (single line):
+//   apply plugin: 'net.chiretallyn.gradle.autoworkers'
+// ==============================================================================
+
+plugins {
+    id 'java-gradle-plugin'
+    id 'groovy'
+}
+
+group = 'net.chiretallyn.gradle.autoworkers'
+version = '1.0.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+gradlePlugin {
+    plugins {
+        autoWorkers {
+            id = 'net.chiretallyn.gradle.autoworkers'
+            implementationClass = 'net.chiretallyn.gradle.autoworkers.AutoWorkersPlugin'
+        }
+    }
+}

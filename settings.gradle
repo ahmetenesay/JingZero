@@ -19,3 +19,6 @@ plugins {
 // Include the custom Zstd JAR compression plugin as a composite build
 // This allows the main project to resolve the plugin by ID from the local module
 includeBuild('modules/GradleJargenZstd')
+
+// Include the auto CPU workers plugin for automatic worker count detection
+includeBuild('modules/GradleAutoWorkers')
