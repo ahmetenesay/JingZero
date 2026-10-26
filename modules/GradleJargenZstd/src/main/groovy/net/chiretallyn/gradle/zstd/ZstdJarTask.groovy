@@ -80,7 +80,7 @@ abstract class ZstdJarTask extends DefaultTask {
     private static final int ZIP_CENTRAL_DIR_SIG = 0x02014b50         // 'PK\x01\x02'
     private static final int ZIP_END_CENTRAL_DIR_SIG = 0x06054b50     // 'PK\x05\x06'
     private static final int ZIP_DATA_DESCRIPTOR_SIG = 0x08074b50     // 'PK\x07\x08'
-    private static final int ZIP_COMPRESSION_METHOD = 93              // Unregistered — Zstd custom
+    private static final int ZIP_COMPRESSION_METHOD = 93              // Standard Zstd (ZIP codec 93, registered June 2020)
     private static final int ZIP_VERSION_MADE_BY = 45                 // Version 4.5 + UNIX (3*16)
     private static final int ZIP_VERSION_NEEDED = 20                  // Version 2.0 (minimum for ZIP64)
 
