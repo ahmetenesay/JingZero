@@ -35,10 +35,13 @@ import org.gradle.api.tasks.TaskAction
 
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.RecursiveTask
 import java.util.concurrent.RecursiveAction
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 abstract class ZstdJarTask extends DefaultTask {
 
@@ -182,6 +185,7 @@ abstract class ZstdJarTask extends DefaultTask {
         tempDir.mkdirs()
 
         // Entry metadata list (lightweight — no compressed data)
+        // Thread-safe: each batch writes to its own sublist, no concurrent writes to same index
         def entryMetadata = new ArrayList<EntryMetadata>()
         long totalUncompressedSize = 0
         long totalBytesCompressed = 0
@@ -196,82 +200,137 @@ abstract class ZstdJarTask extends DefaultTask {
             }
         }
 
-        // Create ForkJoinPool for parallel compression within each batch
+        // Create ForkJoinPool for parallel compression
         def forkJoinPool = new ForkJoinPool(compressionParallelism)
 
         try {
-            // Process each batch sequentially to manage memory
+            // ========================================================================
+            // PARALLEL BATCH PROCESSING — Multiple batches processed concurrently
+            // ========================================================================
+            // Instead of processing batches sequentially (which leaves CPU idle between
+            // batches), we process multiple batches in parallel using a Semaphore to limit
+            // concurrency. This keeps all P-cores busy throughout the compression process.
+            //
+            // Concurrency limit: 4 batches at a time to balance CPU utilization and memory.
+            // Each batch writes to its own temp file, so there's no contention.
+            // ========================================================================
+            int maxConcurrentBatches = Math.min(4, totalBatches)
+            def batchSemaphore = new Semaphore(maxConcurrentBatches)
+
+            // Shared atomic counters for progress tracking
+            def atomicBytesCompressed = new AtomicLong(0)
+            def atomicLastProgressBytes = new AtomicLong(0)
+
+            // Each batch returns its results; we collect them after all batches complete
+            def batchResultFutures = []
             for (int batch = 0; batch < totalBatches; batch++) {
-                int fromIndex = batch * batchSize
-                int toIndex = Math.min((batch + 1) * batchSize, entryList.size())
-                def batchEntries = entryList.subList(fromIndex, toIndex)
+                final int batchIndex = batch
+                final int fromIndex = batch * batchSize
+                final int toIndex = Math.min((batch + 1) * batchSize, entryList.size())
+                final def batchEntries = entryList.subList(fromIndex, toIndex)
+                final def batchTempFile = new File(tempDir, "batch_${batch}.dat")
 
-                logger.lifecycle("[GradleJargenZstd] Processing batch ${batch + 1}/${totalBatches} " +
-                    "(${fromIndex + 1}-${toIndex}/${totalEntries} entries)")
-
-                // Create compression tasks for this batch
-                def tasks = batchEntries.collect { entry ->
-                    new CompressionTask(entry, level, manifestContent, useSuperCompression)
-                }
-
-                // Submit all tasks in this batch to the ForkJoinPool
-                def futures = tasks.collect { task -> forkJoinPool.submit(task) }
-                int completed = 0
-
-                // Temp file for this batch's compressed data
-                def batchTempFile = new File(tempDir, "batch_${batch}.dat")
-                def batchFos = new FileOutputStream(batchTempFile)
-                def batchChannel = batchFos.getChannel()
-
-                long lastProgressBytes = 0
-                long batchDataOffset = 0  // Offset within batch temp file
-                for (def future : futures) {
-                    def result = future.get()
-                    long entryBytes = 0
-                    if (result != null) {
-                        // Write compressed data directly to temp file
-                        batchChannel.write(java.nio.ByteBuffer.wrap(result.value.compressedData))
-                        // Store lightweight metadata only (no compressed data in memory)
-                        // localHeaderOffset will be set during final write
-                        entryMetadata.add(new EntryMetadata(
-                            name: result.key,
-                            uncompressedSize: result.value.uncompressedSize,
-                            compressedSize: result.value.compressedSize,
-                            sha256: result.value.sha256,
-                            time: result.value.time,
-                            localHeaderOffset: batchDataOffset
-                        ))
-                        entryBytes = result.value.uncompressedSize
-                        totalUncompressedSize += entryBytes
-                        totalBytesCompressed += entryBytes
-                        batchDataOffset += result.value.compressedSize
-                        // Explicitly clear the compressed data from memory
-                        result.value.compressedData = null
+                def future = CompletableFuture.supplyAsync(() -> {
+                    try {
+                        batchSemaphore.acquire()
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt()
+                        return null
                     }
-                    completed++
 
-                    // Progress reporting: every 100 MB compressed (entries sorted by size, so byte-based progress is accurate)
-                    int globalIndex = fromIndex + completed
-                    if (totalBytesCompressed / progressBytesInterval > lastProgressBytes / progressBytesInterval || globalIndex == totalEntries) {
-                        int percent = (int) ((totalBytesCompressed * 100.0) / totalBytesToCompress)
-                        long elapsed = System.currentTimeMillis() - startTime
-                        long estimatedTotal = (totalBytesToCompress * elapsed) / (totalBytesCompressed * 1000)
-                        long estimatedRemaining = estimatedTotal - (elapsed / 1000)
+                    try {
+                        logger.lifecycle("[GradleJargenZstd] Processing batch ${batchIndex + 1}/${totalBatches} " +
+                            "(${fromIndex + 1}-${toIndex}/${totalEntries} entries)")
 
-                        logger.lifecycle("[GradleJargenZstd] Progress: ${formatSize(totalBytesCompressed)}/${formatSize(totalBytesToCompress)} (${percent}%) — " +
-                            "Elapsed: ${elapsed / 1000}s, Est. total: ${estimatedTotal}s, Est. remaining: ${estimatedRemaining}s")
-                        lastProgressBytes = totalBytesCompressed
+                        // Create compression tasks for this batch
+                        def tasks = batchEntries.collect { entry ->
+                            new CompressionTask(entry, level, manifestContent, useSuperCompression)
+                        }
+
+                        // Submit all tasks in this batch to the ForkJoinPool
+                        def futures = tasks.collect { task -> forkJoinPool.submit(task) }
+
+                        // Write compressed data to temp file as futures complete (non-blocking order)
+                        def batchFos = new FileOutputStream(batchTempFile)
+                        def batchChannel = batchFos.getChannel()
+                        long batchDataOffset = 0
+
+                        // Collect results in submission order to maintain entry order
+                        def results = new ArrayList()
+                        for (def future : futures) {
+                            results.add(future.get())
+                        }
+
+                        // Write results in order and build batch metadata
+                        def batchMetadata = new ArrayList<EntryMetadata>()
+                        long batchUncompressedSize = 0
+
+                        for (def result : results) {
+                            if (result != null) {
+                                batchChannel.write(java.nio.ByteBuffer.wrap(result.value.compressedData))
+                                batchMetadata.add(new EntryMetadata(
+                                    name: result.key,
+                                    uncompressedSize: result.value.uncompressedSize,
+                                    compressedSize: result.value.compressedSize,
+                                    sha256: result.value.sha256,
+                                    time: result.value.time,
+                                    localHeaderOffset: batchDataOffset
+                                ))
+                                batchUncompressedSize += result.value.uncompressedSize
+                                batchDataOffset += result.value.compressedSize
+                                // Explicitly clear the compressed data from memory
+                                result.value.compressedData = null
+                            }
+                        }
+
+                        batchChannel.close()
+                        batchFos.close()
+
+                        // Update shared atomic counters (thread-safe)
+                        atomicBytesCompressed.addAndGet(batchUncompressedSize)
+
+                        // Progress reporting (thread-safe, every 100 MB)
+                        long currentBytes = atomicBytesCompressed.get()
+                        long lastProgress = atomicLastProgressBytes.get()
+                        if (currentBytes / progressBytesInterval > lastProgress / progressBytesInterval) {
+                            // Try to update last progress atomically
+                            if (atomicLastProgressBytes.compareAndSet(lastProgress, currentBytes)) {
+                                int percent = (int) ((currentBytes * 100.0) / totalBytesToCompress)
+                                long elapsed = System.currentTimeMillis() - startTime
+                                long estimatedTotal = (totalBytesToCompress * elapsed) / (currentBytes * 1000)
+                                long estimatedRemaining = estimatedTotal - (elapsed / 1000)
+
+                                logger.lifecycle("[GradleJargenZstd] Progress: ${formatSize(currentBytes)}/${formatSize(totalBytesToCompress)} (${percent}%) — " +
+                                    "Elapsed: ${elapsed / 1000}s, Est. total: ${estimatedTotal}s, Est. remaining: ${estimatedRemaining}s")
+                            }
+                        }
+
+                        // Return batch results for ordered collection
+                        return [metadata: batchMetadata, uncompressedSize: batchUncompressedSize]
+
+                    } finally {
+                        batchSemaphore.release()
                     }
-                }
+                }, forkJoinPool)
 
-                batchChannel.close()
-                batchFos.close()
+                batchResultFutures.add(future)
+            }
 
-                // Force garbage collection between batches to free memory
-                if (batch < totalBatches - 1) {
-                    System.gc()
+            // Wait for all batches to complete and collect results in order
+            for (int i = 0; i < batchResultFutures.size(); i++) {
+                def result = batchResultFutures.get(i).join()
+                if (result != null) {
+                    entryMetadata.addAll(result.metadata)
+                    totalUncompressedSize += result.uncompressedSize
                 }
             }
+
+            // Final progress report
+            long finalBytes = atomicBytesCompressed.get()
+            int percent = (int) ((finalBytes * 100.0) / totalBytesToCompress)
+            long elapsed = System.currentTimeMillis() - startTime
+            logger.lifecycle("[GradleJargenZstd] Progress: ${formatSize(finalBytes)}/${formatSize(totalBytesToCompress)} (${percent}%) — " +
+                "Elapsed: ${elapsed / 1000}s (all batches complete)")
         } finally {
             forkJoinPool.shutdown()
         }
@@ -297,6 +356,8 @@ abstract class ZstdJarTask extends DefaultTask {
 
     /**
      * Sets high process priority so the build doesn't slow down when IDE is in background.
+     * On Windows, this sets the entire process tree (Gradle daemon + parent IntelliJ IDEA)
+     * to High priority class, preventing Windows from deprioritizing background processes.
      * Works on Windows, Linux, and macOS.
      */
     private void setHighPriority() {
@@ -305,10 +366,15 @@ abstract class ZstdJarTask extends DefaultTask {
             def pid = ProcessHandle.current().pid()
 
             if (os.contains('windows')) {
-                // Windows: use psr.exe or wmic to set high priority
-                // Alternatively, use PowerShell to set process priority class
+                // Windows: Set High priority for the current process AND all ancestor processes
+                // (e.g., IntelliJ IDEA parent). This prevents Windows from deprioritizing
+                // the build when the IDE is sent to the background.
                 def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command',
-                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }"
+                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }; " +
+                    "Get-Process -Id ${pid} | ForEach-Object { " +
+                    "while (\$_.Parent) { \$p = Get-Process -Id \$_.Parent.Id -ErrorAction SilentlyContinue; " +
+                    "if (\$p) { \$p.PriorityClass = 'High'; \$_ = \$p } else { break } } " +
+                    "}"
                 ].execute()
                 proc.waitFor()
                 proc.err.text // consume stderr

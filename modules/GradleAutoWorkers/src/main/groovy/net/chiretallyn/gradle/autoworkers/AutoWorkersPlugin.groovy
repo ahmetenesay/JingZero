@@ -85,6 +85,8 @@ class AutoWorkersPlugin implements Plugin<Project> {
 
     /**
      * Sets high process priority so the build doesn't slow down when IDE is in background.
+     * On Windows, this sets the entire process tree (Gradle daemon + parent IntelliJ IDEA)
+     * to High priority class, preventing Windows from deprioritizing background processes.
      * Works on Windows, Linux, and macOS.
      */
     private void setHighPriority() {
@@ -93,9 +95,15 @@ class AutoWorkersPlugin implements Plugin<Project> {
             def pid = ProcessHandle.current().pid()
 
             if (os.contains('windows')) {
-                // Windows: use PowerShell to set process priority class to High
+                // Windows: Set High priority for the current process AND all ancestor processes
+                // (e.g., IntelliJ IDEA parent). This prevents Windows from deprioritizing
+                // the build when the IDE is sent to the background.
                 def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command',
-                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }"
+                    "Get-Process -Id ${pid} | ForEach-Object { \$_.PriorityClass = 'High' }; " +
+                    "Get-Process -Id ${pid} | ForEach-Object { " +
+                    "while (\$_.Parent) { \$p = Get-Process -Id \$_.Parent.Id -ErrorAction SilentlyContinue; " +
+                    "if (\$p) { \$p.PriorityClass = 'High'; \$_ = \$p } else { break } } " +
+                    "}"
                 ].execute()
                 proc.waitFor()
                 proc.err.text // consume stderr
