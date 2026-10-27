@@ -24,9 +24,18 @@ public final class TbbThreadingBridge {
     private static final Logger LOGGER = Logger.getLogger(TbbThreadingBridge.class.getName());
 
     private static volatile boolean initialized = false;
+    private static volatile boolean nativeInitialized = false;
 
     private static TbbGlobalControl globalControl;
     private static TbbObserver schedulerObserver;
+
+	// === JVMTI Agent Native Methods ===
+	// These methods call directly into JZNativeJVMManipulator C++ agent.
+	// The agent is loaded via -agentlib:jz_jvm_manipulator at JVM startup.
+
+	private static native void initNativeTBB(int pCores, int eCores);
+	private static native void syncTBBAtSafepoint();
+	private static native void setThreadPriority(long threadId, int priority);
 
     private static ListeningExecutorService guavaBackgroundExecutor;
     private static ListeningExecutorService guavaIoExecutor;
@@ -42,6 +51,21 @@ public final class TbbThreadingBridge {
         if (initialized) return;
 
         TbbLoader.ensureLoaded();
+
+        // 0. Initialize JVMTI native TBB agent (if available)
+        try {
+            int pCores = CpuArchitecture.getPhysicalCores();
+            int eCores = CpuArchitecture.getLogicalCores() - pCores;
+            initNativeTBB(pCores, eCores);
+            nativeInitialized = true;
+            LOGGER.info(String.format(
+                    "[TbbThreadingBridge] JVMTI Native Agent initialized | P-Cores: %d | E-Cores: %d",
+                    pCores, eCores
+            ));
+        } catch (UnsatisfiedLinkError e) {
+            LOGGER.fine("[TbbThreadingBridge] JVMTI native agent not loaded — running without -agentlib:jz_jvm_manipulator");
+            nativeInitialized = false;
+        }
 
         // 1. Establish global thread bounds matching host CPU logical core count
         int logicalCores = CpuArchitecture.getLogicalCores();
@@ -83,6 +107,31 @@ public final class TbbThreadingBridge {
 
     public static boolean isInitialized() {
         return initialized;
+    }
+
+    /**
+     * Returns true if the JVMTI native agent is loaded and active.
+     */
+    public static boolean isNativeAgentActive() {
+        return nativeInitialized;
+    }
+
+    /**
+     * Syncs TBB task arenas at JVM safepoint (called during GC events).
+     */
+    public static void syncAtSafepoint() {
+        if (nativeInitialized) {
+            syncTBBAtSafepoint();
+        }
+    }
+
+    /**
+     * Sets the OS thread priority for a specific thread.
+     */
+    public static void setPriority(long threadId, int priority) {
+        if (nativeInitialized) {
+            setThreadPriority(threadId, priority);
+        }
     }
 
     public static ExecutorService getBackgroundExecutor() {
