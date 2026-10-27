@@ -326,6 +326,22 @@ tasks.withType(JavaCompile).configureEach {
     options.fork = true
     options.forkOptions.memoryMaximumSize = '2g'
     options.forkOptions.jvmArgs = ['-Xss16m']
+    
+    // oneJDK-25: Use oneJDK-25 javac for parallel parsing (ForkJoinPool).
+    // If ONE_JDK_25_HOME is set, use its javac instead of the auto-provisioned
+    // Adoptium JDK 25. This enables parallel parseFiles() for 30-50% faster
+    // compilation on large projects (1000+ files).
+    def oneJdkHome = System.getenv('ONE_JDK_25_HOME')
+    if (oneJdkHome) {
+        def javacExe = new File(oneJdkHome, 'bin/javac.exe')
+        if (javacExe.exists()) {
+            options.forkOptions.executable = javacExe.absolutePath
+            println "[JingZero] Using oneJDK-25 javac: ${javacExe.absolutePath}"
+        } else {
+            println "[JingZero] ONE_JDK_25_HOME set but javac.exe not found: ${javacExe.absolutePath}"
+        }
+    }
+    
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
     // --release is handled by the toolchain above; --enable-preview is still needed.
