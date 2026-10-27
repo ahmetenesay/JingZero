@@ -31,6 +31,18 @@ public class JingZero {
     public static final String MOD_ID = "jing_zero";
     public static final Logger LOGGER = LogManager.getLogger(MOD_ID);
 
+	// === JVMTI Agent Native Methods ===
+	// These methods call directly into JZNativeJVMManipulator C++ agent.
+	// The agent provides bytecode transformation, JVM telemetry, and off-heap memory tracking.
+
+	private static native void installBytecodeTransformer(String[] classPatterns);
+	private static native void removeBytecodeTransformer();
+	private static native void startTelemetry(long intervalMs);
+	private static native void stopTelemetry();
+	private static native long[] getTelemetrySnapshot();
+
+	private static volatile boolean nativeAgentLoaded = false;
+
     public JingZero() {
         LOGGER.info("[JingZero] Initializing JingZero Bare-Metal Engine (Panama FFM + Native Pipelines)...");
         MinecraftForge.EVENT_BUS.register(ClientEvents.class);
@@ -45,6 +57,33 @@ public class JingZero {
         } catch (Throwable t) {
             NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.TBB, false, t.getMessage());
             LOGGER.error("[JingZero] Failed initializing Intel oneTBB / tbbmalloc engine", t);
+        }
+
+        // 0.5. JZNativeJVMManipulator — JVMTI Agent (Bytecode Transform + Telemetry)
+        // The agent is loaded at JVM startup via -agentlib:jz_jvm_manipulator
+        // If the agent is loaded, we can use native bytecode transformation and telemetry
+        try {
+            // Check if native methods are available (agent loaded)
+            nativeAgentLoaded = net.chiretallyn.jing_zero.threading.TbbThreadingBridge.isNativeAgentActive();
+            if (nativeAgentLoaded) {
+                LOGGER.info("[JingZero] JVMTI Native Agent detected — installing bytecode transformer");
+                // Install bytecode transformer for critical Minecraft classes
+                installBytecodeTransformer(new String[]{
+                        "net/minecraft/client/",           // Client rendering
+                        "net/minecraft/world/",            // World generation
+                        "net/minecraft/util/",             // Utility classes
+                        "net/minecraft/network/",          // Network handling
+                        "com/mojang/blaze3d/"              // Graphics pipeline
+                });
+                // Start JVM telemetry (10ms intervals)
+                startTelemetry(10);
+                LOGGER.info("[JingZero] JVMTI Bytecode Transformer + Telemetry active");
+            } else {
+                LOGGER.info("[JingZero] JVMTI Native Agent not loaded — bytecode transform disabled (add -agentlib:jz_jvm_manipulator)");
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] JVMTI agent initialization failed: {}", t.getMessage());
+            nativeAgentLoaded = false;
         }
 
         // 1. 3D Graphics Hardware Backend (Vulkan 1.4 Bare-Metal Core)

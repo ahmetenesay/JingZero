@@ -33,7 +33,7 @@ public final class TbbThreadingBridge {
 	// These methods call directly into JZNativeJVMManipulator C++ agent.
 	// The agent is loaded via -agentlib:jz_jvm_manipulator at JVM startup.
 
-	private static native void initNativeTBB(int pCores, int eCores);
+	private static native void initNativeTBB();
 	private static native void syncTBBAtSafepoint();
 	private static native void setThreadPriority(long threadId, int priority);
 
@@ -53,15 +53,11 @@ public final class TbbThreadingBridge {
         TbbLoader.ensureLoaded();
 
         // 0. Initialize JVMTI native TBB agent (if available)
+        // TBB automatically detects CPU topology — no manual core count needed.
         try {
-            int pCores = CpuArchitecture.getPhysicalCores();
-            int eCores = CpuArchitecture.getLogicalCores() - pCores;
-            initNativeTBB(pCores, eCores);
+            initNativeTBB();
             nativeInitialized = true;
-            LOGGER.info(String.format(
-                    "[TbbThreadingBridge] JVMTI Native Agent initialized | P-Cores: %d | E-Cores: %d",
-                    pCores, eCores
-            ));
+            LOGGER.info("[TbbThreadingBridge] JVMTI Native Agent initialized | TBB auto-detects CPU topology");
         } catch (UnsatisfiedLinkError e) {
             LOGGER.fine("[TbbThreadingBridge] JVMTI native agent not loaded — running without -agentlib:jz_jvm_manipulator");
             nativeInitialized = false;

@@ -47,6 +47,14 @@ public final class JZMemoryEngine {
     private static volatile boolean initialized = false;
     private static volatile TbbMemoryPool frameScratchPool;
 
+	// === JVMTI Agent Native Methods ===
+	// These methods call directly into JZNativeJVMManipulator C++ agent.
+	// They use TBB scalable allocator for off-heap memory management.
+
+	private static native long allocateOffHeap(long size);
+	private static native void freeOffHeap(long pointer);
+	private static native void trackDirectBuffer(Object buffer, long size);
+
     static {
         VarHandle addrVh = null;
         try {
