@@ -306,6 +306,78 @@ publishing {
 }
 
 // ==============================================================================
+// ONEJDK-25 AUTO INSTALLER — Downloads & Installs TBB-Optimized JDK 25
+// ==============================================================================
+// Before compiling Java code, checks if ONE_JDK_25_HOME is set.
+// If not, runs install-onejdk-25.ps1 to automatically download the latest
+// oneJDK-25 build from GitHub Actions, extract it to Program Files, and set
+// ONE_JDK_25_HOME and PATH environment variables.
+// This enables parallel javac parsing (ForkJoinPool) for 30-50% faster builds.
+tasks.register('installOneJDK25') {
+    group = 'build'
+    description = 'Installs oneJDK-25 (TBB-Optimized JDK 25) if not already installed.'
+
+    def scriptFile = file('install-onejdk-25.ps1')
+
+    doLast {
+        def oneJdkHome = System.getenv('ONE_JDK_25_HOME')
+        if (oneJdkHome) {
+            def javacExe = new File(oneJdkHome, 'bin/javac.exe')
+            if (javacExe.exists()) {
+                println "[JingZero] oneJDK-25 already installed at: ${oneJdkHome}"
+                println "[JingZero] Skipping installer."
+                return
+            }
+        }
+        
+        println "[JingZero] ONE_JDK_25_HOME not set or javac.exe not found."
+        println "[JingZero] Running oneJDK-25 installer..."
+        
+        if (!scriptFile.exists()) {
+            println "[JingZero] ERROR: install-onejdk-25.ps1 not found at ${scriptFile.absolutePath}"
+            throw new GradleException("oneJDK-25 installer script missing. Download from https://github.com/ahmetenesay/oneJDK-25")
+        }
+        
+        // Run PowerShell script
+        def cmd = "powershell.exe -ExecutionPolicy Bypass -File \"${scriptFile.absolutePath}\""
+        def process = cmd.execute()
+        def processReader = new BufferedReader(new InputStreamReader(process.inputStream))
+        def errorReader = new BufferedReader(new InputStreamReader(process.errorStream))
+        
+        String line
+        while ((line = processReader.readLine()) != null) {
+            println "[oneJDK-25] ${line}"
+        }
+        while ((line = errorReader.readLine()) != null) {
+            System.err.println "[oneJDK-25 ERROR] ${line}"
+        }
+        
+        def exitCode = process.waitFor()
+        if (exitCode != 0) {
+            throw new GradleException("oneJDK-25 installer failed with exit code ${exitCode}")
+        }
+        
+        println "[JingZero] oneJDK-25 installed successfully!"
+        println "[JingZero] Please restart your terminal/IDE to apply environment variables."
+        println "[JingZero] Then run gradle build again."
+        
+        // Stop here — environment variables need to be reloaded
+        throw new StopActionException("oneJDK-25 installed. Restart terminal and run gradle build again.")
+    }
+}
+
+// Make compileJava depend on installOneJDK25
+// The installer runs before compilation to ensure ONE_JDK_25_HOME is set.
+// If already installed, it skips quickly.
+def installTask = tasks.named('installOneJDK25')
+tasks.named('compileJava').configure {
+    dependsOn installTask
+}
+tasks.named('compileTestJava').configure {
+    dependsOn installTask
+}
+
+// ==============================================================================
 // JAVA TOOLCHAIN — Java 25 Compilation (Gradle daemon runs on Java 22)
 // ==============================================================================
 // Gradle 8.10 Groovy runtime cannot load Java 25 class files (major version 69).
