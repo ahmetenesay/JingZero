@@ -1,0 +1,217 @@
+<Styles xmlns="https://github.com/avaloniaui"
+       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ============================================
+         JingZero Launcher — Özel Renk Paleti
+         Vibrant, modern, koyu tema
+         ============================================ -->
+
+    <!-- Ana renkler -->
+    <SolidColorBrush x:Key="JZ_PrimaryGradientStart" Color="#6C63FF" />
+    <SolidColorBrush x:Key="JZ_PrimaryGradientEnd" Color="#3F3D99" />
+    <SolidColorBrush x:Key="JZ_Accent" Color="#00D9FF" />
+    <SolidColorBrush x:Key="JZ_AccentHover" Color="#33E0FF" />
+    <SolidColorBrush x:Key="JZ_Success" Color="#00E676" />
+    <SolidColorBrush x:Key="JZ_Warning" Color="#FFAB00" />
+    <SolidColorBrush x:Key="JZ_Error" Color="#FF5252" />
+
+    <!-- Arka plan tonları -->
+    <SolidColorBrush x:Key="JZ_Background" Color="#1A1A2E" />
+    <SolidColorBrush x:Key="JZ_Surface" Color="#16213E" />
+    <SolidColorBrush x:Key="JZ_SurfaceHover" Color="#1F2B4D" />
+    <SolidColorBrush x:Key="JZ_SurfaceBorder" Color="#2A2A4A" />
+
+    <!-- Metin renkleri -->
+    <SolidColorBrush x:Key="JZ_TextPrimary" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="JZ_TextSecondary" Color="#B0B0C0" />
+    <SolidColorBrush x:Key="JZ_TextMuted" Color="#707090" />
+
+    <!-- ============================================
+         Gradient'ler
+         ============================================ -->
+
+    <LinearGradientBrush x:Key="JZ_PrimaryGradient" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#6C63FF" />
+        <GradientStop Offset="1" Color="#3F3D99" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="JZ_AccentGradient" StartPoint="0,0" EndPoint="1,0">
+        <GradientStop Offset="0" Color="#00D9FF" />
+        <GradientStop Offset="1" Color="#6C63FF" />
+    </LinearGradientBrush>
+
+    <LinearGradientBrush x:Key="JZ_BackgroundGradient" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#1A1A2E" />
+        <GradientStop Offset="0.5" Color="#16213E" />
+        <GradientStop Offset="1" Color="#0F3460" />
+    </LinearGradientBrush>
+
+    <!-- ============================================
+         Ana Başlatma Butonu
+         ============================================ -->
+
+    <Style Selector="Button.JZ_LaunchButton">
+        <Setter Property="Background" Value="{DynamicResource JZ_PrimaryGradient}" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_TextPrimary}" />
+        <Setter Property="FontSize" Value="18" />
+        <Setter Property="FontWeight" Value="SemiBold" />
+        <Setter Property="Padding" Value="32,16" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="MinWidth" Value="200" />
+        <Setter Property="Margin" Value="0,8" />
+        <Setter Property="Template">
+            <ControlTemplate>
+                <Border Background="{TemplateBinding Background}"
+                        CornerRadius="{TemplateBinding CornerRadius}"
+                        Margin="{TemplateBinding Margin}"
+                        Shadow="0 4 12 #00000040">
+                    <Border.Transitions>
+                        <Transitions>
+                            <PointTransition Property="Shadow" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Border.Transitions>
+                    <ContentPresenter Content="{TemplateBinding Content}"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      Margin="{TemplateBinding Padding}" />
+                </Border>
+            </ControlTemplate>
+        </Setter>
+    </Style>
+
+    <Style Selector="Button.JZ_LaunchButton:pointerover">
+        <Setter Property="Background" Value="{DynamicResource JZ_AccentGradient}" />
+        <Setter Property="RenderTransform">
+            <ScaleTransform ScaleX="1.02" ScaleY="1.02" />
+        </Setter>
+    </Style>
+
+    <Style Selector="Button.JZ_LaunchButton:pressed">
+        <Setter Property="RenderTransform">
+            <ScaleTransform ScaleX="0.98" ScaleY="0.98" />
+        </Setter>
+    </Style>
+
+    <!-- ============================================
+         Yüzey Kartları
+         ============================================ -->
+
+    <Style Selector="Border.JZ_SurfaceCard">
+        <Setter Property="Background" Value="{DynamicResource JZ_Surface}" />
+        <Setter Property="BorderBrush" Value="{DynamicResource JZ_SurfaceBorder}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="20" />
+        <Setter Property="Margin" Value="0,8" />
+    </Style>
+
+    <Style Selector="Border.JZ_SurfaceCard:pointerover">
+        <Setter Property="Background" Value="{DynamicResource JZ_SurfaceHover}" />
+    </Style>
+
+    <!-- ============================================
+         Durum Göstergesi (Status Indicator)
+         ============================================ -->
+
+    <Style Selector="Border.JZ_StatusIndicator">
+        <Setter Property="Width" Value="12" />
+        <Setter Property="Height" Value="12" />
+        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Margin" Value="0,0,8,0" />
+    </Style>
+
+    <Style Selector="Border.JZ_StatusIndicator.JZ_StatusReady">
+        <Setter Property="Background" Value="{DynamicResource JZ_Success}" />
+    </Style>
+
+    <Style Selector="Border.JZ_StatusIndicator.JZ_StatusLoading">
+        <Setter Property="Background" Value="{DynamicResource JZ_Warning}" />
+    </Style>
+
+    <Style Selector="Border.JZ_StatusIndicator.JZ_StatusError">
+        <Setter Property="Background" Value="{DynamicResource JZ_Error}" />
+    </Style>
+
+    <!-- ============================================
+         İlerleme Çubuğu
+         ============================================ -->
+
+    <Style Selector="ProgressBar.JZ_Progress">
+        <Setter Property="Background" Value="{DynamicResource JZ_SurfaceBorder}" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_AccentGradient}" />
+        <Setter Property="Height" Value="8" />
+        <Setter Property="CornerRadius" Value="4" />
+    </Style>
+
+    <!-- ============================================
+         Metin Stilleri
+         ============================================ -->
+
+    <Style Selector="TextBlock.JZ_Title">
+        <Setter Property="FontSize" Value="28" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_TextPrimary}" />
+    </Style>
+
+    <Style Selector="TextBlock.JZ_Subtitle">
+        <Setter Property="FontSize" Value="16" />
+        <Setter Property="FontWeight" Value="Medium" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_TextSecondary}" />
+    </Style>
+
+    <Style Selector="TextBlock.JZ_Caption">
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_TextMuted}" />
+    </Style>
+
+    <!-- ============================================
+         Ayarlar Butonu
+         ============================================ -->
+
+    <Style Selector="Button.JZ_SettingsButton">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_TextSecondary}" />
+        <Setter Property="FontSize" Value="14" />
+        <Setter Property="Padding" Value="12,8" />
+        <Setter Property="CornerRadius" Value="8" />
+    </Style>
+
+    <Style Selector="Button.JZ_SettingsButton:pointerover">
+        <Setter Property="Background" Value="{DynamicResource JZ_SurfaceHover}" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_Accent}" />
+    </Style>
+
+    <!-- ============================================
+         Slider (Hafıza Ayarı)
+         ============================================ -->
+
+    <Style Selector="Slider.JZ_MemorySlider">
+        <Setter Property="Background" Value="{DynamicResource JZ_SurfaceBorder}" />
+        <Setter Property="Foreground" Value="{DynamicResource JZ_Accent}" />
+        <Setter Property="MinHeight" Value="20" />
+    </Style>
+
+    <!-- ============================================
+         Animasyonlar
+         ============================================ -->
+
+    <Style Selector="Panel.JZ_FadeIn">
+        <Setter Property="Opacity" Value="0" />
+        <Style.Animations>
+            <Animation FillMode="Forward">
+                <Animation.Queue>
+                    <AnimationQueue>
+                        <KeyFrame Cue="0%">
+                            <Setter Property="Opacity" Value="0" />
+                        </KeyFrame>
+                        <KeyFrame Cue="100%">
+                            <Setter Property="Opacity" Value="1" />
+                        </KeyFrame>
+                    </AnimationQueue>
+                </Animation.Queue>
+                <Setter Animation="Opacity" Value="1" />
+            </Animation>
+        </Style.Animations>
+    </Style>
+
+</Styles>

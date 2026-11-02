@@ -1,0 +1,14 @@
+<Application xmlns="https://github.com/avaloniaui"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:local="using:JingZero_Launcher"
+           x:Class="JingZero_Launcher.App"
+           RequestedThemeVariant="Dark">
+    
+    <Application.Styles>
+        <FluentTheme />
+        
+        <!-- Özel JingZero Launcher stilleri -->
+        <StyleInclude Source="avares://JingZero_Launcher/Assets/Styles.xaml" />
+    </Application.Styles>
+
+</Application>

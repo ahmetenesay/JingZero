@@ -31,3 +31,11 @@ eclipse/
 run/
 forge*changelog.txt
 natives/
+
+# JingZero_Launcher (.NET build outputs)
+modules/JingZero_Launcher/bin/
+modules/JingZero_Launcher/obj/
+modules/JingZero_Launcher/*.user
+modules/JingZero_Launcher/*.suo
+modules/JingZero_Launcher/*.userosscache
+modules/JingZero_Launcher/publish/

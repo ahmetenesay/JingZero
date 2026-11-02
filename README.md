@@ -111,3 +111,39 @@ try (Arena arena = Arena.ofConfined()) {
     // Zero-copy off-heap memory transfer bypassing Java GC
     ComputeSIMD.invokeSpatialCulling(nativeBuffer, entities.size());
 }
+```
+
+---
+
+## 🚀 Quick Start
+
+### CLI Launch Command
+
+Some IDEs can recognize this command and allow direct clicking to launch the project:
+
+**Windows (PowerShell):**
+```powershell
+.\gradlew.bat run
+```
+
+**Linux/macOS:**
+```bash
+./gradlew run
+```
+
+### Build and Run
+
+1. **Build the project:**
+   ```bash
+   ./gradlew build
+   ```
+
+2. **Run the application:**
+   ```bash
+   ./gradlew run
+   ```
+
+3. **Clean and rebuild:**
+   ```bash
+   ./gradlew clean build
+   ```

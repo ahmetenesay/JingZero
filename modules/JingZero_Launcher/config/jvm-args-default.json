@@ -1,0 +1,29 @@
+{
+  "comment": "Default JVM arguments for JingZero with LonelJDK",
+  "memory": {
+    "minHeap": "-Xms2G",
+    "maxHeap": "-Xmx4G",
+    "metaspace": "-XX:MaxMetaspaceSize=512M"
+  },
+  "gc": {
+    "collector": "-XX:+UseShenandoahGC",
+    "heuristics": "-XX:ShenandoahGCHeuristics=aggressive",
+    "stringDeduplication": "-XX:+UseStringDeduplication",
+    "g1RegionSize": "-XX:G1HeapRegionSize=4M"
+  },
+  "panama": {
+    "nativeAccess": "--enable-native-access=ALL-UNNAMED",
+    "foreignAccess": "-Djdk.foreign.access=allowed",
+    "foreignMemory": "-Djdk.foreign.memory=allowed",
+    "foreignLinker": "-Djdk.foreign.linker=allowed"
+  },
+  "jingzero": {
+    "nativeLibPath": "-Djava.library.path=./native",
+    "ignoreCertificates": "-Dfml.ignoreInvalidMinecraftCertificates=true",
+    "ignorePatches": "-Dfml.ignorePatchDiscrepancies=true"
+  },
+  "performance": {
+    "experimentalOptions": "-XX:+UnlockExperimentalVMOptions",
+    "compilationPolicy": "-XX:+EnableJVMCompilationPolicy"
+  }
+}

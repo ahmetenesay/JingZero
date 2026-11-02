@@ -1,0 +1,267 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:JingZero_Launcher.ViewModels"
+        x:Class="JingZero_Launcher.Views.SettingsWindow"
+        x:DataType="vm:SettingsViewModel"
+        Width="650"
+        Height="550"
+        WindowStartupLocation="CenterOwner"
+        Icon="/Assets/icon.ico"
+        Title="Ayarlar"
+        Background="#1A1A2E"
+        SystemDecorations="BorderOnly"
+        ExtendClientWindowToDecorations="True">
+
+    <Design.DataContext>
+        <vm:SettingsViewModel />
+    </Design.DataContext>
+
+    <Grid Margin="20" RowDefinitions="Auto, *, Auto">
+        
+        <!-- Başlık -->
+        <TextBlock Grid.Row="0"
+                   Text="⚙️ Ayarlar"
+                   Foreground="White"
+                   FontSize="24"
+                   FontWeight="Bold"
+                   Margin="0,0,0,16" />
+
+        <!-- Tab Kontrolü -->
+        <TabControl Grid.Row="1"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    SelectedIndex="0">
+            
+            <!-- JDK Ayarları -->
+            <TabItem Header="🔧 JDK">
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="🔧 JDK" Foreground="#B0B0C0" FontSize="13" />
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                
+                <StackPanel Margin="16">
+                    <TextBlock Text="LonelJDK Yolu"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    
+                    <Grid ColumnDefinitions="*, Auto" Margin="0,0,0,16">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding JdkPath}"
+                                 Background="#16213E"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="White"
+                                 VerticalContentAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Content="📁"
+                                Command="{Binding BrowseJdkPathCommand}"
+                                Margin="8,0,0,0"
+                                Background="#16213E"
+                                Foreground="White"
+                                Padding="12,8" />
+                    </Grid>
+
+                    <CheckBox Content="Otomatik JDK Tespiti"
+                              IsChecked="{Binding JdkAutoDetect}"
+                              Foreground="#B0B0C0"
+                              Margin="0,0,0,8" />
+
+                    <TextBlock Text="JDK Versiyonu: {Binding JdkVersion}"
+                               Foreground="#707090"
+                               FontSize="12" />
+                </StackPanel>
+            </TabItem>
+
+            <!-- Oyun Ayarları -->
+            <TabItem Header="🎮 Oyun">
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="🎮 Oyun" Foreground="#B0B0C0" FontSize="13" />
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                
+                <StackPanel Margin="16">
+                    <TextBlock Text="Oyun Versiyonu"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <TextBox Text="{Binding GameVersion}"
+                             Background="#16213E"
+                             BorderBrush="#2A2A4A"
+                             Foreground="White"
+                             Margin="0,0,0,16"
+                             VerticalContentAlignment="Center" />
+
+                    <TextBlock Text="Oyun Klasörü"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <Grid ColumnDefinitions="*, Auto" Margin="0,0,0,16">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding GameDirectory}"
+                                 Background="#16213E"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="White"
+                                 VerticalContentAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Content="📁"
+                                Command="{Binding BrowseGameDirectoryCommand}"
+                                Margin="8,0,0,0"
+                                Background="#16213E"
+                                Foreground="White"
+                                Padding="12,8" />
+                    </Grid>
+
+                    <TextBlock Text="Çözünürlük"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <Grid ColumnDefinitions="*, Auto, *" Margin="0,0,0,16">
+                        <TextBox Grid.Column="0"
+                                 Text="{Binding WindowWidth}"
+                                 Background="#16213E"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="White"
+                                 VerticalContentAlignment="Center" />
+                        <TextBlock Grid.Column="1"
+                                   Text="×"
+                                   Foreground="#B0B0C0"
+                                   VerticalAlignment="Center"
+                                   Margin="8,0" />
+                        <TextBox Grid.Column="2"
+                                 Text="{Binding WindowHeight}"
+                                 Background="#16213E"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="White"
+                                 VerticalContentAlignment="Center" />
+                    </Grid>
+
+                    <CheckBox Content="Tam Ekran Modu"
+                              IsChecked="{Binding FullscreenMode}"
+                              Foreground="#B0B0C0" />
+                </StackPanel>
+            </TabItem>
+
+            <!-- JVM Ayarları -->
+            <TabItem Header="⚡ JVM">
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="⚡ JVM" Foreground="#B0B0C0" FontSize="13" />
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                
+                <StackPanel Margin="16">
+                    <TextBlock Text="Minimum Hafıza (MB)"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <TextBox Text="{Binding MinMemoryMb}"
+                             Background="#16213E"
+                             BorderBrush="#2A2A4A"
+                             Foreground="White"
+                             Margin="0,0,0,16"
+                             VerticalContentAlignment="Center" />
+
+                    <TextBlock Text="Maksimum Hafıza (MB)"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <TextBox Text="{Binding MaxMemoryMb}"
+                             Background="#16213E"
+                             BorderBrush="#2A2A4A"
+                             Foreground="White"
+                             Margin="0,0,0,16"
+                             VerticalContentAlignment="Center" />
+
+                    <TextBlock Text="GC Algoritması"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding GcAlgorithms}"
+                              SelectedItem="{Binding GcAlgorithm}"
+                              Background="#16213E"
+                              BorderBrush="#2A2A4A"
+                              Foreground="White"
+                              Margin="0,0,0,16" />
+
+                    <TextBlock Text="Ek JVM Argümanları"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <TextBox Text="{Binding AdditionalJvmArgs}"
+                             Background="#16213E"
+                             BorderBrush="#2A2A4A"
+                             Foreground="White"
+                             Watermark="-XX:+UseShenandoahGC vb..."
+                             AcceptsReturn="True"
+                             Height="80"
+                             TextWrapping="Wrap" />
+                </StackPanel>
+            </TabItem>
+
+            <!-- Görünüm Ayarları -->
+            <TabItem Header="🎨 Görünüm">
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="🎨 Görünüm" Foreground="#B0B0C0" FontSize="13" />
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                
+                <StackPanel Margin="16">
+                    <TextBlock Text="Tema"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding Themes}"
+                              SelectedItem="{Binding Theme}"
+                              Background="#16213E"
+                              BorderBrush="#2A2A4A"
+                              Foreground="White"
+                              Margin="0,0,0,16" />
+
+                    <TextBlock Text="Rendering Backend"
+                               Foreground="#B0B0C0"
+                               FontSize="13"
+                               Margin="0,0,0,4" />
+                    <ComboBox ItemsSource="{Binding RenderingBackends}"
+                              SelectedItem="{Binding RenderingBackend}"
+                              Background="#16213E"
+                              BorderBrush="#2A2A4A"
+                              Foreground="White"
+                              Margin="0,0,0,16" />
+
+                    <CheckBox Content="Animasyonları Etkinleştir"
+                              IsChecked="{Binding EnableAnimations}"
+                              Foreground="#B0B0C0"
+                              Margin="0,0,0,8" />
+
+                    <CheckBox Content="FPS Sayacı Göster"
+                              IsChecked="{Binding ShowFpsCounter}"
+                              Foreground="#B0B0C0" />
+                </StackPanel>
+            </TabItem>
+        </TabControl>
+
+        <!-- Alt Butonlar -->
+        <Grid Grid.Row="2"
+              ColumnDefinitions="*, Auto, Auto"
+              Margin="0,16,0,0">
+            
+            <Button Grid.Column="1"
+                    Content="🔄 Varsayılana Sıfırla"
+                    Command="{Binding ResetToDefaultsCommand}"
+                    Background="#16213E"
+                    Foreground="#B0B0C0"
+                    Padding="16,8"
+                    Margin="0,0,8,0" />
+
+            <Button Grid.Column="2"
+                    Content="💾 Kaydet"
+                    Command="{Binding SaveSettingsCommand}"
+                    Background="#6C63FF"
+                    Foreground="White"
+                    Padding="24,8" />
+        </Grid>
+    </Grid>
+</Window>

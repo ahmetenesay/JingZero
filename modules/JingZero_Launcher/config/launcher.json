@@ -1,0 +1,43 @@
+{
+  "Jdk": {
+    "InstallationPath": "./jdk/loneljdk",
+    "ExpectedVersion": "25",
+    "MaxHeapMb": 4096,
+    "InitialHeapMb": 2048,
+    "DefaultJvmArgs": [
+      "-XX:+UseShenandoahGC",
+      "-XX:ShenandoahGCHeuristics=aggressive",
+      "-XX:+UnlockExperimentalVMOptions",
+      "-Dfml.ignoreInvalidMinecraftCertificates=true",
+      "-Dfml.ignorePatchDiscrepancies=true"
+    ],
+    "JingZeroJvmArgs": [
+      "--enable-native-access=ALL-UNNAMED",
+      "-Djdk.foreign.access=allowed",
+      "-Djdk.foreign.memory=allowed",
+      "-Djdk.foreign.linker=allowed",
+      "-XX:+UseStringDeduplication",
+      "-XX:G1HeapRegionSize=4M",
+      "-Djava.library.path=./native"
+    ]
+  },
+  "Logging": {
+    "Level": "Information",
+    "EnableFileLogging": true,
+    "LogFilePath": "./logs/launcher.log"
+  },
+  "Ui": {
+    "WindowTitle": "JingZero Launcher - LonelJDK",
+    "WindowWidth": 900,
+    "WindowHeight": 600,
+    "EnableGpuAcceleration": true,
+    "Theme": "Dark"
+  },
+  "Game": {
+    "MinecraftVersion": "1.21.4",
+    "ForgeVersion": "54.0.0",
+    "GameWidth": 1920,
+    "GameHeight": 1080,
+    "Fullscreen": false
+  }
+}
