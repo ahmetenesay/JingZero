@@ -39,6 +39,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Avalonia resources -->
+    <AvaloniaResource Include="Assets\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </AvaloniaResource>
+    
     <!-- Config files — copy to output -->
     <None Update="config\launcher.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

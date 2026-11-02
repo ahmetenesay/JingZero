@@ -30,7 +30,6 @@ public partial class MainWindow : Window
     {
         var settingsWindow = new SettingsWindow
         {
-            Owner = this,
             DataContext = new SettingsViewModel(),
         };
 

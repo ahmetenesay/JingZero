@@ -11,9 +11,7 @@
         Icon="/Assets/icon.ico"
         Title="{Binding ApplicationTitle}"
         Background="{DynamicResource JZ_BackgroundGradient}"
-        ExtendClientWindowToDecorations="True"
-        SystemDecorations="BorderOnly"
-        TransparencyLevel="AcrylicBlurred">
+        SystemDecorations="BorderOnly">
 
     <Design.DataContext>
         <vm:LauncherViewModel />
@@ -151,7 +149,7 @@
                     <!-- Başlatma Butonu -->
                     <Button Classes="JZ_LaunchButton"
                             Content="🚀 Minecraft'ı Başlat"
-                            Command="{Binding LaunchCommand}"
+                            Command="{Binding LaunchGameCommand}"
                             IsEnabled="{Binding IsLaunchButtonEnabled}"
                             HorizontalAlignment="Center" />
                 </StackPanel>

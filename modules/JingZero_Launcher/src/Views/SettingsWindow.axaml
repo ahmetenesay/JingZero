@@ -9,8 +9,7 @@
         Icon="/Assets/icon.ico"
         Title="Ayarlar"
         Background="#1A1A2E"
-        SystemDecorations="BorderOnly"
-        ExtendClientWindowToDecorations="True">
+        SystemDecorations="BorderOnly">
 
     <Design.DataContext>
         <vm:SettingsViewModel />
