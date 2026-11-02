@@ -22,6 +22,18 @@ public enum LauncherStatus
 }
 
 /// <summary>
+/// Tema türleri
+/// </summary>
+public enum LauncherTheme
+{
+    AuroraNight,
+    Cyberpunk,
+    Emerald,
+    DeepSpace,
+    Sunset
+}
+
+/// <summary>
 /// Ana launcher ViewModel — tüm UI durumu ve komutları yönetir.
 /// </summary>
 public partial class LauncherViewModel : ObservableObject, INotifyPropertyChanged
@@ -87,6 +99,18 @@ public partial class LauncherViewModel : ObservableObject, INotifyPropertyChange
     partial void OnMemorySliderValueChanged(int value)
     {
         MaxMemory = value;
+    }
+
+    // ============================================
+    // Tema Ayarları
+    // ============================================
+
+    [ObservableProperty]
+    private LauncherTheme _currentTheme = LauncherTheme.AuroraNight;
+
+    partial void OnCurrentThemeChanged(LauncherTheme value)
+    {
+        AddLog($"🎨 Tema değiştirildi: {value}");
     }
 
     // ============================================
@@ -188,6 +212,15 @@ public partial class LauncherViewModel : ObservableObject, INotifyPropertyChange
     {
         // Ayarlar penceresi App.axaml.cs veya MainWindow'dan açılacak
         AddLog("⚙️ Ayarlar açılıyor...");
+    }
+
+    /// <summary>
+    /// Temayı değiştirir.
+    /// </summary>
+    [RelayCommand]
+    private void ChangeTheme(LauncherTheme theme)
+    {
+        CurrentTheme = theme;
     }
 
     /// <summary>

@@ -3,215 +3,204 @@
         xmlns:vm="using:JingZero_Launcher.ViewModels"
         x:Class="JingZero_Launcher.Views.MainWindow"
         x:DataType="vm:LauncherViewModel"
-        Width="900"
-        Height="650"
-        MinWidth="700"
-        MinHeight="500"
+        Width="950"
+        Height="700"
+        MinWidth="750"
+        MinHeight="550"
         WindowStartupLocation="CenterScreen"
-        Icon="/Assets/icon.ico"
         Title="{Binding ApplicationTitle}"
-        Background="{DynamicResource JZ_BackgroundGradient}"
-        SystemDecorations="BorderOnly">
+        SystemDecorations="BorderOnly"
+        Background="Transparent">
 
     <Design.DataContext>
         <vm:LauncherViewModel />
     </Design.DataContext>
 
-    <Window.Background>
-        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-            <GradientStop Offset="0" Color="#1A1A2E" />
-            <GradientStop Offset="0.5" Color="#16213E" />
-            <GradientStop Offset="1" Color="#0F3460" />
-        </LinearGradientBrush>
-    </Window.Background>
-
-    <Grid RowDefinitions="Auto, *, Auto" Margin="20">
+    <!-- Arka Plan — Tema Bazlı Gradyan -->
+    <Border Classes="Tema_AuroraNight_Background"
+            CornerRadius="16"
+            Margin="8">
         
-        <!-- ============================================
-             Üst Başlık Bölümü
-             ============================================ -->
-        <Grid Grid.Row="0" Margin="0,0,0,20">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <!-- Sol: Başlık ve Alt Başlık -->
-            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                <TextBlock Classes="JZ_Title"
-                           Text="JingZero Launcher"
-                           Foreground="White"
-                           FontWeight="Bold"
-                           FontSize="32" />
-                <TextBlock Classes="JZ_Subtitle"
-                           Text="LonelJDK için özel Minecraft optimizasyonu"
-                           Foreground="#B0B0C0"
-                           FontSize="14"
-                           Margin="0,4,0,0" />
-            </StackPanel>
-
-            <!-- Sağ: Ayarlar Butonu -->
-            <Button Grid.Column="1"
-                    Classes="JZ_SettingsButton"
-                    Command="{Binding OpenSettingsCommand}"
-                    Content="⚙️ Ayarlar"
-                    HorizontalAlignment="Right"
-                    VerticalAlignment="Top"
-                    Margin="0,10,0,0" />
-        </Grid>
-
-        <!-- ============================================
-             Orta İçerik Bölümü
-             ============================================ -->
-        <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto">
+        <Grid RowDefinitions="Auto, *, Auto" Margin="24">
             
-            <!-- Durum Göstergesi -->
-            <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,16">
-                <Border Width="12"
-                        Height="12"
-                        CornerRadius="6"
-                        Margin="0,0,10,0"
-                        Background="#00E676" />
-                <TextBlock Text="{Binding StatusText}"
-                           Foreground="#B0B0C0"
-                           FontSize="14"
-                           VerticalAlignment="Center" />
-            </StackPanel>
+            <!-- ============================================
+                 Üst Başlık Bölümü
+                 ============================================ -->
+            <Grid Grid.Row="0" Margin="0,0,0,24">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-            <!-- İlerleme Çubuğu -->
-            <ProgressBar Grid.Row="1"
-                         Classes="JZ_Progress"
-                         Value="{Binding ProgressValue}"
-                         IsIndeterminate="{Binding ProgressIndeterminate}"
-                         Height="6"
-                         Margin="0,0,0,20" />
+                <!-- Sol: Başlık ve Alt Başlık -->
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <TextBlock Classes="Tema_AuroraNight_Title"
+                               Text="JingZero Launcher"
+                               FontWeight="Bold"
+                               FontSize="32" />
+                    <TextBlock Classes="Tema_AuroraNight_Subtitle"
+                               Text="LonelJDK için özel Minecraft optimizasyonu"
+                               FontSize="14"
+                               Margin="0,4,0,0" />
+                </StackPanel>
 
-            <!-- Ana Başlatma Alanı -->
-            <Border Grid.Row="2"
-                    Classes="JZ_SurfaceCard"
-                    Background="#16213E"
-                    BorderBrush="#2A2A4A"
-                    BorderThickness="1"
-                    CornerRadius="16"
-                    Padding="30"
-                    VerticalAlignment="Center">
+                <!-- Sağ: Ayarlar Butonu -->
+                <Button Grid.Column="1"
+                        Classes="Tema_AuroraNight_SettingsButton"
+                        Command="{Binding OpenSettingsCommand}"
+                        Content="⚙️ Ayarlar"
+                        HorizontalAlignment="Right"
+                        VerticalAlignment="Top"
+                        Margin="0,10,0,0" />
+            </Grid>
+
+            <!-- ============================================
+                 Orta İçerik Bölümü
+                 ============================================ -->
+            <Grid Grid.Row="1" RowDefinitions="Auto, Auto, *, Auto">
                 
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                <!-- Durum Göstergesi -->
+                <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,16">
+                    <Border Classes="JZ_StatusDot, JZ_StatusDot_Online"
+                            Background="#00E676"
+                            Margin="0,0,10,0" />
+                    <TextBlock Text="{Binding StatusText}"
+                               Classes="Tema_AuroraNight_Subtitle"
+                               FontSize="14"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <!-- İlerleme Çubuğu -->
+                <ProgressBar Grid.Row="1"
+                             Classes="Tema_AuroraNight_Progress"
+                             Value="{Binding ProgressValue}"
+                             IsIndeterminate="{Binding ProgressIndeterminate}"
+                             Height="8"
+                             Margin="0,0,0,20" />
+
+                <!-- Ana Başlatma Alanı — Glassmorphism Kart -->
+                <Border Grid.Row="2"
+                        Classes="Tema_AuroraNight_GlassCard"
+                        CornerRadius="16"
+                        Padding="30"
+                        VerticalAlignment="Center">
                     
-                    <!-- Logo / İkon -->
-                    <Viewbox Width="80" Height="80" Margin="0,0,0,20">
-                        <Canvas Width="80" Height="80">
-                            <Path Data="M20,20 L60,20 L60,60 L20,60 Z"
-                                  Fill="{DynamicResource JZ_PrimaryGradient}"
-                                  Stroke="White"
-                                  StrokeThickness="2" />
-                            <TextBlock Canvas.Left="25" Canvas.Top="25"
-                                       Text="JZ"
-                                       Foreground="White"
-                                       FontSize="24"
-                                       FontWeight="Bold"
-                                       HorizontalAlignment="Center"
-                                       VerticalAlignment="Center" />
-                        </Canvas>
-                    </Viewbox>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                        
+                        <!-- Logo / İkon — Neon Glow -->
+                        <Viewbox Width="90" Height="90" Margin="0,0,0,24">
+                            <Canvas Width="90" Height="90">
+                                <Path Data="M22,22 L68,22 L68,68 L22,68 Z"
+                                      Fill="#6C63FF"
+                                      Stroke="#00D9FF"
+                                      StrokeThickness="2"
+                                      Opacity="0.9" />
+                                <TextBlock Canvas.Left="28" Canvas.Top="28"
+                                           Text="JZ"
+                                           Foreground="White"
+                                           FontSize="26"
+                                           FontWeight="Bold"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center" />
+                            </Canvas>
+                        </Viewbox>
 
-                    <!-- Minecraft Versiyonu -->
-                    <TextBlock Text="Minecraft {Binding MinecraftVersion}"
-                               Foreground="#B0B0C0"
-                               FontSize="16"
-                               HorizontalAlignment="Center"
-                               Margin="0,0,0,8" />
-
-                    <!-- JDK Durumu -->
-                    <TextBlock Text="{Binding JdkStatus}"
-                               Foreground="#FFAB00"
-                               FontSize="12"
-                               HorizontalAlignment="Center"
-                               Margin="0,0,0,20" />
-
-                    <!-- Hafıza Ayarı -->
-                    <StackPanel Margin="0,0,0,20">
-                        <TextBlock Text="Maksimum Hafıza: {Binding MaxMemory} MB"
-                                   Foreground="#B0B0C0"
-                                   FontSize="13"
+                        <!-- Minecraft Versiyonu -->
+                        <TextBlock Text="Minecraft {Binding MinecraftVersion}"
+                                   Classes="Tema_AuroraNight_Accent"
+                                   FontSize="16"
                                    HorizontalAlignment="Center"
-                                   Margin="0,0,8,0" />
-                        <Slider Classes="JZ_MemorySlider"
-                                Value="{Binding MemorySliderValue}"
-                                Minimum="1024"
-                                Maximum="16384"
-                                TickFrequency="512"
-                                IsSnapToTickEnabled="True"
-                                Width="300"
+                                   Margin="0,0,0,8" />
+
+                        <!-- JDK Durumu -->
+                        <TextBlock Text="{Binding JdkStatus}"
+                                   Foreground="#FFAB00"
+                                   FontSize="12"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,0,0,24" />
+
+                        <!-- Hafıza Ayarı -->
+                        <StackPanel Margin="0,0,0,24">
+                            <TextBlock Text="Maksimum Hafıza: {Binding MaxMemory} MB"
+                                       Classes="Tema_AuroraNight_Subtitle"
+                                       FontSize="13"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,0,8,0" />
+                            <Slider Classes="Tema_AuroraNight_MemorySlider"
+                                    Value="{Binding MemorySliderValue}"
+                                    Minimum="1024"
+                                    Maximum="16384"
+                                    TickFrequency="512"
+                                    IsSnapToTickEnabled="True"
+                                    Width="320"
+                                    HorizontalAlignment="Center" />
+                        </StackPanel>
+
+                        <!-- Başlatma Butonu — Neon Glow -->
+                        <Button Classes="Tema_AuroraNight_LaunchButton"
+                                Content="🚀 Minecraft'ı Başlat"
+                                Command="{Binding LaunchGameCommand}"
+                                IsEnabled="{Binding IsLaunchButtonEnabled}"
                                 HorizontalAlignment="Center" />
                     </StackPanel>
+                </Border>
 
-                    <!-- Başlatma Butonu -->
-                    <Button Classes="JZ_LaunchButton"
-                            Content="🚀 Minecraft'ı Başlat"
-                            Command="{Binding LaunchGameCommand}"
-                            IsEnabled="{Binding IsLaunchButtonEnabled}"
-                            HorizontalAlignment="Center" />
-                </StackPanel>
-            </Border>
-
-            <!-- Log Paneli -->
-            <Border Grid.Row="3"
-                    Background="#0D1B2A"
-                    BorderBrush="#2A2A4A"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="12"
-                    Margin="0,16,0,0"
-                    Height="120">
-                
-                <StackPanel>
-                    <TextBlock Text="📋 Log"
-                               Foreground="#707090"
-                               FontSize="11"
-                               FontWeight="SemiBold"
-                               Margin="0,0,0,4" />
+                <!-- Log Paneli — Glassmorphism -->
+                <Border Grid.Row="3"
+                        Background="#0D1B2A80"
+                        BorderBrush="#2A2A4A"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="14"
+                        Margin="0,16,0,0"
+                        Height="130">
                     
-                    <ScrollViewer VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  MaxHeight="90">
-                        <ItemsControl ItemsSource="{Binding LogMessages}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <TextBlock Text="{Binding}"
-                                               Foreground="#B0B0C0"
-                                               FontSize="11"
-                                               FontFamily="Consolas, monospace"
-                                               Margin="0,1" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                </StackPanel>
-            </Border>
+                    <StackPanel>
+                        <TextBlock Text="📋 Log"
+                                   Classes="Tema_AuroraNight_Caption"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,6" />
+                        
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled"
+                                      MaxHeight="96">
+                            <ItemsControl ItemsSource="{Binding LogMessages}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <TextBlock Text="{Binding}"
+                                                   Classes="Tema_AuroraNight_Caption"
+                                                   FontSize="11"
+                                                   FontFamily="Consolas, monospace"
+                                                   Margin="0,1" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- ============================================
+                 Alt Bilgi Bölümü
+                 ============================================ -->
+            <Grid Grid.Row="2" Margin="0,16,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Classes="Tema_AuroraNight_Caption"
+                           Text="JingZero Launcher v{Binding ApplicationVersion} | .NET 11 | Avalonia UI"
+                           FontSize="11" />
+
+                <TextBlock Grid.Column="1"
+                           Classes="Tema_AuroraNight_Accent"
+                           Text="Skia GPU Rendering"
+                           FontSize="11"
+                           HorizontalAlignment="Right" />
+            </Grid>
         </Grid>
-
-        <!-- ============================================
-             Alt Bilgi Bölümü
-             ============================================ -->
-        <Grid Grid.Row="2" Margin="0,16,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-
-            <TextBlock Grid.Column="0"
-                       Classes="JZ_Caption"
-                       Text="JingZero Launcher v{Binding ApplicationVersion} | .NET 11 | Avalonia UI"
-                       Foreground="#707090"
-                       FontSize="11" />
-
-            <TextBlock Grid.Column="1"
-                       Classes="JZ_Caption"
-                       Text="Skia GPU Rendering"
-                       Foreground="#00D9FF"
-                       FontSize="11"
-                       HorizontalAlignment="Right" />
-        </Grid>
-    </Grid>
+    </Border>
 </Window>

@@ -3,10 +3,9 @@
         xmlns:vm="using:JingZero_Launcher.ViewModels"
         x:Class="JingZero_Launcher.Views.SettingsWindow"
         x:DataType="vm:SettingsViewModel"
-        Width="650"
-        Height="550"
+        Width="700"
+        Height="600"
         WindowStartupLocation="CenterOwner"
-        Icon="/Assets/icon.ico"
         Title="Ayarlar"
         Background="#1A1A2E"
         SystemDecorations="BorderOnly">
@@ -199,7 +198,7 @@
                 </StackPanel>
             </TabItem>
 
-            <!-- Görünüm Ayarları -->
+            <!-- Görünüm Ayarları — Tema Seçici -->
             <TabItem Header="🎨 Görünüm">
                 <TabItem.HeaderTemplate>
                     <DataTemplate>
@@ -208,16 +207,145 @@
                 </TabItem.HeaderTemplate>
                 
                 <StackPanel Margin="16">
-                    <TextBlock Text="Tema"
+                    <TextBlock Text="Tema Seçimi"
                                Foreground="#B0B0C0"
-                               FontSize="13"
-                               Margin="0,0,0,4" />
-                    <ComboBox ItemsSource="{Binding Themes}"
-                              SelectedItem="{Binding Theme}"
-                              Background="#16213E"
-                              BorderBrush="#2A2A4A"
-                              Foreground="White"
-                              Margin="0,0,0,16" />
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,8" />
+
+                    <!-- Tema Önizleme Kartları -->
+                    <WrapPanel Margin="0,0,0,16">
+                        
+                        <!-- Aurora Night -->
+                        <Border CornerRadius="12"
+                                Padding="12"
+                                Margin="4"
+                                Width="120"
+                                Height="80"
+                                Background="#1A1A2E"
+                                BorderBrush="#6C63FF"
+                                BorderThickness="2">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
+                                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#6C63FF" Margin="0,0,4,0" />
+                                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="10" Background="#00D9FF" Margin="4,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Aurora Night"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="✦ Default"
+                                           Foreground="#00D9FF"
+                                           FontSize="9"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Neon Cyberpunk -->
+                        <Border CornerRadius="12"
+                                Padding="12"
+                                Margin="4"
+                                Width="120"
+                                Height="80"
+                                Background="#0A0A0A"
+                                BorderBrush="#FF00FF"
+                                BorderThickness="2">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
+                                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#FF00FF" Margin="0,0,4,0" />
+                                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="10" Background="#00FF88" Margin="4,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Neon Cyberpunk"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="⚡ Neon"
+                                           Foreground="#00FF88"
+                                           FontSize="9"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Minecraft Emerald -->
+                        <Border CornerRadius="12"
+                                Padding="12"
+                                Margin="4"
+                                Width="120"
+                                Height="80"
+                                Background="#1A2E1A"
+                                BorderBrush="#50C878"
+                                BorderThickness="2">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
+                                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#50C878" Margin="0,0,4,0" />
+                                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="10" Background="#8B6914" Margin="4,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Minecraft Emerald"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="🎮 Oyun"
+                                           Foreground="#50C878"
+                                           FontSize="9"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Deep Space -->
+                        <Border CornerRadius="12"
+                                Padding="12"
+                                Margin="4"
+                                Width="120"
+                                Height="80"
+                                Background="#000000"
+                                BorderBrush="#4A90D9"
+                                BorderThickness="2">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
+                                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#4A90D9" Margin="0,0,4,0" />
+                                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="10" Background="#7B68EE" Margin="4,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Deep Space"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="🌌 Uzay"
+                                           Foreground="#4A90D9"
+                                           FontSize="9"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Sunset Blaze -->
+                        <Border CornerRadius="12"
+                                Padding="12"
+                                Margin="4"
+                                Width="120"
+                                Height="80"
+                                Background="#2E1A0A"
+                                BorderBrush="#FF6B35"
+                                BorderThickness="2">
+                            <StackPanel>
+                                <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
+                                    <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#FF6B35" Margin="0,0,4,0" />
+                                    <Border Grid.Column="1" Width="20" Height="20" CornerRadius="10" Background="#FFD700" Margin="4,0,0,0" />
+                                </Grid>
+                                <TextBlock Text="Sunset Blaze"
+                                           Foreground="White"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="🔥 Sıcak"
+                                           Foreground="#FFD700"
+                                           FontSize="9"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+                        </Border>
+                    </WrapPanel>
 
                     <TextBlock Text="Rendering Backend"
                                Foreground="#B0B0C0"
