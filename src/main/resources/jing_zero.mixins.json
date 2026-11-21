@@ -22,6 +22,7 @@
         "ItemStackMixin",
         "AquiferMixin",
         "OreFeatureMixin",
+        "WorldGenRegionMixin",
         "BiomeManagerMixin",
         "ChunkAccessWorldMixin",
         "ChunkSkyLightSourcesMixin",
