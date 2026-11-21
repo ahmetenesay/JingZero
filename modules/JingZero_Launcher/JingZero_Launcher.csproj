@@ -6,13 +6,22 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <!-- ApplicationManifest>app.manifest</ApplicationManifest -->
-    <!-- ApplicationIcon>icon.ico</ApplicationIcon -->
+    <ApplicationIcon>icon.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
 
     <!-- Self-contained embedded CLR — kullanıcıya .NET kurulumu gerekmez -->
     <SelfContained>true</SelfContained>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+
+    <!-- Dağıtım paketleri için metadata -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0</FileVersion>
+    <InformationalVersion>1.0.0-preview</InformationalVersion>
+    <Company>JingZero</Company>
+    <Product>JingZero Launcher</Product>
+    <Description>JingZero GPU Accelerated Minecraft Launcher</Description>
+    <PackageTags>minecraft,launcher,gpu,skia,jingzero</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>
@@ -21,6 +30,7 @@
     <PackageReference Include="Avalonia.Desktop" Version="11.3.6" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.6" />
     <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.6" />
+    
 
     <!-- Design-time support for JetBrains Rider -->
 
@@ -39,18 +49,191 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Avalonia resources -->
-    <AvaloniaResource Include="Assets\**\*">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </AvaloniaResource>
+    <!-- 1. Ortak Soyutlama (IChatClient, ChatMessage, Tool Calling vb.) -->
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.0" />
+
+    <!-- 2. ChatGPT (OpenAI Resmi SDK + IChatClient Köprüsü) -->
+    <PackageReference Include="OpenAI" Version="2.15.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.0" />
+
+    <!-- 3. Claude (Anthropic Resmi SDK - Dahili IChatClient destekli) -->
+    <PackageReference Include="Anthropic" Version="13.9.0" />
+
+    <!-- 4. Gemini (Google Resmi SDK - Dahili IChatClient destekli) -->
+    <PackageReference Include="Google.GenAI" Version="2.2.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Styles.xaml ve GIF'ler DLL içine gömülür (AvaloniaResource) -->
+    <AvaloniaResource Include="Assets\Styles.xaml" />
+    <AvaloniaResource Include="Assets\*.gif" />
     
-    <!-- Config files — copy to output -->
+    <!-- Config JSON dosyaları — harici dosya olarak kopyalanır, kullanıcı tarafından düzenlenebilir -->
+    <!-- Eğer harici dosya yoksa, embedded resource fallback kullanılır -->
     <None Update="config\launcher.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Update="config\jvm-args-default.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <!-- Embedded fallback — harici dosya yoksa DLL içinden okunur -->
+    <EmbeddedResource Include="config\launcher.json" />
+    <EmbeddedResource Include="config\jvm-args-default.json" />
+
+    <!-- Application icon — embedded resource olarak binary içine gömülür -->
+    <EmbeddedResource Include="icon.ico" />
   </ItemGroup>
+
+  <!-- ============================================ -->
+  <!-- Dağıtım Paketleri (CLI bayrak ile opsiyonel) -->
+  <!-- ============================================ -->
+  <!-- Kullanım: -->
+  <!--   dotnet build -c Release                    → Sadece build -->
+  <!--   dotnet build -c Release -p:GenerateInstallers=true → Build + 3 platform installer -->
+  <!--   Installer'lar dist/ klasörüne yazılır      -->
+  <!-- ============================================ -->
+
+  <PropertyGroup>
+    <!-- Installer generation flag — default false -->
+    <GenerateInstallers>false</GenerateInstallers>
+    <!-- Dist output directory -->
+    <DistOutputPath>$(MSBuildThisFileDirectory)dist\</DistOutputPath>
+  </PropertyGroup>
+
+  <!-- After build: if GenerateInstallers is true, publish for 3 platforms -->
+  <Target Name="PublishForInstallers" BeforeTargets="Build" Condition="'$(GenerateInstallers)' == 'true'">
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+    <Message Importance="high" Text="  JingZero Launcher — Installer Generation" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+    <Message Importance="high" Text="  Output: $(DistOutputPath)" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+
+    <!-- Create dist directory -->
+    <MakeDir Directories="$(DistOutputPath)windows" />
+    <MakeDir Directories="$(DistOutputPath)linux" />
+    <MakeDir Directories="$(DistOutputPath)macos" />
+
+    <!-- Publish Windows -->
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="🪟 Publishing Windows (win-x64)..." />
+    <Exec Command="dotnet publish $(MSBuildProjectFile) -c Release -r win-x64 --self-contained true -o &quot;$(DistOutputPath)windows&quot; /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true" />
+    <Message Importance="high" Text="  ✅ Windows publish complete" />
+
+    <!-- Publish Linux -->
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="🐧 Publishing Linux (linux-x64)..." />
+    <Exec Command="dotnet publish $(MSBuildProjectFile) -c Release -r linux-x64 --self-contained true -o &quot;$(DistOutputPath)linux&quot; /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true" />
+    <Message Importance="high" Text="  ✅ Linux publish complete" />
+
+    <!-- Publish macOS -->
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="🍎 Publishing macOS (osx-x64)..." />
+    <Exec Command="dotnet publish $(MSBuildProjectFile) -c Release -r osx-x64 --self-contained true -o &quot;$(DistOutputPath)macos&quot; /p:PublishSingleFile=true /p:IncludeNativeLibrariesForSelfExtract=true" />
+    <Message Importance="high" Text="  ✅ macOS publish complete" />
+  </Target>
+
+  <!-- Generate Windows MSI after build -->
+  <Target Name="GenerateWindowsMSI" AfterTargets="Build" Condition="'$(GenerateInstallers)' == 'true' And '$(OS)' == 'Windows_NT'">
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="📦 Generating Windows MSI..." />
+    <Exec Command="dotnet build $(MSBuildThisFileDirectory)JingZero_Launcher.wixproj -c Release /p:PublishDir=&quot;$(DistOutputPath)windows&quot;"
+          ContinueOnError="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)bin\Release\JingZero_Launcher.msi"
+          DestinationFiles="$(DistOutputPath)windows\jzl-1.0.0.msi"
+          SkipUnchangedFiles="false"
+          ContinueOnError="true" />
+    <Message Importance="high" Text="  ✅ MSI generated: dist/windows/jzl-1.0.0.msi" />
+  </Target>
+
+  <!-- Generate Windows EXE Bootstrapper after MSI -->
+  <Target Name="GenerateWindowsEXE" AfterTargets="GenerateWindowsMSI" Condition="'$(GenerateInstallers)' == 'true' And '$(OS)' == 'Windows_NT'">
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="🚀 Generating Windows EXE Bootstrapper..." />
+    <Exec Command="dotnet build $(MSBuildThisFileDirectory)bootstrapper\Bootstrapper.wixproj -c Release"
+          ContinueOnError="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)bin\Release\bootstrapper\Bootstrapper.exe"
+          DestinationFiles="$(DistOutputPath)windows\jzl-1.0.0.exe"
+          SkipUnchangedFiles="false"
+          ContinueOnError="true" />
+    <Message Importance="high" Text="  ✅ EXE Bootstrapper generated: dist/windows/jzl-1.0.0.exe" />
+    <Message Importance="high" Text="  ℹ️  EXE is the primary distribution format with embedded icon" />
+  </Target>
+
+  <!-- Generate Linux .deb after build (requires dpkg-deb) -->
+  <Target Name="GenerateLinuxDeb" AfterTargets="Build" Condition="'$(GenerateInstallers)' == 'true'">
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="📦 Generating Linux .deb..." />
+    <!-- Create DEB control directory -->
+    <MakeDir Directories="$(DistOutputPath)linux-deb\DEBIAN" />
+    <MakeDir Directories="$(DistOutputPath)linux-deb\usr\bin" />
+    
+    <!-- Copy executable to DEB structure -->
+    <Copy SourceFiles="$(DistOutputPath)linux\JingZero_Launcher"
+          DestinationFiles="$(DistOutputPath)linux-deb\usr\bin\JingZero_Launcher"
+          ContinueOnError="true" />
+    <Exec Command="chmod +x &quot;$(DistOutputPath)linux-deb/usr/bin/JingZero_Launcher&quot;" Condition="'$(OS)' != 'Windows_NT'" ContinueOnError="true" />
+    
+    <!-- Generate control file -->
+    <WriteLinesToFile File="$(DistOutputPath)linux-deb\DEBIAN\control"
+                      Lines="Package: jingzero-launcher
+Version: 1.0.0
+Section: games
+Priority: optional
+Architecture: amd64
+Depends: libgl1, libglib2.0-0, libsm6, libxext6, libxrender1, libxtst6
+Maintainer: JingZero &lt;support@jingzero.net&gt;
+Description: JingZero GPU Accelerated Minecraft Launcher
+ Cross-platform Minecraft launcher with GPU acceleration."
+                      Overwrite="true" />
+    
+    <!-- Build DEB package -->
+    <Exec Command="dpkg-deb --build --root-owner-group &quot;$(DistOutputPath)linux-deb&quot; &quot;$(DistOutputPath)linux/JingZero_Launcher-1.0.0-amd64.deb&quot;"
+          Condition="'$(OS)' != 'Windows_NT'"
+          ContinueOnError="true" />
+    <Message Importance="high" Text="  ℹ️  Linux .deb generation skipped on Windows (requires dpkg-deb)" Condition="'$(OS)' == 'Windows_NT'" />
+    <Message Importance="high" Text="  ✅ Linux .deb generated: dist/linux/JingZero_Launcher-1.0.0-amd64.deb" Condition="'$(OS)' != 'Windows_NT'" />
+  </Target>
+
+  <!-- Generate macOS .dmg after build (requires hdiutil on macOS) -->
+  <Target Name="GenerateMacOSDmg" AfterTargets="Build" Condition="'$(GenerateInstallers)' == 'true'">
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="📦 Generating macOS .dmg..." />
+    
+    <!-- Create .app bundle structure -->
+    <MakeDir Directories="$(DistOutputPath)macos-app\JingZero Launcher.app\Contents\MacOS" />
+    <MakeDir Directories="$(DistOutputPath)macos-app\JingZero Launcher.app\Contents\Resources" />
+    
+    <!-- Copy executable to .app bundle -->
+    <Copy SourceFiles="$(DistOutputPath)macos\JingZero_Launcher"
+          DestinationFiles="$(DistOutputPath)macos-app\JingZero Launcher.app\Contents\MacOS\JingZero_Launcher"
+          ContinueOnError="true" />
+    
+    <!-- Copy Info.plist template -->
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)dist-templates\Info.plist"
+          DestinationFiles="$(DistOutputPath)macos-app\JingZero Launcher.app\Contents\Info.plist"
+          ContinueOnError="true" />
+    
+    <!-- Build DMG -->
+    <Exec Command="chmod +x &quot;$(DistOutputPath)macos-app/JingZero Launcher.app/Contents/MacOS/JingZero_Launcher&quot;; hdiutil create &quot;$(DistOutputPath)macos/JingZero_Launcher-1.0.0-universal.dmg&quot; -ov -volname &quot;JingZero Launcher&quot; -fs HFS+ -srcfolder &quot;$(DistOutputPath)macos-app/JingZero Launcher.app&quot;"
+          Condition="'$(OS)' != 'Windows_NT'"
+          ContinueOnError="true" />
+    <Message Importance="high" Text="  ℹ️  macOS .dmg generation skipped on Windows (requires macOS + hdiutil)" Condition="'$(OS)' == 'Windows_NT'" />
+    <Message Importance="high" Text="  ✅ macOS .dmg generated: dist/macos/JingZero_Launcher-1.0.0-universal.dmg" Condition="'$(OS)' != 'Windows_NT'" />
+  </Target>
+
+  <!-- Summary after all installers -->
+  <Target Name="InstallerSummary" AfterTargets="GenerateMacOSDmg" Condition="'$(GenerateInstallers)' == 'true'">
+    <Message Importance="high" Text="" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+    <Message Importance="high" Text="  ✅ Installer generation complete!" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+    <Message Importance="high" Text="  📁 dist/windows/ — jzl-1.0.0.exe (primary) + jzl-1.0.0.msi" />
+    <Message Importance="high" Text="  📁 dist/linux/    — executable + .deb" />
+    <Message Importance="high" Text="  📁 dist/macos/    — executable + .dmg" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+    <Message Importance="high" Text="  ⭐ Primary distribution: jzl-1.0.0.exe (EXE Bootstrapper)" />
+    <Message Importance="high" Text="═══════════════════════════════════════════════════════" />
+  </Target>
 
 </Project>

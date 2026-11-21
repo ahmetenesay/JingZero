@@ -1,0 +1,90 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : enable
+
+#include "common.glsl"
+
+hitAttributeEXT vec2 attribs;
+
+layout(location = 1) rayPayloadInEXT ShadowPayload shadowPrd;
+
+void sampleShadowSurface(GeometryInstanceRecord rec, uint pbrFlags, out vec4 texSample, out vec3 vertexTint) {
+    vec2 uv = vec2(0.0);
+    f16vec3 geomNormal16 = f16vec3(0.0, 1.0, 0.0);
+    vertexTint = vec3(1.0);
+
+    if (rec.vertexBufferBDA != 0ul) {
+        uint i0 = uint(gl_PrimitiveID) * 3u;
+        uint i1 = i0 + 1u;
+        uint i2 = i0 + 2u;
+        if (rec.indexBufferBDA != 0ul) {
+            ModelIndexBuffer ibuf = ModelIndexBuffer(rec.indexBufferBDA);
+            i0 = ibuf.indices[i0];
+            i1 = ibuf.indices[i1];
+            i2 = ibuf.indices[i2];
+        }
+
+        float w0 = 1.0 - attribs.x - attribs.y;
+        float w1 = attribs.x;
+        float w2 = attribs.y;
+
+        if ((pbrFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+            ChunkVertex32Buffer cbuf = ChunkVertex32Buffer(rec.vertexBufferBDA);
+            PackedChunkVertex32 v0 = cbuf.vertices[i0];
+            PackedChunkVertex32 v1 = cbuf.vertices[i1];
+            PackedChunkVertex32 v2 = cbuf.vertices[i2];
+            uv = v0.uv32 * w0 + v1.uv32 * w1 + v2.uv32 * w2;
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
+            vec3 c0 = vec3(float(v0.packedColor & 0xFFu), float((v0.packedColor >> 8u) & 0xFFu), float((v0.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+            vec3 c1 = vec3(float(v1.packedColor & 0xFFu), float((v1.packedColor >> 8u) & 0xFFu), float((v1.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+            vec3 c2 = vec3(float(v2.packedColor & 0xFFu), float((v2.packedColor >> 8u) & 0xFFu), float((v2.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+            vertexTint = pow(max(c0 * w0 + c1 * w1 + c2 * w2, vec3(0.0)), vec3(2.2));
+        } else {
+            ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
+            PackedModelVertex16 v0 = vbuf.vertices[i0];
+            PackedModelVertex16 v1 = vbuf.vertices[i1];
+            PackedModelVertex16 v2 = vbuf.vertices[i2];
+            vec2 uv0 = vec2(float(v0.posAndScale.w), float(v0.normalAndUv.w));
+            vec2 uv1 = vec2(float(v1.posAndScale.w), float(v1.normalAndUv.w));
+            vec2 uv2 = vec2(float(v2.posAndScale.w), float(v2.normalAndUv.w));
+            uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUv.xyz, v1.normalAndUv.xyz, v2.normalAndUv.xyz, f16vec2(attribs));
+        }
+    }
+
+    uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
+    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), 0.0);
+    } else {
+        texSample = textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);
+    }
+}
+
+void main() {
+    uint instanceIdx = uint(max(0, gl_InstanceCustomIndexEXT));
+    GeometryInstanceRecord rec = instanceRecords[instanceIdx];
+    uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
+
+    vec4 texSample;
+    vec3 vertexTint;
+    sampleShadowSurface(rec, pbrFlags, texSample, vertexTint);
+
+    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
+        if (texSample.a < 0.5) {
+            // Sunlight streams through gaps between leaves & foliage for dappled shadows
+            ignoreIntersectionEXT;
+        }
+        // Opaque leaf/branch pixel blocks direct sunlight completely
+        shadowPrd.visibility = 0.0;
+        terminateRayEXT;
+    } else if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        // Stained glass / water casts colored caustic shadow tint and lets remaining light pass
+        vec3 linearCol = pow(max(texSample.rgb, vec3(0.05)), vec3(2.2)) * vertexTint;
+        float opacity  = clamp(texSample.a * 0.72, 0.06, 0.70);
+        shadowPrd.shadowColorTint *= mix(vec3(1.0), linearCol, opacity) * (1.0 - opacity * 0.35);
+        ignoreIntersectionEXT;
+    } else {
+        shadowPrd.visibility = 0.0;
+        terminateRayEXT;
+    }
+}

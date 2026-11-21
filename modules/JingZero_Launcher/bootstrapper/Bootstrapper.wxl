@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" Language="1033" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Caption" Value="JingZero Launcher Kurulumu" />
+  <String Id="Title" Value="JingZero Launcher" />
+  <String Id="InstallHeader" Value="JingZero Launcher Kurulumu" />
+  <String Id="InstallMessage" Value="JingZero Launcher kurulumuna hoş geldiniz." />
+  <String Id="InstallMessageOptions" Value="JingZero Launcher kurulumuna hoş geldiniz." />
+  <String Id="InstallVersion" Value="Sürüm 1.0.0" />
+  <String Id="ConfirmCancelMessage" Value="Kurulumu iptal etmek istediğinizden emin misiniz?" />
+  <String Id="ExecuteUpgradeRelatedBundleMessage" Value="Önceki sürüm güncelleniyor" />
+  <String Id="HelpHeader" Value="Kurulum Parametreleri" />
+  <String Id="HelpText" Value="/install | /repair | /uninstall | /layout [klasör]&#xA;&#xA;JingZero Launcher GPU Hızlandırmalı Başlatıcı." />
+  <String Id="HelpCloseButton" Value="Kapat" />
+  <String Id="InstallLicenseLinkText" Value="JingZero Lisans Sözleşmesi" />
+  <String Id="InstallAcceptCheckbox" Value="Lisans sözleşmesini kabul ediyorum" />
+  <String Id="InstallInstallButton" Value="Kurulumu Başlat" />
+  <String Id="InstallCancelButton" Value="İptal" />
+  <String Id="OptionsHeader" Value="Kurulum Seçenekleri" />
+  <String Id="OptionsLocationLabel" Value="Kurulum Dizini:" />
+  <String Id="OptionsBrowseButton" Value="Gözat..." />
+  <String Id="OptionsOkButton" Value="Tamam" />
+  <String Id="OptionsCancelButton" Value="İptal" />
+  <String Id="ProgressHeader" Value="Kuruluyor..." />
+  <String Id="ProgressLabel" Value="İşleniyor:" />
+  <String Id="OverallProgressPackageText" Value="Bileşenler hazırlanıyor..." />
+  <String Id="ProgressCancelButton" Value="İptal" />
+  <String Id="ModifyHeader" Value="Kurulumu Değiştir / Onar" />
+  <String Id="ModifyRepairButton" Value="Onar" />
+  <String Id="ModifyUninstallButton" Value="Kaldır" />
+  <String Id="ModifyCancelButton" Value="İptal" />
+  <String Id="SuccessHeader" Value="Kurulum Başarıyla Tamamlandı" />
+  <String Id="SuccessLaunchButton" Value="Başlat" />
+  <String Id="SuccessRestartText" Value="Yazılımı kullanabilmek için bilgisayarınızı yeniden başlatmalısınız." />
+  <String Id="SuccessRestartButton" Value="Yeniden Başlat" />
+  <String Id="SuccessCloseButton" Value="Kapat" />
+  <String Id="FailureHeader" Value="Kurulum Başarısız Oldu" />
+  <String Id="FailureHyperlinkLogText" Value="Ayrıntılar için günlük dosyasını inceleyebilirsiniz." />
+  <String Id="FailureRestartText" Value="Geri alma işlemini tamamlamak için yeniden başlatmanız gerekebilir." />
+  <String Id="FailureRestartButton" Value="Yeniden Başlat" />
+  <String Id="FailureCloseButton" Value="Kapat" />
+</WixLocalization>

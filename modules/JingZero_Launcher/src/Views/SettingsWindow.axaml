@@ -217,7 +217,9 @@
                     <WrapPanel Margin="0,0,0,16">
                         
                         <!-- Aurora Night -->
-                        <Border CornerRadius="12"
+                        <Button Command="{Binding SelectThemeCommand}"
+                                CommandParameter="AuroraNight"
+                                CornerRadius="12"
                                 Padding="12"
                                 Margin="4"
                                 Width="120"
@@ -225,6 +227,12 @@
                                 Background="#1A1A2E"
                                 BorderBrush="#6C63FF"
                                 BorderThickness="2">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover">
+                                    <Setter Property="BorderThickness" Value="3" />
+                                    <Setter Property="Opacity" Value="0.8" />
+                                </Style>
+                            </Button.Styles>
                             <StackPanel>
                                 <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
                                     <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#6C63FF" Margin="0,0,4,0" />
@@ -240,10 +248,12 @@
                                            FontSize="9"
                                            HorizontalAlignment="Center" />
                             </StackPanel>
-                        </Border>
+                        </Button>
 
                         <!-- Neon Cyberpunk -->
-                        <Border CornerRadius="12"
+                        <Button Command="{Binding SelectThemeCommand}"
+                                CommandParameter="Cyberpunk"
+                                CornerRadius="12"
                                 Padding="12"
                                 Margin="4"
                                 Width="120"
@@ -251,6 +261,12 @@
                                 Background="#0A0A0A"
                                 BorderBrush="#FF00FF"
                                 BorderThickness="2">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover">
+                                    <Setter Property="BorderThickness" Value="3" />
+                                    <Setter Property="Opacity" Value="0.8" />
+                                </Style>
+                            </Button.Styles>
                             <StackPanel>
                                 <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
                                     <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#FF00FF" Margin="0,0,4,0" />
@@ -266,10 +282,12 @@
                                            FontSize="9"
                                            HorizontalAlignment="Center" />
                             </StackPanel>
-                        </Border>
+                        </Button>
 
                         <!-- Minecraft Emerald -->
-                        <Border CornerRadius="12"
+                        <Button Command="{Binding SelectThemeCommand}"
+                                CommandParameter="Emerald"
+                                CornerRadius="12"
                                 Padding="12"
                                 Margin="4"
                                 Width="120"
@@ -277,6 +295,12 @@
                                 Background="#1A2E1A"
                                 BorderBrush="#50C878"
                                 BorderThickness="2">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover">
+                                    <Setter Property="BorderThickness" Value="3" />
+                                    <Setter Property="Opacity" Value="0.8" />
+                                </Style>
+                            </Button.Styles>
                             <StackPanel>
                                 <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
                                     <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#50C878" Margin="0,0,4,0" />
@@ -292,10 +316,12 @@
                                            FontSize="9"
                                            HorizontalAlignment="Center" />
                             </StackPanel>
-                        </Border>
+                        </Button>
 
                         <!-- Deep Space -->
-                        <Border CornerRadius="12"
+                        <Button Command="{Binding SelectThemeCommand}"
+                                CommandParameter="DeepSpace"
+                                CornerRadius="12"
                                 Padding="12"
                                 Margin="4"
                                 Width="120"
@@ -303,6 +329,12 @@
                                 Background="#000000"
                                 BorderBrush="#4A90D9"
                                 BorderThickness="2">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover">
+                                    <Setter Property="BorderThickness" Value="3" />
+                                    <Setter Property="Opacity" Value="0.8" />
+                                </Style>
+                            </Button.Styles>
                             <StackPanel>
                                 <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
                                     <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#4A90D9" Margin="0,0,4,0" />
@@ -318,10 +350,12 @@
                                            FontSize="9"
                                            HorizontalAlignment="Center" />
                             </StackPanel>
-                        </Border>
+                        </Button>
 
                         <!-- Sunset Blaze -->
-                        <Border CornerRadius="12"
+                        <Button Command="{Binding SelectThemeCommand}"
+                                CommandParameter="Sunset"
+                                CornerRadius="12"
                                 Padding="12"
                                 Margin="4"
                                 Width="120"
@@ -329,6 +363,12 @@
                                 Background="#2E1A0A"
                                 BorderBrush="#FF6B35"
                                 BorderThickness="2">
+                            <Button.Styles>
+                                <Style Selector="Button:pointerover">
+                                    <Setter Property="BorderThickness" Value="3" />
+                                    <Setter Property="Opacity" Value="0.8" />
+                                </Style>
+                            </Button.Styles>
                             <StackPanel>
                                 <Grid ColumnDefinitions="*,*" Margin="0,0,0,6">
                                     <Border Grid.Column="0" Width="20" Height="20" CornerRadius="10" Background="#FF6B35" Margin="0,0,4,0" />
@@ -344,7 +384,7 @@
                                            FontSize="9"
                                            HorizontalAlignment="Center" />
                             </StackPanel>
-                        </Border>
+                        </Button>
                     </WrapPanel>
 
                     <TextBlock Text="Rendering Backend"
@@ -367,6 +407,108 @@
                               IsChecked="{Binding ShowFpsCounter}"
                               Foreground="#B0B0C0" />
                 </StackPanel>
+            </TabItem>
+
+            <!-- Config JSON — Raw JSON Görüntüleme ve Düzenleme -->
+            <TabItem Header="📄 Config JSON">
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="📄 Config JSON" Foreground="#B0B0C0" FontSize="13" />
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                
+                <Grid Margin="16" RowDefinitions="Auto, Auto, *, Auto, Auto, *, Auto">
+                    
+                    <!-- Başlık ve açıklama -->
+                    <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                        <TextBlock Text="launcher.json — Harici Yapılandırma"
+                                   Foreground="White"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   Margin="0,0,0,4" />
+                        <TextBlock Text="Config dosyası harici olarak düzenlenebilir. Değişiklikleri kaydetmek için '💾 Kaydet' butonunu kullanın."
+                                   Foreground="#707090"
+                                   FontSize="11"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding ConfigFilePath}"
+                                   Foreground="#6C63FF"
+                                   FontSize="10"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
+
+                    <!-- Butonlar -->
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,12">
+                        <Button Content="🔄 Yenile"
+                                Command="{Binding ReloadConfigJsonCommand}"
+                                Background="#16213E"
+                                Foreground="White"
+                                Padding="12,6"
+                                Margin="0,0,8,0" />
+                        <Button Content="💾 Kaydet"
+                                Command="{Binding SaveConfigJsonCommand}"
+                                Background="#6C63FF"
+                                Foreground="White"
+                                Padding="12,6"
+                                Margin="0,0,8,0" />
+                        <Button Content="📋 Kopyala"
+                                Command="{Binding CopyConfigJsonCommand}"
+                                Background="#16213E"
+                                Foreground="White"
+                                Padding="12,6"
+                                Margin="0,0,8,0" />
+                        <Button Content="🔄 Varsayılana Sıfırla"
+                                Command="{Binding ResetConfigJsonCommand}"
+                                Background="#2A2A4A"
+                                Foreground="#B0B0C0"
+                                Padding="12,6" />
+                    </StackPanel>
+
+                    <!-- launcher.json başlığı -->
+                    <TextBlock Grid.Row="2"
+                               Text="launcher.json"
+                               Foreground="#00D9FF"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,4" />
+
+                    <!-- launcher.json editörü -->
+                    <ScrollViewer Grid.Row="3"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Auto"
+                                  Margin="0,0,0,12">
+                        <TextBox Text="{Binding ConfigJsonText}"
+                                 Background="#0D1117"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="#C9D1D9"
+                                 FontFamily="Consolas, Courier New, monospace"
+                                 FontSize="11"
+                                 AcceptsReturn="True"
+                                 TextWrapping="NoWrap" />
+                    </ScrollViewer>
+
+                    <!-- jvm-args-default.json başlığı -->
+                    <TextBlock Grid.Row="4"
+                               Text="jvm-args-default.json (Sadece Okuma)"
+                               Foreground="#707090"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,4" />
+
+                    <!-- jvm-args-default.json görüntüleme -->
+                    <ScrollViewer Grid.Row="5"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Auto">
+                        <TextBox Text="{Binding JvmArgsJsonText}"
+                                 Background="#0D1117"
+                                 BorderBrush="#2A2A4A"
+                                 Foreground="#707090"
+                                 FontFamily="Consolas, Courier New, monospace"
+                                 FontSize="11"
+                                 AcceptsReturn="True"
+                                 TextWrapping="NoWrap"
+                                 IsReadOnly="True" />
+                    </ScrollViewer>
+                </Grid>
             </TabItem>
         </TabControl>
 

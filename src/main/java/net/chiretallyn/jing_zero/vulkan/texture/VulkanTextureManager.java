@@ -47,6 +47,8 @@ public final class VulkanTextureManager {
     // Dedicated Transfer Command Pool & Buffer (Prevents race conditions with swapchain render command buffers)
     private MemorySegment transferCommandPool = MemorySegment.NULL;
     private MemorySegment transferCommandBuffer = MemorySegment.NULL;
+    private MemorySegment transferFence = MemorySegment.NULL;
+    private final Object transferLock = new Object();
 
     private MemorySegment descriptorSetLayout = MemorySegment.NULL;
     private MemorySegment descriptorPool = MemorySegment.NULL;
@@ -61,10 +63,15 @@ public final class VulkanTextureManager {
     private final Map<Integer, TextureEntry> textures = new ConcurrentHashMap<>();
     private volatile int currentBoundTexture = 0;
 
+    // Celestial texture tracking for solar/lunar shader rays & black-key transparency
+    private volatile int sunTextureId = -1;
+    private volatile int moonTextureId = -1;
+
     // OpenGL pixelStore unpacking parameters
     private volatile int unpackRowLength = 0;
     private volatile int unpackSkipPixels = 0;
     private volatile int unpackSkipRows = 0;
+    private volatile int unpackAlignment = 4;
 
     private boolean initialized = false;
 
@@ -108,6 +115,7 @@ public final class VulkanTextureManager {
                 throw new IllegalStateException("Failed to allocate transfer command buffer: " + res);
             }
             this.transferCommandBuffer = MemorySegment.ofAddress(pCmdBuf.get(ValueLayout.JAVA_LONG, 0));
+            this.transferFence = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().createFence(false);
 
             // 2. Create Descriptor Set Layout (Set 0, Binding 0: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
             MemorySegment binding = VkDescriptorSetLayoutBinding.allocate(arena);
@@ -307,7 +315,26 @@ public final class VulkanTextureManager {
             this.unpackSkipPixels = param;
         } else if (pname == 3315) { // GL_UNPACK_SKIP_ROWS
             this.unpackSkipRows = param;
+        } else if (pname == 3317) { // GL_UNPACK_ALIGNMENT
+            this.unpackAlignment = Math.max(1, param);
         }
+    }
+
+    public void tagCelestialTexture(String resourcePath, int texId) {
+        if (resourcePath == null || texId <= 0) return;
+        if (resourcePath.contains("sun.png")) {
+            this.sunTextureId = texId;
+        } else if (resourcePath.contains("moon")) {
+            this.moonTextureId = texId;
+        }
+    }
+
+    public int resolveShaderMode(int textureId) {
+        if (textureId > 0) {
+            if (textureId == this.sunTextureId) return 1;  // Solar disc + corona rays
+            if (textureId == this.moonTextureId) return 2; // Lunar phase + silver aureole
+        }
+        return 0;
     }
 
     public void bindTexture(int textureId) {
@@ -334,13 +361,44 @@ public final class VulkanTextureManager {
             }
             TextureEntry newEntry = allocateTextureEntry(textureId, width, height, arena);
 
-            // Transition from UNDEFINED to SHADER_READ_ONLY_OPTIMAL
+            // Zero-initialize entire image so unpopulated atlas cells (e.g. FontTexture pages) are transparent
+            long clearBytes = (long) width * (long) height * 4L;
+            if (clearBytes > stagingCapacity) {
+                allocateStagingBuffer(Math.max(clearBytes, stagingCapacity * 2));
+            }
+            mappedStaging.asSlice(0L, clearBytes).fill((byte) 0);
+
             executeSingleTimeCommands(cmd -> {
                 try (Arena cmdArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                     transitionImageLayout(cmd, newEntry.image(),
-                            0 /* UNDEFINED */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                            0, 32 /* SHADER_READ_BIT */,
-                            1 /* TOP_OF_PIPE */, 16 /* FRAGMENT_SHADER_BIT */, cmdArena);
+                            0 /* UNDEFINED */, 7 /* TRANSFER_DST_OPTIMAL */,
+                            0, 2 /* TRANSFER_WRITE_BIT */,
+                            1 /* TOP_OF_PIPE */, 4096 /* TRANSFER_BIT */, cmdArena);
+
+                    MemorySegment region = VkBufferImageCopy.allocate(cmdArena);
+                    VkBufferImageCopy.bufferOffset(region, 0L);
+                    VkBufferImageCopy.bufferRowLength(region, 0);
+                    VkBufferImageCopy.bufferImageHeight(region, 0);
+                    MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
+                    VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
+                    VkImageSubresourceLayers.mipLevel(subres, 0);
+                    VkImageSubresourceLayers.baseArrayLayer(subres, 0);
+                    VkImageSubresourceLayers.layerCount(subres, 1);
+                    MemorySegment offset = VkBufferImageCopy.imageOffset(region);
+                    VkOffset3D.x(offset, 0);
+                    VkOffset3D.y(offset, 0);
+                    VkOffset3D.z(offset, 0);
+                    MemorySegment extent = VkBufferImageCopy.imageExtent(region);
+                    VkExtent3D.width(extent, width);
+                    VkExtent3D.height(extent, height);
+                    VkExtent3D.depth(extent, 1);
+
+                    Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, newEntry.image(), 7 /* TRANSFER_DST_OPTIMAL */, 1, region);
+
+                    transitionImageLayout(cmd, newEntry.image(),
+                            7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                            2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
+                            4096 /* TRANSFER_BIT */, 16 /* FRAGMENT_SHADER_BIT */, cmdArena);
                 }
             });
 
@@ -349,6 +407,10 @@ public final class VulkanTextureManager {
     }
 
     public synchronized void uploadSubImage(int textureId, int level, int xOffset, int yOffset, int width, int height, long pPixels) {
+        uploadSubImage(textureId, level, xOffset, yOffset, width, height, 6408 /* GL_RGBA */, pPixels);
+    }
+
+    public synchronized void uploadSubImage(int textureId, int level, int xOffset, int yOffset, int width, int height, int glFormat, long pPixels) {
         if (!initialized || textureId <= 0 || pPixels == 0 || width <= 0 || height <= 0) return;
         // Skip mipmap sub-levels (levels > 0) to avoid redundant transfers for 2D UI
         if (level > 0) return;
@@ -365,31 +427,88 @@ public final class VulkanTextureManager {
             if (entry == null) return;
         }
 
-        int rowLength = (this.unpackRowLength > 0) ? this.unpackRowLength : width;
+        int srcComponents = switch (glFormat) {
+            case 6403 /* GL_RED */, 6409 /* GL_LUMINANCE */, 6406 /* GL_ALPHA */ -> 1;
+            case 33319 /* GL_RG */, 6410 /* GL_LUMINANCE_ALPHA */ -> 2;
+            case 6407 /* GL_RGB */, 32992 /* GL_BGR */ -> 3;
+            default -> 4; // 6408 GL_RGBA, 32993 GL_BGRA
+        };
+
+        int rowPixels = (this.unpackRowLength > 0) ? this.unpackRowLength : width;
         int skipX = this.unpackSkipPixels;
         int skipY = this.unpackSkipRows;
+        int align = Math.max(1, this.unpackAlignment);
 
-        long bytesPerRow = (long) width * 4L;
-        long requiredBytes = bytesPerRow * height;
+        long unalignedRowBytes = (long) rowPixels * srcComponents;
+        long srcRowStride = ((unalignedRowBytes + align - 1L) / align) * align;
+
+        long dstBytesPerRow = (long) width * 4L;
+        long requiredBytes = dstBytesPerRow * height;
 
         if (requiredBytes > stagingCapacity) {
             allocateStagingBuffer(Math.max(requiredBytes, stagingCapacity * 2));
         }
 
-        // DMA Copy host off-heap pixels into staging buffer row-by-row respecting unpack row length & skip offsets
+        // DMA Copy / pixel format conversion into RGBA8 staging buffer
         try {
-            long maxSrcBytes = ((long) (skipY + height) * rowLength) * 4L;
-            MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(maxSrcBytes);
+            long maxSrcBytes = (long) (skipY + height) * srcRowStride;
+            MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(Math.max(maxSrcBytes, 1L));
 
-            for (int r = 0; r < height; r++) {
-                long srcOffset = (((long) (skipY + r) * rowLength) + skipX) * 4L;
-                long dstOffset = (long) r * bytesPerRow;
-                MemorySegment.copy(srcSeg, srcOffset, mappedStaging, dstOffset, bytesPerRow);
+            if (srcComponents == 4 && glFormat != 32993 /* GL_BGRA */) {
+                for (int r = 0; r < height; r++) {
+                    long srcOffset = (long) (skipY + r) * srcRowStride + (long) skipX * 4L;
+                    long dstOffset = (long) r * dstBytesPerRow;
+                    MemorySegment.copy(srcSeg, srcOffset, mappedStaging, dstOffset, dstBytesPerRow);
+                }
+            } else {
+                for (int r = 0; r < height; r++) {
+                    long srcRowBase = (long) (skipY + r) * srcRowStride + (long) skipX * srcComponents;
+                    long dstRowBase = (long) r * dstBytesPerRow;
+                    for (int c = 0; c < width; c++) {
+                        long sOff = srcRowBase + (long) c * srcComponents;
+                        long dOff = dstRowBase + (long) c * 4L;
+                        if (srcComponents == 1) {
+                            // 1-channel Font / LUMINANCE / RED glyphs -> straight-alpha white (255, 255, 255, v)
+                            byte v = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, (byte) 0xFF);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, (byte) 0xFF);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, (byte) 0xFF);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, v);
+                        } else if (srcComponents == 2) {
+                            byte lum = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
+                            byte a = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, lum);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, lum);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, lum);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, a);
+                        } else if (srcComponents == 3) {
+                            byte b0 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
+                            byte b1 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
+                            byte b2 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 2L);
+                            boolean isBgr = (glFormat == 32992);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, isBgr ? b2 : b0);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, b1);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, isBgr ? b0 : b2);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, (byte) 0xFF);
+                        } else {
+                            // GL_BGRA -> RGBA
+                            byte b = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
+                            byte g = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
+                            byte red = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 2L);
+                            byte a = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 3L);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, red);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, g);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, b);
+                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, a);
+                        }
+                    }
+                }
             }
         } finally {
             this.unpackRowLength = 0;
             this.unpackSkipPixels = 0;
             this.unpackSkipRows = 0;
+            this.unpackAlignment = 4;
         }
 
         final TextureEntry targetEntry = entry;
@@ -538,6 +657,7 @@ public final class VulkanTextureManager {
         VkWriteDescriptorSet.pImageInfo(write, imgDesc);
 
         Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+        VulkanPbrMaterialManager.getInstance().updateBindlessTexture(id, imageView, defaultSampler);
 
         return new TextureEntry(id, width, height, image, memory, imageView, descriptorSet);
     }
@@ -574,7 +694,102 @@ public final class VulkanTextureManager {
         return textureId > 0 && textures.containsKey(textureId);
     }
 
+    public static final int RT_COMPOSITE_TEX_ID = 4095;
+    public static final int MOON_CUSTOM_TEX_ID = 4094;
+    private volatile MemorySegment rtCompositeDescriptorSet = MemorySegment.NULL;
+    private volatile MemorySegment moonCustomDescriptorSet = MemorySegment.NULL;
+
+    public synchronized void bindRtCompositeView(MemorySegment imageView, MemorySegment sampler) {
+        MemorySegment updated = bindExternalImageDescriptor(rtCompositeDescriptorSet, imageView, sampler);
+        if (!updated.equals(MemorySegment.NULL)) {
+            rtCompositeDescriptorSet = updated;
+        }
+    }
+
+    /**
+     * Binds the custom 2K BC6H single Full Moon {@code VkImageView} so 2D sky draws sample {@code moon.ktx2}.
+     */
+    public synchronized void bindMoonCustomView(MemorySegment imageView, MemorySegment sampler) {
+        MemorySegment updated = bindExternalImageDescriptor(moonCustomDescriptorSet, imageView, sampler);
+        if (!updated.equals(MemorySegment.NULL)) {
+            moonCustomDescriptorSet = updated;
+        }
+    }
+
+    /**
+     * Replays all previously registered 2D textures into {@link VulkanPbrMaterialManager}'s Set 1 bindless array
+     * so textures uploaded before {@code ShaderSystem.init()} are never missing from HWRT shaders.
+     */
+    public synchronized void replayBindlessTextures() {
+        if (!initialized || defaultSampler.equals(MemorySegment.NULL)) {
+            return;
+        }
+        VulkanPbrMaterialManager pbr = VulkanPbrMaterialManager.getInstance();
+        for (TextureEntry entry : textures.values()) {
+            if (entry != null && !entry.imageView().equals(MemorySegment.NULL)) {
+                pbr.updateBindlessTexture(entry.id(), entry.imageView(), defaultSampler);
+            }
+        }
+    }
+
+    private MemorySegment bindExternalImageDescriptor(MemorySegment existingSet, MemorySegment imageView, MemorySegment sampler) {
+        if (!initialized || device.equals(MemorySegment.NULL) || imageView == null || imageView.equals(MemorySegment.NULL)) {
+            return MemorySegment.NULL;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment targetSet = existingSet;
+            if (targetSet == null || targetSet.equals(MemorySegment.NULL)) {
+                MemorySegment allocInfo = VkDescriptorSetAllocateInfo.allocate(arena);
+                VkDescriptorSetAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO());
+                VkDescriptorSetAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+                VkDescriptorSetAllocateInfo.descriptorPool(allocInfo, descriptorPool);
+                VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, 1);
+                MemorySegment pLayout = arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSetLayout.address());
+                VkDescriptorSetAllocateInfo.pSetLayouts(allocInfo, pLayout);
+
+                MemorySegment pSet = arena.allocate(Vulkan.C_POINTER);
+                if (Vulkan.vkAllocateDescriptorSets(device, allocInfo, pSet) != Vulkan.VK_SUCCESS()) {
+                    return MemorySegment.NULL;
+                }
+                targetSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
+            }
+            MemorySegment imgInfo = VkDescriptorImageInfo.allocate(arena);
+            VkDescriptorImageInfo.sampler(imgInfo, (sampler != null && !sampler.equals(MemorySegment.NULL)) ? sampler : defaultSampler);
+            VkDescriptorImageInfo.imageView(imgInfo, imageView);
+            VkDescriptorImageInfo.imageLayout(imgInfo, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+            MemorySegment write = VkWriteDescriptorSet.allocate(arena);
+            VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+            VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
+            VkWriteDescriptorSet.dstSet(write, targetSet);
+            VkWriteDescriptorSet.dstBinding(write, 0);
+            VkWriteDescriptorSet.dstArrayElement(write, 0);
+            VkWriteDescriptorSet.descriptorCount(write, 1);
+            VkWriteDescriptorSet.descriptorType(write, 1 /* VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER */);
+            VkWriteDescriptorSet.pImageInfo(write, imgInfo);
+            VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
+            VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
+            Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+            return targetSet;
+        }
+    }
+
+    public boolean hasMoonCustomDescriptor() {
+        return !moonCustomDescriptorSet.equals(MemorySegment.NULL);
+    }
+
+    public MemorySegment getMoonDescriptorSet() {
+        return moonCustomDescriptorSet;
+    }
+
     public MemorySegment getDescriptorSet(int textureId) {
+        if (textureId == RT_COMPOSITE_TEX_ID && !rtCompositeDescriptorSet.equals(MemorySegment.NULL)) {
+            return rtCompositeDescriptorSet;
+        }
+        if ((textureId == MOON_CUSTOM_TEX_ID || textureId == this.moonTextureId)
+                && !moonCustomDescriptorSet.equals(MemorySegment.NULL)) {
+            return moonCustomDescriptorSet;
+        }
         TextureEntry entry = textures.get(textureId);
         if (entry != null) {
             return entry.descriptorSet();
@@ -597,31 +812,30 @@ public final class VulkanTextureManager {
     private void executeSingleTimeCommands(Consumer<MemorySegment> recorder) {
         if (transferCommandBuffer.equals(MemorySegment.NULL)) return;
 
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            Vulkan.vkResetCommandBuffer(transferCommandBuffer, 0);
+        synchronized (transferLock) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                Vulkan.vkResetCommandBuffer(transferCommandBuffer, 0);
 
-            MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
-            VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
-            VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
-            VkCommandBufferBeginInfo.flags(beginInfo, 1 /* VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT */);
-            VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
+                MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
+                VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
+                VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
+                VkCommandBufferBeginInfo.flags(beginInfo, 1 /* VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT */);
+                VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
 
-            Vulkan.vkBeginCommandBuffer(transferCommandBuffer, beginInfo);
-            recorder.accept(transferCommandBuffer);
-            Vulkan.vkEndCommandBuffer(transferCommandBuffer);
+                Vulkan.vkBeginCommandBuffer(transferCommandBuffer, beginInfo);
+                recorder.accept(transferCommandBuffer);
+                Vulkan.vkEndCommandBuffer(transferCommandBuffer);
 
-            MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
-            VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
-            VkSubmitInfo.pNext(submitInfo, MemorySegment.NULL);
-            VkSubmitInfo.commandBufferCount(submitInfo, 1);
+                MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
+                VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+                VkSubmitInfo.pNext(submitInfo, MemorySegment.NULL);
+                VkSubmitInfo.commandBufferCount(submitInfo, 1);
 
-            MemorySegment pCmd = arena.allocate(Vulkan.C_POINTER);
-            pCmd.set(ValueLayout.JAVA_LONG, 0, transferCommandBuffer.address());
-            VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
+                MemorySegment pCmd = arena.allocate(Vulkan.C_POINTER);
+                pCmd.set(ValueLayout.JAVA_LONG, 0, transferCommandBuffer.address());
+                VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
 
-            synchronized (VulkanContext.QUEUE_LOCK) {
-                Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, MemorySegment.NULL);
-                Vulkan.vkQueueWaitIdle(graphicsQueue);
+                VulkanContext.getInstance().submitAndWaitFence(graphicsQueue, submitInfo, transferFence, arena);
             }
         }
     }
@@ -696,9 +910,15 @@ public final class VulkanTextureManager {
                 Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc);
                 descriptorPool = MemorySegment.NULL;
             }
+            rtCompositeDescriptorSet = MemorySegment.NULL;
+            moonCustomDescriptorSet = MemorySegment.NULL;
             if (!descriptorSetLayout.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, vkAlloc);
                 descriptorSetLayout = MemorySegment.NULL;
+            }
+            if (!transferFence.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyFence(device, transferFence, vkAlloc);
+                transferFence = MemorySegment.NULL;
             }
             if (!transferCommandPool.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyCommandPool(device, transferCommandPool, vkAlloc);

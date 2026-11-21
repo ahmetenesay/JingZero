@@ -1,0 +1,337 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_GOOGLE_include_directive : enable
+
+#include "common.glsl"
+
+layout(location = 0) rayPayloadEXT HitPayload prd;
+
+// =============================================================================
+// 1. RNG, Spatiotemporal Blue Noise (STBN) & Owen-Scrambled Sobol
+// =============================================================================
+
+uint PCGHash(uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float HashToFloat(uint hash) {
+    return float(hash) / 4294967296.0;
+}
+
+float RandomFloat(inout uint seed) {
+    seed = PCGHash(seed);
+    return HashToFloat(seed);
+}
+
+float GoldenRatio1D(uint index) {
+    return fract(float(index) * 0.618033988749895);
+}
+
+float SpatiotemporalBlueNoise(uvec2 pixelCoord, uint frameIndex) {
+    // Interleaved Gradient Noise + R2 quasirandom temporal offset
+    vec2 alpha = vec2(0.7548776662466927, 0.5698402909980532);
+    vec2 r2    = fract(alpha * float(frameIndex));
+    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+    float ign  = fract(magic.z * fract(magic.x * float(pixelCoord.x) + magic.y * float(pixelCoord.y)));
+    return fract(ign + r2.x + r2.y);
+}
+
+vec2 OwenScrambledSobol(uint pixelIndex, uint sampleIndex, uint frameIndex) {
+    vec2 u;
+    uint i = sampleIndex + 1u;
+    u.x = fract(float(bitfieldReverse(i)) / 4294967296.0);
+
+    uint v = 0u;
+    for (uint b = 0u; i != 0u; b++, i >>= 1u) {
+        if ((i & 1u) != 0u) {
+            v ^= (1u << (31u - b));
+        }
+    }
+    u.y = fract(float(v) / 4294967296.0);
+
+    uvec2 coord = uvec2(pixelIndex & 1023u, (pixelIndex >> 10u) & 1023u);
+    vec2 stbn = vec2(
+        SpatiotemporalBlueNoise(coord, frameIndex),
+        SpatiotemporalBlueNoise(coord, frameIndex + 13u)
+    );
+    return fract(u + stbn);
+}
+
+vec2 HaltonJitter(uint frameIndex) {
+    vec2 alpha = vec2(0.7548776662466927, 0.5698402909980532);
+    return fract(alpha * float(frameIndex % 16u)) - 0.5;
+}
+
+float Luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float PowerHeuristic(float pdfF, float pdfG) {
+    float f2 = pdfF * pdfF;
+    float g2 = pdfG * pdfG;
+    return f2 / (f2 + g2 + 1e-5);
+}
+
+// =============================================================================
+// 2. Importance Sampling (Cosine Hemisphere & Heitz 2018 Smith-GGX VNDF)
+// =============================================================================
+
+vec3 CosineWeightedHemisphere(vec3 normal, float u1, float u2) {
+    float phi      = 2.0 * PI * u1;
+    float cosTheta = sqrt(max(0.0, 1.0 - u2));
+    float sinTheta = sqrt(max(0.0, u2));
+
+    vec3 w       = normalize(normal);
+    vec3 tangent = abs(w.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 u       = normalize(cross(tangent, w));
+    vec3 v       = cross(w, u);
+
+    return normalize(u * (cos(phi) * sinTheta) + v * (sin(phi) * sinTheta) + w * cosTheta);
+}
+
+vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
+    vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T  = normalize(cross(up, N));
+    vec3 B  = cross(N, T);
+
+    vec3 Ve = vec3(dot(V, T), dot(V, B), dot(V, N));
+    if (Ve.z < 0.0) {
+        Ve = -Ve;
+    }
+
+    float alpha = max(0.001, roughness * roughness);
+    vec3 Vh = normalize(vec3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    vec3 T1 = (lensq > 0.0) ? vec3(-Vh.y, Vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 T2 = cross(Vh, T1);
+
+    float r   = sqrt(clamp(u1, 0.0, 0.999999));
+    float phi = 2.0 * PI * u2;
+    float t1  = r * cos(phi);
+    float t2  = r * sin(phi);
+    float s   = 0.5 * (1.0 + Vh.z);
+    t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+
+    vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+    vec3 Ne = normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+    vec3 H  = normalize(Ne.x * T + Ne.y * B + Ne.z * N);
+
+    return normalize(reflect(-V, H));
+}
+
+// =============================================================================
+// 3. Primary RayGen & Iterative Multi-Bounce Path Tracer
+// =============================================================================
+
+void main() {
+    const ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+    const vec2  size  = vec2(gl_LaunchSizeEXT.xy);
+    const uint  frameIdx = camera.screenDim.z;
+
+    // R2 subpixel jitter for temporal AA edge refinement (motion vectors remain unjittered)
+    vec2 subJitter = HaltonJitter(frameIdx) * 0.5;
+    vec2 jitteredCenter   = vec2(pixel) + vec2(0.5) + subJitter;
+    vec2 unjitteredCenter = vec2(pixel) + vec2(0.5);
+
+    vec2 inUV          = jitteredCenter / size;
+    vec2 unjitteredUV  = unjitteredCenter / size;
+    vec2 d             = inUV * 2.0 - 1.0;
+    vec2 unjitteredD   = unjitteredUV * 2.0 - 1.0;
+
+    vec4 origin = camera.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);
+
+    vec4 target    = camera.projInverse * vec4(d.x, d.y, 1.0, 1.0);
+    vec4 direction = camera.viewInverse * vec4(normalize(target.xyz / target.w), 0.0);
+
+    vec4 unjitTarget = camera.projInverse * vec4(unjitteredD.x, unjitteredD.y, 1.0, 1.0);
+    vec4 unjitDir    = camera.viewInverse * vec4(normalize(unjitTarget.xyz / unjitTarget.w), 0.0);
+
+    uint pixelIdx = uint(pixel.y) * max(1u, camera.screenDim.x) + uint(pixel.x);
+    uint rngSeed  = PCGHash(pixelIdx ^ PCGHash(frameIdx * 747796405u + 131071u));
+
+    vec3  primaryNormal    = vec3(0.0);
+    float primaryHitT      = push.rayMaxDist;
+    vec3  primaryAlbedo    = vec3(0.0);
+    float primaryRoughness = 1.0;
+    vec3  primaryWorldPos  = origin.xyz + normalize(unjitDir.xyz) * 512.0;
+
+    vec3 radianceAccum = vec3(0.0);
+    vec3 throughput    = vec3(1.0);
+    vec3 rayOrigin     = origin.xyz;
+    vec3 rayDir        = normalize(direction.xyz);
+
+    uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), 4u) : 0u;
+    uint spp  = clamp(push.samplesPerPixel, 1u, 2u);
+
+    for (uint s = 0u; s < spp; s++) {
+        vec3 sampleRad  = vec3(0.0);
+        vec3 sThroughput = vec3(1.0);
+        vec3 sOrigin    = rayOrigin;
+        vec3 sDir       = rayDir;
+
+        for (uint bounce = 0u; bounce <= maxB; bounce++) {
+            prd.radiance          = vec3(0.0);
+            prd.hitT              = push.rayMaxDist;
+            prd.normal            = vec3(0.0, 1.0, 0.0);
+            prd.geomNormal        = vec3(0.0, 1.0, 0.0);
+            prd.roughness         = 1.0;
+            prd.albedo            = vec3(0.0);
+            prd.metallic          = 0.0;
+            prd.ao                = 1.0;
+            prd.worldPos          = sOrigin + sDir * push.rayMaxDist;
+            prd.hitKind           = 0u;
+            prd.transmittanceTint = vec3(1.0);
+            prd.transmittance     = 1.0;
+            prd.rngSeed           = rngSeed ^ (bounce * 0x9E3779B9u) ^ (s * 0x85EBCA6Bu);
+            prd.bounceIndex       = bounce;
+
+            uint rayFlags = gl_RayFlagsNoneEXT;
+            float tMin = (bounce == 0u) ? push.rayMinDist : 0.008;
+            traceRayEXT(topLevelAS, rayFlags, 0xFF, 0, 2, 0, sOrigin, tMin, sDir, push.rayMaxDist, 0);
+
+            if (prd.hitKind == 0u) {
+                vec3 sky = prd.radiance;
+                if (bounce == 0u) {
+                    if (s == 0u) {
+                        primaryNormal    = vec3(0.0);
+                        primaryHitT      = push.rayMaxDist;
+                        primaryAlbedo    = vec3(0.0);
+                        primaryRoughness = 1.0;
+                        primaryWorldPos  = origin.xyz + normalize(unjitDir.xyz) * 512.0;
+                    }
+                    sampleRad += sThroughput * sky;
+                } else {
+                    // Anti-firefly sky clamp on indirect GI/reflection bounces
+                    float maxSky = max(sky.r, max(sky.g, sky.b));
+                    if (maxSky > 6.5) {
+                        sky *= (6.5 / maxSky);
+                    }
+                    sampleRad += sThroughput * sky;
+                }
+                break;
+            }
+
+            if (bounce == 0u && s == 0u) {
+                primaryNormal    = prd.normal;
+                primaryHitT      = prd.hitT;
+                primaryAlbedo    = prd.albedo;
+                primaryRoughness = prd.roughness;
+                primaryWorldPos  = prd.worldPos;
+            }
+
+            vec3 contrib = sThroughput * prd.radiance;
+            if (bounce >= 1u) {
+                // Clamp high-energy indirect specular glints to prevent single-pixel fireflies
+                float cLum = Luminance(contrib);
+                if (cLum > 8.0) {
+                    contrib *= (8.0 / cLum);
+                }
+            }
+            sampleRad += contrib;
+
+            if (push.enableGI == 0u || bounce >= maxB) {
+                break;
+            }
+
+            // Russian Roulette starting from bounce 1
+            if (bounce >= 1u) {
+                float maxT = max(sThroughput.r, max(sThroughput.g, sThroughput.b));
+                float survivalProb = clamp(maxT, 0.15, 0.95);
+                if (RandomFloat(rngSeed) > survivalProb) {
+                    break;
+                }
+                sThroughput /= survivalProb;
+            }
+
+            vec3 geomN = normalize(prd.geomNormal);
+            vec3 V     = normalize(-sDir);
+            if (dot(V, geomN) < 0.0) {
+                geomN = -geomN;
+            }
+
+            // Fresnel specular vs diffuse/transmission branch probability
+            vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
+            vec3 F  = F0 + (1.0 - F0) * pow(clamp(1.0 - dot(V, geomN), 0.0, 1.0), 5.0);
+            float fresnelMax = max(F.r, max(F.g, F.b));
+            float specChance = (prd.hitKind == 2u)
+                    ? clamp(max(0.16, fresnelMax * 2.2), 0.16, 0.94)
+                    : clamp(mix(fresnelMax, max(0.75, fresnelMax), prd.metallic), 0.04, 0.92);
+
+            // Low-discrepancy STBN / Owen-Scrambled Sobol on first indirect bounce for blue-noise error distribution
+            float uBranch;
+            float u1;
+            float u2;
+            if (bounce == 0u) {
+                vec2 sobol = OwenScrambledSobol(pixelIdx, s, frameIdx);
+                uBranch = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 29u);
+                u1 = sobol.x;
+                u2 = sobol.y;
+            } else {
+                uBranch = RandomFloat(rngSeed);
+                u1 = RandomFloat(rngSeed);
+                u2 = RandomFloat(rngSeed);
+            }
+
+            vec3 nextDir;
+            if (prd.hitKind == 2u) {
+                if (uBranch < specChance) {
+                    // Glossy water/glass reflection of skybox & world
+                    float effRough = clamp(prd.roughness, 0.02, 0.25);
+                    nextDir = SampleGGXVNDF(geomN, V, effRough, u1, u2);
+                    if (dot(nextDir, geomN) <= 0.001) {
+                        nextDir = reflect(sDir, geomN);
+                    }
+                    sThroughput *= mix(vec3(0.35), vec3(1.0), F) / specChance;
+                    sOrigin = prd.worldPos + geomN * 0.012;
+                } else {
+                    // Physical transmission / refraction through water & stained glass
+                    vec3 refracted = refract(sDir, geomN, 1.0 / 1.333);
+                    nextDir = (dot(refracted, refracted) > 0.001) ? normalize(refracted) : sDir;
+                    vec3 transTint = mix(vec3(0.72, 0.86, 0.94), max(prd.albedo, vec3(0.18)), 0.35);
+                    sThroughput *= transTint * (1.0 - F) / (1.0 - specChance);
+                    sOrigin = prd.worldPos - geomN * 0.012;
+                }
+            } else if (uBranch < specChance) {
+                float effRough = clamp(prd.roughness, 0.035, 0.98);
+                nextDir = SampleGGXVNDF(geomN, V, effRough, u1, u2);
+                if (dot(nextDir, geomN) <= 0.001) {
+                    nextDir = CosineWeightedHemisphere(geomN, RandomFloat(rngSeed), RandomFloat(rngSeed));
+                }
+                sThroughput *= F / specChance;
+                sOrigin = prd.worldPos + geomN * 0.010;
+            } else {
+                nextDir = CosineWeightedHemisphere(geomN, u1, u2);
+                sThroughput *= prd.albedo * (1.0 - F) * (1.0 - prd.metallic) * mix(0.45, 1.0, prd.ao) / (1.0 - specChance);
+                sOrigin = prd.worldPos + geomN * 0.010;
+            }
+
+            sDir = normalize(nextDir);
+        }
+
+        radianceAccum += sampleRad;
+    }
+
+    vec3 finalColor = (radianceAccum / float(spp)) * push.exposure;
+    if (any(isnan(finalColor)) || any(isinf(finalColor))) {
+        finalColor = vec3(0.0);
+    }
+
+    // Reproject worldPos with unjittered prevViewProj to compute clean geometric motion vector
+    vec4 prevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+    vec2 motion   = vec2(0.0);
+    if (abs(prevClip.w) > 1e-5) {
+        vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+        motion = unjitteredUV - prevUV;
+    }
+
+    imageStore(imgRadiance, pixel, vec4(finalColor, 1.0));
+    imageStore(imgNormalDepth, pixel, vec4(primaryNormal, primaryHitT));
+    imageStore(imgMotionVector, pixel, vec4(motion, 0.0, 0.0));
+    imageStore(imgAlbedoRoughness, pixel, vec4(primaryAlbedo, primaryRoughness));
+}

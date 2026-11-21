@@ -45,6 +45,7 @@ public final class TerrainRenderEngine {
     // Active Chunk Mesh Cache (ChunkKey -> ChunkMeshHandle)
     private final ConcurrentHashMap<Long, ManagedChunkMesh> activeMeshes = new ConcurrentHashMap<>();
     private final AtomicLong renderedVerticesCount = new AtomicLong(0L);
+    private final DIBSS_Culler dibssCuller = new DIBSS_Culler();
 
     // Frame Camera State in pure FP64
     private double currentCameraX = 0.0D;
@@ -165,6 +166,10 @@ public final class TerrainRenderEngine {
 
     public long getRenderedVerticesCount() {
         return renderedVerticesCount.get();
+    }
+
+    public DIBSS_Culler getDibssCuller() {
+        return dibssCuller;
     }
 
     /**

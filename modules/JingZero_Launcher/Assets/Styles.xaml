@@ -554,6 +554,24 @@
          Ortak Animasyonlar ve Efektler
          ============================================ -->
     
+    <!-- Hero Showcase — GIF Vitrini -->
+    <Style Selector="Border.JZ_HeroShowcase">
+        <Setter Property="Background" Value="#0A0A1A40" />
+        <Setter Property="BorderBrush" Value="#6C63FF60" />
+        <Setter Property="BorderThickness" Value="2" />
+        <Setter Property="CornerRadius" Value="16" />
+    </Style>
+
+    <!-- Carousel Dot -->
+    <Style Selector="Ellipse.JZ_CarouselDot">
+        <Setter Property="Width" Value="10" />
+        <Setter Property="Height" Value="10" />
+    </Style>
+
+    <Style Selector="Ellipse.JZ_CarouselDot:pointerover">
+        <Setter Property="Opacity" Value="0.7" />
+    </Style>
+
     <!-- Neon Glow Efekti -->
     <Style Selector="Border.JZ_NeonGlow">
     </Style>
@@ -595,8 +613,8 @@
         <Setter Property="Margin" Value="0,0,10,0" />
     </Style>
 
-    <Style Selector="Border.JZ_StatusDot_Online">
-        <Setter Property="Background" Value="#00E676" />
+    <Style Selector="Ellipse.JZ_StatusDot_Online">
+        <Setter Property="Fill" Value="#00E676" />
     </Style>
 
     <Style Selector="Border.JZ_StatusDot_Error">

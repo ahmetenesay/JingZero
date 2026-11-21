@@ -70,7 +70,7 @@ public final class TbbParallel {
                         LOGGER.log(Level.SEVERE, "[TbbParallel] Error in 1D parallel loop body", t);
                     }
                 }
-            }, Arena.ofAuto());
+            }, Arena.global());
 
             FOR_2D_STUB = tbb_for_body_2d_fn_t.allocate((rStart, rEnd, cStart, cEnd, userData) -> {
                 long id = userData.address();
@@ -82,7 +82,7 @@ public final class TbbParallel {
                         LOGGER.log(Level.SEVERE, "[TbbParallel] Error in 2D parallel loop body", t);
                     }
                 }
-            }, Arena.ofAuto());
+            }, Arena.global());
 
             FOR_3D_STUB = tbb_for_body_3d_fn_t.allocate((xStart, xEnd, yStart, yEnd, zStart, zEnd, userData) -> {
                 long id = userData.address();
@@ -94,7 +94,7 @@ public final class TbbParallel {
                         LOGGER.log(Level.SEVERE, "[TbbParallel] Error in 3D parallel loop body", t);
                     }
                 }
-            }, Arena.ofAuto());
+            }, Arena.global());
         } else {
             FOR_1D_STUB = MemorySegment.NULL;
             FOR_2D_STUB = MemorySegment.NULL;
@@ -138,6 +138,20 @@ public final class TbbParallel {
                 action.accept(i);
             }
         });
+    }
+
+    /**
+     * SIMD-lane &amp; cacheline-aligned parallel range loop tailored to the host's active ISA tier
+     * (AVX10.2 / AVX-512 / AVX2+FMA+BMI2 / SSE4.2 / ARM64 NEON / SVE2 / SME2).
+     * Rounds chunk boundaries to multiples of {@code floatLanes * 16} to prevent cross-lane splits
+     * and eliminate false sharing across 64B/128B cache lines.
+     */
+    public static void parallelForSimdAligned(long start, long end, Range1DConsumer consumer) {
+        if (end <= start) return;
+        long laneQuantum = Math.max(16L, CpuArchitecture.getPreferredVectorLanesFloat() * 16L);
+        long rawGrain = Math.max(laneQuantum, (end - start) / (CpuArchitecture.getLogicalCores() * 4L));
+        long alignedGrain = ((rawGrain + laneQuantum - 1L) / laneQuantum) * laneQuantum;
+        parallelForBlocked(start, end, alignedGrain, consumer);
     }
 
     // =========================================================================

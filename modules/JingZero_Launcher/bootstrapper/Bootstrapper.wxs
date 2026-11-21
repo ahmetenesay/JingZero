@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <!-- JingZero Launcher Ultra Modern GPU Hızlandırmalı Başlatıcı Kurulum Paketi -->
+  
+  <Bundle 
+    Name="JingZero Launcher" 
+    Version="1.0.0" 
+    Manufacturer="JingZero" 
+    UpgradeCode="A1B2C3D4-E5F6-7890-ABCD-EF1234567890"
+    IconSourceFile="..\icon.ico"
+    DisableModify="no">
+    
+    <!-- ===================== İKON VE RESİMLER ===================== -->
+    <WixVariable Id="WixBundleIcon" Value="..\icon.ico" />
+    <WixVariable Id="WixBundleLogo" Value="logo.png" />
+    <WixVariable Id="WixBundleBannerImage" Value="..\installer_banner.jpg" />
+    <WixVariable Id="WixBundleLogosideImage" Value="logoside.png" />
+    
+    <!-- ===================== DEĞİŞKENLER ===================== -->
+    <Variable Name="InstallFolder" Type="string" Value="C:\Program Files\JingZero Launcher" bal:Overridable="yes" />
+    <Variable Name="EulaAccepted" Type="numeric" Value="0" bal:Overridable="yes" />
+    <Variable Name="LocationValid" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="SelectedLanguage" Type="string" Value="English (Global - Default)" bal:Overridable="yes" />
+    <Variable Name="CreateDesktopShortcut" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="CreateStartMenuShortcut" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="CreateTaskbarShortcut" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="AddLoneJDKToPath" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="EnableVulkanRT" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="EnableJvmOpt" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="EnableSkiaUi" Type="numeric" Value="1" bal:Overridable="yes" />
+    <Variable Name="EnableDevTools" Type="numeric" Value="0" bal:Overridable="yes" />
+    
+    <!-- ===================== ARAYÜZ (0 HARİCİ BAĞIMLILIK) ===================== -->
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication 
+        Theme="rtfLicense"
+        ThemeFile="JingZeroTheme.xml"
+        LocalizationFile="Bootstrapper.wxl"
+        LogoFile="logo.png"
+        LogoSideFile="logoside.png"
+        LicenseFile="License.rtf" />
+      
+      <!-- Gömülü Native BAFunctions Eklentisi (Özel 16x16 Checkbox, Dil Combobox, Gömülü Font Yükleyici) -->
+      <Payload Id="JingZeroBAFunctionsDll" SourceFile="JingZeroBAFunctions.dll" Name="JingZeroBAFunctions.dll" bal:BAFunctions="yes" />
+      
+      <!-- Gömülü Görsel, İkon ve Lisans Kaynakları (0 Harici Bağımlılık) -->
+      <Payload SourceFile="..\icon.ico" Name="icon.ico" />
+      <Payload SourceFile="logoside.png" Name="logoside.png" />
+      <Payload SourceFile="..\installer_background.jpg" Name="installer_background.jpg" />
+      <Payload SourceFile="..\installer_banner.jpg" Name="installer_banner.jpg" />
+      <Payload SourceFile="installer_background.png" Name="installer_background.png" />
+      
+      <Payload SourceFile="btn_next_normal.png" Name="btn_next_normal.png" />
+      <Payload SourceFile="btn_next_hover.png" Name="btn_next_hover.png" />
+      <Payload SourceFile="btn_next_pressed.png" Name="btn_next_pressed.png" />
+      <Payload SourceFile="btn_next_disabled.png" Name="btn_next_disabled.png" />
+      
+      <Payload SourceFile="btn_back_normal.png" Name="btn_back_normal.png" />
+      <Payload SourceFile="btn_back_hover.png" Name="btn_back_hover.png" />
+      <Payload SourceFile="btn_back_pressed.png" Name="btn_back_pressed.png" />
+      
+      <Payload SourceFile="btn_cancel_normal.png" Name="btn_cancel_normal.png" />
+      <Payload SourceFile="btn_cancel_hover.png" Name="btn_cancel_hover.png" />
+      <Payload SourceFile="btn_cancel_pressed.png" Name="btn_cancel_pressed.png" />
+      
+      <Payload SourceFile="btn_install_normal.png" Name="btn_install_normal.png" />
+      <Payload SourceFile="btn_install_hover.png" Name="btn_install_hover.png" />
+      <Payload SourceFile="btn_install_pressed.png" Name="btn_install_pressed.png" />
+      <Payload SourceFile="btn_install_disabled.png" Name="btn_install_disabled.png" />
+      
+      <Payload SourceFile="btn_close_normal.png" Name="btn_close_normal.png" />
+      <Payload SourceFile="btn_close_hover.png" Name="btn_close_hover.png" />
+      <Payload SourceFile="btn_close_pressed.png" Name="btn_close_pressed.png" />
+      
+      <Payload SourceFile="btn_launch_normal.png" Name="btn_launch_normal.png" />
+      <Payload SourceFile="btn_launch_hover.png" Name="btn_launch_hover.png" />
+      <Payload SourceFile="btn_launch_pressed.png" Name="btn_launch_pressed.png" />
+      
+      <Payload SourceFile="btn_browse_normal.png" Name="btn_browse_normal.png" />
+      <Payload SourceFile="btn_browse_hover.png" Name="btn_browse_hover.png" />
+      <Payload SourceFile="btn_browse_pressed.png" Name="btn_browse_pressed.png" />
+      
+      <Payload SourceFile="btn_repair_normal.png" Name="btn_repair_normal.png" />
+      <Payload SourceFile="btn_repair_hover.png" Name="btn_repair_hover.png" />
+      <Payload SourceFile="btn_repair_pressed.png" Name="btn_repair_pressed.png" />
+      
+      <Payload SourceFile="btn_uninstall_normal.png" Name="btn_uninstall_normal.png" />
+      <Payload SourceFile="btn_uninstall_hover.png" Name="btn_uninstall_hover.png" />
+      <Payload SourceFile="btn_uninstall_pressed.png" Name="btn_uninstall_pressed.png" />
+      
+      <!-- Gömülü Font Kaynakları (0 Harici Bağımlılık) -->
+      <Payload SourceFile="league_spartan_black.ttf" Name="league_spartan_black.ttf" />
+      <Payload SourceFile="concert_one_regular.ttf" Name="concert_one_regular.ttf" />
+    </BootstrapperApplication>
+    
+    <!-- ===================== ZİNCİR - GÖMÜLÜ MSI ===================== -->
+    <Chain>
+      <MsiPackage 
+        SourceFile="$(var.ProjectDir)..\bin\Release\JingZero_Launcher.msi"
+        Id="JingZeroLauncherMsi" 
+        Vital="true" 
+        Permanent="false" 
+        Visible="yes"
+        Compressed="yes">
+        
+        <MsiProperty Name="INSTALLFOLDER" Value="[InstallFolder]" />
+        <MsiProperty Name="DESKTOPSHORTCUT" Value="[CreateDesktopShortcut]" />
+        <MsiProperty Name="STARTMENUSHORTCUT" Value="[CreateStartMenuShortcut]" />
+        <MsiProperty Name="ADDLONEJDKTOPATH" Value="[AddLoneJDKToPath]" />
+        <MsiProperty Name="ENABLEVULKANRT" Value="[EnableVulkanRT]" />
+        <MsiProperty Name="ENABLEJVMOPT" Value="[EnableJvmOpt]" />
+        <MsiProperty Name="ENABLESKIAUI" Value="[EnableSkiaUi]" />
+      </MsiPackage>
+    </Chain>
+    
+  </Bundle>
+</Wix>

@@ -1,10 +1,17 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media;
+using Avalonia.Threading;
+using JingZero_Launcher.Config;
+using JingZero_Launcher.Views;
 using System;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Timers;
 
 namespace JingZero_Launcher.ViewModels;
 
@@ -38,6 +45,43 @@ public enum LauncherTheme
 /// </summary>
 public partial class LauncherViewModel : ObservableObject, INotifyPropertyChanged
 {
+    /// <summary>
+    /// Varsayılan constructor — config'i harici dosyadan yükler, yoksa embedded fallback kullanır.
+    /// </summary>
+    public LauncherViewModel()
+    {
+        LoadConfig();
+    }
+
+    /// <summary>
+    /// Config'i harici JSON dosyasından yükler; dosya yoksa embedded resource fallback kullanır.
+    /// UI değerlerini günceller.
+    /// </summary>
+    private void LoadConfig()
+    {
+        try
+        {
+            var config = LauncherConfig.Load();
+
+            // UI değerlerini config'den yükle
+            MinecraftVersion = config.Game.MinecraftVersion;
+            MinMemory = config.Jdk.InitialHeapMb;
+            MaxMemory = config.Jdk.MaxHeapMb;
+            MemorySliderValue = config.Jdk.MaxHeapMb;
+            WindowWidth = config.Ui.WindowWidth;
+            WindowHeight = config.Ui.WindowHeight;
+
+            AddLog("✅ Config yüklendi");
+            AddLog($"🎮 Minecraft {config.Game.MinecraftVersion} | Forge {config.Game.ForgeVersion}");
+            AddLog($"💾 Hafıza: {config.Jdk.InitialHeapMb}MB - {config.Jdk.MaxHeapMb}MB");
+            AddLog($"🖥️  Çözünürlük: {config.Game.GameWidth}x{config.Game.GameHeight}");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"⚠️ Config yükleme hatası, varsayılan değerler kullanılıyor: {ex.Message}");
+        }
+    }
+
     // ============================================
     // Uygulama Bilgileri
     // ============================================
@@ -131,6 +175,92 @@ public partial class LauncherViewModel : ObservableObject, INotifyPropertyChange
     private ObservableCollection<string> _logMessages = new();
 
     // ============================================
+    // GIF Carousel (Hero Showcase) — Smooth Crossfade
+    // ============================================
+
+    [ObservableProperty]
+    private int _currentGifIndex;
+
+    [ObservableProperty]
+    private Uri? _gifImage1Uri;
+
+    [ObservableProperty]
+    private Uri? _gifImage2Uri;
+
+    [ObservableProperty]
+    private double _gifImage1Opacity = 1.0;
+
+    [ObservableProperty]
+    private double _gifImage2Opacity = 0.0;
+
+    [ObservableProperty]
+    private IBrush _carouselDot1Color = new SolidColorBrush(Color.Parse("#6C63FF"));
+
+    [ObservableProperty]
+    private IBrush _carouselDot2Color = new SolidColorBrush(Color.Parse("#6C63FF40"));
+
+    [ObservableProperty]
+    private IBrush _carouselDot3Color = new SolidColorBrush(Color.Parse("#6C63FF40"));
+
+    private System.Timers.Timer? _carouselTimer;
+    private bool _isTransitioning;
+
+    private const int CarouselIntervalMs = 5000;    // 5 saniyede bir GIF değiştir
+    private const int CrossfadeDurationMs = 800;     // 800ms smooth crossfade
+
+    private readonly string[] _gifPaths = new[]
+    {
+        "Assets/jzl_teaser_1.gif",
+        "Assets/jzl_teaser_2.gif",
+        "Assets/jzl_teaser_3.gif"
+    };
+
+    public event Action<int>? CarouselTick;
+
+    /// <summary>
+    /// GIF carousel'ı başlatır.
+    /// </summary>
+    public void StartCarousel()
+    {
+        _carouselTimer = new System.Timers.Timer(CarouselIntervalMs);
+        _carouselTimer.Elapsed += OnCarouselTick;
+        _carouselTimer.Start();
+        AddLog("🎞️ GIF carousel başlatıldı");
+    }
+
+    /// <summary>
+    /// GIF carousel'ı durdurur.
+    /// </summary>
+    public void StopCarousel()
+    {
+        _carouselTimer?.Stop();
+        _carouselTimer?.Dispose();
+        _carouselTimer = null;
+        AddLog("🎞️ GIF carousel durduruldu");
+    }
+
+    private void OnCarouselTick(object? sender, ElapsedEventArgs e)
+    {
+        if (_isTransitioning) return;
+
+        int nextIndex = (CurrentGifIndex + 1) % _gifPaths.Length;
+        
+        // UI thread'e geç
+        Dispatcher.UIThread.Post(() =>
+        {
+            CarouselTick?.Invoke(nextIndex);
+        });
+    }
+
+    /// <summary>
+    /// GIF index'ini günceller (code-behind'dan çağrılır).
+    /// </summary>
+    public void UpdateGifIndex(int index)
+    {
+        CurrentGifIndex = index;
+    }
+
+    // ============================================
     // Ayarlar Penceresi
     // ============================================
 
@@ -210,8 +340,16 @@ public partial class LauncherViewModel : ObservableObject, INotifyPropertyChange
     [RelayCommand]
     private void OpenSettings()
     {
-        // Ayarlar penceresi App.axaml.cs veya MainWindow'dan açılacak
         AddLog("⚙️ Ayarlar açılıyor...");
+        
+        // MainWindow'dan ayarlar penceresini aç
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            if (desktop.MainWindow is MainWindow mainWindow)
+            {
+                mainWindow.OpenSettingsWindow();
+            }
+        }
     }
 
     /// <summary>

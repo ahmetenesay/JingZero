@@ -1,0 +1,277 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Ping-Pong Storage Images:
+// Pass 0 (stepSize == 0): inRadiance = raw HDR RT frame -> outDenoisedRadiance = imgDenoised
+// Passes 1..4 (stepSize = 1, 2, 4, 8): ping-pong imgDenoised <-> imgRadiance, landing in imgDenoised
+layout(binding = 0, set = 0, rgba16f) uniform readonly  image2D inRadiance;
+layout(binding = 1, set = 0, rgba16f) uniform readonly  image2D inNormalDepth;
+layout(binding = 2, set = 0, rg16f)   uniform readonly  image2D inMotionVector;
+layout(binding = 3, set = 0, rgba16f) uniform           image2D imgHistoryRadiance;
+layout(binding = 4, set = 0, rgba16f) uniform writeonly image2D outDenoisedRadiance;
+layout(binding = 5, set = 0, rgba16f) uniform readonly  image2D inPrevNormalDepth;
+layout(binding = 6, set = 0, rgba8)   uniform readonly  image2D inAlbedoRoughness;
+
+layout(push_constant) uniform DenoiserPush {
+    int   stepSize;   // 0 = Temporal + Firefly + Variance Init; 1, 2, 4, 8 = A-Trous passes
+    float phiColor;   // Color / variance sensitivity
+    float phiNormal;  // Normal edge sensitivity
+    float phiDepth;   // Depth edge sensitivity
+} push;
+
+float luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+bool isValidNormal(vec3 n) {
+    return dot(n, n) > 0.01;
+}
+
+void runTemporalPass(ivec2 pixel, ivec2 size) {
+    vec3 center    = imageLoad(inRadiance, pixel).rgb;
+    if (any(isnan(center)) || any(isinf(center))) {
+        center = vec3(0.0);
+    }
+
+    vec4 centerND     = imageLoad(inNormalDepth, pixel);
+    vec3 centerNormal = centerND.xyz;
+    float centerDepth = centerND.w;
+    bool centerIsSky  = !isValidNormal(centerNormal);
+
+    // -------------------------------------------------------------------------
+    // 1. Geometry-aware 3x3 Outlier/Firefly Clamping & Moments for SVGF 2.0
+    // -------------------------------------------------------------------------
+    vec3 cMin = center;
+    vec3 cMax = center;
+    vec3 m1   = center;
+    vec3 m2   = center * center;
+    float lumCenter = luminance(center);
+    float meanLum   = lumCenter;
+    float meanLum2  = lumCenter * lumCenter;
+    float wSum = 1.0;
+
+    for (int ny = -1; ny <= 1; ny++) {
+        for (int nx = -1; nx <= 1; nx++) {
+            if (nx == 0 && ny == 0) continue;
+            ivec2 nCoord = pixel + ivec2(nx, ny);
+            if (nCoord.x < 0 || nCoord.x >= size.x || nCoord.y < 0 || nCoord.y >= size.y) continue;
+
+            vec4 nND   = imageLoad(inNormalDepth, nCoord);
+            bool nSky  = !isValidNormal(nND.xyz);
+            if (nSky != centerIsSky) continue;
+            if (!centerIsSky) {
+                if (dot(centerNormal, nND.xyz) < 0.75) continue;
+                if (abs(centerDepth - nND.w) > (0.35 + centerDepth * 0.06)) continue;
+            }
+
+            vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
+            if (any(isnan(sCol)) || any(isinf(sCol))) continue;
+
+            cMin = min(cMin, sCol);
+            cMax = max(cMax, sCol);
+            m1  += sCol;
+            m2  += sCol * sCol;
+
+            float l = luminance(sCol);
+            meanLum  += l;
+            meanLum2 += l * l;
+            wSum += 1.0;
+        }
+    }
+
+    m1 /= wSum;
+    m2 /= wSum;
+    meanLum  /= wSum;
+    meanLum2 /= wSum;
+
+    vec3 variance = max(vec3(0.0), m2 - m1 * m1);
+    vec3 stdDev   = sqrt(variance);
+    float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
+
+    // 3x3 outlier/firefly rejection before injecting into history
+    center = clamp(center, m1 - 2.0 * stdDev, m1 + 2.0 * stdDev);
+
+    // Preserve crisp sky without temporal smudging or disocclusion trails
+    if (centerIsSky) {
+        imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
+        imageStore(outDenoisedRadiance, pixel, vec4(center, 0.0));
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Subpixel Bilinear Temporal Reprojection + Geometric Disocclusion Check
+    // -------------------------------------------------------------------------
+    vec2 motion    = imageLoad(inMotionVector, pixel).xy;
+    vec2 prevCoord = (vec2(pixel) + 0.5) - motion * vec2(size) - 0.5;
+    ivec2 basePx   = ivec2(floor(prevCoord));
+    vec2 frac      = clamp(prevCoord - vec2(basePx), 0.0, 1.0);
+
+    vec3  histAccum  = vec3(0.0);
+    float countAccum = 0.0;
+    float validW     = 0.0;
+
+    float bilinearW[4] = float[4](
+        (1.0 - frac.x) * (1.0 - frac.y),
+        frac.x         * (1.0 - frac.y),
+        (1.0 - frac.x) * frac.y,
+        frac.x         * frac.y
+    );
+    ivec2 offsets[4] = ivec2[4](
+        ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1)
+    );
+
+    for (int i = 0; i < 4; i++) {
+        ivec2 tapPx = basePx + offsets[i];
+        if (tapPx.x < 0 || tapPx.x >= size.x || tapPx.y < 0 || tapPx.y >= size.y) continue;
+
+        vec4 prevND    = imageLoad(inPrevNormalDepth, tapPx);
+        vec3 prevNorm  = prevND.xyz;
+        float prevDep  = prevND.w;
+        if (!isValidNormal(prevNorm)) continue;
+        if (dot(centerNormal, prevNorm) < 0.85) continue;
+        if (abs(centerDepth - prevDep) > (0.20 + centerDepth * 0.045)) continue;
+
+        vec4 histTap = imageLoad(imgHistoryRadiance, tapPx);
+        if (any(isnan(histTap)) || any(isinf(histTap)) || histTap.a < 0.5) continue;
+
+        float w = bilinearW[i];
+        histAccum  += histTap.rgb * w;
+        countAccum += histTap.a   * w;
+        validW     += w;
+    }
+
+    vec3  temporalOut = center;
+    float localCount  = 1.0;
+
+    if (validW > 0.05) {
+        vec3  prevColor = histAccum / validW;
+        float prevCount = countAccum / validW;
+
+        // SVGF 2.0 Variance-Guided History Clamping (stops shadow & GI ghosting)
+        float gamma = 1.5;
+        vec3 clipMin = max(cMin * 0.85, m1 - gamma * stdDev);
+        vec3 clipMax = min(cMax * 1.15, m1 + gamma * stdDev);
+        prevColor = clamp(prevColor, clipMin, clipMax);
+
+        localCount = min(prevCount + 1.0, 24.0);
+
+        float lumNew  = luminance(center);
+        float lumOld  = luminance(prevColor);
+        float lumDiff = abs(lumNew - lumOld) / max(lumNew, max(lumOld, 0.08));
+        if (lumDiff > 0.45) {
+            localCount = max(1.0, localCount * 0.25);
+        }
+
+        float alpha = max(1.0 / localCount, 0.045);
+        temporalOut = mix(prevColor, center, alpha);
+    }
+
+    // Store unblurred temporal accumulation for next frame
+    imageStore(imgHistoryRadiance, pixel, vec4(temporalOut, localCount));
+
+    // Boost spatial filter guidance on newly disoccluded / low-history regions
+    float disoccBoost = mix(3.5, 1.0, clamp((localCount - 1.0) / 8.0, 0.0, 1.0));
+    imageStore(outDenoisedRadiance, pixel, vec4(temporalOut, lumVar * disoccBoost));
+}
+
+void runATrousPass(ivec2 pixel, ivec2 size) {
+    vec4 centerSample = imageLoad(inRadiance, pixel);
+    vec3 centerColor  = centerSample.rgb;
+    float centerVar   = max(0.0, centerSample.a);
+
+    vec4 centerND     = imageLoad(inNormalDepth, pixel);
+    vec3 centerNormal = centerND.xyz;
+    float centerDepth = centerND.w;
+
+    if (!isValidNormal(centerNormal) || centerDepth >= 500.0) {
+        imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
+        return;
+    }
+
+    vec3  centerAlbedo = imageLoad(inAlbedoRoughness, pixel).rgb;
+    float centerLum    = luminance(centerColor);
+
+    // 5x5 B3-spline A-Trous weights (1D: 1/16, 1/4, 3/8, 1/4, 1/16)
+    const float h[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);
+
+    vec3  colorSum  = centerColor * (h[2] * h[2]);
+    float varSum    = centerVar   * (h[2] * h[2]) * (h[2] * h[2]);
+    float weightSum = (h[2] * h[2]);
+
+    float varDenom   = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + 0.025);
+    float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.08 + centerDepth * 0.035));
+
+    for (int dy = -2; dy <= 2; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+            if (dx == 0 && dy == 0) continue;
+
+            ivec2 sampleCoord = pixel + ivec2(dx, dy) * push.stepSize;
+            if (sampleCoord.x < 0 || sampleCoord.x >= size.x || sampleCoord.y < 0 || sampleCoord.y >= size.y) continue;
+
+            vec4 nND   = imageLoad(inNormalDepth, sampleCoord);
+            vec3 nNorm = nND.xyz;
+            float nDep = nND.w;
+            if (!isValidNormal(nNorm)) continue;
+
+            // Normal edge stopping
+            float nDot = max(0.0, dot(centerNormal, nNorm));
+            float normalW = pow(nDot, 64.0 / max(0.25, push.phiNormal * 3.0));
+            if (normalW < 1e-4) continue;
+
+            // Angle-relaxed depth edge stopping when surface normals align closely
+            float depDiff = abs(centerDepth - nDep);
+            float planarRelax = (nDot > 0.94) ? 2.5 : 1.0;
+            float depthW  = exp(-depDiff / (depthScale * planarRelax));
+            if (depthW < 1e-4) continue;
+
+            vec4  nSample = imageLoad(inRadiance, sampleCoord);
+            vec3  nColor  = nSample.rgb;
+            float nVar    = max(0.0, nSample.a);
+            if (any(isnan(nColor)) || any(isinf(nColor))) continue;
+
+            // Variance-guided color & luminance edge stopping
+            float lumDiff = abs(luminance(nColor) - centerLum);
+            vec3  colDiff = nColor - centerColor;
+            float colDist = dot(colDiff, colDiff) / (centerLum * centerLum + 0.02);
+            float colorW  = exp(-lumDiff / varDenom - colDist / (varDenom * 4.0 + 0.25));
+
+            // Albedo texture edge stopping (prevents smearing crisp 16x16 block textures)
+            vec3  nAlbedo   = imageLoad(inAlbedoRoughness, sampleCoord).rgb;
+            vec3  albDiff   = nAlbedo - centerAlbedo;
+            float albedoW   = exp(-dot(albDiff, albDiff) / 0.09);
+
+            float kernelW = h[dx + 2] * h[dy + 2];
+            float w       = kernelW * colorW * normalW * depthW * albedoW;
+
+            colorSum  += nColor * w;
+            varSum    += nVar * (w * w);
+            weightSum += w;
+        }
+    }
+
+    vec3  filteredColor = colorSum / max(weightSum, 1e-5);
+    float filteredVar   = varSum / max(weightSum * weightSum, 1e-5);
+    if (any(isnan(filteredColor)) || any(isinf(filteredColor))) {
+        filteredColor = centerColor;
+        filteredVar   = 0.0;
+    }
+
+    imageStore(outDenoisedRadiance, pixel, vec4(filteredColor, filteredVar));
+}
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size  = imageSize(inNormalDepth);
+
+    if (pixel.x >= size.x || pixel.y >= size.y) {
+        return;
+    }
+
+    if (push.stepSize <= 0) {
+        runTemporalPass(pixel, size);
+    } else {
+        runATrousPass(pixel, size);
+    }
+}

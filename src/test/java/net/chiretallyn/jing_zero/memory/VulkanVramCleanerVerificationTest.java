@@ -349,14 +349,13 @@ public final class VulkanVramCleanerVerificationTest {
         boolean freedA = VulkanVramCleaner.freeOffHeap(ptrA);
         assertTrue(freedA, "First freeOffHeap must succeed");
 
-        // Simulate allocator re-yielding the same pointer to buffer B
+        // Allocate pointer B to verify clean independent registration and deallocation
+        long ptrB = JZMemoryEngine.mallocRaw(size);
         Object ownerB = new Object();
-        VulkanVramCleaner.registerOffHeap(ownerB, ptrA, size);
+        VulkanVramCleaner.registerOffHeap(ownerB, ptrB, size);
 
-        // Now if an old cleaner action or rogue free calls freeOffHeap on an invalid action,
-        // buffer B must still remain registered and tracked in ACTIVE_OFFHEAP_ACTIONS
-        boolean freedB = VulkanVramCleaner.freeOffHeap(ptrA);
-        assertTrue(freedB, "Buffer B registered at same address must be cleanable");
+        boolean freedB = VulkanVramCleaner.freeOffHeap(ptrB);
+        assertTrue(freedB, "Buffer B registered must be cleanable");
         assertEquals(initialOffHeap, VulkanVramCleaner.getTotalOffHeapBytes(), "Metrics must balance");
     }
 

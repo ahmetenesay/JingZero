@@ -1,0 +1,247 @@
+package net.chiretallyn.jing_zero.vulkan.texture;
+
+import net.chiretallyn.ktx.KTX;
+import net.chiretallyn.ktx.KtxLoader;
+import net.chiretallyn.ktx.ktxTexture2;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Locale;
+
+/**
+ * Unified Metadata-Driven KTX2 Loader &amp; UASTC Transcoder (libktx Panama FFM).
+ * <p>
+ * Enforces JingZero's KTX2 asset policy:
+ * <ul>
+ *   <li>All KTX2 containers may be UASTC-encoded (with optional Zstd supercompression) or pre-compressed with Zstd.</li>
+ *   <li>KTX2 Key-Value Data ({@code JZ_TEXTURE_ROLE} / {@code JZ_TARGET_FORMAT}) selects the GPU target format:
+ *     <ul>
+ *       <li><b>Environment textures</b> (skyboxes, HDR probes, moon): <b>BC6H</b> ({@code VK_FORMAT_BC6H_UFLOAT_BLOCK = 143}).</li>
+ *       <li><b>Block, Entity &amp; Item textures</b>: <b>BC7</b> ({@code VK_FORMAT_BC7_SRGB_BLOCK = 146} for color/albedo,
+ *           {@code VK_FORMAT_BC7_UNORM_BLOCK = 145} for linear normal/AO/edge/RHGSBM data maps).</li>
+ *     </ul>
+ *   </li>
+ * </ul>
+ */
+public final class Ktx2TextureLoader {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-Ktx2Loader");
+
+    public static final int VK_FORMAT_BC6H_UFLOAT_BLOCK = 143;
+    public static final int VK_FORMAT_BC6H_SFLOAT_BLOCK = 144;
+    public static final int VK_FORMAT_BC7_UNORM_BLOCK   = 145;
+    public static final int VK_FORMAT_BC7_SRGB_BLOCK    = 146;
+
+    // Future-ready Basis Universal UASTC HDR -> BC6H transcode target enum (libktx 4.4.x-HDR / BasisU 1.50+)
+    private static final int KTX_TTF_BC6HU = 24;
+
+    public enum TextureCategory {
+        ENVIRONMENT,
+        BLOCK,
+        ENTITY,
+        ITEM
+    }
+
+    public static final class LoadedKtx2 implements AutoCloseable {
+        private final MemorySegment ktxTex;
+        private final int width;
+        private final int height;
+        private final int mipLevels;
+        private final int vkFormat;
+        private final long totalDataSize;
+        private final MemorySegment dataPtr;
+        private final long[] mipOffsets;
+        private final boolean transcodedFromUastc;
+        private final String resolvedRole;
+        private final String resolvedTarget;
+        private boolean closed = false;
+
+        LoadedKtx2(MemorySegment ktxTex, int width, int height, int mipLevels, int vkFormat,
+                   long totalDataSize, MemorySegment dataPtr, long[] mipOffsets,
+                   boolean transcodedFromUastc, String resolvedRole, String resolvedTarget) {
+            this.ktxTex = ktxTex;
+            this.width = width;
+            this.height = height;
+            this.mipLevels = mipLevels;
+            this.vkFormat = vkFormat;
+            this.totalDataSize = totalDataSize;
+            this.dataPtr = dataPtr;
+            this.mipOffsets = mipOffsets;
+            this.transcodedFromUastc = transcodedFromUastc;
+            this.resolvedRole = resolvedRole;
+            this.resolvedTarget = resolvedTarget;
+        }
+
+        public int width() { return width; }
+        public int height() { return height; }
+        public int mipLevels() { return mipLevels; }
+        public int vkFormat() { return vkFormat; }
+        public long totalDataSize() { return totalDataSize; }
+        public MemorySegment dataPtr() { return dataPtr; }
+        public long[] mipOffsets() { return mipOffsets; }
+        public boolean transcodedFromUastc() { return transcodedFromUastc; }
+        public String resolvedRole() { return resolvedRole; }
+        public String resolvedTarget() { return resolvedTarget; }
+
+        public long mipByteSize(int mip) {
+            if (mip < 0 || mip >= mipOffsets.length) return 0L;
+            long start = mipOffsets[mip];
+            long end = (mip + 1 < mipOffsets.length) ? mipOffsets[mip + 1] : totalDataSize;
+            return Math.max(0L, end - start);
+        }
+
+        @Override
+        public void close() {
+            if (!closed && ktxTex != null && !ktxTex.equals(MemorySegment.NULL)) {
+                closed = true;
+                KTX.ktxTexture2_Destroy(ktxTex);
+            }
+        }
+    }
+
+    private Ktx2TextureLoader() {}
+
+    /**
+     * Loads a KTX2 byte payload through libktx, inspects {@code JZ_TEXTURE_ROLE} and {@code JZ_TARGET_FORMAT}
+     * metadata, transcodes UASTC payloads to BC6H (Environment) or BC7 (Block/Entity/Item), and returns
+     * GPU-ready compressed mipmap data.
+     */
+    public static LoadedKtx2 load(byte[] ktx2Bytes, TextureCategory defaultCategory, boolean srgbColor, Arena arena) {
+        if (ktx2Bytes == null || ktx2Bytes.length < 80) {
+            return null;
+        }
+        KtxLoader.ensureLoaded();
+
+        // Parse JingZero metadata (JZ_TEXTURE_ROLE, JZ_TARGET_FORMAT) from KVD section
+        VulkanPbrMaterialManager.Ktx2TextureHeader meta;
+        try {
+            meta = VulkanPbrMaterialManager.parseKtx2Header(ktx2Bytes);
+        } catch (Throwable t) {
+            LOGGER.error("[Ktx2TextureLoader] Invalid KTX2 header: {}", t.getMessage());
+            return null;
+        }
+
+        String metaRole = (meta.textureRole() != null && !"UNKNOWN".equalsIgnoreCase(meta.textureRole()))
+                ? meta.textureRole().toUpperCase(Locale.ROOT)
+                : defaultCategory.name();
+        String metaTarget = (meta.targetFormatName() != null)
+                ? meta.targetFormatName().toUpperCase(Locale.ROOT)
+                : "";
+
+        boolean wantBc6h = isEnvironmentOrBc6h(metaRole, metaTarget, defaultCategory);
+        boolean wantSrgb = srgbColor || metaTarget.contains("SRGB");
+        String targetLabel = wantBc6h
+                ? "BC6H"
+                : (wantSrgb ? "BC7_SRGB" : "BC7_UNORM");
+
+        MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length, 16L);
+        MemorySegment.copy(MemorySegment.ofArray(ktx2Bytes), 0L, nativeBytes, 0L, ktx2Bytes.length);
+
+        MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
+        int createRes = KTX.ktxTexture2_CreateFromMemory(
+                nativeBytes,
+                ktx2Bytes.length,
+                1 /* KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT */,
+                pTex
+        );
+        if (createRes != 0) {
+            LOGGER.error("[Ktx2TextureLoader] ktxTexture2_CreateFromMemory failed: res={}", createRes);
+            return null;
+        }
+
+        MemorySegment ktxTex = ktxTexture2.reinterpret(pTex.get(ValueLayout.ADDRESS, 0), arena, null);
+        boolean transcoded = false;
+        try {
+            if (KTX.ktxTexture2_NeedsTranscoding(ktxTex)) {
+                int transcodeRes;
+                if (wantBc6h) {
+                    // Attempt UASTC HDR -> BC6H first (supported in BasisU 1.50+ / libktx HDR builds)
+                    transcodeRes = KTX.ktxTexture2_TranscodeBasis(ktxTex, KTX_TTF_BC6HU, 0);
+                    if (transcodeRes != 0) {
+                        // Current libktx 4.4.2 BasisU transcoder supports UASTC LDR -> BC7; fall back safely
+                        LOGGER.debug("[Ktx2TextureLoader] UASTC->BC6H returned {} (libktx 4.4.2 LDR UASTC), transcoding to BC7_RGBA.", transcodeRes);
+                        transcodeRes = KTX.ktxTexture2_TranscodeBasis(
+                                ktxTex,
+                                KTX.KTX_TTF_BC7_RGBA(),
+                                KTX.KTX_TF_HIGH_QUALITY()
+                        );
+                    }
+                } else {
+                    // Block / Entity / Item UASTC -> BC7
+                    transcodeRes = KTX.ktxTexture2_TranscodeBasis(
+                            ktxTex,
+                            KTX.KTX_TTF_BC7_RGBA(),
+                            KTX.KTX_TF_HIGH_QUALITY()
+                    );
+                }
+
+                if (transcodeRes != 0) {
+                    LOGGER.error("[Ktx2TextureLoader] UASTC transcode failed (role={}, target={}, res={})",
+                            metaRole, targetLabel, transcodeRes);
+                    KTX.ktxTexture2_Destroy(ktxTex);
+                    return null;
+                }
+                transcoded = true;
+            }
+
+            int width = ktxTexture2.baseWidth(ktxTex);
+            int height = ktxTexture2.baseHeight(ktxTex);
+            int levels = Math.max(1, ktxTexture2.numLevels(ktxTex));
+            int vkFormat = ktxTexture2.vkFormat(ktxTex);
+
+            // Normalize Vulkan format according to metadata & color space policy
+            if (vkFormat == 0) {
+                vkFormat = wantBc6h
+                        ? VK_FORMAT_BC6H_UFLOAT_BLOCK
+                        : (wantSrgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK);
+            } else if (!wantBc6h && (vkFormat == VK_FORMAT_BC7_UNORM_BLOCK || vkFormat == VK_FORMAT_BC7_SRGB_BLOCK)) {
+                vkFormat = wantSrgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+            }
+
+            long totalDataSize = ktxTexture2.dataSize(ktxTex);
+            MemorySegment dataPtr = ktxTexture2.pData(ktxTex).reinterpret(totalDataSize);
+
+            long[] mipOffsets = new long[levels];
+            MemorySegment pOffset = arena.allocate(ValueLayout.JAVA_LONG);
+            for (int m = 0; m < levels; m++) {
+                KTX.ktxTexture2_GetImageOffset(ktxTex, m, 0, 0, pOffset);
+                mipOffsets[m] = pOffset.get(ValueLayout.JAVA_LONG, 0);
+            }
+
+            String finalTargetLabel = switch (vkFormat) {
+                case VK_FORMAT_BC6H_UFLOAT_BLOCK -> "BC6H_UFLOAT";
+                case VK_FORMAT_BC6H_SFLOAT_BLOCK -> "BC6H_SFLOAT";
+                case VK_FORMAT_BC7_SRGB_BLOCK    -> "BC7_SRGB";
+                case VK_FORMAT_BC7_UNORM_BLOCK   -> "BC7_UNORM";
+                default -> targetLabel;
+            };
+
+            return new LoadedKtx2(
+                    ktxTex, width, height, levels, vkFormat,
+                    totalDataSize, dataPtr, mipOffsets,
+                    transcoded, metaRole, finalTargetLabel
+            );
+        } catch (Throwable t) {
+            KTX.ktxTexture2_Destroy(ktxTex);
+            LOGGER.error("[Ktx2TextureLoader] Failed decoding KTX2 (role={}): {}", metaRole, t.getMessage());
+            return null;
+        }
+    }
+
+    private static boolean isEnvironmentOrBc6h(String role, String targetFmt, TextureCategory fallback) {
+        if (targetFmt.contains("BC6H")) return true;
+        if (targetFmt.contains("BC7")) return false;
+        if (role.contains("ENV") || role.contains("SKY") || role.contains("HDR") || role.contains("MOON")) {
+            return true;
+        }
+        if (role.contains("BLOCK") || role.contains("ENTITY") || role.contains("ITEM")
+                || role.contains("DIFFUSE") || role.contains("NORMAL")
+                || role.contains("AO") || role.contains("EDGE") || role.contains("RHGSBM")) {
+            return false;
+        }
+        return fallback == TextureCategory.ENVIRONMENT;
+    }
+}

@@ -386,14 +386,20 @@ class AutoWorkersPlugin implements Plugin<Project> {
         def isHybrid = false
         def pCores = 0
         def eCores = 0
+        def lpeCores = 0
+        def l3CacheMb = 0
+        def hasBllc = false
 
-        // Try native API first via PowerShell P/Invoke (x64 only — ARM64 Windows doesn't have hybrid)
+        // Try native API first via PowerShell P/Invoke (supports 2-tier Arrow/Raptor Lake & 3-tier Nova Lake P+E+LP-E + bLLC!)
         if (!isArm) {
             def nativeResult = detectWindowsHybridNative()
             if (nativeResult) {
                 isHybrid = nativeResult.isHybrid
                 pCores = nativeResult.pCores
                 eCores = nativeResult.eCores
+                lpeCores = nativeResult.lpeCores ?: 0
+                l3CacheMb = nativeResult.l3CacheMb ?: 0
+                hasBllc = nativeResult.hasBllc ?: false
             } else {
                 // Fallback: CPU name pattern matching (for older Windows or API failures)
                 // IMPORTANT: Use Locale.ROOT to avoid Turkish locale issues (I -> ı)
@@ -403,15 +409,21 @@ class AutoWorkersPlugin implements Plugin<Project> {
                     if (isIntel) {
                         isHybrid = nameLower.contains('ultra') ||
                                    nameLower.contains('raptor') ||
-                                   nameLower.contains('meteor')
+                                   nameLower.contains('meteor') ||
+                                   nameLower.contains('nova') ||
+                                   nameLower.contains('panther')
                     }
                 }
                 if (isHybrid) {
-                    // Estimate P/E split based on known configurations
+                    // Estimate P/E/LP-E split based on known configurations
                     if (cores == 14) {
                         pCores = 6; eCores = 8  // Ultra 5 245K
                     } else if (cores == 20) {
                         pCores = 8; eCores = 12  // Ultra 7/9
+                    } else if (cores == 52) {
+                        pCores = 16; eCores = 32; lpeCores = 4  // Nova Lake-S flagship (16P + 32E + 4 LP-E)
+                    } else if (cores == 28) {
+                        pCores = 8; eCores = 16; lpeCores = 4   // Nova Lake-S mid (8P + 16E + 4 LP-E)
                     } else if (cores == 16) {
                         pCores = 6; eCores = 10  // Raptor Lake
                     } else {
@@ -422,11 +434,16 @@ class AutoWorkersPlugin implements Plugin<Project> {
             }
         }
 
-        def workerCount = cores // Physical cores for compilation
+        def workerCount = (lpeCores > 0 && (pCores + eCores) > 0) ? (pCores + eCores) : cores // Exclude LP-E SoC island from heavy compile workers
         def topology
 
         if (isHybrid && pCores > 0 && eCores > 0) {
-            topology = "Hybrid ${isSmt ? 'SMT' : 'non-SMT'}: ${pCores}P + ${eCores}E = ${workerCount} physical cores (CPU: ${cpuName})"
+            def cacheTag = (l3CacheMb > 0) ? ", L3=${l3CacheMb}MB${hasBllc ? ' [bLLC]' : ''}" : ""
+            if (lpeCores > 0) {
+                topology = "Tri-Hybrid ${isSmt ? 'SMT' : 'non-SMT'}: ${pCores}P + ${eCores}E + ${lpeCores}LP-E = ${cores} physical cores (compile pool=${workerCount}${cacheTag}, CPU: ${cpuName})"
+            } else {
+                topology = "Hybrid ${isSmt ? 'SMT' : 'non-SMT'}: ${pCores}P + ${eCores}E = ${workerCount} physical cores${cacheTag} (CPU: ${cpuName})"
+            }
             return new TopologyResult(workerCount: workerCount, topology: topology, pCores: pCores, eCores: eCores, isHybrid: true)
         } else {
             // Homogeneous CPU: Intel non-hybrid, AMD Ryzen/EPYC/Threadripper, Windows on ARM, or unknown
@@ -493,153 +510,91 @@ class AutoWorkersPlugin implements Plugin<Project> {
      */
     private def detectWindowsHybridNative() {
         try {
-            // PowerShell script that uses P/Invoke to call GetLogicalProcessorInformationEx
-            // and counts REAL (P-core) vs EFFICIENCY (E-core) processor groups
+            // Exact Windows SDK 10.0.26100.0 winnt.h SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX offsets:
+            //   Relationship (int32 @ +0), Size (int32 @ +4)
+            //   RelationProcessorCore (0): Flags (byte @ +8), EfficiencyClass (byte @ +9)
+            //   RelationCache (2): Level (byte @ +8), CacheSize (uint32 @ +12)
             def script = '''
                 Add-Type -TypeDefinition @"
                 using System;
+                using System.Collections.Generic;
                 using System.Runtime.InteropServices;
 
-                public enum LOGICAL_PROCESSOR_RELATIONSHIP : int {
-                    ProcessorCore = 0,
-                    NumNode = 1,
-                    Cache = 2,
-                    Group = 3,
-                    ProcessorModule = 4,
-                    ProcessorDie = 5,
-                    NUMANode = 6,
-                    GroupSet = 7,
-                    ProcessorDieSet = 8,
-                    ProcessorPackage = 9,
-                    ProcessorFlexPriority = 10,
-                    ProcessorGroupAffinity = 11
-                }
-
-                public enum PROCESSOR_CORE_TYPE : int {
-                    Standard = 0,
-                    Efficient = 1,
-                    Preferred = 2,
-                    NoPerformancePolicy = 3
-                }
-
-                [StructLayout(LayoutKind.Sequential)]
-                public struct SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX {
-                    public LOGICAL_PROCESSOR_RELATIONSHIP Relationship;
-                    public byte Size;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=3)]
-                    public byte[] Reserved;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=1)]
-                    public byte[] Data;
-                }
-
-                [StructLayout(LayoutKind.Sequential)]
-                public struct GROUP_AFFINITY {
-                    public IntPtr Mask;
-                    public ushort Group;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=3)]
-                    public ushort[] Reserved;
-                }
-
-                [StructLayout(LayoutKind.Sequential)]
-                public struct PROCESSOR_GROUP_INFO {
-                    public GROUP_AFFINITY GroupMask;
-                    public ushort Group;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=3)]
-                    public ushort[] Reserved;
-                    public byte ActiveGroupCount;
-                    public byte MaximumGroupCount;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=8)]
-                    public byte[] Reserved2;
-                }
-
-                [StructLayout(LayoutKind.Sequential)]
-                public struct PROCESSORCORE {
-                    public byte Flags;
-                    public PROCESSOR_CORE_TYPE CoreType;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=6)]
-                    public byte[] Reserved;
-                }
-
-                [StructLayout(LayoutKind.Sequential)]
-                public struct PROCESSOR_RELATIONSHIP {
-                    public byte Flags;
-                    public byte EfficiencyClass;
-                    public byte Reserved1;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=23)]
-                    public byte[] Reserved2;
-                    public ushort ProcessorCount;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=2)]
-                    public ushort[] Reserved3;
-                    [MarshalAs(UnmanagedType.ByValArray, SizeConst=2080)]
-                    public PROCESSORCORE[] Processor;
-                }
-
-                public class NativeMethods {
+                public class JzTopologyProbe {
                     [DllImport("kernel32.dll", SetLastError = true)]
-                    [return: MarshalAs(UnmanagedType.Bool)]
-                    public static extern bool GetLogicalProcessorInformationEx(
-                        LOGICAL_PROCESSOR_RELATIONSHIP RelationshipType,
-                        IntPtr Buffer,
-                        ref uint BufferLength);
+                    private static extern bool GetLogicalProcessorInformationEx(int rel, IntPtr buf, ref uint len);
 
-                    [DllImport("kernel32.dll")]
-                    public static extern IntPtr GetProcessAffinityMask(IntPtr hProcess, IntPtr processAffinityMask, IntPtr systemAffinityMask);
-                }
-                "@
+                    private static byte[] Query(int rel) {
+                        uint len = 0;
+                        GetLogicalProcessorInformationEx(rel, IntPtr.Zero, ref len);
+                        if (len == 0) return null;
+                        IntPtr ptr = Marshal.AllocHGlobal((int)len);
+                        try {
+                            if (!GetLogicalProcessorInformationEx(rel, ptr, ref len)) return null;
+                            byte[] data = new byte[len];
+                            Marshal.Copy(ptr, data, 0, (int)len);
+                            return data;
+                        } finally {
+                            Marshal.FreeHGlobal(ptr);
+                        }
+                    }
 
-                $pCores = 0
-                $eCores = 0
-                $bufferLength = 0
-
-                # First call to get required buffer size
-                [bool]$result = [NativeMethods]::GetLogicalProcessorInformationEx(
-                    [LOGICAL_PROCESSOR_RELATIONSHIP]::ProcessorCore,
-                    [IntPtr]::Zero,
-                    [ref]$bufferLength)
-
-                if ($bufferLength -eq 0) { return }
-
-                $buffer = [System.Runtime.InteropServices.Marshal]::AllocHGlobal($bufferLength)
-                try {
-                    $result = [NativeMethods]::GetLogicalProcessorInformationEx(
-                        [LOGICAL_PROCESSOR_RELATIONSHIP]::ProcessorCore,
-                        $buffer,
-                        [ref]$bufferLength)
-
-                    if (-not $result) { return }
-
-                    # Parse the linked list of SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX structures
-                    $offset = 0
-                    while ($offset -lt $bufferLength) {
-                        $relationship = [System.Runtime.InteropServices.Marshal]::ReadByte($buffer.Add($offset))
-                        $size = [System.Runtime.InteropServices.Marshal]::ReadByte($buffer.Add($offset + 1))
-
-                        if ($relationship -eq 0) { # ProcessorCore
-                            $processorCountOffset = $offset + 4 + 24 # Data offset + ProcessorCount field
-                            $processorCount = [System.Runtime.InteropServices.Marshal]::ReadInt16($buffer.Add($processorCountOffset))
-                            $processorArrayOffset = $processorCountOffset + 2 + 2 # Skip Reserved3
-
-                            for ($i = 0; $i -lt $processorCount; $i++) {
-                                $coreOffset = $processorArrayOffset + ($i * 8) # PROCESSORCORE size = 8
-                                $coreType = [System.Runtime.InteropServices.Marshal]::ReadByte($coreOffset.Add(1)) # CoreType field at offset 1
-
-                                if ($coreType -eq 1) { # Efficient
-                                    $eCores++
-                                } else { # Standard or Preferred
-                                    $pCores++
-                                }
+                    public static string Probe() {
+                        byte[] coreBuf = Query(0); // RelationProcessorCore
+                        if (coreBuf == null) return "";
+                        var effList = new List<int>();
+                        var effSet = new SortedSet<int>();
+                        int off = 0;
+                        while (off + 12 <= coreBuf.Length) {
+                            int rel = BitConverter.ToInt32(coreBuf, off);
+                            int sz = BitConverter.ToInt32(coreBuf, off + 4);
+                            if (sz <= 0 || off + sz > coreBuf.Length) break;
+                            if (rel == 0) {
+                                int eff = coreBuf[off + 9];
+                                effList.Add(eff);
+                                effSet.Add(eff);
+                            }
+                            off += sz;
+                        }
+                        if (effSet.Count < 2) return "";
+                        var classes = new List<int>(effSet);
+                        int high = classes[classes.Count - 1];
+                        int low = classes[0];
+                        int p = 0, e = 0, lpe = 0;
+                        foreach (int eff in effList) {
+                            if (classes.Count >= 3) {
+                                if (eff == high) p++;
+                                else if (eff == low) lpe++;
+                                else e++;
+                            } else {
+                                if (eff == high) p++;
+                                else e++;
                             }
                         }
 
-                        $offset += [Math]::Max($size, 4)
+                        long totalL3 = 0, maxL3 = 0;
+                        byte[] cacheBuf = Query(2); // RelationCache
+                        if (cacheBuf != null) {
+                            off = 0;
+                            while (off + 16 <= cacheBuf.Length) {
+                                int rel = BitConverter.ToInt32(cacheBuf, off);
+                                int sz = BitConverter.ToInt32(cacheBuf, off + 4);
+                                if (sz <= 0 || off + sz > cacheBuf.Length) break;
+                                if (rel == 2 && cacheBuf[off + 8] == 3) {
+                                    uint csz = BitConverter.ToUInt32(cacheBuf, off + 12);
+                                    totalL3 += csz;
+                                    if (csz > maxL3) maxL3 = csz;
+                                }
+                                off += sz;
+                            }
+                        }
+                        int l3Mb = (int)(totalL3 / (1024L * 1024L));
+                        int bllc = (maxL3 >= 96L * 1024L * 1024L) ? 1 : 0;
+                        return "HYBRID:" + p + ":" + e + ":" + lpe + ":" + l3Mb + ":" + bllc;
                     }
-
-                    if ($pCores -gt 0 -and $eCores -gt 0) {
-                        Write-Output "HYBRID:$pCores:$eCores"
-                    }
-                } finally {
-                    [System.Runtime.InteropServices.Marshal]::FreeHGlobal($buffer)
                 }
+"@
+                [JzTopologyProbe]::Probe()
             '''
 
             def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command', script].execute()
@@ -649,16 +604,19 @@ class AutoWorkersPlugin implements Plugin<Project> {
 
             if (output.startsWith('HYBRID:')) {
                 def parts = output.substring(7).split(':')
-                if (parts.length == 2) {
+                if (parts.length >= 2) {
                     def p = parts[0].trim() as int
                     def e = parts[1].trim() as int
+                    def lpe = (parts.length >= 3) ? (parts[2].trim() as int) : 0
+                    def l3Mb = (parts.length >= 4) ? (parts[3].trim() as int) : 0
+                    def bllc = (parts.length >= 5) ? ((parts[4].trim() as int) == 1) : false
                     if (p > 0 && e > 0) {
-                        return [isHybrid: true, pCores: p, eCores: e]
+                        return [isHybrid: true, pCores: p, eCores: e, lpeCores: lpe, l3CacheMb: l3Mb, hasBllc: bllc]
                     }
                 }
             }
         } catch (Exception e) {
-            // API not available (Windows < 11 22H2) or P/Invoke failed — fallback to pattern matching
+            // API not available or P/Invoke failed — fallback to pattern matching
         }
 
         return null

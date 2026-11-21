@@ -165,11 +165,12 @@ public class JingZero {
             LOGGER.warn("[JingZero] Intel XeSS runtime unavailable: {}", t.getMessage());
         }
 
-        // 8. Boot VKL-Vulkan-MKL Terrain & World Engine
+        // 8. Boot VKL-Vulkan-MKL Terrain & 3-Library World Engine (oneMKL + oneTBB + Embree 4)
         try {
+            net.chiretallyn.jing_zero.world.WorldEngineCoordinator.init();
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().init();
         } catch (Throwable t) {
-            LOGGER.error("[JingZero] Failed booting TerrainRenderEngine:", t);
+            LOGGER.error("[JingZero] Failed booting World / TerrainRenderEngine:", t);
         }
     }
 

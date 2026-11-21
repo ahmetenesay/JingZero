@@ -32,28 +32,65 @@ public final class VulkanDrawBridge {
         return INSTANCE;
     }
 
-    public static final long VERTEX_BUFFER_CAPACITY = 16L * 1024L * 1024L; // 16 MB
-    public static final long INDEX_BUFFER_CAPACITY = 8L * 1024L * 1024L;   // 8 MB
+    public static final long VERTEX_BUFFER_CAPACITY = 128L * 1024L * 1024L; // 128 MB per frame slot (256 MB total double-buffered)
+    public static final long INDEX_BUFFER_CAPACITY  = 32L * 1024L * 1024L;  // 32 MB per frame slot (64 MB total double-buffered)
+    private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private static final Matrix4f VK_Z_REMAP = new Matrix4f().translate(0.0f, 0.0f, 0.5f).scale(1.0f, 1.0f, 0.5f);
 
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment physicalDevice = MemorySegment.NULL;
 
-    // Host-visible mapped streaming buffers
-    private MemorySegment vertexBuffer = MemorySegment.NULL;
-    private MemorySegment vertexMemory = MemorySegment.NULL;
-    private MemorySegment mappedVertices = MemorySegment.NULL;
+    // Double-buffered host/ReBAR mapped streaming slots
+    private final net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[] vertexCarriers =
+            new net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
+    private final net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[] indexCarriers =
+            new net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
+    private final MemorySegment[] slotMappedVertices = new MemorySegment[FRAME_SLOTS];
+    private final MemorySegment[] slotMappedIndices = new MemorySegment[FRAME_SLOTS];
+    private final long[] slotRebarBytes = new long[FRAME_SLOTS];
+    private final boolean[] slotUsedRebar = new boolean[FRAME_SLOTS];
+    private int activeSlot = 0;
 
+    // Active aliases for current frame slot
+    private MemorySegment vertexBuffer = MemorySegment.NULL;
+    private MemorySegment mappedVertices = MemorySegment.NULL;
     private MemorySegment indexBuffer = MemorySegment.NULL;
-    private MemorySegment indexMemory = MemorySegment.NULL;
     private MemorySegment mappedIndices = MemorySegment.NULL;
 
     private long currentVertexOffset = 0L; // count of vertices
     private long currentIndexOffset = 0L;  // count of 32-bit indices
 
+    // Live Blaze3D pipeline state synchronized via GlStateManagerMixin
+    private volatile boolean stateBlendEnabled = true;
+    private volatile boolean stateAdditiveBlend = false;
+    private volatile boolean stateDepthTest = false;
+    private volatile boolean stateDepthWrite = false;
+    private volatile int stateDepthCompareOp = 3; // VK_COMPARE_OP_LESS_OR_EQUAL
+    private final long startTimeNanos = System.nanoTime();
+
     private final List<DrawBatch> recordedBatches = new ArrayList<>();
     private final float[] tempMvp = new float[16];
+    private final Matrix4f tempZRemappedMvp = new Matrix4f();
+    private int overflowSkipCount = 0;
+    private volatile boolean recordingVertexBuffer = false;
 
-    public record DrawBatch(int firstIndex, int indexCount, int vertexOffset, float[] mvp, int textureId) {}
+    public void setRecordingVertexBuffer(boolean recording) {
+        this.recordingVertexBuffer = recording;
+    }
+
+    public record DrawBatch(
+            int firstIndex,
+            int indexCount,
+            int vertexOffset,
+            float[] mvp,
+            float[] colorModulator,
+            int textureId,
+            int pipelineStateKey,
+            int shaderMode,
+            float alphaCutout,
+            boolean isDepthClear,
+            boolean isVertexBufferBatch
+    ) {}
 
     private VulkanDrawBridge() {}
 
@@ -62,106 +99,139 @@ public final class VulkanDrawBridge {
         this.physicalDevice = physicalDevice;
 
         allocateBuffers();
-        LOGGER.info("[VulkanDrawBridge] Initialized dynamic streaming buffers (16MB VBO, 8MB IBO).");
+        int rebarCount = 0;
+        for (boolean r : slotUsedRebar) if (r) rebarCount++;
+        LOGGER.info("[VulkanDrawBridge] Initialized {}x double-buffered streaming slots ({}MB VBO, {}MB IBO/slot, rebarSlots={}/{}).",
+                FRAME_SLOTS, VERTEX_BUFFER_CAPACITY / (1024L * 1024L), INDEX_BUFFER_CAPACITY / (1024L * 1024L),
+                rebarCount, FRAME_SLOTS);
+    }
+
+    public void setBlendEnabled(boolean enabled) {
+        this.stateBlendEnabled = enabled;
+        if (!enabled) {
+            this.stateAdditiveBlend = false;
+        }
+    }
+
+    public void setBlendFactors(int srcFactor, int dstFactor) {
+        // GL_ONE = 1 triggers additive blending only when dstFactor == 1 and srcFactor is ONE (1) or SRC_ALPHA (770)
+        this.stateAdditiveBlend = (dstFactor == 1 && (srcFactor == 1 || srcFactor == 770));
+    }
+
+    public void setDepthTestEnabled(boolean enabled) {
+        this.stateDepthTest = enabled;
+    }
+
+    public void setDepthWriteEnabled(boolean enabled) {
+        this.stateDepthWrite = enabled;
+    }
+
+    public void setDepthFunc(int glDepthFunc) {
+        this.stateDepthCompareOp = switch (glDepthFunc) {
+            case 512 /* GL_NEVER */    -> 0;
+            case 513 /* GL_LESS */     -> 1;
+            case 514 /* GL_EQUAL */    -> 2;
+            case 515 /* GL_LEQUAL */   -> 3;
+            case 516 /* GL_GREATER */  -> 4;
+            case 517 /* GL_NOTEQUAL */ -> 5;
+            case 518 /* GL_GEQUAL */   -> 6;
+            case 519 /* GL_ALWAYS */   -> 7;
+            default -> 3;
+        };
+    }
+
+    public synchronized void recordClearMask(int glMask) {
+        if ((glMask & 0x0100 /* GL_DEPTH_BUFFER_BIT */) != 0 && !recordedBatches.isEmpty()) {
+            recordedBatches.add(new DrawBatch(0, 0, 0, null, null, 0, 0, 0, 0f, true, false));
+        }
+    }
+
+    private void recordBatchInternal(int firstIndex, int indexCount, Matrix4f mvp, int effectiveTexId) {
+        float[] mvpFloats = new float[16];
+        VK_Z_REMAP.mul(mvp, tempZRemappedMvp);
+        tempZRemappedMvp.get(mvpFloats);
+
+        float[] colorMod = {1.0f, 1.0f, 1.0f, 1.0f};
+        try {
+            float[] sc = com.mojang.blaze3d.systems.RenderSystem.getShaderColor();
+            if (sc != null && sc.length >= 4) {
+                colorMod[0] = sc[0];
+                colorMod[1] = sc[1];
+                colorMod[2] = sc[2];
+                colorMod[3] = sc[3];
+            }
+        } catch (Throwable ignored) {}
+
+        int blendMode;
+        if (!stateBlendEnabled) {
+            blendMode = VulkanGraphicsPipeline.BLEND_NONE;
+        } else if (stateAdditiveBlend) {
+            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+        } else {
+            blendMode = VulkanGraphicsPipeline.BLEND_ALPHA;
+        }
+
+        int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
+                .getInstance().resolveShaderMode(effectiveTexId);
+
+        float alphaCutout;
+        if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {
+            alphaCutout = 0.002f;
+        } else if (!stateBlendEnabled && stateDepthWrite) {
+            // Cutout blocks (leaves/grass/crops) drawn opaque with depth write use 0.5 cutout threshold
+            alphaCutout = 0.5f;
+        } else {
+            alphaCutout = 0.004f;
+        }
+
+        int stateKey = VulkanGraphicsPipeline.makeStateKey(
+                blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp
+        );
+        recordedBatches.add(new DrawBatch(
+                firstIndex, indexCount, 0, mvpFloats, colorMod, effectiveTexId,
+                stateKey, shaderMode, alphaCutout, false, recordingVertexBuffer
+        ));
+    }
+
+    private void selectSlot(int slot) {
+        this.activeSlot = Math.floorMod(slot, FRAME_SLOTS);
+        var vc = vertexCarriers[this.activeSlot];
+        var ic = indexCarriers[this.activeSlot];
+        this.vertexBuffer = (vc != null) ? vc.buffer() : MemorySegment.NULL;
+        this.mappedVertices = (slotMappedVertices[this.activeSlot] != null) ? slotMappedVertices[this.activeSlot] : MemorySegment.NULL;
+        this.indexBuffer = (ic != null) ? ic.buffer() : MemorySegment.NULL;
+        this.mappedIndices = (slotMappedIndices[this.activeSlot] != null) ? slotMappedIndices[this.activeSlot] : MemorySegment.NULL;
+    }
+
+    private MemorySegment mapCarrier(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier carrier,
+                                     long sizeBytes, Arena arena) {
+        MemorySegment pData = arena.allocate(Vulkan.C_POINTER);
+        int res = VulkanFastCmd.mapMemory(device.address(), carrier.memory().address(), 0L, sizeBytes, 0, pData.address());
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkMapMemory failed in VulkanDrawBridge: " + res);
+        }
+        return MemorySegment.ofAddress(pData.get(ValueLayout.JAVA_LONG, 0)).reinterpret(sizeBytes);
     }
 
     private void allocateBuffers() {
         destroyBuffers();
 
+        VulkanContext ctx = VulkanContext.getInstance();
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+            for (int s = 0; s < FRAME_SLOTS; s++) {
+                var vboAlloc = ctx.allocateStreamingBuffer(VERTEX_BUFFER_CAPACITY, 128 /* VK_BUFFER_USAGE_VERTEX_BUFFER_BIT */);
+                vertexCarriers[s] = vboAlloc.carrier();
+                slotMappedVertices[s] = mapCarrier(vboAlloc.carrier(), VERTEX_BUFFER_CAPACITY, arena);
 
-            // 1. Allocate Vertex Buffer (USAGE: VERTEX_BUFFER_BIT = 128)
-            long vboSize = VERTEX_BUFFER_CAPACITY;
-            MemorySegment vboInfo = VkBufferCreateInfo.allocate(arena);
-            VkBufferCreateInfo.sType(vboInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
-            VkBufferCreateInfo.pNext(vboInfo, MemorySegment.NULL);
-            VkBufferCreateInfo.flags(vboInfo, 0);
-            VkBufferCreateInfo.size(vboInfo, vboSize);
-            VkBufferCreateInfo.usage(vboInfo, 128 /* VK_BUFFER_USAGE_VERTEX_BUFFER_BIT */);
-            VkBufferCreateInfo.sharingMode(vboInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
+                var iboAlloc = ctx.allocateStreamingBuffer(INDEX_BUFFER_CAPACITY, 64 /* VK_BUFFER_USAGE_INDEX_BUFFER_BIT */);
+                indexCarriers[s] = iboAlloc.carrier();
+                slotMappedIndices[s] = mapCarrier(iboAlloc.carrier(), INDEX_BUFFER_CAPACITY, arena);
 
-            MemorySegment pVbo = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateBuffer(device, vboInfo, vkAlloc, pVbo);
-            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkCreateBuffer VBO failed: " + res);
-            this.vertexBuffer = MemorySegment.ofAddress(pVbo.get(ValueLayout.JAVA_LONG, 0));
-
-            MemorySegment vboReqs = VkMemoryRequirements.allocate(arena);
-            Vulkan.vkGetBufferMemoryRequirements(device, this.vertexBuffer, vboReqs);
-            int vboMemType = findMemoryType(VkMemoryRequirements.memoryTypeBits(vboReqs), 2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */);
-
-            MemorySegment vboAllocInfo = VkMemoryAllocateInfo.allocate(arena);
-            VkMemoryAllocateInfo.sType(vboAllocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
-            VkMemoryAllocateInfo.pNext(vboAllocInfo, MemorySegment.NULL);
-            VkMemoryAllocateInfo.allocationSize(vboAllocInfo, VkMemoryRequirements.size(vboReqs));
-            VkMemoryAllocateInfo.memoryTypeIndex(vboAllocInfo, vboMemType);
-
-            MemorySegment pVboMem = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkAllocateMemory(device, vboAllocInfo, vkAlloc, pVboMem);
-            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkAllocateMemory VBO failed: " + res);
-            this.vertexMemory = MemorySegment.ofAddress(pVboMem.get(ValueLayout.JAVA_LONG, 0));
-            Vulkan.vkBindBufferMemory(device, this.vertexBuffer, this.vertexMemory, 0L);
-
-            MemorySegment pVboData = arena.allocate(Vulkan.C_POINTER);
-            Vulkan.vkMapMemory(device, this.vertexMemory, 0L, vboSize, 0, pVboData);
-            this.mappedVertices = MemorySegment.ofAddress(pVboData.get(ValueLayout.JAVA_LONG, 0)).reinterpret(vboSize);
-
-            // 2. Allocate Index Buffer (USAGE: INDEX_BUFFER_BIT = 64)
-            long iboSize = INDEX_BUFFER_CAPACITY;
-            MemorySegment iboInfo = VkBufferCreateInfo.allocate(arena);
-            VkBufferCreateInfo.sType(iboInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
-            VkBufferCreateInfo.pNext(iboInfo, MemorySegment.NULL);
-            VkBufferCreateInfo.flags(iboInfo, 0);
-            VkBufferCreateInfo.size(iboInfo, iboSize);
-            VkBufferCreateInfo.usage(iboInfo, 64 /* VK_BUFFER_USAGE_INDEX_BUFFER_BIT */);
-            VkBufferCreateInfo.sharingMode(iboInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
-
-            MemorySegment pIbo = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkCreateBuffer(device, iboInfo, vkAlloc, pIbo);
-            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkCreateBuffer IBO failed: " + res);
-            this.indexBuffer = MemorySegment.ofAddress(pIbo.get(ValueLayout.JAVA_LONG, 0));
-
-            MemorySegment iboReqs = VkMemoryRequirements.allocate(arena);
-            Vulkan.vkGetBufferMemoryRequirements(device, this.indexBuffer, iboReqs);
-            int iboMemType = findMemoryType(VkMemoryRequirements.memoryTypeBits(iboReqs), 2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */);
-
-            MemorySegment iboAllocInfo = VkMemoryAllocateInfo.allocate(arena);
-            VkMemoryAllocateInfo.sType(iboAllocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
-            VkMemoryAllocateInfo.pNext(iboAllocInfo, MemorySegment.NULL);
-            VkMemoryAllocateInfo.allocationSize(iboAllocInfo, VkMemoryRequirements.size(iboReqs));
-            VkMemoryAllocateInfo.memoryTypeIndex(iboAllocInfo, iboMemType);
-
-            MemorySegment pIboMem = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkAllocateMemory(device, iboAllocInfo, vkAlloc, pIboMem);
-            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkAllocateMemory IBO failed: " + res);
-            this.indexMemory = MemorySegment.ofAddress(pIboMem.get(ValueLayout.JAVA_LONG, 0));
-            Vulkan.vkBindBufferMemory(device, this.indexBuffer, this.indexMemory, 0L);
-
-            MemorySegment pIboData = arena.allocate(Vulkan.C_POINTER);
-            Vulkan.vkMapMemory(device, this.indexMemory, 0L, iboSize, 0, pIboData);
-            this.mappedIndices = MemorySegment.ofAddress(pIboData.get(ValueLayout.JAVA_LONG, 0)).reinterpret(iboSize);
-        }
-    }
-
-    private int findMemoryType(int typeFilter, int properties) {
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
-            Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDevice, memProps);
-
-            int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
-            MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
-
-            for (int i = 0; i < typeCount; i++) {
-                if ((typeFilter & (1 << i)) != 0) {
-                    MemorySegment typeSlice = VkMemoryType.asSlice(memTypes, i);
-                    int flags = VkMemoryType.propertyFlags(typeSlice);
-                    if ((flags & properties) == properties) {
-                        return i;
-                    }
-                }
+                slotRebarBytes[s] = vboAlloc.reservedRebarBytes() + iboAlloc.reservedRebarBytes();
+                slotUsedRebar[s] = vboAlloc.usedRebar() || iboAlloc.usedRebar();
             }
+            selectSlot(0);
         }
-        return -1;
     }
 
     /**
@@ -193,7 +263,9 @@ public final class VulkanDrawBridge {
         // Check buffer capacity
         if ((currentVertexOffset + vertexCount) * 36L > VERTEX_BUFFER_CAPACITY ||
             (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L)) * 4L > INDEX_BUFFER_CAPACITY) {
-            LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered, skipping batch.");
+            if ((++overflowSkipCount & 4095) == 1) {
+                LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered (skipped={}), skipping batch.", overflowSkipCount);
+            }
             return;
         }
 
@@ -267,6 +339,32 @@ public final class VulkanDrawBridge {
                 mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 20L, b);
             }
             finalIndexCount = quadCount * 6;
+        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN && vertexCount >= 3) {
+            // Convert TRIANGLE_FAN (sky dome, sunrise/sunset glow fan) -> TRIANGLE_LIST
+            int triCount = vertexCount - 2;
+            for (int t = 0; t < triCount; t++) {
+                long idxBase = (currentIndexOffset + t * 3L) * 4L;
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex);
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+            }
+            finalIndexCount = triCount * 3;
+        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_STRIP && vertexCount >= 3) {
+            // Convert TRIANGLE_STRIP -> TRIANGLE_LIST preserving winding
+            int triCount = vertexCount - 2;
+            for (int t = 0; t < triCount; t++) {
+                long idxBase = (currentIndexOffset + t * 3L) * 4L;
+                if ((t & 1) == 0) {
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+                } else {
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t + 1);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+                }
+            }
+            finalIndexCount = triCount * 3;
         } else if (indexCount > 0) {
             ByteBuffer idxBuf = renderedBuffer.indexBuffer();
             finalIndexCount = indexCount;
@@ -302,12 +400,75 @@ public final class VulkanDrawBridge {
                 effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
             }
         }
-        float[] mvpFloats = new float[16];
-        mvp.get(mvpFloats);
-        recordedBatches.add(new DrawBatch(batchFirstIndex, finalIndexCount, 0, mvpFloats, effectiveTexId));
+        recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
 
         currentVertexOffset += vertexCount;
         currentIndexOffset += finalIndexCount;
+    }
+
+    /**
+     * Records a pre-baked 36-byte packed vertex mesh (e.g. from VertexBuffer / ChunkRenderDispatcher)
+     * directly into the Vulkan streaming frame buffer with zero re-parsing.
+     *
+     * @param srcVertices  Off-heap MemorySegment containing 36-byte packed vertices (float3 pos, float4 color, float2 uv)
+     * @param vertexCount  Number of vertices
+     * @param srcIndices   Off-heap MemorySegment containing 32-bit indices
+     * @param indexCount   Number of indices
+     * @param mvp          Model-View-Projection matrix for this chunk / batch
+     * @param textureId    Bound OpenGL/Vulkan texture ID
+     */
+    public synchronized void recordRawMesh(MemorySegment srcVertices, int vertexCount,
+                                           MemorySegment srcIndices, int indexCount,
+                                           Matrix4f mvp, int textureId) {
+        if (srcVertices == null || vertexCount <= 0 || srcIndices == null || indexCount <= 0) return;
+        if (device.equals(MemorySegment.NULL) || mappedVertices == null || mappedVertices.equals(MemorySegment.NULL)) {
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                init(ctx.getDevice(), ctx.getPhysicalDeviceInfo().device());
+            } else {
+                return;
+            }
+        }
+
+        long vertBytes = (long) vertexCount * 36L;
+        long idxBytes = (long) indexCount * 4L;
+
+        if ((currentVertexOffset * 36L + vertBytes) > VERTEX_BUFFER_CAPACITY ||
+            (currentIndexOffset * 4L + idxBytes) > INDEX_BUFFER_CAPACITY) {
+            if ((++overflowSkipCount & 4095) == 1) {
+                LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered for raw mesh (skipped={}), skipping.", overflowSkipCount);
+            }
+            return;
+        }
+
+        int baseVertIndex = (int) currentVertexOffset;
+        int batchFirstIndex = (int) currentIndexOffset;
+
+        // 1. Direct copy 36-byte vertices
+        MemorySegment.copy(srcVertices, 0L, mappedVertices, currentVertexOffset * 36L, vertBytes);
+
+        // 2. Adjust and write 32-bit indices
+        long dstIdxBase = currentIndexOffset * 4L;
+        for (int i = 0; i < indexCount; i++) {
+            int originalIdx = srcIndices.get(ValueLayout.JAVA_INT, (long) i * 4L);
+            mappedIndices.set(ValueLayout.JAVA_INT, dstIdxBase + (long) i * 4L, baseVertIndex + originalIdx);
+        }
+
+        // 3. Record Batch
+        int effectiveTexId = textureId;
+        if (effectiveTexId <= 0) {
+            try {
+                effectiveTexId = com.mojang.blaze3d.systems.RenderSystem.getShaderTexture(0);
+            } catch (Throwable ignored) {}
+        }
+        if (effectiveTexId <= 0) {
+            effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+        }
+
+        recordBatchInternal(batchFirstIndex, indexCount, mvp, effectiveTexId);
+
+        currentVertexOffset += vertexCount;
+        currentIndexOffset += indexCount;
     }
 
     /**
@@ -321,7 +482,7 @@ public final class VulkanDrawBridge {
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             try {
-                // 1. Begin Render Pass (Hardware Clear to Cyberpunk Dark Background #0F111A)
+                // 1. Begin Render Pass (Clear Color + D32 Depth = 1.0f)
                 MemorySegment beginInfo = VkRenderPassBeginInfo.allocate(arena);
                 VkRenderPassBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO());
                 VkRenderPassBeginInfo.pNext(beginInfo, MemorySegment.NULL);
@@ -336,17 +497,24 @@ public final class VulkanDrawBridge {
                 VkExtent2D.width(raExtent, width);
                 VkExtent2D.height(raExtent, height);
 
-                MemorySegment clearValue = VkClearValue.allocate(arena);
-                MemorySegment clearColor = VkClearValue.color(clearValue);
+                MemorySegment clearValues = VkClearValue.allocateArray(2, arena);
+                MemorySegment clearColorVal = VkClearValue.asSlice(clearValues, 0);
+                MemorySegment clearColor = VkClearValue.color(clearColorVal);
                 VkClearColorValue.float32(clearColor, 0, 0.058f);
                 VkClearColorValue.float32(clearColor, 1, 0.066f);
                 VkClearColorValue.float32(clearColor, 2, 0.102f);
                 VkClearColorValue.float32(clearColor, 3, 1.0f);
 
-                VkRenderPassBeginInfo.clearValueCount(beginInfo, 1);
-                VkRenderPassBeginInfo.pClearValues(beginInfo, clearValue);
+                MemorySegment clearDepthVal = VkClearValue.asSlice(clearValues, 1);
+                MemorySegment clearDepthStencil = VkClearValue.depthStencil(clearDepthVal);
+                VkClearDepthStencilValue.depth(clearDepthStencil, 1.0f);
+                VkClearDepthStencilValue.stencil(clearDepthStencil, 0);
 
-                Vulkan.vkCmdBeginRenderPass(cmd, beginInfo, 0 /* VK_SUBPASS_CONTENTS_INLINE */);
+                VkRenderPassBeginInfo.clearValueCount(beginInfo, 2);
+                VkRenderPassBeginInfo.pClearValues(beginInfo, clearValues);
+
+                long cmdAddr = cmd.address();
+                VulkanFastCmd.cmdBeginRenderPass(cmdAddr, beginInfo.address(), 0 /* VK_SUBPASS_CONTENTS_INLINE */);
 
                 // 2. Set Dynamic Viewport & Scissor (Negative height flips coordinate space matching Minecraft GL)
                 MemorySegment viewport = VkViewport.allocate(arena);
@@ -356,7 +524,7 @@ public final class VulkanDrawBridge {
                 VkViewport.height(viewport, -(float) height);
                 VkViewport.minDepth(viewport, 0.0f);
                 VkViewport.maxDepth(viewport, 1.0f);
-                Vulkan.vkCmdSetViewport(cmd, 0, 1, viewport);
+                VulkanFastCmd.cmdSetViewport(cmdAddr, 0, 1, viewport.address());
 
                 MemorySegment scissor = VkRect2D.allocate(arena);
                 MemorySegment scOffset = VkRect2D.offset(scissor);
@@ -365,11 +533,30 @@ public final class VulkanDrawBridge {
                 MemorySegment scExtent = VkRect2D.extent(scissor);
                 VkExtent2D.width(scExtent, width);
                 VkExtent2D.height(scExtent, height);
-                Vulkan.vkCmdSetScissor(cmd, 0, 1, scissor);
+                VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, scissor.address());
 
-                // 3. Render Batches
-                if (!recordedBatches.isEmpty()) {
-                    Vulkan.vkCmdBindPipeline(cmd, 0 /* VK_PIPELINE_BIND_POINT_GRAPHICS */, pipe.getPipeline());
+                // Pre-allocate reusable clear-depth attachment structs
+                MemorySegment clearAtt = VkClearAttachment.allocate(arena);
+                VkClearAttachment.aspectMask(clearAtt, 2 /* VK_IMAGE_ASPECT_DEPTH_BIT */);
+                VkClearAttachment.colorAttachment(clearAtt, 0);
+                MemorySegment attClearVal = VkClearAttachment.clearValue(clearAtt);
+                MemorySegment attDepthVal = VkClearValue.depthStencil(attClearVal);
+                VkClearDepthStencilValue.depth(attDepthVal, 1.0f);
+                VkClearDepthStencilValue.stencil(attDepthVal, 0);
+
+                MemorySegment clearRect = VkClearRect.allocate(arena);
+                MemorySegment crRect = VkClearRect.rect(clearRect);
+                VkOffset2D.x(VkRect2D.offset(crRect), 0);
+                VkOffset2D.y(VkRect2D.offset(crRect), 0);
+                VkExtent2D.width(VkRect2D.extent(crRect), width);
+                VkExtent2D.height(VkRect2D.extent(crRect), height);
+                VkClearRect.baseArrayLayer(clearRect, 0);
+                VkClearRect.layerCount(clearRect, 1);
+
+                // 3. Render Batches (Composite Ray-Traced + KTX2 Skybox HDR Buffer first if RT ran this frame)
+                boolean rtActive = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().didRtProduceFrame();
+                if (!recordedBatches.isEmpty() || rtActive) {
+                    MemorySegment currentPipeline = MemorySegment.NULL;
 
                     MemorySegment pBuffers = arena.allocate(ValueLayout.JAVA_LONG);
                     pBuffers.set(ValueLayout.JAVA_LONG, 0, vertexBuffer.address());
@@ -377,26 +564,101 @@ public final class VulkanDrawBridge {
                     MemorySegment pOffsets = arena.allocate(ValueLayout.JAVA_LONG);
                     pOffsets.set(ValueLayout.JAVA_LONG, 0, 0L);
 
-                    Vulkan.vkCmdBindVertexBuffers(cmd, 0, 1, pBuffers, pOffsets);
-                    Vulkan.vkCmdBindIndexBuffer(cmd, indexBuffer, 0L, 1 /* VK_INDEX_TYPE_UINT32 */);
+                    VulkanFastCmd.cmdBindVertexBuffers(cmdAddr, 0, 1, pBuffers.address(), pOffsets.address());
+                    VulkanFastCmd.cmdBindIndexBuffer(cmdAddr, indexBuffer.address(), 0L, 1 /* VK_INDEX_TYPE_UINT32 */);
 
                     net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager texMgr =
                             net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
                     MemorySegment defaultSet = texMgr.getDefaultDescriptorSet();
                     MemorySegment currentBoundSet = MemorySegment.NULL;
+                    MemorySegment pSets = arena.allocate(ValueLayout.JAVA_LONG);
 
-                    // 80 bytes: 16 floats MVP (64 bytes) + hasTexture (4 bytes int) + padding (12 bytes)
-                    MemorySegment pPushValues = arena.allocate(MemoryLayout.sequenceLayout(20, ValueLayout.JAVA_FLOAT));
+                    // 96 bytes = 24 floats (MVP[16] + colorModulator[4] + hasTex, shaderMode, timeSec, alphaCutout)
+                    MemorySegment pPushValues = arena.allocate(MemoryLayout.sequenceLayout(24, ValueLayout.JAVA_FLOAT));
+                    float timeSec = (float) ((System.nanoTime() - startTimeNanos) * 1e-9);
+
+                    if (rtActive && (currentVertexOffset * 36L + 144L) <= VERTEX_BUFFER_CAPACITY
+                            && (currentIndexOffset * 4L + 24L) <= INDEX_BUFFER_CAPACITY) {
+                        int baseV = (int) currentVertexOffset;
+                        int firstI = (int) currentIndexOffset;
+                        // Negative viewport height maps y=-1 to screen bottom & y=+1 to screen top; align V accordingly
+                        float[][] corners = {
+                                {-1f, -1f, 0f, 1f},
+                                { 1f, -1f, 1f, 1f},
+                                { 1f,  1f, 1f, 0f},
+                                {-1f,  1f, 0f, 0f}
+                        };
+                        for (int c = 0; c < 4; c++) {
+                            long vOff = (currentVertexOffset + c) * 36L;
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff, corners[c][0]);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 4L, corners[c][1]);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 8L, 0.5f);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 12L, 1f);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 16L, 1f);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 20L, 1f);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 24L, 1f);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, corners[c][2]);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, corners[c][3]);
+                        }
+                        int[] qIdx = {0, 1, 2, 2, 3, 0};
+                        for (int k = 0; k < 6; k++) {
+                            mappedIndices.set(ValueLayout.JAVA_INT, (currentIndexOffset + k) * 4L, baseV + qIdx[k]);
+                        }
+                        currentVertexOffset += 4;
+                        currentIndexOffset += 6;
+
+                        int compKey = VulkanGraphicsPipeline.makeStateKey(VulkanGraphicsPipeline.BLEND_NONE, false, false, 7);
+                        MemorySegment compPipe = pipe.getOrCreatePipeline(compKey);
+                        VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, compPipe.address());
+                        currentPipeline = compPipe;
+
+                        MemorySegment rtSet = texMgr.getDescriptorSet(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID);
+                        pSets.set(ValueLayout.JAVA_LONG, 0, rtSet.address());
+                        VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, pipe.getPipelineLayout().address(), 0, 1, pSets.address(), 0, 0L);
+                        currentBoundSet = rtSet;
+
+                        float[] id = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+                        for (int i = 0; i < 16; i++) pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, i, id[i]);
+                        for (int i = 0; i < 4; i++) pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 16 + i, 1.0f);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_INT, 20, 1);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_INT, 21, 3); // shaderMode 3 = ACES Filmic + Linear->sRGB
+                        pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 22, timeSec);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 23, 0.0f);
+                        VulkanFastCmd.cmdPushConstants(cmdAddr, pipe.getPipelineLayout().address(), 1 | 16, 0, 96, pPushValues.address());
+                        VulkanFastCmd.cmdDrawIndexed(cmdAddr, 6, 1, firstI, 0, 0);
+                    }
 
                     for (DrawBatch batch : recordedBatches) {
+                        if (rtActive && (batch.isVertexBufferBatch() || batch.shaderMode() == 1 || batch.shaderMode() == 2)) {
+                            continue;
+                        }
+                        if (batch.isDepthClear()) {
+                            VulkanFastCmd.cmdClearAttachments(cmdAddr, 1, clearAtt.address(), 1, clearRect.address());
+                            continue;
+                        }
+
+                        MemorySegment targetPipe = pipe.getOrCreatePipeline(batch.pipelineStateKey());
+                        if (!targetPipe.equals(currentPipeline) && !targetPipe.equals(MemorySegment.NULL)) {
+                            VulkanFastCmd.cmdBindPipeline(cmdAddr, 0 /* VK_PIPELINE_BIND_POINT_GRAPHICS */, targetPipe.address());
+                            currentPipeline = targetPipe;
+                        }
+
                         for (int i = 0; i < 16; i++) {
                             pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, i, batch.mvp[i]);
+                        }
+                        for (int i = 0; i < 4; i++) {
+                            pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 16 + i, batch.colorModulator[i]);
                         }
 
                         MemorySegment targetSet = defaultSet;
                         int hasTex = 0;
-                        if (batch.textureId() > 0) {
-                            if (texMgr.hasTexture(batch.textureId())) {
+                        if (batch.shaderMode() == 2 && texMgr.hasMoonCustomDescriptor()) {
+                            targetSet = texMgr.getMoonDescriptorSet();
+                            hasTex = 1;
+                        } else if (batch.textureId() > 0) {
+                            if (batch.textureId() == net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID
+                                    || batch.textureId() == net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.MOON_CUSTOM_TEX_ID
+                                    || texMgr.hasTexture(batch.textureId())) {
                                 targetSet = texMgr.getDescriptorSet(batch.textureId());
                                 hasTex = 1;
                             } else {
@@ -406,57 +668,73 @@ public final class VulkanDrawBridge {
                         }
 
                         if (!targetSet.equals(currentBoundSet) && !targetSet.equals(MemorySegment.NULL)) {
-                            MemorySegment pSets = arena.allocate(ValueLayout.JAVA_LONG);
                             pSets.set(ValueLayout.JAVA_LONG, 0, targetSet.address());
-                            Vulkan.vkCmdBindDescriptorSets(cmd, 0 /* VK_PIPELINE_BIND_POINT_GRAPHICS */,
-                                    pipe.getPipelineLayout(), 0, 1, pSets, 0, MemorySegment.NULL);
+                            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0 /* VK_PIPELINE_BIND_POINT_GRAPHICS */,
+                                    pipe.getPipelineLayout().address(), 0, 1, pSets.address(), 0, 0L);
                             currentBoundSet = targetSet;
                         }
 
-                        pPushValues.setAtIndex(ValueLayout.JAVA_INT, 16, hasTex);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_INT, 20, hasTex);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_INT, 21, batch.shaderMode());
+                        pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 22, timeSec);
+                        pPushValues.setAtIndex(ValueLayout.JAVA_FLOAT, 23, batch.alphaCutout());
 
-                        Vulkan.vkCmdPushConstants(cmd, pipe.getPipelineLayout(),
+                        VulkanFastCmd.cmdPushConstants(cmdAddr, pipe.getPipelineLayout().address(),
                                 1 /* VK_SHADER_STAGE_VERTEX_BIT */ | 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */,
-                                0, 80, pPushValues);
-                        Vulkan.vkCmdDrawIndexed(cmd, batch.indexCount, 1, batch.firstIndex, batch.vertexOffset, 0);
+                                0, 96, pPushValues.address());
+                        VulkanFastCmd.cmdDrawIndexed(cmdAddr, batch.indexCount, 1, batch.firstIndex, batch.vertexOffset, 0);
                     }
                 }
 
                 // 4. End Render Pass (Automatically transitions image to VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
-                Vulkan.vkCmdEndRenderPass(cmd);
+                VulkanFastCmd.cmdEndRenderPass(cmdAddr);
             } finally {
-                // 5. Reset frame state
+                // 5. Reset frame state and advance double-buffered streaming slot
                 currentVertexOffset = 0L;
                 currentIndexOffset = 0L;
                 recordedBatches.clear();
+                selectSlot((activeSlot + 1) % FRAME_SLOTS);
+                stateAdditiveBlend = false;
+                stateBlendEnabled = true;
+                stateDepthTest = false;
+                stateDepthWrite = false;
+                net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
             }
         }
     }
 
     public synchronized void destroyBuffers() {
-        if (!device.equals(MemorySegment.NULL)) {
-            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-            if (!mappedVertices.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, vertexMemory);
-                mappedVertices = MemorySegment.NULL;
+        var dma = VulkanContext.getInstance().getDmaEngine();
+        for (int s = 0; s < FRAME_SLOTS; s++) {
+            if (slotMappedVertices[s] != null && !slotMappedVertices[s].equals(MemorySegment.NULL)
+                    && vertexCarriers[s] != null && !device.equals(MemorySegment.NULL)) {
+                Vulkan.vkUnmapMemory(device, vertexCarriers[s].memory());
             }
-            if (!vertexBuffer.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyBuffer(device, vertexBuffer, vkAlloc);
-                Vulkan.vkFreeMemory(device, vertexMemory, vkAlloc);
-                vertexBuffer = MemorySegment.NULL;
-                vertexMemory = MemorySegment.NULL;
+            slotMappedVertices[s] = MemorySegment.NULL;
+            if (vertexCarriers[s] != null) {
+                vertexCarriers[s].close();
+                vertexCarriers[s] = null;
             }
 
-            if (!mappedIndices.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, indexMemory);
-                mappedIndices = MemorySegment.NULL;
+            if (slotMappedIndices[s] != null && !slotMappedIndices[s].equals(MemorySegment.NULL)
+                    && indexCarriers[s] != null && !device.equals(MemorySegment.NULL)) {
+                Vulkan.vkUnmapMemory(device, indexCarriers[s].memory());
             }
-            if (!indexBuffer.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyBuffer(device, indexBuffer, vkAlloc);
-                Vulkan.vkFreeMemory(device, indexMemory, vkAlloc);
-                indexBuffer = MemorySegment.NULL;
-                indexMemory = MemorySegment.NULL;
+            slotMappedIndices[s] = MemorySegment.NULL;
+            if (indexCarriers[s] != null) {
+                indexCarriers[s].close();
+                indexCarriers[s] = null;
             }
+
+            if (slotRebarBytes[s] > 0L) {
+                dma.releaseRebar(slotRebarBytes[s]);
+                slotRebarBytes[s] = 0L;
+            }
+            slotUsedRebar[s] = false;
         }
+        vertexBuffer = MemorySegment.NULL;
+        mappedVertices = MemorySegment.NULL;
+        indexBuffer = MemorySegment.NULL;
+        mappedIndices = MemorySegment.NULL;
     }
 }

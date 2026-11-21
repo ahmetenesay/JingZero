@@ -27,15 +27,46 @@ scratch/
 *.launch
 eclipse/
 
-# Minecraft run directory & forge artifacts
+# Minecraft run directory, logs & forge artifacts
 run/
+logs/
 forge*changelog.txt
 natives/
 
-# JingZero_Launcher (.NET build outputs)
+# JingZero_Launcher (.NET + WiX + C++ build outputs — ONLY pure source code like JingZeroBAFunctions.cpp, .cs, .wxs, .ps1 is committed!)
+modules/JingZero_Launcher/.idea/
 modules/JingZero_Launcher/bin/
 modules/JingZero_Launcher/obj/
-modules/JingZero_Launcher/*.user
-modules/JingZero_Launcher/*.suo
-modules/JingZero_Launcher/*.userosscache
+modules/JingZero_Launcher/dist/
+modules/JingZero_Launcher/dist*/
 modules/JingZero_Launcher/publish/
+modules/JingZero_Launcher/en-us/
+modules/JingZero_Launcher/**/bin/
+modules/JingZero_Launcher/**/obj/
+modules/JingZero_Launcher/**/*.user
+modules/JingZero_Launcher/**/*.suo
+modules/JingZero_Launcher/**/*.userosscache
+modules/JingZero_Launcher/**/*.exe
+modules/JingZero_Launcher/**/*.msi
+modules/JingZero_Launcher/**/*.dll
+modules/JingZero_Launcher/**/*.so
+modules/JingZero_Launcher/**/*.dylib
+modules/JingZero_Launcher/**/*.lib
+modules/JingZero_Launcher/**/*.exp
+modules/JingZero_Launcher/**/*.obj
+modules/JingZero_Launcher/**/*.o
+modules/JingZero_Launcher/**/*.pdb
+modules/JingZero_Launcher/**/*.wixpdb
+modules/JingZero_Launcher/**/*.wixobj
+modules/JingZero_Launcher/**/*.cab
+modules/JingZero_Launcher/**/*.deb
+modules/JingZero_Launcher/**/*.dmg
+modules/JingZero_Launcher/**/*.AppImage
+
+# JZNativeJVMManipulator CMake build outputs (keep C++/CMake sources only)
+modules/JZNativeJVMManipulator/build/
+modules/JZNativeJVMManipulator/dist/
+
+*.exe
+*.msi
+*.spv

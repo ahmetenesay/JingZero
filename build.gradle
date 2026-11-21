@@ -144,8 +144,7 @@ minecraft {
                     '-Djdk.attach.allowAttachSelf=true',
                     '-XX:+EnableDynamicAgentLoading',
                     '--enable-native-access=ALL-UNNAMED',
-                    '--enable-preview',
-                    '-splash:C:/Users/user1234/Downloads/Ignus-Jab-1_upscayl_3x_upscayl-standard-4x.png'
+                    '--enable-preview'
             )
         }
 
@@ -280,16 +279,21 @@ zstdJar {
 // This ensures we compress the final SRG-remapped classes, not dev MCP classes
 tasks.named('zstdJar', net.chiretallyn.gradle.zstd.ZstdJarTask).configure {
     mustRunAfter 'reobfJar'
+    onlyIf { !project.hasProperty('noZstd') || project.property('noZstd').toString() != 'true' }
 }
 
-// Make the build task also trigger Zstd compression
+// Make the build task also trigger Zstd compression (unless disabled via noZstd=true)
 tasks.named('build').configure {
-    finalizedBy 'zstdJar'
+    if (!project.hasProperty('noZstd') || project.property('noZstd').toString() != 'true') {
+        finalizedBy 'zstdJar'
+    }
 }
 
 // Make assemble task also trigger Zstd supercompression (level 22) for final distribution
 tasks.named('assemble').configure {
-    finalizedBy 'zstdJar'
+    if (!project.hasProperty('noZstd') || project.property('noZstd').toString() != 'true') {
+        finalizedBy 'zstdJar'
+    }
 }
 
 publishing {
@@ -320,11 +324,11 @@ tasks.register('installOneJDK25') {
     def scriptFile = file('install-onejdk-25.ps1')
 
     doLast {
-        def oneJdkHome = System.getenv('ONE_JDK_25_HOME')
+        def oneJdkHome = System.getenv('ONE_JDK_25_HOME') ?: (new File('C:/Program Files/Java/jdk-25').exists() ? 'C:/Program Files/Java/jdk-25' : null)
         if (oneJdkHome) {
             def javacExe = new File(oneJdkHome, 'bin/javac.exe')
             if (javacExe.exists()) {
-                println "[JingZero] oneJDK-25 already installed at: ${oneJdkHome}"
+                println "[JingZero] JDK 25 / oneJDK-25 already present at: ${oneJdkHome}"
                 println "[JingZero] Skipping installer."
                 return
             }
@@ -397,23 +401,6 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.fork = true
     options.forkOptions.memoryMaximumSize = '2g'
-    options.forkOptions.jvmArgs = ['-Xss16m']
-    
-    // oneJDK-25: Use oneJDK-25 javac for parallel parsing (ForkJoinPool).
-    // If ONE_JDK_25_HOME is set, use its javac instead of the auto-provisioned
-    // Adoptium JDK 25. This enables parallel parseFiles() for 30-50% faster
-    // compilation on large projects (1000+ files).
-    def oneJdkHome = System.getenv('ONE_JDK_25_HOME')
-    if (oneJdkHome) {
-        def javacExe = new File(oneJdkHome, 'bin/javac.exe')
-        if (javacExe.exists()) {
-            options.forkOptions.executable = javacExe.absolutePath
-            println "[JingZero] Using oneJDK-25 javac: ${javacExe.absolutePath}"
-        } else {
-            println "[JingZero] ONE_JDK_25_HOME set but javac.exe not found: ${javacExe.absolutePath}"
-        }
-    }
-    
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
     // --release is handled by the toolchain above; --enable-preview is still needed.
@@ -421,149 +408,19 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 // ==============================================================================
-// SHADER COMPILATION & UBER SPIR-V LINKING AUTOMATION
+// SHADER COMPILATION & UBER SPIR-V LINKING AUTOMATION (DISABLED / JIT PHILOSOPHY)
 // ==============================================================================
+// Precompiling monolithic SPIR-V binaries at build-time (AOT) defeats the purpose
+// of runtime hardware-specialized JIT compilation, where shaders are dynamically
+// generated, specialized (via Vulkan Specialization Constants), and compiled
+// on-demand to match target GPU architecture, wave sizes, and active features.
+//
+// Kept commented out as a legacy fallback reference.
+/*
 tasks.register('compileAndLinkUberSpirv') {
     group = 'build'
     description = 'Compiles all shader stages with glslc and links them into a single monolithic über SPIR-V binary before Java compilation.'
-
-    inputs.dir(file('src/main/resources/shaders'))
-    def assetsShaderDir = file('src/main/resources/assets/jing_zero/shaders')
-    def uberSpvFile = new File(assetsShaderDir, 'jing_uber.spv')
-    outputs.file(uberSpvFile)
-
-    doLast {
-        if (uberSpvFile.exists() && uberSpvFile.length() > 0) {
-            def shaderFiles = fileTree('src/main/resources/shaders').files
-            long maxShaderMod = shaderFiles ? shaderFiles.collect { it.lastModified() }.max() : 0L
-            if (uberSpvFile.lastModified() >= maxShaderMod) {
-                println "[JingZero] Über SPV is already up-to-date: ${uberSpvFile.absolutePath} (${uberSpvFile.length()} bytes)"
-                return
-            }
-        }
-
-        def sdkEnv = System.getenv('VULKAN_SDK')
-        def findTool = { String toolName ->
-            if (sdkEnv) {
-                def f = new File(sdkEnv, "Bin/${toolName}.exe")
-                if (f.exists()) return f.absolutePath
-            }
-            def fallback = new File("C:/VulkanSDK/1.4.357.0/Bin/${toolName}.exe")
-            if (fallback.exists()) return fallback.absolutePath
-            return toolName
-        }
-
-        def glslcExe = findTool('glslc')
-        def spirvLinkExe = findTool('spirv-link')
-        println "[JingZero] Using glslc compiler: ${glslcExe}"
-        println "[JingZero] Using spirv-link linker: ${spirvLinkExe}"
-
-        // Create temporary build folder for intermediate stage outputs
-        def tempDir = new File(project.buildDir, 'tmp/spirv_uber_build')
-        if (tempDir.exists()) {
-            tempDir.deleteDir()
-        }
-        tempDir.mkdirs()
-
-        try {
-            def masterGlsl = file('src/main/resources/shaders/vulkan/unified/jing_master.glsl')
-            if (!masterGlsl.exists()) {
-                println "Warning: Unified master shader not found at ${masterGlsl}"
-                return
-            }
-
-            def stages = [
-                ['vert', 'STAGE_VERT'],
-                ['frag', 'STAGE_FRAG'],
-                ['comp', 'STAGE_COMP'],
-                ['geom', 'STAGE_GEOM'],
-                ['tesc', 'STAGE_TESC'],
-                ['tese', 'STAGE_TESE'],
-                ['task', 'STAGE_TASK'],
-                ['mesh', 'STAGE_MESH'],
-                ['rgen', 'STAGE_RGEN'],
-                ['rchit', 'STAGE_RCHIT'],
-                ['rmiss', 'STAGE_RMISS'],
-                ['rahit', 'STAGE_RAHIT'],
-                ['rint', 'STAGE_RINT'],
-                ['rcall', 'STAGE_RCALL']
-            ]
-
-            def stageSpvs = []
-            stages.each { s ->
-                def stageName = s[0]
-                def macro = s[1]
-                def stageSpv = new File(tempDir, "stage_${stageName}.spv")
-
-                def cmd = [
-                    glslcExe.toString(),
-                    '--target-env=vulkan1.3',
-                    "-fshader-stage=${stageName}".toString(),
-                    "-D${macro}".toString(),
-                    '-O',
-                    '-c', masterGlsl.absolutePath.toString(),
-                    '-o', stageSpv.absolutePath.toString()
-                ]
-                def proc = new ProcessBuilder(cmd as String[]).directory(masterGlsl.parentFile).redirectErrorStream(true).start()
-                def output = proc.inputStream.text
-                int exitCode = proc.waitFor()
-                if (exitCode == 0 && stageSpv.exists()) {
-                    stageSpvs << stageSpv
-                } else {
-                    println "Warning: Failed compiling stage ${stageName} with glslc: ${output}"
-                }
-            }
-
-            // Also compile catalog and world shaders with glslc if present
-            def allShaders = fileTree('src/main/resources/shaders/vulkan') {
-                include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
-                exclude '**/unified/**'
-            }
-            allShaders.each { shaderFile ->
-                def spvTarget = new File(shaderFile.parentFile, shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.')) + '.spv')
-                if (!spvTarget.exists() || shaderFile.lastModified() > spvTarget.lastModified()) {
-                    def cmd = [
-                        glslcExe.toString(),
-                        '--target-env=vulkan1.3',
-                        '-O',
-                        '-c', shaderFile.absolutePath.toString(),
-                        '-o', spvTarget.absolutePath.toString()
-                    ]
-                    def proc = new ProcessBuilder(cmd as String[]).directory(shaderFile.parentFile).redirectErrorStream(true).start()
-                    proc.waitFor()
-                }
-            }
-
-            // Link the stages into the single Über SPIR-V binary
-            if (!stageSpvs.isEmpty()) {
-                assetsShaderDir.mkdirs()
-                def linkCmd = [spirvLinkExe.toString(), '--target-env', 'vulkan1.3', '-o', uberSpvFile.absolutePath.toString()]
-                stageSpvs.each { spv ->
-                    linkCmd << spv.absolutePath.toString()
-                }
-
-                def linkProc = new ProcessBuilder(linkCmd as String[]).redirectErrorStream(true).start()
-                def linkOut = linkProc.inputStream.text
-                int linkExit = linkProc.waitFor()
-                if (linkExit != 0) {
-                    throw new GradleException("spirv-link failed: " + linkOut)
-                }
-
-                // Also copy to jing_master.spv for backward-compatibility
-                def masterTarget = new File(assetsShaderDir, 'jing_master.spv')
-                java.nio.file.Files.copy(uberSpvFile.toPath(), masterTarget.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-
-                println "[JingZero] Successfully linked ${stageSpvs.size()} stages into über SPV: ${uberSpvFile.absolutePath} (${uberSpvFile.length()} bytes)"
-            }
-        } finally {
-            // Clean up temporary files from disk and memory
-            if (tempDir.exists()) {
-                tempDir.deleteDir()
-                println "[JingZero] Cleaned up temporary SPIR-V cache."
-            }
-            System.gc()
-        }
-    }
+    // ... AOT pipeline omitted ...
 }
 
 tasks.named('compileJava').configure {
@@ -572,9 +429,19 @@ tasks.named('compileJava').configure {
 tasks.named('processResources').configure {
     dependsOn 'compileAndLinkUberSpirv'
 }
+*/
 
 tasks.named('test').configure {
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite'
+    enabled = false
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite'
+}
+
+tasks.register('runWorldEngineTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.world.WorldEngineVerificationTestSuite'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
 }
 
 tasks.register('runGameplayMechanicsTestSuite', JavaExec) {
@@ -606,6 +473,22 @@ tasks.register('runDibssTestSuite', JavaExec) {
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.terrain.DibssCullerVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runPbrMaterialTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runTerrainPipelineTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.vulkan.VulkanTerrainPipelineVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
 }
 

@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui;
 
-import net.chiretallyn.jing_zero.vulkan.Vulkan2DRenderer;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.server.packs.resources.ResourceManager;
 
@@ -39,12 +39,23 @@ public class SkiaTexture extends AbstractTexture {
      * Uploads the native off-heap Skia raster buffer directly to the Vulkan 2D staging pipeline.
      */
     public void updateAndUpload(MemorySegment pixelBuffer) {
-        if (pixelBuffer == null || pixelBuffer.equals(MemorySegment.NULL)) {
+        if (pixelBuffer == null || pixelBuffer.equals(MemorySegment.NULL) || width <= 0 || height <= 0) {
             return;
         }
 
         try {
-            Vulkan2DRenderer.getInstance().uploadPixels(pixelBuffer, width, height);
+            VulkanTextureManager vkTex = VulkanTextureManager.getInstance();
+            if (!vkTex.isInitialized()) {
+                return;
+            }
+            int texId = this.getId();
+            if (texId <= 0) {
+                return;
+            }
+            if (!this.initialized || !vkTex.hasTexture(texId)) {
+                vkTex.prepareTexture(texId, width, height);
+            }
+            vkTex.uploadSubImage(texId, 0, 0, 0, width, height, 6408 /* GL_RGBA */, pixelBuffer.address());
             this.initialized = true;
         } catch (Throwable ignored) {}
     }
@@ -56,6 +67,9 @@ public class SkiaTexture extends AbstractTexture {
     @Override
     public void close() {
         this.initialized = false;
+        if (this.id != -1) {
+            VulkanTextureManager.getInstance().deleteTexture(this.id);
+        }
         super.close();
     }
 }

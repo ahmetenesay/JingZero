@@ -22,6 +22,7 @@ public class DibssCullerVerificationTest {
         runTest("Far-Field Horizon Exceedance Check (M_far)", DibssCullerVerificationTest::testFarFieldHorizon);
         runTest("Inline Vulkan 1.4 GLSL Compute Shader Verification", DibssCullerVerificationTest::testComputeShaderIntegrity);
         runTest("Bitmask Word Packing Geometry Contract (16^3 / 32 = 128 words)", DibssCullerVerificationTest::testBitmaskWordPacking);
+        runTest("Dual-Manifold Stieltjes Translucent & Opaque Batch Wavefront Culling (oneTBB)", DibssCullerVerificationTest::testDualManifoldTranslucentAndOpaqueCulling);
 
         System.out.println("================================================================================");
         System.out.printf("  DIBSS TEST RESULTS: Passed: %d | Failed: %d%n", testsPassed, testsFailed);
@@ -179,5 +180,39 @@ public class DibssCullerVerificationTest {
     private static void testBitmaskWordPacking() {
         assertEquals(16, DIBSS_Culler.CHUNK_SIZE, "Chunk edge must be 16 voxels");
         assertEquals(128, DIBSS_Culler.BITMASK_WORDS, "16^3 = 4096 voxels / 32 = 128 uint words");
+    }
+
+    private static void testDualManifoldTranslucentAndOpaqueCulling() {
+        DIBSS_Culler culler = new DIBSS_Culler(32.0f, 512.0f);
+
+        // 5 candidate boxes along +X and +Z:
+        //   Node 0: Near-field box at x=[10..20] -> Inside M_near (R_near=32) -> VISIBLE
+        //   Node 1: Large Opaque wall at x=[50..55], y=[-50..50], z=[-50..50] -> VISIBLE
+        //   Node 2: Small box at x=[80..85], y=[-2..2], z=[-2..2] completely occluded behind Node 1 -> CULLED (false)
+        //   Node 3: Large Translucent glass wall at z=[50..52], x=[-50..50], y=[-50..50] -> VISIBLE
+        //   Node 4: Small box at z=[80..85], x=[-2..2], y=[-2..2] behind Translucent Node 3 (T = 0.35 > 0.01) -> VISIBLE!
+        float[] aabbs = {
+                10.0f, -5.0f, -5.0f, 20.0f,  5.0f,  5.0f,
+                50.0f, -50.0f, -50.0f, 55.0f, 50.0f, 50.0f,
+                80.0f, -2.0f, -2.0f, 85.0f,  2.0f,  2.0f,
+                -50.0f, -50.0f, 50.0f, 50.0f, 50.0f, 52.0f,
+                -2.0f, -2.0f, 80.0f,  2.0f,  2.0f, 85.0f
+        };
+        int[] flags = {
+                DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                DIBSS_Culler.MATERIAL_FLAG_TRANSLUCENT,
+                DIBSS_Culler.MATERIAL_FLAG_OPAQUE
+        };
+        boolean[] vis = new boolean[5];
+        int visibleCount = culler.evaluateDualManifoldBatch(aabbs, flags, vis, 5);
+
+        assertTrue(vis[0], "Node 0 inside M_near shield must be visible");
+        assertTrue(vis[1], "Node 1 opaque wall must be visible");
+        assertTrue(!vis[2], "Node 2 behind opaque wall Node 1 must be culled by DIBSS wavefront collapse");
+        assertTrue(vis[3], "Node 3 translucent glass wall must be visible");
+        assertTrue(vis[4], "Node 4 behind translucent glass wall Node 3 must remain visible via Stieltjes transmittance (T=0.35 > 0.01)");
+        assertEquals(4, visibleCount, "Exactly 4 of 5 nodes must be visible");
     }
 }

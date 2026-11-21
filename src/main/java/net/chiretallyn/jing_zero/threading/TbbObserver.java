@@ -24,6 +24,9 @@ public final class TbbObserver implements AutoCloseable {
     private static final Logger LOGGER = Logger.getLogger(TbbObserver.class.getName());
 
     private final MemorySegment observerHandle;
+    private final Arena stubArena;
+    private final MemorySegment entryStubRef;
+    private final MemorySegment exitStubRef;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Cleaner.Cleanable cleanable;
 
@@ -31,10 +34,15 @@ public final class TbbObserver implements AutoCloseable {
         TbbLoader.ensureLoaded();
         if (!TbbLoader.isLoaded()) {
             this.observerHandle = MemorySegment.NULL;
+            this.stubArena = null;
+            this.entryStubRef = MemorySegment.NULL;
+            this.exitStubRef = MemorySegment.NULL;
             this.cleanable = null;
             return;
         }
 
+        // Must use a strongly-retained Arena (or global arena) so GC never reclaims active TBB scheduler upcall stubs!
+        Arena arena = Arena.global();
         MemorySegment entryStub = MemorySegment.NULL;
         MemorySegment exitStub = MemorySegment.NULL;
 
@@ -45,7 +53,7 @@ public final class TbbObserver implements AutoCloseable {
                 } catch (Throwable t) {
                     LOGGER.log(Level.SEVERE, "[TbbObserver] Error in onEntry callback", t);
                 }
-            }, Arena.ofAuto());
+            }, arena);
         }
 
         if (onExit != null) {
@@ -55,8 +63,12 @@ public final class TbbObserver implements AutoCloseable {
                 } catch (Throwable t) {
                     LOGGER.log(Level.SEVERE, "[TbbObserver] Error in onExit callback", t);
                 }
-            }, Arena.ofAuto());
+            }, arena);
         }
+
+        this.stubArena = arena;
+        this.entryStubRef = entryStub;
+        this.exitStubRef = exitStub;
 
         MemorySegment h = MemorySegment.NULL;
         try {

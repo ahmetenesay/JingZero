@@ -61,6 +61,9 @@ public class HardwareMonitor {
     public static volatile float cpuTemp = 40f;
     public static volatile int cpuThreads = Runtime.getRuntime().availableProcessors();
     public static volatile float gameCpuOverhead = 0f;
+    public static volatile float gameGpuOverhead = 0f;
+    public static volatile float vulkanGpuFrameTimeMs = 0f;
+    public static volatile boolean vulkanTimestampActive = false;
 
     public static volatile float ramTotalGb = 16f;
     public static volatile float ramUsedGb = 0f;

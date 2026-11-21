@@ -189,14 +189,17 @@ public final class VulkanSwapchain {
             int format = VkSurfaceFormatKHR.format(slice);
             int colorSpace = VkSurfaceFormatKHR.colorSpace(slice);
 
-            if (format == 50 /* VK_FORMAT_B8G8R8A8_SRGB */ && colorSpace == 0) {
+            // Prefer UNORM (44 = B8G8R8A8_UNORM, 37 = R8G8B8A8_UNORM) so already-sRGB
+            // Minecraft textures, glyphs, and UI colors are not double-gamma-washed out.
+            if (format == 44 /* VK_FORMAT_B8G8R8A8_UNORM */ && colorSpace == 0) {
                 this.imageFormat = format;
                 this.imageColorSpace = colorSpace;
                 return;
             }
-            if (format == 44 /* VK_FORMAT_B8G8R8A8_UNORM */ && colorSpace == 0) {
+            if (format == 37 /* VK_FORMAT_R8G8B8A8_UNORM */ && colorSpace == 0) {
                 this.imageFormat = format;
                 this.imageColorSpace = colorSpace;
+                return;
             }
         }
     }

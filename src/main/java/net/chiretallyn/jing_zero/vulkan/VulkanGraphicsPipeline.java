@@ -11,12 +11,15 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Bare-Metal Vulkan 1.4 UI Graphics Pipeline & RenderPass Subsystem (Zero LWJGL / Zero OpenGL).
+ * Bare-Metal Vulkan 1.4 UI & World Graphics Pipeline & RenderPass Subsystem (Zero LWJGL / Zero OpenGL).
  * <p>
- * Manages the native VkRenderPass, swapchain VkFramebuffers, push-constant pipeline layout,
- * and graphics pipeline compiled from basic_ui_vert.spv and basic_ui_frag.spv.
+ * Manages the native VkRenderPass (Color + D32_SFLOAT Depth), swapchain VkFramebuffers,
+ * 96-byte push-constant pipeline layout, and state-variant graphics pipelines compiled from
+ * basic_ui_vert.spv and basic_ui_frag.spv (None / Alpha / Additive blend + Depth Test/Write modes).
  */
 public final class VulkanGraphicsPipeline {
 
@@ -27,10 +30,29 @@ public final class VulkanGraphicsPipeline {
         return INSTANCE;
     }
 
+    public static final int BLEND_NONE     = 0;
+    public static final int BLEND_ALPHA    = 1;
+    public static final int BLEND_ADDITIVE = 2;
+
+    public static int makeStateKey(int blendMode, boolean depthTest, boolean depthWrite, int depthCompareOp) {
+        return (blendMode & 0x3)
+                | (depthTest ? 4 : 0)
+                | (depthWrite ? 8 : 0)
+                | ((depthCompareOp & 0x7) << 4);
+    }
+
     private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment physicalDevice = MemorySegment.NULL;
     private MemorySegment renderPass = MemorySegment.NULL;
     private MemorySegment pipelineLayout = MemorySegment.NULL;
+    private MemorySegment vertModule = MemorySegment.NULL;
+    private MemorySegment fragModule = MemorySegment.NULL;
     private MemorySegment pipeline = MemorySegment.NULL;
+    private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
+
+    private MemorySegment depthImage = MemorySegment.NULL;
+    private MemorySegment depthMemory = MemorySegment.NULL;
+    private MemorySegment depthImageView = MemorySegment.NULL;
     private final List<MemorySegment> framebuffers = new ArrayList<>();
 
     private int currentWidth = 0;
@@ -41,48 +63,76 @@ public final class VulkanGraphicsPipeline {
 
     public synchronized void init(MemorySegment device, int colorFormat, List<MemorySegment> imageViews, int width, int height) {
         this.device = device;
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (ctx.getPhysicalDeviceInfo() != null) {
+            this.physicalDevice = ctx.getPhysicalDeviceInfo().device();
+        }
         this.currentWidth = width;
         this.currentHeight = height;
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
 
-            // 1. Create VkRenderPass
+            // 1. Create VkRenderPass (Color + D32_SFLOAT Depth)
             createRenderPass(colorFormat, arena, vkAlloc);
 
-            // 2. Create VkPipelineLayout (64 bytes push constant for mat4 MVP)
+            // 2. Create VkPipelineLayout (96 bytes push constant: mat4 + vec4 colorMod + int hasTex + int mode + float time + float cutout)
             createPipelineLayout(arena, vkAlloc);
 
-            // 3. Create VkPipeline
-            createPipeline(arena, vkAlloc);
+            // 3. Load shader modules and build default pipeline variant
+            byte[] vertBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_vert.spv");
+            byte[] fragBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_frag.spv");
+            this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
+            this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
 
-            // 4. Create Framebuffers
+            int defaultKey = makeStateKey(BLEND_ALPHA, false, false, 3 /* VK_COMPARE_OP_LESS_OR_EQUAL */);
+            this.pipeline = getOrCreatePipeline(defaultKey);
+
+            // 4. Create Depth Buffer & Framebuffers
             createFramebuffers(imageViews, width, height);
 
             this.initialized = true;
-            LOGGER.info("[VulkanGraphicsPipeline] Bare-metal graphics pipeline & render pass initialized successfully ({}x{}).", width, height);
+            LOGGER.info("[VulkanGraphicsPipeline] Bare-metal graphics pipeline & depth render pass initialized successfully ({}x{}).", width, height);
         } catch (Throwable t) {
             LOGGER.error("[VulkanGraphicsPipeline] Failed to initialize graphics pipeline", t);
         }
     }
 
     private void createRenderPass(int colorFormat, Arena arena, MemorySegment vkAlloc) {
-        // Attachment Description
-        MemorySegment attachmentDesc = VkAttachmentDescription.allocate(arena);
-        VkAttachmentDescription.flags(attachmentDesc, 0);
-        VkAttachmentDescription.format(attachmentDesc, colorFormat);
-        VkAttachmentDescription.samples(attachmentDesc, 1 /* VK_SAMPLE_COUNT_1_BIT */);
-        VkAttachmentDescription.loadOp(attachmentDesc, 1 /* VK_ATTACHMENT_LOAD_OP_CLEAR */);
-        VkAttachmentDescription.storeOp(attachmentDesc, 0 /* VK_ATTACHMENT_STORE_OP_STORE */);
-        VkAttachmentDescription.stencilLoadOp(attachmentDesc, 2 /* VK_ATTACHMENT_LOAD_OP_DONT_CARE */);
-        VkAttachmentDescription.stencilStoreOp(attachmentDesc, 1 /* VK_ATTACHMENT_STORE_OP_DONT_CARE */);
-        VkAttachmentDescription.initialLayout(attachmentDesc, 0 /* VK_IMAGE_LAYOUT_UNDEFINED */);
-        VkAttachmentDescription.finalLayout(attachmentDesc, 1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */);
+        MemorySegment attachments = VkAttachmentDescription.allocateArray(2, arena);
 
-        // Attachment Reference
+        // Attachment 0: Color Swapchain Image
+        MemorySegment colorAtt = VkAttachmentDescription.asSlice(attachments, 0);
+        VkAttachmentDescription.flags(colorAtt, 0);
+        VkAttachmentDescription.format(colorAtt, colorFormat);
+        VkAttachmentDescription.samples(colorAtt, 1 /* VK_SAMPLE_COUNT_1_BIT */);
+        VkAttachmentDescription.loadOp(colorAtt, 1 /* VK_ATTACHMENT_LOAD_OP_CLEAR */);
+        VkAttachmentDescription.storeOp(colorAtt, 0 /* VK_ATTACHMENT_STORE_OP_STORE */);
+        VkAttachmentDescription.stencilLoadOp(colorAtt, 2 /* VK_ATTACHMENT_LOAD_OP_DONT_CARE */);
+        VkAttachmentDescription.stencilStoreOp(colorAtt, 1 /* VK_ATTACHMENT_STORE_OP_DONT_CARE */);
+        VkAttachmentDescription.initialLayout(colorAtt, 0 /* VK_IMAGE_LAYOUT_UNDEFINED */);
+        VkAttachmentDescription.finalLayout(colorAtt, 1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */);
+
+        // Attachment 1: Depth D32_SFLOAT
+        MemorySegment depthAtt = VkAttachmentDescription.asSlice(attachments, 1);
+        VkAttachmentDescription.flags(depthAtt, 0);
+        VkAttachmentDescription.format(depthAtt, 126 /* VK_FORMAT_D32_SFLOAT */);
+        VkAttachmentDescription.samples(depthAtt, 1 /* VK_SAMPLE_COUNT_1_BIT */);
+        VkAttachmentDescription.loadOp(depthAtt, 1 /* VK_ATTACHMENT_LOAD_OP_CLEAR */);
+        VkAttachmentDescription.storeOp(depthAtt, 1 /* VK_ATTACHMENT_STORE_OP_DONT_CARE */);
+        VkAttachmentDescription.stencilLoadOp(depthAtt, 2 /* VK_ATTACHMENT_LOAD_OP_DONT_CARE */);
+        VkAttachmentDescription.stencilStoreOp(depthAtt, 1 /* VK_ATTACHMENT_STORE_OP_DONT_CARE */);
+        VkAttachmentDescription.initialLayout(depthAtt, 0 /* VK_IMAGE_LAYOUT_UNDEFINED */);
+        VkAttachmentDescription.finalLayout(depthAtt, 3 /* VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL */);
+
+        // Attachment References
         MemorySegment colorRef = VkAttachmentReference.allocate(arena);
         VkAttachmentReference.attachment(colorRef, 0);
         VkAttachmentReference.layout(colorRef, 2 /* VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL */);
+
+        MemorySegment depthRef = VkAttachmentReference.allocate(arena);
+        VkAttachmentReference.attachment(depthRef, 1);
+        VkAttachmentReference.layout(depthRef, 3 /* VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL */);
 
         // Subpass Description
         MemorySegment subpassDesc = VkSubpassDescription.allocate(arena);
@@ -93,18 +143,18 @@ public final class VulkanGraphicsPipeline {
         VkSubpassDescription.inputAttachmentCount(subpassDesc, 0);
         VkSubpassDescription.pInputAttachments(subpassDesc, MemorySegment.NULL);
         VkSubpassDescription.pResolveAttachments(subpassDesc, MemorySegment.NULL);
-        VkSubpassDescription.pDepthStencilAttachment(subpassDesc, MemorySegment.NULL);
+        VkSubpassDescription.pDepthStencilAttachment(subpassDesc, depthRef);
         VkSubpassDescription.preserveAttachmentCount(subpassDesc, 0);
         VkSubpassDescription.pPreserveAttachments(subpassDesc, MemorySegment.NULL);
 
-        // Subpass Dependency
+        // Subpass Dependency (Color + Early Fragment Depth Tests)
         MemorySegment subpassDep = VkSubpassDependency.allocate(arena);
         VkSubpassDependency.srcSubpass(subpassDep, -1 /* VK_SUBPASS_EXTERNAL */);
         VkSubpassDependency.dstSubpass(subpassDep, 0);
-        VkSubpassDependency.srcStageMask(subpassDep, 128 /* VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT */);
-        VkSubpassDependency.dstStageMask(subpassDep, 128 /* VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT */);
+        VkSubpassDependency.srcStageMask(subpassDep, 128 | 256 /* COLOR_ATTACHMENT_OUTPUT | EARLY_FRAGMENT_TESTS */);
+        VkSubpassDependency.dstStageMask(subpassDep, 128 | 256);
         VkSubpassDependency.srcAccessMask(subpassDep, 0);
-        VkSubpassDependency.dstAccessMask(subpassDep, 256 /* VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT */);
+        VkSubpassDependency.dstAccessMask(subpassDep, 256 | 1024 /* COLOR_ATTACHMENT_WRITE | DEPTH_STENCIL_ATTACHMENT_WRITE */);
         VkSubpassDependency.dependencyFlags(subpassDep, 0);
 
         // RenderPass Create Info
@@ -112,8 +162,8 @@ public final class VulkanGraphicsPipeline {
         VkRenderPassCreateInfo.sType(rpInfo, Vulkan.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO());
         VkRenderPassCreateInfo.pNext(rpInfo, MemorySegment.NULL);
         VkRenderPassCreateInfo.flags(rpInfo, 0);
-        VkRenderPassCreateInfo.attachmentCount(rpInfo, 1);
-        VkRenderPassCreateInfo.pAttachments(rpInfo, attachmentDesc);
+        VkRenderPassCreateInfo.attachmentCount(rpInfo, 2);
+        VkRenderPassCreateInfo.pAttachments(rpInfo, attachments);
         VkRenderPassCreateInfo.subpassCount(rpInfo, 1);
         VkRenderPassCreateInfo.pSubpasses(rpInfo, subpassDesc);
         VkRenderPassCreateInfo.dependencyCount(rpInfo, 1);
@@ -135,7 +185,7 @@ public final class VulkanGraphicsPipeline {
         MemorySegment pushRange = VkPushConstantRange.allocate(arena);
         VkPushConstantRange.stageFlags(pushRange, 1 /* VK_SHADER_STAGE_VERTEX_BIT */ | 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */);
         VkPushConstantRange.offset(pushRange, 0);
-        VkPushConstantRange.size(pushRange, 80); // 16 floats MVP (64) + hasTexture (4) + padding (12)
+        VkPushConstantRange.size(pushRange, 96); // 64 MVP + 16 colorMod + 4 hasTex + 4 mode + 4 time + 4 cutout
 
         MemorySegment layoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
         VkPipelineLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
@@ -154,16 +204,36 @@ public final class VulkanGraphicsPipeline {
         this.pipelineLayout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
     }
 
-    private void createPipeline(Arena arena, MemorySegment vkAlloc) {
-        byte[] vertBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_vert.spv");
-        byte[] fragBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_frag.spv");
+    public MemorySegment getOrCreatePipeline(int stateKey) {
+        MemorySegment existing = pipelineVariants.get(stateKey);
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (this) {
+            existing = pipelineVariants.get(stateKey);
+            if (existing != null) {
+                return existing;
+            }
+            if (device.equals(MemorySegment.NULL) || vertModule.equals(MemorySegment.NULL) || fragModule.equals(MemorySegment.NULL)) {
+                return pipeline;
+            }
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+                MemorySegment created = buildPipelineVariant(stateKey, arena, vkAlloc);
+                pipelineVariants.put(stateKey, created);
+                return created;
+            }
+        }
+    }
 
-        MemorySegment vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
-        MemorySegment fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
+    private MemorySegment buildPipelineVariant(int stateKey, Arena arena, MemorySegment vkAlloc) {
+        int blendMode = stateKey & 0x3;
+        boolean depthTest = (stateKey & 4) != 0;
+        boolean depthWrite = (stateKey & 8) != 0;
+        int depthOp = (stateKey >>> 4) & 0x7;
 
         MemorySegment stages = VkPipelineShaderStageCreateInfo.allocateArray(2, arena);
 
-        // Vertex Stage
         MemorySegment vertStage = VkPipelineShaderStageCreateInfo.asSlice(stages, 0);
         VkPipelineShaderStageCreateInfo.sType(vertStage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
         VkPipelineShaderStageCreateInfo.pNext(vertStage, MemorySegment.NULL);
@@ -172,7 +242,6 @@ public final class VulkanGraphicsPipeline {
         VkPipelineShaderStageCreateInfo.module(vertStage, vertModule);
         VkPipelineShaderStageCreateInfo.pName(vertStage, arena.allocateFrom("main"));
 
-        // Fragment Stage
         MemorySegment fragStage = VkPipelineShaderStageCreateInfo.asSlice(stages, 1);
         VkPipelineShaderStageCreateInfo.sType(fragStage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
         VkPipelineShaderStageCreateInfo.pNext(fragStage, MemorySegment.NULL);
@@ -256,15 +325,40 @@ public final class VulkanGraphicsPipeline {
         VkPipelineMultisampleStateCreateInfo.flags(multisampling, 0);
         VkPipelineMultisampleStateCreateInfo.rasterizationSamples(multisampling, 1 /* VK_SAMPLE_COUNT_1_BIT */);
 
-        // Color Blend State: Standard alpha blending
+        // Depth Stencil State
+        MemorySegment depthStencil = VkPipelineDepthStencilStateCreateInfo.allocate(arena);
+        VkPipelineDepthStencilStateCreateInfo.sType(depthStencil, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO());
+        VkPipelineDepthStencilStateCreateInfo.pNext(depthStencil, MemorySegment.NULL);
+        VkPipelineDepthStencilStateCreateInfo.flags(depthStencil, 0);
+        VkPipelineDepthStencilStateCreateInfo.depthTestEnable(depthStencil, depthTest ? 1 : 0);
+        VkPipelineDepthStencilStateCreateInfo.depthWriteEnable(depthStencil, depthWrite ? 1 : 0);
+        VkPipelineDepthStencilStateCreateInfo.depthCompareOp(depthStencil, depthOp);
+        VkPipelineDepthStencilStateCreateInfo.depthBoundsTestEnable(depthStencil, 0);
+        VkPipelineDepthStencilStateCreateInfo.stencilTestEnable(depthStencil, 0);
+        VkPipelineDepthStencilStateCreateInfo.minDepthBounds(depthStencil, 0.0f);
+        VkPipelineDepthStencilStateCreateInfo.maxDepthBounds(depthStencil, 1.0f);
+
+        // Color Blend State (0=None, 1=Standard Alpha, 2=Additive Glow)
         MemorySegment colorBlendAttachment = VkPipelineColorBlendAttachmentState.allocate(arena);
-        VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 1);
-        VkPipelineColorBlendAttachmentState.srcColorBlendFactor(colorBlendAttachment, 6 /* VK_BLEND_FACTOR_SRC_ALPHA */);
-        VkPipelineColorBlendAttachmentState.dstColorBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
-        VkPipelineColorBlendAttachmentState.colorBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
-        VkPipelineColorBlendAttachmentState.srcAlphaBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
-        VkPipelineColorBlendAttachmentState.dstAlphaBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
-        VkPipelineColorBlendAttachmentState.alphaBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+        if (blendMode == BLEND_NONE) {
+            VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 0);
+        } else if (blendMode == BLEND_ADDITIVE) {
+            VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 1);
+            VkPipelineColorBlendAttachmentState.srcColorBlendFactor(colorBlendAttachment, 6 /* VK_BLEND_FACTOR_SRC_ALPHA */);
+            VkPipelineColorBlendAttachmentState.dstColorBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
+            VkPipelineColorBlendAttachmentState.colorBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+            VkPipelineColorBlendAttachmentState.srcAlphaBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
+            VkPipelineColorBlendAttachmentState.dstAlphaBlendFactor(colorBlendAttachment, 0 /* VK_BLEND_FACTOR_ZERO */);
+            VkPipelineColorBlendAttachmentState.alphaBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+        } else {
+            VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 1);
+            VkPipelineColorBlendAttachmentState.srcColorBlendFactor(colorBlendAttachment, 6 /* VK_BLEND_FACTOR_SRC_ALPHA */);
+            VkPipelineColorBlendAttachmentState.dstColorBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
+            VkPipelineColorBlendAttachmentState.colorBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+            VkPipelineColorBlendAttachmentState.srcAlphaBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
+            VkPipelineColorBlendAttachmentState.dstAlphaBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
+            VkPipelineColorBlendAttachmentState.alphaBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+        }
         VkPipelineColorBlendAttachmentState.colorWriteMask(colorBlendAttachment, 15 /* R | G | B | A */);
 
         MemorySegment colorBlending = VkPipelineColorBlendStateCreateInfo.allocate(arena);
@@ -300,7 +394,7 @@ public final class VulkanGraphicsPipeline {
         VkGraphicsPipelineCreateInfo.pViewportState(pipelineInfo, viewportState);
         VkGraphicsPipelineCreateInfo.pRasterizationState(pipelineInfo, rasterizer);
         VkGraphicsPipelineCreateInfo.pMultisampleState(pipelineInfo, multisampling);
-        VkGraphicsPipelineCreateInfo.pDepthStencilState(pipelineInfo, MemorySegment.NULL);
+        VkGraphicsPipelineCreateInfo.pDepthStencilState(pipelineInfo, depthStencil);
         VkGraphicsPipelineCreateInfo.pColorBlendState(pipelineInfo, colorBlending);
         VkGraphicsPipelineCreateInfo.pDynamicState(pipelineInfo, dynamicState);
         VkGraphicsPipelineCreateInfo.layout(pipelineInfo, pipelineLayout);
@@ -314,11 +408,115 @@ public final class VulkanGraphicsPipeline {
         if (res != Vulkan.VK_SUCCESS()) {
             throw new IllegalStateException("vkCreateGraphicsPipelines failed: " + res);
         }
-        this.pipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+        return MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+    }
 
-        // Clean up temporary shader modules
-        Vulkan.vkDestroyShaderModule(device, vertModule, vkAlloc);
-        Vulkan.vkDestroyShaderModule(device, fragModule, vkAlloc);
+    private void createDepthResources(int width, int height, Arena arena, MemorySegment vkAlloc) {
+        if (this.physicalDevice.equals(MemorySegment.NULL)) {
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.getPhysicalDeviceInfo() != null) {
+                this.physicalDevice = ctx.getPhysicalDeviceInfo().device();
+            }
+        }
+        MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
+        VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
+        VkImageCreateInfo.pNext(imgInfo, MemorySegment.NULL);
+        VkImageCreateInfo.flags(imgInfo, 0);
+        VkImageCreateInfo.imageType(imgInfo, 1 /* VK_IMAGE_TYPE_2D */);
+        VkImageCreateInfo.format(imgInfo, 126 /* VK_FORMAT_D32_SFLOAT */);
+
+        MemorySegment extent = VkImageCreateInfo.extent(imgInfo);
+        VkExtent3D.width(extent, Math.max(width, 1));
+        VkExtent3D.height(extent, Math.max(height, 1));
+        VkExtent3D.depth(extent, 1);
+
+        VkImageCreateInfo.mipLevels(imgInfo, 1);
+        VkImageCreateInfo.arrayLayers(imgInfo, 1);
+        VkImageCreateInfo.samples(imgInfo, 1);
+        VkImageCreateInfo.tiling(imgInfo, 0 /* VK_IMAGE_TILING_OPTIMAL */);
+        VkImageCreateInfo.usage(imgInfo, 32 /* VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT */);
+        VkImageCreateInfo.sharingMode(imgInfo, 0);
+        VkImageCreateInfo.initialLayout(imgInfo, 0);
+
+        MemorySegment pImg = arena.allocate(Vulkan.C_POINTER);
+        int res = Vulkan.vkCreateImage(device, imgInfo, vkAlloc, pImg);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkCreateImage depth failed: " + res);
+        }
+        this.depthImage = MemorySegment.ofAddress(pImg.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment memReqs = VkMemoryRequirements.allocate(arena);
+        Vulkan.vkGetImageMemoryRequirements(device, this.depthImage, memReqs);
+        int memType = findMemoryType(VkMemoryRequirements.memoryTypeBits(memReqs), 1 /* DEVICE_LOCAL */, arena);
+        if (memType < 0) memType = findMemoryType(VkMemoryRequirements.memoryTypeBits(memReqs), 0, arena);
+
+        MemorySegment allocInfo = VkMemoryAllocateInfo.allocate(arena);
+        VkMemoryAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
+        VkMemoryAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+        VkMemoryAllocateInfo.allocationSize(allocInfo, VkMemoryRequirements.size(memReqs));
+        VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memType);
+
+        MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
+        res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkAllocateMemory depth failed: " + res);
+        }
+        this.depthMemory = MemorySegment.ofAddress(pMem.get(ValueLayout.JAVA_LONG, 0));
+        Vulkan.vkBindImageMemory(device, this.depthImage, this.depthMemory, 0L);
+
+        MemorySegment viewInfo = VkImageViewCreateInfo.allocate(arena);
+        VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+        VkImageViewCreateInfo.pNext(viewInfo, MemorySegment.NULL);
+        VkImageViewCreateInfo.flags(viewInfo, 0);
+        VkImageViewCreateInfo.image(viewInfo, this.depthImage);
+        VkImageViewCreateInfo.viewType(viewInfo, 1 /* VK_IMAGE_VIEW_TYPE_2D */);
+        VkImageViewCreateInfo.format(viewInfo, 126 /* VK_FORMAT_D32_SFLOAT */);
+
+        MemorySegment subres = VkImageViewCreateInfo.subresourceRange(viewInfo);
+        VkImageSubresourceRange.aspectMask(subres, 2 /* VK_IMAGE_ASPECT_DEPTH_BIT */);
+        VkImageSubresourceRange.baseMipLevel(subres, 0);
+        VkImageSubresourceRange.levelCount(subres, 1);
+        VkImageSubresourceRange.baseArrayLayer(subres, 0);
+        VkImageSubresourceRange.layerCount(subres, 1);
+
+        MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
+        res = Vulkan.vkCreateImageView(device, viewInfo, vkAlloc, pView);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkCreateImageView depth failed: " + res);
+        }
+        this.depthImageView = MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0));
+    }
+
+    private int findMemoryType(int typeFilter, int properties, Arena arena) {
+        if (physicalDevice.equals(MemorySegment.NULL)) return 0;
+        MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+        Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDevice, memProps);
+        int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
+        MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+        for (int i = 0; i < typeCount; i++) {
+            if ((typeFilter & (1 << i)) != 0) {
+                MemorySegment slice = VkMemoryType.asSlice(memTypes, i);
+                if ((VkMemoryType.propertyFlags(slice) & properties) == properties) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private void destroyDepthResources(MemorySegment vkAlloc) {
+        if (!device.equals(MemorySegment.NULL)) {
+            if (!depthImageView.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyImageView(device, depthImageView, vkAlloc);
+                depthImageView = MemorySegment.NULL;
+            }
+            if (!depthImage.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyImage(device, depthImage, vkAlloc);
+                Vulkan.vkFreeMemory(device, depthMemory, vkAlloc);
+                depthImage = MemorySegment.NULL;
+                depthMemory = MemorySegment.NULL;
+            }
+        }
     }
 
     public synchronized void createFramebuffers(List<MemorySegment> imageViews, int width, int height) {
@@ -328,16 +526,20 @@ public final class VulkanGraphicsPipeline {
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+            destroyDepthResources(vkAlloc);
+            createDepthResources(width, height, arena, vkAlloc);
+
             for (MemorySegment view : imageViews) {
-                MemorySegment pAttachments = arena.allocate(Vulkan.C_POINTER);
-                pAttachments.set(ValueLayout.JAVA_LONG, 0, view.address());
+                MemorySegment pAttachments = arena.allocate(MemoryLayout.sequenceLayout(2, Vulkan.C_POINTER));
+                pAttachments.setAtIndex(ValueLayout.JAVA_LONG, 0, view.address());
+                pAttachments.setAtIndex(ValueLayout.JAVA_LONG, 1, depthImageView.address());
 
                 MemorySegment fbInfo = VkFramebufferCreateInfo.allocate(arena);
                 VkFramebufferCreateInfo.sType(fbInfo, Vulkan.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO());
                 VkFramebufferCreateInfo.pNext(fbInfo, MemorySegment.NULL);
                 VkFramebufferCreateInfo.flags(fbInfo, 0);
                 VkFramebufferCreateInfo.renderPass(fbInfo, renderPass);
-                VkFramebufferCreateInfo.attachmentCount(fbInfo, 1);
+                VkFramebufferCreateInfo.attachmentCount(fbInfo, 2);
                 VkFramebufferCreateInfo.pAttachments(fbInfo, pAttachments);
                 VkFramebufferCreateInfo.width(fbInfo, width);
                 VkFramebufferCreateInfo.height(fbInfo, height);
@@ -412,9 +614,21 @@ public final class VulkanGraphicsPipeline {
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             destroyFramebuffers();
-            if (!pipeline.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyPipeline(device, pipeline, vkAlloc);
-                pipeline = MemorySegment.NULL;
+            destroyDepthResources(vkAlloc);
+            for (MemorySegment pipe : pipelineVariants.values()) {
+                if (pipe != null && !pipe.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroyPipeline(device, pipe, vkAlloc);
+                }
+            }
+            pipelineVariants.clear();
+            pipeline = MemorySegment.NULL;
+            if (!vertModule.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyShaderModule(device, vertModule, vkAlloc);
+                vertModule = MemorySegment.NULL;
+            }
+            if (!fragModule.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyShaderModule(device, fragModule, vkAlloc);
+                fragModule = MemorySegment.NULL;
             }
             if (!pipelineLayout.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyPipelineLayout(device, pipelineLayout, vkAlloc);

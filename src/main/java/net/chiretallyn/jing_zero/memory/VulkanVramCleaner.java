@@ -105,6 +105,8 @@ public final class VulkanVramCleaner {
         public MemorySegment device() { return device; }
         public long bufferHandle() { return bufferHandle; }
         public long memoryHandle() { return memoryHandle; }
+        public MemorySegment buffer() { return MemorySegment.ofAddress(bufferHandle); }
+        public MemorySegment memory() { return MemorySegment.ofAddress(memoryHandle); }
         public long sizeBytes() { return sizeBytes; }
 
         public void copyFrom(MemorySegment src, long bytes) {
@@ -173,6 +175,8 @@ public final class VulkanVramCleaner {
         public long imageHandle() { return imageHandle; }
         public long imageViewHandle() { return imageViewHandle; }
         public long memoryHandle() { return memoryHandle; }
+        public MemorySegment image() { return MemorySegment.ofAddress(imageHandle); }
+        public MemorySegment imageView() { return MemorySegment.ofAddress(imageViewHandle); }
         public long sizeBytes() { return sizeBytes; }
         public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
 

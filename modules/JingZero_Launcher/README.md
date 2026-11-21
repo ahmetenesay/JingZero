@@ -12,6 +12,7 @@
 - **Vibrant Tasarım** — Gradient arka planlar, yumuşak animasyonlar, modern koyu tema
 - **Self-Contained CLR** — Kullanıcıya .NET kurulumu gerekmez
 - **Cross-Platform** — Windows, Linux, macOS desteği
+- **Embedded + Harici Config** — XAML, AXAML, GIF dosyaları DLL içine gömülü; config JSON dosyaları harici olarak düzenlenebilir ve ayarlar menüsünden görüntülenebilir
 
 ## 🏗️ Teknoloji Yığını
 
@@ -21,7 +22,7 @@
 | **Rendering** | SkiaSharp 3.119 | GPU hızlandırmalı 2D rendering |
 | **MVVM** | CommunityToolkit.Mvvm | Observable properties, relay commands |
 | **Runtime** | .NET 11 | Self-contained embedded CLR |
-| **Config** | System.Text.Json | JSON yapılandırma dosyaları |
+| **Config** | System.Text.Json | Harici JSON dosyalar + embedded fallback + ayarlar menüsünden düzenleme |
 
 ## 📦 Kurulum
 
@@ -56,16 +57,55 @@ dotnet publish -c Release -r linux-x64 --self-contained
 dotnet publish -c Release -r osx-x64 --self-contained
 ```
 
+### 📦 Dağıtım Paketleri (Opsiyonel)
+
+Tek bir CLI bayrağı ile 3 platform için publish + installer oluşturur:
+
+```powershell
+# Sadece build (günlük geliştirme)
+dotnet build -c Release
+
+# Build + 3 platform publish + installer generation
+dotnet build -c Release -p:GenerateInstallers=true
+```
+
+**Çıktılar (`dist/` klasöründe):**
+
+| Platform | Çıktı | Açıklama |
+|----------|-------|----------|
+| **Windows** | `dist/windows/JingZero_Launcher.exe` | Self-contained EXE |
+| **Windows** | `dist/windows/jzl-1.0.0.exe` | ⭐ **Birincil dağıtım** — EXE kurulum sihirbazı (gömülü ikon) |
+| **Windows** | `dist/windows/jzl-1.0.0.msi` | MSI kurulum paketi |
+| **Linux** | `dist/linux/JingZero_Launcher` | Self-contained executable |
+| **Linux** | `dist/linux/JingZero_Launcher-1.0.0-amd64.deb` | .deb paketi (Linux'ta çalıştırılmalı) |
+| **macOS** | `dist/macos/JingZero_Launcher` | Self-contained executable |
+| **macOS** | `dist/macos/JingZero_Launcher-1.0.0-universal.dmg` | .dmg paketi (macOS'ta çalıştırılmalı) |
+
+**Notlar:**
+- **`jzl-1.0.0.exe`** birincil dağıtım formatıdır — WiX Burn bootstrapper ile oluşturulur, MSI'yi içerir ve gömülü ikona sahiptir
+- **`jzl-1.0.0.msi`** standart Windows MSI paketidir, gömülü ikon ile Add/Remove Programs'da görünür
+- `.deb` paketi sadece Linux'ta oluşturulabilir (`dpkg-deb` gerektirir)
+- `.dmg` paketi sadece macOS'ta oluşturulabilir (`hdiutil` gerektirir)
+- Windows'ta çalıştırıldığında EXE + MSI oluşturulur, .deb ve .dmg skipped olur
+- Tüm config dosyaları (`launcher.json`, `jvm-args-default.json`) her platforma kopyalanır
+
 ## 📁 Proje Yapısı
 
 ```
 JingZero_Launcher/
 ├── JingZero_Launcher.csproj      # .NET 11, Avalonia, SkiaSharp
-├── config/
-│   ├── launcher.json              # Ana yapılandırma
-│   └── jvm-args-default.json      # JVM argüman referansı
+├── JingZero_Launcher.wixproj     # WiX MSI paket yapılandırması
+├── WixProject.wxs                # WiX MSI tanımları (ikon, kısayollar)
+├── bootstrapper/
+│   ├── Bootstrapper.wixproj      # WiX Burn EXE bootstrapper
+│   └── Bootstrapper.wxs          # EXE kurulum sihirbazı tanımları
+├── config/                        # Harici config — kullanıcı tarafından düzenlenebilir
+│   ├── launcher.json              # Ana yapılandırma (harici + embedded fallback)
+│   └── jvm-args-default.json      # JVM argüman referansı (harici + embedded fallback)
 ├── Assets/
-│   └── Styles.xaml               # Özel stiller ve renk paleti
+│   ├── Styles.xaml               # Özel stiller (AvaloniaResource — embedded)
+│   └── *.gif                     # Teaser GIF'ler (AvaloniaResource — embedded)
+├── icon.ico                      # Uygulama ikonu (gömülü)
 └── src/
     ├── Program.cs                 # Avalonia giriş noktası
     ├── App.axaml                  # Uygulama tanımı ve tema
@@ -110,7 +150,11 @@ Avalonia, **Skia**'yı varsayılan rendering backend olarak kullanır:
 
 ## ⚙️ Yapılandırma
 
-### `config/launcher.json`
+Config JSON dosyaları **harici** olarak dağıtılır — kullanıcı tarafından kolayca düzenlenebilir. Eğer dosya bulunamazsa, DLL içine gömülü (embedded) varsayılan değerler kullanılır.
+
+Ayrıca **Ayarlar > 📄 Config JSON** menüsünden config içeriğini doğrudan görüntüleyebilir, düzenleyebilir ve kaydedebilirsiniz.
+
+### `config/launcher.json` (Harici)
 
 ```json
 {
@@ -162,6 +206,8 @@ dotnet run
 - **Avalonia**, JetBrains tarafından production'da kullanılır (Rider tooling desteği)
 - **SkiaSharp**, GPU rendering için otomatik backend seçer — manuel OpenGL/Vulkan kurulumu gerekmez
 - **Self-contained publish** ile kullanıcıya .NET kurulumu gerekmez
+- **WiX Bootstrapper** (EXE) kurulum sihirbazı — `WixStandardBootstrapperApplication` ile modern UI, gömülü ikon
+- **WiX MSI** paketi — Add/Remove Programs ikonu, masaüstü ve başlat menüsü kısayolları
 - **NativeAOT** şu an devre dışı — gelecekte eklenebilir
 
 ## 📜 Lisans

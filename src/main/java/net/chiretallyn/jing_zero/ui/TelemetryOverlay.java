@@ -589,6 +589,10 @@ public class TelemetryOverlay implements AutoCloseable {
             long hwnd = net.chiretallyn.jing_zero.vulkan.VulkanWindowBridge.getWin32Window(vkCtx.getWindowHandle());
             col2Lines.add("VK Surface:\t§bWin32 KHR §7(HWND: §f0x" + Long.toHexString(hwnd) + "§7)§r");
             col2Lines.add("Swapchain:\t§e" + vkCtx.getWindowWidth() + "x" + vkCtx.getWindowHeight() + " §7(3 Buffers, MAILBOX)§r");
+            if (HardwareMonitor.vulkanTimestampActive) {
+                col2Lines.add("VK GPU Time:\t§d" + String.format("%.2f ms §7(Overhead §e%.1f%%§7)§r",
+                        HardwareMonitor.vulkanGpuFrameTimeMs, HardwareMonitor.gameGpuOverhead));
+            }
         } else {
             col2Lines.add("VK Pipeline:\t§bBare-Metal 2D DMA Active§r");
         }
@@ -1402,12 +1406,15 @@ public class TelemetryOverlay implements AutoCloseable {
 
         if (chartHeight <= 15f || chartWidth <= 30f) return;
 
-        // 4 Overhead Bars: CPU, HEAP, GPU, DISK
+        // 4 Overhead Bars: CPU, HEAP, GPU (Vulkan Timestamp Query when active, else OS fallback), DISK
         String[] labels = { "CPU", "HEAP", "GPU", "DISK" };
+        float gpuOverheadPct = HardwareMonitor.vulkanTimestampActive
+                ? HardwareMonitor.gameGpuOverhead
+                : HardwareMonitor.gpuUsage;
         float[] values = {
             Math.min(100f, HardwareMonitor.gameCpuOverhead),
             (float)(Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / Math.max(1f, Runtime.getRuntime().maxMemory()) * 100f,
-            Math.min(100f, HardwareMonitor.gpuUsage),
+            Math.min(100f, gpuOverheadPct),
             Math.min(100f, HardwareMonitor.ssdUsage)
         };
         // Pure 255 colors (100% opaque alpha 0xFF):

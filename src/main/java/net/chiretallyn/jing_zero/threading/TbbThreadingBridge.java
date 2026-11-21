@@ -6,7 +6,8 @@ import net.chiretallyn.tbb.TbbLoader;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
-import java.util.logging.Logger;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 /**
  * JingZero Central Threading Bridge.
@@ -21,7 +22,7 @@ import java.util.logging.Logger;
  */
 public final class TbbThreadingBridge {
 
-    private static final Logger LOGGER = Logger.getLogger(TbbThreadingBridge.class.getName());
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-TbbBridge");
 
     private static volatile boolean initialized = false;
     private static volatile boolean nativeInitialized = false;
@@ -41,6 +42,7 @@ public final class TbbThreadingBridge {
     private static ListeningExecutorService guavaIoExecutor;
     private static ListeningExecutorService guavaComputeExecutor;
     private static ListeningExecutorService guavaRenderExecutor;
+    private static ListeningExecutorService guavaLowPowerExecutor;
 
     private TbbThreadingBridge() {}
 
@@ -59,7 +61,7 @@ public final class TbbThreadingBridge {
             nativeInitialized = true;
             LOGGER.info("[TbbThreadingBridge] JVMTI Native Agent initialized | TBB auto-detects CPU topology");
         } catch (UnsatisfiedLinkError e) {
-            LOGGER.fine("[TbbThreadingBridge] JVMTI native agent not loaded — running without -agentlib:jz_jvm_manipulator");
+            LOGGER.debug("[TbbThreadingBridge] JVMTI native agent not loaded — running without -agentlib:jz_jvm_manipulator");
             nativeInitialized = false;
         }
 
@@ -79,7 +81,7 @@ public final class TbbThreadingBridge {
             );
             schedulerObserver.observe(true);
         } catch (Throwable t) {
-            LOGGER.fine("[TbbThreadingBridge] Observer registration fallback: " + t.getMessage());
+            LOGGER.debug("[TbbThreadingBridge] Observer registration fallback: {}", t.getMessage());
         }
 
         // 3. Construct Guava ListeningExecutorService decorators around our TBB executors
@@ -87,18 +89,33 @@ public final class TbbThreadingBridge {
         guavaIoExecutor = MoreExecutors.listeningDecorator(TbbExecutor.IO);
         guavaComputeExecutor = MoreExecutors.listeningDecorator(TbbExecutor.COMPUTE);
         guavaRenderExecutor = MoreExecutors.listeningDecorator(TbbExecutor.RENDER);
+        guavaLowPowerExecutor = MoreExecutors.listeningDecorator(TbbExecutor.LOW_POWER);
 
         initialized = true;
 
-        LOGGER.info(String.format(
-                "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Host Arch: %s | Max Parallelism: %d | Arenas: [Render=%d, Compute=%d, IO=%d, BG=%d]",
+        LOGGER.info(
+                "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Arch={} (P={}, E={}, LP-E={}) | " +
+                "L3={}MB (bLLC={}, X3D={}, Tiles={}) | SIMD={} (align={}B, lanes={}, APX={}) | " +
+                "MaxParallelism={} | Arenas: [Render={}, Compute={}, IO={}, BG={}, LowPower={}]",
                 CpuArchitecture.getArchitectureType().name(),
+                CpuArchitecture.getPCoreCount(),
+                CpuArchitecture.getECoreCount(),
+                CpuArchitecture.getLpeCoreCount(),
+                CpuArchitecture.getTotalL3CacheBytes() / (1024L * 1024L),
+                CpuArchitecture.hasBllc(),
+                CpuArchitecture.isX3d(),
+                CpuArchitecture.getComputeTileCount(),
+                CpuArchitecture.getSimdTier().displayName(),
+                CpuArchitecture.getPreferredSimdAlignment(),
+                CpuArchitecture.getPreferredVectorLanesFloat(),
+                CpuArchitecture.supportsApx(),
                 logicalCores,
                 TbbTaskArena.RENDER_ARENA.getMaxConcurrency(),
                 TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency(),
                 TbbTaskArena.IO_ARENA.getMaxConcurrency(),
-                TbbTaskArena.BACKGROUND_ARENA.getMaxConcurrency()
-        ));
+                TbbTaskArena.BACKGROUND_ARENA.getMaxConcurrency(),
+                TbbTaskArena.LOW_POWER_ISLAND_ARENA.getMaxConcurrency()
+        );
     }
 
     public static boolean isInitialized() {
@@ -150,6 +167,11 @@ public final class TbbThreadingBridge {
         return TbbExecutor.RENDER;
     }
 
+    public static ExecutorService getLowPowerExecutor() {
+        if (!initialized) init();
+        return TbbExecutor.LOW_POWER;
+    }
+
     public static ListeningExecutorService getGuavaBackgroundExecutor() {
         if (!initialized) init();
         return guavaBackgroundExecutor;
@@ -170,6 +192,11 @@ public final class TbbThreadingBridge {
         return guavaRenderExecutor;
     }
 
+    public static ListeningExecutorService getGuavaLowPowerExecutor() {
+        if (!initialized) init();
+        return guavaLowPowerExecutor;
+    }
+
     /**
      * Executes the given task synchronously inside the prioritized Render Task Arena.
      */
@@ -184,5 +211,14 @@ public final class TbbThreadingBridge {
     public static void enqueueCompute(Runnable task) {
         if (!initialized) init();
         TbbTaskArena.COMPUTE_ARENA.enqueue(task);
+    }
+
+    /**
+     * Enqueues a low-priority housekeeping/telemetry/I/O task onto the LP-E SoC Island Arena
+     * (Intel Nova Lake 3rd core type), preserving compute-tile bLLC warmth.
+     */
+    public static void enqueueLowPower(Runnable task) {
+        if (!initialized) init();
+        TbbTaskArena.LOW_POWER_ISLAND_ARENA.enqueue(task);
     }
 }

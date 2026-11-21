@@ -29,28 +29,28 @@ public final class VulkanCapabilityLadder {
 
     public enum HardwareTier {
         /**
-         * Tier 4: Cutting-Edge Modern (RTX 20/30/40/50, RX 6000/7000, Intel Arc).
-         * Vulkan 1.3/1.4, Full HWRT (SBT/Inline), Mesh Shaders, Bindless, Dynamic Rendering, 64-bit BDA.
+         * Tier 4: Ultra Modern Hardware Ray Tracing (RTX 20/30/40/50, RX 6000/7000/9000, Intel Arc).
+         * Vulkan 1.2–1.4 Core + HWRT (SBT/Inline) + Bindless + 64-bit BDA + Async Timeline DMA (+ optional Mesh Shaders / ReBAR).
          */
-        TIER_4_ULTRA_MODERN(4, "Tier 4: Ultra Modern (Vulkan 1.3/1.4 + HWRT + Meshlets)"),
+        TIER_4_ULTRA_MODERN(4, "Tier 4: Ultra Modern (Vulkan 1.2-1.4 + HWRT + Async DMA)"),
 
         /**
-         * Tier 3: High-End Compute & Raster (GTX 10-series, RX 580/Vega/RDNA 1, Apple Silicon, Steam Deck).
-         * Vulkan 1.2/1.3, Software Ray Marching (Hi-Z SSR, SSGI, GTAO, PCSS), Compute Culling, FSR/TAAU.
+         * Tier 3: High-End Compute & Raster (GTX 10/16, RX 580/Vega/RDNA 1, Apple Silicon, Steam Deck).
+         * Vulkan 1.2–1.4 Core, Software Ray Marching (Hi-Z SSR, SSGI, GTAO, PCSS), Compute Culling, FSR/TAAU.
          */
-        TIER_3_HIGH_END_RASTER(3, "Tier 3: High-End Raster & Compute (Vulkan 1.2/1.3 Core)"),
+        TIER_3_HIGH_END_RASTER(3, "Tier 3: High-End Raster & Compute (Vulkan 1.2-1.4 Core)"),
 
         /**
          * Tier 2: Standard Desktop & Modern Integrated (Intel Iris Xe, GTX 900, Radeon Vega APUs).
-         * Vulkan 1.2, SSAO, Prefiltered IBL, PCF Shadow Maps, Traditional/Dynamic RenderPasses.
+         * Vulkan 1.2 Core, SSAO, Prefiltered IBL, PCF Shadow Maps, Traditional RenderPasses.
          */
         TIER_2_STANDARD_DESKTOP(2, "Tier 2: Standard Desktop / Modern Integrated (Vulkan 1.2)"),
 
         /**
-         * Tier 1: Universal Baseline Compatibility (Intel HD 520/620, Mobile GPUs, Budget PCs).
+         * Tier 1: Universal Baseline Compatibility (Intel HD 520/620, Mobile GPUs, Legacy PCs).
          * Vulkan 1.1, Fast Forward Passes, FXAA/SMAA, Low-overhead Blinn-Phong/Lambert.
          */
-        TIER_1_BASELINE_COMPATIBILITY(1, "Tier 1: Baseline Compatibility (Vulkan 1.1) ");
+        TIER_1_BASELINE_COMPATIBILITY(1, "Tier 1: Baseline Compatibility (Vulkan 1.1)");
 
         private final int level;
         private final String description;
@@ -83,6 +83,8 @@ public final class VulkanCapabilityLadder {
             boolean hasDescriptorIndexing,
             boolean hasSynchronization2,
             boolean hasFloat16,
+            boolean hasTimelineSemaphore,
+            long rebarHeapBytes,
             List<String> eliminationReasons,
             List<String> activeShaderMacros
     ) {}
@@ -152,8 +154,12 @@ public final class VulkanCapabilityLadder {
             boolean rawBindless = v12OrHigher || supportedExts.contains("VK_EXT_descriptor_indexing");
             // Synchronization2 (Vulkan 1.3 Core or Ext)
             boolean rawSync2 = v13OrHigher || supportedExts.contains("VK_KHR_synchronization2");
-            // Float16 / Half precision
+            // Float16 / Half precision (Vulkan 1.2 Core)
             boolean rawFloat16 = v12OrHigher || supportedExts.contains("VK_KHR_shader_float16_int8");
+            // Timeline Semaphores (Vulkan 1.2 Core or Ext) for Async DMA Transfers
+            boolean rawTimeline = v12OrHigher || supportedExts.contains("VK_KHR_timeline_semaphore");
+            // Optional Resizable BAR / Direct Host-Visible VRAM aperture
+            long rebarHeapBytes = VulkanDeviceSelector.probeRebarHeapBytes(physicalDevice, arena);
 
             // =========================================================================
             // 4. Enforce Cascading Dependency Chains (The "X depends on Y" DAG)
@@ -195,11 +201,15 @@ public final class VulkanCapabilityLadder {
                 eliminationReasons.add("Dynamic Rendering disabled: Vulkan < 1.3 without extension. Falling back to standard VkRenderPass");
             }
 
+            if (rebarHeapBytes <= 0L) {
+                eliminationReasons.add("ReBAR inactive or BIOS-disabled: Using Async Staging Ring DMA -> DEVICE_LOCAL fallback");
+            }
+
             // =========================================================================
-            // 5. Downward-Scanning Adaptive Tier Selection
+            // 5. Downward-Scanning Adaptive Tier Selection (Vulkan 1.2 - 1.4 Full Span)
             // =========================================================================
             HardwareTier selectedTier;
-            if (v13OrHigher && finalHWRT && finalMeshShader && rawBindless) {
+            if (v12OrHigher && finalHWRT && rawBindless) {
                 selectedTier = HardwareTier.TIER_4_ULTRA_MODERN;
             } else if (v12OrHigher && rawBindless) {
                 selectedTier = HardwareTier.TIER_3_HIGH_END_RASTER;
@@ -209,7 +219,8 @@ public final class VulkanCapabilityLadder {
                 selectedTier = HardwareTier.TIER_1_BASELINE_COMPATIBILITY;
             }
 
-            LOGGER.info("[VulkanCapabilityLadder] >>> SELECTED RENDER TIER: {} <<<", selectedTier.getDescription());
+            LOGGER.info("[VulkanCapabilityLadder] >>> SELECTED RENDER TIER: {} (ReBAR: {} MB, TimelineDMA={}) <<<",
+                    selectedTier.getDescription(), rebarHeapBytes / (1024L * 1024L), rawTimeline);
             for (String reason : eliminationReasons) {
                 LOGGER.info("[VulkanCapabilityLadder]   [Fallback] {}", reason);
             }
@@ -225,9 +236,9 @@ public final class VulkanCapabilityLadder {
                 macros.add("-DSUPPORT_HWRT=1");
                 macros.add("-DSUPPORT_HWRT_PIPELINE=1");
                 macros.add("-DSUPPORT_RAY_QUERY=" + (finalRayQuery ? 1 : 0));
-                macros.add("-DSUPPORT_MESH_SHADER=1");
+                macros.add("-DSUPPORT_MESH_SHADER=" + (finalMeshShader ? 1 : 0));
                 macros.add("-DSUPPORT_BINDLESS=1");
-                macros.add("-DSUPPORT_DYNAMIC_RENDERING=1");
+                macros.add("-DSUPPORT_DYNAMIC_RENDERING=" + (finalDynRender ? 1 : 0));
             } else if (selectedTier == HardwareTier.TIER_3_HIGH_END_RASTER) {
                 macros.add("-DTIER_3_HIGH_END_RASTER=1");
                 macros.add("-DFALLBACK_SOFTWARE_RAYMARCH=1");
@@ -251,13 +262,15 @@ public final class VulkanCapabilityLadder {
 
             if (rawFloat16) macros.add("-DSUPPORT_FLOAT16=1");
             if (rawSync2) macros.add("-DSUPPORT_SYNC2=1");
+            if (rawTimeline) macros.add("-DSUPPORT_TIMELINE_DMA=1");
+            if (rebarHeapBytes > 0L) macros.add("-DSUPPORT_REBAR=1");
 
             activeReport = new CapabilityReport(
                     major, minor, patch,
                     selectedTier,
                     rawBDA, rawAS, finalHWRT, finalRayQuery,
                     finalMeshShader, finalDynRender, rawBindless,
-                    rawSync2, rawFloat16,
+                    rawSync2, rawFloat16, rawTimeline, rebarHeapBytes,
                     eliminationReasons, macros
             );
 
@@ -276,12 +289,16 @@ public final class VulkanCapabilityLadder {
         return (activeReport != null) ? activeReport.activeTier() : HardwareTier.TIER_1_BASELINE_COMPATIBILITY;
     }
 
+    public static boolean supportsVulkan12Core(int major, int minor) {
+        return (major > 1) || (major == 1 && minor >= 2);
+    }
+
     private static CapabilityReport createFallbackReport(int major, int minor, int patch, HardwareTier tier) {
         List<String> macros = List.of("-DVULKAN_VERSION_MAJOR=1", "-DVULKAN_VERSION_MINOR=1", "-DVULKAN_TIER=1", "-DTIER_1_BASELINE_COMPATIBILITY=1");
         activeReport = new CapabilityReport(
                 major, minor, patch, tier,
                 false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false, 0L,
                 List.of("Fallback due to probe initialization failure"),
                 macros
         );

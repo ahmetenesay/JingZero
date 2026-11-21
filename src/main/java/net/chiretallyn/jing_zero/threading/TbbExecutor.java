@@ -24,6 +24,7 @@ public class TbbExecutor extends AbstractExecutorService {
     public static final TbbExecutor COMPUTE = new TbbExecutor(TbbTaskArena.COMPUTE_ARENA, "Tbb-Compute");
     public static final TbbExecutor IO = new TbbExecutor(TbbTaskArena.IO_ARENA, "Tbb-IO");
     public static final TbbExecutor BACKGROUND = new TbbExecutor(TbbTaskArena.BACKGROUND_ARENA, "Tbb-Background");
+    public static final TbbExecutor LOW_POWER = new TbbExecutor(TbbTaskArena.LOW_POWER_ISLAND_ARENA, "Tbb-LowPowerIsland");
 
     private final TbbTaskArena arena;
     private final String name;

@@ -28,9 +28,21 @@ public final class VulkanDeviceSelector {
             int type,
             int graphicsQueueFamily,
             int presentQueueFamily,
+            int transferQueueFamily,
+            boolean dedicatedTransferQueue,
+            long rebarHeapBytes,
+            int apiMajor,
+            int apiMinor,
             boolean isDiscrete,
             boolean supportsAnisotropy
-    ) {}
+    ) {
+        public PhysicalDeviceInfo(MemorySegment device, String name, int type,
+                                  int graphicsQueueFamily, int presentQueueFamily,
+                                  boolean isDiscrete, boolean supportsAnisotropy) {
+            this(device, name, type, graphicsQueueFamily, presentQueueFamily,
+                    graphicsQueueFamily, false, 0L, 1, 2, isDiscrete, supportsAnisotropy);
+        }
+    }
 
     private VulkanDeviceSelector() {}
 
@@ -60,11 +72,14 @@ public final class VulkanDeviceSelector {
             for (int i = 0; i < count; i++) {
                 MemorySegment device = pDevices.getAtIndex(Vulkan.C_POINTER, i);
 
-                // 1. Query device properties & name
+                // 1. Query device properties, name & Vulkan API version
                 MemorySegment props = VkPhysicalDeviceProperties.allocate(arena);
                 Vulkan.vkGetPhysicalDeviceProperties(device, props);
                 String name = VkPhysicalDeviceProperties.deviceName(props).getString(0);
                 int type = VkPhysicalDeviceProperties.deviceType(props);
+                int apiVersion = VkPhysicalDeviceProperties.apiVersion(props);
+                int apiMajor = (apiVersion >> 22) & 0x7F;
+                int apiMinor = (apiVersion >> 12) & 0x3FF;
                 boolean isDiscrete = (type == Vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU());
 
                 // 2. Query features (e.g. Sampler Anisotropy)
@@ -72,7 +87,7 @@ public final class VulkanDeviceSelector {
                 Vulkan.vkGetPhysicalDeviceFeatures(device, features);
                 boolean samplerAnisotropy = (VkPhysicalDeviceFeatures.samplerAnisotropy(features) == Vulkan.VK_TRUE());
 
-                // 3. Query queue families
+                // 3. Query queue families (Graphics, Present, Dedicated Async DMA Copy Engine)
                 MemorySegment pQueueCount = arena.allocate(Vulkan.C_INT);
                 Vulkan.vkGetPhysicalDeviceQueueFamilyProperties(device, pQueueCount, MemorySegment.NULL);
                 int qCount = pQueueCount.get(ValueLayout.JAVA_INT, 0);
@@ -82,6 +97,8 @@ public final class VulkanDeviceSelector {
 
                 int graphicsFamily = -1;
                 int presentFamily = -1;
+                int pureTransferFamily = -1;
+                int asyncTransferFamily = -1;
                 MemorySegment pSupported = arena.allocate(Vulkan.C_INT);
 
                 for (int q = 0; q < qCount; q++) {
@@ -90,6 +107,12 @@ public final class VulkanDeviceSelector {
 
                     if ((flags & Vulkan.VK_QUEUE_GRAPHICS_BIT()) != 0) {
                         if (graphicsFamily == -1) graphicsFamily = q;
+                    } else if ((flags & Vulkan.VK_QUEUE_TRANSFER_BIT()) != 0) {
+                        if ((flags & Vulkan.VK_QUEUE_COMPUTE_BIT()) == 0) {
+                            if (pureTransferFamily == -1) pureTransferFamily = q;
+                        } else if (asyncTransferFamily == -1) {
+                            asyncTransferFamily = q;
+                        }
                     }
 
                     Vulkan.vkGetPhysicalDeviceSurfaceSupportKHR(device, q, surface, pSupported);
@@ -103,15 +126,23 @@ public final class VulkanDeviceSelector {
                     }
                 }
 
-                // 4. Verify Swapchain extension support
-                boolean hasSwapchain = checkDeviceExtensionSupport(device, arena);
+                int transferFamily = (pureTransferFamily != -1) ? pureTransferFamily
+                        : ((asyncTransferFamily != -1) ? asyncTransferFamily : graphicsFamily);
+                boolean dedicatedTransfer = (transferFamily != -1 && transferFamily != graphicsFamily);
 
-                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" | Discrete: {} | GraphicsQueue: {} | PresentQueue: {} | Swapchain: {}",
-                        i, name, isDiscrete, graphicsFamily, presentFamily, hasSwapchain);
+                // 4. Verify Swapchain extension support & probe optional ReBAR aperture
+                boolean hasSwapchain = checkDeviceExtensionSupport(device, arena);
+                long rebarHeapBytes = probeRebarHeapBytes(device, arena);
+
+                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" (Vulkan {}.{}) | Discrete: {} | GraphicsQ: {} | PresentQ: {} | TransferQ: {} (Dedicated={}) | ReBAR: {} MB | Swapchain: {}",
+                        i, name, apiMajor, apiMinor, isDiscrete, graphicsFamily, presentFamily,
+                        transferFamily, dedicatedTransfer, rebarHeapBytes / (1024L * 1024L), hasSwapchain);
 
                 if (graphicsFamily != -1 && presentFamily != -1 && hasSwapchain) {
                     candidates.add(new PhysicalDeviceInfo(
-                            device, name, type, graphicsFamily, presentFamily, isDiscrete, samplerAnisotropy
+                            device, name, type, graphicsFamily, presentFamily,
+                            transferFamily, dedicatedTransfer, rebarHeapBytes,
+                            apiMajor, apiMinor, isDiscrete, samplerAnisotropy
                     ));
                 }
             }
@@ -120,18 +151,55 @@ public final class VulkanDeviceSelector {
                 throw new IllegalStateException("[VulkanDeviceSelector] No GPU meets the requirements (Graphics + Present + Swapchain)!");
             }
 
-            // Prefer discrete GPUs over integrated, then unified queue family over split
+            // Prefer discrete GPUs over integrated, then unified queue family over split, then dedicated transfer
             candidates.sort((a, b) -> {
-                int scoreA = (a.isDiscrete() ? 10000 : 1000) + (a.graphicsQueueFamily() == a.presentQueueFamily() ? 500 : 0);
-                int scoreB = (b.isDiscrete() ? 10000 : 1000) + (b.graphicsQueueFamily() == b.presentQueueFamily() ? 500 : 0);
+                int scoreA = (a.isDiscrete() ? 10000 : 1000)
+                        + (a.graphicsQueueFamily() == a.presentQueueFamily() ? 500 : 0)
+                        + (a.dedicatedTransferQueue() ? 100 : 0);
+                int scoreB = (b.isDiscrete() ? 10000 : 1000)
+                        + (b.graphicsQueueFamily() == b.presentQueueFamily() ? 500 : 0)
+                        + (b.dedicatedTransferQueue() ? 100 : 0);
                 return Integer.compare(scoreB, scoreA);
             });
 
             PhysicalDeviceInfo best = candidates.get(0);
-            LOGGER.info("[VulkanDeviceSelector] >>> Selected Primary Bare-Metal GPU: \"{}\" (Queue Family: {}) <<<",
-                    best.name(), best.graphicsQueueFamily());
+            LOGGER.info("[VulkanDeviceSelector] >>> Selected Primary Bare-Metal GPU: \"{}\" (Vulkan {}.{}, GraphicsQ={}, TransferQ={}, ReBAR={} MB) <<<",
+                    best.name(), best.apiMajor(), best.apiMinor(), best.graphicsQueueFamily(),
+                    best.transferQueueFamily(), best.rebarHeapBytes() / (1024L * 1024L));
             return best;
         }
+    }
+
+    /**
+     * Probes the largest device-local heap that is also CPU host-visible & coherent (Resizable BAR / SAM).
+     * Returns 0 if unavailable; callers treat ReBAR strictly as an optional acceleration path.
+     */
+    public static long probeRebarHeapBytes(MemorySegment physicalDevice, Arena arena) {
+        if (physicalDevice == null || physicalDevice.equals(MemorySegment.NULL)) return 0L;
+        MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+        Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDevice, memProps);
+
+        int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
+        int heapCount = VkPhysicalDeviceMemoryProperties.memoryHeapCount(memProps);
+        MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+
+        final int requiredFlags = 1 /* DEVICE_LOCAL */ | 2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */;
+        long maxRebarHeap = 0L;
+        for (int i = 0; i < typeCount; i++) {
+            MemorySegment typeSlice = VkMemoryType.asSlice(memTypes, i);
+            int flags = VkMemoryType.propertyFlags(typeSlice);
+            if ((flags & requiredFlags) == requiredFlags) {
+                int heapIdx = VkMemoryType.heapIndex(typeSlice);
+                if (heapIdx >= 0 && heapIdx < heapCount) {
+                    MemorySegment heapSlice = VkPhysicalDeviceMemoryProperties.memoryHeaps(memProps, heapIdx);
+                    int heapFlags = VkMemoryHeap.flags(heapSlice);
+                    if ((heapFlags & 1 /* VK_MEMORY_HEAP_DEVICE_LOCAL_BIT */) != 0) {
+                        maxRebarHeap = Math.max(maxRebarHeap, VkMemoryHeap.size(heapSlice));
+                    }
+                }
+            }
+        }
+        return maxRebarHeap;
     }
 
     private static boolean checkDeviceExtensionSupport(MemorySegment device, Arena arena) {

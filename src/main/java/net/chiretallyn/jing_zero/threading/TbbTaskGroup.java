@@ -42,7 +42,7 @@ public final class TbbTaskGroup implements AutoCloseable {
                         LOGGER.log(Level.SEVERE, "[TbbTaskGroup] Unhandled exception in task group", t);
                     }
                 }
-            }, Arena.ofAuto());
+            }, Arena.global());
         } else {
             ACTION_UPCALL_STUB = MemorySegment.NULL;
         }

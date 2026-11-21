@@ -1,3 +1,9 @@
+using System;
+using System.IO;
+using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
 namespace JingZero_Launcher.Config;
 
 /// <summary>
@@ -24,6 +30,152 @@ public class LauncherConfig
     /// Game-specific configuration.
     /// </summary>
     public GameConfig Game { get; set; } = new GameConfig();
+
+    /// <summary>
+    /// Harici launcher.json dosyasından yapılandırmayı yükler.
+    /// Eğer dosya yoksa veya okunamazsa, embedded resource fallback kullanılır.
+    /// Bu sayede kullanıcı config'i dışarıdan düzenleyebilir.
+    /// </summary>
+    public static LauncherConfig Load()
+    {
+        // 1. Önce harici dosyayı dene
+        var configPath = GetConfigPath("launcher.json");
+        if (File.Exists(configPath))
+        {
+            try
+            {
+                var json = File.ReadAllText(configPath);
+                var config = JsonSerializer.Deserialize<LauncherConfig>(json, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true,
+                });
+                Console.WriteLine($"✅ Config harici dosyadan yüklendi: {configPath}");
+                return config ?? new LauncherConfig();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"⚠️ Harici config okuma hatası, embedded fallback kullanılıyor: {ex.Message}");
+            }
+        }
+
+        // 2. Harici dosya yoksa, embedded resource kullan
+        Console.WriteLine("ℹ️ Harici config dosyası bulunamadı, embedded resource kullanılıyor");
+        return LoadFromEmbedded();
+    }
+
+    /// <summary>
+    /// DLL içine gömülü (embedded resource) launcher.json dosyasından yapılandırmayı yükler.
+    /// Harici dosya yoksa fallback olarak kullanılır.
+    /// </summary>
+    public static LauncherConfig LoadFromEmbedded()
+    {
+        try
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            var resourceName = "JingZero_Launcher.config.launcher.json";
+
+            using var stream = assembly.GetManifestResourceStream(resourceName);
+            if (stream == null)
+            {
+                Console.WriteLine($"⚠️ Embedded resource bulunamadı: {resourceName}");
+                Console.WriteLine("Mevcut embedded resources:");
+                foreach (var name in assembly.GetManifestResourceNames())
+                {
+                    Console.WriteLine($"  - {name}");
+                }
+                return new LauncherConfig(); // Default değerler döndür
+            }
+
+            using var reader = new StreamReader(stream);
+            var json = reader.ReadToEnd();
+            var config = JsonSerializer.Deserialize<LauncherConfig>(json, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+            });
+
+            return config ?? new LauncherConfig();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"⚠️ Config yükleme hatası: {ex.Message}");
+            return new LauncherConfig(); // Default değerler döndür
+        }
+    }
+
+    /// <summary>
+    /// Config'i harici JSON dosyasına kaydeder.
+    /// </summary>
+    public void Save()
+    {
+        try
+        {
+            var configPath = GetConfigPath("launcher.json");
+            var directory = Path.GetDirectoryName(configPath);
+            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
+            {
+                Directory.CreateDirectory(directory);
+            }
+
+            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            });
+            File.WriteAllText(configPath, json);
+            Console.WriteLine($"✅ Config kaydedildi: {configPath}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"❌ Config kaydetme hatası: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Config dizinindeki bir dosyanın tam yolunu döndürür.
+    /// </summary>
+    private static string GetConfigPath(string fileName)
+    {
+        // Çalıştırılabilir dosyanın yanındaki config klasörünü kullan
+        var basePath = AppContext.BaseDirectory;
+        var configPath = Path.Combine(basePath, "config", fileName);
+
+        // Eğer bulamazsa, bir üst dizinde dene (publish sonrası için)
+        if (!File.Exists(configPath))
+        {
+            var parentPath = Path.Combine(Path.GetDirectoryName(basePath) ?? basePath, "config", fileName);
+            if (File.Exists(parentPath))
+            {
+                return parentPath;
+            }
+        }
+
+        return configPath;
+    }
+
+    /// <summary>
+    /// DLL içine gömülü jvm-args-default.json dosyasının ham JSON içeriğini döndürür.
+    /// </summary>
+    public static string LoadJvmArgsDefaultJson()
+    {
+        try
+        {
+            var assembly = Assembly.GetExecutingAssembly();
+            var resourceName = "JingZero_Launcher.config.jvm-args-default.json";
+
+            using var stream = assembly.GetManifestResourceStream(resourceName);
+            if (stream == null)
+            {
+                return "{}";
+            }
+
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        catch
+        {
+            return "{}";
+        }
+    }
 }
 
 /// <summary>
@@ -93,9 +245,9 @@ public class JdkConfig
 public class LoggingConfig
 {
     /// <summary>
-    /// Minimum log level (0=Trace, 1=Debug, 2=Information, 3=Warning, 4=Error, 5=Critical).
+    /// Minimum log level (Trace, Debug, Information, Warning, Error, Critical).
     /// </summary>
-    public int Level { get; set; } = 2;
+    public string Level { get; set; } = "Information";
 
     /// <summary>
     /// Enable file logging.

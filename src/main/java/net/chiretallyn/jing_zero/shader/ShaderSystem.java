@@ -1,4 +1,1245 @@
 package net.chiretallyn.jing_zero.shader;
 
-public class ShaderSystem {
+import net.chiretallyn.ktx.KtxLoader;
+import net.chiretallyn.ktx.KTX;
+import net.chiretallyn.ktx.ktxTexture2;
+import net.chiretallyn.jing_zero.NativeAPIEventHandler;
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.VulkanDeviceSelector;
+import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;
+import net.chiretallyn.vulkan.util.Ktx2Loader;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
+import net.chiretallyn.vulkan.*;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.joml.Matrix4f;
+import org.joml.Vector3f;
+
+import java.io.InputStream;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Bare-Metal Vulkan 1.4 Dynamic Shader, KTX2 Skybox & Hardware Ray Tracing Pipeline Master.
+ * <p>
+ * Manages SPIR-V Shader Modules, KTX2 4K BC6H+Zstd(sc) Day/Night Skyboxes, G-Buffer Storage Images,
+ * Ray Tracing Pipelines ({@code vkCreateRayTracingPipelinesKHR}), SBT, and Spatio-Temporal
+ * Compute Denoiser pipelines via Panama FFM. Zero LWJGL, Zero JNI.
+ */
+public final class ShaderSystem {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-ShaderSystem");
+    private static final ShaderSystem INSTANCE = new ShaderSystem();
+
+    public static ShaderSystem getInstance() {
+        return INSTANCE;
+    }
+
+    public static final int MAX_SSBO_INSTANCES = 16384;
+    private static final long CAMERA_UBO_SIZE = 272L; // 3x mat4 (192) + 4x vec4 (64) + uvec4 (16)
+
+    private final ConcurrentHashMap<String, MemorySegment> loadedShaderModules = new ConcurrentHashMap<>();
+    private volatile boolean initialized = false;
+    private volatile boolean rtReady = false;
+    private volatile boolean rtProducedFrameThisFrame = false;
+    private volatile boolean historyNeedsSeed = true;
+    private boolean loggedRtDispatchOnce = false;
+    private boolean loggedTlasFailOnce = false;
+    private volatile boolean hasCapturedWorldCamera = false;
+    private final Matrix4f worldProjectionMatrix = new Matrix4f();
+    private final org.joml.Matrix3f worldInvViewRot = new org.joml.Matrix3f();
+
+    private MemorySegment device = MemorySegment.NULL;
+    private int width = 1;
+    private int height = 1;
+    private int frameCounter = 0;
+    private final Matrix4f prevViewProj = new Matrix4f();
+
+    // KTX2 HDR BC6H Skyboxes & Single Moon
+    private MemorySegment skySampler = MemorySegment.NULL;
+    private MemorySegment moonSampler = MemorySegment.NULL;
+    private MemorySegment daySkyImage = MemorySegment.NULL;
+    private MemorySegment daySkyMemory = MemorySegment.NULL;
+    private MemorySegment daySkyView = MemorySegment.NULL;
+    private MemorySegment nightSkyImage = MemorySegment.NULL;
+    private MemorySegment nightSkyMemory = MemorySegment.NULL;
+    private MemorySegment nightSkyView = MemorySegment.NULL;
+    private MemorySegment moonImage = MemorySegment.NULL;
+    private MemorySegment moonMemory = MemorySegment.NULL;
+    private MemorySegment moonView = MemorySegment.NULL;
+
+    // G-Buffer & Denoiser Storage Images
+    private VulkanVramCleaner.VulkanImageCarrier imgRadiance;
+    private VulkanVramCleaner.VulkanImageCarrier imgNormalDepth;
+    private VulkanVramCleaner.VulkanImageCarrier imgPrevNormalDepth;
+    private VulkanVramCleaner.VulkanImageCarrier imgMotionVector;
+    private VulkanVramCleaner.VulkanImageCarrier imgAlbedoRoughness;
+    private VulkanVramCleaner.VulkanImageCarrier imgDenoised;
+    private VulkanVramCleaner.VulkanImageCarrier imgHistory;
+
+    private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private final VulkanVramCleaner.VulkanBufferCarrier[] cameraUboCarriers = new VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
+    private final VulkanVramCleaner.VulkanBufferCarrier[] instanceSsboCarriers = new VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
+    private VulkanVramCleaner.VulkanBufferCarrier sbtBufferCarrier;
+
+    // Descriptors
+    private MemorySegment descriptorPool = MemorySegment.NULL;
+    private MemorySegment set0Layout = MemorySegment.NULL;
+    private final MemorySegment[] set0DescriptorSets = new MemorySegment[FRAME_SLOTS];
+    private MemorySegment denoiserSetLayout = MemorySegment.NULL;
+    private final MemorySegment[] denoiserDescriptorSets = new MemorySegment[2];
+
+    // Pipelines
+    private MemorySegment rtPipelineLayout = MemorySegment.NULL;
+    private MemorySegment rtPipeline = MemorySegment.NULL;
+    private MemorySegment denoiserPipelineLayout = MemorySegment.NULL;
+    private MemorySegment denoiserPipeline = MemorySegment.NULL;
+    private MemorySegment pfnTraceRays = MemorySegment.NULL;
+
+    private VulkanSBT activeSBT = null;
+
+    private ShaderSystem() {
+        java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
+        java.util.Arrays.fill(denoiserDescriptorSets, MemorySegment.NULL);
+    }
+
+    public synchronized void init(MemorySegment device) {
+        init(device, null, MemorySegment.NULL, MemorySegment.NULL, 854, 480, false);
+    }
+
+    public synchronized void init(MemorySegment device,
+                                  VulkanDeviceSelector.PhysicalDeviceInfo physInfo,
+                                  MemorySegment graphicsQueue,
+                                  MemorySegment commandPool,
+                                  int width,
+                                  int height,
+                                  boolean rayTracingEnabled) {
+        if (initialized || device == null || device.equals(MemorySegment.NULL)) {
+            return;
+        }
+        this.device = device;
+        this.width = Math.max(1, width);
+        this.height = Math.max(1, height);
+
+        try {
+            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox & HWRT Pipeline (RT={})...", rayTracingEnabled);
+
+            VulkanPbrMaterialManager.getInstance().init(device);
+            initSkyboxes();
+
+            if (rayTracingEnabled && physInfo != null) {
+                initRayTracingSubsystem(physInfo);
+            }
+
+            initialized = true;
+            NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
+                    "Vulkan 1.4 HWRT Shader System & KTX2 Skyboxes armed (RT=" + rtReady + ").");
+        } catch (Throwable t) {
+            LOGGER.error("[ShaderSystem] Failed initializing ShaderSystem:", t);
+            NativeAPIEventHandler.error(NativeAPIEventHandler.NativeAPI.VULKAN,
+                    "ShaderSystem initialization error", t);
+        }
+    }
+
+    private MemorySegment createLinearSampler(Arena arena, int addressModeU) {
+        MemorySegment samplerInfo = VkSamplerCreateInfo.allocate(arena);
+        VkSamplerCreateInfo.sType(samplerInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
+        VkSamplerCreateInfo.pNext(samplerInfo, MemorySegment.NULL);
+        VkSamplerCreateInfo.flags(samplerInfo, 0);
+        VkSamplerCreateInfo.magFilter(samplerInfo, 1 /* VK_FILTER_LINEAR */);
+        VkSamplerCreateInfo.minFilter(samplerInfo, 1 /* VK_FILTER_LINEAR */);
+        VkSamplerCreateInfo.mipmapMode(samplerInfo, 1 /* VK_SAMPLER_MIPMAP_MODE_LINEAR */);
+        VkSamplerCreateInfo.addressModeU(samplerInfo, addressModeU);
+        VkSamplerCreateInfo.addressModeV(samplerInfo, 3 /* CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.addressModeW(samplerInfo, 3 /* CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.mipLodBias(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.anisotropyEnable(samplerInfo, 0);
+        VkSamplerCreateInfo.maxAnisotropy(samplerInfo, 1.0f);
+        VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
+        VkSamplerCreateInfo.compareOp(samplerInfo, 0);
+        VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.maxLod(samplerInfo, 13.0f);
+        VkSamplerCreateInfo.borderColor(samplerInfo, 0);
+        VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
+
+        MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);
+        if (Vulkan.vkCreateSampler(device, samplerInfo, TbbVulkanCallbacks.callbacksSegment(), pSampler) == Vulkan.VK_SUCCESS()) {
+            return MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
+        }
+        return MemorySegment.NULL;
+    }
+
+    private void initSkyboxes() {
+        try (Arena arena = TbbArena.ofConfined()) {
+            skySampler = createLinearSampler(arena, 0 /* REPEAT horizontally for equirectangular */);
+            moonSampler = createLinearSampler(arena, 3 /* CLAMP_TO_EDGE for 2D disc */);
+
+            long[] dayHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/skybox_day_4k.ktx2");
+            if (dayHandles != null) {
+                daySkyImage = MemorySegment.ofAddress(dayHandles[0]);
+                daySkyMemory = MemorySegment.ofAddress(dayHandles[1]);
+                daySkyView = MemorySegment.ofAddress(dayHandles[2]);
+            }
+
+            long[] nightHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/skybox_night_4k.ktx2");
+            if (nightHandles != null) {
+                nightSkyImage = MemorySegment.ofAddress(nightHandles[0]);
+                nightSkyMemory = MemorySegment.ofAddress(nightHandles[1]);
+                nightSkyView = MemorySegment.ofAddress(nightHandles[2]);
+            }
+
+            long[] moonHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/moon.ktx2");
+            if (moonHandles != null) {
+                moonImage = MemorySegment.ofAddress(moonHandles[0]);
+                moonMemory = MemorySegment.ofAddress(moonHandles[1]);
+                moonView = MemorySegment.ofAddress(moonHandles[2]);
+                VulkanTextureManager.getInstance().bindMoonCustomView(moonView, moonSampler);
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[ShaderSystem] KTX2 Skybox initialization warning: {}", t.getMessage());
+        }
+    }
+
+    private long[] uploadKtx2Skybox(String resourcePath) {
+        try (InputStream in = getClass().getResourceAsStream(resourcePath)) {
+            if (in == null) {
+                LOGGER.warn("[ShaderSystem] Skybox resource missing: {}", resourcePath);
+                return null;
+            }
+            byte[] ktxBytes = in.readAllBytes();
+            VulkanContext ctx = VulkanContext.getInstance();
+
+            try (Arena arena = TbbArena.ofConfined();
+                 var decoded = net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader.load(
+                         ktxBytes,
+                         net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader.TextureCategory.ENVIRONMENT,
+                         false,
+                         arena)) {
+                if (decoded == null) {
+                    LOGGER.error("[ShaderSystem] Ktx2TextureLoader failed for '{}'", resourcePath);
+                    return null;
+                }
+
+                int pixelWidth = decoded.width();
+                int pixelHeight = decoded.height();
+                int levels = decoded.mipLevels();
+                int vkFormat = decoded.vkFormat();
+                long totalDataSize = decoded.totalDataSize();
+                MemorySegment dataPtr = decoded.dataPtr();
+                long[] mipOffsets = decoded.mipOffsets();
+
+                MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+                MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
+                VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
+                VkImageCreateInfo.pNext(imgInfo, MemorySegment.NULL);
+                VkImageCreateInfo.flags(imgInfo, 0);
+                VkImageCreateInfo.imageType(imgInfo, 1 /* 2D */);
+                VkImageCreateInfo.format(imgInfo, vkFormat);
+                MemorySegment ext = VkImageCreateInfo.extent(imgInfo);
+                VkExtent3D.width(ext, pixelWidth);
+                VkExtent3D.height(ext, pixelHeight);
+                VkExtent3D.depth(ext, 1);
+                VkImageCreateInfo.mipLevels(imgInfo, levels);
+                VkImageCreateInfo.arrayLayers(imgInfo, 1);
+                VkImageCreateInfo.samples(imgInfo, 1);
+                VkImageCreateInfo.tiling(imgInfo, 0 /* OPTIMAL */);
+                VkImageCreateInfo.usage(imgInfo, 2 | 4 /* TRANSFER_DST | SAMPLED */);
+                VkImageCreateInfo.sharingMode(imgInfo, 0);
+                VkImageCreateInfo.queueFamilyIndexCount(imgInfo, 0);
+                VkImageCreateInfo.pQueueFamilyIndices(imgInfo, MemorySegment.NULL);
+                VkImageCreateInfo.initialLayout(imgInfo, 0);
+
+                MemorySegment pImg = arena.allocate(Vulkan.C_POINTER);
+                if (Vulkan.vkCreateImage(device, imgInfo, vkAlloc, pImg) != Vulkan.VK_SUCCESS()) return null;
+                MemorySegment image = MemorySegment.ofAddress(pImg.get(ValueLayout.JAVA_LONG, 0));
+
+                MemorySegment memReqs = VkMemoryRequirements.allocate(arena);
+                Vulkan.vkGetImageMemoryRequirements(device, image, memReqs);
+                long reqSize = VkMemoryRequirements.size(memReqs);
+                int memType = findMemoryType(VkMemoryRequirements.memoryTypeBits(memReqs), 1 /* DEVICE_LOCAL */);
+
+                MemorySegment allocInfo = VkMemoryAllocateInfo.allocate(arena);
+                VkMemoryAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
+                VkMemoryAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+                VkMemoryAllocateInfo.allocationSize(allocInfo, reqSize);
+                VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memType);
+                MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
+                if (Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem) != Vulkan.VK_SUCCESS()) return null;
+                MemorySegment memory = MemorySegment.ofAddress(pMem.get(ValueLayout.JAVA_LONG, 0));
+                Vulkan.vkBindImageMemory(device, image, memory, 0L);
+
+                int[] mipWidths = new int[levels];
+                int[] mipHeights = new int[levels];
+                for (int m = 0; m < levels; m++) {
+                    mipWidths[m] = Math.max(1, pixelWidth >> m);
+                    mipHeights[m] = Math.max(1, pixelHeight >> m);
+                }
+
+                // Allocate staging buffer, DMA copy all mip levels, and release host staging immediately
+                try (var staging = ctx.allocateBuffer(totalDataSize, 1 /* TRANSFER_SRC */, 2 | 4 /* HOST_VISIBLE | HOST_COHERENT */)) {
+                    MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+                    Vulkan.vkMapMemory(device, staging.memory(), 0L, totalDataSize, 0, pMap);
+                    MemorySegment mapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalDataSize);
+                    MemorySegment.copy(dataPtr, 0L, mapped, 0L, totalDataSize);
+                    Vulkan.vkUnmapMemory(device, staging.memory());
+
+                    ctx.submitOneShotCommand((cmd, cmdArena) -> {
+                        transitionImage(cmd, image, 0, 7 /* TRANSFER_DST */, 0, 0x1000, 1 /* TOP */, 0x1000 /* TRANSFER */, levels, cmdArena);
+
+                        MemorySegment regions = VkBufferImageCopy.allocateArray(levels, cmdArena);
+                        for (int m = 0; m < levels; m++) {
+                            MemorySegment r = VkBufferImageCopy.asSlice(regions, m);
+                            VkBufferImageCopy.bufferOffset(r, mipOffsets[m]);
+                            VkBufferImageCopy.bufferRowLength(r, 0);
+                            VkBufferImageCopy.bufferImageHeight(r, 0);
+                            MemorySegment sub = VkBufferImageCopy.imageSubresource(r);
+                            VkImageSubresourceLayers.aspectMask(sub, 1);
+                            VkImageSubresourceLayers.mipLevel(sub, m);
+                            VkImageSubresourceLayers.baseArrayLayer(sub, 0);
+                            VkImageSubresourceLayers.layerCount(sub, 1);
+                            MemorySegment off = VkBufferImageCopy.imageOffset(r);
+                            VkOffset3D.x(off, 0); VkOffset3D.y(off, 0); VkOffset3D.z(off, 0);
+                            MemorySegment iExt = VkBufferImageCopy.imageExtent(r);
+                            VkExtent3D.width(iExt, mipWidths[m]);
+                            VkExtent3D.height(iExt, mipHeights[m]);
+                            VkExtent3D.depth(iExt, 1);
+                        }
+                        Vulkan.vkCmdCopyBufferToImage(cmd, staging.buffer(), image, 7 /* TRANSFER_DST_OPTIMAL */, levels, regions);
+                        transitionImage(cmd, image, 7, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20, 0x1000, 0x00200000 /* RT */ | 0x80 /* FRAG */, levels, cmdArena);
+                    });
+                }
+
+                MemorySegment viewInfo = VkImageViewCreateInfo.allocate(arena);
+                VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+                VkImageViewCreateInfo.pNext(viewInfo, MemorySegment.NULL);
+                VkImageViewCreateInfo.flags(viewInfo, 0);
+                VkImageViewCreateInfo.image(viewInfo, image);
+                VkImageViewCreateInfo.viewType(viewInfo, Vulkan.VK_IMAGE_VIEW_TYPE_2D());
+                VkImageViewCreateInfo.format(viewInfo, vkFormat);
+                MemorySegment sr = VkImageViewCreateInfo.subresourceRange(viewInfo);
+                VkImageSubresourceRange.aspectMask(sr, 1);
+                VkImageSubresourceRange.baseMipLevel(sr, 0);
+                VkImageSubresourceRange.levelCount(sr, levels);
+                VkImageSubresourceRange.baseArrayLayer(sr, 0);
+                VkImageSubresourceRange.layerCount(sr, 1);
+
+                MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
+                if (Vulkan.vkCreateImageView(device, viewInfo, vkAlloc, pView) != Vulkan.VK_SUCCESS()) return null;
+                MemorySegment view = MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0));
+
+                LOGGER.info("[ShaderSystem] Loaded 4K KTX2 Environment '{}' ({}x{}, {} mips, vkFormat={}, role={}, target={}, uastcTranscoded={}).",
+                        resourcePath, pixelWidth, pixelHeight, levels, vkFormat,
+                        decoded.resolvedRole(), decoded.resolvedTarget(), decoded.transcodedFromUastc());
+                return new long[]{image.address(), memory.address(), view.address()};
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[ShaderSystem] Failed loading KTX2 skybox '{}': {}", resourcePath, t.getMessage());
+            return null;
+        }
+    }
+
+    private void initRayTracingSubsystem(VulkanDeviceSelector.PhysicalDeviceInfo physInfo) {
+        try (Arena arena = TbbArena.ofConfined()) {
+            // 1. Query hardware RT pipeline properties
+            MemorySegment rtProps = VkPhysicalDeviceRayTracingPipelinePropertiesKHR.allocate(arena);
+            VkPhysicalDeviceRayTracingPipelinePropertiesKHR.sType(rtProps, 1000347001 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR */);
+            VkPhysicalDeviceRayTracingPipelinePropertiesKHR.pNext(rtProps, MemorySegment.NULL);
+
+            MemorySegment props2 = VkPhysicalDeviceProperties2.allocate(arena);
+            VkPhysicalDeviceProperties2.sType(props2, 1000059001 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 */);
+            VkPhysicalDeviceProperties2.pNext(props2, rtProps);
+            Vulkan.vkGetPhysicalDeviceProperties2(physInfo.device(), props2);
+
+            int handleSize = Math.max(32, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupHandleSize(rtProps));
+            int handleAlign = Math.max(32, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupHandleAlignment(rtProps));
+            int baseAlign = Math.max(64, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupBaseAlignment(rtProps));
+
+            // 2. Allocate double-buffered per-slot CameraUBO & InstanceGeometrySSBO
+            VulkanContext ctx = VulkanContext.getInstance();
+            for (int s = 0; s < FRAME_SLOTS; s++) {
+                this.cameraUboCarriers[s] = ctx.allocateBuffer(CAMERA_UBO_SIZE, 0x10 /* UNIFORM_BUFFER */, 2 | 4);
+                this.instanceSsboCarriers[s] = ctx.allocateBuffer((long) MAX_SSBO_INSTANCES * 64L, 0x20 /* STORAGE_BUFFER */, 2 | 4);
+            }
+
+            // 3. Allocate G-Buffer Images
+            allocateGBuffers();
+
+            // 4. Create Set 0 Layout (bindings 0..8 matching common.glsl) & Denoiser Layout (bindings 0..4)
+            createDescriptorLayoutsAndPool(arena);
+
+            // 5. Create RT Pipeline + SBT
+            createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
+
+            // 6. Create Denoiser Compute Pipeline
+            createDenoiserPipeline(arena);
+
+            // 7. Update static descriptors
+            updateStaticDescriptors(arena);
+
+            this.pfnTraceRays = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkCmdTraceRaysKHR"));
+            this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
+            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={} (HandleSize={}, Align={}, Base={}).",
+                    rtReady, handleSize, handleAlign, baseAlign);
+        } catch (Throwable t) {
+            LOGGER.error("[ShaderSystem] Failed initializing Hardware RT subsystem:", t);
+            this.rtReady = false;
+        }
+    }
+
+    private void allocateGBuffers() {
+        VulkanContext ctx = VulkanContext.getInstance();
+        int storageSampled = 8 | 4 | 1 | 2; // STORAGE | SAMPLED | TRANSFER_SRC | TRANSFER_DST
+        imgRadiance        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
+        imgNormalDepth     = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
+        imgPrevNormalDepth = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
+        imgMotionVector    = ctx.createImageCarrier(width, height, 83 /* R16G16_SFLOAT */, storageSampled, 1);
+        imgAlbedoRoughness = ctx.createImageCarrier(width, height, 37 /* R8G8B8A8_UNORM */, storageSampled, 1);
+        imgDenoised        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
+        imgHistory         = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
+
+        ctx.submitOneShotCommand((cmd, cmdArena) -> {
+            transitionImage(cmd, imgHistory.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
+            transitionImage(cmd, imgPrevNormalDepth.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
+            transitionImage(cmd, imgDenoised.image(), 0, 5 /* SHADER_READ_ONLY */, 0, 0x20, 1, 0x80, 1, cmdArena);
+        });
+
+        VulkanTextureManager.getInstance().bindRtCompositeView(imgDenoised.imageView(), skySampler);
+        this.historyNeedsSeed = true;
+    }
+
+    public synchronized void onResize(int newWidth, int newHeight) {
+        if (!initialized || !rtReady) return;
+        int w = Math.max(1, newWidth);
+        int h = Math.max(1, newHeight);
+        if (w == this.width && h == this.height) return;
+        this.width = w;
+        this.height = h;
+        Vulkan.vkDeviceWaitIdle(device);
+        if (imgRadiance != null) { imgRadiance.close(); imgRadiance = null; }
+        if (imgNormalDepth != null) { imgNormalDepth.close(); imgNormalDepth = null; }
+        if (imgPrevNormalDepth != null) { imgPrevNormalDepth.close(); imgPrevNormalDepth = null; }
+        if (imgMotionVector != null) { imgMotionVector.close(); imgMotionVector = null; }
+        if (imgAlbedoRoughness != null) { imgAlbedoRoughness.close(); imgAlbedoRoughness = null; }
+        if (imgDenoised != null) { imgDenoised.close(); imgDenoised = null; }
+        if (imgHistory != null) { imgHistory.close(); imgHistory = null; }
+        allocateGBuffers();
+        try (Arena arena = TbbArena.ofConfined()) {
+            updateStaticDescriptors(arena);
+        }
+    }
+
+    private void createDescriptorLayoutsAndPool(Arena arena) {
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        int rtStages = 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800; // RAYGEN | ANY_HIT | CLOSEST_HIT | MISS
+
+        // Set 0: 10 bindings (0: AS, 1: UBO, 2..5: Storage Images, 6..7: Skybox Samplers, 8: InstanceSSBO, 9: MoonSampler)
+        int[] types = {
+                1000150000, // VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+                6,          // UNIFORM_BUFFER
+                3, 3, 3, 3, // STORAGE_IMAGE
+                1, 1,       // COMBINED_IMAGE_SAMPLER (Day/Night Skybox)
+                7,          // STORAGE_BUFFER
+                1           // COMBINED_IMAGE_SAMPLER (Single 2K BC6H Moon)
+        };
+        MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(10, arena);
+        for (int i = 0; i < 10; i++) {
+            MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(bindings, i);
+            VkDescriptorSetLayoutBinding.binding(b, i);
+            VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
+            VkDescriptorSetLayoutBinding.descriptorCount(b, 1);
+            VkDescriptorSetLayoutBinding.stageFlags(b, rtStages);
+            VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
+        }
+        MemorySegment layoutInfo = VkDescriptorSetLayoutCreateInfo.allocate(arena);
+        VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
+        VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
+        VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
+        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 10);
+        VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
+        MemorySegment pLayout = arena.allocate(Vulkan.C_POINTER);
+        Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
+        this.set0Layout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        // Denoiser Set 0: 7 storage images (inSrc, inNormalDepth, inMotion, imgHistory, outDst, inPrevNormalDepth, inAlbedoRoughness)
+        MemorySegment dBindings = VkDescriptorSetLayoutBinding.allocateArray(7, arena);
+        for (int i = 0; i < 7; i++) {
+            MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(dBindings, i);
+            VkDescriptorSetLayoutBinding.binding(b, i);
+            VkDescriptorSetLayoutBinding.descriptorType(b, 3 /* STORAGE_IMAGE */);
+            VkDescriptorSetLayoutBinding.descriptorCount(b, 1);
+            VkDescriptorSetLayoutBinding.stageFlags(b, 0x00000020 /* COMPUTE */);
+            VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
+        }
+        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 7);
+        VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, dBindings);
+        Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
+        this.denoiserSetLayout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        // Pool (double-buffered Set 0 + 2 Ping-Pong Denoiser sets)
+        MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(5, arena);
+        int[] pTypes = {1000150000, 6, 3, 1, 7};
+        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 4 * FRAME_SLOTS + 14, 3 * FRAME_SLOTS, FRAME_SLOTS};
+        for (int i = 0; i < 5; i++) {
+            MemorySegment s = VkDescriptorPoolSize.asSlice(poolSizes, i);
+            VkDescriptorPoolSize.type(s, pTypes[i]);
+            VkDescriptorPoolSize.descriptorCount(s, pCounts[i]);
+        }
+        MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
+        VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
+        VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
+        VkDescriptorPoolCreateInfo.flags(poolInfo, 0);
+        VkDescriptorPoolCreateInfo.maxSets(poolInfo, FRAME_SLOTS + 2);
+        VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 5);
+        VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
+        MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+        Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool);
+        this.descriptorPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment pSetLayouts = arena.allocate(ValueLayout.JAVA_LONG, FRAME_SLOTS + 2);
+        for (int s = 0; s < FRAME_SLOTS; s++) {
+            pSetLayouts.setAtIndex(ValueLayout.JAVA_LONG, s, set0Layout.address());
+        }
+        pSetLayouts.setAtIndex(ValueLayout.JAVA_LONG, FRAME_SLOTS, denoiserSetLayout.address());
+        pSetLayouts.setAtIndex(ValueLayout.JAVA_LONG, FRAME_SLOTS + 1, denoiserSetLayout.address());
+
+        MemorySegment allocInfo = VkDescriptorSetAllocateInfo.allocate(arena);
+        VkDescriptorSetAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO());
+        VkDescriptorSetAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+        VkDescriptorSetAllocateInfo.descriptorPool(allocInfo, descriptorPool);
+        VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, FRAME_SLOTS + 2);
+        VkDescriptorSetAllocateInfo.pSetLayouts(allocInfo, pSetLayouts);
+        MemorySegment pSets = arena.allocate(ValueLayout.JAVA_LONG, FRAME_SLOTS + 2);
+        Vulkan.vkAllocateDescriptorSets(device, allocInfo, pSets);
+        for (int s = 0; s < FRAME_SLOTS; s++) {
+            this.set0DescriptorSets[s] = MemorySegment.ofAddress(pSets.getAtIndex(ValueLayout.JAVA_LONG, s));
+        }
+        this.denoiserDescriptorSets[0] = MemorySegment.ofAddress(pSets.getAtIndex(ValueLayout.JAVA_LONG, FRAME_SLOTS));
+        this.denoiserDescriptorSets[1] = MemorySegment.ofAddress(pSets.getAtIndex(ValueLayout.JAVA_LONG, FRAME_SLOTS + 1));
+    }
+
+    private void createRtPipelineAndSbt(int handleSize, int handleAlign, int baseAlign, Arena arena) {
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment set1Layout = VulkanPbrMaterialManager.getInstance().getSet1DescriptorSetLayout();
+        MemorySegment pLayouts = arena.allocateFrom(ValueLayout.JAVA_LONG, set0Layout.address(), set1Layout.address());
+
+        MemorySegment pushRange = VkPushConstantRange.allocate(arena);
+        VkPushConstantRange.stageFlags(pushRange, 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800);
+        VkPushConstantRange.offset(pushRange, 0);
+        VkPushConstantRange.size(pushRange, 32);
+
+        MemorySegment pipeLayoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
+        VkPipelineLayoutCreateInfo.sType(pipeLayoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
+        VkPipelineLayoutCreateInfo.pNext(pipeLayoutInfo, MemorySegment.NULL);
+        VkPipelineLayoutCreateInfo.flags(pipeLayoutInfo, 0);
+        VkPipelineLayoutCreateInfo.setLayoutCount(pipeLayoutInfo, 2);
+        VkPipelineLayoutCreateInfo.pSetLayouts(pipeLayoutInfo, pLayouts);
+        VkPipelineLayoutCreateInfo.pushConstantRangeCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pPushConstantRanges(pipeLayoutInfo, pushRange);
+        MemorySegment pPipeLayout = arena.allocate(Vulkan.C_POINTER);
+        Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
+        this.rtPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment raygenMod = loadShaderModule(device, "/shaders/vulkan/main/01_primary_raygen.spv");
+        MemorySegment missSkyMod = loadShaderModule(device, "/shaders/vulkan/main/02_sky_atmosphere.spv");
+        MemorySegment missShadowMod = loadShaderModule(device, "/shaders/vulkan/main/03_shadow.spv");
+        MemorySegment hitTerrainMod = loadShaderModule(device, "/shaders/vulkan/main/04_terrain_pbr.spv");
+        MemorySegment anyHitPrimaryMod = loadShaderModule(device, "/shaders/vulkan/main/06_translucent_alpha.spv");
+        MemorySegment anyHitShadowMod = loadShaderModule(device, "/shaders/vulkan/main/07_shadow_alpha.spv");
+
+        MemorySegment stages = VkPipelineShaderStageCreateInfo.allocateArray(6, arena);
+        int[] stageBits = {0x00000100, 0x00000800, 0x00000800, 0x00000400, 0x00000200, 0x00000200};
+        MemorySegment[] mods = {raygenMod, missSkyMod, missShadowMod, hitTerrainMod, anyHitPrimaryMod, anyHitShadowMod};
+        MemorySegment mainStr = arena.allocateFrom("main");
+        for (int i = 0; i < 6; i++) {
+            MemorySegment st = VkPipelineShaderStageCreateInfo.asSlice(stages, i);
+            VkPipelineShaderStageCreateInfo.sType(st, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+            VkPipelineShaderStageCreateInfo.pNext(st, MemorySegment.NULL);
+            VkPipelineShaderStageCreateInfo.flags(st, 0);
+            VkPipelineShaderStageCreateInfo.stage(st, stageBits[i]);
+            VkPipelineShaderStageCreateInfo.module(st, mods[i]);
+            VkPipelineShaderStageCreateInfo.pName(st, mainStr);
+            VkPipelineShaderStageCreateInfo.pSpecializationInfo(st, MemorySegment.NULL);
+        }
+
+        // 7 Shader Groups:
+        //   0 = Raygen (GENERAL: 0)
+        //   1 = Miss 0 Sky (GENERAL: 1)
+        //   2 = Miss 1 Shadow (GENERAL: 2)
+        //   3 = HitGroup 0 Opaque Primary/GI (TRIANGLES: closestHit=3, anyHit=-1)
+        //   4 = HitGroup 1 Opaque Shadow (TRIANGLES: closestHit=-1, anyHit=-1)
+        //   5 = HitGroup 2 Cutout/Translucent Primary/GI (TRIANGLES: closestHit=3, anyHit=4)
+        //   6 = HitGroup 3 Cutout/Translucent Shadow (TRIANGLES: closestHit=-1, anyHit=5)
+        int[] grpTypes  = {0, 0, 0, 1, 1, 1, 1};
+        int[] grpGen    = {0, 1, 2, -1, -1, -1, -1};
+        int[] grpChit   = {-1, -1, -1, 3, -1, 3, -1};
+        int[] grpAhit   = {-1, -1, -1, -1, -1, 4, 5};
+        MemorySegment groups = VkRayTracingShaderGroupCreateInfoKHR.allocateArray(7, arena);
+        for (int i = 0; i < 7; i++) {
+            MemorySegment g = VkRayTracingShaderGroupCreateInfoKHR.asSlice(groups, i);
+            VkRayTracingShaderGroupCreateInfoKHR.sType(g, 1000150012 /* VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR */);
+            VkRayTracingShaderGroupCreateInfoKHR.pNext(g, MemorySegment.NULL);
+            VkRayTracingShaderGroupCreateInfoKHR.type(g, grpTypes[i]);
+            VkRayTracingShaderGroupCreateInfoKHR.generalShader(g, grpGen[i]);
+            VkRayTracingShaderGroupCreateInfoKHR.closestHitShader(g, grpChit[i]);
+            VkRayTracingShaderGroupCreateInfoKHR.anyHitShader(g, grpAhit[i]);
+            VkRayTracingShaderGroupCreateInfoKHR.intersectionShader(g, -1);
+            VkRayTracingShaderGroupCreateInfoKHR.pShaderGroupCaptureReplayHandle(g, MemorySegment.NULL);
+        }
+
+        MemorySegment rtInfo = VkRayTracingPipelineCreateInfoKHR.allocate(arena);
+        VkRayTracingPipelineCreateInfoKHR.sType(rtInfo, 1000150011 /* VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR */);
+        VkRayTracingPipelineCreateInfoKHR.pNext(rtInfo, MemorySegment.NULL);
+        VkRayTracingPipelineCreateInfoKHR.flags(rtInfo, 0);
+        VkRayTracingPipelineCreateInfoKHR.stageCount(rtInfo, 6);
+        VkRayTracingPipelineCreateInfoKHR.pStages(rtInfo, stages);
+        VkRayTracingPipelineCreateInfoKHR.groupCount(rtInfo, 7);
+        VkRayTracingPipelineCreateInfoKHR.pGroups(rtInfo, groups);
+        VkRayTracingPipelineCreateInfoKHR.maxPipelineRayRecursionDepth(rtInfo, 2);
+        VkRayTracingPipelineCreateInfoKHR.pLibraryInfo(rtInfo, MemorySegment.NULL);
+        VkRayTracingPipelineCreateInfoKHR.pLibraryInterface(rtInfo, MemorySegment.NULL);
+        VkRayTracingPipelineCreateInfoKHR.pDynamicState(rtInfo, MemorySegment.NULL);
+        VkRayTracingPipelineCreateInfoKHR.layout(rtInfo, rtPipelineLayout);
+        VkRayTracingPipelineCreateInfoKHR.basePipelineHandle(rtInfo, MemorySegment.NULL);
+        VkRayTracingPipelineCreateInfoKHR.basePipelineIndex(rtInfo, -1);
+
+        VulkanContext ctx = VulkanContext.getInstance();
+        MemorySegment pfnCreateRt = ctx.getDeviceProc("vkCreateRayTracingPipelinesKHR");
+        MemorySegment pfnGetHandles = ctx.getDeviceProc("vkGetRayTracingShaderGroupHandlesKHR");
+
+        MemorySegment pPipeline = arena.allocate(Vulkan.C_POINTER);
+        int res = PFN_vkCreateRayTracingPipelinesKHR.invoke(pfnCreateRt, device, MemorySegment.NULL, MemorySegment.NULL, 1, rtInfo, vkAlloc, pPipeline);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkCreateRayTracingPipelinesKHR failed: " + res);
+        }
+        this.rtPipeline = MemorySegment.ofAddress(pPipeline.get(ValueLayout.JAVA_LONG, 0));
+
+        // Build SBT (1 Raygen, 2 Miss, 4 Hit Groups)
+        this.activeSBT = new VulkanSBT(handleSize, handleAlign, baseAlign)
+                .setRaygenCount(1)
+                .setMissCount(2)
+                .setHitCount(4)
+                .setCallableCount(0);
+
+        int rawBytes = 7 * handleSize;
+        MemorySegment rawHandles = arena.allocate(rawBytes);
+        res = PFN_vkGetRayTracingShaderGroupHandlesKHR.invoke(pfnGetHandles, device, rtPipeline, 0, 7, rawBytes, rawHandles);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkGetRayTracingShaderGroupHandlesKHR failed: " + res);
+        }
+
+        int sbtSize = activeSBT.getTotalBufferSize();
+        this.sbtBufferCarrier = ctx.allocateBuffer(sbtSize,
+                0x00000400 | 0x00020000 /* SHADER_BINDING_TABLE_BIT_KHR | SHADER_DEVICE_ADDRESS */,
+                2 | 4 /* HOST_VISIBLE | HOST_COHERENT */);
+
+        MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+        Vulkan.vkMapMemory(device, sbtBufferCarrier.memory(), 0L, sbtSize, 0, pMap);
+        MemorySegment mappedSbt = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(sbtSize);
+        long sbtAddr = ctx.getBufferDeviceAddress(sbtBufferCarrier.buffer());
+        activeSBT.populate(rawHandles, mappedSbt, sbtAddr);
+        Vulkan.vkUnmapMemory(device, sbtBufferCarrier.memory());
+    }
+
+    private void createDenoiserPipeline(Arena arena) {
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment pLayout = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserSetLayout.address());
+
+        MemorySegment pushRange = VkPushConstantRange.allocate(arena);
+        VkPushConstantRange.stageFlags(pushRange, 0x00000020 /* COMPUTE */);
+        VkPushConstantRange.offset(pushRange, 0);
+        VkPushConstantRange.size(pushRange, 16);
+
+        MemorySegment pipeLayoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
+        VkPipelineLayoutCreateInfo.sType(pipeLayoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
+        VkPipelineLayoutCreateInfo.pNext(pipeLayoutInfo, MemorySegment.NULL);
+        VkPipelineLayoutCreateInfo.flags(pipeLayoutInfo, 0);
+        VkPipelineLayoutCreateInfo.setLayoutCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pSetLayouts(pipeLayoutInfo, pLayout);
+        VkPipelineLayoutCreateInfo.pushConstantRangeCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pPushConstantRanges(pipeLayoutInfo, pushRange);
+
+        MemorySegment pPipeLayout = arena.allocate(Vulkan.C_POINTER);
+        Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
+        this.denoiserPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/main/05_spatio_temporal_denoiser.spv");
+        MemorySegment stage = VkPipelineShaderStageCreateInfo.allocate(arena);
+        VkPipelineShaderStageCreateInfo.sType(stage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+        VkPipelineShaderStageCreateInfo.pNext(stage, MemorySegment.NULL);
+        VkPipelineShaderStageCreateInfo.flags(stage, 0);
+        VkPipelineShaderStageCreateInfo.stage(stage, 0x00000020);
+        VkPipelineShaderStageCreateInfo.module(stage, compMod);
+        VkPipelineShaderStageCreateInfo.pName(stage, arena.allocateFrom("main"));
+        VkPipelineShaderStageCreateInfo.pSpecializationInfo(stage, MemorySegment.NULL);
+
+        MemorySegment compInfo = VkComputePipelineCreateInfo.allocate(arena);
+        VkComputePipelineCreateInfo.sType(compInfo, Vulkan.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO());
+        VkComputePipelineCreateInfo.pNext(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.flags(compInfo, 0);
+        VkComputePipelineCreateInfo.stage(compInfo, stage);
+        VkComputePipelineCreateInfo.layout(compInfo, denoiserPipelineLayout);
+        VkComputePipelineCreateInfo.basePipelineHandle(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.basePipelineIndex(compInfo, -1);
+
+        MemorySegment pPipe = arena.allocate(Vulkan.C_POINTER);
+        if (Vulkan.vkCreateComputePipelines(device, MemorySegment.NULL, 1, compInfo, vkAlloc, pPipe) == Vulkan.VK_SUCCESS()) {
+            this.denoiserPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+        }
+    }
+
+    private void updateStaticDescriptors(Arena arena) {
+        int writesPerSet0 = 9;
+        int totalWrites = writesPerSet0 * FRAME_SLOTS + 14;
+        MemorySegment writes = VkWriteDescriptorSet.allocateArray(totalWrites, arena);
+        MemorySegment bufInfos = VkDescriptorBufferInfo.allocateArray(2 * FRAME_SLOTS, arena);
+        MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(7 * FRAME_SLOTS + 14, arena);
+
+        MemorySegment[] views = {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgAlbedoRoughness.imageView()};
+        MemorySegment dayV = !daySkyView.equals(MemorySegment.NULL) ? daySkyView : imgAlbedoRoughness.imageView();
+        MemorySegment nightV = !nightSkyView.equals(MemorySegment.NULL) ? nightSkyView : dayV;
+        MemorySegment moonV = !moonView.equals(MemorySegment.NULL) ? moonView : dayV;
+        MemorySegment moonSamp = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
+        MemorySegment[] skySamplers = {skySampler, skySampler, moonSamp};
+        MemorySegment[] skyViews = {dayV, nightV, moonV};
+        int[] skyBindings = {6, 7, 9};
+
+        for (int s = 0; s < FRAME_SLOTS; s++) {
+            MemorySegment set0 = set0DescriptorSets[s];
+            int wBase = s * writesPerSet0;
+            int bBase = s * 2;
+            int iBase = s * 7;
+
+            // Set 0 Binding 1: CameraUBO
+            MemorySegment uboInfo = VkDescriptorBufferInfo.asSlice(bufInfos, bBase);
+            VkDescriptorBufferInfo.buffer(uboInfo, cameraUboCarriers[s].buffer());
+            VkDescriptorBufferInfo.offset(uboInfo, 0L);
+            VkDescriptorBufferInfo.range(uboInfo, CAMERA_UBO_SIZE);
+            writeBuf(VkWriteDescriptorSet.asSlice(writes, wBase), set0, 1, 6, uboInfo);
+
+            // Set 0 Bindings 2..5: G-Buffer Storage Images
+            for (int i = 0; i < 4; i++) {
+                MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, iBase + i);
+                VkDescriptorImageInfo.sampler(ii, MemorySegment.NULL);
+                VkDescriptorImageInfo.imageView(ii, views[i]);
+                VkDescriptorImageInfo.imageLayout(ii, 1 /* GENERAL */);
+                writeImg(VkWriteDescriptorSet.asSlice(writes, wBase + 1 + i), set0, 2 + i, 3, ii);
+            }
+
+            // Set 0 Bindings 6, 7 & 9: HDR BC6H Skybox Day/Night & Single Moon Samplers
+            for (int i = 0; i < 3; i++) {
+                MemorySegment iiSky = VkDescriptorImageInfo.asSlice(imgInfos, iBase + 4 + i);
+                VkDescriptorImageInfo.sampler(iiSky, skySamplers[i]);
+                VkDescriptorImageInfo.imageView(iiSky, skyViews[i]);
+                VkDescriptorImageInfo.imageLayout(iiSky, 5 /* SHADER_READ_ONLY */);
+                writeImg(VkWriteDescriptorSet.asSlice(writes, wBase + 5 + i), set0, skyBindings[i], 1, iiSky);
+            }
+
+            // Set 0 Binding 8: InstanceGeometrySSBO
+            MemorySegment ssboInfo = VkDescriptorBufferInfo.asSlice(bufInfos, bBase + 1);
+            VkDescriptorBufferInfo.buffer(ssboInfo, instanceSsboCarriers[s].buffer());
+            VkDescriptorBufferInfo.offset(ssboInfo, 0L);
+            VkDescriptorBufferInfo.range(ssboInfo, (long) MAX_SSBO_INSTANCES * 64L);
+            writeBuf(VkWriteDescriptorSet.asSlice(writes, wBase + 8), set0, 8, 7, ssboInfo);
+        }
+
+        // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised) & [1] (imgDenoised -> imgRadiance)
+        MemorySegment[][] dViewsPingPong = {
+                {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgDenoised.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()},
+                {imgDenoised.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgRadiance.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()}
+        };
+        for (int setIdx = 0; setIdx < 2; setIdx++) {
+            int dWBase = writesPerSet0 * FRAME_SLOTS + setIdx * 7;
+            int dIBase = 7 * FRAME_SLOTS + setIdx * 7;
+            for (int i = 0; i < 7; i++) {
+                MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, dIBase + i);
+                VkDescriptorImageInfo.sampler(ii, MemorySegment.NULL);
+                VkDescriptorImageInfo.imageView(ii, dViewsPingPong[setIdx][i]);
+                VkDescriptorImageInfo.imageLayout(ii, 1 /* GENERAL */);
+                writeImg(VkWriteDescriptorSet.asSlice(writes, dWBase + i), denoiserDescriptorSets[setIdx], i, 3, ii);
+            }
+        }
+
+        Vulkan.vkUpdateDescriptorSets(device, totalWrites, writes, 0, MemorySegment.NULL);
+    }
+
+    public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
+        rtProducedFrameThisFrame = false;
+        if (!rtReady || tlas == null) return false;
+
+        List<VulkanTLAS.TlasInstanceEntry> instances = tlas.getBoundInstances();
+        boolean inWorld = net.minecraft.client.Minecraft.getInstance().level != null;
+        if (instances.isEmpty() && !inWorld) return false;
+
+        int slot = Math.floorMod(VulkanContext.getInstance().getCurrentFrame(), FRAME_SLOTS);
+        MemorySegment set0 = set0DescriptorSets[slot];
+
+        // 1. Upload CameraUBO & InstanceGeometrySSBO into current frame slot
+        updateCameraUbo(slot, arena);
+        updateInstanceSsbo(slot, instances, arena);
+
+        // 2. Build TLAS directly on frame cmd (slot-isolated)
+        if (!tlas.buildOnCommandBuffer(cmd, arena) || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
+            if (!loggedTlasFailOnce) {
+                loggedTlasFailOnce = true;
+                LOGGER.warn("[ShaderSystem] HWRT skipped because TLAS build failed (instances={}).", instances.size());
+            }
+            return false;
+        }
+        if (!loggedRtDispatchOnce) {
+            loggedRtDispatchOnce = true;
+            LOGGER.info("[ShaderSystem] First HWRT frame dispatched cleanly ({}x{}, instances={}).", width, height, instances.size());
+        }
+
+        // 3. Update slot-isolated Set 0 Binding 0 (topLevelAS)
+        MemorySegment pAs = arena.allocateFrom(ValueLayout.JAVA_LONG, tlas.getHandle(slot).address());
+        MemorySegment asWrite = VkWriteDescriptorSetAccelerationStructureKHR.allocate(arena);
+        VkWriteDescriptorSetAccelerationStructureKHR.sType(asWrite, 1000150007 /* VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR */);
+        VkWriteDescriptorSetAccelerationStructureKHR.pNext(asWrite, MemorySegment.NULL);
+        VkWriteDescriptorSetAccelerationStructureKHR.accelerationStructureCount(asWrite, 1);
+        VkWriteDescriptorSetAccelerationStructureKHR.pAccelerationStructures(asWrite, pAs);
+
+        MemorySegment write = VkWriteDescriptorSet.allocate(arena);
+        VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(write, asWrite);
+        VkWriteDescriptorSet.dstSet(write, set0);
+        VkWriteDescriptorSet.dstBinding(write, 0);
+        VkWriteDescriptorSet.dstArrayElement(write, 0);
+        VkWriteDescriptorSet.descriptorCount(write, 1);
+        VkWriteDescriptorSet.descriptorType(write, 1000150000 /* VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR */);
+        VkWriteDescriptorSet.pImageInfo(write, MemorySegment.NULL);
+        VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
+        VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
+        Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+
+        // 4. Transition G-Buffer & Denoised images to GENERAL
+        transitionImage(cmd, imgRadiance.image(), 0, 1, 0, 0x1800, 1, 0x00200000, 1, arena);
+        transitionImage(cmd, imgNormalDepth.image(), 0, 1, 0, 0x1800, 1, 0x00200000, 1, arena);
+        transitionImage(cmd, imgMotionVector.image(), 0, 1, 0, 0x1800, 1, 0x00200000, 1, arena);
+        transitionImage(cmd, imgAlbedoRoughness.image(), 0, 1, 0, 0x1800, 1, 0x00200000, 1, arena);
+        transitionImage(cmd, imgDenoised.image(), 0, 1, 0, 0x1000, 1, 0x00000800 /* COMPUTE */, 1, arena);
+
+        // 5. Bind RT Pipeline + Sets [0, 1] + PushConstants via critical fast-path
+        long cmdAddr = cmd.address();
+        VulkanFastCmd.cmdBindPipeline(cmdAddr, 1000165000 /* VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR */, rtPipeline.address());
+        MemorySegment set1 = VulkanPbrMaterialManager.getInstance().getSet1DescriptorSet();
+        MemorySegment pSets = arena.allocateFrom(ValueLayout.JAVA_LONG, set0.address(), set1.address());
+        VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1000165000, rtPipelineLayout.address(), 0, 2, pSets.address(), 0, 0L);
+
+        MemorySegment pc = arena.allocate(32);
+        pc.set(ValueLayout.JAVA_INT, 0, 3);       // maxBounces
+        pc.set(ValueLayout.JAVA_INT, 4, 1);       // samplesPerPixel
+        pc.set(ValueLayout.JAVA_FLOAT, 8, 0.05f); // rayMinDist
+        pc.set(ValueLayout.JAVA_FLOAT, 12, 512.0f); // rayMaxDist
+        pc.set(ValueLayout.JAVA_INT, 16, 1);      // enableGI
+        pc.set(ValueLayout.JAVA_INT, 20, 1);      // enableShadows
+        pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f); // roughnessThreshold
+        pc.set(ValueLayout.JAVA_FLOAT, 28, 1.0f); // exposure
+        VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
+
+        // 6. Trace Primary Rays
+        VulkanFastCmd.cmdTraceRaysKHR(
+                pfnTraceRays,
+                cmdAddr,
+                activeSBT.getRaygenRegion().address(),
+                activeSBT.getMissRegion().address(),
+                activeSBT.getHitRegion().address(),
+                activeSBT.getCallableRegion().address(),
+                width,
+                height,
+                1
+        );
+
+        // 7. Barrier RT -> Compute Denoiser / Transfer
+        MemorySegment memBarrier = VkMemoryBarrier.allocate(arena);
+        VkMemoryBarrier.sType(memBarrier, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
+        VkMemoryBarrier.pNext(memBarrier, MemorySegment.NULL);
+        VkMemoryBarrier.srcAccessMask(memBarrier, 0x1000 /* SHADER_WRITE */);
+        VkMemoryBarrier.dstAccessMask(memBarrier, 0x0800 /* SHADER_READ */);
+        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                0, 1, memBarrier.address(), 0, 0L, 0, 0L);
+
+        // 8. Dispatch 5-Pass Ping-Pong A-SVGF 2.0 Denoiser (Pass 0=Temporal/Firefly, Passes 1..4=A-Trous 1,2,4,8)
+        if (!denoiserPipeline.equals(MemorySegment.NULL)) {
+            if (historyNeedsSeed) {
+                transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
+                        Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 0x1000 /* TRANSFER */, 1, arena);
+                transitionImage(cmd, imgHistory.image(), 1, 7 /* TRANSFER_DST */, 0x1800, 0x1000,
+                        0x00200800, 0x1000 /* TRANSFER */, 1, arena);
+                copyImage2D(cmdAddr, imgRadiance.image().address(), imgHistory.image().address(), width, height, arena);
+
+                transitionImage(cmd, imgNormalDepth.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
+                        Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 0x1000 /* TRANSFER */, 1, arena);
+                transitionImage(cmd, imgPrevNormalDepth.image(), 1, 7 /* TRANSFER_DST */, 0x1800, 0x1000,
+                        0x00200800, 0x1000 /* TRANSFER */, 1, arena);
+                copyImage2D(cmdAddr, imgNormalDepth.image().address(), imgPrevNormalDepth.image().address(), width, height, arena);
+
+                transitionImage(cmd, imgRadiance.image(), 6, 1 /* GENERAL */, 0x0800, 0x0800,
+                        0x1000, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                transitionImage(cmd, imgHistory.image(), 7, 1 /* GENERAL */, 0x1000, 0x0800,
+                        0x1000, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                transitionImage(cmd, imgNormalDepth.image(), 6, 1 /* GENERAL */, 0x0800, 0x0800,
+                        0x1000, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                transitionImage(cmd, imgPrevNormalDepth.image(), 7, 1 /* GENERAL */, 0x1000, 0x0800,
+                        0x1000, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                historyNeedsSeed = false;
+            }
+
+            VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, denoiserPipeline.address());
+            int groupX = (width + 15) / 16;
+            int groupY = (height + 15) / 16;
+            int[] steps = {0, 1, 2, 4, 8};
+            float[] phiColors = {1.4f, 1.4f, 1.25f, 1.1f, 0.95f};
+
+            MemorySegment pDenSet = arena.allocate(ValueLayout.JAVA_LONG);
+            MemorySegment dpc = arena.allocate(16);
+            dpc.set(ValueLayout.JAVA_FLOAT, 8, 0.35f); // phiNormal
+            dpc.set(ValueLayout.JAVA_FLOAT, 12, 0.5f); // phiDepth
+
+            for (int pass = 0; pass < steps.length; pass++) {
+                pDenSet.set(ValueLayout.JAVA_LONG, 0, denoiserDescriptorSets[pass & 1].address());
+                VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pDenSet.address(), 0, 0L);
+
+                dpc.set(ValueLayout.JAVA_INT, 0, steps[pass]);
+                dpc.set(ValueLayout.JAVA_FLOAT, 4, phiColors[pass]);
+                VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 16, dpc.address());
+                VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
+
+                if (pass + 1 < steps.length) {
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                            0, 1, memBarrier.address(), 0, 0L, 0, 0L);
+                }
+            }
+
+            // Update imgPrevNormalDepth from current imgNormalDepth for next frame's disocclusion check
+            transitionImage(cmd, imgNormalDepth.image(), 1, 6 /* TRANSFER_SRC */, 0x0800, 0x0800,
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 1, arena);
+            transitionImage(cmd, imgPrevNormalDepth.image(), 1, 7 /* TRANSFER_DST */, 0x0800, 0x1000,
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 1, arena);
+            copyImage2D(cmdAddr, imgNormalDepth.image().address(), imgPrevNormalDepth.image().address(), width, height, arena);
+            transitionImage(cmd, imgPrevNormalDepth.image(), 7, 1 /* GENERAL */, 0x1000, 0x0800,
+                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+            transitionImage(cmd, imgNormalDepth.image(), 6, 1 /* GENERAL */, 0x0800, 0x0800,
+                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 1, arena);
+
+            // Final pass landed in imgDenoised (GENERAL) -> transition to SHADER_READ_ONLY for VulkanDrawBridge composite
+            transitionImage(cmd, imgDenoised.image(), 1, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
+        } else {
+            transitionImage(cmd, imgRadiance.image(), 1, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
+                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
+            VulkanTextureManager.getInstance().bindRtCompositeView(imgRadiance.imageView(), skySampler);
+        }
+
+        rtProducedFrameThisFrame = true;
+        return true;
+    }
+
+    private static void writeBuf(MemorySegment w, MemorySegment set, int binding, int type, MemorySegment info) {
+        VkWriteDescriptorSet.sType(w, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.dstSet(w, set);
+        VkWriteDescriptorSet.dstBinding(w, binding);
+        VkWriteDescriptorSet.dstArrayElement(w, 0);
+        VkWriteDescriptorSet.descriptorCount(w, 1);
+        VkWriteDescriptorSet.descriptorType(w, type);
+        VkWriteDescriptorSet.pImageInfo(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.pBufferInfo(w, info);
+        VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
+    }
+
+    private static void writeImg(MemorySegment w, MemorySegment set, int binding, int type, MemorySegment info) {
+        VkWriteDescriptorSet.sType(w, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.dstSet(w, set);
+        VkWriteDescriptorSet.dstBinding(w, binding);
+        VkWriteDescriptorSet.dstArrayElement(w, 0);
+        VkWriteDescriptorSet.descriptorCount(w, 1);
+        VkWriteDescriptorSet.descriptorType(w, type);
+        VkWriteDescriptorSet.pImageInfo(w, info);
+        VkWriteDescriptorSet.pBufferInfo(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
+    }
+
+    private void updateCameraUbo(int slot, Arena arena) {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        Matrix4f viewInv = new Matrix4f();
+        Matrix4f projInv = new Matrix4f();
+        float camX = 0f, camY = 64f, camZ = 0f;
+        float sunX = 0.35f, sunY = 0.85f, sunZ = 0.25f, sunInt = 1.0f;
+        float zenR = 0.35f, zenG = 0.58f, zenB = 0.95f;
+        float horR = 0.72f, horG = 0.84f, horB = 0.98f;
+        float time = (mc.level != null) ? (mc.level.getGameTime() % 24000L) / 20.0f : 0f;
+        int moonPhase = (mc.level != null) ? (mc.level.getMoonPhase() & 7) : 0;
+
+        if (hasCapturedWorldCamera) {
+            if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+                var pos = mc.gameRenderer.getMainCamera().getPosition();
+                camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
+            }
+            viewInv.set(worldInvViewRot);
+            viewInv.m30(camX); viewInv.m31(camY); viewInv.m32(camZ);
+
+            Matrix4f proj = new Matrix4f(worldProjectionMatrix);
+            proj.scale(1.0f, -1.0f, 1.0f);
+            proj.invert(projInv);
+        } else if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+            var cam = mc.gameRenderer.getMainCamera();
+            var pos = cam.getPosition();
+            camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
+
+            viewInv.set(com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix());
+            viewInv.m30(camX); viewInv.m31(camY); viewInv.m32(camZ);
+
+            Matrix4f proj = new Matrix4f(com.mojang.blaze3d.systems.RenderSystem.getProjectionMatrix());
+            proj.scale(1.0f, -1.0f, 1.0f);
+            proj.invert(projInv);
+        }
+        if (mc.level != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+            var pos = mc.gameRenderer.getMainCamera().getPosition();
+            float partialTick = mc.getFrameTime();
+            float sunAngle = mc.level.getSunAngle(partialTick);
+            sunX = (float) -Math.sin(sunAngle);
+            sunY = (float) Math.cos(sunAngle);
+            sunZ = 0.25f;
+            Vector3f s = new Vector3f(sunX, sunY, sunZ).normalize();
+            sunX = s.x; sunY = s.y; sunZ = s.z;
+            // Smooth horizon ramp: 0 at deep night, golden glow at sunrise/sunset, crisp noon peak
+            sunInt = Math.max(0.0f, Math.min(1.20f, (sunY + 0.14f) * 2.15f));
+
+            var skyCol = mc.level.getSkyColor(pos, partialTick);
+            zenR = (float) skyCol.x; zenG = (float) skyCol.y; zenB = (float) skyCol.z;
+            horR = Math.min(1.0f, zenR * 1.25f + 0.15f);
+            horG = Math.min(1.0f, zenG * 1.25f + 0.15f);
+            horB = Math.min(1.0f, zenB * 1.15f + 0.2f);
+        }
+
+        Matrix4f curView = new Matrix4f(viewInv).invert();
+        Matrix4f curProj = new Matrix4f(projInv).invert();
+        Matrix4f curViewProj = new Matrix4f(curProj).mul(curView);
+
+        MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+        VulkanFastCmd.mapMemory(device.address(), cameraUboCarriers[slot].memory().address(), 0L, CAMERA_UBO_SIZE, 0, pMap.address());
+        MemorySegment dst = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(CAMERA_UBO_SIZE);
+
+        ByteBuffer bb = dst.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
+        float[] mat = new float[16];
+        viewInv.get(mat); for (float v : mat) bb.putFloat(v);
+        projInv.get(mat); for (float v : mat) bb.putFloat(v);
+        prevViewProj.get(mat); for (float v : mat) bb.putFloat(v);
+        bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat(time);
+        bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
+        bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(0.001f);
+        bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(0.28f);
+        bb.putInt(width).putInt(height).putInt(frameCounter++).putInt((moonPhase << 1) | 1);
+
+        VulkanFastCmd.unmapMemory(device.address(), cameraUboCarriers[slot].memory().address());
+        prevViewProj.set(curViewProj);
+    }
+
+    private void updateInstanceSsbo(int slot, List<VulkanTLAS.TlasInstanceEntry> instances, Arena arena) {
+        int count = Math.min(instances.size(), MAX_SSBO_INSTANCES);
+        if (count <= 0) {
+            return;
+        }
+        long bytes = (long) count * 64L;
+        MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+        VulkanFastCmd.mapMemory(device.address(), instanceSsboCarriers[slot].memory().address(), 0L, bytes, 0, pMap.address());
+        MemorySegment dst = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(bytes);
+        short one16 = Float.floatToFloat16(1.0f);
+        for (int i = 0; i < count; i++) {
+            VulkanTLAS.TlasInstanceEntry e = instances.get(i);
+            long off = (long) i * 64L;
+            dst.set(ValueLayout.JAVA_LONG, off, e.blas().getPackedVertexBufferAddress());
+            dst.set(ValueLayout.JAVA_LONG, off + 8L, e.blas().getIndexBufferAddress());
+            // Identity 3x3 FP16 bone rotation rows
+            dst.set(ValueLayout.JAVA_SHORT, off + 16L, one16);
+            dst.set(ValueLayout.JAVA_SHORT, off + 26L, one16);
+            dst.set(ValueLayout.JAVA_SHORT, off + 36L, one16);
+            short tex16 = (short) (e.textureId() & 0xFFFF);
+            dst.set(ValueLayout.JAVA_SHORT, off + 40L, tex16);
+            dst.set(ValueLayout.JAVA_SHORT, off + 42L, tex16);
+            dst.set(ValueLayout.JAVA_SHORT, off + 44L, tex16);
+            dst.set(ValueLayout.JAVA_SHORT, off + 46L, tex16);
+            dst.set(ValueLayout.JAVA_INT, off + 48L, (e.textureId() & 0xFFFF) | ((e.textureId() & 0xFFFF) << 16));
+            dst.set(ValueLayout.JAVA_INT, off + 52L, e.pbrFlags() & 0xFFFF);
+            dst.set(ValueLayout.JAVA_INT, off + 56L, 0);
+            dst.set(ValueLayout.JAVA_INT, off + 60L, 0xFFFFFFFF);
+        }
+        VulkanFastCmd.unmapMemory(device.address(), instanceSsboCarriers[slot].memory().address());
+    }
+
+    private static void copyImage2D(long cmdAddr, long srcImageAddr, long dstImageAddr, int w, int h, Arena arena) {
+        MemorySegment region = VkImageCopy.allocate(arena);
+        MemorySegment srcSub = VkImageCopy.srcSubresource(region);
+        VkImageSubresourceLayers.aspectMask(srcSub, 1);
+        VkImageSubresourceLayers.mipLevel(srcSub, 0);
+        VkImageSubresourceLayers.baseArrayLayer(srcSub, 0);
+        VkImageSubresourceLayers.layerCount(srcSub, 1);
+
+        MemorySegment srcOff = VkImageCopy.srcOffset(region);
+        VkOffset3D.x(srcOff, 0);
+        VkOffset3D.y(srcOff, 0);
+        VkOffset3D.z(srcOff, 0);
+
+        MemorySegment dstSub = VkImageCopy.dstSubresource(region);
+        VkImageSubresourceLayers.aspectMask(dstSub, 1);
+        VkImageSubresourceLayers.mipLevel(dstSub, 0);
+        VkImageSubresourceLayers.baseArrayLayer(dstSub, 0);
+        VkImageSubresourceLayers.layerCount(dstSub, 1);
+
+        MemorySegment dstOff = VkImageCopy.dstOffset(region);
+        VkOffset3D.x(dstOff, 0);
+        VkOffset3D.y(dstOff, 0);
+        VkOffset3D.z(dstOff, 0);
+
+        MemorySegment ext = VkImageCopy.extent(region);
+        VkExtent3D.width(ext, Math.max(1, w));
+        VkExtent3D.height(ext, Math.max(1, h));
+        VkExtent3D.depth(ext, 1);
+
+        VulkanFastCmd.cmdCopyImage(cmdAddr, srcImageAddr, 6 /* TRANSFER_SRC_OPTIMAL */,
+                dstImageAddr, 7 /* TRANSFER_DST_OPTIMAL */, 1, region.address());
+    }
+
+    private static void transitionImage(MemorySegment cmd, MemorySegment image, int oldLayout, int newLayout,
+                                        int srcAccess, int dstAccess, int srcStage, int dstStage, int mipLevels, Arena arena) {
+        MemorySegment b = VkImageMemoryBarrier.allocate(arena);
+        VkImageMemoryBarrier.sType(b, Vulkan.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER());
+        VkImageMemoryBarrier.pNext(b, MemorySegment.NULL);
+        VkImageMemoryBarrier.oldLayout(b, oldLayout);
+        VkImageMemoryBarrier.newLayout(b, newLayout);
+        VkImageMemoryBarrier.srcAccessMask(b, srcAccess);
+        VkImageMemoryBarrier.dstAccessMask(b, dstAccess);
+        VkImageMemoryBarrier.srcQueueFamilyIndex(b, -1);
+        VkImageMemoryBarrier.dstQueueFamilyIndex(b, -1);
+        VkImageMemoryBarrier.image(b, image);
+        MemorySegment sr = VkImageMemoryBarrier.subresourceRange(b);
+        VkImageSubresourceRange.aspectMask(sr, 1);
+        VkImageSubresourceRange.baseMipLevel(sr, 0);
+        VkImageSubresourceRange.levelCount(sr, mipLevels);
+        VkImageSubresourceRange.baseArrayLayer(sr, 0);
+        VkImageSubresourceRange.layerCount(sr, 1);
+        VulkanFastCmd.cmdPipelineBarrier(cmd.address(), srcStage, dstStage, 0, 0, 0L, 0, 0L, 1, b.address());
+    }
+
+    private int findMemoryType(int typeFilter, int properties) {
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+            Vulkan.vkGetPhysicalDeviceMemoryProperties(VulkanContext.getInstance().getPhysicalDeviceInfo().device(), memProps);
+            int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
+            MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+            for (int i = 0; i < typeCount; i++) {
+                if ((typeFilter & (1 << i)) != 0) {
+                    int flags = VkMemoryType.propertyFlags(VkMemoryType.asSlice(memTypes, i));
+                    if ((flags & properties) == properties) return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    public MemorySegment loadShaderModule(MemorySegment device, String resourcePath) {
+        return loadedShaderModules.computeIfAbsent(resourcePath, path -> {
+            try (InputStream in = getClass().getResourceAsStream(path)) {
+                if (in == null) throw new IllegalArgumentException("SPIR-V shader resource not found: " + path);
+                byte[] bytes = in.readAllBytes();
+                int alignedSize = (bytes.length + 3) & ~3;
+                try (Arena tempArena = Arena.ofConfined()) {
+                    MemorySegment codeSeg = tempArena.allocate(alignedSize);
+                    MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, codeSeg, 0L, bytes.length);
+                    MemorySegment createInfo = tempArena.allocate(VkShaderModuleCreateInfo.layout());
+                    VkShaderModuleCreateInfo.sType(createInfo, 15);
+                    VkShaderModuleCreateInfo.pNext(createInfo, MemorySegment.NULL);
+                    VkShaderModuleCreateInfo.flags(createInfo, 0);
+                    VkShaderModuleCreateInfo.codeSize(createInfo, bytes.length);
+                    VkShaderModuleCreateInfo.pCode(createInfo, codeSeg);
+                    MemorySegment pShaderModule = tempArena.allocate(ValueLayout.ADDRESS);
+                    int res = Vulkan.vkCreateShaderModule(device, createInfo, MemorySegment.NULL, pShaderModule);
+                    if (res != 0) throw new RuntimeException("vkCreateShaderModule failed for " + path + ": " + res);
+                    return pShaderModule.get(ValueLayout.ADDRESS, 0L);
+                }
+            } catch (Exception e) {
+                LOGGER.error("[ShaderSystem] Failed loading shader module '{}':", path, e);
+                return MemorySegment.NULL;
+            }
+        });
+    }
+
+    public void captureWorldCamera(Matrix4f projectionMatrix, org.joml.Matrix3f invViewRot) {
+        if (projectionMatrix != null) {
+            this.worldProjectionMatrix.set(projectionMatrix);
+        }
+        if (invViewRot != null) {
+            this.worldInvViewRot.set(invViewRot);
+        }
+        this.hasCapturedWorldCamera = (projectionMatrix != null && invViewRot != null);
+    }
+
+    public boolean isRtReady() { return rtReady; }
+    public boolean didRtProduceFrame() { return rtProducedFrameThisFrame; }
+    public void resetFrameFlag() { rtProducedFrameThisFrame = false; }
+    public VulkanSBT getActiveSBT() { return activeSBT; }
+    public MemorySegment getRtPipeline() { return rtPipeline; }
+    public MemorySegment getRtPipelineLayout() { return rtPipelineLayout; }
+    public MemorySegment getDenoiserPipeline() { return denoiserPipeline; }
+
+    public synchronized void destroy(MemorySegment device) {
+        if (!initialized) return;
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        if (activeSBT != null) { activeSBT.destroy(); activeSBT = null; }
+        for (var entry : loadedShaderModules.entrySet()) {
+            MemorySegment m = entry.getValue();
+            if (m != null && !m.equals(MemorySegment.NULL)) Vulkan.vkDestroyShaderModule(device, m, MemorySegment.NULL);
+        }
+        loadedShaderModules.clear();
+        if (!rtPipeline.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipeline(device, rtPipeline, vkAlloc); rtPipeline = MemorySegment.NULL; }
+        if (!rtPipelineLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipelineLayout(device, rtPipelineLayout, vkAlloc); rtPipelineLayout = MemorySegment.NULL; }
+        if (!denoiserPipeline.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipeline(device, denoiserPipeline, vkAlloc); denoiserPipeline = MemorySegment.NULL; }
+        if (!denoiserPipelineLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipelineLayout(device, denoiserPipelineLayout, vkAlloc); denoiserPipelineLayout = MemorySegment.NULL; }
+        if (!descriptorPool.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc); descriptorPool = MemorySegment.NULL; }
+        java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
+        java.util.Arrays.fill(denoiserDescriptorSets, MemorySegment.NULL);
+        for (int s = 0; s < FRAME_SLOTS; s++) {
+            if (cameraUboCarriers[s] != null) { cameraUboCarriers[s].close(); cameraUboCarriers[s] = null; }
+            if (instanceSsboCarriers[s] != null) { instanceSsboCarriers[s].close(); instanceSsboCarriers[s] = null; }
+        }
+        if (!set0Layout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorSetLayout(device, set0Layout, vkAlloc); set0Layout = MemorySegment.NULL; }
+        if (!denoiserSetLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorSetLayout(device, denoiserSetLayout, vkAlloc); denoiserSetLayout = MemorySegment.NULL; }
+        MemorySegment[] viewsToDestroy = {daySkyView, nightSkyView, moonView};
+        for (MemorySegment v : viewsToDestroy) {
+            if (!v.equals(MemorySegment.NULL)) Vulkan.vkDestroyImageView(device, v, vkAlloc);
+        }
+        daySkyView = nightSkyView = moonView = MemorySegment.NULL;
+
+        MemorySegment[] imgsToDestroy = {daySkyImage, nightSkyImage, moonImage};
+        MemorySegment[] memsToFree = {daySkyMemory, nightSkyMemory, moonMemory};
+        for (int i = 0; i < imgsToDestroy.length; i++) {
+            if (!imgsToDestroy[i].equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyImage(device, imgsToDestroy[i], vkAlloc);
+                Vulkan.vkFreeMemory(device, memsToFree[i], vkAlloc);
+            }
+        }
+        daySkyImage = nightSkyImage = moonImage = MemorySegment.NULL;
+        daySkyMemory = nightSkyMemory = moonMemory = MemorySegment.NULL;
+
+        if (!skySampler.equals(MemorySegment.NULL)) { Vulkan.vkDestroySampler(device, skySampler, vkAlloc); skySampler = MemorySegment.NULL; }
+        if (!moonSampler.equals(MemorySegment.NULL)) { Vulkan.vkDestroySampler(device, moonSampler, vkAlloc); moonSampler = MemorySegment.NULL; }
+        rtReady = false;
+        initialized = false;
+        LOGGER.info("[ShaderSystem] Vulkan shader modules, KTX2 skyboxes, and RT pipelines released.");
+    }
 }

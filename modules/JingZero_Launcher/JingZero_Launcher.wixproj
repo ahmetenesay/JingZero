@@ -1,0 +1,26 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <PropertyGroup>
+    <Configuration>Release</Configuration>
+    <Platform>x64</Platform>
+    <OutputPath>bin\$(Configuration)</OutputPath>
+    <SuppressPdbWarning>true</SuppressPdbWarning>
+    <PublishDir>$(MSBuildThisFileDirectory)dist\windows</PublishDir>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bootstrapper\**\*.wxs;bootstrapper\**\*.*</DefaultItemExcludes>
+    <ProductName>jzl-1.0.0</ProductName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <WixSource Include="WixProject.wxs" />
+    <Content Include="icon.ico" />
+    <Content Include="installer_banner.jpg" />
+    <Content Include="msi_banner_top.bmp" />
+    <Content Include="msi_dialog_right.bmp" />
+    <Content Include="License.rtf" />
+  </ItemGroup>
+
+</Project>

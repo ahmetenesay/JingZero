@@ -1,0 +1,364 @@
+package net.chiretallyn.jing_zero.forge.mixin;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import it.unimi.dsi.fastutil.objects.ObjectArrayList;
+import net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler;
+import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.terrain.DIBSS_Culler;
+import net.chiretallyn.jing_zero.terrain.TerrainRenderEngine;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;
+import net.minecraft.client.Camera;
+import net.minecraft.client.renderer.GameRenderer;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
+import net.minecraft.client.renderer.culling.Frustum;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
+
+/**
+ * <h1>LevelRendererMixin</h1>
+ * Bytecode hook into Minecraft's {@link LevelRenderer} chunk and world rendering pipeline.
+ * <p>
+ * Connects the VKL-Vulkan-MKL world triad directly into the frame lifecycle:
+ * <ul>
+ *   <li><b>{@code renderLevel} Head:</b> Updates camera coordinates in pure FP64 via {@link TerrainRenderEngine#prepareFrame},
+ *       primes the oneMKL AVX-512 MVP matrix, and begins a new bone submission cycle for {@link GpuEntityModelCompiler}.</li>
+ *   <li><b>{@code applyFrustum} Return:</b> Intercepts visible chunk candidates in {@link LevelRenderer#renderChunksInFrustum}
+ *       and executes the <b>BBDISS / DIBSS Dual-Manifold Culler</b> ({@link DIBSS_Culler#evaluateDualManifoldBatch}) in parallel
+ *       via Intel oneTBB. Chunks occluded by the spherical Stieltjes wavefront or outside the Arvo near shield are pruned in $O(1)$!</li>
+ *   <li><b>{@code renderLevel} Return:</b> Builds the frame Top-Level Acceleration Structure ({@link VulkanTLAS#build})
+ *       containing static chunk BLAS and dynamic 16-bit entity bone BLAS instances for Vulkan 1.4 HWRT.</li>
+ * </ul>
+ */
+@Mixin(value = LevelRenderer.class, remap = false)
+public abstract class LevelRendererMixin {
+
+    @Shadow
+    private ObjectArrayList<?> renderChunksInFrustum;
+
+    @Shadow
+    private net.minecraft.client.renderer.ViewArea viewArea;
+
+    @Shadow
+    private double lastCameraX;
+
+    @Shadow
+    private double lastCameraY;
+
+    @Shadow
+    private double lastCameraZ;
+
+    private static final MethodHandle MH_CHUNK_GETTER;
+
+    static {
+        MethodHandle mh = null;
+        try {
+            Class<?> rciClass = Class.forName("net.minecraft.client.renderer.LevelRenderer$RenderChunkInfo");
+            Field f = rciClass.getDeclaredField("chunk");
+            f.setAccessible(true);
+            mh = MethodHandles.lookup().unreflectGetter(f);
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
+                    .warn("[LevelRendererMixin] RenderChunkInfo.chunk reflection getter unavailable: {}", t.getMessage());
+        }
+        MH_CHUNK_GETTER = mh;
+    }
+
+    @Inject(
+            method = {"renderLevel", "m_109599_"},
+            at = @At("HEAD")
+    )
+    private void jingZero$onRenderLevelHead(
+            PoseStack poseStack,
+            float partialTick,
+            long finishNanoTime,
+            boolean renderBlockOutline,
+            Camera camera,
+            GameRenderer gameRenderer,
+            LightTexture lightTexture,
+            Matrix4f projectionMatrix,
+            CallbackInfo ci) {
+        try {
+            Vec3 camPos = camera.getPosition();
+            float[] viewMat = MklMath.extractMatrix4x4(poseStack.last().pose());
+            float[] projMat = MklMath.extractMatrix4x4(projectionMatrix);
+
+            TerrainRenderEngine.getInstance().prepareFrame(
+                    camPos.x, camPos.y, camPos.z,
+                    viewMat, projMat
+            );
+            net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().captureWorldCamera(
+                    projectionMatrix,
+                    com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix()
+            );
+
+            net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
+                if (tlas != null) {
+                    tlas.clearInstances();
+                    net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().beginFrame(tlas);
+                }
+            }
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
+                    .error("[LevelRendererMixin] Error during frame preparation: ", t);
+        }
+    }
+
+    /**
+     * Suppresses vanilla Minecraft sky dome, stars, sun/moon quads, and especially the vanilla
+     * sunrise/sunset {@code TRIANGLE_FAN} horizon wedge when Hardware Ray Tracing is active,
+     * since {@code 02_sky_atmosphere.rmiss} renders the full 4K HDR skyboxes and spherical sunset glow.
+     */
+    @Inject(
+            method = {"renderSky", "m_202423_"},
+            at = @At("HEAD"),
+            cancellable = true
+    )
+    private void jingZero$onRenderSkyHead(
+            PoseStack poseStack,
+            Matrix4f projectionMatrix,
+            float partialTick,
+            Camera camera,
+            boolean isFoggy,
+            Runnable skyFogSetup,
+            CallbackInfo ci) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+            if (skyFogSetup != null) {
+                skyFogSetup.run();
+            }
+            ci.cancel();
+        }
+    }
+
+    /**
+     * Suppresses vanilla blocky cloud layer when Hardware Ray Tracing renders the volumetric 4K skybox clouds.
+     */
+    @Inject(
+            method = {"renderClouds", "m_253054_"},
+            at = @At("HEAD"),
+            cancellable = true
+    )
+    private void jingZero$onRenderCloudsHead(
+            PoseStack poseStack,
+            Matrix4f projectionMatrix,
+            float partialTick,
+            double camX,
+            double camY,
+            double camZ,
+            CallbackInfo ci) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(
+            method = {"applyFrustum", "m_109789_"},
+            at = @At("RETURN")
+    )
+    @SuppressWarnings("unchecked")
+    private void jingZero$onApplyFrustumReturn(Frustum frustum, CallbackInfo ci) {
+        if (this.renderChunksInFrustum == null || this.renderChunksInFrustum.isEmpty() || MH_CHUNK_GETTER == null) {
+            return;
+        }
+
+        try {
+            int count = this.renderChunksInFrustum.size();
+            float[] aabbBounds = new float[count * 6];
+            int[] matFlags = new int[count];
+            boolean[] visibility = new boolean[count];
+
+            boolean[] forceKeep = new boolean[count];
+
+            double camX = this.lastCameraX;
+            double camY = this.lastCameraY;
+            double camZ = this.lastCameraZ;
+
+            for (int i = 0; i < count; i++) {
+                Object info = this.renderChunksInFrustum.get(i);
+                ChunkRenderDispatcher.RenderChunk chunk = (ChunkRenderDispatcher.RenderChunk) MH_CHUNK_GETTER.invoke(info);
+                if (chunk != null) {
+                    AABB bb = chunk.getBoundingBox();
+                    int b = i * 6;
+                    aabbBounds[b]     = (float) (bb.minX - camX);
+                    aabbBounds[b + 1] = (float) (bb.minY - camY);
+                    aabbBounds[b + 2] = (float) (bb.minZ - camZ);
+                    aabbBounds[b + 3] = (float) (bb.maxX - camX);
+                    aabbBounds[b + 4] = (float) (bb.maxY - camY);
+                    aabbBounds[b + 5] = (float) (bb.maxZ - camZ);
+
+                    ChunkRenderDispatcher.CompiledChunk compiled = chunk.getCompiledChunk();
+                    if (compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED || chunk.isDirty()) {
+                        // Never cull uncompiled or dirty sections, and never let them block rays
+                        matFlags[i] = 0;
+                        forceKeep[i] = true;
+                    } else if (compiled.hasNoRenderableLayers()) {
+                        // Empty air section: never blocks anything, can safely be omitted
+                        matFlags[i] = 0;
+                    } else {
+                        // Only treat a chunk AABB as an opaque occluder if its visibility graph
+                        // shows zero see-through across all 3 cardinal axes (enclosed subterranean solid)
+                        boolean enclosedOpaque =
+                                !compiled.facesCanSeeEachother(net.minecraft.core.Direction.DOWN, net.minecraft.core.Direction.UP)
+                                && !compiled.facesCanSeeEachother(net.minecraft.core.Direction.NORTH, net.minecraft.core.Direction.SOUTH)
+                                && !compiled.facesCanSeeEachother(net.minecraft.core.Direction.WEST, net.minecraft.core.Direction.EAST);
+                        matFlags[i] = enclosedOpaque ? DIBSS_Culler.MATERIAL_FLAG_OPAQUE : 0;
+                    }
+                }
+            }
+
+            DIBSS_Culler culler = TerrainRenderEngine.getInstance().getDibssCuller();
+            culler.evaluateDualManifoldBatch(aabbBounds, matFlags, visibility, count);
+
+            // Filter out occluded chunk sections from renderChunksInFrustum (preserving uncompiled/dirty chunks)
+            ObjectArrayList<Object> list = (ObjectArrayList<Object>) (ObjectArrayList<?>) this.renderChunksInFrustum;
+            int writeIdx = 0;
+            for (int i = 0; i < count; i++) {
+                if (forceKeep[i] || visibility[i]) {
+                    if (writeIdx != i) {
+                        list.set(writeIdx, list.get(i));
+                    }
+                    writeIdx++;
+                }
+            }
+            if (writeIdx < count) {
+                list.removeElements(writeIdx, count);
+            }
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
+                    .warn("[LevelRendererMixin] DIBSS culling evaluation fallback: {}", t.getMessage());
+        }
+    }
+
+    @Inject(
+            method = {"renderLevel", "m_109599_"},
+            at = @At("RETURN")
+    )
+    private void jingZero$onRenderLevelReturn(
+            PoseStack poseStack,
+            float partialTick,
+            long finishNanoTime,
+            boolean renderBlockOutline,
+            Camera camera,
+            GameRenderer gameRenderer,
+            LightTexture lightTexture,
+            Matrix4f projectionMatrix,
+            CallbackInfo ci) {
+        try {
+            net.chiretallyn.jing_zero.shader.ShaderSystem shaderSys = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+            VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
+            if (tlas == null || !shaderSys.isRtReady() || this.viewArea == null || this.viewArea.chunks == null) {
+                return;
+            }
+
+            int blocksAtlasId = 0;
+            try {
+                blocksAtlasId = net.minecraft.client.Minecraft.getInstance().getModelManager()
+                        .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getId();
+            } catch (Throwable ignored) {}
+
+            Vec3 camPos = camera.getPosition();
+            double cx = camPos.x;
+            double cy = camPos.y;
+            double cz = camPos.z;
+
+            net.minecraft.client.renderer.RenderType[] layers = {
+                    net.minecraft.client.renderer.RenderType.solid(),
+                    net.minecraft.client.renderer.RenderType.cutoutMipped(),
+                    net.minecraft.client.renderer.RenderType.cutout(),
+                    net.minecraft.client.renderer.RenderType.translucent()
+            };
+            int[] sbtOffsets = {0, 2, 2, 2};
+            int[] instFlags = {
+                    VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                    VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                    VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                    VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS
+            };
+            int[] pbrFlags = {
+                    0,
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT,
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT,
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT
+            };
+
+            ChunkRenderDispatcher.RenderChunk[] allChunks = this.viewArea.chunks;
+            final int maxInstances = net.chiretallyn.jing_zero.shader.ShaderSystem.MAX_SSBO_INSTANCES;
+
+            // Two-ring pass: near 360-degree volume (<= 96 blocks, guaranteeing all cave roofs,
+            // nearby trees & immediate shadow casters) first, then far horizon chunks (<= 288 blocks).
+            double[] maxDistSqRings = {96.0 * 96.0, 288.0 * 288.0};
+            double[] minDistSqRings = {0.0, 96.0 * 96.0};
+
+            for (int ring = 0; ring < 2 && tlas.getInstanceCount() < maxInstances; ring++) {
+                double minD2 = minDistSqRings[ring];
+                double maxD2 = maxDistSqRings[ring];
+
+                for (ChunkRenderDispatcher.RenderChunk chunk : allChunks) {
+                    if (tlas.getInstanceCount() >= maxInstances) break;
+                    if (chunk == null) continue;
+                    ChunkRenderDispatcher.CompiledChunk compiled = chunk.getCompiledChunk();
+                    if (compiled == null || compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED || compiled.hasNoRenderableLayers()) {
+                        continue;
+                    }
+
+                    net.minecraft.core.BlockPos origin = chunk.getOrigin();
+                    double dx = (origin.getX() + 8.0) - cx;
+                    double dy = (origin.getY() + 8.0) - cy;
+                    double dz = (origin.getZ() + 8.0) - cz;
+                    double distSq = dx * dx + dy * dy + dz * dz;
+                    if (distSq < minD2 || distSq >= maxD2) {
+                        continue;
+                    }
+
+                    float tx = (float) origin.getX();
+                    float ty = (float) origin.getY();
+                    float tz = (float) origin.getZ();
+                    float[] transform3x4 = new float[]{
+                            1.0f, 0.0f, 0.0f, tx,
+                            0.0f, 1.0f, 0.0f, ty,
+                            0.0f, 0.0f, 1.0f, tz
+                    };
+
+                    for (int li = 0; li < layers.length; li++) {
+                        if (tlas.getInstanceCount() >= maxInstances) break;
+                        net.minecraft.client.renderer.RenderType rt = layers[li];
+                        if (compiled.isEmpty(rt)) continue;
+                        com.mojang.blaze3d.vertex.VertexBuffer vb = chunk.getBuffer(rt);
+                        if (vb instanceof net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess acc) {
+                            net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS blas = acc.jingZero$getChunkBlas();
+                            if (blas != null && blas.isBuilt() && !blas.getHandle().equals(java.lang.foreign.MemorySegment.NULL)) {
+                                tlas.addInstance(
+                                        blas,
+                                        transform3x4,
+                                        tlas.getInstanceCount(),
+                                        0xFF,
+                                        sbtOffsets[li],
+                                        blocksAtlasId,
+                                        instFlags[li],
+                                        pbrFlags[li]
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
+                    .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());
+        }
+    }
+}

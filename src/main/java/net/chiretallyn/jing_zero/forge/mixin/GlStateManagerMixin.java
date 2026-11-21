@@ -136,14 +136,15 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static void _texImage2D(int target, int level, int internalFormat, int width, int height, int border, int format, int type, @Nullable IntBuffer pixels) {
+        if (level != 0 || width <= 0 || height <= 0) return;
         int texId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
-        if (width <= 0 || height <= 0) return;
         net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().prepareTexture(texId, width, height);
         if (pixels != null && pixels.hasRemaining()) {
             try {
                 long addr = JZMemoryEngine.getBufferAddress(pixels);
                 if (addr != 0) {
-                    net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().uploadSubImage(texId, level, 0, 0, width, height, addr);
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance()
+                            .uploadSubImage(texId, level, 0, 0, width, height, format, addr);
                 }
             } catch (Throwable ignored) {}
         }
@@ -155,10 +156,10 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static void _texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels) {
+        if (level != 0 || pixels == 0 || width <= 0 || height <= 0) return;
         int texId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
-        if (pixels != 0 && width > 0 && height > 0) {
-            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().uploadSubImage(texId, level, xOffset, yOffset, width, height, pixels);
-        }
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance()
+                .uploadSubImage(texId, level, xOffset, yOffset, width, height, format, pixels);
     }
 
     /**
@@ -639,63 +640,81 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _disableDepthTest() {}
+    public static void _disableDepthTest() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setDepthTestEnabled(false);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _enableDepthTest() {}
+    public static void _enableDepthTest() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setDepthTestEnabled(true);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _depthFunc(int depthFunc) {}
+    public static void _depthFunc(int depthFunc) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setDepthFunc(depthFunc);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _depthMask(boolean flag) {}
+    public static void _depthMask(boolean flag) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setDepthWriteEnabled(flag);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _disableBlend() {}
+    public static void _disableBlend() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setBlendEnabled(false);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _enableBlend() {}
+    public static void _enableBlend() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setBlendEnabled(true);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _blendFunc(int sfactor, int dfactor) {}
+    public static void _blendFunc(int sfactor, int dfactor) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setBlendFactors(sfactor, dfactor);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {}
+    public static void _blendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setBlendFactors(srcRGB, dstRGB);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {}
+    public static void glBlendFuncSeparate(int srcRGB, int dstRGB, int srcAlpha, int dstAlpha) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setBlendFactors(srcRGB, dstRGB);
+    }
 
     /**
      * @author
@@ -828,7 +847,9 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _clear(int mask, boolean checkError) {}
+    public static void _clear(int mask, boolean checkError) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().recordClearMask(mask);
+    }
 
     /**
      * @author

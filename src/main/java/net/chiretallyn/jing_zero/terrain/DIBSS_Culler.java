@@ -248,6 +248,17 @@ public final class DIBSS_Culler {
      */
     public static final int BITMASK_WORDS = (CHUNK_SIZE * CHUNK_SIZE * CHUNK_SIZE) / 32;
 
+    /** Material discontinuity flags for DIBSS Stieltjes transmittance integration. */
+    public static final int MATERIAL_FLAG_OPAQUE      = 1;
+    public static final int MATERIAL_FLAG_CUTOUT      = 2;
+    public static final int MATERIAL_FLAG_TRANSLUCENT = 4;
+
+    /** Default Stieltjes early-exit transmittance stopping threshold (tau_term = 0.01). */
+    public static final float DEFAULT_TRANSMITTANCE_LIMIT = 0.01f;
+
+    /** Default Beer-Lambert volumetric atmospheric extinction coefficient (sigma_vol). */
+    public static final float DEFAULT_VOLUMETRIC_EXTINCTION = 0.0005f;
+
     /**
      * Complete Vulkan 1.4 GLSL Compute Shader Implementation (DIBSS_Spherical_Translucent_Cull.comp).
      * <p>
@@ -624,5 +635,165 @@ public final class DIBSS_Culler {
      */
     public boolean testNearManifoldVisibility(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
         return computeArvoDistSq(minX, minY, minZ, maxX, maxY, maxZ) <= this.rNearSq;
+    }
+
+    /**
+     * Evaluates the continuous-discrete Riemann-Stieltjes spherical wavefront transmittance integral
+     * {@code T(r, omega) = exp(-sigma * r) * prod(1 - alpha_k)} along a ray from the near-field boundary
+     * {@code R_near * omega} to {@code targetPoint} across candidate AABB nodes.
+     *
+     * @param aabbBounds6   Flat array of camera-relative AABBs {@code [minX, minY, minZ, maxX, maxY, maxZ]} (length >= nodeCount * 6)
+     * @param materialFlags Per-node material flags ({@link #MATERIAL_FLAG_OPAQUE}, {@link #MATERIAL_FLAG_CUTOUT}, {@link #MATERIAL_FLAG_TRANSLUCENT})
+     * @param nodeCount     Total candidate nodes
+     * @param targetNodeIdx Target node index being tested
+     * @param targetX       Target sample X in camera-relative space
+     * @param targetY       Target sample Y in camera-relative space
+     * @param targetZ       Target sample Z in camera-relative space
+     * @return {@code true} if remaining optical transmittance exceeds {@link #DEFAULT_TRANSMITTANCE_LIMIT} ({@code 0.01f})
+     */
+    public boolean evaluateSphericalWavefrontRay(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            int nodeCount,
+            int targetNodeIdx,
+            float targetX, float targetY, float targetZ) {
+
+        float targetDist = (float) Math.sqrt(targetX * targetX + targetY * targetY + targetZ * targetZ);
+        if (targetDist <= this.rNear + 1e-4f) {
+            return true;
+        }
+        float invTargetDist = 1.0f / targetDist;
+        float dirX = targetX * invTargetDist;
+        float dirY = targetY * invTargetDist;
+        float dirZ = targetZ * invTargetDist;
+
+        // Start wavefront on the near-manifold shell boundary M_near (r = R_near)
+        float startX = dirX * this.rNear;
+        float startY = dirY * this.rNear;
+        float startZ = dirZ * this.rNear;
+        float maxDist = targetDist - this.rNear;
+
+        float invDirX = 1.0f / (Math.abs(dirX) < 1e-7f ? (dirX < 0 ? -1e-7f : 1e-7f) : dirX);
+        float invDirY = 1.0f / (Math.abs(dirY) < 1e-7f ? (dirY < 0 ? -1e-7f : 1e-7f) : dirY);
+        float invDirZ = 1.0f / (Math.abs(dirZ) < 1e-7f ? (dirZ < 0 ? -1e-7f : 1e-7f) : dirZ);
+
+        float currentTransmittance = 1.0f;
+        float traversedDist = 0.0f;
+
+        for (int i = 0; i < nodeCount; i++) {
+            if (i == targetNodeIdx) continue;
+            int b = i * 6;
+            float bMinX = aabbBounds6[b],     bMinY = aabbBounds6[b + 1], bMinZ = aabbBounds6[b + 2];
+            float bMaxX = aabbBounds6[b + 3], bMaxY = aabbBounds6[b + 4], bMaxZ = aabbBounds6[b + 5];
+
+            float tx0 = (bMinX - startX) * invDirX;
+            float tx1 = (bMaxX - startX) * invDirX;
+            float tminX = Math.min(tx0, tx1), tmaxX = Math.max(tx0, tx1);
+
+            float ty0 = (bMinY - startY) * invDirY;
+            float ty1 = (bMaxY - startY) * invDirY;
+            float tminY = Math.min(ty0, ty1), tmaxY = Math.max(ty0, ty1);
+
+            float tz0 = (bMinZ - startZ) * invDirZ;
+            float tz1 = (bMaxZ - startZ) * invDirZ;
+            float tminZ = Math.min(tz0, tz1), tmaxZ = Math.max(tz0, tz1);
+
+            float tNear = Math.max(Math.max(tminX, tminY), tminZ);
+            float tFar  = Math.min(Math.min(tmaxX, tmaxY), tmaxZ);
+
+            if (tFar >= Math.max(tNear, 0.0f) && tNear >= 0.0f && tNear < maxDist) {
+                float segmentDist = Math.max(0.0f, tNear - traversedDist);
+                currentTransmittance *= (float) Math.exp(-DEFAULT_VOLUMETRIC_EXTINCTION * segmentDist);
+                traversedDist = tNear;
+
+                int flags = (materialFlags != null && i < materialFlags.length) ? materialFlags[i] : MATERIAL_FLAG_OPAQUE;
+                if ((flags & MATERIAL_FLAG_OPAQUE) != 0) {
+                    return false; // Opaque barrier: wavefront collapses immediately
+                } else if ((flags & MATERIAL_FLAG_CUTOUT) != 0) {
+                    // Dense foliage / cutout canopy attenuation
+                    currentTransmittance *= 0.45f;
+                } else if ((flags & MATERIAL_FLAG_TRANSLUCENT) != 0) {
+                    // Continuous semi-transparent glass pane / water attenuation
+                    currentTransmittance *= 0.35f;
+                }
+
+                if (currentTransmittance <= DEFAULT_TRANSMITTANCE_LIMIT) {
+                    return false; // Optical depth exhausted (tau_term = 0.01)
+                }
+            }
+        }
+        return currentTransmittance > DEFAULT_TRANSMITTANCE_LIMIT;
+    }
+
+    /**
+     * Executes the complete BBDISS / DIBSS Dual-Manifold Visibility scan across a batch of candidate
+     * camera-relative chunk/entity AABBs in parallel via Intel oneTBB ({@link net.chiretallyn.jing_zero.threading.TbbParallel}).
+     *
+     * @param aabbBounds6   Flat array of camera-relative AABBs {@code [minX, minY, minZ, maxX, maxY, maxZ]}
+     * @param materialFlags Per-node material flags ({@link #MATERIAL_FLAG_OPAQUE}, {@link #MATERIAL_FLAG_CUTOUT}, {@link #MATERIAL_FLAG_TRANSLUCENT})
+     * @param outVisibility Output boolean array (length >= nodeCount) receiving visibility results
+     * @param nodeCount     Number of candidate nodes
+     * @return Total number of visible nodes
+     */
+    public int evaluateDualManifoldBatch(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            boolean[] outVisibility,
+            int nodeCount) {
+
+        if (aabbBounds6 == null || outVisibility == null || nodeCount <= 0) return 0;
+        int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
+        float horizonSq = this.rHorizon * this.rHorizon;
+
+        java.util.function.LongConsumer worker = idx -> {
+            int i = (int) idx;
+            int b = i * 6;
+            float minX = aabbBounds6[b],     minY = aabbBounds6[b + 1], minZ = aabbBounds6[b + 2];
+            float maxX = aabbBounds6[b + 3], maxY = aabbBounds6[b + 4], maxZ = aabbBounds6[b + 5];
+
+            float distSq = computeArvoDistSq(minX, minY, minZ, maxX, maxY, maxZ);
+            if (distSq > horizonSq) {
+                outVisibility[i] = false;
+                return;
+            }
+            // Regime 1: Near-Field Analytical Containment Shield (M_near) -> O(1) zero-latency pass
+            if (distSq <= this.rNearSq) {
+                outVisibility[i] = true;
+                return;
+            }
+            // Regime 2: Far-Field Spherical Stieltjes Wavefront (M_far) across 8 bounding corners + center
+            float cx = (minX + maxX) * 0.5f;
+            float cy = (minY + maxY) * 0.5f;
+            float cz = (minZ + maxZ) * 0.5f;
+            if (evaluateSphericalWavefrontRay(aabbBounds6, materialFlags, n, i, cx, cy, cz)) {
+                outVisibility[i] = true;
+                return;
+            }
+            // Test 8 corners of the bounding box (analogous to warp ballot across sub-grid)
+            for (int corner = 0; corner < 8; corner++) {
+                float px = ((corner & 1) == 0) ? minX : maxX;
+                float py = ((corner & 2) == 0) ? minY : maxY;
+                float pz = ((corner & 4) == 0) ? minZ : maxZ;
+                if (evaluateSphericalWavefrontRay(aabbBounds6, materialFlags, n, i, px, py, pz)) {
+                    outVisibility[i] = true;
+                    return;
+                }
+            }
+            outVisibility[i] = false;
+        };
+
+        if (n >= 32) {
+            net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, n, worker);
+        } else {
+            for (int i = 0; i < n; i++) {
+                worker.accept(i);
+            }
+        }
+
+        int visibleCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (outVisibility[i]) visibleCount++;
+        }
+        return visibleCount;
     }
 }

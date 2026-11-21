@@ -1,0 +1,27 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+
+  <PropertyGroup>
+    <Configuration>Release</Configuration>
+    <Platform>x64</Platform>
+    <OutputPath>$(MSBuildThisFileDirectory)..\bin\$(Configuration)\bootstrapper</OutputPath>
+    <SuppressPdbWarning>true</SuppressPdbWarning>
+    <OutputType>Bundle</OutputType>
+    <ProductName>jzl-1.0.0</ProductName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <WixSource Include="Bootstrapper.wxs" />
+    <WixLocalization Include="Bootstrapper.wxl" />
+    <None Include="JingZeroTheme.xml" />
+    <Content Include="..\icon.ico" />
+    <Content Include="..\installer_banner.jpg" />
+    <Content Include="installer_background.png" />
+    <Content Include="logoside.png" />
+    <Content Include="logo.png" />
+  </ItemGroup>
+
+</Project>

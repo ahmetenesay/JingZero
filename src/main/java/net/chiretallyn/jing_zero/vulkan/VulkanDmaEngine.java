@@ -1,0 +1,519 @@
+package net.chiretallyn.jing_zero.vulkan;
+
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.vulkan.*;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * <h1>VulkanDmaEngine</h1>
+ * High-Throughput Asynchronous DMA Transfer &amp; Opportunistic Resizable BAR (ReBAR) Allocator.
+ * <p>
+ * Accelerates host-to-GPU transfers across Vulkan 1.2–1.4 while keeping universal fallback compatibility:
+ * <ul>
+ *   <li><b>Optional ReBAR / SAM Aperture:</b> When {@code DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT} VRAM is
+ *       available (and within budget), writes directly into GDDR6 VRAM with zero intermediate staging copy.
+ *       Gracefully falls back to staging DMA or host-coherent memory when BIOS ReBAR is disabled or full.</li>
+ *   <li><b>Dedicated Transfer Queue ({@code VK_QUEUE_TRANSFER_BIT}):</b> Dispatches DMA copy batches on the
+ *       hardware copy engine independently of the graphics pipeline when exposed by the GPU.</li>
+ *   <li><b>Persistent 64 MB Ring Staging + Vulkan 1.2 Timeline Semaphore:</b> Eliminates global
+ *       {@code vkQueueWaitIdle} pipeline stalls by synchronizing strictly per-transfer timeline value.</li>
+ * </ul>
+ */
+public final class VulkanDmaEngine {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-DMA");
+
+    public static final long RING_STAGING_BYTES = 64L * 1024L * 1024L; // 64 MB persistent ring
+    private static final int DMA_SLOT_COUNT = 8;
+    private static final long REBAR_MIN_APERTURE_BYTES = 256L * 1024L * 1024L;
+    private static final long REBAR_FULL_CHUNK_THRESHOLD = 512L * 1024L * 1024L;
+
+    /**
+     * Descriptor of a host-to-device DMA buffer copy region recorded into a single batched submission.
+     */
+    public record CopySlice(
+            MemorySegment srcHostSegment,
+            MemorySegment dstBuffer,
+            long dstOffset,
+            long sizeBytes
+    ) {}
+
+    private static final class DmaSlot {
+        MemorySegment commandBuffer = MemorySegment.NULL;
+        MemorySegment fallbackFence = MemorySegment.NULL;
+        long signalValue = 0L;
+        long ringStart = 0L;
+        long ringEnd = 0L;
+    }
+
+    private final Object dmaLock = new Object();
+    private final Object transferQueueSubmitLock = new Object();
+
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment transferQueue = MemorySegment.NULL;
+    private int transferQueueFamily = 0;
+    private int graphicsQueueFamily = 0;
+    private boolean dedicatedTransferQueue = false;
+    private boolean timelineEnabled = false;
+    private volatile boolean initialized = false;
+
+    private MemorySegment transferCommandPool = MemorySegment.NULL;
+    private MemorySegment timelineSemaphore = MemorySegment.NULL;
+    private long nextTimelineValue = 0L;
+
+    private final DmaSlot[] slots = new DmaSlot[DMA_SLOT_COUNT];
+    private int slotCursor = 0;
+
+    private VulkanVramCleaner.VulkanBufferCarrier ringStagingCarrier = null;
+    private MemorySegment ringMapped = MemorySegment.NULL;
+    private long ringWriteOffset = 0L;
+
+    private long rebarHeapBytes = 0L;
+    private long rebarBudgetBytes = 0L;
+    private final AtomicLong rebarAllocatedBytes = new AtomicLong(0L);
+
+    /**
+     * Initializes the DMA Copy Engine, timeline synchronization, and 64 MB ring staging buffer.
+     */
+    public synchronized void init(VulkanContext ctx,
+                                  MemorySegment device,
+                                  VulkanDeviceSelector.PhysicalDeviceInfo physInfo,
+                                  MemorySegment transferQueue,
+                                  boolean timelineSupported) {
+        if (initialized || device == null || device.equals(MemorySegment.NULL)) {
+            return;
+        }
+        this.device = device;
+        this.transferQueue = transferQueue;
+        this.transferQueueFamily = physInfo.transferQueueFamily();
+        this.graphicsQueueFamily = physInfo.graphicsQueueFamily();
+        this.dedicatedTransferQueue = physInfo.dedicatedTransferQueue();
+        this.timelineEnabled = timelineSupported;
+        this.rebarHeapBytes = physInfo.rebarHeapBytes();
+        this.rebarBudgetBytes = computeSafeRebarBudget(physInfo.isDiscrete(), this.rebarHeapBytes);
+
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+
+            // 1. Transfer Command Pool
+            MemorySegment poolInfo = VkCommandPoolCreateInfo.allocate(arena);
+            VkCommandPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO());
+            VkCommandPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
+            VkCommandPoolCreateInfo.flags(poolInfo, 2 /* VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT */);
+            VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, transferQueueFamily);
+
+            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+            int res = Vulkan.vkCreateCommandPool(device, poolInfo, vkAlloc, pPool);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanDmaEngine] vkCreateCommandPool failed: " + res);
+            }
+            this.transferCommandPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+
+            // 2. Allocate 8 Transfer Command Buffers
+            MemorySegment allocInfo = VkCommandBufferAllocateInfo.allocate(arena);
+            VkCommandBufferAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO());
+            VkCommandBufferAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+            VkCommandBufferAllocateInfo.commandPool(allocInfo, transferCommandPool);
+            VkCommandBufferAllocateInfo.level(allocInfo, 0);
+            VkCommandBufferAllocateInfo.commandBufferCount(allocInfo, DMA_SLOT_COUNT);
+
+            MemorySegment pCmds = arena.allocate(MemoryLayout.sequenceLayout(DMA_SLOT_COUNT, Vulkan.C_POINTER));
+            res = Vulkan.vkAllocateCommandBuffers(device, allocInfo, pCmds);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanDmaEngine] vkAllocateCommandBuffers failed: " + res);
+            }
+
+            MemorySegment fenceInfo = VkFenceCreateInfo.allocate(arena);
+            VkFenceCreateInfo.sType(fenceInfo, Vulkan.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO());
+            VkFenceCreateInfo.pNext(fenceInfo, MemorySegment.NULL);
+            VkFenceCreateInfo.flags(fenceInfo, Vulkan.VK_FENCE_CREATE_SIGNALED_BIT());
+
+            MemorySegment pFence = arena.allocate(Vulkan.C_POINTER);
+            for (int i = 0; i < DMA_SLOT_COUNT; i++) {
+                DmaSlot slot = new DmaSlot();
+                slot.commandBuffer = pCmds.getAtIndex(Vulkan.C_POINTER, i);
+                if (!timelineEnabled) {
+                    Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pFence);
+                    slot.fallbackFence = MemorySegment.ofAddress(pFence.get(ValueLayout.JAVA_LONG, 0));
+                }
+                slots[i] = slot;
+            }
+
+            // 3. Create Timeline Semaphore (Vulkan 1.2 Core)
+            if (timelineEnabled) {
+                MemorySegment typeInfo = VkSemaphoreTypeCreateInfo.allocate(arena);
+                VkSemaphoreTypeCreateInfo.sType(typeInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO());
+                VkSemaphoreTypeCreateInfo.pNext(typeInfo, MemorySegment.NULL);
+                VkSemaphoreTypeCreateInfo.semaphoreType(typeInfo, Vulkan.VK_SEMAPHORE_TYPE_TIMELINE());
+                VkSemaphoreTypeCreateInfo.initialValue(typeInfo, 0L);
+
+                MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
+                VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
+                VkSemaphoreCreateInfo.pNext(semInfo, typeInfo);
+                VkSemaphoreCreateInfo.flags(semInfo, 0);
+
+                MemorySegment pSem = arena.allocate(Vulkan.C_POINTER);
+                res = Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pSem);
+                if (res != Vulkan.VK_SUCCESS()) {
+                    throw new IllegalStateException("[VulkanDmaEngine] vkCreateSemaphore (Timeline) failed: " + res);
+                }
+                this.timelineSemaphore = MemorySegment.ofAddress(pSem.get(ValueLayout.JAVA_LONG, 0));
+            }
+
+            // 4. Create Persistent Mapped 64 MB Ring Staging Buffer
+            this.ringStagingCarrier = ctx.createBufferCarrier(
+                    RING_STAGING_BYTES,
+                    1 /* VK_BUFFER_USAGE_TRANSFER_SRC_BIT */,
+                    2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */
+            );
+            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+            res = Vulkan.vkMapMemory(device, ringStagingCarrier.memory(), 0L, RING_STAGING_BYTES, 0, pMap);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanDmaEngine] Failed mapping 64MB DMA ring buffer: " + res);
+            }
+            this.ringMapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(RING_STAGING_BYTES);
+
+            this.initialized = true;
+            LOGGER.info("[VulkanDmaEngine] Armed | QueueFamily={} (Dedicated={}) | Ring=64MB | TimelineSemaphore={} | ReBAR Budget={} MB (Aperture={} MB)",
+                    transferQueueFamily, dedicatedTransferQueue, timelineEnabled,
+                    rebarBudgetBytes / (1024L * 1024L), rebarHeapBytes / (1024L * 1024L));
+        } catch (Throwable t) {
+            LOGGER.error("[VulkanDmaEngine] Initialization failed:", t);
+            destroy();
+            throw t;
+        }
+    }
+
+    public boolean isInitialized() {
+        return initialized;
+    }
+
+    public boolean isDedicatedTransferQueue() {
+        return dedicatedTransferQueue;
+    }
+
+    public int getTransferQueueFamily() {
+        return transferQueueFamily;
+    }
+
+    public boolean hasFullRebar() {
+        return rebarBudgetBytes >= REBAR_FULL_CHUNK_THRESHOLD;
+    }
+
+    public static long computeSafeRebarBudget(boolean isDiscrete, long rawRebarHeapBytes) {
+        return (isDiscrete && rawRebarHeapBytes >= REBAR_MIN_APERTURE_BYTES)
+                ? (rawRebarHeapBytes * 3L) / 4L
+                : 0L;
+    }
+
+    public boolean hasRebarBudget() {
+        return rebarBudgetBytes > 0L;
+    }
+
+    public long getRebarHeapBytes() {
+        return rebarHeapBytes;
+    }
+
+    /**
+     * Atomically reserves ReBAR aperture budget for zero-staging direct VRAM allocation.
+     * Returns false cleanly when BIOS ReBAR is absent or budget would be exceeded.
+     */
+    public boolean tryReserveRebar(long bytes) {
+        if (rebarBudgetBytes <= 0L || bytes <= 0L) {
+            return false;
+        }
+        while (true) {
+            long current = rebarAllocatedBytes.get();
+            if (current + bytes > rebarBudgetBytes) {
+                return false;
+            }
+            if (rebarAllocatedBytes.compareAndSet(current, current + bytes)) {
+                return true;
+            }
+        }
+    }
+
+    public void releaseRebar(long bytes) {
+        if (bytes > 0L) {
+            rebarAllocatedBytes.updateAndGet(cur -> Math.max(0L, cur - bytes));
+        }
+    }
+
+    /**
+     * Uploads one or more host memory slices into GPU {@code DEVICE_LOCAL} destination buffers inside a single
+     * batched DMA submission via the 64 MB persistent ring buffer (zero {@code vkQueueWaitIdle} stalling).
+     *
+     * @return the timeline value signaled upon transfer completion
+     */
+    public long uploadBuffersBatch(VulkanContext ctx, List<CopySlice> slices, boolean waitCompletion) {
+        if (!initialized || slices == null || slices.isEmpty()) {
+            return 0L;
+        }
+
+        long totalAligned = 0L;
+        long[] alignedSizes = new long[slices.size()];
+        for (int i = 0; i < slices.size(); i++) {
+            long aligned = (slices.get(i).sizeBytes() + 15L) & ~15L;
+            alignedSizes[i] = aligned;
+            totalAligned += aligned;
+        }
+        if (totalAligned <= 0L) {
+            return 0L;
+        }
+
+        // Oversized single batch fallback: use scoped staging carrier rather than blocking ring
+        if (totalAligned > RING_STAGING_BYTES) {
+            return uploadOversizedBatch(ctx, slices, totalAligned, alignedSizes);
+        }
+
+        long signalVal;
+        DmaSlot waitSlotFallback = null;
+
+        synchronized (dmaLock) {
+            DmaSlot slot = slots[slotCursor];
+            slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
+            waitSlotFinished(slot);
+
+            long start = ringWriteOffset;
+            if (start + totalAligned > RING_STAGING_BYTES) {
+                start = 0L;
+            }
+            long end = start + totalAligned;
+
+            // Ensure no active slot's staging region overlaps [start, end)
+            for (DmaSlot other : slots) {
+                if (other != slot && other.ringEnd > other.ringStart
+                        && rangesOverlap(start, end, other.ringStart, other.ringEnd)) {
+                    waitSlotFinished(other);
+                }
+            }
+
+            long[] srcOffsets = new long[slices.size()];
+            long cursor = start;
+            for (int i = 0; i < slices.size(); i++) {
+                CopySlice s = slices.get(i);
+                srcOffsets[i] = cursor;
+                if (s.sizeBytes() > 0L) {
+                    MemorySegment.copy(s.srcHostSegment(), 0L, ringMapped, cursor, s.sizeBytes());
+                }
+                cursor += alignedSizes[i];
+            }
+            ringWriteOffset = end;
+
+            try (Arena arena = TbbArena.ofConfined()) {
+                recordAndSubmitCopies(slot, ringStagingCarrier.buffer(), slices, srcOffsets, start, end, arena);
+            }
+            signalVal = slot.signalValue;
+            waitSlotFallback = slot;
+        }
+
+        if (waitCompletion) {
+            if (timelineEnabled) {
+                waitTimeline(signalVal);
+            } else {
+                synchronized (dmaLock) {
+                    waitSlotFinished(waitSlotFallback);
+                }
+            }
+        }
+        return signalVal;
+    }
+
+    private long uploadOversizedBatch(VulkanContext ctx, List<CopySlice> slices, long totalAligned, long[] alignedSizes) {
+        try (var transientStaging = ctx.createBufferCarrier(totalAligned, 1 /* TRANSFER_SRC */, 2 | 4);
+             Arena arena = TbbArena.ofConfined()) {
+            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+            Vulkan.vkMapMemory(device, transientStaging.memory(), 0L, totalAligned, 0, pMap);
+            MemorySegment mapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalAligned);
+
+            long[] srcOffsets = new long[slices.size()];
+            long cursor = 0L;
+            for (int i = 0; i < slices.size(); i++) {
+                CopySlice s = slices.get(i);
+                srcOffsets[i] = cursor;
+                if (s.sizeBytes() > 0L) {
+                    MemorySegment.copy(s.srcHostSegment(), 0L, mapped, cursor, s.sizeBytes());
+                }
+                cursor += alignedSizes[i];
+            }
+            Vulkan.vkUnmapMemory(device, transientStaging.memory());
+
+            synchronized (dmaLock) {
+                DmaSlot slot = slots[slotCursor];
+                slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
+                waitSlotFinished(slot);
+                recordAndSubmitCopies(slot, transientStaging.buffer(), slices, srcOffsets, 0L, 0L, arena);
+                waitSlotFinished(slot);
+                return slot.signalValue;
+            }
+        }
+    }
+
+    private void recordAndSubmitCopies(DmaSlot slot,
+                                       MemorySegment srcBuffer,
+                                       List<CopySlice> slices,
+                                       long[] srcOffsets,
+                                       long ringStart,
+                                       long ringEnd,
+                                       Arena arena) {
+        MemorySegment cmd = slot.commandBuffer;
+        Vulkan.vkResetCommandBuffer(cmd, 0);
+
+        MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
+        VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
+        VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
+        VkCommandBufferBeginInfo.flags(beginInfo, 1 /* ONE_TIME_SUBMIT */);
+        VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
+        Vulkan.vkBeginCommandBuffer(cmd, beginInfo);
+
+        for (int i = 0; i < slices.size(); i++) {
+            CopySlice s = slices.get(i);
+            if (s.sizeBytes() <= 0L) continue;
+            MemorySegment region = VkBufferCopy.allocate(arena);
+            VkBufferCopy.srcOffset(region, srcOffsets[i]);
+            VkBufferCopy.dstOffset(region, s.dstOffset());
+            VkBufferCopy.size(region, s.sizeBytes());
+            Vulkan.vkCmdCopyBuffer(cmd, srcBuffer, s.dstBuffer(), 1, region);
+        }
+
+        Vulkan.vkEndCommandBuffer(cmd);
+
+        long targetValue = ++nextTimelineValue;
+        slot.signalValue = targetValue;
+        slot.ringStart = ringStart;
+        slot.ringEnd = ringEnd;
+
+        MemorySegment pCmd = arena.allocateFrom(ValueLayout.JAVA_LONG, cmd.address());
+        MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
+        VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+        VkSubmitInfo.waitSemaphoreCount(submitInfo, 0);
+        VkSubmitInfo.pWaitSemaphores(submitInfo, MemorySegment.NULL);
+        VkSubmitInfo.pWaitDstStageMask(submitInfo, MemorySegment.NULL);
+        VkSubmitInfo.commandBufferCount(submitInfo, 1);
+        VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
+
+        MemorySegment submitFence = MemorySegment.NULL;
+        if (timelineEnabled) {
+            MemorySegment pSignalVals = arena.allocateFrom(ValueLayout.JAVA_LONG, targetValue);
+            MemorySegment tInfo = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+            VkTimelineSemaphoreSubmitInfo.sType(tInfo, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+            VkTimelineSemaphoreSubmitInfo.pNext(tInfo, MemorySegment.NULL);
+            VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(tInfo, 0);
+            VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(tInfo, MemorySegment.NULL);
+            VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(tInfo, 1);
+            VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(tInfo, pSignalVals);
+
+            VkSubmitInfo.pNext(submitInfo, tInfo);
+            VkSubmitInfo.signalSemaphoreCount(submitInfo, 1);
+            VkSubmitInfo.pSignalSemaphores(submitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, timelineSemaphore.address()));
+        } else {
+            VkSubmitInfo.pNext(submitInfo, MemorySegment.NULL);
+            VkSubmitInfo.signalSemaphoreCount(submitInfo, 0);
+            VkSubmitInfo.pSignalSemaphores(submitInfo, MemorySegment.NULL);
+            MemorySegment pFence = arena.allocateFrom(ValueLayout.JAVA_LONG, slot.fallbackFence.address());
+            Vulkan.vkResetFences(device, 1, pFence);
+            submitFence = slot.fallbackFence;
+        }
+
+        Object queueSubmitLock = dedicatedTransferQueue ? transferQueueSubmitLock : VulkanContext.QUEUE_LOCK;
+        synchronized (queueSubmitLock) {
+            int res = Vulkan.vkQueueSubmit(transferQueue, 1, submitInfo, submitFence);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanDmaEngine] vkQueueSubmit on transfer queue failed: " + res);
+            }
+        }
+    }
+
+    private void waitSlotFinished(DmaSlot slot) {
+        if (slot.signalValue <= 0L) return;
+        if (timelineEnabled) {
+            waitTimeline(slot.signalValue);
+        } else if (!slot.fallbackFence.equals(MemorySegment.NULL)) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pFence = arena.allocateFrom(ValueLayout.JAVA_LONG, slot.fallbackFence.address());
+                Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 5_000_000_000L);
+            }
+        }
+        slot.signalValue = 0L;
+        slot.ringStart = 0L;
+        slot.ringEnd = 0L;
+    }
+
+    /**
+     * Blocks the calling thread only until the hardware reaches {@code targetValue} on the timeline semaphore,
+     * never draining unrelated graphics or presentation queues.
+     */
+    public void waitTimeline(long targetValue) {
+        if (!timelineEnabled || timelineSemaphore.equals(MemorySegment.NULL) || targetValue <= 0L) {
+            return;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+            if (Vulkan.vkGetSemaphoreCounterValue(device, timelineSemaphore, pCounter) == Vulkan.VK_SUCCESS()
+                    && pCounter.get(ValueLayout.JAVA_LONG, 0) >= targetValue) {
+                return;
+            }
+            MemorySegment waitInfo = VkSemaphoreWaitInfo.allocate(arena);
+            VkSemaphoreWaitInfo.sType(waitInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
+            VkSemaphoreWaitInfo.pNext(waitInfo, MemorySegment.NULL);
+            VkSemaphoreWaitInfo.flags(waitInfo, 0);
+            VkSemaphoreWaitInfo.semaphoreCount(waitInfo, 1);
+            VkSemaphoreWaitInfo.pSemaphores(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, timelineSemaphore.address()));
+            VkSemaphoreWaitInfo.pValues(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, targetValue));
+            Vulkan.vkWaitSemaphores(device, waitInfo, 5_000_000_000L);
+        }
+    }
+
+    private static boolean rangesOverlap(long s1, long e1, long s2, long e2) {
+        return s1 < e2 && s2 < e1;
+    }
+
+    public synchronized void destroy() {
+        if (device.equals(MemorySegment.NULL)) return;
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+
+        if (initialized && timelineEnabled && nextTimelineValue > 0L) {
+            waitTimeline(nextTimelineValue);
+        }
+
+        if (ringStagingCarrier != null) {
+            if (!ringMapped.equals(MemorySegment.NULL)) {
+                Vulkan.vkUnmapMemory(device, ringStagingCarrier.memory());
+                ringMapped = MemorySegment.NULL;
+            }
+            ringStagingCarrier.close();
+            ringStagingCarrier = null;
+        }
+
+        if (!timelineSemaphore.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySemaphore(device, timelineSemaphore, vkAlloc);
+            timelineSemaphore = MemorySegment.NULL;
+        }
+
+        for (int i = 0; i < DMA_SLOT_COUNT; i++) {
+            if (slots[i] != null && !slots[i].fallbackFence.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyFence(device, slots[i].fallbackFence, vkAlloc);
+            }
+            slots[i] = null;
+        }
+
+        if (!transferCommandPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyCommandPool(device, transferCommandPool, vkAlloc);
+            transferCommandPool = MemorySegment.NULL;
+        }
+
+        rebarAllocatedBytes.set(0L);
+        initialized = false;
+        LOGGER.info("[VulkanDmaEngine] Shutdown complete.");
+    }
+}

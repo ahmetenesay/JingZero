@@ -51,17 +51,18 @@ public final class TbbTaskArena implements AutoCloseable {
                         LOGGER.log(Level.SEVERE, "[TbbTaskArena] Unhandled exception in arena task", t);
                     }
                 }
-            }, Arena.ofAuto());
+            }, Arena.global());
         } else {
             ACTION_UPCALL_STUB = MemorySegment.NULL;
         }
     }
 
-    // Pre-configured system arenas
+    // Pre-configured hardware-aware system arenas (including Intel Nova Lake 3rd Core Type LP-E Island + bLLC isolation)
     public static final TbbTaskArena RENDER_ARENA = createRenderArena();
     public static final TbbTaskArena COMPUTE_ARENA = createComputeArena();
     public static final TbbTaskArena IO_ARENA = createIoArena();
     public static final TbbTaskArena BACKGROUND_ARENA = createBackgroundArena();
+    public static final TbbTaskArena LOW_POWER_ISLAND_ARENA = createLowPowerIslandArena();
 
     private final MemorySegment handle;
     private final int maxConcurrency;
@@ -128,33 +129,62 @@ public final class TbbTaskArena implements AutoCloseable {
     private static TbbTaskArena createRenderArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int pCore = CpuArchitecture.getPCoreTypeId();
-        int threadsPerCore = (type == CpuArchitecture.Type.HYBRID_NON_SMT || type == CpuArchitecture.Type.HOMOGENEOUS_NON_SMT) ? 1 : 2;
-        int concurrency = Math.max(2, Math.min(CpuArchitecture.getPhysicalCores(), 8));
+        int threadsPerCore = type.hasSmt() ? 2 : 1;
+        // On Nova Lake bLLC (144MB / 288MB dual-tile) and AMD Dual-CCD X3D, constrain Render Arena
+        // to a single compute tile's P-cores (<= 8) to eliminate cross-tile fabric misses!
+        int concurrency = CpuArchitecture.getOptimalRenderTileConcurrency();
+        int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
+                ? 0 : -1;
 
-        // Priority 2 = High for game loop & render pacing
-        return createEx(-1, concurrency, pCore >= 0 ? pCore : -1, threadsPerCore, 1, 2);
+        // Priority 2 = High for game loop, TLAS build & HWRT render pacing
+        return createEx(numaPin, concurrency, pCore >= 0 ? pCore : -1, threadsPerCore, 1, 2);
     }
 
     private static TbbTaskArena createComputeArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
-        int threadsPerCore = (type == CpuArchitecture.Type.HYBRID_NON_SMT || type == CpuArchitecture.Type.HOMOGENEOUS_NON_SMT) ? 1 : 2;
-        int concurrency = CpuArchitecture.getLogicalCores();
+        int threadsPerCore = type.hasSmt() ? 2 : 1;
+        // On 3-tier Nova Lake (Coyote Cove P + Arctic Wolf E + LP-E SoC Island), exclude LP-E island cores
+        // from heavy AVX10.2 / meshing / Embree compute barriers to prevent straggler tail-latency.
+        int concurrency = CpuArchitecture.getOptimalComputeTileConcurrency();
 
-        // Priority 0 = Normal, spans all cores for parallel mesh generation and math
+        // Priority 0 = Normal, spans P + E compute-tile cores
         return createEx(-1, concurrency, -1, threadsPerCore, 0, 0);
     }
 
     private static TbbTaskArena createIoArena() {
-        int concurrency = Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
-        return createEx(-1, concurrency, -1, 1, 0, 0);
+        // Offload disk/network I/O onto Nova Lake's LP-E SoC Island (if present) to keep 144MB bLLC cache lines warm
+        int preferredCore = CpuArchitecture.hasLpeIsland()
+                ? CpuArchitecture.getLpeCoreTypeId()
+                : CpuArchitecture.getECoreTypeId();
+        int concurrency = CpuArchitecture.hasLpeIsland()
+                ? Math.max(2, Math.min(4, CpuArchitecture.getLpeCoreCount()))
+                : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
+        return createEx(-1, concurrency, preferredCore >= 0 ? preferredCore : -1, 1, 0, 0);
     }
 
     private static TbbTaskArena createBackgroundArena() {
         int eCore = CpuArchitecture.getECoreTypeId();
-        int concurrency = Math.max(2, CpuArchitecture.getLogicalCores() / 2);
+        int concurrency = CpuArchitecture.getECoreCount() > 0
+                ? Math.max(2, CpuArchitecture.getECoreCount())
+                : Math.max(2, CpuArchitecture.getLogicalCores() / 2);
 
-        // Priority 1 = Low, preferentially scheduled onto E-Cores
+        // Priority 1 = Low, preferentially scheduled onto Compute-Tile E-Cores (Arctic Wolf / Skymont)
         return createEx(-1, concurrency, eCore >= 0 ? eCore : -1, 1, 0, 1);
+    }
+
+    /**
+     * Dedicated 3rd-Core-Type Arena targeting Intel Nova Lake / Arrow Lake-H / Meteor Lake
+     * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (typically 4 Arctic Wolf LP-E cores on the SoC die).
+     * Isolates telemetry, audio streaming, file watchers, and housekeeping so compute tiles &amp; bLLC stay unpolluted.
+     */
+    private static TbbTaskArena createLowPowerIslandArena() {
+        int lpeCore = CpuArchitecture.hasLpeIsland()
+                ? CpuArchitecture.getLpeCoreTypeId()
+                : CpuArchitecture.getECoreTypeId();
+        int concurrency = CpuArchitecture.getLpeCoreCount() > 0
+                ? Math.max(1, CpuArchitecture.getLpeCoreCount())
+                : Math.max(1, Math.min(4, CpuArchitecture.getLogicalCores() / 4));
+        return createEx(-1, concurrency, lpeCore >= 0 ? lpeCore : -1, 1, 0, 1);
     }
 
     public MemorySegment handle() {

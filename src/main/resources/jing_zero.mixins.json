@@ -20,7 +20,20 @@
         "LivingEntityPhysicsMixin",
         "ItemMixin",
         "ItemStackMixin",
-        "AquiferMixin"
+        "AquiferMixin",
+        "BiomeManagerMixin",
+        "ChunkAccessWorldMixin",
+        "ChunkSkyLightSourcesMixin",
+        "ClimateParameterListMixin",
+        "ExplosionWorldMixin",
+        "HeightmapWorldMixin",
+        "LevelBlockChangeMixin",
+        "LevelLightEngineMixin",
+        "LivingEntitySightMixin",
+        "NoiseBasedChunkGeneratorMixin",
+        "PathFinderMixin",
+        "PotentialCalculatorMixin",
+        "ServerLevelWorldMixin"
     ],
     "client": [
         "MemoryTrackerMixin",
@@ -30,11 +43,6 @@
         "UniformMixin",
         "FontMixin",
         "FontSetMixin",
-        "BakedGlyphMixin",
-        "EnchantmentNamesMixin",
-        "EnchantmentTableParticleMixin",
-        "EnchantmentTableBlockMixin",
-        "EnchantmentTableBlockEntityMixin",
         "FormattedBidiReorderMixin",
         "SignRendererMixin",
         "NativeImageMixin",
@@ -57,7 +65,9 @@
         "GlStateManagerMixin",
         "RenderSystemMixin",
         "BufferUploaderMixin",
-        "TimerQueryMixin"
+        "TimerQueryMixin",
+        "LevelRendererMixin",
+        "VertexBufferMixin"
     ],
     "injectors": {
         "defaultRequire": 1

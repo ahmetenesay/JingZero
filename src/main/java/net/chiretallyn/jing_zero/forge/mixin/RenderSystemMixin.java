@@ -5,9 +5,13 @@ import com.mojang.blaze3d.vertex.Tesselator;
 import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.skia.SkiaSurface;
+import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.foreign.MemorySegment;
 
@@ -92,5 +96,16 @@ public abstract class RenderSystemMixin {
         }
 
         pollEvents();
+    }
+
+    @Inject(method = {"setShaderTexture(ILnet/minecraft/resources/ResourceLocation;)V", "m_157456_"}, at = @At("RETURN"), require = 0)
+    private static void jingZero$onSetShaderTexture(int textureUnit, ResourceLocation loc, CallbackInfo ci) {
+        if (textureUnit == 0 && loc != null) {
+            int boundId = RenderSystem.getShaderTexture(0);
+            if (boundId > 0) {
+                net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
+                        .getInstance().tagCelestialTexture(loc.getPath(), boundId);
+            }
+        }
     }
 }

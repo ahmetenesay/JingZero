@@ -135,6 +135,8 @@ public class F3Overlay {
         float invScale = (float) (1.0 / guiScale);
         poseStack.scale(invScale, invScale, 1.0f);
 
+        RenderSystem.disableDepthTest();
+        RenderSystem.depthMask(false);
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
@@ -142,13 +144,16 @@ public class F3Overlay {
         // 1. Blit Cyber Telemetry Frame background
         guiGraphics.blit(FRAME_TEXTURE_ID, 0, 0, physW, physH, 0.0f, 0.0f, 5504, 3072, 5504, 3072);
 
-        // 2. Blit 100% transparent vector Skia HUD on top (gauges, metrics, graphs)
-        guiGraphics.blit(OVERLAY_TEXTURE_ID, 0, 0, physW, physH, 0.0f, 0.0f, physW, physH, physW, physH);
+        // 2. Blit 100% transparent vector Skia HUD on top only once Vulkan descriptor is ready
+        if (overlayTexture != null && overlayTexture.isInitialized()) {
+            guiGraphics.blit(OVERLAY_TEXTURE_ID, 0, 0, physW, physH, 0.0f, 0.0f, physW, physH, physW, physH);
+        }
 
         guiGraphics.flush();
         poseStack.popPose();
 
         RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, 1.0f);
         RenderSystem.disableBlend();
+        RenderSystem.depthMask(true);
     }
 }

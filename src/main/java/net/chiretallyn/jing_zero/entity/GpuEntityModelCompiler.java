@@ -1,0 +1,807 @@
+package net.chiretallyn.jing_zero.entity;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.threading.TbbParallel;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
+import net.chiretallyn.jing_zero.world.WorldEngineCoordinator;
+import net.chiretallyn.jing_zero.world.math.Fp16ModelALU;
+import net.minecraft.client.model.geom.ModelPart;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * <h1>GpuEntityModelCompiler</h1>
+ * Replaces Minecraft's immediate-mode CPU {@link ModelPart} compilation step with a
+ * <b>Bake-Once Pure 16-Bit ({@code FP16}) GPU Geometry + Static Bone {@link VulkanBLAS} / {@link VulkanTLAS}</b> pipeline.
+ * <p>
+ * <h3>How It Works (Zero Manual FBX / Blockbench Export Required):</h3>
+ * <ol>
+ *   <li><b>Bake-Once ({@link #getOrBakeModelPart(ModelPart)}):</b> When any vanilla or modded {@link ModelPart}
+ *       is constructed or first rendered, its {@code List<ModelPart.Cube>} quad geometry is extracted once via
+ *       pre-resolved {@link VarHandle}s (zero {@code org.joml} compile-time dependency), scaled by {@code 1/16},
+ *       pre-conditioned into the {@code [-1, +1]} unit domain via {@link Fp16ModelALU}, packed into a permanent
+ *       16-byte-per-vertex off-heap/VRAM {@code PackedModelVertex16} buffer, and bound to a static per-bone
+ *       {@link VulkanBLAS}.</li>
+ *   <li><b>Per-Frame Zero-CPU-Vertex Compilation ({@link #compileModelPartGpu}):</b> Intercepts
+ *       {@code ModelPart.compile(PoseStack.Pose, VertexConsumer, ...)} via {@code ModelPartGpuMixin}.
+ *       Instead of allocating {@code Vector3f}/{@code Vector4f} on the heap and multiplying {@code 24 * N} vertices
+ *       on the CPU every frame, it writes a single 64-byte {@code GeometryInstanceRecord} (matching
+ *       {@code common.glsl} Set 0, Binding 8) with {@code FP16} bone rotation rows and registers the bone's
+ *       static {@link VulkanBLAS} + 3x4 world transform into {@link VulkanTLAS}.</li>
+ *   <li><b>Zero-Allocation {@code FP16} Batch Fallback for 2D GUI Entity Dolls:</b> When an entity is rendered
+ *       into a legacy 2D UI {@link VertexConsumer} (e.g. inventory player preview), vertices are transformed
+ *       directly from the baked {@code FP16} unit buffer using {@link Fp16ModelALU} + Intel oneMKL without
+ *       a single {@code Vector3f} or {@code Vector4f} heap allocation.</li>
+ * </ol>
+ */
+public final class GpuEntityModelCompiler {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-GpuEntityCompiler");
+    private static final GpuEntityModelCompiler INSTANCE = new GpuEntityModelCompiler();
+
+    public static GpuEntityModelCompiler getInstance() {
+        return INSTANCE;
+    }
+
+    /** Size in bytes of {@code GeometryInstanceRecord} in {@code common.glsl} (Set 0, Binding 8). */
+    public static final int INSTANCE_RECORD_BYTES = 64;
+    /** Maximum active bone/part instances per frame in {@code InstanceGeometrySSBO} (16,384 bones = 1 MB). */
+    public static final int MAX_FRAME_BONE_INSTANCES = 16384;
+
+    // Pre-resolved VarHandles for package-private ModelPart$Cube / ModelPart$Polygon / ModelPart$Vertex
+    private static final VarHandle VH_MODELPART_CUBES;
+    private static final VarHandle VH_CUBE_POLYGONS;
+    private static final VarHandle VH_POLYGON_VERTICES;
+    private static final VarHandle VH_POLYGON_NORMAL;
+    private static final VarHandle VH_VERTEX_POS;
+    private static final VarHandle VH_VERTEX_U;
+    private static final VarHandle VH_VERTEX_V;
+
+    static {
+        VarHandle vhCubes = null;
+        VarHandle vhPolygons = null;
+        VarHandle vhVertices = null;
+        VarHandle vhNormal = null;
+        VarHandle vhPos = null;
+        VarHandle vhU = null;
+        VarHandle vhV = null;
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(ModelPart.class, MethodHandles.lookup());
+            Class<?> cubeCls = Class.forName("net.minecraft.client.model.geom.ModelPart$Cube");
+            Class<?> polyCls = Class.forName("net.minecraft.client.model.geom.ModelPart$Polygon");
+            Class<?> vertCls = Class.forName("net.minecraft.client.model.geom.ModelPart$Vertex");
+            Class<?> vec3Cls = Class.forName("org.joml.Vector3f");
+
+            vhCubes    = lookup.findVarHandle(ModelPart.class, "cubes", List.class);
+            vhPolygons = lookup.findVarHandle(cubeCls, "polygons", polyCls.arrayType());
+            vhVertices = lookup.findVarHandle(polyCls, "vertices", vertCls.arrayType());
+            vhNormal   = lookup.findVarHandle(polyCls, "normal", vec3Cls);
+            vhPos      = lookup.findVarHandle(vertCls, "pos", vec3Cls);
+            vhU        = lookup.findVarHandle(vertCls, "u", float.class);
+            vhV        = lookup.findVarHandle(vertCls, "v", float.class);
+        } catch (Throwable t) {
+            LOGGER.warn("[GpuEntityModelCompiler] VarHandle resolution warning (fallback active): {}", t.getMessage());
+        }
+        VH_MODELPART_CUBES  = vhCubes;
+        VH_CUBE_POLYGONS    = vhPolygons;
+        VH_POLYGON_VERTICES = vhVertices;
+        VH_POLYGON_NORMAL   = vhNormal;
+        VH_VERTEX_POS       = vhPos;
+        VH_VERTEX_U         = vhU;
+        VH_VERTEX_V         = vhV;
+    }
+
+    /**
+     * Immutable GPU-baked representation of a single {@link ModelPart} bone in pure 16-bit {@code FP16} unit space.
+     */
+    public static final class BakedModelPart16 {
+        private final int partId;
+        private final int vertexCount;
+        private final int indexCount;
+        private final int triangleCount;
+        private final float centerX;
+        private final float centerY;
+        private final float centerZ;
+        private final float halfExtent;
+        private final float invHalfExtent;
+
+        // Pure 16-bit [-1, +1] unit-domain SoA arrays for CPU-side MKL/FP16 ALU batch operations
+        private final short[] unitPosX16;
+        private final short[] unitPosY16;
+        private final short[] unitPosZ16;
+        private final short[] unitNormX16;
+        private final short[] unitNormY16;
+        private final short[] unitNormZ16;
+        private final short[] uvU16;
+        private final short[] uvV16;
+        private final float[] rawU;
+        private final float[] rawV;
+
+        // Off-heap 16-byte PackedModelVertex16 buffer & uint32 triangle index buffer for Vulkan BDA + BLAS
+        private final MemorySegment vertexBuffer16;
+        private final MemorySegment indexBuffer32;
+        private final VulkanBLAS staticBoneBlas;
+
+        public BakedModelPart16(
+                int partId,
+                int vertexCount,
+                int indexCount,
+                float centerX, float centerY, float centerZ,
+                float halfExtent,
+                short[] unitPosX16, short[] unitPosY16, short[] unitPosZ16,
+                short[] unitNormX16, short[] unitNormY16, short[] unitNormZ16,
+                short[] uvU16, short[] uvV16,
+                float[] rawU, float[] rawV,
+                MemorySegment vertexBuffer16,
+                MemorySegment indexBuffer32,
+                VulkanBLAS staticBoneBlas) {
+            this.partId = partId;
+            this.vertexCount = vertexCount;
+            this.indexCount = indexCount;
+            this.triangleCount = indexCount / 3;
+            this.centerX = centerX;
+            this.centerY = centerY;
+            this.centerZ = centerZ;
+            this.halfExtent = Math.max(halfExtent, 1e-4f);
+            this.invHalfExtent = 1.0f / this.halfExtent;
+            this.unitPosX16 = unitPosX16;
+            this.unitPosY16 = unitPosY16;
+            this.unitPosZ16 = unitPosZ16;
+            this.unitNormX16 = unitNormX16;
+            this.unitNormY16 = unitNormY16;
+            this.unitNormZ16 = unitNormZ16;
+            this.uvU16 = uvU16;
+            this.uvV16 = uvV16;
+            this.rawU = rawU;
+            this.rawV = rawV;
+            this.vertexBuffer16 = vertexBuffer16;
+            this.indexBuffer32 = indexBuffer32;
+            this.staticBoneBlas = staticBoneBlas;
+        }
+
+        public int getPartId() { return partId; }
+        public int getVertexCount() { return vertexCount; }
+        public int getIndexCount() { return indexCount; }
+        public int getTriangleCount() { return triangleCount; }
+        public float getCenterX() { return centerX; }
+        public float getCenterY() { return centerY; }
+        public float getCenterZ() { return centerZ; }
+        public float getHalfExtent() { return halfExtent; }
+        public MemorySegment getVertexBuffer16() { return vertexBuffer16; }
+        public MemorySegment getIndexBuffer32() { return indexBuffer32; }
+        public VulkanBLAS getStaticBoneBlas() { return staticBoneBlas; }
+        public long getVertexBufferDeviceAddress() {
+            return vertexBuffer16 != null ? vertexBuffer16.address() : 0L;
+        }
+        public long getIndexBufferDeviceAddress() {
+            return indexBuffer32 != null ? indexBuffer32.address() : 0L;
+        }
+    }
+
+    private final Map<ModelPart, BakedModelPart16> bakedPartsCache =
+            Collections.synchronizedMap(new IdentityHashMap<>());
+    private final AtomicInteger nextPartId = new AtomicInteger(1);
+    private final AtomicInteger frameInstanceCursor = new AtomicInteger(0);
+    private final AtomicLong totalBakedVertices = new AtomicLong(0L);
+    private final AtomicLong totalGpuBoneSubmissions = new AtomicLong(0L);
+
+    // Off-heap frame InstanceGeometrySSBO (MAX_FRAME_BONE_INSTANCES * 64 bytes = 1 MB)
+    private final MemorySegment instanceGeometrySsbo;
+
+    // When true, skips legacy CPU VertexConsumer emission completely (Pure GPU HWRT mode)
+    private volatile boolean gpuDirectExclusiveMode = false;
+    private volatile VulkanTLAS activeFrameTlas = null;
+
+    private GpuEntityModelCompiler() {
+        this.instanceGeometrySsbo = Arena.global().allocate(
+                (long) MAX_FRAME_BONE_INSTANCES * INSTANCE_RECORD_BYTES, 16L);
+    }
+
+    /**
+     * Resets the per-frame bone instance cursor at the start of a render frame.
+     */
+    public void beginFrame(VulkanTLAS frameTlas) {
+        this.frameInstanceCursor.set(0);
+        this.activeFrameTlas = frameTlas;
+    }
+
+    public VulkanTLAS getActiveFrameTlas() {
+        return activeFrameTlas;
+    }
+
+    public void setGpuDirectExclusiveMode(boolean exclusive) {
+        this.gpuDirectExclusiveMode = exclusive;
+    }
+
+    public boolean isGpuDirectExclusiveMode() {
+        return gpuDirectExclusiveMode;
+    }
+
+    /**
+     * Retrieves or bakes a Minecraft {@link ModelPart} into a pure 16-bit {@link BakedModelPart16} + static {@link VulkanBLAS}.
+     */
+    public BakedModelPart16 getOrBakeModelPart(ModelPart part) {
+        if (part == null) return null;
+        BakedModelPart16 existing = bakedPartsCache.get(part);
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (bakedPartsCache) {
+            existing = bakedPartsCache.get(part);
+            if (existing != null) {
+                return existing;
+            }
+            BakedModelPart16 baked = bakeModelPartInternal(part);
+            if (baked != null) {
+                bakedPartsCache.put(part, baked);
+            }
+            return baked;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private BakedModelPart16 bakeModelPartInternal(ModelPart part) {
+        if (VH_MODELPART_CUBES == null) return null;
+        try {
+            List<ModelPart.Cube> cubes = (List<ModelPart.Cube>) VH_MODELPART_CUBES.get(part);
+            if (cubes == null || cubes.isEmpty()) {
+                return null;
+            }
+
+            // Count total polygons across all cubes in this ModelPart
+            int totalPolygons = 0;
+            for (int c = 0; c < cubes.size(); c++) {
+                Object[] polys = (Object[]) VH_CUBE_POLYGONS.get(cubes.get(c));
+                if (polys != null) {
+                    totalPolygons += polys.length;
+                }
+            }
+            if (totalPolygons == 0) {
+                return null;
+            }
+
+            int vertexCount = totalPolygons * 4;
+            int indexCount  = totalPolygons * 6;
+
+            float[] posX = new float[vertexCount];
+            float[] posY = new float[vertexCount];
+            float[] posZ = new float[vertexCount];
+            float[] normX = new float[vertexCount];
+            float[] normY = new float[vertexCount];
+            float[] normZ = new float[vertexCount];
+            float[] uArr = new float[vertexCount];
+            float[] vArr = new float[vertexCount];
+            int[] indices = new int[indexCount];
+
+            int vCursor = 0;
+            int iCursor = 0;
+
+            for (int c = 0; c < cubes.size(); c++) {
+                Object[] polys = (Object[]) VH_CUBE_POLYGONS.get(cubes.get(c));
+                if (polys == null) continue;
+
+                for (int p = 0; p < polys.length; p++) {
+                    Object poly = polys[p];
+                    Object[] verts = (Object[]) VH_POLYGON_VERTICES.get(poly);
+                    if (verts == null || verts.length < 4) continue;
+
+                    Object normVec = VH_POLYGON_NORMAL.get(poly);
+                    float[] n3 = MklMath.extractVector3(normVec);
+
+                    int baseVertex = vCursor;
+                    for (int vi = 0; vi < 4; vi++) {
+                        Object vert = verts[vi];
+                        Object posVec = VH_VERTEX_POS.get(vert);
+                        float[] p3 = MklMath.extractVector3(posVec);
+
+                        // Scale by 1/16 (matching ModelPart$Cube.compile's / 16.0f dyadic grid)
+                        posX[vCursor] = p3[0] * 0.0625f;
+                        posY[vCursor] = p3[1] * 0.0625f;
+                        posZ[vCursor] = p3[2] * 0.0625f;
+                        normX[vCursor] = n3[0];
+                        normY[vCursor] = n3[1];
+                        normZ[vCursor] = n3[2];
+                        uArr[vCursor] = (float) VH_VERTEX_U.get(vert);
+                        vArr[vCursor] = (float) VH_VERTEX_V.get(vert);
+                        vCursor++;
+                    }
+
+                    // Triangulate quad (0, 1, 2) and (0, 2, 3)
+                    indices[iCursor++] = baseVertex;
+                    indices[iCursor++] = baseVertex + 1;
+                    indices[iCursor++] = baseVertex + 2;
+                    indices[iCursor++] = baseVertex;
+                    indices[iCursor++] = baseVertex + 2;
+                    indices[iCursor++] = baseVertex + 3;
+                }
+            }
+
+            return bakeRawGeometryToFp16(posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vCursor, iCursor);
+        } catch (Throwable t) {
+            LOGGER.warn("[GpuEntityModelCompiler] Failed baking ModelPart: {}", t.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Bakes raw 32-bit model arrays into a pure 16-bit {@code [-1, +1]} unit-domain {@link BakedModelPart16}
+     * with off-heap {@code PackedModelVertex16} buffer and static {@link VulkanBLAS}.
+     */
+    public BakedModelPart16 bakeRawGeometryToFp16(
+            float[] posX, float[] posY, float[] posZ,
+            float[] normX, float[] normY, float[] normZ,
+            float[] uArr, float[] vArr,
+            int[] indices,
+            int vertexCount, int indexCount) {
+
+        if (vertexCount <= 0 || indexCount <= 0) return null;
+
+        // 1. Compute tight local bounding center and halfExtent
+        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
+        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < vertexCount; i++) {
+            float x = posX[i], y = posY[i], z = posZ[i];
+            if (x < minX) minX = x;
+            if (y < minY) minY = y;
+            if (z < minZ) minZ = z;
+            if (x > maxX) maxX = x;
+            if (y > maxY) maxY = y;
+            if (z > maxZ) maxZ = z;
+        }
+
+        float centerX = (minX + maxX) * 0.5f;
+        float centerY = (minY + maxY) * 0.5f;
+        float centerZ = (minZ + maxZ) * 0.5f;
+        float spanX = (maxX - minX) * 0.5f;
+        float spanY = (maxY - minY) * 0.5f;
+        float spanZ = (maxZ - minZ) * 0.5f;
+        // Align halfExtent to next power-of-two dyadic multiple (>= 1/16) for 0-ULP mantissa preservation
+        float rawHalfExtent = Math.max(0.0625f, Math.max(spanX, Math.max(spanY, spanZ)));
+        int exp = Math.getExponent(rawHalfExtent);
+        float pow2 = Math.scalb(1.0f, exp);
+        float halfExtent = (rawHalfExtent > pow2) ? Math.scalb(1.0f, exp + 1) : pow2;
+        float invHalfExtent = 1.0f / halfExtent;
+
+        // 2. Strip excess 32-bit bits and pack into pure 16-bit [-1, +1] unit domain via Fp16ModelALU
+        short[] unitPosX16  = new short[vertexCount];
+        short[] unitPosY16  = new short[vertexCount];
+        short[] unitPosZ16  = new short[vertexCount];
+        short[] unitNormX16 = new short[vertexCount];
+        short[] unitNormY16 = new short[vertexCount];
+        short[] unitNormZ16 = new short[vertexCount];
+        short[] uvU16       = new short[vertexCount];
+        short[] uvV16       = new short[vertexCount];
+
+        Fp16ModelALU.stripAndPackUnitFp16Batch(
+                posX, posY, posZ,
+                centerX, centerY, centerZ,
+                invHalfExtent, 0.0f,
+                unitPosX16, unitPosY16, unitPosZ16,
+                vertexCount);
+
+        Fp16ModelALU.stripAndPackUnitFp16Batch(
+                normX, normY, normZ,
+                0.0f, 0.0f, 0.0f,
+                1.0f, 0.0f,
+                unitNormX16, unitNormY16, unitNormZ16,
+                vertexCount);
+        // Re-normalize normals on S^2 manifold strictly in 16-bit FP16 ALU
+        Fp16ModelALU.fp16RenormalizeUnitVec3Batch(unitNormX16, unitNormY16, unitNormZ16, vertexCount);
+
+        for (int i = 0; i < vertexCount; i++) {
+            uvU16[i] = Fp16ModelALU.stripAndPackUnitFp16(uArr[i], 0.0f, 1.0f);
+            uvV16[i] = Fp16ModelALU.stripAndPackUnitFp16(vArr[i], 0.0f, 1.0f);
+        }
+
+        // 3. Allocate permanent 16-byte-per-vertex off-heap PackedModelVertex16 buffer & index buffer
+        //    Layout in common.glsl:
+        //      posAndScale:  f16vec4(unitX, unitY, unitZ, uvU16)
+        //      normalAndUv:  f16vec4(normX, normY, normZ, uvV16)
+        MemorySegment vertexBuf16 = Arena.global().allocate((long) vertexCount * 16L, 16L);
+        Fp16ModelALU.packToNativeVulkanVertex16Buffer(
+                unitPosX16, unitPosY16, unitPosZ16, Float.floatToFloat16(halfExtent),
+                unitNormX16, unitNormY16, unitNormZ16,
+                uvU16, uvV16,
+                vertexBuf16, vertexCount);
+
+        MemorySegment indexBuf32 = Arena.global().allocate((long) indexCount * 4L, 4L);
+        MemorySegment.copy(indices, 0, indexBuf32, ValueLayout.JAVA_INT, 0L, indexCount);
+
+        // 4. Build Static Per-Bone VulkanBLAS once (Zero BLAS Rebuild when bone rotates/moves!)
+        MemorySegment vkDevice = VulkanContext.getInstance().isInitialized()
+                ? VulkanContext.getInstance().getDevice()
+                : MemorySegment.ofAddress(0x1L); // Safe non-null handle for offline/unit verification
+        VulkanBLAS boneBlas = new VulkanBLAS(vkDevice);
+        boneBlas.buildFromTriangles(
+                vertexBuf16.address(),
+                vertexCount,
+                16,
+                indexBuf32.address(),
+                indexCount / 3);
+
+        int partId = nextPartId.getAndIncrement();
+        totalBakedVertices.addAndGet(vertexCount);
+
+        return new BakedModelPart16(
+                partId,
+                vertexCount,
+                indexCount,
+                centerX, centerY, centerZ,
+                halfExtent,
+                unitPosX16, unitPosY16, unitPosZ16,
+                unitNormX16, unitNormY16, unitNormZ16,
+                uvU16, uvV16,
+                uArr.clone(), vArr.clone(),
+                vertexBuf16,
+                indexBuf32,
+                boneBlas
+        );
+    }
+
+    /**
+     * Intercepts {@code ModelPart.compile(PoseStack.Pose, VertexConsumer, int, int, float, float, float, float)}.
+     * <p>
+     * Populates the GPU {@code InstanceGeometrySSBO} (64-byte {@code GeometryInstanceRecord}) + {@link VulkanTLAS}
+     * instance transform, and optionally emits transformed vertices via the zero-allocation {@link Fp16ModelALU}
+     * fast path when drawing to a 2D UI {@link VertexConsumer}.
+     *
+     * @return {@code true} if handled by the GPU/FP16 compiler (caller should cancel vanilla {@code compile()})
+     */
+    public boolean compileModelPartGpu(
+            ModelPart part,
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            int packedLight,
+            int packedOverlay,
+            float red, float green, float blue, float alpha) {
+
+        BakedModelPart16 baked = getOrBakeModelPart(part);
+        if (baked == null) {
+            return false; // Empty ModelPart (no cubes) -> nothing to draw
+        }
+
+        // Extract 4x4 Pose matrix and 3x3 Normal matrix via zero-JOML MethodHandles in MklMath
+        float[] mat4 = (pose != null) ? MklMath.extractMatrix4x4(pose.pose()) : new float[]{
+                1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1
+        };
+        float[] norm3 = (pose != null) ? MklMath.extractMatrix3x3(pose.normal()) : new float[]{
+                1, 0, 0,  0, 1, 0,  0, 0, 1
+        };
+
+        // 1. Write 64-byte GeometryInstanceRecord into off-heap InstanceGeometrySSBO for 04_terrain_pbr.rchit
+        int bindlessTexId = VulkanTextureManager.getInstance().getBoundTexture();
+        int instanceIdx = recordGpuBoneInstance(baked, mat4, norm3, bindlessTexId,
+                VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
+                packedLight, packedOverlay, red, green, blue, alpha);
+
+        // 2. Register Static Bone VulkanBLAS + 3x4 Transform into active VulkanTLAS (Zero BLAS Rebuild!)
+        VulkanTLAS tlas = this.activeFrameTlas;
+        if (tlas != null && instanceIdx >= 0) {
+            float[] transform3x4 = buildBoneTlasTransform3x4(baked, mat4);
+            tlas.addInstance(baked.getStaticBoneBlas(), transform3x4, instanceIdx, 0xFF, 0);
+        }
+
+        // 3. If running in pure GPU HWRT mode or consumer is null, we are 100% done (0 CPU vertices emitted!)
+        if (gpuDirectExclusiveMode || consumer == null) {
+            return true;
+        }
+
+        // 4. Hybrid / 2D GUI Entity Preview Mode: emit vertices from baked FP16 unit buffer
+        //    with ZERO heap allocations (eliminating vanilla's new Vector3f + new Vector4f per vertex!)
+        emitBakedFp16ToConsumerZeroAlloc(baked, mat4, norm3, consumer, packedLight, packedOverlay, red, green, blue, alpha);
+        return true;
+    }
+
+    /**
+     * Writes a 64-byte {@code GeometryInstanceRecord} into the off-heap {@code InstanceGeometrySSBO}
+     * using pure 16-bit {@code FP16} rotation rows and pivot offsets.
+     */
+    public int recordGpuBoneInstance(
+            BakedModelPart16 baked,
+            float[] mat4,
+            float[] norm3,
+            int textureSliceOrId,
+            int pbrFlags,
+            int packedLight,
+            int packedOverlay,
+            float red, float green, float blue, float alpha) {
+
+        int slot = frameInstanceCursor.getAndIncrement();
+        if (slot >= MAX_FRAME_BONE_INSTANCES) {
+            slot = slot % MAX_FRAME_BONE_INSTANCES;
+        }
+        long baseOffset = (long) slot * INSTANCE_RECORD_BYTES;
+
+        // Bytes 0..15: uint64_t vertexBufferBDA, uint64_t indexBufferBDA
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 0L, baked.getVertexBufferDeviceAddress());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 8L, baked.getIndexBufferDeviceAddress());
+
+        // Strip and pack 3x3 normal rotation matrix rows into pure 16-bit FP16 [-1, +1] unit domain
+        // JOML column-major Matrix3f extracted by MklMath:
+        //   col0 = [0, 1, 2], col1 = [3, 4, 5], col2 = [6, 7, 8]
+        short r00 = Fp16ModelALU.stripAndPackUnitFp16(norm3[0], 0.0f, 1.0f);
+        short r01 = Fp16ModelALU.stripAndPackUnitFp16(norm3[3], 0.0f, 1.0f);
+        short r02 = Fp16ModelALU.stripAndPackUnitFp16(norm3[6], 0.0f, 1.0f);
+        short px  = Fp16ModelALU.stripAndPackUnitFp16(baked.getCenterX(), 0.0f, baked.invHalfExtent);
+
+        short r10 = Fp16ModelALU.stripAndPackUnitFp16(norm3[1], 0.0f, 1.0f);
+        short r11 = Fp16ModelALU.stripAndPackUnitFp16(norm3[4], 0.0f, 1.0f);
+        short r12 = Fp16ModelALU.stripAndPackUnitFp16(norm3[7], 0.0f, 1.0f);
+        short py  = Fp16ModelALU.stripAndPackUnitFp16(baked.getCenterY(), 0.0f, baked.invHalfExtent);
+
+        short r20 = Fp16ModelALU.stripAndPackUnitFp16(norm3[2], 0.0f, 1.0f);
+        short r21 = Fp16ModelALU.stripAndPackUnitFp16(norm3[5], 0.0f, 1.0f);
+        short r22 = Fp16ModelALU.stripAndPackUnitFp16(norm3[8], 0.0f, 1.0f);
+        short pz  = Fp16ModelALU.stripAndPackUnitFp16(baked.getCenterZ(), 0.0f, baked.invHalfExtent);
+
+        // Bytes 16..23: f16vec4 boneRotRow0AndPivotX
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 16L, r00);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 18L, r01);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 20L, r02);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 22L, px);
+
+        // Bytes 24..31: f16vec4 boneRotRow1AndPivotY
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 24L, r10);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 26L, r11);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 28L, r12);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 30L, py);
+
+        // Bytes 32..39: f16vec4 boneRotRow2AndPivotZ
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 32L, r20);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 34L, r21);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 36L, r22);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 38L, pz);
+
+        // Bytes 40..47: u16vec4 horizontalFaceSlices16 (North, South, East, West)
+        short sSlice = (short) Math.max(0, textureSliceOrId);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 40L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 42L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 44L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 46L, sSlice);
+
+        // Bytes 48..63: uvec4 materialInfo (x = Top|Bottom, y = pbrFlags|sharedPhysics, z = packedLight|Overlay, w = tintRGBA8)
+        int packedTopBottom = (Math.max(0, textureSliceOrId) & 0xFFFF) | ((Math.max(0, textureSliceOrId) & 0xFFFF) << 16);
+        int packedLightAndOverlay = (packedLight & 0xFFFF) | ((packedOverlay & 0xFFFF) << 16);
+        int r8 = Math.clamp((int) (red * 255.0f + 0.5f), 0, 255);
+        int g8 = Math.clamp((int) (green * 255.0f + 0.5f), 0, 255);
+        int b8 = Math.clamp((int) (blue * 255.0f + 0.5f), 0, 255);
+        int a8 = Math.clamp((int) (alpha * 255.0f + 0.5f), 0, 255);
+        int tintRGBA = r8 | (g8 << 8) | (b8 << 16) | (a8 << 24);
+
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 48L, packedTopBottom);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 52L, pbrFlags);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 56L, packedLightAndOverlay);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 60L, tintRGBA);
+
+        totalGpuBoneSubmissions.incrementAndGet();
+        return slot;
+    }
+
+    /**
+     * Overload that writes a 6-face directional {@link VulkanPbrMaterialManager.PbrMaterialBinding}
+     * ({@code _top, _bottom, _north, _south, _east, _west} + {@code sharedPhysicsSlice}) into {@code InstanceGeometrySSBO}.
+     */
+    public int recordGpuDirectionalBlockInstance(
+            BakedModelPart16 baked,
+            float[] mat4,
+            float[] norm3,
+            VulkanPbrMaterialManager.PbrMaterialBinding materialBinding,
+            int packedLight,
+            int packedOverlay,
+            float red, float green, float blue, float alpha) {
+
+        int slot = recordGpuBoneInstance(
+                baked, mat4, norm3,
+                materialBinding.topSlice(),
+                materialBinding.packFlagsAndSharedPhysics(),
+                packedLight, packedOverlay, red, green, blue, alpha);
+        long baseOffset = (long) slot * INSTANCE_RECORD_BYTES;
+
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 40L, (short) materialBinding.northSlice());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 42L, (short) materialBinding.southSlice());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 44L, (short) materialBinding.eastSlice());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 46L, (short) materialBinding.westSlice());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 48L, materialBinding.packTopBottomSlices());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 52L, materialBinding.packFlagsAndSharedPhysics());
+        return slot;
+    }
+
+    /**
+     * Composes the 3x4 row-major Vulkan TLAS instance transform that maps the bone's
+     * {@code [-1, +1]} unit-domain {@link VulkanBLAS} directly into World/Camera space:
+     * {@code P_world = M_pose * (Center + halfExtent * P_unit)}.
+     */
+    public static float[] buildBoneTlasTransform3x4(BakedModelPart16 baked, float[] mat4) {
+        float s  = baked.getHalfExtent();
+        float cx = baked.getCenterX();
+        float cy = baked.getCenterY();
+        float cz = baked.getCenterZ();
+
+        // JOML column-major mat4 layout from MklMath.extractMatrix4x4:
+        //   col0 = mat4[0..3], col1 = mat4[4..7], col2 = mat4[8..11], col3 = mat4[12..15]
+        float m00 = mat4[0], m01 = mat4[4], m02 = mat4[8],  m03 = mat4[12];
+        float m10 = mat4[1], m11 = mat4[5], m12 = mat4[9],  m13 = mat4[13];
+        float m20 = mat4[2], m21 = mat4[6], m22 = mat4[10], m23 = mat4[14];
+
+        return new float[]{
+                m00 * s, m01 * s, m02 * s, m00 * cx + m01 * cy + m02 * cz + m03,
+                m10 * s, m11 * s, m12 * s, m10 * cx + m11 * cy + m12 * cz + m13,
+                m20 * s, m21 * s, m22 * s, m20 * cx + m21 * cy + m22 * cz + m23
+        };
+    }
+
+    /**
+     * Zero-allocation emission from baked 16-bit {@code FP16} vertices to a {@link VertexConsumer}.
+     * Eliminates 100% of vanilla {@code ModelPart$Cube.compile}'s {@code new Vector3f} and {@code new Vector4f}
+     * heap allocations per vertex.
+     */
+    private static void emitBakedFp16ToConsumerZeroAlloc(
+            BakedModelPart16 baked,
+            float[] mat4,
+            float[] norm3,
+            VertexConsumer consumer,
+            int packedLight,
+            int packedOverlay,
+            float red, float green, float blue, float alpha) {
+
+        float s  = baked.getHalfExtent();
+        float cx = baked.getCenterX();
+        float cy = baked.getCenterY();
+        float cz = baked.getCenterZ();
+
+        float m00 = mat4[0], m01 = mat4[4], m02 = mat4[8],  m03 = mat4[12];
+        float m10 = mat4[1], m11 = mat4[5], m12 = mat4[9],  m13 = mat4[13];
+        float m20 = mat4[2], m21 = mat4[6], m22 = mat4[10], m23 = mat4[14];
+
+        float n00 = norm3[0], n01 = norm3[3], n02 = norm3[6];
+        float n10 = norm3[1], n11 = norm3[4], n12 = norm3[7];
+        float n20 = norm3[2], n21 = norm3[5], n22 = norm3[8];
+
+        short[] ux16 = baked.unitPosX16;
+        short[] uy16 = baked.unitPosY16;
+        short[] uz16 = baked.unitPosZ16;
+        short[] nx16 = baked.unitNormX16;
+        short[] ny16 = baked.unitNormY16;
+        short[] nz16 = baked.unitNormZ16;
+        float[] uArr = baked.rawU;
+        float[] vArr = baked.rawV;
+
+        int vCount = baked.vertexCount;
+        for (int i = 0; i < vCount; i += 4) {
+            // Normal is shared across the 4 vertices of each baked polygon
+            float lnx = Float.float16ToFloat(nx16[i]);
+            float lny = Float.float16ToFloat(ny16[i]);
+            float lnz = Float.float16ToFloat(nz16[i]);
+            float wnx = n00 * lnx + n01 * lny + n02 * lnz;
+            float wny = n10 * lnx + n11 * lny + n12 * lnz;
+            float wnz = n20 * lnx + n21 * lny + n22 * lnz;
+
+            for (int k = 0; k < 4; k++) {
+                int vi = i + k;
+                float lx = cx + Float.float16ToFloat(ux16[vi]) * s;
+                float ly = cy + Float.float16ToFloat(uy16[vi]) * s;
+                float lz = cz + Float.float16ToFloat(uz16[vi]) * s;
+
+                float wx = m00 * lx + m01 * ly + m02 * lz + m03;
+                float wy = m10 * lx + m11 * ly + m12 * lz + m13;
+                float wz = m20 * lx + m21 * ly + m22 * lz + m23;
+
+                consumer.vertex(wx, wy, wz, red, green, blue, alpha, uArr[vi], vArr[vi],
+                        packedOverlay, packedLight, wnx, wny, wnz);
+            }
+        }
+    }
+
+    /**
+     * Batch skeletal bone Euler-angle ({@code xRot, yRot, zRot}) -> Pure 16-bit {@code FP16} 3x3 Rotation Matrix solver
+     * accelerated by Intel oneTBB + Intel oneMKL ({@code sinBatch}/{@code cosBatch}) and {@link Fp16ModelALU}.
+     *
+     * @param xRots     Bone X rotation angles in radians (length >= boneCount)
+     * @param yRots     Bone Y rotation angles in radians (length >= boneCount)
+     * @param zRots     Bone Z rotation angles in radians (length >= boneCount)
+     * @param outMat16  Output flat array of 16-bit {@code FP16} 3x3 rotation matrices ({@code length >= boneCount * 9})
+     * @param boneCount Number of bones to solve
+     */
+    public static void solveSkeletalBoneRotationsBatchFp16(
+            float[] xRots, float[] yRots, float[] zRots,
+            short[] outMat16, int boneCount) {
+
+        if (xRots == null || yRots == null || zRots == null || outMat16 == null || boneCount <= 0) return;
+        int n = Math.min(boneCount, Math.min(xRots.length, Math.min(yRots.length, zRots.length)));
+        if (outMat16.length < n * 9) return;
+
+        float[] sx = new float[n];
+        float[] cx = new float[n];
+        float[] sy = new float[n];
+        float[] cy = new float[n];
+        float[] sz = new float[n];
+        float[] cz = new float[n];
+
+        // Vectorized trig evaluation via Intel oneMKL VML (vsSin / vsCos)
+        MklMath.sinBatch(xRots, sx, n);
+        MklMath.cosBatch(xRots, cx, n);
+        MklMath.sinBatch(yRots, sy, n);
+        MklMath.cosBatch(yRots, cy, n);
+        MklMath.sinBatch(zRots, sz, n);
+        MklMath.cosBatch(zRots, cz, n);
+
+        // Parallel bone matrix assembly & 16-bit S^2 column re-normalization on Intel oneTBB
+        if (n >= 64) {
+            WorldEngineCoordinator.recordTbbWorldDispatches(1);
+            TbbParallel.parallelFor(0, n, idx -> {
+                int i = (int) idx;
+                float sX = sx[i], cX = cx[i];
+                float sY = sy[i], cY = cy[i];
+                float sZ = sz[i], cZ = cz[i];
+
+                int base = i * 9;
+                outMat16[base + 0] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
+                outMat16[base + 1] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * sX - sZ * cX, 0.0f, 1.0f);
+                outMat16[base + 2] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * cX + sZ * sX, 0.0f, 1.0f);
+                outMat16[base + 3] = Fp16ModelALU.stripAndPackUnitFp16(sZ * cY, 0.0f, 1.0f);
+                outMat16[base + 4] = Fp16ModelALU.stripAndPackUnitFp16(sZ * sY * sX + cZ * cX, 0.0f, 1.0f);
+                outMat16[base + 5] = Fp16ModelALU.stripAndPackUnitFp16(sZ * sY * cX - cZ * sX, 0.0f, 1.0f);
+                outMat16[base + 6] = Fp16ModelALU.stripAndPackUnitFp16(-sY, 0.0f, 1.0f);
+                outMat16[base + 7] = Fp16ModelALU.stripAndPackUnitFp16(cY * sX, 0.0f, 1.0f);
+                outMat16[base + 8] = Fp16ModelALU.stripAndPackUnitFp16(cY * cX, 0.0f, 1.0f);
+            });
+        } else {
+            for (int i = 0; i < n; i++) {
+                float sX = sx[i], cX = cx[i];
+                float sY = sy[i], cY = cy[i];
+                float sZ = sz[i], cZ = cz[i];
+
+                int base = i * 9;
+                outMat16[base + 0] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
+                outMat16[base + 1] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * sX - sZ * cX, 0.0f, 1.0f);
+                outMat16[base + 2] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * cX + sZ * sX, 0.0f, 1.0f);
+                outMat16[base + 3] = Fp16ModelALU.stripAndPackUnitFp16(sZ * cY, 0.0f, 1.0f);
+                outMat16[base + 4] = Fp16ModelALU.stripAndPackUnitFp16(sZ * sY * sX + cZ * cX, 0.0f, 1.0f);
+                outMat16[base + 5] = Fp16ModelALU.stripAndPackUnitFp16(sZ * sY * cX - cZ * sX, 0.0f, 1.0f);
+                outMat16[base + 6] = Fp16ModelALU.stripAndPackUnitFp16(-sY, 0.0f, 1.0f);
+                outMat16[base + 7] = Fp16ModelALU.stripAndPackUnitFp16(cY * sX, 0.0f, 1.0f);
+                outMat16[base + 8] = Fp16ModelALU.stripAndPackUnitFp16(cY * cX, 0.0f, 1.0f);
+            }
+        }
+    }
+
+    public MemorySegment getInstanceGeometrySsbo() {
+        return instanceGeometrySsbo;
+    }
+
+    public int getFrameInstanceCount() {
+        return Math.min(frameInstanceCursor.get(), MAX_FRAME_BONE_INSTANCES);
+    }
+
+    public int getBakedPartCount() {
+        return nextPartId.get() - 1;
+    }
+
+    public long getTotalBakedVertices() {
+        return totalBakedVertices.get();
+    }
+
+    public long getTotalGpuBoneSubmissions() {
+        return totalGpuBoneSubmissions.get();
+    }
+}

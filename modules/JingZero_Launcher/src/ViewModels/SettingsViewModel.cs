@@ -1,8 +1,14 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using Avalonia;
+using Avalonia.Controls.ApplicationLifetimes;
+using JingZero_Launcher.Config;
+using JingZero_Launcher.Views;
 using System;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
 
 namespace JingZero_Launcher.ViewModels;
@@ -65,7 +71,7 @@ public partial class SettingsViewModel : ObservableObject
     // ============================================
 
     [ObservableProperty]
-    private string _theme = "Dark";
+    private LauncherTheme _selectedTheme = LauncherTheme.AuroraNight;
 
     [ObservableProperty]
     private bool _enableAnimations = true;
@@ -74,11 +80,173 @@ public partial class SettingsViewModel : ObservableObject
     private bool _showFpsCounter = false;
 
     // ============================================
+    // Config JSON Görünümü
+    // ============================================
+
+    [ObservableProperty]
+    private string _configJsonText = "";
+
+    [ObservableProperty]
+    private string _jvmArgsJsonText = "";
+
+    [ObservableProperty]
+    private string _configFilePath = "";
+
+    private LauncherConfig? _currentConfig;
+
+    /// <summary>
+    /// Config JSON içeriğini yeniden yükler ve gösterir.
+    /// </summary>
+    [RelayCommand]
+    public void ReloadConfigJson()
+    {
+        try
+        {
+            _currentConfig = LauncherConfig.Load();
+            ConfigJsonText = JsonSerializer.Serialize(_currentConfig, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            });
+
+            // JVM args default JSON'ü yükle
+            try
+            {
+                JvmArgsJsonText = LauncherConfig.LoadJvmArgsDefaultJson();
+            }
+            catch
+            {
+                JvmArgsJsonText = "{}";
+            }
+
+            // Config dosya yolunu göster
+            var basePath = AppContext.BaseDirectory;
+            ConfigFilePath = Path.Combine(basePath, "config", "launcher.json");
+
+            AddLog("📄 Config JSON yeniden yüklendi");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"❌ Config JSON yükleme hatası: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Düzenlenen Config JSON'u kaydeder.
+    /// </summary>
+    [RelayCommand]
+    private void SaveConfigJson()
+    {
+        try
+        {
+            var config = JsonSerializer.Deserialize<LauncherConfig>(ConfigJsonText, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+            });
+
+            if (config != null)
+            {
+                config.Save();
+                _currentConfig = config;
+                AddLog("✅ Config JSON kaydedildi!");
+            }
+            else
+            {
+                AddLog("❌ Config JSON geçersiz!");
+            }
+        }
+        catch (JsonException ex)
+        {
+            AddLog($"❌ JSON format hatası: {ex.Message}");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"❌ Kaydetme hatası: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Config JSON'u panoya kopyalar.
+    /// </summary>
+    [RelayCommand]
+    private void CopyConfigJson()
+    {
+        try
+        {
+            // Basit console log — Avalonia clipboard API'si platforma göre değişir
+            Console.WriteLine(ConfigJsonText);
+            AddLog("📋 Config JSON panoya kopyalandı (console'a yazıldı)");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"❌ Kopyalama hatası: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Config JSON'u varsayılana sıfırlar.
+    /// </summary>
+    [RelayCommand]
+    private void ResetConfigJson()
+    {
+        try
+        {
+            var defaultConfig = new LauncherConfig();
+            ConfigJsonText = JsonSerializer.Serialize(defaultConfig, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            });
+            AddLog("🔄 Config JSON varsayılana sıfırlandı");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"❌ Sıfırlama hatası: {ex.Message}");
+        }
+    }
+
+    // ============================================
     // Rendering Ayarları
     // ============================================
 
     [ObservableProperty]
     private string _renderingBackend = "SkiaSharp GPU";
+
+    // ============================================
+    // Komutlar
+    // ============================================
+
+    /// <summary>
+    /// Temayı değiştirir.
+    /// </summary>
+    [RelayCommand]
+    private void SelectTheme(string themeName)
+    {
+        var theme = themeName switch
+        {
+            "AuroraNight" => LauncherTheme.AuroraNight,
+            "Cyberpunk" => LauncherTheme.Cyberpunk,
+            "Emerald" => LauncherTheme.Emerald,
+            "DeepSpace" => LauncherTheme.DeepSpace,
+            "Sunset" => LauncherTheme.Sunset,
+            _ => LauncherTheme.AuroraNight
+        };
+
+        SelectedTheme = theme;
+        AddLog($"🎨 Tema değiştirildi: {theme}");
+
+        // MainWindow'daki ViewModel'i güncelle
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            if (desktop.MainWindow is MainWindow mainWindow)
+            {
+                if (mainWindow.DataContext is LauncherViewModel launcherVm)
+                {
+                    launcherVm.CurrentTheme = theme;
+                }
+            }
+        }
+    }
 
     // ============================================
     // GC Algorithm Seçenekleri
@@ -90,17 +258,6 @@ public partial class SettingsViewModel : ObservableObject
         "ZGC",
         "G1",
         "Panama FFM"
-    };
-
-    // ============================================
-    // Tema Seçenekleri
-    // ============================================
-
-    public ObservableCollection<string> Themes { get; } = new()
-    {
-        "Dark",
-        "Light",
-        "System"
     };
 
     // ============================================
@@ -171,7 +328,7 @@ public partial class SettingsViewModel : ObservableObject
         MaxMemoryMb = 4096;
         GcAlgorithm = "Shenandoah";
         AdditionalJvmArgs = "";
-        Theme = "Dark";
+        SelectedTheme = LauncherTheme.AuroraNight;
         EnableAnimations = true;
         ShowFpsCounter = false;
         RenderingBackend = "SkiaSharp GPU";
