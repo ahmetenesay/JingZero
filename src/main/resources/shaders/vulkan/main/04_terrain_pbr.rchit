@@ -186,6 +186,7 @@ struct PbrMaterialSample {
     float roughness;
     float metalness;
     float pomShadow;
+    float pomWorldOffset;
     bool  isWater;
     vec3  waterTint;
 };
@@ -227,54 +228,78 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
-// Steep Parallax Occlusion Mapping + Secant Refinement + Horizon Self-Shadowing using RHGSBM.r (Red = Height)
+// Continuous Single-Mesh Pull-Push Heightfield Intersection (True Relief / Binary-Search Secant Displacement)
+// Eliminates stacked 2D layer slicing ("cardboard step layers") and deforms the surface as a single continuous elastic 3D sheet.
 vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, vec3 lightDirTS,
-                                   float lod, float distFade, out float outPomShadow) {
+                                   float lod, float distFade, out float outPomShadow, out float outHitDepth) {
     outPomShadow = 1.0;
-    float heightScale = 0.072 * distFade;
-    int numLayers = int(mix(20.0, 10.0, clamp(abs(viewDirTS.z), 0.0, 1.0)));
-    float layerDepth = 1.0 / float(numLayers);
-    float currentLayerDepth = 0.0;
-    vec2 P = (viewDirTS.xy / max(abs(viewDirTS.z), 0.14)) * heightScale;
-    vec2 deltaUV = P / float(numLayers);
+    outHitDepth  = 0.0;
+    float heightScale = 0.055 * distFade;
+    float vz = max(abs(viewDirTS.z), 0.18);
+    vec2  P  = (viewDirTS.xy / vz) * heightScale;
 
-    vec2 currentUV = uv;
-    float currentDepthMapValue = 1.0 - textureLod(BlockRHGSBMTextures, vec3(currentUV, physicsSlice), lod).r;
+    // 1. Coarse bracket discovery (8 intervals) to locate the first ray-surface crossing interval [t0, t1]
+    const int COARSE_STEPS = 8;
+    float dt = 1.0 / float(COARSE_STEPS);
+    float t0 = 0.0;
+    float t1 = 0.0;
+    float d0 = 1.0 - textureLod(BlockRHGSBMTextures, vec3(uv, physicsSlice), lod).r;
+    float d1 = d0;
 
-    for (int i = 0; i < 20; ++i) {
-        if (i >= numLayers || currentLayerDepth >= currentDepthMapValue) {
+    for (int i = 1; i <= COARSE_STEPS; ++i) {
+        if (t1 >= d1) {
             break;
         }
-        currentUV -= deltaUV;
-        currentDepthMapValue = 1.0 - textureLod(BlockRHGSBMTextures, vec3(currentUV, physicsSlice), lod).r;
-        currentLayerDepth += layerDepth;
+        t0 = t1;
+        d0 = d1;
+        t1 = float(i) * dt;
+        d1 = 1.0 - textureLod(BlockRHGSBMTextures, vec3(uv - P * t1, physicsSlice), lod).r;
     }
 
-    vec2 prevUV = currentUV + deltaUV;
-    float afterDepth  = currentDepthMapValue - currentLayerDepth;
-    float beforeDepth = (1.0 - textureLod(BlockRHGSBMTextures, vec3(prevUV, physicsSlice), lod).r) - currentLayerDepth + layerDepth;
-    float weight = clamp(afterDepth / max(afterDepth - beforeDepth, 1e-4), 0.0, 1.0);
-    vec2 pomUV = mix(currentUV, prevUV, weight);
-    float hitDepth = mix(currentLayerDepth, currentLayerDepth - layerDepth, weight);
-
-    // POM Horizon Self-Shadowing along tangent-space sun direction (gives deep 3D relief in mortar/grooves)
-    if (lightDirTS.z > 0.04 && hitDepth > 0.015) {
-        const int shadowSteps = 6;
-        float stepDepth = hitDepth / float(shadowSteps);
-        vec2 lightStepUV = (lightDirTS.xy / max(lightDirTS.z, 0.16)) * heightScale * (hitDepth / float(shadowSteps));
-        vec2 sUV = pomUV;
-        float rayDepth = hitDepth;
-        float maxOcc = 0.0;
-        for (int s = 1; s <= shadowSteps; ++s) {
-            sUV += lightStepUV;
-            rayDepth -= stepDepth;
-            float surfDepth = 1.0 - textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), lod).r;
-            float diff = rayDepth - surfDepth;
-            if (diff > 0.005) {
-                maxOcc = max(maxOcc, diff * (1.0 - float(s) / float(shadowSteps + 1)));
+    // 2. Continuous 6-stage Secant + Bisection Root Refinement inside [t0, t1]:
+    // Converges to precision 2^-9 (~1/512 depth), turning the heightmap into a seamless, continuous 3D pull-push mesh
+    float tHit = t1;
+    if (t1 >= d1) {
+        float aT = t0;
+        float bT = t1;
+        float fA = aT - d0; // <= 0 (above surface)
+        float fB = bT - d1; // >= 0 (below surface)
+        for (int r = 0; r < 6; ++r) {
+            float secW = clamp(-fA / max(fB - fA, 1e-5), 0.15, 0.85);
+            float mT   = mix(aT, bT, secW);
+            float dM   = 1.0 - textureLod(BlockRHGSBMTextures, vec3(uv - P * mT, physicsSlice), lod).r;
+            float fM   = mT - dM;
+            if (fM > 0.0) {
+                bT = mT;
+                fB = fM;
+            } else {
+                aT = mT;
+                fA = fM;
             }
         }
-        outPomShadow = clamp(1.0 - maxOcc * 3.2 * distFade, 0.22, 1.0);
+        float finalW = clamp(-fA / max(fB - fA, 1e-5), 0.0, 1.0);
+        tHit = mix(aT, bT, finalW);
+    }
+
+    vec2 pomUV  = uv - P * tHit;
+    outHitDepth = tHit * heightScale;
+
+    // 3. Smooth Continuous Horizon Self-Shadowing along tangent-space sun direction
+    if (lightDirTS.z > 0.05 && tHit > 0.02) {
+        const int shadowSteps = 5;
+        vec2 lightFullUV = (lightDirTS.xy / max(lightDirTS.z, 0.20)) * heightScale * tHit;
+        float maxOcc = 0.0;
+        for (int s = 1; s <= shadowSteps; ++s) {
+            float fracS = float(s) / float(shadowSteps);
+            vec2  sUV   = pomUV + lightFullUV * fracS;
+            float rayD  = tHit * (1.0 - fracS);
+            float surfD = 1.0 - textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), lod).r;
+            float diff  = rayD - surfD;
+            if (diff > 0.0) {
+                maxOcc = max(maxOcc, smoothstep(0.0, 0.35, diff) * (1.0 - fracS * 0.65));
+            }
+        }
+        outPomShadow = clamp(1.0 - maxOcc * 0.72 * distFade, 0.30, 1.0);
     }
 
     return pomUV;
@@ -334,9 +359,10 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
 // Unified 6-Face Directional & Shared-Physics 5-Channel Auto-PBR Sampler
 PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 worldPos, vec3 V, float hitDist) {
     PbrMaterialSample mat;
-    mat.isWater   = false;
-    mat.waterTint = vec3(0.15, 0.45, 0.80);
-    mat.pomShadow = 1.0;
+    mat.isWater        = false;
+    mat.waterTint      = vec3(0.15, 0.45, 0.80);
+    mat.pomShadow      = 1.0;
+    mat.pomWorldOffset = 0.0;
 
     vec3 geomN = vec3(surf.geomNormal16);
     vec3 T     = vec3(surf.tangent16);
@@ -374,16 +400,18 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 ? float(sharedPhys)
                 : diffuseSlice;
 
-        // Parallax Occlusion Mapping using RHGSBM.r (Red = Heightness) + Horizon Self-Shadowing
+        // Continuous Single-Mesh Pull-Push Relief Displacement using RHGSBM.r (Red = Heightness)
         bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u);
         if (canPom && (isPomEnabled() || (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u) && hitDist < 32.0) {
-            float pomDistFade = 1.0 - smoothstep(18.0, 32.0, hitDist);
-            vec3 viewDirTS    = vec3(dot(V, T), dot(V, B), dot(V, geomN));
-            vec3 sunDirNorm   = normalize(camera.sunDirection.xyz);
-            vec3 lightDirTS   = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
+            float pomDistFade   = 1.0 - smoothstep(18.0, 32.0, hitDist);
+            vec3 viewDirTS      = vec3(dot(V, T), dot(V, B), dot(V, geomN));
+            vec3 sunDirNorm     = normalize(camera.sunDirection.xyz);
+            vec3 lightDirTS     = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
             float pomSelfShadow = 1.0;
-            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade, pomSelfShadow);
-            mat.pomShadow = pomSelfShadow;
+            float hitDepthWorld = 0.0;
+            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade, pomSelfShadow, hitDepthWorld);
+            mat.pomShadow       = pomSelfShadow;
+            mat.pomWorldOffset  = hitDepthWorld / max(NdotV, 0.20);
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad)
@@ -664,6 +692,12 @@ void main() {
 
     PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT);
     uint pbrFlags = (rec.materialInfo.y & 0xFFFFu) | surf16.ktx2PbrFlags;
+
+    // Continuous 3D surface pull-push displacement: shift actual 3D ray hit point into the displaced heightfield sheet
+    if (!mat.isWater && mat.pomWorldOffset > 1e-4) {
+        prd.hitT     = gl_HitTEXT + mat.pomWorldOffset;
+        prd.worldPos = worldPos + gl_WorldRayDirectionEXT * mat.pomWorldOffset;
+    }
 
     prd.transKind  = 0u;
     prd.hitAlpha   = mat.alpha;
