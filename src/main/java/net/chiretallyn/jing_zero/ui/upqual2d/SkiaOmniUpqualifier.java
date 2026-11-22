@@ -113,6 +113,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
     // Skia Font Handles (64 bytes each)
     private MemorySegment fontRegular = MemorySegment.NULL;
     private MemorySegment fontBold = MemorySegment.NULL;
+    private MemorySegment fontBlack = MemorySegment.NULL;
     private MemorySegment fontMedium = MemorySegment.NULL;
     private MemorySegment fontTitle = MemorySegment.NULL;
     private MemorySegment fontConcert = MemorySegment.NULL;
@@ -152,6 +153,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
 
             if (this.fontRegular.equals(MemorySegment.NULL)) this.fontRegular = engineArena.allocate(64);
             if (this.fontBold.equals(MemorySegment.NULL))    this.fontBold    = engineArena.allocate(64);
+            if (this.fontBlack.equals(MemorySegment.NULL))   this.fontBlack   = engineArena.allocate(64);
             if (this.fontMedium.equals(MemorySegment.NULL))  this.fontMedium  = engineArena.allocate(64);
             if (this.fontTitle.equals(MemorySegment.NULL))   this.fontTitle   = engineArena.allocate(64);
             if (this.fontConcert.equals(MemorySegment.NULL)) this.fontConcert = engineArena.allocate(64);
@@ -188,6 +190,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
 
         initFont(fontRegular, tfRegular, REFERENCE_FONT_SIZE);
         initFont(fontBold,    tfBold,    REFERENCE_FONT_SIZE);
+        initFont(fontBlack,   tfTitle,   REFERENCE_FONT_SIZE);
         initFont(fontMedium,  tfMedium,  REFERENCE_FONT_SIZE);
         initFont(fontTitle,   tfTitle,   REFERENCE_TITLE_SIZE);
         initFont(fontConcert, tfConcert, REFERENCE_FONT_SIZE + 4.0f);
@@ -531,16 +534,27 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
 
     public int drawCenteredText(String text, float centerX, float y, int color, boolean bold, boolean dropShadow) {
         if (text == null || text.isEmpty()) return 0;
-        float w = measureTextWidth(text);
+        float w = measureTextWidth(text, bold);
         return drawFormattedTextInternal(text, centerX - w * 0.5f, y, color, dropShadow, bold ? fontBold : fontRegular);
     }
 
+    public int drawCenteredBlackText(String text, float centerX, float y, int color, boolean dropShadow) {
+        if (text == null || text.isEmpty()) return 0;
+        MemorySegment font = !fontBlack.equals(MemorySegment.NULL) ? fontBlack : fontBold;
+        float w = measureTextWidthWithFont(text, font);
+        return drawFormattedTextInternal(text, centerX - w * 0.5f, y, color, dropShadow, font);
+    }
+
     public String truncateToWidth(String text, float maxWidth) {
+        return truncateToWidth(text, maxWidth, false);
+    }
+
+    public String truncateToWidth(String text, float maxWidth, boolean bold) {
         if (text == null || text.isEmpty()) return "";
-        if (measureTextWidth(text) <= maxWidth) return text;
+        if (measureTextWidth(text, bold) <= maxWidth) return text;
         String ellipsis = "...";
         int end = text.length();
-        while (end > 1 && measureTextWidth(text.substring(0, end) + ellipsis) > maxWidth) {
+        while (end > 1 && measureTextWidth(text.substring(0, end) + ellipsis, bold) > maxWidth) {
             end--;
         }
         return text.substring(0, Math.max(0, end)) + ellipsis;
@@ -602,9 +616,13 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
     }
 
     public float measureTextWidth(String text, boolean bold) {
+        MemorySegment font = (bold && !fontBold.equals(MemorySegment.NULL)) ? fontBold : fontRegular;
+        return measureTextWidthWithFont(text, font);
+    }
+
+    private float measureTextWidthWithFont(String text, MemorySegment font) {
         if (text == null || text.isEmpty()) return 0f;
         String shaped = AdvancedTextShaper.shapeForSkia(text);
-        MemorySegment font = (bold && !fontBold.equals(MemorySegment.NULL)) ? fontBold : fontRegular;
         if (!fontsInitialized || font.equals(MemorySegment.NULL)) {
             return text.length() * 6.0f; // Approx fallback
         }

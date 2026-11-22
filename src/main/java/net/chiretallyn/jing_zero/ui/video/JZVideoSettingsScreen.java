@@ -696,7 +696,9 @@ public class JZVideoSettingsScreen extends Screen {
             skia.drawVectorRect(rightLeft, 0, rightWidth, this.height, JZVideoPalette.PALETTE_00000F);
             skia.drawVectorRect(rightLeft, 0, rightWidth, 38, JZVideoPalette.PALETTE_00002A);
             skia.drawVectorCard(rightLeft + 14.0f, 42.0f, rightWidth - 28.0f, this.height - 50.0f, 6.0f,
-                    JZVideoPalette.PALETTE_000020, JZVideoPalette.PALETTE_00214A, 1.0f, false);
+                    JZVideoPalette.PALETTE_000020, JZVideoPalette.PALETTE_655D53, 1.25f, false);
+            skia.drawVectorRoundRectOutline(rightLeft + 15.25f, 43.25f, rightWidth - 30.5f, this.height - 52.5f, 5.0f,
+                    JZVideoPalette.PALETTE_484336, 0.85f);
 
             // High-Contrast Header & Dual-Tone Divider
             String cfgHeader = "Yapılandırma Alanı";
@@ -719,8 +721,8 @@ public class JZVideoSettingsScreen extends Screen {
             float sepPad = leftWidth * 0.08f;
             skia.drawVectorCard(sepPad, 9.0f, leftWidth - sepPad * 2.0f, 21.0f, 4.0f,
                     JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_17458F, 1.0f, false);
-            skia.drawCenteredText("Görüntü Ayarları", leftWidth * 0.5f, 15.0f,
-                    JZVideoPalette.PALETTE_8D8477, true, true);
+            skia.drawCenteredBlackText("Görüntü Ayarları", leftWidth * 0.5f, 15.0f,
+                    JZVideoPalette.PALETTE_8D8477, true);
 
             skia.drawVectorLine(sepPad, 34.5f, leftWidth - sepPad, 34.5f, JZVideoPalette.PALETTE_655D53, 1.0f);
 
@@ -850,8 +852,8 @@ public class JZVideoSettingsScreen extends Screen {
             int textCol = hovered ? JZVideoPalette.PALETTE_8D8477 : (b < 2 ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164);
 
             skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, hovered ? 1.25f : 1.0f, false);
-            String label = skia.truncateToWidth(ACTION_LABELS[b], btnW - 8.0f);
-            skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, hovered, true);
+            String label = skia.truncateToWidth(ACTION_LABELS[b], btnW - 8.0f, true);
+            skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, true, true);
         }
     }
 
