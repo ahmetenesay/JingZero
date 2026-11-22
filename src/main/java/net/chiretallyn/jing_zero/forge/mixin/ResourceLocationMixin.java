@@ -14,9 +14,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = ResourceLocation.class, remap = false)
 public abstract class ResourceLocationMixin {
 
-    @Inject(method = {"validPathChar", "m_135828_"}, at = @At("HEAD"), cancellable = true)
-    private static void jingZero$allowMinesharpUpperCasePathChars(char c, CallbackInfoReturnable<Boolean> cir) {
-        if (c >= 'A' && c <= 'Z') {
+    @Inject(method = {"isValidPath", "m_135841_"}, at = @At("HEAD"), cancellable = true)
+    private static void jingZero$allowMinesharpKtx2Paths(String path, CallbackInfoReturnable<Boolean> cir) {
+        if (path != null && path.endsWith(".ktx2")) {
             cir.setReturnValue(true);
         }
     }

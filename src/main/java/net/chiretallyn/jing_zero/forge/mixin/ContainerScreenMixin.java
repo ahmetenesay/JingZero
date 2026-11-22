@@ -25,7 +25,7 @@ public abstract class ContainerScreenMixin extends AbstractContainerScreen<Chest
         super(menu, inventory, title);
     }
 
-    @Inject(method = {"init", "m_7856_"}, at = @At("RETURN"))
+    @Inject(method = {"init", "m_7856_"}, at = @At("RETURN"), require = 0)
     private void onInit(CallbackInfo ci) {
         if (this.containerRows == 6 || this.containerRows == 3) {
             int size = ContainerLayoutAdapter.calculateWorkbenchSize(this.width, this.height);

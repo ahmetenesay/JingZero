@@ -185,6 +185,7 @@ struct PbrMaterialSample {
     float height;
     float roughness;
     float metalness;
+    float pomShadow;
     bool  isWater;
     vec3  waterTint;
 };
@@ -226,19 +227,22 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
-vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, float lod) {
-    const float heightScale = 0.035;
-    const int numLayers = 8;
+// Steep Parallax Occlusion Mapping + Secant Refinement + Horizon Self-Shadowing using RHGSBM.r (Red = Height)
+vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, vec3 lightDirTS,
+                                   float lod, float distFade, out float outPomShadow) {
+    outPomShadow = 1.0;
+    float heightScale = 0.072 * distFade;
+    int numLayers = int(mix(20.0, 10.0, clamp(abs(viewDirTS.z), 0.0, 1.0)));
     float layerDepth = 1.0 / float(numLayers);
     float currentLayerDepth = 0.0;
-    vec2 P = (viewDirTS.xy / max(abs(viewDirTS.z), 0.15)) * heightScale;
+    vec2 P = (viewDirTS.xy / max(abs(viewDirTS.z), 0.14)) * heightScale;
     vec2 deltaUV = P / float(numLayers);
 
     vec2 currentUV = uv;
     float currentDepthMapValue = 1.0 - textureLod(BlockRHGSBMTextures, vec3(currentUV, physicsSlice), lod).r;
 
-    for (int i = 0; i < numLayers; ++i) {
-        if (currentLayerDepth >= currentDepthMapValue) {
+    for (int i = 0; i < 20; ++i) {
+        if (i >= numLayers || currentLayerDepth >= currentDepthMapValue) {
             break;
         }
         currentUV -= deltaUV;
@@ -250,7 +254,30 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     float afterDepth  = currentDepthMapValue - currentLayerDepth;
     float beforeDepth = (1.0 - textureLod(BlockRHGSBMTextures, vec3(prevUV, physicsSlice), lod).r) - currentLayerDepth + layerDepth;
     float weight = clamp(afterDepth / max(afterDepth - beforeDepth, 1e-4), 0.0, 1.0);
-    return mix(currentUV, prevUV, weight);
+    vec2 pomUV = mix(currentUV, prevUV, weight);
+    float hitDepth = mix(currentLayerDepth, currentLayerDepth - layerDepth, weight);
+
+    // POM Horizon Self-Shadowing along tangent-space sun direction (gives deep 3D relief in mortar/grooves)
+    if (lightDirTS.z > 0.04 && hitDepth > 0.015) {
+        const int shadowSteps = 6;
+        float stepDepth = hitDepth / float(shadowSteps);
+        vec2 lightStepUV = (lightDirTS.xy / max(lightDirTS.z, 0.16)) * heightScale * (hitDepth / float(shadowSteps));
+        vec2 sUV = pomUV;
+        float rayDepth = hitDepth;
+        float maxOcc = 0.0;
+        for (int s = 1; s <= shadowSteps; ++s) {
+            sUV += lightStepUV;
+            rayDepth -= stepDepth;
+            float surfDepth = 1.0 - textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), lod).r;
+            float diff = rayDepth - surfDepth;
+            if (diff > 0.005) {
+                maxOcc = max(maxOcc, diff * (1.0 - float(s) / float(shadowSteps + 1)));
+            }
+        }
+        outPomShadow = clamp(1.0 - maxOcc * 3.2 * distFade, 0.22, 1.0);
+    }
+
+    return pomUV;
 }
 
 void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, vec2 dUVdy,
@@ -309,6 +336,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     PbrMaterialSample mat;
     mat.isWater   = false;
     mat.waterTint = vec3(0.15, 0.45, 0.80);
+    mat.pomShadow = 1.0;
 
     vec3 geomN = vec3(surf.geomNormal16);
     vec3 T     = vec3(surf.tangent16);
@@ -346,10 +374,16 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 ? float(sharedPhys)
                 : diffuseSlice;
 
-        // Parallax Occlusion Mapping using RHGSBM.r (Heightness) when POM & RHGSBM are enabled
-        if (isPomEnabled() && (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u && (pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u && hitDist < 24.0) {
-            vec3 viewDirTS = vec3(dot(V, T), dot(V, B), dot(V, geomN));
-            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lod);
+        // Parallax Occlusion Mapping using RHGSBM.r (Red = Heightness) + Horizon Self-Shadowing
+        bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u);
+        if (canPom && (isPomEnabled() || (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u) && hitDist < 32.0) {
+            float pomDistFade = 1.0 - smoothstep(18.0, 32.0, hitDist);
+            vec3 viewDirTS    = vec3(dot(V, T), dot(V, B), dot(V, geomN));
+            vec3 sunDirNorm   = normalize(camera.sunDirection.xyz);
+            vec3 lightDirTS   = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
+            float pomSelfShadow = 1.0;
+            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade, pomSelfShadow);
+            mat.pomShadow = pomSelfShadow;
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad)
@@ -360,7 +394,9 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         // 2. Normal (_normal - Linear BC7, [0,1] -> [-1,1])
         if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
             vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
-            tangentNormal = rawNormal * 2.0 - 1.0;
+            vec2 nXY = (rawNormal.xy * 2.0 - 1.0) * 1.55;
+            float nZ = sqrt(max(0.04, 1.0 - clamp(dot(nXY, nXY), 0.0, 0.96)));
+            tangentNormal = normalize(vec3(nXY, nZ));
         } else {
             tangentNormal = vec3(0.0, 0.0, 1.0);
         }
@@ -379,13 +415,31 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.edge = 0.0;
         }
 
-        // 5. RHGSBM (_rhgsbm - Linear BC7: .r = Heightness, .g = Smoothness, .b = Metalness)
+        // 5. RHGSBM (_rhgsbm - Linear BC7: .r = Red Height, .g = Green Smoothness, .b = Blue Metalness)
         if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
             vec3 rhgsbm = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             mat.height = rhgsbm.r;
-            float smoothness = clamp(rhgsbm.g, 0.0, 0.96);
-            mat.roughness = clamp(1.0 - smoothness, 0.04, 1.0);
+            float smoothness = clamp(rhgsbm.g, 0.0, 0.985);
+            // Non-linear perceptual smoothness -> roughness mapping so smooth/metallic pixels exhibit crisp PBR specular & reflections
+            float linRough = 1.0 - smoothness;
+            mat.roughness = clamp(linRough * linRough * 0.65 + linRough * 0.35, 0.025, 0.98);
             mat.metalness = clamp(rhgsbm.b, 0.0, 1.0);
+
+            // Derive micro-relief surface normal gradient from RHGSBM.r (Red = Height) and fuse with _normal
+            if (hitDist < 36.0) {
+                float hStep = 1.25 / float(max(pbrDim.x, 256));
+                float hR = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(hStep, 0.0), physicsSlice), lod).r;
+                float hL = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(hStep, 0.0), physicsSlice), lod).r;
+                float hD = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(0.0, hStep), physicsSlice), lod).r;
+                float hU = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(0.0, hStep), physicsSlice), lod).r;
+                float reliefFade = 1.0 - smoothstep(20.0, 36.0, hitDist);
+                vec2 heightGrad = vec2(hL - hR, hU - hD) * (2.35 * reliefFade);
+                tangentNormal = normalize(vec3(tangentNormal.xy + heightGrad, max(0.20, tangentNormal.z)));
+            }
+
+            // Deepen cavity AO in low-height mortar/crevices from RHGSBM.r
+            float heightCavityAo = mix(0.62, 1.0, smoothstep(0.05, 0.58, mat.height));
+            mat.ao = clamp(mat.ao * heightCavityAo, 0.05, 1.0);
         } else {
             mat.height    = 0.5;
             mat.roughness = 0.7;
@@ -609,7 +663,7 @@ void main() {
     vec3 L = normalize(camera.sunDirection.xyz);
 
     PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT);
-    uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
+    uint pbrFlags = (rec.materialInfo.y & 0xFFFFu) | surf16.ktx2PbrFlags;
 
     prd.transKind  = 0u;
     prd.hitAlpha   = mat.alpha;
@@ -662,8 +716,8 @@ void main() {
                 shadowVisibility = 1.0;
             }
         }
-        savedSunVis = shadowVisibility;
-        if (shadowVisibility > 0.01) {
+        savedSunVis = shadowVisibility * mat.pomShadow;
+        if (savedSunVis > 0.01) {
             // Noon warm daylight -> sunrise/sunset fiery amber-crimson sunlight
             vec3 noonSun   = vec3(2.55, 2.40, 2.15);
             vec3 sunsetSun = vec3(2.75, 0.78, 0.24);
@@ -672,7 +726,7 @@ void main() {
             vec3 pbrDirect = mat.isWater
                     ? evaluateWaterDirectBRDF(shadingN, V, L, mat.roughness, mat.waterTint)
                     : evaluateOmegaPBR(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge);
-            sunLight = pbrDirect * sunColor * shadowVisibility * mat.ao;
+            sunLight = pbrDirect * sunColor * savedSunVis * mat.ao;
         }
     }
 
@@ -695,7 +749,7 @@ void main() {
             vec3 pbrMoon   = mat.isWater
                     ? evaluateWaterDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.waterTint)
                     : evaluateOmegaPBR(shadingN, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge);
-            moonLight = pbrMoon * moonColor * moonVis * mat.ao;
+            moonLight = pbrMoon * moonColor * moonVis * mat.pomShadow * mat.ao;
         }
     }
 
@@ -711,7 +765,8 @@ void main() {
     // Caves have skyLightNorm == 0 & blockLightNorm == 0 -> truly dark unless torches/lava or cave-mouth GI reach them!
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
     float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
-    float iblScale   = (push.enableGI != 0u) ? 0.28 : 0.95;
+    float specBoost  = max(mat.metalness, 1.0 - mat.roughness);
+    float iblScale   = (push.enableGI != 0u) ? mix(0.32, 0.72, specBoost) : 0.95;
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
         // Primary water reflection is traced directly in 01_primary_raygen.rgen when GI is enabled
@@ -733,7 +788,7 @@ void main() {
     vec3 torchLight = mat.albedo * vec3(2.5, 1.40, 0.52) * pow(blockLightNorm, 2.4) * mat.ao * surfaceDiffuseScale;
 
     // Self-luminous blocks (PBR_FLAG_EMISSIVE or max blockLight torches/lava/glowstone) drive real GI bounces in caves!
-    vec3 emissive = ((rec.materialInfo.y & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 8.0) : vec3(0.0);
+    vec3 emissive = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 8.0) : vec3(0.0);
     if (blockLightNorm > 0.90) {
         emissive += mat.albedo * vec3(2.8, 1.8, 0.9) * smoothstep(0.90, 0.98, blockLightNorm) * 2.2;
     }

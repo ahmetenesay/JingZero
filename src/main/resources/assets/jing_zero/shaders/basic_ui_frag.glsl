@@ -81,17 +81,19 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
         float gradV = abs(invS - invN);
         float gradR = abs(invROt - invRIn);
         float nssaaContrast = max(max(gradH, gradV), gradR);
+        float dirAniso = abs(gradH - gradV);
         float spikeM = abs(0.25 * (invN + invS + invW + invE) - invM);
-        float nssaaEnergy = max(nssaaContrast, spikeM * 1.4);
+        float nssaaEnergy = max(dirAniso, spikeM * 1.15);
 
-        if (nssaaEnergy < 0.032) {
+        // High threshold & directional anisotropy check so interior 1K KTX2 block textures stay 100% unblurred
+        if (nssaaContrast < 0.085 || nssaaEnergy < 0.065) {
             return rgbM;
         }
 
         // VASAA: Angular tangent weighting — smooth strictly along the edge contour, never across it
-        float wHorizLine = exp(-gradH * 6.0);
-        float wVertLine  = exp(-gradV * 6.0);
-        float wRadLine   = exp(-gradR * 6.0);
+        float wHorizLine = exp(-gradH * 9.0);
+        float wVertLine  = exp(-gradV * 9.0);
+        float wRadLine   = exp(-gradR * 9.0);
         float wNormSum   = max(wHorizLine + wVertLine + wRadLine, 1e-4);
 
         vec3 sosaaHoriz = 0.5 * (rgbW + rgbE);
@@ -103,7 +105,7 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
         vec3 localMin = min(rgbM, min(min(rgbN, rgbS), min(rgbW, rgbE)));
         vec3 localMax = max(rgbM, max(max(rgbN, rgbS), max(rgbW, rgbE)));
         hyperTarget   = clamp(hyperTarget, localMin, localMax);
-        float blendW  = clamp((nssaaEnergy - 0.032) * 1.75 * fovMask, 0.0, 0.65);
+        float blendW  = clamp((nssaaEnergy - 0.065) * 1.15 * fovMask, 0.0, 0.24);
         return mix(rgbM, hyperTarget, blendW);
     }
 #endif

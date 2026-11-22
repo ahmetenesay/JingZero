@@ -88,9 +88,16 @@ public final class Ktx2TextureLoader {
 
         public long mipByteSize(int mip) {
             if (mip < 0 || mip >= mipOffsets.length) return 0L;
+            int mipW = Math.max(1, width >> mip);
+            int mipH = Math.max(1, height >> mip);
+            long blocksX = (mipW + 3L) / 4L;
+            long blocksY = (mipH + 3L) / 4L;
+            long bcSize = blocksX * blocksY * 16L;
             long start = mipOffsets[mip];
-            long end = (mip + 1 < mipOffsets.length) ? mipOffsets[mip + 1] : totalDataSize;
-            return Math.max(0L, end - start);
+            if (start >= 0L && start + bcSize <= totalDataSize) {
+                return bcSize;
+            }
+            return Math.max(0L, totalDataSize - start);
         }
 
         @Override
@@ -174,7 +181,7 @@ public final class Ktx2TextureLoader {
                     transcodeRes = KTX.ktxTexture2_TranscodeBasis(
                             ktxTex,
                             KTX.KTX_TTF_BC7_RGBA(),
-                            KTX.KTX_TF_HIGH_QUALITY()
+                            0
                     );
                 }
 

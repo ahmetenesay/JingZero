@@ -784,7 +784,7 @@ public final class VulkanPbrMaterialManager {
             PbrMaterialBinding grassBinding = lookupRegistered5ChMaterial("grass_block");
             if (grassBinding != null) {
                 AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(
-                        u0, u1, v0, v1, grassBinding, FaceOrientationSuffix.SIDE, true);
+                        u0, u1, v0, v1, grassBinding, FaceOrientationSuffix.SIDE, false);
                 blockAtlasSprites.add(entry);
                 indexSpriteInUvGrid(entry);
                 return entry;
@@ -1254,7 +1254,7 @@ public final class VulkanPbrMaterialManager {
     private void allocateTransferResources() {
         if (device.equals(MemorySegment.NULL)) return;
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized()) return;
+        if (ctx.getPhysicalDeviceInfo() == null) return;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
 
         try (Arena arena = TbbArena.ofConfined()) {
@@ -1289,7 +1289,7 @@ public final class VulkanPbrMaterialManager {
     private void allocateStagingBuffer(long capacity) {
         if (device.equals(MemorySegment.NULL)) return;
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized()) return;
+        if (ctx.getPhysicalDeviceInfo() == null) return;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
         this.stagingCapacity = capacity;
 
@@ -1430,7 +1430,7 @@ public final class VulkanPbrMaterialManager {
     private void executeTransfer(Consumer<MemorySegment> recorder) {
         if (device.equals(MemorySegment.NULL) || transferCommandBuffer.equals(MemorySegment.NULL)) return;
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized()) return;
+        if (ctx.getGraphicsQueue() == null || ctx.getGraphicsQueue().equals(MemorySegment.NULL)) return;
 
         synchronized (transferLock) {
             try (Arena arena = TbbArena.ofConfined()) {
@@ -1509,8 +1509,8 @@ public final class VulkanPbrMaterialManager {
                     try (Arena trArena = TbbArena.ofConfined()) {
                         transitionImageLayout(cmd, image,
                                 0 /* UNDEFINED */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                                0, 0x00020000 /* SHADER_READ */,
-                                0x00000001 /* TOP_OF_PIPE */, 16 /* FRAGMENT_SHADER */,
+                                0, 0x00000020 /* VK_ACCESS_SHADER_READ_BIT */,
+                                0x00000001 /* TOP_OF_PIPE */, 0x00010000 /* ALL_COMMANDS_BIT */,
                                 0, DEFAULT_PBR_MIP_LEVELS, 0, MAX_PBR_ARRAY_SLICES, trArena);
                     }
                 });
@@ -1550,103 +1550,107 @@ public final class VulkanPbrMaterialManager {
             MemorySegment gpuData = decoded.dataPtr();
 
             // Pack the entire embedded mip chain into one contiguous DMA staging batch and upload atomically
-            // with ONE single vkCmdCopyBufferToImage call (11x faster than per-mip fence stalls for 370x4K PBR textures!)
-            long[] batchBufOffsets = new long[levelsToUpload];
-            int[]  batchDstMips    = new int[levelsToUpload];
-            int[]  batchWidths     = new int[levelsToUpload];
-            int[]  batchHeights    = new int[levelsToUpload];
-            int    batchCount      = 0;
-            long   stagingCursor   = 0L;
+            // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel UASTC->BC7 worker threads)
+            synchronized (transferLock) {
+                long[] batchBufOffsets = new long[levelsToUpload];
+                int[]  batchDstMips    = new int[levelsToUpload];
+                int[]  batchWidths     = new int[levelsToUpload];
+                int[]  batchHeights    = new int[levelsToUpload];
+                int    batchCount      = 0;
+                long   stagingCursor   = 0L;
 
-            for (int dstMip = 0; dstMip < levelsToUpload; dstMip++) {
-                int srcMip = dstMip + baseMipOffset;
-                long byteOffset = decoded.mipOffsets()[srcMip];
-                long byteLength = decoded.mipByteSize(srcMip);
-                if (byteLength <= 0 || byteOffset + byteLength > decoded.totalDataSize()) {
-                    continue;
-                }
-                int mipW = Math.max(1, decoded.width() >> srcMip);
-                int mipH = Math.max(1, decoded.height() >> srcMip);
-                int dstMaxDim = Math.max(1, DEFAULT_PBR_ARRAY_RES >> dstMip);
-                if (mipW > dstMaxDim || mipH > dstMaxDim) {
-                    continue;
-                }
-
-                // 16-byte align each BC7 mip offset in staging buffer (Vulkan optimalBufferCopyOffsetAlignment requirement)
-                long alignedCursor = (stagingCursor + 15L) & ~15L;
-                if (alignedCursor + byteLength > stagingCapacity) {
-                    break;
-                }
-                MemorySegment.copy(gpuData, byteOffset, mappedStaging, alignedCursor, byteLength);
-                batchBufOffsets[batchCount] = alignedCursor;
-                batchDstMips[batchCount]    = dstMip;
-                batchWidths[batchCount]     = mipW;
-                batchHeights[batchCount]    = mipH;
-                batchCount++;
-                stagingCursor = alignedCursor + byteLength;
-            }
-
-            if (batchCount == 0) {
-                return false;
-            }
-
-            final int regionCount = batchCount;
-            final int firstDstMip = batchDstMips[0];
-            final int mipSpan = (batchDstMips[regionCount - 1] - firstDstMip) + 1;
-
-            executeTransfer(cmd -> {
-                try (Arena trArena = TbbArena.ofConfined()) {
-                    transitionImageLayout(cmd, image,
-                            5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
-                            0x00020000 /* SHADER_READ */, 0x00000800 /* TRANSFER_WRITE */,
-                            16 /* FRAGMENT_SHADER */ | 0x00200000 /* RAY_TRACING_SHADER_KHR */, 0x00001000 /* TRANSFER */,
-                            firstDstMip, mipSpan, slice, 1, trArena);
-
-                    MemorySegment regions = VkBufferImageCopy.allocateArray(regionCount, trArena);
-                    for (int rIdx = 0; rIdx < regionCount; rIdx++) {
-                        MemorySegment region = VkBufferImageCopy.asSlice(regions, rIdx);
-                        VkBufferImageCopy.bufferOffset(region, batchBufOffsets[rIdx]);
-                        VkBufferImageCopy.bufferRowLength(region, 0);
-                        VkBufferImageCopy.bufferImageHeight(region, 0);
-
-                        MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
-                        VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
-                        VkImageSubresourceLayers.mipLevel(subres, batchDstMips[rIdx]);
-                        VkImageSubresourceLayers.baseArrayLayer(subres, slice);
-                        VkImageSubresourceLayers.layerCount(subres, 1);
-
-                        MemorySegment offset = VkBufferImageCopy.imageOffset(region);
-                        VkOffset3D.x(offset, 0);
-                        VkOffset3D.y(offset, 0);
-                        VkOffset3D.z(offset, 0);
-
-                        MemorySegment extent = VkBufferImageCopy.imageExtent(region);
-                        VkExtent3D.width(extent, batchWidths[rIdx]);
-                        VkExtent3D.height(extent, batchHeights[rIdx]);
-                        VkExtent3D.depth(extent, 1);
+                for (int dstMip = 0; dstMip < levelsToUpload; dstMip++) {
+                    int srcMip = dstMip + baseMipOffset;
+                    long byteOffset = decoded.mipOffsets()[srcMip];
+                    long byteLength = decoded.mipByteSize(srcMip);
+                    if (byteLength <= 0 || byteOffset + byteLength > decoded.totalDataSize()) {
+                        continue;
+                    }
+                    int mipW = Math.max(1, decoded.width() >> srcMip);
+                    int mipH = Math.max(1, decoded.height() >> srcMip);
+                    int dstMaxDim = Math.max(1, DEFAULT_PBR_ARRAY_RES >> dstMip);
+                    if (mipW > dstMaxDim || mipH > dstMaxDim) {
+                        continue;
                     }
 
-                    Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, image, 7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions);
-
-                    transitionImageLayout(cmd, image,
-                            7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                            0x00000800 /* TRANSFER_WRITE */, 0x00020000 /* SHADER_READ */,
-                            0x00001000 /* TRANSFER */, 16 /* FRAGMENT_SHADER */ | 0x00200000 /* RAY_TRACING_SHADER_KHR */,
-                            firstDstMip, mipSpan, slice, 1, trArena);
+                    // 16-byte align each BC7 mip offset in staging buffer (Vulkan optimalBufferCopyOffsetAlignment requirement)
+                    long alignedCursor = (stagingCursor + 15L) & ~15L;
+                    if (alignedCursor + byteLength > stagingCapacity) {
+                        break;
+                    }
+                    MemorySegment.copy(gpuData, byteOffset, mappedStaging, alignedCursor, byteLength);
+                    batchBufOffsets[batchCount] = alignedCursor;
+                    batchDstMips[batchCount]    = dstMip;
+                    batchWidths[batchCount]     = mipW;
+                    batchHeights[batchCount]    = mipH;
+                    batchCount++;
+                    stagingCursor = alignedCursor + byteLength;
                 }
-            });
-            return true;
+
+                if (batchCount == 0) {
+                    return false;
+                }
+
+                final int regionCount = batchCount;
+                final int firstDstMip = batchDstMips[0];
+                final int mipSpan = (batchDstMips[regionCount - 1] - firstDstMip) + 1;
+
+                executeTransfer(cmd -> {
+                    try (Arena trArena = TbbArena.ofConfined()) {
+                        transitionImageLayout(cmd, image,
+                                5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
+                                0x00000020 /* VK_ACCESS_SHADER_READ_BIT */, 0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
+                                0x00010000 /* ALL_COMMANDS_BIT */, 0x00001000 /* TRANSFER_BIT */,
+                                firstDstMip, mipSpan, slice, 1, trArena);
+
+                        MemorySegment regions = VkBufferImageCopy.allocateArray(regionCount, trArena);
+                        for (int rIdx = 0; rIdx < regionCount; rIdx++) {
+                            MemorySegment region = VkBufferImageCopy.asSlice(regions, rIdx);
+                            VkBufferImageCopy.bufferOffset(region, batchBufOffsets[rIdx]);
+                            VkBufferImageCopy.bufferRowLength(region, 0);
+                            VkBufferImageCopy.bufferImageHeight(region, 0);
+
+                            MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
+                            VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
+                            VkImageSubresourceLayers.mipLevel(subres, batchDstMips[rIdx]);
+                            VkImageSubresourceLayers.baseArrayLayer(subres, slice);
+                            VkImageSubresourceLayers.layerCount(subres, 1);
+
+                            MemorySegment offset = VkBufferImageCopy.imageOffset(region);
+                            VkOffset3D.x(offset, 0);
+                            VkOffset3D.y(offset, 0);
+                            VkOffset3D.z(offset, 0);
+
+                            MemorySegment extent = VkBufferImageCopy.imageExtent(region);
+                            VkExtent3D.width(extent, batchWidths[rIdx]);
+                            VkExtent3D.height(extent, batchHeights[rIdx]);
+                            VkExtent3D.depth(extent, 1);
+                        }
+
+                        Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, image, 7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions);
+
+                        transitionImageLayout(cmd, image,
+                                7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                                0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */, 0x00000020 /* VK_ACCESS_SHADER_READ_BIT */,
+                                0x00001000 /* TRANSFER_BIT */, 0x00010000 /* ALL_COMMANDS_BIT */,
+                                firstDstMip, mipSpan, slice, 1, trArena);
+                    }
+                });
+                return true;
+            }
         } catch (Throwable t) {
             LOGGER.warn("[VulkanPbrMaterialManager] Failed uploading KTX2 slice {}: {}", faceKey, t.getMessage());
             return false;
         }
     }
 
+    private record Ktx2UploadItem(String faceKey, PbrChannelRole role, Path file) {}
+
     public int uploadScannedTextures(Path pbrDir) {
         if (pbrDir == null || !Files.isDirectory(pbrDir) || device.equals(MemorySegment.NULL)) {
             return 0;
         }
-        int uploadedCount = 0;
+        java.util.List<Ktx2UploadItem> items = new java.util.ArrayList<>();
         try (var folders = Files.list(pbrDir)) {
             for (Path folder : folders.toList()) {
                 if (!Files.isDirectory(folder)) continue;
@@ -1667,17 +1671,43 @@ public final class VulkanPbrMaterialManager {
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) role = PbrChannelRole.RHGSBM;
 
                         if (role != null) {
-                            byte[] bytes = Files.readAllBytes(f);
-                            if (uploadKtx2Slice(faceKey, role, bytes)) {
-                                uploadedCount++;
-                            }
+                            items.add(new Ktx2UploadItem(faceKey, role, f));
                         }
                     }
                 }
             }
         } catch (IOException e) {
-            LOGGER.warn("[VulkanPbrMaterialManager] Failed uploading textures from {}: {}", pbrDir, e.getMessage());
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning textures for upload from {}: {}", pbrDir, e.getMessage());
         }
+        if (items.isEmpty()) {
+            return 0;
+        }
+
+        AtomicInteger uploaded = new AtomicInteger(0);
+        // Warm up BasisU transcoder tables on main thread with the first item
+        try {
+            Ktx2UploadItem first = items.get(0);
+            if (uploadKtx2Slice(first.faceKey(), first.role(), Files.readAllBytes(first.file()))) {
+                uploaded.incrementAndGet();
+            }
+        } catch (IOException e) {
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed reading first KTX2 {}: {}", items.get(0).file(), e.getMessage());
+        }
+
+        if (items.size() > 1) {
+            items.subList(1, items.size()).parallelStream().forEach(item -> {
+                try {
+                    byte[] bytes = Files.readAllBytes(item.file());
+                    if (uploadKtx2Slice(item.faceKey(), item.role(), bytes)) {
+                        uploaded.incrementAndGet();
+                    }
+                } catch (IOException e) {
+                    LOGGER.warn("[VulkanPbrMaterialManager] Failed reading KTX2 {}: {}", item.file(), e.getMessage());
+                }
+            });
+        }
+
+        int uploadedCount = uploaded.get();
         if (uploadedCount > 0) {
             LOGGER.info("[VulkanPbrMaterialManager] Successfully DMA-uploaded {} KTX2 textures into GPU VRAM.", uploadedCount);
         }

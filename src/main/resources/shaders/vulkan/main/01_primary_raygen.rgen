@@ -148,15 +148,15 @@ void main() {
 
     vec2  radialDir    = normalize(unjitteredD + vec2(1e-4, -1e-4));
     float parity       = ((pixel.x + pixel.y + int(frameIdx)) & 1) == 0 ? 1.0 : -1.0;
-    vec2  rssaaShift   = radialDir * (0.24 * parity * fovaaScale);
+    vec2  rssaaShift   = radialDir * (0.08 * parity * fovaaScale);
     vec2  sosaaShift   = (((pixel.x ^ int(frameIdx)) & 1) == 0)
-            ? vec2(0.22 * parity, 0.0)
-            : vec2(0.0, 0.22 * parity);
+            ? vec2(0.07 * parity, 0.0)
+            : vec2(0.0, 0.07 * parity);
 
-    // R2 subpixel jitter for temporal AA edge refinement (motion vectors remain unjittered)
+    // Subtle subpixel jitter so 1K KTX2 textures remain razor-sharp and locked while stationary or moving
     vec2 subJitter = hyperAa
-            ? clamp((HaltonJitter(frameIdx) * 0.35 + rssaaShift * 0.55 + sosaaShift * 0.55) * fovaaScale, vec2(-0.48), vec2(0.48))
-            : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.5) : vec2(0.0));
+            ? clamp((HaltonJitter(frameIdx) * 0.14 + rssaaShift * 0.45 + sosaaShift * 0.45) * fovaaScale, vec2(-0.18), vec2(0.18))
+            : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0));
     vec2 jitteredCenter = vec2(pixel) + vec2(0.5) + subJitter;
 
     vec2 inUV          = jitteredCenter / size;
@@ -443,12 +443,90 @@ void main() {
                 continue;
             }
 
-            // Fresnel specular vs diffuse/transmission branch probability (rough matte dielectrics stay diffuse to avoid 1-SPP white noise)
+            // Deterministic GGX Specular Reflection Ray on primary opaque PBR hits with RHGSBM smoothness / metalness
+            // Ensures 100% of smooth or metallic block pixels reflect the surrounding world & sky without 1-SPP roulette noise
             float NdotV_surf = max(0.08, dot(V, shadingN));
             vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
             vec3 F_nv = F0 + (max(vec3(1.0 - prd.roughness * 0.75), F0) - F0) * pow(1.0 - NdotV_surf, 5.0);
             float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
-            bool allowStochasticSpec = (prd.hitKind == 2u) || (prd.metallic >= 0.20) || (prd.roughness <= 0.45);
+
+            bool tracedPrimaryDeterministicSpec = false;
+            if (bounce == 0u && prd.hitKind == 1u && (prd.metallic >= 0.06 || prd.roughness <= 0.62)) {
+                vec3  savedHitPos     = prd.worldPos;
+                vec3  savedAlbedo     = prd.albedo;
+                float savedRough      = prd.roughness;
+                float savedMetal      = prd.metallic;
+                float savedAo         = prd.ao;
+
+                vec2  specSobol = OwenScrambledSobol(pixelIdx ^ 0x517CC1B7u, s, frameIdx);
+                float specRough = clamp(savedRough, 0.025, 0.62);
+                vec3  specDir   = SampleGGXVNDF(shadingN, V, specRough, specSobol.x, specSobol.y);
+                if (dot(specDir, geomN) <= 0.001) {
+                    specDir = reflect(sDir, geomN);
+                }
+                specDir = normalize(specDir);
+
+                if (dot(specDir, geomN) > 0.001) {
+                    vec3  H          = normalize(V + specDir);
+                    float VdotH      = clamp(dot(V, H), 0.0, 1.0);
+                    float NdotL_spec = max(0.05, dot(shadingN, specDir));
+                    vec3  F_vh       = F0 + (max(vec3(1.0 - specRough * 0.55), F0) - F0) * pow(1.0 - VdotH, 5.0);
+                    float a2         = specRough * specRough;
+                    float g1L        = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
+                    float smoothMask = clamp(max(savedMetal, smoothstep(0.65, 0.18, specRough)), 0.0, 1.0);
+                    vec3  specWeight = F_vh * g1L * smoothMask * mix(0.45, 1.0, savedAo);
+
+                    if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.012) {
+                        prd.radiance          = vec3(0.0);
+                        prd.hitT              = push.rayMaxDist;
+                        prd.normal            = vec3(0.0, 1.0, 0.0);
+                        prd.geomNormal        = vec3(0.0, 1.0, 0.0);
+                        prd.roughness         = 1.0;
+                        prd.albedo            = vec3(0.0);
+                        prd.metallic          = 0.0;
+                        prd.ao                = 1.0;
+                        prd.worldPos          = savedHitPos + specDir * push.rayMaxDist;
+                        prd.hitKind           = 0u;
+                        prd.transmittanceTint = vec3(1.0);
+                        prd.transmittance     = 1.0;
+                        prd.rngSeed           = rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu);
+                        prd.bounceIndex       = 1u;
+                        prd.skyLight          = 1.0;
+                        prd.sunVisibility     = 0.0;
+                        prd.transKind         = 0u;
+                        prd.hitAlpha          = 1.0;
+                        prd.waterColor        = vec3(1.0);
+
+                        traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                                    savedHitPos + geomN * 0.012, 0.008, specDir, push.rayMaxDist, 0);
+
+                        vec3 specRad = prd.radiance;
+                        if (prd.hitKind != 0u) {
+                            specRad = applyVolumetricAerialPerspective(
+                                specRad, savedHitPos, specDir, prd.hitT, push.rayMaxDist,
+                                sunDirNorm, prd.skyLight
+                            );
+                        }
+                        float sLum = Luminance(specRad);
+                        if (sLum > 8.0) {
+                            specRad *= (8.0 / sLum);
+                        }
+                        sampleRad += sThroughput * specWeight * specRad;
+                    }
+
+                    // Restore primary hit surface properties for subsequent diffuse GI bounce
+                    prd.worldPos  = savedHitPos;
+                    prd.albedo    = savedAlbedo;
+                    prd.roughness = savedRough;
+                    prd.metallic  = savedMetal;
+                    prd.ao        = savedAo;
+                    prd.hitKind   = 1u;
+                    tracedPrimaryDeterministicSpec = true;
+                }
+            }
+
+            // Fresnel specular vs diffuse/transmission branch probability
+            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && ((prd.hitKind == 2u) || (prd.metallic >= 0.20) || (prd.roughness <= 0.45));
             float specChance = allowStochasticSpec
                     ? ((prd.hitKind == 2u)
                             ? clamp(max(0.16, fresnelMax * 2.2), 0.16, 0.94)
