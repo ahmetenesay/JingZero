@@ -454,11 +454,11 @@ tasks.register('compileShaders') {
                 shaderJobs << [src: shaderFile, dst: spvTarget, stage: null, includes: includeFiles]
             }
 
-            def uiVert = file('src/main/resources/assets/jing_zero/shaders/basic_ui_vert.glsl')
+            def uiVert = file('src/main/resources/shaders/vulkan/main/basic_ui_vert.glsl')
             if (uiVert.exists()) {
                 shaderJobs << [src: uiVert, dst: new File(uiVert.parentFile, 'basic_ui_vert.spv'), stage: 'vert', includes: []]
             }
-            def uiFrag = file('src/main/resources/assets/jing_zero/shaders/basic_ui_frag.glsl')
+            def uiFrag = file('src/main/resources/shaders/vulkan/main/basic_ui_frag.glsl')
             if (uiFrag.exists()) {
                 shaderJobs << [src: uiFrag, dst: new File(uiFrag.parentFile, 'basic_ui_frag.spv'), stage: 'frag', includes: []]
             }

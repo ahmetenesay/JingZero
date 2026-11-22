@@ -89,7 +89,6 @@ exclude:
       - "qodana"
       # Monolithic Uber-Shader GLSL, compiled SPIR-V binaries (.spv), and heavy native binaries
       - "src/main/resources/shaders"
-      - "src/main/resources/assets/jing_zero/shaders"
       - "src/main/resources/natives"
 
   # Relax naming conventions and structural pedantry on raw C-API binding packages

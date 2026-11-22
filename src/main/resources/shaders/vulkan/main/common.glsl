@@ -582,19 +582,20 @@ vec3 applyVolumetricAerialPerspective(
     vec3 biomeSkyTint = mix(linearHor, linearZen, clamp(max(rayDir.y, 0.0) * 1.8, 0.0, 1.0));
     vec3 aerialColor  = mix(skySample, biomeSkyTint * 0.55 + skySample * 0.45, 0.16 * dayWeight);
 
-    // Subtle forward Henyey-Greenstein Mie sun scattering matching sunrise/sunset reddening
+    // Vivid forward Henyey-Greenstein Mie sun scattering matching sunrise/sunset reddening & crepuscular shafts
     float cosTheta = dot(rayDir, sunDir);
-    float gSun     = 0.72;
-    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.05, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
+    float gSun     = 0.82;
+    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.015, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
     float sunVis   = smoothstep(-0.05, 0.14, sunDir.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
-    vec3  mieTint  = mix(vec3(1.05, 0.96, 0.82), vec3(1.40, 0.44, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
-    vec3  mieGlow  = mieTint * hgSun * 0.40 * sunVis;
+    vec3  mieTint  = mix(vec3(1.10, 1.02, 0.88), vec3(1.55, 0.48, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
+    float shaftMod = (sin(cosTheta * 32.0 + camera.camPos.w * 0.04) * 0.5 + 0.5);
+    vec3  mieGlow  = mieTint * hgSun * (1.35 + 0.65 * shaftMod) * sunVis;
 
-    // Very subtle nocturnal lunar Mie scatter
+    // Atmospheric nocturnal lunar Mie scatter & crepuscular lunar shafts
     float cosMoon  = dot(rayDir, -sunDir);
-    float gMoon    = 0.62;
-    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.08, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
-    mieGlow += vec3(0.45, 0.62, 0.95) * hgMoon * 0.04 * nightWeight;
+    float gMoon    = 0.74;
+    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.025, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
+    mieGlow += vec3(0.55, 0.75, 1.10) * hgMoon * 0.55 * nightWeight;
 
     // Layer 1: Large-scale atmospheric Rayleigh/Mie aerial perspective
     float sigmaAir = max(camera.skyZenith.w * 2.5, 0.0022);

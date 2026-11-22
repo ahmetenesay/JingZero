@@ -52,7 +52,7 @@ public final class JingZeroShaderSources {
 
     static {
         IN_MEMORY_GLSL_CACHE.put(DIBSS_COMPUTE_VIRTUAL_PATH, DIBSS_Culler.DIBSS_COMPUTE_SHADER_GLSL);
-        IN_MEMORY_GLSL_CACHE.put("/assets/jing_zero/shaders/basic_ui_vert.glsl", BASIC_UI_VERT_GLSL);
+        IN_MEMORY_GLSL_CACHE.put("/shaders/vulkan/main/basic_ui_vert.glsl", BASIC_UI_VERT_GLSL);
     }
 
     private JingZeroShaderSources() {}

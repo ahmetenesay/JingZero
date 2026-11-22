@@ -83,9 +83,9 @@ public final class VulkanGraphicsPipeline {
             // 3. Load shader modules (supporting precompiled .spv or runtime libshaderc JIT)
             int mode = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType;
             byte[] vertBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_vert.spv", mode == 1);
+                    "/shaders/vulkan/main/basic_ui_vert.spv", mode == 1);
             byte[] fragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_frag.spv", mode == 1);
+                    "/shaders/vulkan/main/basic_ui_frag.spv", mode == 1);
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
             this.activeCompileMode = mode;
@@ -138,9 +138,9 @@ public final class VulkanGraphicsPipeline {
 
             boolean preferJit = (compileMode == 1);
             byte[] vertBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_vert.spv", preferJit);
+                    "/shaders/vulkan/main/basic_ui_vert.spv", preferJit);
             byte[] fragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_frag.spv", preferJit);
+                    "/shaders/vulkan/main/basic_ui_frag.spv", preferJit);
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
             this.activeCompileMode = compileMode;

@@ -304,84 +304,9 @@ void main() {
 
         vec3 rawHdr = sampleHdrWithPostAA(safeUv, texel, uvMin, uvMax, push.colorModulator.a);
 
-        // Real-Life Photographic Multi-Mip Optical Bloom + ONE Grand Continuous 4-Arm Aperture Diffraction Starburst
-        // Driven by saturated, brightened HDR light-source diffuse mean colors (Sun glints + Emissive light sources 1..15)
-        float bloomScale = clamp(push.colorModulator.b, 0.0, 2.0);
-        vec3 hdr = rawHdr;
-        if (bloomScale > 0.001) {
-            float maxMip = float(max(0, textureQueryLevels(uTexture) - 1));
-
-            // 1. Clean Photographic Multi-Mip Optical Bloom (crisp & controlled so emissive textures stay sharp & readable)
-            vec3 bloomAccum = vec3(0.0);
-            if (maxMip >= 2.0) {
-                vec3 b1 = safeHdrTexLod(safeUv, min(1.5, maxMip));
-                vec3 b2 = safeHdrTexLod(safeUv, min(3.0, maxMip));
-                vec3 b3 = safeHdrTexLod(safeUv, min(4.5, maxMip));
-                bloomAccum += extractSaturatedOpticalGlare(b1, 1.45, 1.28) * 0.080;
-                bloomAccum += extractSaturatedOpticalGlare(b2, 1.25, 1.32) * 0.052;
-                bloomAccum += extractSaturatedOpticalGlare(b3, 1.05, 1.38) * 0.032;
-            } else {
-                const vec2 ring4[4] = vec2[4](vec2(2.8, 1.2), vec2(-2.8, -1.2), vec2(-1.2, 2.8), vec2(1.2, -2.8));
-                for (int k = 0; k < 4; ++k) {
-                    vec3 sIn = safeHdrTex(clamp(safeUv + ring4[k] * texel, uvMin, uvMax));
-                    bloomAccum += extractSaturatedOpticalGlare(sIn, 1.45, 1.28) * 0.04;
-                }
-            }
-            hdr += bloomAccum * bloomScale;
-
-            // 2. Real-Life 100% Continuous Nyquist-Overlapped 4-Arm Aperture Diffraction Starburst (ZERO DOTS!)
-            //    Every single step satisfies stride <= 0.78 * 2^lod so even a 1-pixel metal glint forms
-            //    ONE razor-thin, silky, unbroken optical beam carrying the light source's saturated mean hue!
-            const vec2 armDirA = vec2( 0.9703,  0.2419); // 14-degree real camera iris tilt
-            const vec2 armDirB = vec2(-0.2419,  0.9703);
-
-            vec3 starburst = vec3(0.0);
-            // Tier 1: Razor-thin inner needle (mip 1.5, texel=2.83px, stride=2.1px -> 2.1..21px)
-            float lod1 = min(1.5, maxMip);
-            for (int i = 1; i <= 10; ++i) {
-                float distPx = float(i) * 2.1;
-                float w = 0.022 / pow(1.0 + distPx * 0.045, 1.35);
-                vec2 offA = armDirA * (distPx * texel);
-                vec2 offB = armDirB * (distPx * texel);
-                vec3 gA = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offA, uvMin, uvMax), lod1), 2.55, 1.42)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offA, uvMin, uvMax), lod1), 2.55, 1.42);
-                vec3 gB = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offB, uvMin, uvMax), lod1), 2.55, 1.42)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offB, uvMin, uvMax), lod1), 2.55, 1.42);
-                starburst += (gA + gB) * w;
-            }
-            // Tier 2: Continuous mid optical beam (mip 2.5, texel=5.66px, stride=4.2px -> 25..80px)
-            float lod2 = min(2.5, maxMip);
-            for (int i = 0; i < 14; ++i) {
-                float distPx = 25.0 + float(i) * 4.2;
-                float w = 0.028 / pow(1.0 + distPx * 0.045, 1.38);
-                vec2 offA = armDirA * (distPx * texel);
-                vec2 offB = armDirB * (distPx * texel);
-                vec3 gA = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offA, uvMin, uvMax), lod2), 2.05, 1.45)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offA, uvMin, uvMax), lod2), 2.05, 1.45);
-                vec3 gB = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offB, uvMin, uvMax), lod2), 2.05, 1.45)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offB, uvMin, uvMax), lod2), 2.05, 1.45);
-                starburst += (gA + gB) * w;
-            }
-            // Tier 3: Silky tapered outer diffraction tip (mip 3.2, texel=9.19px, stride=7.0px -> 87..136px)
-            float lod3 = min(3.2, maxMip);
-            for (int i = 0; i < 8; ++i) {
-                float distPx = 87.0 + float(i) * 7.0;
-                float tipFade = 1.0 - float(i) / 8.0;
-                float w = (0.032 * tipFade) / pow(1.0 + distPx * 0.045, 1.42);
-                vec2 offA = armDirA * (distPx * texel);
-                vec2 offB = armDirB * (distPx * texel);
-                vec3 gA = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offA, uvMin, uvMax), lod3), 1.65, 1.48)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offA, uvMin, uvMax), lod3), 1.65, 1.48);
-                vec3 gB = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offB, uvMin, uvMax), lod3), 1.65, 1.48)
-                        + extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offB, uvMin, uvMax), lod3), 1.65, 1.48);
-                vec3 prismA = vec3(1.06, 0.99, 0.92);
-                vec3 prismB = vec3(0.92, 0.99, 1.06);
-                starburst += (gA * prismA + gB * prismB) * w;
-            }
-            starburst = (starburst * 1.15) / (1.0 + starburst * 0.35);
-            hdr += starburst * bloomScale;
-        }
-        hdr *= 1.12;
+        // Dynamic Surface-Warped, Depth-Occluded 4-Arm Optical Glare & Multi-Mip Bloom are now computed in
+        // GPU Compute (05_spatio_temporal_denoiser.comp stepSize == -2) with full G-Buffer Normal/Depth/Roughness access.
+        vec3 hdr = rawHdr * 1.12;
 
         vec3 aces = tonemapHdrToAces(hdr);
 

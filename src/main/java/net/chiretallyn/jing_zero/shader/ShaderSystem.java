@@ -619,8 +619,8 @@ public final class ShaderSystem {
         Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
         this.set0Layout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
 
-        // Denoiser Set 0: 7 storage images (inSrc, inNormalDepth, inMotion, imgHistory, outDst, inPrevNormalDepth, inAlbedoRoughness)
-        MemorySegment dBindings = VkDescriptorSetLayoutBinding.allocateArray(7, arena);
+        // Denoiser Set 0: 7 storage images + Binding 7 combined image sampler (inHdrMipPyramid for surface-warped optical glare)
+        MemorySegment dBindings = VkDescriptorSetLayoutBinding.allocateArray(8, arena);
         for (int i = 0; i < 7; i++) {
             MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(dBindings, i);
             VkDescriptorSetLayoutBinding.binding(b, i);
@@ -629,15 +629,22 @@ public final class ShaderSystem {
             VkDescriptorSetLayoutBinding.stageFlags(b, 0x00000020 /* COMPUTE */);
             VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
         }
-        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 7);
+        MemorySegment b7 = VkDescriptorSetLayoutBinding.asSlice(dBindings, 7);
+        VkDescriptorSetLayoutBinding.binding(b7, 7);
+        VkDescriptorSetLayoutBinding.descriptorType(b7, 1 /* COMBINED_IMAGE_SAMPLER */);
+        VkDescriptorSetLayoutBinding.descriptorCount(b7, 1);
+        VkDescriptorSetLayoutBinding.stageFlags(b7, 0x00000020 /* COMPUTE */);
+        VkDescriptorSetLayoutBinding.pImmutableSamplers(b7, MemorySegment.NULL);
+
+        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 8);
         VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, dBindings);
         Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
         this.denoiserSetLayout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
 
-        // Pool (double-buffered Set 0 + 2 Ping-Pong Denoiser sets)
+        // Pool (double-buffered Set 0 + 2 Ping-Pong Denoiser/Optical-Glare sets)
         MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(5, arena);
         int[] pTypes = {1000150000, 6, 3, 1, 7};
-        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 4 * FRAME_SLOTS + 14, 3 * FRAME_SLOTS, FRAME_SLOTS};
+        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 4 * FRAME_SLOTS + 14, 3 * FRAME_SLOTS + 2, FRAME_SLOTS};
         for (int i = 0; i < 5; i++) {
             MemorySegment s = VkDescriptorPoolSize.asSlice(poolSizes, i);
             VkDescriptorPoolSize.type(s, pTypes[i]);
@@ -859,10 +866,10 @@ public final class ShaderSystem {
 
     private void updateStaticDescriptors(Arena arena) {
         int writesPerSet0 = 9;
-        int totalWrites = writesPerSet0 * FRAME_SLOTS + 14;
+        int totalWrites = writesPerSet0 * FRAME_SLOTS + 16;
         MemorySegment writes = VkWriteDescriptorSet.allocateArray(totalWrites, arena);
         MemorySegment bufInfos = VkDescriptorBufferInfo.allocateArray(2 * FRAME_SLOTS, arena);
-        MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(7 * FRAME_SLOTS + 14, arena);
+        MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(7 * FRAME_SLOTS + 16, arena);
 
         MemorySegment[] views = {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgAlbedoRoughness.imageView()};
         MemorySegment dayV = !daySkyView.equals(MemorySegment.NULL) ? daySkyView : imgAlbedoRoughness.imageView();
@@ -912,14 +919,15 @@ public final class ShaderSystem {
             writeBuf(VkWriteDescriptorSet.asSlice(writes, wBase + 8), set0, 8, 7, ssboInfo);
         }
 
-        // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised) & [1] (imgDenoised -> imgRadiance)
+        // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised) & [1] (imgDenoised -> imgRadiance) + Binding 7 inHdrMipPyramid
         MemorySegment[][] dViewsPingPong = {
                 {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgDenoised.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()},
                 {imgDenoised.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgRadiance.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()}
         };
+        MemorySegment pyramidView = !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView();
         for (int setIdx = 0; setIdx < 2; setIdx++) {
-            int dWBase = writesPerSet0 * FRAME_SLOTS + setIdx * 7;
-            int dIBase = 7 * FRAME_SLOTS + setIdx * 7;
+            int dWBase = writesPerSet0 * FRAME_SLOTS + setIdx * 8;
+            int dIBase = 7 * FRAME_SLOTS + setIdx * 8;
             for (int i = 0; i < 7; i++) {
                 MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, dIBase + i);
                 VkDescriptorImageInfo.sampler(ii, MemorySegment.NULL);
@@ -927,6 +935,11 @@ public final class ShaderSystem {
                 VkDescriptorImageInfo.imageLayout(ii, 1 /* GENERAL */);
                 writeImg(VkWriteDescriptorSet.asSlice(writes, dWBase + i), denoiserDescriptorSets[setIdx], i, 3, ii);
             }
+            MemorySegment iiPyr = VkDescriptorImageInfo.asSlice(imgInfos, dIBase + 7);
+            VkDescriptorImageInfo.sampler(iiPyr, skySampler);
+            VkDescriptorImageInfo.imageView(iiPyr, pyramidView);
+            VkDescriptorImageInfo.imageLayout(iiPyr, 5 /* SHADER_READ_ONLY */);
+            writeImg(VkWriteDescriptorSet.asSlice(writes, dWBase + 7), denoiserDescriptorSets[setIdx], 7, 1 /* COMBINED_IMAGE_SAMPLER */, iiPyr);
         }
 
         Vulkan.vkUpdateDescriptorSets(device, totalWrites, writes, 0, MemorySegment.NULL);
@@ -1093,16 +1106,17 @@ public final class ShaderSystem {
             transitionImage(cmd, imgPrevNormalDepth.image(), 7, 1 /* GENERAL */, 0x1000, 0x0800,
                     0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
             transitionImage(cmd, imgNormalDepth.image(), 6, 1 /* GENERAL */, 0x0800, 0x0800,
-                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 1, arena);
+                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
 
-            // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate 6-level hardware HDR mipmap chain for silky optical bloom & grand 4-arm starburst
+            // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate 6-level hardware HDR mipmap chain
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
+            dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, true, arena);
             VulkanTextureManager.getInstance().bindRtCompositeView(
                     !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
                     skySampler);
         } else {
-            // Even with denoiser disabled, copy mip 0 into imgDenoised and build the HDR mip pyramid for continuous optical starburst & bloom
+            // Even with denoiser disabled, copy mip 0 into imgDenoised and build the HDR mip pyramid for optical glare & bloom
             transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
                     Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 0x1000 /* TRANSFER */, 1, arena);
             transitionImageSingleMip(cmd, imgDenoised.image(), 0, 7 /* TRANSFER_DST */, 0, 0x1000,
@@ -1112,6 +1126,7 @@ public final class ShaderSystem {
                     0x1000 /* TRANSFER */, 0x1000 /* TRANSFER */, 0, 1, arena);
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     0x1000 /* TRANSFER */, arena);
+            dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, false, arena);
             VulkanTextureManager.getInstance().bindRtCompositeView(
                     !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
                     skySampler);
@@ -1144,15 +1159,57 @@ public final class ShaderSystem {
     }
 
     /**
+     * Dispatches the G-Buffer-guided, surface-warping, depth-occluded 4-arm optical diffraction glare & multi-mip bloom
+     * compute pass ({@code stepSize = -2}) reading {@code imgDenoised} mip 0..N via {@code inHdrMipPyramid} plus
+     * {@code imgNormalDepth} and {@code imgAlbedoRoughness}, then copies the composited HDR frame back to {@code imgDenoised} mip 0.
+     */
+    private void dispatchSurfaceWarpedOpticalGlare(MemorySegment cmd, long cmdAddr, int width, int height,
+                                                   boolean radianceInGeneral, Arena arena) {
+        if (denoiserPipeline.equals(MemorySegment.NULL) || cfgBloomIntensity <= 0.001f) {
+            return;
+        }
+        // Ensure imgRadiance (scratch target) is in GENERAL layout ready for COMPUTE write
+        if (!radianceInGeneral) {
+            transitionImage(cmd, imgRadiance.image(), 6 /* TRANSFER_SRC */, 1 /* GENERAL */, 0x0800, 0x1000,
+                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+        }
+
+        VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, denoiserPipeline.address());
+        MemorySegment pSet = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserDescriptorSets[1].address());
+        VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pSet.address(), 0, 0L);
+
+        MemorySegment gpc = arena.allocate(16);
+        gpc.set(ValueLayout.JAVA_INT,   0, -2); // stepSize = -2 -> runOpticalGlarePass
+        gpc.set(ValueLayout.JAVA_FLOAT, 4, cfgBloomIntensity);
+        gpc.set(ValueLayout.JAVA_FLOAT, 8, (float) (frameCounter & 0xFFFF));
+        gpc.set(ValueLayout.JAVA_FLOAT, 12, (float) denoisedMipLevels);
+        VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 16, gpc.address());
+
+        int groupX = (width + 15) / 16;
+        int groupY = (height + 15) / 16;
+        VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
+
+        // Copy glare-composited HDR frame from imgRadiance -> imgDenoised mip 0 and transition back to SHADER_READ_ONLY
+        transitionImage(cmd, imgRadiance.image(), 1 /* GENERAL */, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 1, arena);
+        transitionImageSingleMip(cmd, imgDenoised.image(), 5 /* SHADER_READ_ONLY */, 7 /* TRANSFER_DST */, 0x20, 0x1000,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 0, 1, arena);
+        copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
+        transitionImageSingleMip(cmd, imgDenoised.image(), 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
+                0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+    }
+
+    /**
      * Generates a hardware linear HDR mipmap chain (mip 1..mipLevels-1) on {@code imgDenoised} via {@code vkCmdBlitImage}
-     * and transitions all levels cleanly to {@code VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL} for composite bloom & 4-arm starburst.
+     * and transitions all levels cleanly to {@code VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL} for compute optical glare & composite.
      */
     private void generateHdrMipmapsAndTransitionToShaderRead(MemorySegment cmd, MemorySegment image,
                                                              int baseW, int baseH, int mipLevels,
                                                              int srcStageMip0, Arena arena) {
+        int readStages = Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
         if (mipLevels <= 1) {
             transitionImageSingleMip(cmd, image, 1 /* GENERAL */, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
-                    srcStageMip0, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+                    srcStageMip0, readStages, 0, 1, arena);
             return;
         }
         // Mip 0: GENERAL -> TRANSFER_SRC_OPTIMAL
@@ -1194,7 +1251,7 @@ public final class ShaderSystem {
 
             // Transition mip i-1: TRANSFER_SRC -> SHADER_READ_ONLY
             transitionImageSingleMip(cmd, image, 6 /* TRANSFER_SRC */, 5 /* SHADER_READ_ONLY */, 0x0800, 0x20,
-                    0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), i - 1, 1, arena);
+                    0x1000 /* TRANSFER */, readStages, i - 1, 1, arena);
 
             // Transition mip i: TRANSFER_DST -> TRANSFER_SRC (for next level) or SHADER_READ_ONLY (last level)
             if (i + 1 < mipLevels) {
@@ -1202,7 +1259,7 @@ public final class ShaderSystem {
                         0x1000 /* TRANSFER */, 0x1000 /* TRANSFER */, i, 1, arena);
             } else {
                 transitionImageSingleMip(cmd, image, 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
-                        0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), i, 1, arena);
+                        0x1000 /* TRANSFER */, readStages, i, 1, arena);
             }
             mipW = nextW;
             mipH = nextH;
