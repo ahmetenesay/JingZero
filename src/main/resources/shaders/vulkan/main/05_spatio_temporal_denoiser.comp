@@ -44,9 +44,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     vec3  centerAlbEnc   = centerAlbRough.rgb;
     vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
-    // Glossy/metallic pixels contain dominant albedo-independent Fresnel sky/world reflections: blend demod factor toward 1.0
-    float specDom        = clamp(1.0 - smoothstep(0.08, 0.44, centerRough), 0.0, 0.85);
-    vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.006)), vec3(1.0), specDom);
+    // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
+    float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
+    vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
 
     // Preserve crisp sky without temporal smudging or disocclusion trails
     if (centerIsSky) {
@@ -88,8 +88,8 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
             vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
             if (any(isnan(sCol)) || any(isinf(sCol))) continue;
             vec3 nLinAlb = nAlbRough.rgb * nAlbRough.rgb;
-            float nSpecDom = clamp(1.0 - smoothstep(0.08, 0.44, nAlbRough.a), 0.0, 0.85);
-            vec3 nDemod    = mix(max(nLinAlb, vec3(0.006)), vec3(1.0), nSpecDom);
+            float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, nAlbRough.a), 0.0, 0.85);
+            vec3 nDemod    = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
             vec3 sIrr = sCol / nDemod;
 
             cMin = min(cMin, sIrr);
@@ -117,15 +117,14 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     vec3 stdDev   = sqrt(variance);
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
-    // Luminance-preserving firefly rejection on demodulated irradiance:
-    // Smooth/metallic specular peaks & direct sun glints bypass tight neighbor clamping so starburst highlights stay blazing!
-    float glossFireflyScale = mix(1.0, 28.0, smoothstep(0.45, 0.10, centerRough));
+    // Clean SVGF 2.0 firefly rejection (eliminates 1-SPP GI fireflies while preserving genuine smooth metallic sun glints)
+    float glossFireflyScale = mix(1.0, 2.5, smoothstep(0.28, 0.06, centerRough));
     if (nCount >= 1.0 && lumCenter > 1e-4) {
         float nMean = nLumSum / nCount;
         float nVar  = max(0.0, nLum2Sum / nCount - nMean * nMean);
         float nStd  = sqrt(nVar);
-        float statCap     = (nMean + 3.0 * nStd + 0.85) * glossFireflyScale;
-        float neighborCap = min(nMaxLum * 1.85 + 0.65, max(2.2, nMean * 3.5 + 1.0)) * glossFireflyScale;
+        float statCap     = (nMean + 2.4 * nStd + 0.45) * glossFireflyScale;
+        float neighborCap = min(nMaxLum * 1.50 + 0.35, max(1.45, nMean * 2.6 + 0.65)) * glossFireflyScale;
         float fireflyCap  = max(statCap, neighborCap);
         if (lumCenter > fireflyCap) {
             centerIrr *= (fireflyCap / lumCenter);
@@ -183,24 +182,24 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         vec3  prevIrr   = histAccum / validW;
         float prevCount = countAccum / validW;
 
-        // SVGF 2.0 Tight Variance-Guided History Clamping on demodulated irradiance (stops texture swimming & motion blur)
-        float gamma   = isGlossy ? 0.95 : 1.15;
-        vec3 clipMin  = max(cMin * 0.90, m1 - gamma * stdDev);
-        vec3 clipMax  = min(cMax * 1.10, m1 + gamma * stdDev);
+        // SVGF 2.0 Variance-Guided History Clamping on demodulated irradiance
+        float gamma   = isGlossy ? 1.05 : 1.35;
+        vec3 clipMin  = max(cMin * 0.88, m1 - gamma * stdDev);
+        vec3 clipMax  = min(cMax * 1.12, m1 + gamma * stdDev);
         prevIrr       = clamp(prevIrr, clipMin, clipMax);
 
-        float maxHist = isGlossy ? 5.0 : 8.0;
+        float maxHist = isGlossy ? 6.0 : 16.0;
         localCount    = min(prevCount + 1.0, maxHist);
 
         float lumNew  = luminance(centerIrr);
         float lumOld  = luminance(prevIrr);
         float lumDiff = abs(lumNew - lumOld) / max(lumNew, max(lumOld, 0.08));
-        if (lumDiff > (isGlossy ? 0.22 : 0.35)) {
+        if (lumDiff > (isGlossy ? 0.28 : 0.40)) {
             localCount = max(1.0, localCount * 0.25);
         }
 
         float motionPx = length(motion * vec2(size));
-        float minAlpha = clamp((isGlossy ? 0.25 : 0.16) + motionPx * 0.08, 0.16, 0.65);
+        float minAlpha = clamp((isGlossy ? 0.18 : 0.075) + motionPx * 0.04, 0.075, 0.50);
         float alpha    = max(1.0 / localCount, minAlpha);
         temporalIrr    = mix(prevIrr, centerIrr, alpha);
     }
@@ -232,9 +231,9 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     vec3  centerAlbEnc   = centerAlbRough.rgb;
     vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
-    // Glossy/metallic pixels contain dominant albedo-independent Fresnel sky/world reflections: blend demod factor toward 1.0
-    float specDom        = clamp(1.0 - smoothstep(0.08, 0.44, centerRough), 0.0, 0.85);
-    vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.006)), vec3(1.0), specDom);
+    // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
+    float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
+    vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
 
     // Demodulate primary 1K KTX2 albedo so spatial A-Trous filter smooths ONLY lighting/GI, keeping 100% crisp texture detail
     vec3  centerIrr      = centerColor / demodCenterAlb;
@@ -248,14 +247,14 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float varSum    = centerVar * (h[2] * h[2]) * (h[2] * h[2]);
     float weightSum = (h[2] * h[2]);
 
-    float varDenom   = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + 0.012) * mix(0.08, 0.85, roughFactor);
+    float varDenom   = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + 0.020) * mix(0.22, 1.0, roughFactor);
     if (centerLum > 1.8) {
-        varDenom = min(varDenom, 0.25);
+        varDenom = min(varDenom, 0.28);
     }
-    float depthScale = max(0.04, push.phiDepth * float(push.stepSize) * (0.06 + centerDepth * 0.028));
-    // Strong normal edge stopping preserves POM height relief, normal map crevices, and specular reflections
-    float normPower  = mix(128.0, 48.0, roughFactor) / max(0.25, push.phiNormal * 2.2);
-    float albScale   = mix(0.012, 0.065, roughFactor);
+    float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.07 + centerDepth * 0.032));
+    // Balanced normal stopping removes 1-SPP GI noise smoothly while keeping crisp normal-map & reflection edges
+    float normPower  = mix(64.0, 22.0, roughFactor) / max(0.25, push.phiNormal * 2.8);
+    float albScale   = mix(0.022, 0.090, roughFactor);
 
     for (int dy = -2; dy <= 2; dy++) {
         for (int dx = -2; dx <= 2; dx++) {
@@ -295,8 +294,8 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             if (any(isnan(nColor)) || any(isinf(nColor))) continue;
 
             vec3  nLinAlb    = nAlbRough.rgb * nAlbRough.rgb;
-            float nSpecDom   = clamp(1.0 - smoothstep(0.08, 0.44, nAlbRough.a), 0.0, 0.85);
-            vec3  nDemod     = mix(max(nLinAlb, vec3(0.006)), vec3(1.0), nSpecDom);
+            float nSpecDom   = clamp(1.0 - smoothstep(0.06, 0.36, nAlbRough.a), 0.0, 0.85);
+            vec3  nDemod     = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
             vec3  nIrr       = nColor / nDemod;
             float nLum       = luminance(nIrr);
             float lumDiff    = abs(nLum - centerLum);

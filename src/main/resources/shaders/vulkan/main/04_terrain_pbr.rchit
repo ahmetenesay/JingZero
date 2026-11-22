@@ -256,93 +256,183 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
-// Materialize-Grade Continuous Relief Ray-March + 6-Step Binary Bisection using RHGSBM.r (Red = Height)
-// Exact triangle tangent basis + [0,1] clamp eliminates tile sliding; 24x64 = 1/1536 resolution eliminates 2D layer slicing.
+// Exact Amanatides-Woo 2D Grid DDA + Closed-Form Analytic Continuous Bilinear Patch Intersection
+// Evaluates RHGSBM.r (Red = Height) as a single continuous, watertight 256x256 3D displaced surface:
+// ZERO 2D layer slicing, ZERO porcupine comb-teeth, ZERO edge stretching.
+float fetchHeightGrid(ivec2 cell, ivec2 gridDim, int sliceIdx, int mipLvl) {
+    ivec2 w = ivec2(
+        ((cell.x % gridDim.x) + gridDim.x) % gridDim.x,
+        ((cell.y % gridDim.y) + gridDim.y) % gridDim.y
+    );
+    return texelFetch(BlockRHGSBMTextures, ivec3(w, sliceIdx), mipLvl).r;
+}
+
 vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, vec3 lightDirTS,
-                                   float lod, float distFade, out float outPomShadow, out float outHitDepth) {
-    outPomShadow = 1.0;
-    outHitDepth  = 0.0;
+                                   float lod, float distFade,
+                                   out float outPomShadow, out vec3 outPatchNormalTS, out bool outHitSteepWall) {
+    outPomShadow     = 1.0;
+    outPatchNormalTS = vec3(0.0, 0.0, 1.0);
+    outHitSteepWall  = false;
 
     float vz          = abs(viewDirTS.z);
-    float angleTaper  = smoothstep(0.10, 0.36, vz);
-    float heightDepth = 0.078 * distFade * angleTaper;
+    float angleTaper  = smoothstep(0.08, 0.32, vz);
+    float heightDepth = 0.044 * distFade * angleTaper;
     if (heightDepth <= 1e-4) {
         return uv;
     }
 
-    vec2 P = (viewDirTS.xy / max(vz, 0.30)) * heightDepth;
-    bool unitQuad = (uv.x >= -1e-3 && uv.x <= 1.001 && uv.y >= -1e-3 && uv.y <= 1.001);
-    float marchLod = min(lod, 1.25);
+    int sliceIdx  = int(round(physicsSlice));
+    int numLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
+    ivec3 dim0    = textureSize(BlockRHGSBMTextures, 0);
+    // Operate exact DDA on continuous 256x256 heightfield (3.9 mm texels: smooth, crisp, zero 1px BC7 spikes)
+    int ddaMip    = clamp(int(round(log2(max(float(dim0.x) / 256.0, 1.0)))), 0, numLevels - 1);
+    ivec2 gridDim = max(textureSize(BlockRHGSBMTextures, ddaMip).xy, ivec2(1));
 
-    const float H_ANCHOR = 0.90;
-    const int MARCH_STEPS = 24;
-    float dt = 1.0 / float(MARCH_STEPS);
+    // Auto-anchor top plane per block from mip 2x2 so blocks whose max RHGSBM.r < 1.0 (e.g. iron/bricks/bedrock) sit flush with cube face
+    int topMip   = max(0, numLevels - 2);
+    ivec2 topDim = max(textureSize(BlockRHGSBMTextures, topMip).xy, ivec2(1));
+    float hTop   = 0.45;
+    for (int ty = 0; ty < min(topDim.y, 2); ++ty) {
+        for (int tx = 0; tx < min(topDim.x, 2); ++tx) {
+            hTop = max(hTop, texelFetch(BlockRHGSBMTextures, ivec3(tx, ty, sliceIdx), topMip).r);
+        }
+    }
+    hTop = clamp(hTop + 0.16, 0.55, 1.0);
 
-    float tPrev = 0.0;
-    float dPrev = max(0.0, H_ANCHOR - textureLod(BlockRHGSBMTextures, vec3(uv, physicsSlice), marchLod).r);
-    float tCurr = 0.0;
-    float dCurr = dPrev;
+    // Tangent-space ray marching into the heightfield: z(t) = hTop * (1 - t), uv(t) = uv + dirUV * t
+    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.25));
+    vec2 p0    = uv * vec2(gridDim);
+    vec2 dp    = dirUV * vec2(gridDim);
 
-    for (int i = 1; i <= MARCH_STEPS; ++i) {
-        if (tCurr >= dCurr) {
+    ivec2 cell    = ivec2(floor(p0));
+    ivec2 stepDir = ivec2(dp.x >= 0.0 ? 1 : -1, dp.y >= 0.0 ? 1 : -1);
+    vec2 invDp    = vec2(
+        abs(dp.x) > 1e-6 ? (1.0 / abs(dp.x)) : 1e6,
+        abs(dp.y) > 1e-6 ? (1.0 / abs(dp.y)) : 1e6
+    );
+    float tMaxX = (dp.x >= 0.0 ? (float(cell.x + 1) - p0.x) : (p0.x - float(cell.x))) * invDp.x;
+    float tMaxY = (dp.y >= 0.0 ? (float(cell.y + 1) - p0.y) : (p0.y - float(cell.y))) * invDp.y;
+
+    float tEnter = 0.0;
+    float tHit   = 0.0;
+    float hitH   = hTop;
+    bool  found  = false;
+
+    const int MAX_DDA_STEPS = 56;
+    for (int iter = 0; iter < MAX_DDA_STEPS; ++iter) {
+        float tExit  = min(1.0, min(tMaxX, tMaxY));
+        float zEnter = hTop * (1.0 - tEnter);
+        float zExit  = hTop * (1.0 - tExit);
+
+        float h00 = fetchHeightGrid(cell,                 gridDim, sliceIdx, ddaMip);
+        float h10 = fetchHeightGrid(cell + ivec2(1, 0),   gridDim, sliceIdx, ddaMip);
+        float h01 = fetchHeightGrid(cell + ivec2(0, 1),   gridDim, sliceIdx, ddaMip);
+        float h11 = fetchHeightGrid(cell + ivec2(1, 1),   gridDim, sliceIdx, ddaMip);
+
+        float cellMaxH = max(max(h00, h10), max(h01, h11));
+        if (zExit <= cellMaxH + 1e-4) {
+            vec2 loc0 = (p0 + dp * tEnter) - vec2(cell);
+            vec2 loc1 = (p0 + dp * tExit)  - vec2(cell);
+            float u0 = loc0.x, v0 = loc0.y;
+            float du = loc1.x - u0, dv = loc1.y - v0;
+            float dz = zExit - zEnter;
+
+            float hA = h00;
+            float hB = h10 - h00;
+            float hC = h01 - h00;
+            float hD = h00 - h10 - h01 + h11;
+
+            float qA = hD * du * dv;
+            float qB = hB * du + hC * dv + hD * (u0 * dv + v0 * du) - dz;
+            float qC = hA + hB * u0 + hC * v0 + hD * u0 * v0 - zEnter;
+
+            float sHit = 0.0;
+            bool cellHit = false;
+            if (qC >= 0.0) {
+                sHit = 0.0;
+                cellHit = true;
+            } else if (abs(qA) < 1e-6) {
+                if (qB > 1e-6) {
+                    float s = -qC / qB;
+                    if (s >= 0.0 && s <= 1.0) {
+                        sHit = s;
+                        cellHit = true;
+                    }
+                }
+            } else {
+                float disc = qB * qB - 4.0 * qA * qC;
+                if (disc >= 0.0) {
+                    float sq = sqrt(disc);
+                    float inv2A = 0.5 / qA;
+                    float r1 = (-qB - sq) * inv2A;
+                    float r2 = (-qB + sq) * inv2A;
+                    float rMin = min(r1, r2);
+                    float rMax = max(r1, r2);
+                    if (rMin >= 0.0 && rMin <= 1.0) {
+                        sHit = rMin;
+                        cellHit = true;
+                    } else if (rMax >= 0.0 && rMax <= 1.0) {
+                        sHit = rMax;
+                        cellHit = true;
+                    }
+                }
+            }
+            // Watertight IVT safeguard if floating-point rounding straddles cell exit boundary
+            float fEnd = qA + qB + qC;
+            if (!cellHit && fEnd >= 0.0) {
+                sHit = clamp(-qC / max(fEnd - qC, 1e-5), 0.0, 1.0);
+                cellHit = true;
+            }
+
+            if (cellHit) {
+                tHit  = mix(tEnter, tExit, sHit);
+                hitH  = hTop * (1.0 - tHit);
+                float uH = clamp(u0 + du * sHit, 0.0, 1.0);
+                float vH = clamp(v0 + dv * sHit, 0.0, 1.0);
+                float slopeScale = (float(gridDim.x) * heightDepth) / max(hTop, 0.25);
+                float dHdu = (hB + hD * vH) * slopeScale;
+                float dHdv = (hC + hD * uH) * slopeScale;
+                outPatchNormalTS = normalize(vec3(-dHdu, -dHdv, 1.0));
+                outHitSteepWall  = (tHit > 0.01);
+                found = true;
+                break;
+            }
+        }
+
+        if (tExit >= 1.0 - 1e-5) {
+            tHit = 1.0;
+            hitH = 0.0;
             break;
         }
-        tPrev = tCurr;
-        dPrev = dCurr;
-        tCurr = float(i) * dt;
-        vec2 sampleUV = uv - P * tCurr;
-        if (unitQuad) {
-            sampleUV = clamp(sampleUV, vec2(0.001), vec2(0.999));
+        tEnter = tExit;
+        if (tMaxX < tMaxY) {
+            cell.x += stepDir.x;
+            tMaxX  += invDp.x;
+        } else {
+            cell.y += stepDir.y;
+            tMaxY  += invDp.y;
         }
-        dCurr = max(0.0, H_ANCHOR - textureLod(BlockRHGSBMTextures, vec3(sampleUV, physicsSlice), marchLod).r);
     }
 
-    // 6-stage Binary Bisection root refinement on continuous heightfield (converges to 1/1536 depth -> zero 2D steps!)
-    float tHit = tCurr;
-    if (tCurr >= dCurr) {
-        float lo = tPrev;
-        float hi = tCurr;
-        for (int b = 0; b < 6; ++b) {
-            float mid = 0.5 * (lo + hi);
-            vec2 midUV = uv - P * mid;
-            if (unitQuad) {
-                midUV = clamp(midUV, vec2(0.001), vec2(0.999));
-            }
-            float dMid = max(0.0, H_ANCHOR - textureLod(BlockRHGSBMTextures, vec3(midUV, physicsSlice), marchLod).r);
-            if (mid < dMid) {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        tHit = 0.5 * (lo + hi);
-    }
+    vec2 pomUV = uv + dirUV * (found ? tHit : tEnter);
 
-    vec2 pomUV = uv - P * tHit;
-    if (unitQuad) {
-        pomUV = clamp(pomUV, vec2(0.001), vec2(0.999));
-    }
-    outHitDepth = tHit * heightDepth;
-
-    // 6-Step Directional Horizon Self-Shadowing (gives deep 3D sun shadows inside brick mortar & rock crevices)
-    if (lightDirTS.z > 0.04 && tHit > 0.03) {
-        const int shadowSteps = 6;
-        vec2 lightRayUV = (lightDirTS.xy / max(lightDirTS.z, 0.24)) * heightDepth * tHit;
-        float maxOcc = 0.0;
+    // 14-Step Smooth Heightfield Horizon Self-Shadowing toward Sun (lightDirTS)
+    if (lightDirTS.z > 0.05 && hitH < hTop - 0.02) {
+        const int shadowSteps = 14;
+        vec2 sunUVSpan = (lightDirTS.xy / max(lightDirTS.z, 0.26)) * heightDepth * ((hTop - hitH) / max(hTop, 0.25));
+        float shadow = 1.0;
         for (int s = 1; s <= shadowSteps; ++s) {
             float fracS = float(s) / float(shadowSteps);
-            vec2  sUV   = pomUV + lightRayUV * fracS;
-            if (unitQuad) {
-                sUV = clamp(sUV, vec2(0.001), vec2(0.999));
-            }
-            float surfD = max(0.0, H_ANCHOR - textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), marchLod).r);
-            float rayD  = tHit * (1.0 - fracS);
-            float diff  = rayD - surfD;
-            if (diff > 0.01) {
-                maxOcc = max(maxOcc, smoothstep(0.0, 0.28, diff) * (1.0 - fracS * 0.45));
+            vec2 sUV    = pomUV + sunUVSpan * fracS;
+            float rayH  = mix(hitH, hTop, fracS);
+            float surfH = textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), float(ddaMip)).r;
+            float occ   = (surfH - rayH) / max(hTop, 0.25);
+            if (occ > 0.01) {
+                float penumbra = clamp(1.0 - (occ * 3.8) / max(fracS, 0.20), 0.30, 1.0);
+                shadow = min(shadow, penumbra);
             }
         }
-        outPomShadow = clamp(1.0 - maxOcc * 0.78 * distFade, 0.28, 1.0);
+        outPomShadow = mix(1.0, shadow, distFade);
     }
 
     return pomUV;
@@ -443,18 +533,19 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 ? float(sharedPhys)
                 : diffuseSlice;
 
-        // Continuous Single-Mesh Pull-Push Relief Displacement using RHGSBM.r (Red = Heightness)
+        // Exact Continuous Bilinear Heightfield DDA Displacement using RHGSBM.r (Red = Height)
         bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u);
-        if (canPom && (isPomEnabled() || (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u) && hitDist < 32.0) {
-            float pomDistFade   = 1.0 - smoothstep(18.0, 32.0, hitDist);
+        vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
+        bool hitPomWall = false;
+        if (canPom && (isPomEnabled() || (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u) && hitDist < 28.0) {
+            float pomDistFade   = 1.0 - smoothstep(16.0, 28.0, hitDist);
             vec3 viewDirTS      = vec3(dot(V, T), dot(V, B), dot(V, geomN));
             vec3 sunDirNorm     = normalize(camera.sunDirection.xyz);
             vec3 lightDirTS     = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
             float pomSelfShadow = 1.0;
-            float hitDepthWorld = 0.0;
-            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade, pomSelfShadow, hitDepthWorld);
-            mat.pomShadow       = pomSelfShadow;
-            mat.pomWorldOffset  = hitDepthWorld / max(NdotV, 0.20);
+            uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade,
+                                               pomSelfShadow, pomPatchNormalTS, hitPomWall);
+            mat.pomShadow = pomSelfShadow;
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad)
@@ -462,19 +553,24 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         mat.albedo = diffSample.rgb;
         mat.alpha  = diffSample.a;
 
-        // 2. Normal (_normal - Linear BC7, [0,1] -> [-1,1])
+        // 2. Normal (_normal - Linear BC7, DirectX +X/+Y convention matches triangle T/B; Whiteout blend with displaced patch)
         if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
             vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
-            vec2 nXY = (rawNormal.xy * 2.0 - 1.0) * 1.55;
-            float nZ = sqrt(max(0.04, 1.0 - clamp(dot(nXY, nXY), 0.0, 0.96)));
-            tangentNormal = normalize(vec3(nXY, nZ));
+            vec3 mapN = normalize(rawNormal * 2.0 - 1.0);
+            if (hitPomWall) {
+                // Clean Whiteout RNM fusion of authored 1K normal map and analytic 3D displaced bilinear wall normal
+                tangentNormal = normalize(vec3(mapN.xy + pomPatchNormalTS.xy * 0.55, max(0.15, mapN.z * pomPatchNormalTS.z)));
+            } else {
+                tangentNormal = mapN;
+            }
         } else {
-            tangentNormal = vec3(0.0, 0.0, 1.0);
+            tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
         }
 
-        // 3. AO (_ao - Linear BC7 .r; falls back to neutral 1.0 if block lacks _ao)
+        // 3. AO (_ao - Materialize AO averages 0.40..0.55 on peaks; smoothly normalize so crevices stay deep without crushing dark blocks)
         if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
-            mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.05, 1.0);
+            float rawAo = textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r;
+            mat.ao = clamp(smoothstep(0.08, 0.72, rawAo) * 0.72 + 0.28, 0.20, 1.0);
         } else {
             mat.ao = 1.0;
         }
@@ -490,38 +586,12 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
             vec3 rhgsbm = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             mat.height = rhgsbm.r;
-            float smoothness = clamp(rhgsbm.g, 0.0, 0.985);
-            // Non-linear perceptual smoothness -> roughness mapping so smooth/metallic pixels exhibit crisp PBR specular & reflections
-            float linRough = 1.0 - smoothness;
-            mat.roughness = clamp(linRough * linRough * 0.65 + linRough * 0.35, 0.025, 0.98);
-            mat.metalness = clamp(rhgsbm.b, 0.0, 1.0);
-
-            // Derive dual-scale Materialize-grade 3D relief & bevel normals from RHGSBM.r (Red = Height) fused with _normal
-            if (hitDist < 36.0) {
-                float gradLod = min(lod, 1.0);
-                float dimInv  = 1.0 / float(max(pbrDim.x, 256));
-                float hFine   = 1.25 * dimInv;
-                float hBevel  = 3.25 * dimInv;
-
-                float fR = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(hFine,  0.0), physicsSlice), gradLod).r;
-                float fL = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(hFine,  0.0), physicsSlice), gradLod).r;
-                float fD = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(0.0, hFine ), physicsSlice), gradLod).r;
-                float fU = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(0.0, hFine ), physicsSlice), gradLod).r;
-
-                float bR = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(hBevel, 0.0), physicsSlice), gradLod).r;
-                float bL = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(hBevel, 0.0), physicsSlice), gradLod).r;
-                float bD = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(0.0, hBevel), physicsSlice), gradLod).r;
-                float bU = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(0.0, hBevel), physicsSlice), gradLod).r;
-
-                float reliefFade = 1.0 - smoothstep(20.0, 36.0, hitDist);
-                vec2 fineGrad    = vec2(fL - fR, fU - fD) * 2.40;
-                vec2 bevelGrad   = vec2(bL - bR, bU - bD) * 1.95;
-                tangentNormal    = normalize(vec3(tangentNormal.xy + (fineGrad + bevelGrad) * reliefFade, max(0.18, tangentNormal.z)));
-            }
-
-            // Gentle groove cavity AO only in deep crevices (never darkens peaks/dark blocks)
-            float heightCavityAo = mix(0.68, 1.0, smoothstep(0.02, 0.36, mat.height));
-            mat.ao = clamp(mat.ao * heightCavityAo, 0.08, 1.0);
+            float smoothness = clamp(rhgsbm.g, 0.0, 0.96);
+            // Physical perceptual roughness = 1 - smoothness (squared once inside Cook-Torrance GGX alpha = roughness^2)
+            mat.roughness = clamp(1.0 - smoothness, 0.04, 0.98);
+            // Gate stray Materialize blue-channel values on dead-matte wood/stone/bricks (smoothness < 0.14) while preserving metals 100%
+            float metalGate = smoothstep(0.14, 0.36, smoothness);
+            mat.metalness = clamp(rhgsbm.b, 0.0, 1.0) * metalGate;
         } else {
             mat.height    = 0.5;
             mat.roughness = 0.7;
@@ -640,9 +710,7 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
     vec3  F_avg      = F0 + (1.0 - F0) * 0.047619;
     vec3  fms        = (F_avg * F_avg * E_ss) / max(vec3(1e-4), (1.0 - F_avg * (1.0 - E_ss)));
     vec3  energyComp = 1.0 + fms * (1.0 / E_ss - 1.0) * alpha;
-    // Direct solar glint gain on smooth/metallic facets so specular peaks trigger real optical starburst glare
-    float solarGlintGain = 1.0 + max(metalness * 4.5, smoothstep(0.45, 0.08, roughness) * 2.4);
-    specular *= energyComp * solarGlintGain;
+    specular *= energyComp;
 
     float fd90         = 0.5 + 2.0 * VdotH * VdotH * roughness;
     float lightScatter = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotL, 0.0, 1.0), 5.0);
@@ -802,15 +870,16 @@ void main() {
         }
         savedSunVis = shadowVisibility * mat.pomShadow;
         if (savedSunVis > 0.01) {
-            // Noon warm daylight -> sunrise/sunset fiery amber-crimson sunlight
-            vec3 noonSun   = vec3(2.55, 2.40, 2.15);
-            vec3 sunsetSun = vec3(2.75, 0.78, 0.24);
+            // Physically balanced direct solar irradiance (clean daylight contrast + natural metallic sun specular peaks)
+            vec3 noonSun   = vec3(3.35, 3.12, 2.75);
+            vec3 sunsetSun = vec3(3.55, 0.96, 0.28);
             vec3 sunColor  = mix(noonSun, sunsetSun, clamp(sunTwilight * 1.15, 0.0, 1.0))
                            * camera.sunDirection.w * sunElevationFade * shadowTint;
             vec3 pbrDirect = mat.isWater
                     ? evaluateWaterDirectBRDF(shadingN, V, L, mat.roughness, mat.waterTint)
                     : evaluateOmegaPBR(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge);
-            sunLight = pbrDirect * sunColor * savedSunVis * mix(0.62, 1.0, mat.ao);
+            // Physical PBR: direct sunlight uses real shadows + heightfield self-shadow, only mild cavity micro-AO
+            sunLight = pbrDirect * sunColor * savedSunVis * mix(0.84, 1.0, mat.ao);
         }
     }
 
@@ -829,11 +898,11 @@ void main() {
             }
         }
         if (moonVis > 0.01) {
-            vec3 moonColor = vec3(0.28, 0.38, 0.62) * moonElevation * moonTint;
+            vec3 moonColor = vec3(0.30, 0.40, 0.66) * moonElevation * moonTint;
             vec3 pbrMoon   = mat.isWater
                     ? evaluateWaterDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.waterTint)
                     : evaluateOmegaPBR(shadingN, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge);
-            moonLight = pbrMoon * moonColor * moonVis * mat.pomShadow * mix(0.62, 1.0, mat.ao);
+            moonLight = pbrMoon * moonColor * moonVis * mat.pomShadow * mix(0.84, 1.0, mat.ao);
         }
     }
 
@@ -846,26 +915,25 @@ void main() {
         skyLightNorm   = min(skyLightNorm, float((packedLight >> 8u) & 0xFFu) / 240.0);
     }
 
-    // Caves have skyLightNorm == 0 & blockLightNorm == 0 -> truly dark; Light Level 15 outdoors gets strong sky IBL + fill
-    float nightDim   = mix(0.14, 1.0, smoothstep(-0.20, 0.22, L.y));
+    // Energy-conserving skybox IBL: avoid double-counting specular reflections when primary RT reflection ray runs!
+    float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
     float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
-    float specBoost  = max(mat.metalness, 1.0 - mat.roughness);
-    float iblScale   = (push.enableGI != 0u) ? mix(0.76, 1.05, specBoost) : 1.32;
+    float iblScale   = (push.enableGI != 0u) ? 0.36 : 0.95;
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
         // Primary water reflection is traced directly in 01_primary_raygen.rgen when GI is enabled
         if (push.enableGI == 0u || prd.bounceIndex > 0u) {
             iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 0.0, 1.0)
-                     * max(0.55, camera.skyHorizon.w) * 1.05 * skyVisTerm;
+                     * max(0.42, camera.skyHorizon.w) * 0.95 * skyVisTerm;
         }
     } else {
         float glassIblAtten = (prd.transKind == 2u && push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.15 : 1.0;
-        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge, mat.ao)
-                 * max(0.60, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten * mix(0.72, 1.0, mat.pomShadow);
-        // Daylight atmospheric hemisphere bounce ensures dark-albedo blocks remain clear and readable at SkyLight 15
-        float nUpFill = 0.65 + 0.35 * max(0.0, shadingN.y);
-        vec3  skyTint = mix(vec3(0.70, 0.80, 0.96), pow(clamp(camera.skyHorizon.rgb, vec3(0.1), vec3(1.0)), vec3(2.2)), 0.35);
-        iblLight += mat.albedo * skyTint * (0.24 * nUpFill * skyVisTerm * mix(0.65, 1.0, mat.ao) * mix(0.75, 1.0, mat.pomShadow) * glassIblAtten);
+        // On smooth primary hits (roughness < 0.55), 01_primary_raygen.rgen traces real RT reflections; damp IBL spec to avoid double-counting
+        float iblRough = (push.enableGI != 0u && prd.bounceIndex == 0u && mat.roughness < 0.55)
+                ? mix(0.85, mat.roughness, smoothstep(0.35, 0.55, mat.roughness))
+                : mat.roughness;
+        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, iblRough, mat.metalness, mat.edge, mat.ao)
+                 * max(0.45, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten;
     }
 
     // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping

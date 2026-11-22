@@ -311,7 +311,7 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
     float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
 
-    vec3 panoramicSky = mix(nightColor * 0.90, dayColor * 0.72, dayFactor);
+    vec3 panoramicSky = mix(nightColor * 0.90, dayColor * 0.58, dayFactor);
 
     outTwilight = exp(-pow((sunDir.y - 0.025) / 0.145, 2.0));
     if (outTwilight > 0.002) {

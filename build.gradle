@@ -408,28 +408,122 @@ tasks.withType(JavaCompile).configureEach {
 }
 
 // ==============================================================================
-// SHADER COMPILATION & UBER SPIR-V LINKING AUTOMATION (DISABLED / JIT PHILOSOPHY)
+// AUTOMATIC INCREMENTAL GLSL -> SPIR-V SHADER COMPILATION
 // ==============================================================================
-// Precompiling monolithic SPIR-V binaries at build-time (AOT) defeats the purpose
-// of runtime hardware-specialized JIT compilation, where shaders are dynamically
-// generated, specialized (via Vulkan Specialization Constants), and compiled
-// on-demand to match target GPU architecture, wave sizes, and active features.
-//
-// Kept commented out as a legacy fallback reference.
-/*
-tasks.register('compileAndLinkUberSpirv') {
+tasks.register('compileShaders') {
     group = 'build'
-    description = 'Compiles all shader stages with glslc and links them into a single monolithic über SPIR-V binary before Java compilation.'
-    // ... AOT pipeline omitted ...
+    description = 'Incrementally compiles modified GLSL/HWRT/Compute shaders to SPIR-V (.spv), prints compiler output, cancels build on errors, cleans temp cache, and triggers System.gc().'
+
+    doLast {
+        def findTool = { String toolName ->
+            def sdkEnv = System.getenv('VULKAN_SDK')
+            if (sdkEnv) {
+                def f = new File(sdkEnv, "Bin/${toolName}.exe")
+                if (f.exists()) return f.absolutePath
+            }
+            def sdkRoot = new File('C:/VulkanSDK')
+            if (sdkRoot.exists() && sdkRoot.isDirectory()) {
+                def dirs = sdkRoot.listFiles()?.findAll { it.isDirectory() }?.sort { a, b -> b.name <=> a.name }
+                for (File d : (dirs ?: [])) {
+                    def f = new File(d, "Bin/${toolName}.exe")
+                    if (f.exists()) return f.absolutePath
+                }
+            }
+            return toolName
+        }
+
+        def glslcExe = findTool('glslc')
+        println "[JingZero-Shaders] Using glslc: ${glslcExe}"
+
+        def tempDir = layout.buildDirectory.dir('tmp/spirv_compile_cache').get().asFile
+        if (tempDir.exists()) {
+            tempDir.deleteDir()
+        }
+        tempDir.mkdirs()
+
+        try {
+            def shaderJobs = []
+
+            def rtAndCompTree = fileTree('src/main/resources/shaders/vulkan') {
+                include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
+                exclude '**/unified/**'
+            }
+            rtAndCompTree.each { File shaderFile ->
+                def spvTarget = new File(shaderFile.parentFile, shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.')) + '.spv')
+                def includeFiles = shaderFile.parentFile.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
+                shaderJobs << [src: shaderFile, dst: spvTarget, stage: null, includes: includeFiles]
+            }
+
+            def uiVert = file('src/main/resources/assets/jing_zero/shaders/basic_ui_vert.glsl')
+            if (uiVert.exists()) {
+                shaderJobs << [src: uiVert, dst: new File(uiVert.parentFile, 'basic_ui_vert.spv'), stage: 'vert', includes: []]
+            }
+            def uiFrag = file('src/main/resources/assets/jing_zero/shaders/basic_ui_frag.glsl')
+            if (uiFrag.exists()) {
+                shaderJobs << [src: uiFrag, dst: new File(uiFrag.parentFile, 'basic_ui_frag.spv'), stage: 'frag', includes: []]
+            }
+
+            int compiledCount = 0
+            int skippedCount = 0
+
+            shaderJobs.each { job ->
+                File src = job.src as File
+                File dst = job.dst as File
+                long latestInputMod = src.lastModified()
+                (job.includes as List<File>).each { File inc ->
+                    if (inc.lastModified() > latestInputMod) {
+                        latestInputMod = inc.lastModified()
+                    }
+                }
+
+                if (!dst.exists() || latestInputMod > dst.lastModified()) {
+                    def cmd = [glslcExe.toString(), '--target-env=vulkan1.3', '-O']
+                    if (job.stage != null) {
+                        cmd << "-fshader-stage=${job.stage}".toString()
+                    }
+                    if (!job.includes.isEmpty()) {
+                        cmd << '-I' << src.parentFile.absolutePath.toString()
+                    }
+                    cmd << '-c' << src.absolutePath.toString()
+                    cmd << '-o' << dst.absolutePath.toString()
+
+                    println "[JingZero-Shaders] Compiling: ${project.relativePath(src)} -> ${dst.name}"
+                    def proc = new ProcessBuilder(cmd as String[])
+                            .directory(src.parentFile)
+                            .redirectErrorStream(true)
+                            .start()
+                    String output = proc.inputStream.getText('UTF-8')
+                    int exitCode = proc.waitFor()
+
+                    if (output != null && !output.trim().isEmpty()) {
+                        println "[glslc output (${src.name})]:\n${output.trim()}"
+                    }
+                    if (exitCode != 0 || !dst.exists()) {
+                        throw new GradleException("[JingZero-Shaders] Shader compilation FAILED for ${src.name} (exitCode=${exitCode}):\n${output}")
+                    }
+                    compiledCount++
+                } else {
+                    skippedCount++
+                }
+            }
+
+            println "[JingZero-Shaders] Done: ${compiledCount} compiled, ${skippedCount} up-to-date."
+        } finally {
+            if (tempDir.exists()) {
+                tempDir.deleteDir()
+                println "[JingZero-Shaders] Cleaned up temporary SPIR-V cache."
+            }
+            System.gc()
+        }
+    }
 }
 
 tasks.named('compileJava').configure {
-    dependsOn 'compileAndLinkUberSpirv'
+    dependsOn 'compileShaders'
 }
 tasks.named('processResources').configure {
-    dependsOn 'compileAndLinkUberSpirv'
+    dependsOn 'compileShaders'
 }
-*/
 
 tasks.named('test').configure {
     enabled = false

@@ -171,8 +171,7 @@ vec3 tonemapHdrToAces(vec3 hdr) {
         -0.07367, -0.00605,  1.07602
     );
     vec3 v = ACESInputMat * hdr;
-    // Balanced dark-toe constant (0.088 vs 0.16) keeps rich highlights while preserving dark-block surface detail
-    return clamp(ACESOutputMat * ((v * (v + 0.036)) / (v * (0.983729 * v + 0.4329510) + 0.088)), 0.0, 1.0);
+    return clamp(ACESOutputMat * ((v * (v + 0.034)) / (v * (0.983729 * v + 0.4329510) + 0.125)), 0.0, 1.0);
 }
 
 void main() {
@@ -286,7 +285,7 @@ void main() {
 
         vec3 rawHdr = sampleHdrWithPostAA(safeUv, texel, uvMin, uvMax, push.colorModulator.a);
 
-        // Configurable HDR Optical Bloom + 4-Arm Diffraction Starburst Glare on intense metallic/specular/solar peaks
+        // Configurable HDR Optical Bloom + Continuous Bilinear 4-Arm Diffraction Starburst (ONLY on intense HDR > 3.2 glints)
         float bloomScale = clamp(push.colorModulator.b, 0.0, 2.0);
         vec3 hdr = rawHdr;
         if (bloomScale > 0.001) {
@@ -298,17 +297,17 @@ void main() {
             vec3 tapD = safeHdrTex(clamp(safeUv - d2, uvMin, uvMax));
             vec3 avgHalo = 0.25 * (tapA + tapB + tapC + tapD);
             float haloLum = dot(avgHalo, vec3(0.2126, 0.7152, 0.0722));
-            vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.35) / max(haloLum, 1e-4));
-            hdr += highlightGlow * (0.065 * bloomScale);
+            vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.45) / max(haloLum, 1e-4));
+            hdr += highlightGlow * (0.055 * bloomScale);
 
-            // 4-Arm Optical Diffraction Starburst (+ cross rotated slightly by 10 deg for cinematic camera flare)
+            // Continuous silky 4-arm diffraction starburst (dense 1.35px bilinear stepping = ZERO floating ghost dots!)
             const vec2 armDirA = vec2( 0.9848,  0.1736);
             const vec2 armDirB = vec2(-0.1736,  0.9848);
-            const float armRadii[6] = float[6](2.5, 6.0, 11.0, 18.0, 27.0, 38.0);
+            const float glareThresh = 3.2;
             vec3 starburst = vec3(0.0);
-            for (int r = 0; r < 6; ++r) {
-                float radPx   = armRadii[r];
-                float falloff = exp(-float(r) * 0.42) * 0.11;
+            for (int r = 1; r <= 12; ++r) {
+                float radPx   = float(r) * 1.45;
+                float falloff = exp(-float(r) * 0.26) * 0.042;
                 vec2 offA     = armDirA * (radPx * texel);
                 vec2 offB     = armDirB * (radPx * texel);
 
@@ -322,26 +321,26 @@ void main() {
                 float l3 = dot(s3, vec3(0.2126, 0.7152, 0.0722));
                 float l4 = dot(s4, vec3(0.2126, 0.7152, 0.0722));
 
-                vec3 g1 = s1 * (max(0.0, l1 - 2.15) / max(l1, 1e-4));
-                vec3 g2 = s2 * (max(0.0, l2 - 2.15) / max(l2, 1e-4));
-                vec3 g3 = s3 * (max(0.0, l3 - 2.15) / max(l3, 1e-4));
-                vec3 g4 = s4 * (max(0.0, l4 - 2.15) / max(l4, 1e-4));
+                vec3 g1 = s1 * (max(0.0, l1 - glareThresh) / max(l1, 1e-4));
+                vec3 g2 = s2 * (max(0.0, l2 - glareThresh) / max(l2, 1e-4));
+                vec3 g3 = s3 * (max(0.0, l3 - glareThresh) / max(l3, 1e-4));
+                vec3 g4 = s4 * (max(0.0, l4 - glareThresh) / max(l4, 1e-4));
 
                 starburst += (g1 + g2 + g3 + g4) * falloff;
             }
-            hdr += starburst * (0.65 * bloomScale);
+            hdr += starburst * (0.45 * bloomScale);
         }
-        hdr *= 1.24;
+        hdr *= 1.12;
 
         vec3 aces = tonemapHdrToAces(hdr);
 
         // Real 5-Tap AMD RCAS-style Contrast-Adaptive Sharpening
         float sharpness = clamp(push.colorModulator.r, 0.0, 1.0);
         if (sharpness > 0.01) {
-            vec3 nN = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0, -texel.y), uvMin, uvMax)) * 1.24);
-            vec3 nS = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0,  texel.y), uvMin, uvMax)) * 1.24);
-            vec3 nW = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(-texel.x, 0.0), uvMin, uvMax)) * 1.24);
-            vec3 nE = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2( texel.x, 0.0), uvMin, uvMax)) * 1.24);
+            vec3 nN = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0, -texel.y), uvMin, uvMax)) * 1.12);
+            vec3 nS = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0,  texel.y), uvMin, uvMax)) * 1.12);
+            vec3 nW = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(-texel.x, 0.0), uvMin, uvMax)) * 1.12);
+            vec3 nE = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2( texel.x, 0.0), uvMin, uvMax)) * 1.12);
             vec3 mn = min(aces, min(min(nN, nS), min(nW, nE)));
             vec3 mx = max(aces, max(max(nN, nS), max(nW, nE)));
             vec3 hitMin = min(mn, 1.0 - mx);
