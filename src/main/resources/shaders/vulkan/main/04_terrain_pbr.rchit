@@ -591,7 +591,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     // Apply Edge / Cavity map accentuation & per-vertex biome tint (grass/foliage/water)
     mat.albedo = clamp(mat.albedo * biomeTint * (1.0 + mat.edge * 0.06), vec3(0.0), vec3(1.0));
     if (!mat.isWater) {
-        mat.roughness = clamp(mat.roughness - mat.edge * 0.04, 0.04, 1.0);
+        mat.roughness = clamp(mat.roughness - mat.edge * 0.04, 0.025, 1.0);
         if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
             // Ice and stained glass keep crisp glossy reflections
             mat.roughness = min(mat.roughness, 0.06);
@@ -640,7 +640,9 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
     vec3  F_avg      = F0 + (1.0 - F0) * 0.047619;
     vec3  fms        = (F_avg * F_avg * E_ss) / max(vec3(1e-4), (1.0 - F_avg * (1.0 - E_ss)));
     vec3  energyComp = 1.0 + fms * (1.0 / E_ss - 1.0) * alpha;
-    specular *= energyComp;
+    // Direct solar glint gain on smooth/metallic facets so specular peaks trigger real optical starburst glare
+    float solarGlintGain = 1.0 + max(metalness * 4.5, smoothstep(0.45, 0.08, roughness) * 2.4);
+    specular *= energyComp * solarGlintGain;
 
     float fd90         = 0.5 + 2.0 * VdotH * VdotH * roughness;
     float lightScatter = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotL, 0.0, 1.0), 5.0);

@@ -286,7 +286,7 @@ void main() {
 
         vec3 rawHdr = sampleHdrWithPostAA(safeUv, texel, uvMin, uvMax, push.colorModulator.a);
 
-        // Configurable HDR optical highlight veil / bloom intensity
+        // Configurable HDR Optical Bloom + 4-Arm Diffraction Starburst Glare on intense metallic/specular/solar peaks
         float bloomScale = clamp(push.colorModulator.b, 0.0, 2.0);
         vec3 hdr = rawHdr;
         if (bloomScale > 0.001) {
@@ -299,7 +299,37 @@ void main() {
             vec3 avgHalo = 0.25 * (tapA + tapB + tapC + tapD);
             float haloLum = dot(avgHalo, vec3(0.2126, 0.7152, 0.0722));
             vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.35) / max(haloLum, 1e-4));
-            hdr += highlightGlow * (0.045 * bloomScale);
+            hdr += highlightGlow * (0.065 * bloomScale);
+
+            // 4-Arm Optical Diffraction Starburst (+ cross rotated slightly by 10 deg for cinematic camera flare)
+            const vec2 armDirA = vec2( 0.9848,  0.1736);
+            const vec2 armDirB = vec2(-0.1736,  0.9848);
+            const float armRadii[6] = float[6](2.5, 6.0, 11.0, 18.0, 27.0, 38.0);
+            vec3 starburst = vec3(0.0);
+            for (int r = 0; r < 6; ++r) {
+                float radPx   = armRadii[r];
+                float falloff = exp(-float(r) * 0.42) * 0.11;
+                vec2 offA     = armDirA * (radPx * texel);
+                vec2 offB     = armDirB * (radPx * texel);
+
+                vec3 s1 = safeHdrTex(clamp(safeUv + offA, uvMin, uvMax));
+                vec3 s2 = safeHdrTex(clamp(safeUv - offA, uvMin, uvMax));
+                vec3 s3 = safeHdrTex(clamp(safeUv + offB, uvMin, uvMax));
+                vec3 s4 = safeHdrTex(clamp(safeUv - offB, uvMin, uvMax));
+
+                float l1 = dot(s1, vec3(0.2126, 0.7152, 0.0722));
+                float l2 = dot(s2, vec3(0.2126, 0.7152, 0.0722));
+                float l3 = dot(s3, vec3(0.2126, 0.7152, 0.0722));
+                float l4 = dot(s4, vec3(0.2126, 0.7152, 0.0722));
+
+                vec3 g1 = s1 * (max(0.0, l1 - 2.15) / max(l1, 1e-4));
+                vec3 g2 = s2 * (max(0.0, l2 - 2.15) / max(l2, 1e-4));
+                vec3 g3 = s3 * (max(0.0, l3 - 2.15) / max(l3, 1e-4));
+                vec3 g4 = s4 * (max(0.0, l4 - 2.15) / max(l4, 1e-4));
+
+                starburst += (g1 + g2 + g3 + g4) * falloff;
+            }
+            hdr += starburst * (0.65 * bloomScale);
         }
         hdr *= 1.24;
 

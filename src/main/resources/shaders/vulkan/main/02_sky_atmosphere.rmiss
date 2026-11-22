@@ -83,15 +83,21 @@ void main() {
     vec3 rayDir = normalize(gl_WorldRayDirectionEXT);
     vec3 sunDir = normalize(camera.sunDirection.xyz);
 
-    // Explicit LOD: full 4K detail on primary sky rays, smooth pre-filtered sky on GI bounces
-    float skyLod = (prd.bounceIndex == 0u) ? 0.0 : 3.5;
+    bool isSpecReflection = (prd.transKind == 4u);
+    float skyLod = isSpecReflection ? clamp(prd.roughness * 4.5, 0.0, 2.5) : ((prd.bounceIndex == 0u) ? 0.0 : 3.5);
 
     float twilightFactor;
     vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);
 
     vec3 skyWithSun = panoramicSky;
-    if (prd.bounceIndex == 0u) {
-        skyWithSun += computeSolarFlare(rayDir, sunDir, twilightFactor);
+    if (prd.bounceIndex == 0u || isSpecReflection) {
+        vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
+        if (isSpecReflection) {
+            // Sharp reflected sun disc radiates blazing HDR energy into metallic & glossy reflections (triggers 4-arm starburst)
+            float sunBoost = mix(1.25, 4.2, smoothstep(0.994, 0.9996, dot(rayDir, sunDir)));
+            solar *= sunBoost;
+        }
+        skyWithSun += solar;
     } else {
         // Indirect GI bounces rely on NEE in rchit for direct sunlight; add only soft corona to avoid sun-disc fireflies
         float cosTheta = dot(rayDir, sunDir);
