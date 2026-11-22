@@ -43,6 +43,7 @@
     ],
     "client": [
         "TextureAtlasMixin",
+        "TextureAtlasSpriteMixin",
         "MemoryTrackerMixin",
         "GlUtilMixin",
         "GlDebugMixin",

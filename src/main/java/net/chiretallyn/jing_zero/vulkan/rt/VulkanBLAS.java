@@ -174,15 +174,13 @@ public final class VulkanBLAS {
                         int faceSlice = ktx2Entry.resolveFaceSlice(cx, cy, cz);
                         int sharedPhys = ktx2Entry.binding().sharedPhysicsSlice();
                         int pbrFlags = ktx2Entry.binding().pbrFlags();
-                        float du = Math.max(1e-6f, ktx2Entry.u1() - ktx2Entry.u0());
-                        float dv = Math.max(1e-6f, ktx2Entry.v1() - ktx2Entry.v0());
 
-                        remappedU[i0] = Math.max(0.0f, Math.min(1.0f, (u0 - ktx2Entry.u0()) / du));
-                        remappedV[i0] = Math.max(0.0f, Math.min(1.0f, (v0 - ktx2Entry.v0()) / dv));
-                        remappedU[i1] = Math.max(0.0f, Math.min(1.0f, (u1 - ktx2Entry.u0()) / du));
-                        remappedV[i1] = Math.max(0.0f, Math.min(1.0f, (v1 - ktx2Entry.v0()) / dv));
-                        remappedU[i2] = Math.max(0.0f, Math.min(1.0f, (u2 - ktx2Entry.u0()) / du));
-                        remappedV[i2] = Math.max(0.0f, Math.min(1.0f, (v2 - ktx2Entry.v0()) / dv));
+                        remappedU[i0] = ktx2Entry.normalizeU(u0);
+                        remappedV[i0] = ktx2Entry.normalizeV(v0);
+                        remappedU[i1] = ktx2Entry.normalizeU(u1);
+                        remappedV[i1] = ktx2Entry.normalizeV(v1);
+                        remappedU[i2] = ktx2Entry.normalizeU(u2);
+                        remappedV[i2] = ktx2Entry.normalizeV(v2);
 
                         vertFaceSlice[i0] = faceSlice; vertSharedPhys[i0] = sharedPhys; vertPbrFlags[i0] = pbrFlags;
                         vertFaceSlice[i1] = faceSlice; vertSharedPhys[i1] = sharedPhys; vertPbrFlags[i1] = pbrFlags;

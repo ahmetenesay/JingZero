@@ -704,12 +704,48 @@ public final class VulkanPbrMaterialManager {
                 return (nz >= 0.0f) ? binding.southSlice() : binding.northSlice();
             }
         }
+
+        public float normalizeU(float u) {
+            float du = u1 - u0;
+            if (du <= 1e-6f) return 0.0f;
+            if (u >= u0 - 1e-4f && u <= u1 + 1e-4f) {
+                return Math.max(0.0f, Math.min(1.0f, (u - u0) / du));
+            }
+            return Math.max(0.0f, Math.min(1.0f, u));
+        }
+
+        public float normalizeV(float v) {
+            float dv = v1 - v0;
+            if (dv <= 1e-6f) return 0.0f;
+            if (v >= v0 - 1e-4f && v <= v1 + 1e-4f) {
+                return Math.max(0.0f, Math.min(1.0f, (v - v0) / dv));
+            }
+            return Math.max(0.0f, Math.min(1.0f, v));
+        }
     }
 
+    private static final int ATLAS_UV_GRID_RES = 128;
     private final java.util.List<AtlasSpriteKtx2Entry> blockAtlasSprites = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile AtlasSpriteKtx2Entry[] atlasUvGrid = new AtlasSpriteKtx2Entry[ATLAS_UV_GRID_RES * ATLAS_UV_GRID_RES];
 
     public void clearBlockAtlasSprites() {
         blockAtlasSprites.clear();
+        atlasUvGrid = new AtlasSpriteKtx2Entry[ATLAS_UV_GRID_RES * ATLAS_UV_GRID_RES];
+    }
+
+    private void indexSpriteInUvGrid(AtlasSpriteKtx2Entry entry) {
+        if (entry == null) return;
+        AtlasSpriteKtx2Entry[] grid = this.atlasUvGrid;
+        int minGx = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) Math.floor(entry.u0() * ATLAS_UV_GRID_RES)));
+        int maxGx = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) Math.floor(Math.max(entry.u0(), entry.u1() - 1e-6f) * ATLAS_UV_GRID_RES)));
+        int minGy = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) Math.floor(entry.v0() * ATLAS_UV_GRID_RES)));
+        int maxGy = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) Math.floor(Math.max(entry.v0(), entry.v1() - 1e-6f) * ATLAS_UV_GRID_RES)));
+        for (int gy = minGy; gy <= maxGy; gy++) {
+            int rowOff = gy * ATLAS_UV_GRID_RES;
+            for (int gx = minGx; gx <= maxGx; gx++) {
+                grid[rowOff + gx] = entry;
+            }
+        }
     }
 
     private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
@@ -730,7 +766,11 @@ public final class VulkanPbrMaterialManager {
      * Minesharp per-block KTX2 directory &amp; 6-face suffix entry.
      */
     public boolean registerBlockAtlasSprite(String namespace, String rawPath, float u0, float u1, float v0, float v1) {
-        if (rawPath == null || rawPath.isEmpty()) return false;
+        return registerBlockAtlasSpriteEntry(namespace, rawPath, u0, u1, v0, v1) != null;
+    }
+
+    public AtlasSpriteKtx2Entry registerBlockAtlasSpriteEntry(String namespace, String rawPath, float u0, float u1, float v0, float v1) {
+        if (rawPath == null || rawPath.isEmpty()) return null;
         String clean = rawPath.toLowerCase(Locale.ROOT);
         if (clean.startsWith("block/")) {
             clean = clean.substring("block/".length());
@@ -743,9 +783,11 @@ public final class VulkanPbrMaterialManager {
         if ("grass_block_side_overlay".equals(clean)) {
             PbrMaterialBinding grassBinding = lookupRegistered5ChMaterial("grass_block");
             if (grassBinding != null) {
-                blockAtlasSprites.add(new AtlasSpriteKtx2Entry(
-                        u0, u1, v0, v1, grassBinding, FaceOrientationSuffix.SIDE, true));
-                return true;
+                AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(
+                        u0, u1, v0, v1, grassBinding, FaceOrientationSuffix.SIDE, true);
+                blockAtlasSprites.add(entry);
+                indexSpriteInUvGrid(entry);
+                return entry;
             }
         }
 
@@ -771,24 +813,39 @@ public final class VulkanPbrMaterialManager {
         }
 
         if (binding != null && binding.has5ChannelArray()) {
-            blockAtlasSprites.add(new AtlasSpriteKtx2Entry(u0, u1, v0, v1, binding, faceHint, false));
-            return true;
+            AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, binding, faceHint, false);
+            blockAtlasSprites.add(entry);
+            indexSpriteInUvGrid(entry);
+            return entry;
         }
 
         if (EXTINGUISH_ALL_VANILLA_BLOCK_TEXTURES) {
             PbrMaterialBinding neutralOnly = new PbrMaterialBinding(
                     "minecraft:" + clean, 0, PBR_FLAG_HAS_5CH_ARRAY, 0.30f, 0.0f);
-            blockAtlasSprites.add(new AtlasSpriteKtx2Entry(u0, u1, v0, v1, neutralOnly, FaceOrientationSuffix.ALL, false));
-            return true;
+            AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, neutralOnly, FaceOrientationSuffix.ALL, false);
+            blockAtlasSprites.add(entry);
+            indexSpriteInUvGrid(entry);
+            return entry;
         }
-        return false;
+        return null;
     }
 
     /**
-     * Resolves a chunk triangle's centroid atlas UV {@code (uMid, vMid)} to its Minesharp KTX2
-     * {@link AtlasSpriteKtx2Entry} (or {@code null} in Option B if the block is not yet materialized).
+     * Resolves any atlas UV point {@code (uMid, vMid)} (including full block faces, sub-block slabs/stairs/panes,
+     * and breaking particles {@code TerrainParticle}) in O(1) via the 128x128 spatial UV grid, falling back
+     * to exact bounds scan if on a cell boundary.
      */
     public AtlasSpriteKtx2Entry resolveAtlasTriangleMaterial(float uMid, float vMid) {
+        if (uMid >= 0.0f && uMid <= 1.0f && vMid >= 0.0f && vMid <= 1.0f) {
+            int gx = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) (uMid * ATLAS_UV_GRID_RES)));
+            int gy = Math.max(0, Math.min(ATLAS_UV_GRID_RES - 1, (int) (vMid * ATLAS_UV_GRID_RES)));
+            AtlasSpriteKtx2Entry fast = atlasUvGrid[gy * ATLAS_UV_GRID_RES + gx];
+            if (fast != null
+                    && uMid >= fast.u0() - 1e-5f && uMid <= fast.u1() + 1e-5f
+                    && vMid >= fast.v0() - 1e-5f && vMid <= fast.v1() + 1e-5f) {
+                return fast;
+            }
+        }
         for (AtlasSpriteKtx2Entry entry : blockAtlasSprites) {
             if (uMid >= entry.u0() - 1e-5f && uMid <= entry.u1() + 1e-5f
                     && vMid >= entry.v0() - 1e-5f && vMid <= entry.v1() + 1e-5f) {

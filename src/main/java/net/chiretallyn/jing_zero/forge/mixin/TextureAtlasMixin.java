@@ -50,13 +50,26 @@ public abstract class TextureAtlasMixin {
                 TextureAtlasSprite sprite = entry.getValue();
                 if (spriteId == null || sprite == null) continue;
                 totalSprites++;
-                if (mgr.registerBlockAtlasSprite(
+                float rawU0 = (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc)
+                        ? acc.jingZero$getRawAtlasU0() : sprite.getU0();
+                float rawU1 = (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc)
+                        ? acc.jingZero$getRawAtlasU1() : sprite.getU1();
+                float rawV0 = (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc)
+                        ? acc.jingZero$getRawAtlasV0() : sprite.getV0();
+                float rawV1 = (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc)
+                        ? acc.jingZero$getRawAtlasV1() : sprite.getV1();
+
+                VulkanPbrMaterialManager.AtlasSpriteKtx2Entry ktx2Entry = mgr.registerBlockAtlasSpriteEntry(
                         spriteId.getNamespace(),
                         spriteId.getPath(),
-                        sprite.getU0(),
-                        sprite.getU1(),
-                        sprite.getV0(),
-                        sprite.getV1())) {
+                        rawU0,
+                        rawU1,
+                        rawV0,
+                        rawV1);
+                if (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc) {
+                    acc.jingZero$bindKtx2Entry(ktx2Entry);
+                }
+                if (ktx2Entry != null) {
                     linkedCount++;
                 }
             }
