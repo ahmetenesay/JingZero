@@ -363,6 +363,12 @@ public final class VulkanPbrMaterialManager {
         bindAlias("redstone_lamp_off", "minecraft:redstone_lamp");
         bindAlias("chiseled_copper_block", "minecraft:chiseled_copper");
         bindAlias("chiseled_stone", "minecraft:chiseled_stone_bricks");
+        bindAlias("bamboo_tiles", "minecraft:bamboo_mosaic");
+        bindAlias("blackstone_bricks", "minecraft:polished_blackstone_bricks");
+        bindAlias("mangrove_rooted_mud", "minecraft:muddy_mangrove_roots");
+        bindAlias("purpur_bricks", "minecraft:purpur_block");
+        bindAlias("polished_deepslate_tiles", "minecraft:deepslate_tiles");
+        bindAlias("smooth_deepslate_bricks", "minecraft:cracked_deepslate_bricks");
 
         // Folder names that carry a face suffix
         bindAlias("bamboo_block_side", "minecraft:bamboo_block");
@@ -733,12 +739,23 @@ public final class VulkanPbrMaterialManager {
                 if (sharedPhysicsPrefix != null && prefixChannelFlags.containsKey(sharedPhysicsPrefix)) {
                     int sharedSlice = allocateSliceForFace(folderName + "/" + sharedPhysicsPrefix);
                     int sharedFlags = prefixChannelFlags.getOrDefault(sharedPhysicsPrefix, PBR_FLAGS_FULL_5CH);
+                    if ("glass_pane".equals(sharedPhysicsPrefix)) {
+                        Map<FaceOrientationSuffix, Integer> clearGlassMap = Map.of(FaceOrientationSuffix.ALL, sharedSlice);
+                        registerDirectionalBlockMaterial("glass_pane", clearGlassMap, sharedSlice, sharedFlags, true);
+                        registerDirectionalBlockMaterial("glass", clearGlassMap, sharedSlice, sharedFlags, true);
+                        registeredCount += 2;
+                    }
                     for (String colorPrefix : prefixChannelFlags.keySet()) {
                         if (colorPrefix.equals(sharedPhysicsPrefix)) continue;
                         int colorSlice = allocateSliceForFace(folderName + "/" + colorPrefix);
                         Map<FaceOrientationSuffix, Integer> singleMap = Map.of(FaceOrientationSuffix.ALL, colorSlice);
                         registerDirectionalBlockMaterial(colorPrefix, singleMap, sharedSlice, sharedFlags, true);
                         registeredCount++;
+                        if (colorPrefix.endsWith("_glass_pane")) {
+                            String fullGlassKey = colorPrefix.substring(0, colorPrefix.length() - "_pane".length());
+                            registerDirectionalBlockMaterial(fullGlassKey, singleMap, sharedSlice, sharedFlags, true);
+                            registeredCount++;
+                        }
                     }
                 } else {
                     // Group prefixes by baseBlockName + FaceOrientationSuffix
