@@ -72,15 +72,19 @@ public final class JingZeroShaderSources {
             return cached;
         }
         try (InputStream in = JingZeroShaderSources.class.getResourceAsStream(normalized)) {
-            if (in == null) {
-                return null;
+            if (in != null) {
+                String loaded = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                IN_MEMORY_GLSL_CACHE.put(normalized, loaded);
+                return loaded;
             }
-            String loaded = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (Throwable ignored) {}
+        byte[] devBytes = ShadercCompiler.readDevWorkspaceFileBytes(normalized);
+        if (devBytes != null && devBytes.length > 0) {
+            String loaded = new String(devBytes, StandardCharsets.UTF_8);
             IN_MEMORY_GLSL_CACHE.put(normalized, loaded);
             return loaded;
-        } catch (Throwable ignored) {
-            return null;
         }
+        return null;
     }
 
     /**

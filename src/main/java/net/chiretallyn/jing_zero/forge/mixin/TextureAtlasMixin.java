@@ -41,6 +41,8 @@ public abstract class TextureAtlasMixin {
             if (location == null || !TextureAtlas.LOCATION_BLOCKS.equals(location) || texturesByName == null) {
                 return;
             }
+            int atlasTexId = ((net.minecraft.client.renderer.texture.AbstractTexture) (Object) this).getId();
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().setBlockAtlasTextureId(atlasTexId);
             VulkanPbrMaterialManager mgr = VulkanPbrMaterialManager.getInstance();
             mgr.clearBlockAtlasSprites();
             int linkedCount = 0;

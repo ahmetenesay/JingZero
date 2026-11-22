@@ -392,7 +392,7 @@ public final class VulkanDrawBridge {
             finalIndexCount = vertexCount;
         }
 
-        // 3. Record Batch
+        // 3. Record Batch (with automatic 1K KTX2 slice routing for block-atlas quads like TerrainParticle breaking chips!)
         int effectiveTexId = 0;
         if (uvOffset >= 0) {
             effectiveTexId = textureId;
@@ -405,7 +405,82 @@ public final class VulkanDrawBridge {
                 effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
             }
         }
-        recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
+
+        int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
+        boolean isBlockAtlasQuads = (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
+                && uvOffset >= 0 && (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS)
+                && vertexCount >= 4 && (vertexCount % 4) == 0);
+
+        if (isBlockAtlasQuads) {
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager pbrMgr =
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+            int quadCount = vertexCount / 4;
+            int runTexId = -1;
+            int runFirstIndex = batchFirstIndex;
+            int runIndexCount = 0;
+
+            for (int q = 0; q < quadCount; q++) {
+                long qVertBase = (currentVertexOffset + (long) q * 4L) * 36L;
+                float u0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 28L);
+                float v0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 32L);
+                float u1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 28L);
+                float v1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 32L);
+                float u2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 28L);
+                float v2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 32L);
+                float u3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 28L);
+                float v3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 32L);
+
+                float uMid = 0.25f * (u0 + u1 + u2 + u3);
+                float vMid = 0.25f * (v0 + v1 + v2 + v3);
+
+                int quadTexId = effectiveTexId;
+                var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
+                if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
+                    int slice = ktx2Entry.resolveFaceSlice(0.0f, 1.0f, 0.0f);
+                    int ktx2TexId = pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice);
+                    if (ktx2TexId > 0) {
+                        quadTexId = ktx2TexId;
+                        boolean preColoredFoliage = (ktx2Entry.binding().pbrFlags()
+                                & net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0;
+                        for (int k = 0; k < 4; k++) {
+                            long vOff = qVertBase + (long) k * 36L;
+                            float origU = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 28L);
+                            float origV = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 32L);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, ktx2Entry.normalizeU(origU));
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, ktx2Entry.normalizeV(origV));
+                            if (preColoredFoliage) {
+                                // Minesharp KTX2 grass/leaves carry authored color; keep light brightness without double-green tint
+                                float cr = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 12L);
+                                float cg = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 16L);
+                                float cb = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 20L);
+                                float shade = Math.max(cr, Math.max(cg, cb));
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 12L, shade);
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 16L, shade);
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 20L, shade);
+                            }
+                        }
+                    }
+                }
+
+                if (runTexId == -1) {
+                    runTexId = quadTexId;
+                    runFirstIndex = batchFirstIndex + q * 6;
+                    runIndexCount = 6;
+                } else if (quadTexId == runTexId) {
+                    runIndexCount += 6;
+                } else {
+                    recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+                    runTexId = quadTexId;
+                    runFirstIndex = batchFirstIndex + q * 6;
+                    runIndexCount = 6;
+                }
+            }
+            if (runIndexCount > 0) {
+                recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+            }
+        } else {
+            recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
+        }
 
         currentVertexOffset += vertexCount;
         currentIndexOffset += finalIndexCount;

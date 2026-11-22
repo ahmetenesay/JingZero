@@ -300,6 +300,8 @@ public final class VulkanPbrMaterialManager {
     private final MemorySegment[] pbrImageViews = new MemorySegment[5];
     private final MemorySegment[] pbrImageMemories = new MemorySegment[5];
     private final boolean[] pbrImagesAllocated = new boolean[5];
+    private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
+    private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
 
     private volatile boolean initialized = false;
 
@@ -310,6 +312,7 @@ public final class VulkanPbrMaterialManager {
             pbrImageMemories[i] = MemorySegment.NULL;
             pbrImagesAllocated[i] = false;
         }
+        java.util.Arrays.fill(slice2dDiffuseViews, MemorySegment.NULL);
         this.neutralFallbackSliceData = Arena.global().allocate(20L, 4L);
         for (PbrChannelRole role : PbrChannelRole.values()) {
             long offset = (long) role.bindingIndex() * 4L;
@@ -320,6 +323,57 @@ public final class VulkanPbrMaterialManager {
         }
         registerCatalogAliasTable();
         registerDefaultFallbackMaterials();
+    }
+
+    /**
+     * Returns (lazily creating with zero VRAM duplication) a 2D {@code VkImageView} texture ID
+     * pointing directly at layer {@code slice} of the 1K BC7_SRGB {@code BlockTextures} array.
+     * Used by {@code VulkanDrawBridge} to render {@code TerrainParticle} block-breaking chips with 1K KTX2 textures.
+     */
+    public int getOrCreate2dDiffuseSliceTextureId(int slice) {
+        if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return 0;
+        int cached = slice2dDiffuseTexIds[slice];
+        if (cached != 0) return cached;
+        synchronized (this) {
+            cached = slice2dDiffuseTexIds[slice];
+            if (cached != 0) return cached;
+            MemorySegment diffuseImg = pbrImages[PbrChannelRole.DIFFUSE.bindingIndex()];
+            if (device.equals(MemorySegment.NULL) || diffuseImg == null || diffuseImg.equals(MemorySegment.NULL)) {
+                return 0;
+            }
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment viewInfo = VkImageViewCreateInfo.allocate(arena);
+                VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+                VkImageViewCreateInfo.pNext(viewInfo, MemorySegment.NULL);
+                VkImageViewCreateInfo.flags(viewInfo, 0);
+                VkImageViewCreateInfo.image(viewInfo, diffuseImg);
+                VkImageViewCreateInfo.viewType(viewInfo, Vulkan.VK_IMAGE_VIEW_TYPE_2D());
+                VkImageViewCreateInfo.format(viewInfo, PbrChannelRole.DIFFUSE.targetVkFormat());
+                MemorySegment range = VkImageViewCreateInfo.subresourceRange(viewInfo);
+                VkImageSubresourceRange.aspectMask(range, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+                VkImageSubresourceRange.baseMipLevel(range, 0);
+                VkImageSubresourceRange.levelCount(range, DEFAULT_PBR_MIP_LEVELS);
+                VkImageSubresourceRange.baseArrayLayer(range, slice);
+                VkImageSubresourceRange.layerCount(range, 1);
+
+                MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
+                int res = Vulkan.vkCreateImageView(device, viewInfo, TbbVulkanCallbacks.callbacksSegment(), pView);
+                if (res != Vulkan.VK_SUCCESS()) {
+                    return 0;
+                }
+                MemorySegment view2d = MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0));
+                int texId = VulkanTextureManager.getInstance().bindKtx2DiffuseSlice(slice, view2d, pbrSampler);
+                if (texId > 0) {
+                    slice2dDiffuseViews[slice] = view2d;
+                    slice2dDiffuseTexIds[slice] = texId;
+                    return texId;
+                }
+                Vulkan.vkDestroyImageView(device, view2d, TbbVulkanCallbacks.callbacksSegment());
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanPbrMaterialManager] Failed creating 2D KTX2 slice view {}: {}", slice, t.getMessage());
+            }
+            return 0;
+        }
     }
 
     /**
@@ -631,8 +685,7 @@ public final class VulkanPbrMaterialManager {
         if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {
             flags |= PBR_FLAG_TRANSLUCENT;
         }
-        if (canonicalKey.contains("glowstone") || canonicalKey.contains("shroomlight")
-                || canonicalKey.contains("magma") || canonicalKey.contains("redstone_lamp_on")) {
+        if (isEmissiveBlockName(canonicalKey)) {
             flags |= PBR_FLAG_EMISSIVE;
         }
 
@@ -748,6 +801,48 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
+    /**
+     * Identifies all Minecraft emissive blocks (both KTX2 5-channel and vanilla atlas sprites)
+     * so the shader can run diffuse-brightness HDR masking & emissive light propagation on them.
+     */
+    public static boolean isEmissiveBlockName(String key) {
+        if (key == null || key.isEmpty()) return false;
+        String k = key.toLowerCase(Locale.ROOT);
+        if (k.startsWith("minecraft:")) k = k.substring("minecraft:".length());
+        if (k.contains("redstone_lamp_off") || k.contains("redstone_torch_off") || k.endsWith("_off") || k.contains("unlit")) {
+            return false;
+        }
+        return k.contains("glowstone")
+                || k.contains("shroomlight")
+                || k.contains("magma")
+                || k.contains("redstone_lamp_on")
+                || k.contains("sea_lantern")
+                || k.contains("lantern")
+                || k.contains("torch")
+                || k.contains("lava")
+                || k.contains("jack_o_lantern")
+                || k.contains("beacon")
+                || k.contains("froglight")
+                || k.contains("end_rod")
+                || k.contains("crying_obsidian")
+                || (k.contains("respawn_anchor") && !k.contains("side0") && !k.contains("bottom"))
+                || k.contains("campfire_fire")
+                || k.contains("campfire_log_lit")
+                || k.startsWith("fire_")
+                || k.startsWith("soul_fire_")
+                || k.contains("furnace_front_on")
+                || k.contains("smoker_front_on")
+                || k.contains("sculk_catalyst")
+                || k.contains("sculk_sensor_tendril_active")
+                || k.contains("amethyst_cluster")
+                || k.contains("glow_lichen")
+                || k.contains("nether_portal")
+                || k.contains("end_portal")
+                || k.contains("conduit")
+                || k.contains("candle_lit")
+                || k.contains("copper_bulb_lit");
+    }
+
     private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
         if (name == null || name.isEmpty()) return null;
         String lower = name.toLowerCase(Locale.ROOT);
@@ -820,9 +915,20 @@ public final class VulkanPbrMaterialManager {
         }
 
         if (EXTINGUISH_ALL_VANILLA_BLOCK_TEXTURES) {
+            int flags = PBR_FLAG_HAS_5CH_ARRAY | (isEmissiveBlockName(clean) ? PBR_FLAG_EMISSIVE : 0);
             PbrMaterialBinding neutralOnly = new PbrMaterialBinding(
-                    "minecraft:" + clean, 0, PBR_FLAG_HAS_5CH_ARRAY, 0.30f, 0.0f);
+                    "minecraft:" + clean, 0, flags, 0.30f, 0.0f);
             AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, neutralOnly, FaceOrientationSuffix.ALL, false);
+            blockAtlasSprites.add(entry);
+            indexSpriteInUvGrid(entry);
+            return entry;
+        }
+
+        // Preserve vanilla atlas UVs while still tagging vanilla emissive blocks (lava, sea_lantern, torch, lantern, froglight, etc.)
+        if (isEmissiveBlockName(clean)) {
+            PbrMaterialBinding emissiveVanilla = new PbrMaterialBinding(
+                    "minecraft:" + clean, 0, PBR_FLAG_EMISSIVE, 0.25f, 0.0f);
+            AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, emissiveVanilla, FaceOrientationSuffix.ALL, false);
             blockAtlasSprites.add(entry);
             indexSpriteInUvGrid(entry);
             return entry;
@@ -1774,6 +1880,13 @@ public final class VulkanPbrMaterialManager {
             if (!pbrSampler.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroySampler(device, pbrSampler, vkAlloc);
                 pbrSampler = MemorySegment.NULL;
+            }
+            for (int s = 0; s < MAX_PBR_ARRAY_SLICES; s++) {
+                if (slice2dDiffuseViews[s] != null && !slice2dDiffuseViews[s].equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroyImageView(device, slice2dDiffuseViews[s], vkAlloc);
+                    slice2dDiffuseViews[s] = MemorySegment.NULL;
+                }
+                slice2dDiffuseTexIds[s] = 0;
             }
             for (int i = 0; i < 5; i++) {
                 if (!pbrImageViews[i].equals(MemorySegment.NULL)) {

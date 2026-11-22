@@ -308,11 +308,24 @@ public final class VulkanTextureManager {
     }
 
     public int resolveShaderMode(int textureId) {
+        if (textureId >= KTX2_SLICE_TEX_BASE_ID) {
+            return 4; // 1K KTX2 BC7_SRGB slice (linear -> IEC sRGB transfer for crisp breaking particles & 2D quads)
+        }
         if (textureId > 0) {
             if (textureId == this.sunTextureId) return 1;  // Solar disc + corona rays
             if (textureId == this.moonTextureId) return 2; // Lunar phase + silver aureole
         }
         return 0;
+    }
+
+    public void setBlockAtlasTextureId(int textureId) {
+        if (textureId > 0) {
+            this.blockAtlasTextureId = textureId;
+        }
+    }
+
+    public int getBlockAtlasTextureId() {
+        return this.blockAtlasTextureId;
     }
 
     public void bindTexture(int textureId) {
@@ -675,14 +688,36 @@ public final class VulkanTextureManager {
     }
 
     public boolean hasTexture(int textureId) {
-        return textureId > 0 && textures.containsKey(textureId);
+        return textureId > 0 && (textures.containsKey(textureId) || ktx2SliceDescriptorSets.containsKey(textureId));
     }
 
     public static final int RT_COMPOSITE_TEX_ID = 4095;
     public static final int MOON_CUSTOM_TEX_ID = 4094;
     public static final int SKIA_2D_OVERLAY_TEX_ID = 4093;
+    public static final int KTX2_SLICE_TEX_BASE_ID = 100_000;
+    private volatile int blockAtlasTextureId = -1;
+    private final Map<Integer, MemorySegment> ktx2SliceDescriptorSets = new ConcurrentHashMap<>();
     private volatile MemorySegment rtCompositeDescriptorSet = MemorySegment.NULL;
     private volatile MemorySegment moonCustomDescriptorSet = MemorySegment.NULL;
+
+    /**
+     * Binds a zero-copy 2D layer VkImageView from the 1K KTX2 BlockTextures array so breaking particles
+     * ({@code TerrainParticle}) and 2D block quads render directly with 1024x1024 KTX2 textures.
+     */
+    public synchronized int bindKtx2DiffuseSlice(int slice, MemorySegment imageView, MemorySegment sampler) {
+        if (slice <= 0 || imageView == null || imageView.equals(MemorySegment.NULL)) return 0;
+        int texId = KTX2_SLICE_TEX_BASE_ID + slice;
+        MemorySegment existing = ktx2SliceDescriptorSets.get(texId);
+        if (existing != null && !existing.equals(MemorySegment.NULL)) {
+            return texId;
+        }
+        MemorySegment created = bindExternalImageDescriptor(MemorySegment.NULL, imageView, sampler);
+        if (created != null && !created.equals(MemorySegment.NULL)) {
+            ktx2SliceDescriptorSets.put(texId, created);
+            return texId;
+        }
+        return 0;
+    }
 
     public synchronized void bindRtCompositeView(MemorySegment imageView, MemorySegment sampler) {
         MemorySegment updated = bindExternalImageDescriptor(rtCompositeDescriptorSet, imageView, sampler);
@@ -878,6 +913,12 @@ public final class VulkanTextureManager {
                 && !moonCustomDescriptorSet.equals(MemorySegment.NULL)) {
             return moonCustomDescriptorSet;
         }
+        if (textureId >= KTX2_SLICE_TEX_BASE_ID) {
+            MemorySegment ktxSet = ktx2SliceDescriptorSets.get(textureId);
+            if (ktxSet != null && !ktxSet.equals(MemorySegment.NULL)) {
+                return ktxSet;
+            }
+        }
         TextureEntry entry = textures.get(textureId);
         if (entry != null) {
             return entry.descriptorSet();
@@ -1000,6 +1041,7 @@ public final class VulkanTextureManager {
             }
             rtCompositeDescriptorSet = MemorySegment.NULL;
             moonCustomDescriptorSet = MemorySegment.NULL;
+            ktx2SliceDescriptorSets.clear();
             if (!descriptorSetLayout.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, vkAlloc);
                 descriptorSetLayout = MemorySegment.NULL;

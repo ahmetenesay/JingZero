@@ -171,20 +171,25 @@ public final class VulkanBLAS {
                             hIdx.set(ValueLayout.JAVA_INT, triOff + 8L, 0);
                             continue;
                         }
-                        int faceSlice = ktx2Entry.resolveFaceSlice(cx, cy, cz);
-                        int sharedPhys = ktx2Entry.binding().sharedPhysicsSlice();
                         int pbrFlags = ktx2Entry.binding().pbrFlags();
+                        if (ktx2Entry.binding().has5ChannelArray()) {
+                            int faceSlice = ktx2Entry.resolveFaceSlice(cx, cy, cz);
+                            int sharedPhys = ktx2Entry.binding().sharedPhysicsSlice();
 
-                        remappedU[i0] = ktx2Entry.normalizeU(u0);
-                        remappedV[i0] = ktx2Entry.normalizeV(v0);
-                        remappedU[i1] = ktx2Entry.normalizeU(u1);
-                        remappedV[i1] = ktx2Entry.normalizeV(v1);
-                        remappedU[i2] = ktx2Entry.normalizeU(u2);
-                        remappedV[i2] = ktx2Entry.normalizeV(v2);
+                            remappedU[i0] = ktx2Entry.normalizeU(u0);
+                            remappedV[i0] = ktx2Entry.normalizeV(v0);
+                            remappedU[i1] = ktx2Entry.normalizeU(u1);
+                            remappedV[i1] = ktx2Entry.normalizeV(v1);
+                            remappedU[i2] = ktx2Entry.normalizeU(u2);
+                            remappedV[i2] = ktx2Entry.normalizeV(v2);
 
-                        vertFaceSlice[i0] = faceSlice; vertSharedPhys[i0] = sharedPhys; vertPbrFlags[i0] = pbrFlags;
-                        vertFaceSlice[i1] = faceSlice; vertSharedPhys[i1] = sharedPhys; vertPbrFlags[i1] = pbrFlags;
-                        vertFaceSlice[i2] = faceSlice; vertSharedPhys[i2] = sharedPhys; vertPbrFlags[i2] = pbrFlags;
+                            vertFaceSlice[i0] = faceSlice; vertSharedPhys[i0] = sharedPhys;
+                            vertFaceSlice[i1] = faceSlice; vertSharedPhys[i1] = sharedPhys;
+                            vertFaceSlice[i2] = faceSlice; vertSharedPhys[i2] = sharedPhys;
+                        }
+                        vertPbrFlags[i0] = pbrFlags;
+                        vertPbrFlags[i1] = pbrFlags;
+                        vertPbrFlags[i2] = pbrFlags;
                     }
                 }
             }

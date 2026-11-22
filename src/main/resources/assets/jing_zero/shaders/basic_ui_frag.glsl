@@ -34,6 +34,25 @@ vec3 safeHdrTex(vec2 uv) {
     return max(c, vec3(0.0));
 }
 
+vec3 safeHdrTexLod(vec2 uv, float lod) {
+    vec3 c = textureLod(uTexture, uv, lod).rgb;
+    if (any(isnan(c)) || any(isinf(c))) {
+        return vec3(0.0);
+    }
+    return max(c, vec3(0.0));
+}
+
+// Extracts saturated, slightly brightened HDR light-source color above optical glare threshold
+vec3 extractSaturatedOpticalGlare(vec3 hdrCol, float threshold, float satBoost) {
+    float l = dot(hdrCol, vec3(0.2126, 0.7152, 0.0722));
+    float excess = max(0.0, l - threshold);
+    if (excess <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 satCol = max(mix(vec3(l), hdrCol, satBoost), vec3(0.0));
+    return satCol * (excess / max(l, 1e-4));
+}
+
 float hdrPerceptualLuma(vec3 c) {
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
     return l / (1.0 + l);
@@ -285,50 +304,66 @@ void main() {
 
         vec3 rawHdr = sampleHdrWithPostAA(safeUv, texel, uvMin, uvMax, push.colorModulator.a);
 
-        // Configurable HDR Optical Bloom + Continuous Bilinear 4-Arm Diffraction Starburst (ONLY on intense HDR > 3.2 glints)
+        // Real-Life Photographic Multi-Mip Optical Bloom + ONE Grand Continuous 4-Arm Aperture Diffraction Starburst
+        // Driven by saturated, brightened HDR light-source diffuse mean colors (Sun glints + Emissive light sources 1..15)
         float bloomScale = clamp(push.colorModulator.b, 0.0, 2.0);
         vec3 hdr = rawHdr;
         if (bloomScale > 0.001) {
-            vec2 d1 = texel * vec2( 2.2,  1.2);
-            vec2 d2 = texel * vec2(-1.2,  2.2);
-            vec3 tapA = safeHdrTex(clamp(safeUv + d1, uvMin, uvMax));
-            vec3 tapB = safeHdrTex(clamp(safeUv - d1, uvMin, uvMax));
-            vec3 tapC = safeHdrTex(clamp(safeUv + d2, uvMin, uvMax));
-            vec3 tapD = safeHdrTex(clamp(safeUv - d2, uvMin, uvMax));
-            vec3 avgHalo = 0.25 * (tapA + tapB + tapC + tapD);
-            float haloLum = dot(avgHalo, vec3(0.2126, 0.7152, 0.0722));
-            vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.45) / max(haloLum, 1e-4));
-            hdr += highlightGlow * (0.055 * bloomScale);
+            float maxMip = float(max(0, textureQueryLevels(uTexture) - 1));
 
-            // Continuous silky 4-arm diffraction starburst (dense 1.35px bilinear stepping = ZERO floating ghost dots!)
-            const vec2 armDirA = vec2( 0.9848,  0.1736);
-            const vec2 armDirB = vec2(-0.1736,  0.9848);
-            const float glareThresh = 3.2;
-            vec3 starburst = vec3(0.0);
-            for (int r = 1; r <= 12; ++r) {
-                float radPx   = float(r) * 1.45;
-                float falloff = exp(-float(r) * 0.26) * 0.042;
-                vec2 offA     = armDirA * (radPx * texel);
-                vec2 offB     = armDirB * (radPx * texel);
-
-                vec3 s1 = safeHdrTex(clamp(safeUv + offA, uvMin, uvMax));
-                vec3 s2 = safeHdrTex(clamp(safeUv - offA, uvMin, uvMax));
-                vec3 s3 = safeHdrTex(clamp(safeUv + offB, uvMin, uvMax));
-                vec3 s4 = safeHdrTex(clamp(safeUv - offB, uvMin, uvMax));
-
-                float l1 = dot(s1, vec3(0.2126, 0.7152, 0.0722));
-                float l2 = dot(s2, vec3(0.2126, 0.7152, 0.0722));
-                float l3 = dot(s3, vec3(0.2126, 0.7152, 0.0722));
-                float l4 = dot(s4, vec3(0.2126, 0.7152, 0.0722));
-
-                vec3 g1 = s1 * (max(0.0, l1 - glareThresh) / max(l1, 1e-4));
-                vec3 g2 = s2 * (max(0.0, l2 - glareThresh) / max(l2, 1e-4));
-                vec3 g3 = s3 * (max(0.0, l3 - glareThresh) / max(l3, 1e-4));
-                vec3 g4 = s4 * (max(0.0, l4 - glareThresh) / max(l4, 1e-4));
-
-                starburst += (g1 + g2 + g3 + g4) * falloff;
+            // 1. Silky Photographic Multi-Mip Optical Bloom (smooth aura around emissive blocks & blazing reflections)
+            vec3 bloomAccum = vec3(0.0);
+            if (maxMip >= 2.0) {
+                vec3 b1 = safeHdrTexLod(safeUv, min(1.5, maxMip));
+                vec3 b2 = safeHdrTexLod(safeUv, min(3.0, maxMip));
+                vec3 b3 = safeHdrTexLod(safeUv, min(4.5, maxMip));
+                bloomAccum += extractSaturatedOpticalGlare(b1, 1.25, 1.25) * 0.14;
+                bloomAccum += extractSaturatedOpticalGlare(b2, 1.05, 1.32) * 0.11;
+                bloomAccum += extractSaturatedOpticalGlare(b3, 0.88, 1.38) * 0.08;
+            } else {
+                const vec2 ring4[4] = vec2[4](vec2(2.8, 1.2), vec2(-2.8, -1.2), vec2(-1.2, 2.8), vec2(1.2, -2.8));
+                for (int k = 0; k < 4; ++k) {
+                    vec3 sIn = safeHdrTex(clamp(safeUv + ring4[k] * texel, uvMin, uvMax));
+                    bloomAccum += extractSaturatedOpticalGlare(sIn, 1.25, 1.25) * 0.05;
+                }
             }
-            hdr += starburst * (0.45 * bloomScale);
+            hdr += bloomAccum * bloomScale;
+
+            // 2. Real-Life Single Grand 4-Arm Camera-Aperture Diffraction Cross (3px -> 185px continuous mip-locked beams!)
+            //    Each step distance matches its exact hardware mip footprint -> ZERO dots, ONE unified blazing star beam
+            //    carrying the light source's saturated, brightened diffuse mean hue!
+            const vec2 armDirA = vec2( 0.9703,  0.2419); // 14-degree real camera iris tilt
+            const vec2 armDirB = vec2(-0.2419,  0.9703);
+            const float armDistPx[10] = float[10](3.0, 7.0, 13.0, 22.0, 35.0, 52.0, 74.0, 102.0, 138.0, 185.0);
+            const float armLod[10]    = float[10](0.6, 1.4,  2.0,  2.6,  3.1,  3.6,  4.0,   4.4,   4.7,   5.0);
+
+            vec3 starburst = vec3(0.0);
+            for (int r = 0; r < 10; ++r) {
+                float distPx = armDistPx[r];
+                float lod    = min(armLod[r], maxMip);
+                // Mip-adapted optical peak threshold: only intense light sources & direct sun/metal glints trigger the beam
+                float glareThresh = mix(2.75, 1.05, clamp(lod / 5.0, 0.0, 1.0));
+                // Authentic Fraunhofer inverse-power diffraction taper (razor-bright core tapering gracefully out to 185px)
+                float taper = (0.145 / pow(1.0 + distPx * 0.036, 1.38));
+
+                vec2 offA = armDirA * (distPx * texel);
+                vec2 offB = armDirB * (distPx * texel);
+
+                vec3 gA1 = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offA, uvMin, uvMax), lod), glareThresh, 1.45);
+                vec3 gA2 = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offA, uvMin, uvMax), lod), glareThresh, 1.45);
+                vec3 gB1 = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv + offB, uvMin, uvMax), lod), glareThresh, 1.45);
+                vec3 gB2 = extractSaturatedOpticalGlare(safeHdrTexLod(clamp(safeUv - offB, uvMin, uvMax), lod), glareThresh, 1.45);
+
+                // Whisper-subtle real optical lens dispersion along outer beam tips
+                float outerFrac = clamp(distPx / 185.0, 0.0, 1.0);
+                vec3 prismA = mix(vec3(1.0), vec3(1.07, 0.99, 0.91), outerFrac);
+                vec3 prismB = mix(vec3(1.0), vec3(0.93, 0.99, 1.07), outerFrac);
+
+                starburst += ((gA1 + gA2) * prismA + (gB1 + gB2) * prismB) * taper;
+            }
+            // Soft energy shoulder so the grand 4-arm beam looks luminous & photographic without clipping the whole screen
+            starburst = (starburst * 1.25) / (1.0 + starburst * 0.24);
+            hdr += starburst * bloomScale;
         }
         hdr *= 1.12;
 
@@ -368,6 +403,21 @@ void main() {
         vec3 srgbHigh = 1.055 * pow(max(aces, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
         vec3 srgb     = clamp(mix(srgbLow, srgbHigh, step(vec3(0.0031308), aces)), 0.0, 1.0);
         outColor = vec4(srgb, 1.0);
+        return;
+    }
+
+    if (push.shaderMode == 4) {
+        // 1K KTX2 BC7_SRGB block slice (breaking particles TerrainParticle & 2D KTX2 quads):
+        // Hardware already decoded BC7_SRGB -> linear, so re-encode exact IEC sRGB for the UNORM swapchain
+        vec3 lin     = clamp(texColor.rgb, vec3(0.0), vec3(1.0));
+        vec3 sLow    = lin * 12.92;
+        vec3 sHigh   = 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055;
+        vec3 texSrgb = clamp(mix(sLow, sHigh, step(vec3(0.0031308), lin)), 0.0, 1.0);
+        vec4 ktxOut  = vec4(texSrgb * fragColor.rgb, texColor.a * fragColor.a);
+        if (ktxOut.a < push.alphaCutout) {
+            discard;
+        }
+        outColor = ktxOut;
         return;
     }
 

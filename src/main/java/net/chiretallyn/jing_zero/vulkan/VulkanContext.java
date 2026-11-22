@@ -1215,9 +1215,15 @@ public final class VulkanContext {
 
     public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
             int width, int height, int format, int usageFlags, int propertyFlags) {
+        return createImageCarrier(width, height, format, usageFlags, propertyFlags, 1);
+    }
+
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
         if (device.equals(MemorySegment.NULL) || width <= 0 || height <= 0) {
             throw new IllegalStateException("[VulkanContext] Cannot allocate image: device not ready or invalid dimensions");
         }
+        int levels = Math.max(1, mipLevels);
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
@@ -1232,7 +1238,7 @@ public final class VulkanContext {
             VkExtent3D.height(extent, height);
             VkExtent3D.depth(extent, 1);
 
-            VkImageCreateInfo.mipLevels(imgInfo, 1);
+            VkImageCreateInfo.mipLevels(imgInfo, levels);
             VkImageCreateInfo.arrayLayers(imgInfo, 1);
             VkImageCreateInfo.samples(imgInfo, 1 /* VK_SAMPLE_COUNT_1_BIT */);
             VkImageCreateInfo.tiling(imgInfo, 0 /* VK_IMAGE_TILING_OPTIMAL */);

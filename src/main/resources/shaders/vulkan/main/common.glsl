@@ -270,9 +270,11 @@ struct HitPayload {
     uint bounceIndex;       // 0 = primary ray, 1+ = indirect bounces
     float skyLight;         // Minecraft UV2 skylight [0, 1] for cave-gated aerial fog & caustics
     float sunVisibility;    // Direct solar shadow visibility [0, 1] for shadow-gated caustics
-    uint transKind;         // 0 = opaque, 1 = entering water, 2 = glass/ice, 3 = exiting water from below
+    uint transKind;         // 0 = opaque, 1 = entering water, 2 = glass/ice, 3 = exiting water from below, 4 = spec refl
     float hitAlpha;         // Surface diffuse alpha [0, 1]
     vec3 waterColor;        // Linear biome water tint for Beer-Lambert underwater absorption
+    float emissiveMask;     // Soft-knee HDR emissive mask [0, 1] computed from diffuse pixel brightness scan
+    float blockLight;       // Minecraft UV2 local block light [0, 1] for emissive-proximate GI sampling
 };
 
 struct ShadowPayload {
@@ -291,6 +293,32 @@ vec2 dirToEquirectangularUV(vec3 dir) {
     float u = phi / (2.0 * PI) + 0.5;
     float v = 0.5 - theta / PI;
     return vec2(u, v);
+}
+
+// Inverse equirectangular mapping: UV [0, 1]^2 -> unit 3D world direction
+vec3 equirectangularUVToDir(vec2 uv) {
+    float phi   = (uv.x - 0.5) * (2.0 * PI);
+    float theta = (0.5 - uv.y) * PI;
+    float cosT  = cos(theta);
+    return vec3(cosT * cos(phi), sin(theta), cosT * sin(phi));
+}
+
+// Perceptual + chromatic energy metric (preserves saturated red magma, violet obsidian, cyan sculk & sky colors)
+float computeLuminanceEnergy(vec3 linearRgb) {
+    float luma = dot(max(linearRgb, vec3(0.0)), LUMA_WEIGHTS);
+    float peak = max(linearRgb.r, max(linearRgb.g, linearRgb.b));
+    return mix(luma, peak, 0.45);
+}
+
+// Soft-knee HDR contrast mask for skybox IBL: gently boosts brightest sky/cloud/horizon pixels & softly damps dark void
+vec3 applySoftSkyHdrContrast(vec3 skyRad, float skyMean) {
+    float lum = computeLuminanceEnergy(skyRad);
+    float rel = lum / max(skyMean, 0.04);
+    // Smooth C1 ramp around global mean: dark patches ease to 0.62x, bright sunlit clouds/horizon lift up to 1.42x
+    float brightRamp = smoothstep(0.65, 2.20, rel);
+    float darkRamp   = smoothstep(0.08, 0.95, rel);
+    float gain = mix(0.62, 1.0, darkRamp) * mix(1.0, 1.42, brightRamp);
+    return skyRad * gain;
 }
 
 // Samples equirectangular HDR KTX2 panorama with explicit textureLod() so atan(dir.z, dir.x)
@@ -339,7 +367,96 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     return panoramicSky;
 }
 
-// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL strictly driven by KTX2 PBR channels
+// Hierarchical 5-Level GPU Mip-Tree Skybox Importance Sampler (Clarberg/Pharr 2D Warp over 1024 sky cells)
+// Scans the 4K HDR skybox mip pyramid in 20 L1-cached taps and shoots rays proportionally to sky pixel brightness!
+void sampleImportanceSkyboxDirection(
+        vec3 N, vec3 geomN, vec3 sunDir, float u1, float u2,
+        out vec3 outDir, out vec3 outSkyRad, out float outPdf) {
+    int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+    float unusedTw;
+    // Measure global sky dome mean brightness from 1x1 top mip for soft-knee HDR masking
+    vec3 skyGlobalAvg = samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw);
+    float skyMeanLum  = max(computeLuminanceEnergy(skyGlobalAvg), 0.04);
+
+    vec2 uvMin  = vec2(0.0, 0.0);
+    vec2 uvSpan = vec2(1.0, 1.0);
+    float pdfUV = 1.0;
+
+    // 5 binary hierarchical splits in U and V -> 32x32 = 1024 luminance-weighted importance cells
+    for (int lvl = 0; lvl < 5; ++lvl) {
+        float mip = clamp(float(skyLevels - 2 - lvl), 1.0, float(skyLevels - 1));
+        vec2 c00 = uvMin + vec2(0.25, 0.25) * uvSpan;
+        vec2 c10 = uvMin + vec2(0.75, 0.25) * uvSpan;
+        vec2 c01 = uvMin + vec2(0.25, 0.75) * uvSpan;
+        vec2 c11 = uvMin + vec2(0.75, 0.75) * uvSpan;
+
+        vec3 d00 = equirectangularUVToDir(c00);
+        vec3 d10 = equirectangularUVToDir(c10);
+        vec3 d01 = equirectangularUVToDir(c01);
+        vec3 d11 = equirectangularUVToDir(c11);
+
+        float cos00 = max(0.05, cos((0.5 - c00.y) * PI));
+        float cos10 = max(0.05, cos((0.5 - c10.y) * PI));
+        float cos01 = max(0.05, cos((0.5 - c01.y) * PI));
+        float cos11 = max(0.05, cos((0.5 - c11.y) * PI));
+
+        // Gently guide coarse splits toward the upper hemisphere of N without hard-clipping boundary lobes
+        float hemiEdge = mix(-0.45, -0.05, float(lvl) * 0.25);
+        float h00 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d00, N));
+        float h10 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d10, N));
+        float h01 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d01, N));
+        float h11 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d11, N));
+
+        float l00 = computeLuminanceEnergy(samplePanoramicSky(d00, sunDir, mip, unusedTw));
+        float l10 = computeLuminanceEnergy(samplePanoramicSky(d10, sunDir, mip, unusedTw));
+        float l01 = computeLuminanceEnergy(samplePanoramicSky(d01, sunDir, mip, unusedTw));
+        float l11 = computeLuminanceEnergy(samplePanoramicSky(d11, sunDir, mip, unusedTw));
+
+        // Soft-knee importance weight: concentrates rays onto brightest sky regions while preserving smooth coverage
+        float w00 = max(1e-4, (0.04 * skyMeanLum + pow(max(l00, 0.0), 1.30)) * cos00 * h00);
+        float w10 = max(1e-4, (0.04 * skyMeanLum + pow(max(l10, 0.0), 1.30)) * cos10 * h10);
+        float w01 = max(1e-4, (0.04 * skyMeanLum + pow(max(l01, 0.0), 1.30)) * cos01 * h01);
+        float w11 = max(1e-4, (0.04 * skyMeanLum + pow(max(l11, 0.0), 1.30)) * cos11 * h11);
+
+        float wTop = w00 + w10;
+        float wBot = w01 + w11;
+        float pTop = clamp(wTop / max(wTop + wBot, 1e-6), 0.01, 0.99);
+
+        float wL, wR;
+        uvSpan *= 0.5;
+        if (u2 < pTop) {
+            u2 = u2 / pTop;
+            pdfUV *= 2.0 * pTop;
+            wL = w00; wR = w10;
+        } else {
+            u2 = (u2 - pTop) / (1.0 - pTop);
+            uvMin.y += uvSpan.y;
+            pdfUV *= 2.0 * (1.0 - pTop);
+            wL = w01; wR = w11;
+        }
+
+        float pLeft = clamp(wL / max(wL + wR, 1e-6), 0.01, 0.99);
+        if (u1 < pLeft) {
+            u1 = u1 / pLeft;
+            pdfUV *= 2.0 * pLeft;
+        } else {
+            u1 = (u1 - pLeft) / (1.0 - pLeft);
+            uvMin.x += uvSpan.x;
+            pdfUV *= 2.0 * (1.0 - pLeft);
+        }
+    }
+
+    vec2 finalUV = clamp(uvMin + vec2(u1, u2) * uvSpan, vec2(0.0005), vec2(0.9995));
+    outDir = equirectangularUVToDir(finalUV);
+    float finalCosLat = max(0.08, cos((0.5 - finalUV.y) * PI));
+    outPdf = max(0.04, pdfUV / (2.0 * PI * PI * finalCosLat));
+
+    // Sample sky radiance at matched mip footprint and apply soft-knee HDR sky contrast
+    vec3 rawSky = samplePanoramicSky(outDir, sunDir, 2.5, unusedTw);
+    outSkyRad = applySoftSkyHdrContrast(rawSky, skyMeanLum);
+}
+
+// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL strictly driven by KTX2 PBR & sky HDR contrast
 vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
     float NdotV = max(0.08, dot(N, V));
     vec3 R = reflect(-V, N);
@@ -348,21 +465,25 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
-    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
+    vec3 F0 = mix(vec3(0.04 * smoothness), albedo, metalness);
     float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3 F_ibl = F0 + (max(vec3(1.0 - roughness), F0) - F0) * fresnelGrazing;
+    vec3 F_ibl = F0 + (max(vec3(smoothness), F0) - F0) * fresnelGrazing;
     vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
 
     float unusedTwilight;
-    // High mip (~7.5) approximates cosine-convolved diffuse sky irradiance
-    vec3 irradiance = samplePanoramicSky(N, sunDir, 7.5, unusedTwilight);
+    int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+    float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTwilight)), 0.04);
+
+    // High mip (~7.0) approximates cosine-convolved diffuse sky irradiance with soft-knee HDR brightness contrast
+    vec3 irradiance = applySoftSkyHdrContrast(samplePanoramicSky(N, sunDir, 7.0, unusedTwilight), skyMean);
     vec3 diffuseIBL = kD * albedo * irradiance;
 
     // Specular IBL only evaluated when real hardware reflection ray is not already active (specIblWeight > 0)
     vec3 specularIBL = vec3(0.0);
     if (specIblWeight > 0.001) {
         float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
-        vec3 prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight);
+        vec3 prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
         specularIBL = prefilteredSpec * F_ibl * specIblWeight;
     }
 

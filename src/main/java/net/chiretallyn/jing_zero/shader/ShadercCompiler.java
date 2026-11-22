@@ -142,7 +142,35 @@ public final class ShadercCompiler {
                 }
                 break;
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            LOGGER.warn("[ShadercCompiler] Dev workspace SPV refresh skipped for {}: {}", spvResourcePath, t.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Reads a resource from dev workspace directories when the runtime classpath hasn't synced yet.
+     */
+    public static byte[] readDevWorkspaceFileBytes(String resourcePath) {
+        if (resourcePath == null || resourcePath.isEmpty()) return null;
+        String rel = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+        java.nio.file.Path[] roots = {
+                java.nio.file.Path.of("..", "src", "main", "resources"),
+                java.nio.file.Path.of("src", "main", "resources"),
+                java.nio.file.Path.of("..", "build", "resources", "main"),
+                java.nio.file.Path.of("build", "resources", "main")
+        };
+        for (java.nio.file.Path root : roots) {
+            try {
+                java.nio.file.Path p = root.resolve(rel);
+                if (java.nio.file.Files.isRegularFile(p)) {
+                    byte[] data = java.nio.file.Files.readAllBytes(p);
+                    if (data.length > 0) {
+                        return data;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
         return null;
     }
 
@@ -356,13 +384,17 @@ public final class ShadercCompiler {
         if (spvPath == null) return null;
         if (!spvPath.endsWith(".spv")) return spvPath;
         String base = spvPath.substring(0, spvPath.length() - 4);
-        for (String ext : new String[]{".rgen", ".rmiss", ".rchit", ".rahit", ".comp", ".vert", ".frag", ".glsl"}) {
+        String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".comp", ".vert", ".frag", ".glsl"};
+        for (String ext : exts) {
             String candidate = base + ext;
             try (InputStream in = ShadercCompiler.class.getResourceAsStream(candidate)) {
                 if (in != null) {
                     return candidate;
                 }
             } catch (Exception ignored) {}
+            if (readDevWorkspaceFileBytes(candidate) != null) {
+                return candidate;
+            }
         }
         return null;
     }
@@ -386,7 +418,16 @@ public final class ShadercCompiler {
                 return in.readAllBytes();
             }
         } catch (Exception ignored) {}
-        return null;
+        String noLeadingSlash = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+        ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+        if (tccl != null) {
+            try (InputStream in = tccl.getResourceAsStream(noLeadingSlash)) {
+                if (in != null) {
+                    return in.readAllBytes();
+                }
+            } catch (Exception ignored) {}
+        }
+        return readDevWorkspaceFileBytes(resourcePath);
     }
 
     public static void shutdown() {

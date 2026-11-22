@@ -30,7 +30,9 @@ bool isValidNormal(vec3 n) {
 }
 
 void runTemporalPass(ivec2 pixel, ivec2 size) {
-    vec3 center    = imageLoad(inRadiance, pixel).rgb;
+    vec4 centerRaw = imageLoad(inRadiance, pixel);
+    vec3 center    = centerRaw.rgb;
+    bool centerIsEmissive = (centerRaw.a > 1.25);
     if (any(isnan(center)) || any(isinf(center))) {
         center = vec3(0.0);
     }
@@ -46,12 +48,19 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float centerRough    = centerAlbRough.a;
     // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
     float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
-    vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
+    vec3  demodCenterAlb = centerIsEmissive ? vec3(1.0) : mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
 
     // Preserve crisp sky without temporal smudging or disocclusion trails
     if (centerIsSky) {
         imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
         imageStore(outDenoisedRadiance, pixel, vec4(center, 0.0));
+        return;
+    }
+
+    // Preserve glowing HDR emissive pixels (magma cracks, glowstone, crying obsidian, sculk, lamps) without firefly crushing or A-Trous smear
+    if (centerIsEmissive) {
+        imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
+        imageStore(outDenoisedRadiance, pixel, vec4(center, -1.0));
         return;
     }
 
@@ -216,6 +225,11 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
 void runATrousPass(ivec2 pixel, ivec2 size) {
     vec4 centerSample = imageLoad(inRadiance, pixel);
     vec3 centerColor  = centerSample.rgb;
+    if (centerSample.a < -0.5) {
+        // Sharp HDR emissive light pixel: bypass spatial blur to preserve crisp glowing veins & filaments
+        imageStore(outDenoisedRadiance, pixel, vec4(centerColor, -1.0));
+        return;
+    }
     float centerVar   = max(0.0, centerSample.a);
 
     vec4 centerND     = imageLoad(inNormalDepth, pixel);
@@ -289,6 +303,7 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             if (roughW < 1e-4) continue;
 
             vec4  nSample = imageLoad(inRadiance, sampleCoord);
+            if (nSample.a < -0.5) continue;
             vec3  nColor  = nSample.rgb;
             float nVar    = max(0.0, nSample.a);
             if (any(isnan(nColor)) || any(isinf(nColor))) continue;

@@ -217,6 +217,9 @@ struct PbrMaterialSample {
     float pomWorldOffset;
     bool  isWater;
     vec3  waterTint;
+    uint  emissiveSliceId;
+    bool  is5ChEmissive;
+    vec2  emissiveUv;
 };
 
 // Physically calibrated Ray Cone LOD (Ray Tracing Gems Ch. 20) driven by exact viewport pixel spread,
@@ -485,10 +488,13 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
 // Unified 6-Face Directional & Shared-Physics 5-Channel Auto-PBR Sampler
 PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 worldPos, vec3 V, float hitDist) {
     PbrMaterialSample mat;
-    mat.isWater        = false;
-    mat.waterTint      = vec3(0.15, 0.45, 0.80);
-    mat.pomShadow      = 1.0;
-    mat.pomWorldOffset = 0.0;
+    mat.isWater         = false;
+    mat.waterTint       = vec3(0.15, 0.45, 0.80);
+    mat.pomShadow       = 1.0;
+    mat.pomWorldOffset  = 0.0;
+    mat.emissiveSliceId = 0u;
+    mat.is5ChEmissive   = false;
+    mat.emissiveUv      = surf.uv32;
 
     vec3 geomN = vec3(surf.geomNormal16);
     vec3 T     = vec3(surf.tangent16);
@@ -543,8 +549,11 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad)
         vec4 diffSample = textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
-        mat.albedo = diffSample.rgb;
-        mat.alpha  = diffSample.a;
+        mat.albedo          = diffSample.rgb;
+        mat.alpha           = diffSample.a;
+        mat.emissiveSliceId = faceSliceId;
+        mat.is5ChEmissive   = true;
+        mat.emissiveUv      = uv;
 
         // 2. Normal (_normal - Linear BC7, DirectX +X/+Y convention matches triangle T/B; Whiteout blend with displaced patch)
         if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
@@ -592,6 +601,9 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                                       mat.albedo, mat.alpha, tangentNormal,
                                       mat.ao, mat.edge,
                                       mat.height, mat.roughness, mat.metalness);
+        mat.emissiveSliceId = faceSliceId;
+        mat.is5ChEmissive   = false;
+        mat.emissiveUv      = uv;
     }
 
     vec3 biomeTint = surf.vertexColor;
@@ -676,15 +688,20 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
         return vec3(0.0);
     }
 
-    // Pure textbook Cook-Torrance GGX PBR strictly driven by raw KTX2 pixel channels (zero shader overrides)
-    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    // Pure KTX2-driven Cook-Torrance GGX PBR with micro-roughness grazing attenuation:
+    // G=0, B=0 (wool, matte stone, dirt) -> smoothness=0, F0=0 -> 100% soft matte fabric/stone with ZERO plastic shine!
+    // G>0, B=0 (smooth glass/ceramic) -> crisp glassy dielectric Fresnel proportional strictly to rhgsbm.g
+    // B>0 (metals) -> full colored metallic Fresnel F0=albedo, sharpness strictly driven by rhgsbm.g
+    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
+    vec3 F0 = mix(vec3(0.04 * smoothness), albedo, metalness);
 
     float alpha  = roughness * roughness;
     float alpha2 = max(1e-6, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-7);
 
-    vec3 F = F0 + (1.0 - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    vec3 F_max = max(vec3(smoothness), F0);
+    vec3 F = F0 + (F_max - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
@@ -751,6 +768,90 @@ vec3 jitterConeDirection(vec3 dir, float sinHalfAngle, float u1, float u2) {
     float phi = 2.0 * PI * u1;
     float r   = sinHalfAngle * sqrt(u2);
     return normalize(w + t * (cos(phi) * r) + b * (sin(phi) * r));
+}
+
+// Scans the emissive block's diffuse texture brightness distribution & global mean color
+// (4x4 mip grid + 1x1 mean for 1K KTX2 or 3x3 sprite grid for vanilla atlas)
+// and computes a smooth soft-knee HDR emissive mask infused with the light source's saturated, brightened diffuse mean color!
+void evaluateScannedEmissive(PbrMaterialSample mat, out vec3 outEmissive, out float outEmissiveMask, out float outDarkDamp) {
+    float pixEnergy = computeLuminanceEnergy(mat.albedo);
+    float texMin    = 1.0;
+    float texMax    = 0.0;
+    float texMean   = pixEnergy;
+    vec3  meanColor = mat.albedo;
+
+    if (mat.is5ChEmissive) {
+        int numLevels = max(1, textureQueryLevels(BlockTextures));
+        int maxMip    = numLevels - 1;
+        int scanMip   = max(0, maxMip - 2); // 4x4 mip covering 100% of the block face
+        ivec2 scanDim = max(textureSize(BlockTextures, scanMip).xy, ivec2(1));
+        int sliceIdx  = int(mat.emissiveSliceId);
+
+        float sumE = 0.0;
+        float cnt  = 0.0;
+        int sxMax  = min(scanDim.x, 4);
+        int syMax  = min(scanDim.y, 4);
+        for (int sy = 0; sy < syMax; ++sy) {
+            for (int sx = 0; sx < sxMax; ++sx) {
+                vec3 c = texelFetch(BlockTextures, ivec3(sx, sy, sliceIdx), scanMip).rgb;
+                float e = computeLuminanceEnergy(c);
+                texMin = min(texMin, e);
+                texMax = max(texMax, e);
+                sumE  += e;
+                cnt   += 1.0;
+            }
+        }
+        vec3 globalAvg = textureLod(BlockTextures, vec3(0.5, 0.5, float(mat.emissiveSliceId)), float(maxMip)).rgb;
+        float globalE  = computeLuminanceEnergy(globalAvg);
+        texMean   = mix(sumE / max(cnt, 1.0), globalE, 0.5);
+        meanColor = globalAvg;
+    } else {
+        // Vanilla atlas emissive sprite (lava, sea_lantern, torch, lantern, froglight, beacon, end_rod, etc.)
+        ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(mat.emissiveSliceId)], 0), ivec2(16));
+        vec2 stepUV  = 3.5 / vec2(texDim);
+        float sumE   = 0.0;
+        vec3  sumCol = vec3(0.0);
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                vec2 tapUV = clamp(mat.emissiveUv + vec2(float(dx), float(dy)) * stepUV, vec2(0.0), vec2(1.0));
+                vec3 srgb  = textureLod(globalTextures[nonuniformEXT(mat.emissiveSliceId)], tapUV, 0.0).rgb;
+                vec3 lin   = pow(max(srgb, vec3(0.0)), vec3(2.2));
+                float e    = computeLuminanceEnergy(lin);
+                texMin = min(texMin, e);
+                texMax = max(texMax, e);
+                sumE  += e;
+                sumCol += lin;
+            }
+        }
+        texMean   = sumE / 9.0;
+        meanColor = sumCol / 9.0;
+    }
+
+    // Smooth adaptive soft-knee HDR mask (never harsh binary: preserves smooth glow gradients and dark structural detail)
+    float dynRange  = max(texMax - texMin, 0.0);
+    float lowKnee   = mix(texMin, texMean, 0.72);
+    float highKnee  = max(mix(texMean, texMax, 0.85), lowKnee + 0.14);
+    float relRange  = clamp((pixEnergy - lowKnee) / max(highKnee - lowKnee, 0.10), 0.0, 1.0);
+    // Smooth fallback for uniform light blocks (e.g. bright end_rod / beacon core where dynRange is narrow)
+    float uniformW  = 1.0 - smoothstep(0.04, 0.14, dynRange);
+    float rel       = mix(relRange, smoothstep(0.18, 0.82, pixEnergy), uniformW);
+
+    // Smooth C1 S-curve mask: dark basalt/obsidian/frames = 0.0, warm borders ramp smoothly, brightest cores = 1.0
+    float softMask  = rel * rel * (3.0 - 2.0 * rel);
+    // Gently damp dark non-glowing regions (0.34..1.0) so frames & crust contrast crisply without crushing to flat black
+    outDarkDamp     = mix(0.34, 1.0, smoothstep(texMin, max(texMean, texMin + 0.06), pixEnergy));
+
+    // Slightly brightened & saturated diffuse-map mean color drives the unified glowing light-source hue & 4-arm optical beam
+    float meanLuma    = max(dot(meanColor, LUMA_WEIGHTS), 1e-4);
+    vec3  satMean     = max(mix(vec3(meanLuma), meanColor, 1.42), vec3(0.0));
+    vec3  normSatMean = satMean * (pixEnergy / max(computeLuminanceEnergy(satMean), 0.05));
+    vec3  emissiveCol = mix(mat.albedo, normSatMean, 0.50);
+
+    // Smooth progressive HDR emission boost on the brightest pixels only
+    float hdrGain   = softMask * (1.45 + 11.2 * pow(softMask, 1.75));
+
+    outEmissive     = emissiveCol * hdrGain;
+    outEmissiveMask = softMask;
 }
 
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
@@ -901,7 +1002,7 @@ void main() {
         skyLightNorm   = min(skyLightNorm, float((packedLight >> 8u) & 0xFFu) / 240.0);
     }
 
-    // Energy-conserving skybox IBL: avoid double-counting specular reflections when primary RT reflection ray runs!
+    // Energy-conserving skybox IBL driven by pixel-brightness Hierarchical Mip-Tree Importance Sampling on primary hits
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
     float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
     float iblScale   = (push.enableGI != 0u) ? 0.36 : 0.95;
@@ -916,8 +1017,36 @@ void main() {
         float glassIblAtten = (prd.transKind == 2u && push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.15 : 1.0;
         // On primary hits, 01_primary_raygen.rgen traces the real GGX hardware reflection ray; disable specular IBL to avoid double-counting
         float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.0 : 1.0;
-        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
-                 * max(0.45, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten;
+        vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
+                     * max(0.45, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten;
+
+        if (push.enableGI != 0u && prd.bounceIndex == 0u && skyLightNorm > 0.02) {
+            // Fire a real hardware sky visibility ray importance-sampled strictly by 4K HDR skybox pixel brightness!
+            vec3  iblDir;
+            vec3  iblSkyRad;
+            float iblPdf;
+            sampleImportanceSkyboxDirection(shadingN, geomNormal, L, rchitRand(seed), rchitRand(seed), iblDir, iblSkyRad, iblPdf);
+            vec3 rtSkyIbl = vec3(0.0);
+            float nDotIbl = dot(shadingN, iblDir);
+            if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
+                vec3 skyTint = vec3(1.0);
+                float skyVis = (push.enableShadows != 0u) ? traceVisibilityRay(shadowOrigin, iblDir, skyTint) : 1.0;
+                if (skyVis > 0.01) {
+                    vec3 F0_ibl = mix(vec3(0.04), mat.albedo, mat.metalness);
+                    vec3 kD_ibl = (vec3(1.0) - F0_ibl) * (1.0 - mat.metalness);
+                    vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
+                    float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
+                    if (maxS > 5.0) {
+                        rawSample *= (5.0 / maxS);
+                    }
+                    rtSkyIbl = rawSample * mat.ao * max(0.45, camera.skyHorizon.w) * 0.42 * glassIblAtten;
+                }
+            }
+            // 78% real luminance-importance-sampled ray-traced skybox IBL + 22% soft baseline irradiance
+            iblLight = rtSkyIbl * 0.78 + baseIbl * 0.22;
+        } else {
+            iblLight = baseIbl;
+        }
     }
 
     // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping
@@ -925,16 +1054,20 @@ void main() {
     vec3 caveFloor = mat.albedo * vec3(0.004, 0.0045, 0.006) * mat.ao * surfaceDiffuseScale;
 
     // Local torch / lantern / lava illumination strictly driven by true Minecraft UV2 blockLight
-    vec3 torchLight = mat.albedo * vec3(2.5, 1.40, 0.52) * pow(blockLightNorm, 2.4) * mat.ao * surfaceDiffuseScale;
+    vec3 torchLight = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(blockLightNorm, 2.3) * mat.ao * surfaceDiffuseScale;
 
-    // Self-luminous blocks (PBR_FLAG_EMISSIVE or max blockLight torches/lava/glowstone) drive real GI bounces in caves!
-    vec3 emissive = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 8.0) : vec3(0.0);
-    if (blockLightNorm > 0.90) {
-        emissive += mat.albedo * vec3(2.8, 1.8, 0.9) * smoothstep(0.90, 0.98, blockLightNorm) * 2.2;
+    // Diffuse-Scanned Soft-Knee HDR Emissive Masking: amplifies ONLY the brightest pixels while softly damping dark crust/frames
+    vec3  emissive     = vec3(0.0);
+    float emissiveMask = 0.0;
+    float darkDamp     = 1.0;
+    if ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) {
+        evaluateScannedEmissive(mat, emissive, emissiveMask, darkDamp);
     }
 
     prd.skyLight      = skyLightNorm;
+    prd.blockLight    = blockLightNorm;
+    prd.emissiveMask  = emissiveMask;
     prd.sunVisibility = savedSunVis;
     prd.rngSeed       = seed;
-    prd.radiance      = (sunLight + moonLight + iblLight + caveFloor + torchLight + emissive) * prd.transmittanceTint;
+    prd.radiance      = ((sunLight + moonLight + iblLight + caveFloor + torchLight) * darkDamp + emissive) * prd.transmittanceTint;
 }

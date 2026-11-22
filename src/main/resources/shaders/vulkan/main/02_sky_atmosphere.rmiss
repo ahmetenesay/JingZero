@@ -93,8 +93,10 @@ void main() {
     if (prd.bounceIndex == 0u || isSpecReflection) {
         vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
         if (isSpecReflection) {
-            // Sharp reflected sun disc radiates blazing HDR energy into metallic & glossy reflections (triggers 4-arm starburst)
-            float sunBoost = mix(1.25, 4.2, smoothstep(0.994, 0.9996, dot(rayDir, sunDir)));
+            // Only genuinely smooth surfaces reflect a razor-sharp blazing HDR solar disc (matte rough surfaces scatter it)
+            float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 2.0);
+            float sunAlign   = smoothstep(0.994, 0.9996, dot(rayDir, sunDir));
+            float sunBoost   = mix(0.20, 4.6, sunAlign * smoothSpec);
             solar *= sunBoost;
         }
         skyWithSun += solar;
@@ -121,4 +123,6 @@ void main() {
     prd.transKind = 0u;
     prd.hitAlpha = 1.0;
     prd.waterColor = vec3(1.0);
+    prd.emissiveMask = 0.0;
+    prd.blockLight = 0.0;
 }
