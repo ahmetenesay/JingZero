@@ -288,20 +288,13 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     int ddaMip    = clamp(int(round(log2(max(float(dim0.x) / 256.0, 1.0)))), 0, numLevels - 1);
     ivec2 gridDim = max(textureSize(BlockRHGSBMTextures, ddaMip).xy, ivec2(1));
 
-    // Auto-anchor top plane per block from mip 2x2 so blocks whose max RHGSBM.r < 1.0 (e.g. iron/bricks/bedrock) sit flush with cube face
-    int topMip   = max(0, numLevels - 2);
-    ivec2 topDim = max(textureSize(BlockRHGSBMTextures, topMip).xy, ivec2(1));
-    float hTop   = 0.45;
-    for (int ty = 0; ty < min(topDim.y, 2); ++ty) {
-        for (int tx = 0; tx < min(topDim.x, 2); ++tx) {
-            hTop = max(hTop, texelFetch(BlockRHGSBMTextures, ivec3(tx, ty, sliceIdx), topMip).r);
-        }
-    }
-    hTop = clamp(hTop + 0.16, 0.55, 1.0);
+    // 100% faithful height domain [0.0 .. 1.0] driven strictly by RHGSBM.r pixel brightness
+    const float hTop = 1.0;
 
-    // Tangent-space ray marching into the heightfield: z(t) = hTop * (1 - t), uv(t) = uv + dirUV * t
+    // Tangent-space ray marching into the heightfield: z(t) = 1 - t, uv(t) = uv + dirUV * t
+    // Subtract 0.5 texel so DDA cell corners align 1:1 with GPU bilinear texel centers
     vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.25));
-    vec2 p0    = uv * vec2(gridDim);
+    vec2 p0    = uv * vec2(gridDim) - vec2(0.5);
     vec2 dp    = dirUV * vec2(gridDim);
 
     ivec2 cell    = ivec2(floor(p0));
@@ -567,31 +560,26 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
         }
 
-        // 3. AO (_ao - Materialize AO averages 0.40..0.55 on peaks; smoothly normalize so crevices stay deep without crushing dark blocks)
+        // 3. AO (_ao - exact Linear BC7 .r pixel value from texture)
         if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
-            float rawAo = textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r;
-            mat.ao = clamp(smoothstep(0.08, 0.72, rawAo) * 0.72 + 0.28, 0.20, 1.0);
+            mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
         } else {
             mat.ao = 1.0;
         }
 
-        // 4. Edge / Cavity (_edge - Linear BC7 .r; falls back to neutral 0.0 if block lacks _edge)
+        // 4. Edge / Cavity (_edge - exact Linear BC7 .r pixel value from texture)
         if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
             mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
         } else {
             mat.edge = 0.0;
         }
 
-        // 5. RHGSBM (_rhgsbm - Linear BC7: .r = Red Height, .g = Green Smoothness, .b = Blue Metalness)
+        // 5. RHGSBM (_rhgsbm - 100% pure raw pixel values: R=Height, G=Smoothness, B=Metalness)
         if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
-            vec3 rhgsbm = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
-            mat.height = rhgsbm.r;
-            float smoothness = clamp(rhgsbm.g, 0.0, 0.96);
-            // Physical perceptual roughness = 1 - smoothness (squared once inside Cook-Torrance GGX alpha = roughness^2)
-            mat.roughness = clamp(1.0 - smoothness, 0.04, 0.98);
-            // Gate stray Materialize blue-channel values on dead-matte wood/stone/bricks (smoothness < 0.14) while preserving metals 100%
-            float metalGate = smoothstep(0.14, 0.36, smoothness);
-            mat.metalness = clamp(rhgsbm.b, 0.0, 1.0) * metalGate;
+            vec3 rhgsbm   = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
+            mat.height    = rhgsbm.r;
+            mat.roughness = clamp(1.0 - rhgsbm.g, 0.01, 1.0);
+            mat.metalness = clamp(rhgsbm.b, 0.0, 1.0);
         } else {
             mat.height    = 0.5;
             mat.roughness = 0.7;
@@ -658,12 +646,10 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     );
     mat.worldNormal = vec3(worldN16);
 
-    // Apply Edge / Cavity map accentuation & per-vertex biome tint (grass/foliage/water)
-    mat.albedo = clamp(mat.albedo * biomeTint * (1.0 + mat.edge * 0.06), vec3(0.0), vec3(1.0));
+    // Apply per-vertex biome tint without altering KTX2 albedo or authored RHGSBM roughness
+    mat.albedo = clamp(mat.albedo * biomeTint, vec3(0.0), vec3(1.0));
     if (!mat.isWater) {
-        mat.roughness = clamp(mat.roughness - mat.edge * 0.04, 0.025, 1.0);
-        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-            // Ice and stained glass keep crisp glossy reflections
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u && (pbrFlags & PBR_FLAG_HAS_RHGSBM) == 0u) {
             mat.roughness = min(mat.roughness, 0.06);
         }
     } else {
@@ -690,13 +676,13 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
         return vec3(0.0);
     }
 
-    vec3 dielectricF0 = vec3(0.04 + edgeMask * 0.02);
-    vec3 F0 = mix(dielectricF0, albedo, metalness);
+    // Pure textbook Cook-Torrance GGX PBR strictly driven by raw KTX2 pixel channels (zero shader overrides)
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
 
     float alpha  = roughness * roughness;
-    float alpha2 = max(1e-4, alpha * alpha);
+    float alpha2 = max(1e-6, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
-    float D      = alpha2 / (PI * denom * denom + 1e-5);
+    float D      = alpha2 / (PI * denom * denom + 1e-7);
 
     vec3 F = F0 + (1.0 - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
 
@@ -923,16 +909,14 @@ void main() {
     if (mat.isWater) {
         // Primary water reflection is traced directly in 01_primary_raygen.rgen when GI is enabled
         if (push.enableGI == 0u || prd.bounceIndex > 0u) {
-            iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 0.0, 1.0)
+            iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 1.0, 1.0)
                      * max(0.42, camera.skyHorizon.w) * 0.95 * skyVisTerm;
         }
     } else {
         float glassIblAtten = (prd.transKind == 2u && push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.15 : 1.0;
-        // On smooth primary hits (roughness < 0.55), 01_primary_raygen.rgen traces real RT reflections; damp IBL spec to avoid double-counting
-        float iblRough = (push.enableGI != 0u && prd.bounceIndex == 0u && mat.roughness < 0.55)
-                ? mix(0.85, mat.roughness, smoothstep(0.35, 0.55, mat.roughness))
-                : mat.roughness;
-        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, iblRough, mat.metalness, mat.edge, mat.ao)
+        // On primary hits, 01_primary_raygen.rgen traces the real GGX hardware reflection ray; disable specular IBL to avoid double-counting
+        float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.0 : 1.0;
+        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
                  * max(0.45, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten;
     }
 

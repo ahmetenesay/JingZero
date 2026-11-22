@@ -84,7 +84,7 @@ void main() {
     vec3 sunDir = normalize(camera.sunDirection.xyz);
 
     bool isSpecReflection = (prd.transKind == 4u);
-    float skyLod = isSpecReflection ? clamp(prd.roughness * 4.5, 0.0, 2.5) : ((prd.bounceIndex == 0u) ? 0.0 : 3.5);
+    float skyLod = isSpecReflection ? clamp(prd.roughness * prd.roughness * 5.0, 0.0, 4.0) : ((prd.bounceIndex == 0u) ? 0.0 : 3.5);
 
     float twilightFactor;
     vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);

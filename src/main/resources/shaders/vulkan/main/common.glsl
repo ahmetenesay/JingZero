@@ -339,8 +339,8 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     return panoramicSky;
 }
 
-// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL
-vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float edgeMask, float ao) {
+// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL strictly driven by KTX2 PBR channels
+vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
     float NdotV = max(0.08, dot(N, V));
     vec3 R = reflect(-V, N);
     // Prevent grazing reflections from dipping below horizon when normal-mapped
@@ -348,9 +348,8 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
-    vec3 dielectricF0 = vec3(0.04 + edgeMask * 0.015);
-    vec3 F0 = mix(dielectricF0, albedo, metalness);
-    float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0) * (1.0 - roughness * 0.65);
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
     vec3 F_ibl = F0 + (max(vec3(1.0 - roughness), F0) - F0) * fresnelGrazing;
     vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
 
@@ -359,11 +358,13 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
     vec3 irradiance = samplePanoramicSky(N, sunDir, 7.5, unusedTwilight);
     vec3 diffuseIBL = kD * albedo * irradiance;
 
-    // Roughness-mapped pre-filtered environment reflection (damped on matte terrain to avoid white grazing glare)
-    float specMip = clamp(roughness * 8.0, 0.5, 8.0);
-    vec3 prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight);
-    float specVis = (1.0 - roughness * 0.72) * mix(0.25, 1.0, ao);
-    vec3 specularIBL = prefilteredSpec * F_ibl * specVis;
+    // Specular IBL only evaluated when real hardware reflection ray is not already active (specIblWeight > 0)
+    vec3 specularIBL = vec3(0.0);
+    if (specIblWeight > 0.001) {
+        float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
+        vec3 prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight);
+        specularIBL = prefilteredSpec * F_ibl * specIblWeight;
+    }
 
     return (diffuseIBL + specularIBL) * ao;
 }
