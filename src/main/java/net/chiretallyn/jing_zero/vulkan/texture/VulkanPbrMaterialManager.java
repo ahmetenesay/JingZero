@@ -64,6 +64,17 @@ public final class VulkanPbrMaterialManager {
     /** Default packaged 1K UASTC->BC7 KTX2 block PBR resource location. */
     public static final String PACKAGED_PBR_BLOCK_RESOURCE = "/assets/jing_zero/textures/block";
 
+    /**
+     * Option B vs Option A switch for Vanilla Block Texture Extinguishing:
+     * <ul>
+     *   <li>{@code false} (Option B - Default): Extinguishes vanilla PNG atlas textures for every block
+     *       that has a Minesharp KTX2 folder, while keeping fallback for not-yet-materialized blocks.</li>
+     *   <li>{@code true} (Option A - Full Minesharp KTX2 Only): Extinguishes 100% of vanilla block
+     *       textures across the 3D world once the KTX2 catalog is complete.</li>
+     * </ul>
+     */
+    public static volatile boolean EXTINGUISH_ALL_VANILLA_BLOCK_TEXTURES = false;
+
     /** Optional external 1K UASTC/BC7 KTX2 staging directory override populated by the converter script. */
     public static final Path DEFAULT_1K_KTX2_TEMP_DIR = Path.of("C:\\Users\\aziml\\my_projects\\JingZero\\temp");
 
@@ -671,6 +682,120 @@ public final class VulkanPbrMaterialManager {
                 0.30f,
                 0.0f
         );
+    }
+
+    public record AtlasSpriteKtx2Entry(
+            float u0,
+            float u1,
+            float v0,
+            float v1,
+            PbrMaterialBinding binding,
+            FaceOrientationSuffix faceHint,
+            boolean suppressOverlayQuad
+    ) {
+        public int resolveFaceSlice(float nx, float ny, float nz) {
+            if (binding == null) return 0;
+            float ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+            if (ay >= ax && ay >= az) {
+                return (ny >= 0.0f) ? binding.topSlice() : binding.bottomSlice();
+            } else if (ax >= az) {
+                return (nx >= 0.0f) ? binding.eastSlice() : binding.westSlice();
+            } else {
+                return (nz >= 0.0f) ? binding.southSlice() : binding.northSlice();
+            }
+        }
+    }
+
+    private final java.util.List<AtlasSpriteKtx2Entry> blockAtlasSprites = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public void clearBlockAtlasSprites() {
+        blockAtlasSprites.clear();
+    }
+
+    private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
+        if (name == null || name.isEmpty()) return null;
+        String lower = name.toLowerCase(Locale.ROOT);
+        PbrMaterialBinding b = materialRegistry.get(lower);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:" + lower);
+        if (b != null && b.has5ChannelArray()) return b;
+        String canonical = mapCatalogNameToMinecraftKey(lower);
+        b = materialRegistry.get(canonical);
+        if (b != null && b.has5ChannelArray()) return b;
+        return null;
+    }
+
+    /**
+     * Links a stitched vanilla {@code TextureAtlas} block sprite UV region to its corresponding
+     * Minesharp per-block KTX2 directory &amp; 6-face suffix entry.
+     */
+    public boolean registerBlockAtlasSprite(String namespace, String rawPath, float u0, float u1, float v0, float v1) {
+        if (rawPath == null || rawPath.isEmpty()) return false;
+        String clean = rawPath.toLowerCase(Locale.ROOT);
+        if (clean.startsWith("block/")) {
+            clean = clean.substring("block/".length());
+        } else if (clean.startsWith("blocks/")) {
+            clean = clean.substring("blocks/".length());
+        }
+
+        // Suppress vanilla's redundant grayscale grass_block_side_overlay cutout quad when Minesharp's
+        // full-color 1K grass_block_side KTX2 texture is active
+        if ("grass_block_side_overlay".equals(clean)) {
+            PbrMaterialBinding grassBinding = lookupRegistered5ChMaterial("grass_block");
+            if (grassBinding != null) {
+                blockAtlasSprites.add(new AtlasSpriteKtx2Entry(
+                        u0, u1, v0, v1, grassBinding, FaceOrientationSuffix.SIDE, true));
+                return true;
+            }
+        }
+
+        PbrMaterialBinding binding = lookupRegistered5ChMaterial(clean);
+        FaceOrientationSuffix faceHint = FaceOrientationSuffix.ALL;
+
+        if (binding == null) {
+            ParsedFacePrefix parsed = FaceOrientationSuffix.parse(clean);
+            if (parsed.orientation() != FaceOrientationSuffix.ALL) {
+                binding = lookupRegistered5ChMaterial(parsed.baseBlockName());
+                faceHint = parsed.orientation();
+            }
+        }
+        if (binding == null) {
+            String[] extraSuffixes = {"_end", "_on", "_off", "_moist", "_outside", "_inside"};
+            for (String suf : extraSuffixes) {
+                if (clean.endsWith(suf) && clean.length() > suf.length()) {
+                    String base = clean.substring(0, clean.length() - suf.length());
+                    binding = lookupRegistered5ChMaterial(base);
+                    if (binding != null) break;
+                }
+            }
+        }
+
+        if (binding != null && binding.has5ChannelArray()) {
+            blockAtlasSprites.add(new AtlasSpriteKtx2Entry(u0, u1, v0, v1, binding, faceHint, false));
+            return true;
+        }
+
+        if (EXTINGUISH_ALL_VANILLA_BLOCK_TEXTURES) {
+            PbrMaterialBinding neutralOnly = new PbrMaterialBinding(
+                    "minecraft:" + clean, 0, PBR_FLAG_HAS_5CH_ARRAY, 0.30f, 0.0f);
+            blockAtlasSprites.add(new AtlasSpriteKtx2Entry(u0, u1, v0, v1, neutralOnly, FaceOrientationSuffix.ALL, false));
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Resolves a chunk triangle's centroid atlas UV {@code (uMid, vMid)} to its Minesharp KTX2
+     * {@link AtlasSpriteKtx2Entry} (or {@code null} in Option B if the block is not yet materialized).
+     */
+    public AtlasSpriteKtx2Entry resolveAtlasTriangleMaterial(float uMid, float vMid) {
+        for (AtlasSpriteKtx2Entry entry : blockAtlasSprites) {
+            if (uMid >= entry.u0() - 1e-5f && uMid <= entry.u1() + 1e-5f
+                    && vMid >= entry.v0() - 1e-5f && vMid <= entry.v1() + 1e-5f) {
+                return entry;
+            }
+        }
+        return null;
     }
 
     /**

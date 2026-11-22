@@ -38,9 +38,11 @@
         "NoiseBasedChunkGeneratorMixin",
         "PathFinderMixin",
         "PotentialCalculatorMixin",
-        "ServerLevelWorldMixin"
+        "ServerLevelWorldMixin",
+        "ResourceLocationMixin"
     ],
     "client": [
+        "TextureAtlasMixin",
         "MemoryTrackerMixin",
         "GlUtilMixin",
         "GlDebugMixin",

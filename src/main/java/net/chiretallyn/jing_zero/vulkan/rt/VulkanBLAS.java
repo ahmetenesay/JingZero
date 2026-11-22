@@ -109,19 +109,36 @@ public final class VulkanBLAS {
                 copyHostToMapped(device, gpuIndexCarrier.memory(), hostIndices, idxBytes, arena);
             }
 
-            // Compute per-vertex geometric normals from triangles and pack 32-byte PackedChunkVertex32
+            // Compute per-vertex geometric normals from triangles, resolve Minesharp KTX2 block face materials,
+            // and pack 32-byte PackedChunkVertex32
             float[] nx = new float[vertexCount];
             float[] ny = new float[vertexCount];
             float[] nz = new float[vertexCount];
+            float[] remappedU = new float[vertexCount];
+            float[] remappedV = new float[vertexCount];
+            int[] vertFaceSlice = new int[vertexCount];
+            int[] vertSharedPhys = new int[vertexCount];
+            int[] vertPbrFlags = new int[vertexCount];
+
             MemorySegment hVert = hostVertices.reinterpret(vertBytes);
             MemorySegment hIdx = hostIndices.reinterpret(idxBytes);
             MemorySegment hLights = (hostLights != null && !hostLights.equals(MemorySegment.NULL))
                     ? hostLights.reinterpret((long) vertexCount * 4L)
                     : null;
+
+            for (int v = 0; v < vertexCount; v++) {
+                long srcOff = (long) v * vertexStride;
+                remappedU[v] = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 28L) : 0f;
+                remappedV[v] = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 32L) : 0f;
+            }
+
+            var pbrMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+
             for (int t = 0; t < triangleCount; t++) {
-                int i0 = hIdx.get(ValueLayout.JAVA_INT, (long) t * 12L);
-                int i1 = hIdx.get(ValueLayout.JAVA_INT, (long) t * 12L + 4L);
-                int i2 = hIdx.get(ValueLayout.JAVA_INT, (long) t * 12L + 8L);
+                long triOff = (long) t * 12L;
+                int i0 = hIdx.get(ValueLayout.JAVA_INT, triOff);
+                int i1 = hIdx.get(ValueLayout.JAVA_INT, triOff + 4L);
+                int i2 = hIdx.get(ValueLayout.JAVA_INT, triOff + 8L);
                 if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
                 long b0 = (long) i0 * vertexStride;
                 long b1 = (long) i1 * vertexStride;
@@ -137,6 +154,45 @@ public final class VulkanBLAS {
                 nx[i0] += cx; ny[i0] += cy; nz[i0] += cz;
                 nx[i1] += cx; ny[i1] += cy; nz[i1] += cz;
                 nx[i2] += cx; ny[i2] += cy; nz[i2] += cz;
+
+                if (vertexStride >= 36) {
+                    float u0 = hVert.get(ValueLayout.JAVA_FLOAT, b0 + 28L), v0 = hVert.get(ValueLayout.JAVA_FLOAT, b0 + 32L);
+                    float u1 = hVert.get(ValueLayout.JAVA_FLOAT, b1 + 28L), v1 = hVert.get(ValueLayout.JAVA_FLOAT, b1 + 32L);
+                    float u2 = hVert.get(ValueLayout.JAVA_FLOAT, b2 + 28L), v2 = hVert.get(ValueLayout.JAVA_FLOAT, b2 + 32L);
+                    float uMid = (u0 + u1 + u2) * (1.0f / 3.0f);
+                    float vMid = (v0 + v1 + v2) * (1.0f / 3.0f);
+
+                    var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
+                    if (ktx2Entry != null) {
+                        if (ktx2Entry.suppressOverlayQuad()) {
+                            // Collapse redundant vanilla grass_block_side_overlay triangle
+                            hIdx.set(ValueLayout.JAVA_INT, triOff, 0);
+                            hIdx.set(ValueLayout.JAVA_INT, triOff + 4L, 0);
+                            hIdx.set(ValueLayout.JAVA_INT, triOff + 8L, 0);
+                            continue;
+                        }
+                        int faceSlice = ktx2Entry.resolveFaceSlice(cx, cy, cz);
+                        int sharedPhys = ktx2Entry.binding().sharedPhysicsSlice();
+                        int pbrFlags = ktx2Entry.binding().pbrFlags();
+                        float du = Math.max(1e-6f, ktx2Entry.u1() - ktx2Entry.u0());
+                        float dv = Math.max(1e-6f, ktx2Entry.v1() - ktx2Entry.v0());
+
+                        remappedU[i0] = Math.max(0.0f, Math.min(1.0f, (u0 - ktx2Entry.u0()) / du));
+                        remappedV[i0] = Math.max(0.0f, Math.min(1.0f, (v0 - ktx2Entry.v0()) / dv));
+                        remappedU[i1] = Math.max(0.0f, Math.min(1.0f, (u1 - ktx2Entry.u0()) / du));
+                        remappedV[i1] = Math.max(0.0f, Math.min(1.0f, (v1 - ktx2Entry.v0()) / dv));
+                        remappedU[i2] = Math.max(0.0f, Math.min(1.0f, (u2 - ktx2Entry.u0()) / du));
+                        remappedV[i2] = Math.max(0.0f, Math.min(1.0f, (v2 - ktx2Entry.v0()) / dv));
+
+                        vertFaceSlice[i0] = faceSlice; vertSharedPhys[i0] = sharedPhys; vertPbrFlags[i0] = pbrFlags;
+                        vertFaceSlice[i1] = faceSlice; vertSharedPhys[i1] = sharedPhys; vertPbrFlags[i1] = pbrFlags;
+                        vertFaceSlice[i2] = faceSlice; vertSharedPhys[i2] = sharedPhys; vertPbrFlags[i2] = pbrFlags;
+                    }
+                }
+            }
+
+            if (!deviceLocalDma) {
+                copyHostToMapped(device, gpuIndexCarrier.memory(), hostIndices, idxBytes, arena);
             }
 
             MemorySegment mappedP;
@@ -162,9 +218,17 @@ public final class VulkanBLAS {
                     a8 = Math.max(0, Math.min(255, Math.round(hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 24L) * 255.0f)));
                 }
                 int packedRgba = (r8 & 0xFF) | ((g8 & 0xFF) << 8) | ((b8 & 0xFF) << 16) | ((a8 & 0xFF) << 24);
-                int packedLight = (hLights != null) ? hLights.get(ValueLayout.JAVA_INT, (long) v * 4L) : (240 << 16);
-                float u = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 28L) : 0f;
-                float vv = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 32L) : 0f;
+                int rawLight = (hLights != null) ? hLights.get(ValueLayout.JAVA_INT, (long) v * 4L) : (240 << 16);
+                int blockL = Math.max(0, Math.min(240, rawLight & 0xFFFF));
+                int skyL = Math.max(0, Math.min(240, (rawLight >>> 16) & 0xFFFF));
+                int vFlags = vertPbrFlags[v] & 0xFFFF;
+                int packedLightAndFlags = (blockL & 0xFF)
+                        | ((vFlags & 0xFF) << 8)
+                        | ((skyL & 0xFF) << 16)
+                        | (((vFlags >>> 8) & 0xFF) << 24);
+
+                float u = remappedU[v];
+                float vv = remappedV[v];
                 float l = (float) Math.sqrt(nx[v] * nx[v] + ny[v] * ny[v] + nz[v] * nz[v]);
                 float vnx = l > 1e-6f ? nx[v] / l : 0f;
                 float vny = l > 1e-6f ? ny[v] / l : 1f;
@@ -172,15 +236,15 @@ public final class VulkanBLAS {
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff, Float.floatToFloat16(px));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 2L, Float.floatToFloat16(py));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 4L, Float.floatToFloat16(pz));
-                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 6L, Float.floatToFloat16(u));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 6L, Float.floatToFloat16((float) vertFaceSlice[v]));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 8L, Float.floatToFloat16(vnx));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 10L, Float.floatToFloat16(vny));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 12L, Float.floatToFloat16(vnz));
-                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 14L, Float.floatToFloat16(vv));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 14L, Float.floatToFloat16((float) vertSharedPhys[v]));
                 mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 16L, u);
                 mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 20L, vv);
                 mappedP.set(ValueLayout.JAVA_INT, dstOff + 24L, packedRgba);
-                mappedP.set(ValueLayout.JAVA_INT, dstOff + 28L, packedLight);
+                mappedP.set(ValueLayout.JAVA_INT, dstOff + 28L, packedLightAndFlags);
             }
             if (deviceLocalDma) {
                 dma.uploadBuffersBatch(ctx, java.util.List.of(

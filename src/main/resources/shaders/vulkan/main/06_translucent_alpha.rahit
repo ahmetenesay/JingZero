@@ -34,6 +34,12 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
             PackedChunkVertex32 v2 = cbuf.vertices[i2];
             uv = v0.uv32 * w0 + v1.uv32 * w1 + v2.uv32 * w2;
             geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
+            uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
+            uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
+            if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+                float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)), 0.0, 2.0);
+                return textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), alphaLod);
+            }
         } else {
             ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
             PackedModelVertex16 v0 = vbuf.vertices[i0];

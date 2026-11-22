@@ -87,6 +87,13 @@ public final class ShadercCompiler {
             }
         }
 
+        if (!preferJit && glslPath != null) {
+            byte[] syncedSpv = tryRefreshDevWorkspaceSpvIfNewer(spvResourcePath, glslPath);
+            if (syncedSpv != null && syncedSpv.length >= 20) {
+                return syncedSpv;
+            }
+        }
+
         byte[] precompiled = readClasspathBytes(spvResourcePath);
         if (precompiled != null && precompiled.length >= 20) {
             return precompiled;
@@ -102,6 +109,41 @@ public final class ShadercCompiler {
         }
 
         throw new IllegalArgumentException("Neither precompiled SPIR-V nor compilable GLSL found for: " + spvResourcePath);
+    }
+
+    private static byte[] tryRefreshDevWorkspaceSpvIfNewer(String spvResourcePath, String glslResourcePath) {
+        try {
+            String relSpv = spvResourcePath.startsWith("/") ? spvResourcePath.substring(1) : spvResourcePath;
+            String relGlsl = glslResourcePath.startsWith("/") ? glslResourcePath.substring(1) : glslResourcePath;
+            java.nio.file.Path[] roots = {
+                    java.nio.file.Path.of("..", "src", "main", "resources"),
+                    java.nio.file.Path.of("src", "main", "resources")
+            };
+            for (java.nio.file.Path root : roots) {
+                java.nio.file.Path glslFile = root.resolve(relGlsl);
+                java.nio.file.Path spvFile = root.resolve(relSpv);
+                if (!java.nio.file.Files.isRegularFile(glslFile)) continue;
+                long glslMtime = java.nio.file.Files.getLastModifiedTime(glslFile).toMillis();
+                java.nio.file.Path commonFile = root.resolve("shaders/vulkan/main/common.glsl");
+                if (java.nio.file.Files.isRegularFile(commonFile)) {
+                    glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(commonFile).toMillis());
+                }
+                long spvMtime = java.nio.file.Files.isRegularFile(spvFile)
+                        ? java.nio.file.Files.getLastModifiedTime(spvFile).toMillis()
+                        : 0L;
+                if (glslMtime > spvMtime) {
+                    byte[] freshSpv = compileResourceToSpv(glslResourcePath, inferShaderKind(glslResourcePath), null);
+                    if (freshSpv != null && freshSpv.length >= 20) {
+                        java.nio.file.Files.write(spvFile, freshSpv);
+                        LOGGER.info("[ShadercCompiler] Refreshed precompiled '{}' from updated GLSL '{}' ({} bytes).",
+                                spvFile.getFileName(), glslFile.getFileName(), freshSpv.length);
+                        return freshSpv;
+                    }
+                }
+                break;
+            }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     /**

@@ -22,6 +22,9 @@ struct DecodedSurface16 {
     vec3    vertexColor;
     float   blockLightNorm;
     float   skyLightNorm;
+    uint    ktx2FaceSlice;
+    uint    ktx2SharedPhys;
+    uint    ktx2PbrFlags;
 };
 
 // Builds an orthonormal tangent/bitangent basis aligned with Minecraft cube face UV projection on FP16 ALUs
@@ -78,6 +81,9 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
     surf.vertexColor    = vec3(1.0);
     surf.blockLightNorm = 0.0;
     surf.skyLightNorm   = 1.0;
+    surf.ktx2FaceSlice  = 0u;
+    surf.ktx2SharedPhys = 0u;
+    surf.ktx2PbrFlags   = 0u;
 
     uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
 
@@ -116,15 +122,19 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             vec3 c2 = vec3(float(v2.packedColor & 0xFFu), float((v2.packedColor >> 8u) & 0xFFu), float((v2.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
             surf.vertexColor = pow(clamp(c0 * w0 + c1 * w1 + c2 * w2, vec3(0.0), vec3(1.0)), vec3(2.2));
 
-            // Decode per-vertex UV2 Minecraft lightmap (low16 = blockLight 0..240, high16 = skyLight 0..240)
-            float b0 = float(v0.packedLight & 0xFFFFu);
-            float b1 = float(v1.packedLight & 0xFFFFu);
-            float b2 = float(v2.packedLight & 0xFFFFu);
-            float s0 = float((v0.packedLight >> 16u) & 0xFFFFu);
-            float s1 = float((v1.packedLight >> 16u) & 0xFFFFu);
-            float s2 = float((v2.packedLight >> 16u) & 0xFFFFu);
+            // Decode per-vertex UV2 Minecraft lightmap (bits[7:0] = blockLight 0..240, bits[23:16] = skyLight 0..240)
+            // and per-triangle Minesharp KTX2 face slice / shared physics slice / PBR flags
+            float b0 = float(v0.packedLight & 0xFFu);
+            float b1 = float(v1.packedLight & 0xFFu);
+            float b2 = float(v2.packedLight & 0xFFu);
+            float s0 = float((v0.packedLight >> 16u) & 0xFFu);
+            float s1 = float((v1.packedLight >> 16u) & 0xFFu);
+            float s2 = float((v2.packedLight >> 16u) & 0xFFu);
             surf.blockLightNorm = clamp((b0 * w0 + b1 * w1 + b2 * w2) / 240.0, 0.0, 1.0);
             surf.skyLightNorm   = clamp((s0 * w0 + s1 * w1 + s2 * w2) / 240.0, 0.0, 1.0);
+            surf.ktx2FaceSlice  = uint(round(max(0.0, float(v0.posAndUvU16.w))));
+            surf.ktx2SharedPhys = uint(round(max(0.0, float(v0.normalAndUvV16.w))));
+            surf.ktx2PbrFlags   = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
         } else {
             ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
             PackedModelVertex16 v0 = vbuf.vertices[i0];
@@ -312,6 +322,12 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     uint pbrFlags    = rec.materialInfo.y & 0xFFFFu;
     uint sharedPhys  = (rec.materialInfo.y >> 16u) & 0xFFFFu;
 
+    if (surf.ktx2FaceSlice > 0u || (surf.ktx2PbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        faceSliceId = surf.ktx2FaceSlice;
+        sharedPhys  = surf.ktx2SharedPhys;
+        pbrFlags    = (pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) | surf.ktx2PbrFlags;
+    }
+
     vec2 dUVdx;
     vec2 dUVdy;
     computeRayConeGradients(hitDist, V, geomN, T, B, prd.bounceIndex, dUVdx, dUVdy);
@@ -385,6 +401,12 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     }
 
     vec3 biomeTint = surf.vertexColor;
+    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        // Minesharp KTX2 diffuse textures already carry authored color (including green grass & leaves);
+        // keep only gentle vertex AO without vanilla grayscale-template green tinting or fake face darkening
+        float vAo = clamp(max(biomeTint.r, max(biomeTint.g, biomeTint.b)), 0.0, 1.0);
+        biomeTint = vec3(mix(0.84, 1.0, sqrt(vAo)));
+    }
     uint packedTint = rec.materialInfo.w;
     if (packedTint != 0u && packedTint != 0xFFFFFFFFu) {
         vec3 tint = vec3(
