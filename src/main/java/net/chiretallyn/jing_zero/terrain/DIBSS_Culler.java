@@ -273,6 +273,13 @@ public final class DIBSS_Culler {
         #extension GL_KHR_shader_subgroup_ballot : require
         #extension GL_EXT_nonuniform_qualifier : require
 
+        #ifndef JZ_ENABLE_DIBSS_ALPHA_CUTOUT
+        #define JZ_ENABLE_DIBSS_ALPHA_CUTOUT 1
+        #endif
+        #ifndef JZ_ENABLE_DIBSS_VOLUMETRIC
+        #define JZ_ENABLE_DIBSS_VOLUMETRIC 1
+        #endif
+
         layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
         // --- DATA STRUCTURE DEFINITIONS ---
@@ -390,7 +397,9 @@ public final class DIBSS_Culler {
                     if (t0 >= 0.0 && t0 < maxDist) {
                         // 1. Continuous Beer-Lambert Volumetric Decay across segment
                         float segmentDist = max(0.0, t0 - traversedDist);
+                        #if JZ_ENABLE_DIBSS_VOLUMETRIC != 0
                         currentTransmittance *= exp(-u_VolumetricExtinction * segmentDist);
+                        #endif
                         traversedDist = t0;
 
                         // 2. Surface Discontinuity Evaluation based on Material Flags
@@ -398,6 +407,7 @@ public final class DIBSS_Culler {
                             // Fully opaque geometry: Wave collapses instantaneously
                             return false;
                         } 
+                        #if JZ_ENABLE_DIBSS_ALPHA_CUTOUT != 0
                         else if ((occluder.materialFlags & 2u) != 0u) {
                             // Alpha-tested cutout: Sample alpha texture at surface point
                             vec2 hitUV = vec2(0.5); // Derived from surface barycentric coordinates
@@ -407,6 +417,7 @@ public final class DIBSS_Culler {
                                 return false; // Wavefront blocked by solid alpha element
                             }
                         } 
+                        #endif
                         else if ((occluder.materialFlags & 4u) != 0u) {
                             // Continuous semi-transparent transmission (e.g., tinted glass)
                             currentTransmittance *= 0.35; // Material transmittance factor
@@ -795,5 +806,31 @@ public final class DIBSS_Culler {
             if (outVisibility[i]) visibleCount++;
         }
         return visibleCount;
+    }
+
+    private static volatile byte[] cachedDibssComputeSpv = null;
+
+    /**
+     * Compiles {@link #DIBSS_COMPUTE_SHADER_GLSL} from Java string into SPIR-V via
+     * {@link net.chiretallyn.jing_zero.shader.ShadercCompiler} when JIT shader mode is selected.
+     */
+    public static byte[] compileComputeShaderIfJit(boolean preferJit) {
+        if (!preferJit) {
+            return cachedDibssComputeSpv;
+        }
+        byte[] spv = net.chiretallyn.jing_zero.shader.ShadercCompiler.compileGlslToSpv(
+                "DIBSS_Spherical_Translucent_Cull.comp",
+                DIBSS_COMPUTE_SHADER_GLSL,
+                net.chiretallyn.shaderc.Shaderc.shaderc_compute_shader(),
+                net.chiretallyn.jing_zero.shader.JingZeroShaderSources.buildActiveJitMacros()
+        );
+        if (spv != null && spv.length >= 20) {
+            cachedDibssComputeSpv = spv;
+        }
+        return cachedDibssComputeSpv;
+    }
+
+    public static byte[] getCachedComputeShaderSpv() {
+        return cachedDibssComputeSpv;
     }
 }

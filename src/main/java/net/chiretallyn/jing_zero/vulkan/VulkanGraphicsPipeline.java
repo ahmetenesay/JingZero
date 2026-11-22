@@ -58,6 +58,7 @@ public final class VulkanGraphicsPipeline {
     private int currentHeight = 0;
     private boolean initialized = false;
     private volatile int activeCompileMode = -1;
+    private volatile String activeMacroSignature = "";
 
     private VulkanGraphicsPipeline() {}
 
@@ -88,6 +89,7 @@ public final class VulkanGraphicsPipeline {
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
             this.activeCompileMode = mode;
+            this.activeMacroSignature = net.chiretallyn.jing_zero.shader.JingZeroShaderSources.getActiveMacroSignature();
 
             int defaultKey = makeStateKey(BLEND_ALPHA, false, false, 3 /* VK_COMPARE_OP_LESS_OR_EQUAL */);
             this.pipeline = getOrCreatePipeline(defaultKey);
@@ -108,7 +110,10 @@ public final class VulkanGraphicsPipeline {
      * {@code JZVideoConfig.shaderCompileType} switches between precompiled {@code .spv} and runtime JIT.
      */
     public synchronized void reloadShaders(int compileMode) {
-        if (!initialized || device.equals(MemorySegment.NULL) || compileMode == activeCompileMode) {
+        String currentMacroSig = net.chiretallyn.jing_zero.shader.JingZeroShaderSources.getActiveMacroSignature();
+        boolean macroChangedInJit = (compileMode == 1) && !currentMacroSig.equals(activeMacroSignature);
+        if (!initialized || device.equals(MemorySegment.NULL)
+                || (compileMode == activeCompileMode && !macroChangedInJit)) {
             return;
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
@@ -139,6 +144,7 @@ public final class VulkanGraphicsPipeline {
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
             this.activeCompileMode = compileMode;
+            this.activeMacroSignature = currentMacroSig;
             this.pipeline = getOrCreatePipeline(makeStateKey(BLEND_ALPHA, false, false, 3));
             LOGGER.info("[VulkanGraphicsPipeline] Live-reloaded graphics shaders (mode={}).", preferJit ? "JIT" : "SPV");
         } catch (Throwable t) {

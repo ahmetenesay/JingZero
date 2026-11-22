@@ -172,16 +172,34 @@ layout(binding = 1, set = 0) uniform CameraUBO {
     CameraData camera;
 };
 
+// Compile-time feature specialization macros (1/-1 defaults preserve dynamic UBO control for precompiled .spv;
+// overridden via ShadercCompiler in-memory JIT macro definitions when JIT mode is active)
+#ifndef JZ_ENABLE_TAA
+#define JZ_ENABLE_TAA 1
+#endif
+#ifndef JZ_ENABLE_HYPER_AA
+#define JZ_ENABLE_HYPER_AA 1
+#endif
+#ifndef JZ_RGSS_MODE
+#define JZ_RGSS_MODE -1
+#endif
+#ifndef JZ_ENABLE_POM
+#define JZ_ENABLE_POM 1
+#endif
+#ifndef JZ_ENABLE_AF
+#define JZ_ENABLE_AF 1
+#endif
+
 // Live Video Setting Flag Helpers packed in camera.screenDim.w
-bool  isTaaEnabled()     { return (camera.screenDim.w & (1u << 4)) != 0u; }
-uint  getRgssMode()      { return (camera.screenDim.w >> 5u) & 3u; }  // 0=1x, 1=2x, 2=4x
-bool  isPomEnabled()     { return (camera.screenDim.w & (1u << 7)) != 0u; }
+bool  isTaaEnabled()     { return (JZ_ENABLE_TAA != 0) && ((camera.screenDim.w & (1u << 4)) != 0u); }
+uint  getRgssMode()      { return (JZ_RGSS_MODE >= 0) ? uint(JZ_RGSS_MODE) : ((camera.screenDim.w >> 5u) & 3u); }  // 0=1x, 1=2x, 2=4x
+bool  isPomEnabled()     { return (JZ_ENABLE_POM != 0) && ((camera.screenDim.w & (1u << 7)) != 0u); }
 bool  isWaterRealistic() { return (camera.screenDim.w & (1u << 8)) != 0u; }
 uint  getShadowSoftness(){ return (camera.screenDim.w >> 9u) & 3u; }  // 0=Sharp, 1=Soft, 2=UltraSoft
 uint  getTexFilterMode() { return (camera.screenDim.w >> 11u) & 3u; } // 0=Nearest, 1=Bilinear, 2=Trilinear
 float getMipLodBias()    { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
 float getAoStrength()    { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
-bool  isHyperAaEnabled() { return (camera.screenDim.w & (1u << 22)) != 0u; }
+bool  isHyperAaEnabled() { return (JZ_ENABLE_HYPER_AA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
 
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;

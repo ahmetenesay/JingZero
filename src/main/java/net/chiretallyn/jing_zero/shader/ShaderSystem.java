@@ -209,6 +209,7 @@ public final class ShaderSystem {
 
     private VulkanSBT activeSBT = null;
     private volatile int activeCompileMode = -1;
+    private volatile String activeMacroSignature = "";
     private int cachedRtHandleSize = 32;
     private int cachedRtHandleAlign = 32;
     private int cachedRtBaseAlign = 64;
@@ -488,6 +489,10 @@ public final class ShaderSystem {
 
             // 5. Create RT Pipeline + SBT
             this.activeCompileMode = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType;
+            this.activeMacroSignature = JingZeroShaderSources.getActiveMacroSignature();
+            if (this.activeCompileMode == 1) {
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.compileComputeShaderIfJit(true);
+            }
             createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
 
             // 6. Create Denoiser Compute Pipeline
@@ -1280,7 +1285,10 @@ public final class ShaderSystem {
      * toggles between precompiled {@code .spv} and {@link ShadercCompiler} runtime JIT.
      */
     public synchronized void reloadShaders(int compileMode) {
-        if (!initialized || device.equals(MemorySegment.NULL) || !rtReady || compileMode == activeCompileMode) {
+        String currentMacroSig = JingZeroShaderSources.getActiveMacroSignature();
+        boolean macroChangedInJit = (compileMode == 1) && !currentMacroSig.equals(activeMacroSignature);
+        if (!initialized || device.equals(MemorySegment.NULL) || !rtReady
+                || (compileMode == activeCompileMode && !macroChangedInJit)) {
             return;
         }
         try (Arena arena = TbbArena.ofConfined()) {
@@ -1300,11 +1308,15 @@ public final class ShaderSystem {
             }
             loadedShaderModules.clear();
 
+            if (compileMode == 1) {
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.compileComputeShaderIfJit(true);
+            }
             createRtPipelineAndSbt(cachedRtHandleSize, cachedRtHandleAlign, cachedRtBaseAlign, arena);
             createDenoiserPipeline(arena);
             this.activeCompileMode = compileMode;
+            this.activeMacroSignature = currentMacroSig;
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
-            LOGGER.info("[ShaderSystem] Live-reloaded RT & compute pipelines (mode={}, rtReady={}).",
+            LOGGER.info("[ShaderSystem] Live-reloaded RT, Denoiser & DIBSS pipelines (mode={}, rtReady={}).",
                     compileMode == 1 ? "JIT" : "SPV", rtReady);
         } catch (Throwable t) {
             LOGGER.warn("[ShaderSystem] Live RT shader reload warning: {}", t.getMessage());

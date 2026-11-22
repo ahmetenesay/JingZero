@@ -1,5 +1,15 @@
 #version 450
 
+#ifndef JZ_ENABLE_POST_AA
+#define JZ_ENABLE_POST_AA 1
+#endif
+#ifndef JZ_ENABLE_HYPER_AA
+#define JZ_ENABLE_HYPER_AA 1
+#endif
+#ifndef JZ_ENABLE_FXAA
+#define JZ_ENABLE_FXAA 1
+#endif
+
 layout(location = 0) in vec4 fragColor;
 layout(location = 1) in vec2 fragUV;
 
@@ -32,10 +42,14 @@ float hdrPerceptualLuma(vec3 c) {
 // 1-Pass Luma-Guided FXAA OR JZ-HyperAA (RSSAA + SOSAA + NSSAA + VASAA + FOVAA) inside HDR composite buffer
 vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPostMode) {
     vec3 rgbM = safeHdrTex(uv);
+#if JZ_ENABLE_POST_AA == 0
+    return rgbM;
+#else
     if (aaPostMode < 0.5) {
         return rgbM;
     }
 
+#if JZ_ENABLE_HYPER_AA != 0
     if (aaPostMode >= 1.5) {
         // JZ-HyperAA Screen-Space Stack: FOVAA + SOSAA + RSSAA + NSSAA (Negative Inversion Sampling) + VASAA
         vec2  ndcPos    = uv * 2.0 - 1.0;
@@ -92,7 +106,9 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
         float blendW  = clamp((nssaaEnergy - 0.032) * 1.75 * fovMask, 0.0, 0.65);
         return mix(rgbM, hyperTarget, blendW);
     }
+#endif
 
+#if JZ_ENABLE_FXAA != 0
     vec3 rgbNW = safeHdrTex(clamp(uv + vec2(-0.75, -0.75) * texel, uvMin, uvMax));
     vec3 rgbNE = safeHdrTex(clamp(uv + vec2( 0.75, -0.75) * texel, uvMin, uvMax));
     vec3 rgbSW = safeHdrTex(clamp(uv + vec2(-0.75,  0.75) * texel, uvMin, uvMax));
@@ -129,6 +145,10 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
     );
     float lumaB = hdrPerceptualLuma(rgbB);
     return (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+#else
+    return rgbM;
+#endif
+#endif
 }
 
 // Soft highlight shoulder + Stephen Hill fitted ACES AP1 RRT+ODT

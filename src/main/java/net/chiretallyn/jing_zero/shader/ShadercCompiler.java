@@ -71,15 +71,18 @@ public final class ShadercCompiler {
     }
 
     /**
-     * Loads a SPIR-V shader binary from classpath, or JIT-compiles its corresponding GLSL source
-     * via {@link Shaderc} when {@code preferJit} is enabled or when the {@code .spv} file is absent.
+     * Loads a SPIR-V shader binary from classpath, or JIT-compiles its corresponding Java in-memory GLSL
+     * source with active feature macros ({@link JingZeroShaderSources#buildActiveJitMacros()}) via
+     * {@link Shaderc} when {@code preferJit} is enabled or when the {@code .spv} file is absent.
      */
     public static byte[] loadOrCompileSpv(String spvResourcePath, boolean preferJit) {
         String glslPath = resolveGlslSourceForSpv(spvResourcePath);
         if (preferJit && glslPath != null) {
-            byte[] jitBytes = compileResourceToSpv(glslPath, inferShaderKind(glslPath), null);
+            Map<String, String> macros = JingZeroShaderSources.buildActiveJitMacros();
+            byte[] jitBytes = compileResourceToSpv(glslPath, inferShaderKind(glslPath), macros);
             if (jitBytes != null && jitBytes.length >= 20) {
-                LOGGER.info("[ShadercCompiler] JIT compiled '{}' -> {} bytes SPIR-V.", glslPath, jitBytes.length);
+                LOGGER.info("[ShadercCompiler] JIT compiled Java GLSL '{}' (macros={}) -> {} bytes SPIR-V.",
+                        glslPath, macros, jitBytes.length);
                 return jitBytes;
             }
         }
@@ -90,7 +93,8 @@ public final class ShadercCompiler {
         }
 
         if (glslPath != null) {
-            byte[] fallbackJit = compileResourceToSpv(glslPath, inferShaderKind(glslPath), null);
+            Map<String, String> macros = JingZeroShaderSources.buildActiveJitMacros();
+            byte[] fallbackJit = compileResourceToSpv(glslPath, inferShaderKind(glslPath), macros);
             if (fallbackJit != null && fallbackJit.length >= 20) {
                 LOGGER.info("[ShadercCompiler] Compiled '{}' on demand (no precompiled .spv present).", glslPath);
                 return fallbackJit;
@@ -101,14 +105,17 @@ public final class ShadercCompiler {
     }
 
     /**
-     * Compiles a classpath GLSL resource into SPIR-V bytecode.
+     * Compiles a Java in-memory / classpath GLSL source into SPIR-V bytecode with preprocessor macros.
      */
     public static byte[] compileResourceToSpv(String glslResourcePath, int shaderKind, Map<String, String> macros) {
-        byte[] srcBytes = readClasspathBytes(glslResourcePath);
-        if (srcBytes == null || srcBytes.length == 0) {
-            return null;
+        String srcText = JingZeroShaderSources.getJavaGlslSource(glslResourcePath);
+        if (srcText == null || srcText.isEmpty()) {
+            byte[] srcBytes = readClasspathBytes(glslResourcePath);
+            if (srcBytes == null || srcBytes.length == 0) {
+                return null;
+            }
+            srcText = new String(srcBytes, StandardCharsets.UTF_8);
         }
-        String srcText = new String(srcBytes, StandardCharsets.UTF_8);
         return compileGlslToSpv(glslResourcePath, srcText, shaderKind, macros);
     }
 
@@ -228,10 +235,12 @@ public final class ShadercCompiler {
                 ? requestingSource.reinterpret(1024).getString(0) : "";
 
         String resolved = resolveIncludePath(parent, req);
-        byte[] contentBytes = readClasspathBytes(resolved);
+        String javaInclude = JingZeroShaderSources.getJavaGlslSource(resolved);
+        byte[] contentBytes = (javaInclude != null) ? javaInclude.getBytes(StandardCharsets.UTF_8) : readClasspathBytes(resolved);
         if (contentBytes == null && !req.startsWith("/")) {
             String fallback = "/shaders/vulkan/main/" + req;
-            contentBytes = readClasspathBytes(fallback);
+            String javaFallback = JingZeroShaderSources.getJavaGlslSource(fallback);
+            contentBytes = (javaFallback != null) ? javaFallback.getBytes(StandardCharsets.UTF_8) : readClasspathBytes(fallback);
             if (contentBytes != null) {
                 resolved = fallback;
             }

@@ -194,6 +194,11 @@ float computeRayConeLod(float hitDist, float NdotV, float texelsPerBlock, float 
 // True Ray-Cone tangent-space differentials for hardware VkSampler Anisotropic Filtering (1x..16x) in HWRT
 void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, uint bounceIndex,
                              out vec2 dUVdx, out vec2 dUVdy) {
+#if JZ_ENABLE_AF == 0
+    dUVdx = vec2(0.0);
+    dUVdy = vec2(0.0);
+    return;
+#endif
     float screenH = max(1.0, float(camera.screenDim.y));
     float tanHalfFovY = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
     float coneRadius = hitDist * ((2.0 * tanHalfFovY) / screenH);
@@ -245,6 +250,7 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
     ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(texId)], 0), ivec2(16));
     vec2 pixelSize = 1.0 / vec2(texDim);
 
+#if JZ_ENABLE_AF != 0
     // For single-mip packed Minecraft atlases (blocks.png-atlas), cap hardware AF gradient footprint
     // to ~1.25 texels so grazing angles never bleed across neighbor sprite borders into white/snow tiles.
     bool isSingleMipAtlas = (textureQueryLevels(globalTextures[nonuniformEXT(texId)]) <= 1);
@@ -252,6 +258,9 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
     vec2 dUVdxAtlas = clamp(dUVdx * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
     vec2 dUVdyAtlas = clamp(dUVdy * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
     vec4 baseSample = textureGrad(globalTextures[nonuniformEXT(texId)], uv, dUVdxAtlas, dUVdyAtlas);
+#else
+    vec4 baseSample = textureLod(globalTextures[nonuniformEXT(texId)], uv, lod);
+#endif
     // Decode sRGB atlas byte values (UNORM) into linear light space before PBR shading to avoid double-gamma washout
     outAlbedo = pow(max(baseSample.rgb, vec3(0.0)), vec3(2.2));
     outAlpha  = baseSample.a;
