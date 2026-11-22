@@ -528,7 +528,9 @@ public final class VulkanContext {
             }
 
             this.device = MemorySegment.ofAddress(pDevice.get(ValueLayout.JAVA_LONG, 0));
-            LOGGER.info("[VulkanContext] VkDevice created: 0x{}", Long.toHexString(this.device.address()));
+            int icdBound = VulkanFastCmd.bindDeviceProcs(this.device, arena);
+            LOGGER.info("[VulkanContext] VkDevice created: 0x{} (Direct ICD fast-path bound {} procs)",
+                    Long.toHexString(this.device.address()), icdBound);
 
             // Retrieve Queues
             MemorySegment pGQueue = arena.allocate(Vulkan.C_POINTER);
@@ -988,6 +990,8 @@ public final class VulkanContext {
         net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
         Vulkan2DRenderer.getInstance().destroyBuffer();
         dmaEngine.destroy();
+        VulkanSlabAllocator.getInstance().destroyAll();
+        VulkanFastCmd.resetDeviceProcs();
 
         if (!device.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyDevice(device, vkAlloc);

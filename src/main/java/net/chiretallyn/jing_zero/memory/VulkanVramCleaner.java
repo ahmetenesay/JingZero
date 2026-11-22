@@ -255,8 +255,22 @@ public final class VulkanVramCleaner {
      * Creates an on-heap Ghost Carrier for a Vulkan Buffer and Device Memory.
      */
     public static VulkanBufferCarrier createBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
+        return createSuballocatedBufferCarrier(device, bufferHandle, memoryHandle, sizeBytes, null);
+    }
+
+    /**
+     * Creates a Ghost Carrier for a sub-allocated Vulkan Buffer inside a shared slab.
+     * When {@code slabReleaseAction} is non-null, freeing destroys only {@code VkBuffer}
+     * and invokes {@code slabReleaseAction} instead of calling {@code vkFreeMemory}.
+     */
+    public static VulkanBufferCarrier createSuballocatedBufferCarrier(
+            MemorySegment device,
+            long bufferHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable slabReleaseAction) {
         VulkanBufferCarrier carrier = new VulkanBufferCarrier(device, bufferHandle, memoryHandle, sizeBytes);
-        Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes);
+        Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes, slabReleaseAction);
         carrier.setCleanable(cleanable);
         return carrier;
     }
@@ -313,20 +327,32 @@ public final class VulkanVramCleaner {
             long bufferHandle,
             long memoryHandle,
             long sizeBytes) {
+        return registerBuffer(owner, device, bufferHandle, memoryHandle, sizeBytes, null);
+    }
+
+    public static Cleaner.Cleanable registerBuffer(
+            Object owner,
+            MemorySegment device,
+            long bufferHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable slabReleaseAction) {
 
         if (owner == null || (bufferHandle == 0L && memoryHandle == 0L)) {
             return () -> {};
         }
 
-        TOTAL_ALLOCATED_VRAM.addAndGet(sizeBytes);
+        if (slabReleaseAction == null) {
+            TOTAL_ALLOCATED_VRAM.addAndGet(sizeBytes);
+            checkVramPressure();
+        }
         ACTIVE_BUFFERS.incrementAndGet();
-        checkVramPressure();
 
         long devAddr = device != null ? device.address() : 0L;
         MemorySegment callbacks = TbbVulkanCallbacks.callbacksSegment();
         long cbAddr = callbacks != null ? callbacks.address() : 0L;
 
-        return VRAM_CLEANER.register(owner, new BufferCleanupAction(devAddr, bufferHandle, memoryHandle, sizeBytes, cbAddr));
+        return VRAM_CLEANER.register(owner, new BufferCleanupAction(devAddr, bufferHandle, memoryHandle, sizeBytes, cbAddr, slabReleaseAction));
     }
 
     /**
@@ -525,7 +551,8 @@ public final class VulkanVramCleaner {
             long bufferHandle,
             long memoryHandle,
             long sizeBytes,
-            long callbacksAddr
+            long callbacksAddr,
+            Runnable slabReleaseAction
     ) implements Runnable {
         @Override
         public void run() {
@@ -537,14 +564,18 @@ public final class VulkanVramCleaner {
                     if (deviceAddr != 0L && bufferHandle != 0L) {
                         Vulkan.vkDestroyBuffer(devSeg, MemorySegment.ofAddress(bufferHandle), cbSeg);
                     }
-                    if (deviceAddr != 0L && memoryHandle != 0L) {
+                    if (slabReleaseAction != null) {
+                        slabReleaseAction.run();
+                    } else if (deviceAddr != 0L && memoryHandle != 0L) {
                         Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
                     }
                 } catch (Throwable t) {
                     NativeAPIEventHandler.warn(NativeAPIEventHandler.NativeAPI.VULKAN,
                             "Automatic buffer cleanup error: " + t.getMessage());
                 } finally {
-                    TOTAL_ALLOCATED_VRAM.addAndGet(-sizeBytes);
+                    if (slabReleaseAction == null) {
+                        TOTAL_ALLOCATED_VRAM.addAndGet(-sizeBytes);
+                    }
                     ACTIVE_BUFFERS.decrementAndGet();
                 }
             };

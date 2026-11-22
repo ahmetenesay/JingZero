@@ -268,6 +268,12 @@ public final class JZVideoConfig {
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias)
         int aniso = getAnisotropyMultiplier();
+        try {
+            if (VulkanContext.getInstance().isInitialized()) {
+                net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().reloadShaders(shaderCompileType);
+                ss.reloadShaders(shaderCompileType);
+            }
+        } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
 

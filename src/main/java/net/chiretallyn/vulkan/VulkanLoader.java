@@ -19,13 +19,13 @@ import java.nio.file.Path;
 public final class VulkanLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("vulkan")
-            .primary("windows-x64", "vulkan-1.dll", "shaderc_shared.dll")
-            .primary("windows-arm64", "vulkan-1.dll", "shaderc_shared.dll")
-            .primary("linux-x64", "libvulkan.so", "libshaderc.so.1")
-            .primary("linux-arm64", "libvulkan.so", "libshaderc.so.1")
-            .primary("macos-x64", "libvulkan.dylib", "libMoltenVK.dylib", "libshaderc_shared.1.dylib")
-            .primary("macos-arm64", "libvulkan.dylib", "libMoltenVK.dylib", "libshaderc_shared.1.dylib")
-            .systemFallbacks("vulkan-1", "vulkan", "MoltenVK");
+            .primary("windows-x64", "vulkan-1.dll", "shaderc_shared.dll", "volk.dll", "vma.dll")
+            .primary("windows-arm64", "vulkan-1.dll", "shaderc_shared.dll", "volk.dll", "vma.dll")
+            .primary("linux-x64", "libvulkan.so", "libshaderc.so.1", "libvolk.so", "libvma.so")
+            .primary("linux-arm64", "libvulkan.so", "libshaderc.so.1", "libvolk.so", "libvma.so")
+            .primary("macos-x64", "libvulkan.dylib", "libMoltenVK.dylib", "libshaderc_shared.1.dylib", "libvolk.dylib", "libvma.dylib")
+            .primary("macos-arm64", "libvulkan.dylib", "libMoltenVK.dylib", "libshaderc_shared.1.dylib", "libvolk.dylib", "libvma.dylib")
+            .systemFallbacks("vulkan-1", "vulkan", "MoltenVK", "volk", "vma");
 
     private static volatile boolean loaded = false;
     private static NativeLoader.LoadResult loadResult = null;

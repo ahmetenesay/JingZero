@@ -208,6 +208,10 @@ public final class ShaderSystem {
     private MemorySegment pfnTraceRays = MemorySegment.NULL;
 
     private VulkanSBT activeSBT = null;
+    private volatile int activeCompileMode = -1;
+    private int cachedRtHandleSize = 32;
+    private int cachedRtHandleAlign = 32;
+    private int cachedRtBaseAlign = 64;
 
     private ShaderSystem() {
         java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
@@ -465,6 +469,9 @@ public final class ShaderSystem {
             int handleSize = Math.max(32, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupHandleSize(rtProps));
             int handleAlign = Math.max(32, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupHandleAlignment(rtProps));
             int baseAlign = Math.max(64, VkPhysicalDeviceRayTracingPipelinePropertiesKHR.shaderGroupBaseAlignment(rtProps));
+            this.cachedRtHandleSize = handleSize;
+            this.cachedRtHandleAlign = handleAlign;
+            this.cachedRtBaseAlign = baseAlign;
 
             // 2. Allocate double-buffered per-slot CameraUBO & InstanceGeometrySSBO
             VulkanContext ctx = VulkanContext.getInstance();
@@ -480,6 +487,7 @@ public final class ShaderSystem {
             createDescriptorLayoutsAndPool(arena);
 
             // 5. Create RT Pipeline + SBT
+            this.activeCompileMode = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType;
             createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
 
             // 6. Create Denoiser Compute Pipeline
@@ -490,8 +498,8 @@ public final class ShaderSystem {
 
             this.pfnTraceRays = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkCmdTraceRaysKHR"));
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
-            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={} (HandleSize={}, Align={}, Base={}).",
-                    rtReady, handleSize, handleAlign, baseAlign);
+            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={} (HandleSize={}, Align={}, Base={}, shaderMode={}).",
+                    rtReady, handleSize, handleAlign, baseAlign, activeCompileMode == 1 ? "JIT" : "SPV");
         } catch (Throwable t) {
             LOGGER.error("[ShaderSystem] Failed initializing Hardware RT subsystem:", t);
             this.rtReady = false;
@@ -1265,6 +1273,42 @@ public final class ShaderSystem {
             }
         }
         return -1;
+    }
+
+    /**
+     * Live-reloads HWRT & denoiser compute pipelines when {@code shaderCompileType}
+     * toggles between precompiled {@code .spv} and {@link ShadercCompiler} runtime JIT.
+     */
+    public synchronized void reloadShaders(int compileMode) {
+        if (!initialized || device.equals(MemorySegment.NULL) || !rtReady || compileMode == activeCompileMode) {
+            return;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            Vulkan.vkDeviceWaitIdle(device);
+            MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+
+            if (activeSBT != null) { activeSBT.destroy(); activeSBT = null; }
+            if (sbtBufferCarrier != null) { sbtBufferCarrier.close(); sbtBufferCarrier = null; }
+            if (!rtPipeline.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipeline(device, rtPipeline, vkAlloc); rtPipeline = MemorySegment.NULL; }
+            if (!rtPipelineLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipelineLayout(device, rtPipelineLayout, vkAlloc); rtPipelineLayout = MemorySegment.NULL; }
+            if (!denoiserPipeline.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipeline(device, denoiserPipeline, vkAlloc); denoiserPipeline = MemorySegment.NULL; }
+            if (!denoiserPipelineLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyPipelineLayout(device, denoiserPipelineLayout, vkAlloc); denoiserPipelineLayout = MemorySegment.NULL; }
+            for (MemorySegment mod : loadedShaderModules.values()) {
+                if (mod != null && !mod.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroyShaderModule(device, mod, MemorySegment.NULL);
+                }
+            }
+            loadedShaderModules.clear();
+
+            createRtPipelineAndSbt(cachedRtHandleSize, cachedRtHandleAlign, cachedRtBaseAlign, arena);
+            createDenoiserPipeline(arena);
+            this.activeCompileMode = compileMode;
+            this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
+            LOGGER.info("[ShaderSystem] Live-reloaded RT & compute pipelines (mode={}, rtReady={}).",
+                    compileMode == 1 ? "JIT" : "SPV", rtReady);
+        } catch (Throwable t) {
+            LOGGER.warn("[ShaderSystem] Live RT shader reload warning: {}", t.getMessage());
+        }
     }
 
     public MemorySegment loadShaderModule(MemorySegment device, String resourcePath) {

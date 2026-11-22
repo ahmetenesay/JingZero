@@ -57,6 +57,7 @@ public final class VulkanGraphicsPipeline {
     private int currentWidth = 0;
     private int currentHeight = 0;
     private boolean initialized = false;
+    private volatile int activeCompileMode = -1;
 
     private VulkanGraphicsPipeline() {}
 
@@ -79,13 +80,14 @@ public final class VulkanGraphicsPipeline {
             createPipelineLayout(arena, vkAlloc);
 
             // 3. Load shader modules (supporting precompiled .spv or runtime libshaderc JIT)
-            boolean preferJit = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType == 1;
+            int mode = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType;
             byte[] vertBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_vert.spv", preferJit);
+                    "/assets/jing_zero/shaders/basic_ui_vert.spv", mode == 1);
             byte[] fragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
-                    "/assets/jing_zero/shaders/basic_ui_frag.spv", preferJit);
+                    "/assets/jing_zero/shaders/basic_ui_frag.spv", mode == 1);
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
+            this.activeCompileMode = mode;
 
             int defaultKey = makeStateKey(BLEND_ALPHA, false, false, 3 /* VK_COMPARE_OP_LESS_OR_EQUAL */);
             this.pipeline = getOrCreatePipeline(defaultKey);
@@ -94,9 +96,53 @@ public final class VulkanGraphicsPipeline {
             createFramebuffers(imageViews, width, height);
 
             this.initialized = true;
-            LOGGER.info("[VulkanGraphicsPipeline] Bare-metal graphics pipeline & depth render pass initialized successfully ({}x{}).", width, height);
+            LOGGER.info("[VulkanGraphicsPipeline] Bare-metal graphics pipeline & depth render pass initialized successfully ({}x{}, shaderMode={}).",
+                    width, height, mode == 1 ? "JIT" : "SPV");
         } catch (Throwable t) {
             LOGGER.error("[VulkanGraphicsPipeline] Failed to initialize graphics pipeline", t);
+        }
+    }
+
+    /**
+     * Live-reloads UI/composite shader modules and graphics pipeline variants when
+     * {@code JZVideoConfig.shaderCompileType} switches between precompiled {@code .spv} and runtime JIT.
+     */
+    public synchronized void reloadShaders(int compileMode) {
+        if (!initialized || device.equals(MemorySegment.NULL) || compileMode == activeCompileMode) {
+            return;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            Vulkan.vkDeviceWaitIdle(device);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+
+            for (MemorySegment pipe : pipelineVariants.values()) {
+                if (pipe != null && !pipe.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroyPipeline(device, pipe, vkAlloc);
+                }
+            }
+            pipelineVariants.clear();
+            pipeline = MemorySegment.NULL;
+            if (!vertModule.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyShaderModule(device, vertModule, vkAlloc);
+                vertModule = MemorySegment.NULL;
+            }
+            if (!fragModule.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyShaderModule(device, fragModule, vkAlloc);
+                fragModule = MemorySegment.NULL;
+            }
+
+            boolean preferJit = (compileMode == 1);
+            byte[] vertBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
+                    "/assets/jing_zero/shaders/basic_ui_vert.spv", preferJit);
+            byte[] fragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
+                    "/assets/jing_zero/shaders/basic_ui_frag.spv", preferJit);
+            this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
+            this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
+            this.activeCompileMode = compileMode;
+            this.pipeline = getOrCreatePipeline(makeStateKey(BLEND_ALPHA, false, false, 3));
+            LOGGER.info("[VulkanGraphicsPipeline] Live-reloaded graphics shaders (mode={}).", preferJit ? "JIT" : "SPV");
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanGraphicsPipeline] Live shader reload skipped: {}", t.getMessage());
         }
     }
 

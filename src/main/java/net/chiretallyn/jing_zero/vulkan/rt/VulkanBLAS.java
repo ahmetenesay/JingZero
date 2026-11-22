@@ -91,9 +91,10 @@ public final class VulkanBLAS {
 
             if (!directRebar) {
                 if (dma.isInitialized()) {
-                    this.gpuVertexCarrier = ctx.createBufferCarrier(vertBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
-                    this.gpuIndexCarrier = ctx.createBufferCarrier(idxBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
-                    this.gpuPacked16Carrier = ctx.createBufferCarrier(packed32Bytes, packedUsage, 1 /* DEVICE_LOCAL */, true);
+                    var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+                    this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, vertBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
+                    this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
+                    this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1 /* DEVICE_LOCAL */, true);
                     deviceLocalDma = true;
                 } else {
                     int hostFlags = 2 | 4; // HOST_VISIBLE | HOST_COHERENT fallback
@@ -250,8 +251,9 @@ public final class VulkanBLAS {
         long asSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
         long scratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
 
-        this.gpuAsCarrier = ctx.allocateBuffer(asSize, 0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */);
-        try (var scratchCarrier = ctx.allocateBuffer(scratchSize, 0x20 | 0x00020000 /* STORAGE | DEVICE_ADDR */, 1)) {
+        var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+        this.gpuAsCarrier = slab.allocateDeviceBuffer(ctx, device, asSize, 0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */, false);
+        try (var scratchCarrier = slab.allocateDeviceBuffer(ctx, device, scratchSize, 0x20 | 0x00020000 /* STORAGE | DEVICE_ADDR */, 1, false)) {
             MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
             VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());
             VkAccelerationStructureCreateInfoKHR.pNext(asCreate, MemorySegment.NULL);
