@@ -170,6 +170,9 @@ public final class VulkanPbrMaterialManager {
         SOUTH ("_south"),
         EAST  ("_east"),
         WEST  ("_west"),
+        FRONT ("_front"),
+        BACK  ("_back"),
+        END   ("_end"),
         XX    ("_xx"),
         SIDE_XX("_side_xx"),
         ZZ    ("_zz"),
@@ -198,9 +201,9 @@ public final class VulkanPbrMaterialManager {
                 return new ParsedFacePrefix("", ALL);
             }
             String lower = rawPrefix.toLowerCase(Locale.ROOT);
-            // Check longest suffixes first (_side_xx, _side_zz, _bottom, _vside, _hside, _north, _south, etc.)
+            // Check longest suffixes first (_side_xx, _side_zz, _bottom, _vside, _hside, _front, _north, _south, etc.)
             FaceOrientationSuffix[] ordered = {
-                    SIDE_XX, SIDE_ZZ, BOTTOM, VSIDE, HSIDE, NORTH, SOUTH, EAST, WEST, SIDE, TOP, XX, ZZ, YY
+                    SIDE_XX, SIDE_ZZ, BOTTOM, VSIDE, HSIDE, NORTH, SOUTH, FRONT, EAST, WEST, BACK, SIDE, TOP, END, XX, ZZ, YY
             };
             for (FaceOrientationSuffix fos : ordered) {
                 if (!fos.suffix.isEmpty() && lower.endsWith(fos.suffix) && lower.length() > fos.suffix.length()) {
@@ -302,6 +305,10 @@ public final class VulkanPbrMaterialManager {
     private final boolean[] pbrImagesAllocated = new boolean[5];
     private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
     private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
+    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
+    private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
+    private final java.util.Set<String> mcmetaEmissiveBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean initialized = false;
 
@@ -557,17 +564,18 @@ public final class VulkanPbrMaterialManager {
 
         if (!this.device.equals(MemorySegment.NULL)) {
             try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment bindings = arena.allocate(VkDescriptorSetLayoutBinding.layout(), 6);
+                MemorySegment bindings = arena.allocate(VkDescriptorSetLayoutBinding.layout(), 7);
                 int rtAndFragStages = 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */
                         | 0x00000100 /* VK_SHADER_STAGE_RAYGEN_BIT_KHR */
                         | 0x00000200 /* VK_SHADER_STAGE_ANY_HIT_BIT_KHR */
                         | 0x00000400 /* VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR */;
 
-                for (int b = 0; b < 6; b++) {
+                for (int b = 0; b < 7; b++) {
                     MemorySegment bindingSlice = bindings.asSlice((long) b * VkDescriptorSetLayoutBinding.sizeof(),
                             VkDescriptorSetLayoutBinding.sizeof());
                     VkDescriptorSetLayoutBinding.binding(bindingSlice, b);
-                    VkDescriptorSetLayoutBinding.descriptorType(bindingSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                    VkDescriptorSetLayoutBinding.descriptorType(bindingSlice,
+                            (b == 6) ? Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER() : Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
                     VkDescriptorSetLayoutBinding.descriptorCount(bindingSlice, (b == 5) ? 4096 : 1);
                     VkDescriptorSetLayoutBinding.stageFlags(bindingSlice, rtAndFragStages);
                     VkDescriptorSetLayoutBinding.pImmutableSamplers(bindingSlice, MemorySegment.NULL);
@@ -577,7 +585,7 @@ public final class VulkanPbrMaterialManager {
                 VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
                 VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
                 VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
-                VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 6);
+                VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 7);
                 VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
 
                 MemorySegment pLayout = arena.allocate(ValueLayout.ADDRESS);
@@ -590,6 +598,7 @@ public final class VulkanPbrMaterialManager {
                 createPbrSampler();
                 allocateTransferResources();
                 allocateStagingBuffer(stagingCapacity);
+                allocateEmissiveConfigSsbo();
                 createDescriptorSet1();
                 uploadNeutralFallbackSlice0();
             } catch (Throwable t) {
@@ -685,7 +694,7 @@ public final class VulkanPbrMaterialManager {
         if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {
             flags |= PBR_FLAG_TRANSLUCENT;
         }
-        if (isEmissiveBlockName(canonicalKey)) {
+        if (isEmissiveBlockName(canonicalKey) || mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT))) {
             flags |= PBR_FLAG_EMISSIVE;
         }
 
@@ -748,6 +757,35 @@ public final class VulkanPbrMaterialManager {
     ) {
         public int resolveFaceSlice(float nx, float ny, float nz) {
             if (binding == null) return 0;
+            // Honor Minecraft's BakedModel sprite orientation hint FIRST so rotated blocks (sideways logs, stems,
+            // pillars, hay bales, basalt, furnaces, crafting tables) and 3D GUI block items keep exact face mapping!
+            if (faceHint != null) {
+                switch (faceHint) {
+                    case TOP, END:
+                        return binding.topSlice();
+                    case BOTTOM:
+                        return binding.bottomSlice();
+                    case YY, VSIDE:
+                        return (ny < -0.5f) ? binding.bottomSlice() : binding.topSlice();
+                    case NORTH, FRONT:
+                        return binding.northSlice();
+                    case SOUTH, BACK:
+                        return binding.southSlice();
+                    case EAST, XX, SIDE_XX:
+                        return binding.eastSlice();
+                    case WEST:
+                        return binding.westSlice();
+                    case SIDE, HSIDE, ZZ, SIDE_ZZ:
+                        return binding.northSlice();
+                    case ALL:
+                        // In vanilla Minecraft, unsuffixed sprite names on multi-face blocks (e.g. "oak_log", "birch_log",
+                        // "deepslate", "bookshelf") represent the SIDE texture while top/bottom carries "_top".
+                        if (binding.topSlice() != binding.northSlice() && binding.northSlice() > 0) {
+                            return binding.northSlice();
+                        }
+                        return binding.topSlice();
+                }
+            }
             float ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
             if (ay >= ax && ay >= az) {
                 return (ny >= 0.0f) ? binding.topSlice() : binding.bottomSlice();
@@ -1010,6 +1048,17 @@ public final class VulkanPbrMaterialManager {
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) flag = PBR_FLAG_HAS_RHGSBM;
 
                         prefixChannelFlags.merge(prefix, flag, (a, b) -> a | b);
+                        if (baseName.endsWith("_diffuseOriginal") || baseName.endsWith("_diffuse")) {
+                            Path mcmetaPath = f.resolveSibling(fname + ".mcmeta");
+                            if (Files.isRegularFile(mcmetaPath)) {
+                                int slice = allocateSliceForFace(folderName + "/" + prefix);
+                                if (loadEmissiveMcmetaForSlice(slice, mcmetaPath)) {
+                                    mcmetaEmissiveBlocks.add(prefix.toLowerCase(Locale.ROOT));
+                                    ParsedFacePrefix parsedPfx = FaceOrientationSuffix.parse(prefix);
+                                    mcmetaEmissiveBlocks.add(parsedPfx.baseBlockName().toLowerCase(Locale.ROOT));
+                                }
+                            }
+                        }
                     }
                 }
                 if (prefixChannelFlags.isEmpty()) continue;
@@ -1437,22 +1486,114 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
+    private void allocateEmissiveConfigSsbo() {
+        if (device.equals(MemorySegment.NULL)) return;
+        try {
+            long totalBytes = (long) MAX_PBR_ARRAY_SLICES * EMISSIVE_SLICE_CONFIG_STRIDE;
+            VulkanContext ctx = VulkanContext.getInstance();
+            this.emissiveConfigCarrier = ctx.allocateBuffer(totalBytes, 0x20 /* STORAGE_BUFFER */, 2 | 4 /* HOST_VISIBLE | HOST_COHERENT */);
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+                Vulkan.vkMapMemory(device, emissiveConfigCarrier.memory(), 0L, totalBytes, 0, pMap);
+                this.mappedEmissiveConfig = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalBytes);
+                this.mappedEmissiveConfig.fill((byte) 0);
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed allocating EmissiveConfigSSBO: {}", t.getMessage());
+        }
+    }
+
+    /**
+     * Parses a sibling {@code .ktx2.mcmeta} JSON config containing {@code "jing_zero_emissive"}
+     * (light_level 0..15, blind_scan_weight, dark_damp, max_hdr_gain, and up to 4 HSV hue_bands)
+     * and writes its 96-byte GPU record into {@code EmissiveConfigSSBO[slice]}.
+     */
+    private boolean loadEmissiveMcmetaForSlice(int slice, Path mcmetaPath) {
+        if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES || mcmetaPath == null) return false;
+        try {
+            String jsonText = Files.readString(mcmetaPath, StandardCharsets.UTF_8);
+            com.google.gson.JsonElement rootEl = com.google.gson.JsonParser.parseString(jsonText);
+            if (!rootEl.isJsonObject()) return false;
+            com.google.gson.JsonObject root = rootEl.getAsJsonObject();
+            if (!root.has("jing_zero_emissive") || !root.get("jing_zero_emissive").isJsonObject()) return false;
+            com.google.gson.JsonObject em = root.getAsJsonObject("jing_zero_emissive");
+
+            float lightLevel = em.has("light_level") ? em.get("light_level").getAsFloat() : 15.0f;
+            float lightNorm = Math.max(0.0f, Math.min(1.0f, lightLevel / 15.0f));
+            if (lightNorm <= 0.001f) return false;
+
+            float blindWeight = em.has("blind_scan_weight") ? Math.max(0.0f, Math.min(1.0f, em.get("blind_scan_weight").getAsFloat())) : 0.35f;
+            float darkDamp = em.has("dark_damp") ? Math.max(0.05f, Math.min(1.0f, em.get("dark_damp").getAsFloat())) : 0.45f;
+            float maxHdrGain = em.has("max_hdr_gain") ? Math.max(0.5f, Math.min(12.0f, em.get("max_hdr_gain").getAsFloat())) : 3.6f;
+
+            if (mappedEmissiveConfig != null && !mappedEmissiveConfig.equals(MemorySegment.NULL)) {
+                long base = (long) slice * EMISSIVE_SLICE_CONFIG_STRIDE;
+                // header vec4 (bytes 0..15)
+                mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base, lightNorm);
+                mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base + 4L, blindWeight);
+                mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base + 8L, darkDamp);
+                mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base + 12L, maxHdrGain);
+
+                // Clear 4 hue bands (bytes 16..79) + bandValMin (bytes 80..95)
+                for (int i = 0; i < 4; i++) {
+                    long bOff = base + 16L + (long) i * 16L;
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff, 0.0f);
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 4L, 0.0f);
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 8L, 0.0f);
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 12L, 0.0f);
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base + 80L + (long) i * 4L, 0.0f);
+                }
+
+                if (em.has("hue_bands") && em.get("hue_bands").isJsonArray()) {
+                    com.google.gson.JsonArray arr = em.getAsJsonArray("hue_bands");
+                    int count = Math.min(4, arr.size());
+                    for (int i = 0; i < count; i++) {
+                        if (!arr.get(i).isJsonObject()) continue;
+                        com.google.gson.JsonObject band = arr.get(i).getAsJsonObject();
+                        float hMin = ((band.has("hue_min") ? band.get("hue_min").getAsFloat() : 0.0f) % 360.0f + 360.0f) % 360.0f;
+                        float hMax = ((band.has("hue_max") ? band.get("hue_max").getAsFloat() : 360.0f) % 360.0f + 360.0f) % 360.0f;
+                        float sMin = band.has("sat_min") ? Math.max(0.0f, Math.min(1.0f, band.get("sat_min").getAsFloat())) : 0.15f;
+                        float vMin = band.has("val_min") ? Math.max(0.0f, Math.min(1.0f, band.get("val_min").getAsFloat())) : 0.25f;
+                        float emit = band.has("emission") ? Math.max(0.0f, Math.min(3.0f, band.get("emission").getAsFloat())) : 1.0f;
+
+                        long bOff = base + 16L + (long) i * 16L;
+                        mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff, hMin / 360.0f);
+                        mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 4L, hMax / 360.0f);
+                        mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 8L, sMin);
+                        mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, bOff + 12L, emit);
+                        mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, base + 80L + (long) i * 4L, vMin);
+                    }
+                }
+            }
+            LOGGER.info("[VulkanPbrMaterialManager] Loaded emissive .mcmeta '{}' -> slice {} (light={}, maxHdr={}).",
+                    mcmetaPath.getFileName(), slice, lightLevel, maxHdrGain);
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed parsing emissive .mcmeta '{}': {}", mcmetaPath, t.getMessage());
+            return false;
+        }
+    }
+
     private void createDescriptorSet1() {
         if (device.equals(MemorySegment.NULL) || set1DescriptorSetLayout.equals(MemorySegment.NULL)) return;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
 
         try (Arena arena = TbbArena.ofConfined()) {
-            MemorySegment poolSize = VkDescriptorPoolSize.allocate(arena);
-            VkDescriptorPoolSize.type(poolSize, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-            VkDescriptorPoolSize.descriptorCount(poolSize, 16);
+            MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(2, arena);
+            MemorySegment ps0 = VkDescriptorPoolSize.asSlice(poolSizes, 0);
+            VkDescriptorPoolSize.type(ps0, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+            VkDescriptorPoolSize.descriptorCount(ps0, 4112);
+            MemorySegment ps1 = VkDescriptorPoolSize.asSlice(poolSizes, 1);
+            VkDescriptorPoolSize.type(ps1, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
+            VkDescriptorPoolSize.descriptorCount(ps1, 2);
 
             MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
             VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
             VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
             VkDescriptorPoolCreateInfo.flags(poolInfo, 1 /* VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT */);
             VkDescriptorPoolCreateInfo.maxSets(poolInfo, 2);
-            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 1);
-            VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSize);
+            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
+            VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
 
             MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
             int res = Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool);
@@ -1474,8 +1615,10 @@ public final class VulkanPbrMaterialManager {
             if (res != Vulkan.VK_SUCCESS()) return;
             this.set1DescriptorSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
 
-            // Write bindings 0..4 (BlockTextures, BlockNormalTextures, BlockAoTextures, BlockEdgeTextures, BlockRHGSBMTextures)
-            MemorySegment writes = VkWriteDescriptorSet.allocateArray(5, arena);
+            // Write bindings 0..4 (PBR 2D Arrays) + binding 6 (EmissiveConfigSSBO)
+            boolean hasEmSsbo = (emissiveConfigCarrier != null && !emissiveConfigCarrier.buffer().equals(MemorySegment.NULL));
+            int writeCount = hasEmSsbo ? 6 : 5;
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(writeCount, arena);
             MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(5, arena);
 
             for (int b = 0; b < 5; b++) {
@@ -1497,8 +1640,27 @@ public final class VulkanPbrMaterialManager {
                 VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
             }
 
-            Vulkan.vkUpdateDescriptorSets(device, 5, writes, 0, MemorySegment.NULL);
-            LOGGER.info("[VulkanPbrMaterialManager] Descriptor Set 1 bound to 5 PBR 2D-Array Image Views.");
+            if (hasEmSsbo) {
+                MemorySegment bufInfo = VkDescriptorBufferInfo.allocate(arena);
+                VkDescriptorBufferInfo.buffer(bufInfo, emissiveConfigCarrier.buffer());
+                VkDescriptorBufferInfo.offset(bufInfo, 0L);
+                VkDescriptorBufferInfo.range(bufInfo, (long) MAX_PBR_ARRAY_SLICES * EMISSIVE_SLICE_CONFIG_STRIDE);
+
+                MemorySegment writeEm = VkWriteDescriptorSet.asSlice(writes, 5);
+                VkWriteDescriptorSet.sType(writeEm, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeEm, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeEm, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeEm, 6);
+                VkWriteDescriptorSet.dstArrayElement(writeEm, 0);
+                VkWriteDescriptorSet.descriptorCount(writeEm, 1);
+                VkWriteDescriptorSet.descriptorType(writeEm, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
+                VkWriteDescriptorSet.pImageInfo(writeEm, MemorySegment.NULL);
+                VkWriteDescriptorSet.pBufferInfo(writeEm, bufInfo);
+                VkWriteDescriptorSet.pTexelBufferView(writeEm, MemorySegment.NULL);
+            }
+
+            Vulkan.vkUpdateDescriptorSets(device, writeCount, writes, 0, MemorySegment.NULL);
+            LOGGER.info("[VulkanPbrMaterialManager] Descriptor Set 1 bound to 5 PBR 2D-Array Image Views + EmissiveConfigSSBO.");
         }
     }
 
@@ -1855,6 +2017,14 @@ public final class VulkanPbrMaterialManager {
     public synchronized void destroy() {
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+            if (emissiveConfigCarrier != null) {
+                if (!mappedEmissiveConfig.equals(MemorySegment.NULL)) {
+                    Vulkan.vkUnmapMemory(device, emissiveConfigCarrier.memory());
+                    mappedEmissiveConfig = MemorySegment.NULL;
+                }
+                emissiveConfigCarrier.close();
+                emissiveConfigCarrier = null;
+            }
             if (!mappedStaging.equals(MemorySegment.NULL)) {
                 Vulkan.vkUnmapMemory(device, stagingMemory);
                 mappedStaging = MemorySegment.NULL;

@@ -436,7 +436,22 @@ public final class VulkanDrawBridge {
                 int quadTexId = effectiveTexId;
                 var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
                 if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
-                    int slice = ktx2Entry.resolveFaceSlice(0.0f, 1.0f, 0.0f);
+                    // Compute actual quad geometric normal so 3D GUI items & particles resolve exact top/bottom/side faces
+                    float px0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase);
+                    float py0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 4L);
+                    float pz0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 8L);
+                    float px1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L);
+                    float py1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 40L);
+                    float pz1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 44L);
+                    float px2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L);
+                    float py2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 76L);
+                    float pz2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 80L);
+                    float e1x = px1 - px0, e1y = py1 - py0, e1z = pz1 - pz0;
+                    float e2x = px2 - px0, e2y = py2 - py0, e2z = pz2 - pz0;
+                    float qnx = e1y * e2z - e1z * e2y;
+                    float qny = e1z * e2x - e1x * e2z;
+                    float qnz = e1x * e2y - e1y * e2x;
+                    int slice = ktx2Entry.resolveFaceSlice(qnx, qny, qnz);
                     int ktx2TexId = pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice);
                     if (ktx2TexId > 0) {
                         quadTexId = ktx2TexId;

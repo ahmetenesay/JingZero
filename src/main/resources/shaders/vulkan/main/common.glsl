@@ -236,6 +236,42 @@ layout(binding = 3, set = 1) uniform sampler2DArray BlockEdgeTextures;
 layout(binding = 4, set = 1) uniform sampler2DArray BlockRHGSBMTextures;
 layout(binding = 5, set = 1) uniform sampler2D globalTextures[];
 
+// Per-slice .ktx2.mcmeta Emissive Hue-Band & Light-Level Config (96 bytes = 6 x vec4)
+struct EmissiveSliceConfig {
+    vec4 header;      // x = lightLevel/15 (0 = none), y = blindScanWeight, z = darkDamp, w = maxHdrGain
+    vec4 band[4];     // x = hueMin/360, y = hueMax/360, z = satMin, w = emission
+    vec4 bandValMin;  // valMin for bands 0..3
+};
+
+layout(binding = 6, set = 1, std430) readonly buffer EmissiveConfigSSBO {
+    EmissiveSliceConfig emissiveConfigs[];
+};
+
+// Converts perceptual RGB [0,1] to HSV (h in [0,1], s in [0,1], v in [0,1]) for .mcmeta Hue-band emissive matching
+vec3 rgbToHsv(vec3 c) {
+    vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+    vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+    vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+    float d = q.x - min(q.w, q.y);
+    float e = 1.0e-5;
+    return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+}
+
+// Smooth wrapped circular hue-range membership in [0, 1] with +/-12 deg soft feathering (handles 345..20 deg red wrap!)
+float hueBandWeight(float h, float hMin, float hMax) {
+    const float feather = 12.0 / 360.0;
+    float span = fract(hMax - hMin);
+    if (span < 1e-4) return 1.0;
+    float distFromMin = fract(h - hMin);
+    if (distFromMin <= span) {
+        return 1.0;
+    }
+    float distToMin = 1.0 - distFromMin;
+    float distToMax = distFromMin - span;
+    float outsideDist = min(distToMin, distToMax);
+    return 1.0 - smoothstep(0.0, feather, outsideDist);
+}
+
 // -----------------------------------------------------------------------------
 // Push Constants (Per-Frame / Per-Dispatch Tuning)
 // -----------------------------------------------------------------------------

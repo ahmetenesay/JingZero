@@ -836,22 +836,61 @@ void evaluateScannedEmissive(PbrMaterialSample mat, out vec3 outEmissive, out fl
     float uniformW  = 1.0 - smoothstep(0.04, 0.14, dynRange);
     float rel       = mix(relRange, smoothstep(0.18, 0.82, pixEnergy), uniformW);
 
-    // Smooth C1 S-curve mask: dark basalt/obsidian/frames = 0.0, warm borders ramp smoothly, brightest cores = 1.0
-    float softMask  = rel * rel * (3.0 - 2.0 * rel);
-    // Gently damp dark non-glowing regions (0.34..1.0) so frames & crust contrast crisply without crushing to flat black
-    outDarkDamp     = mix(0.34, 1.0, smoothstep(texMin, max(texMean, texMin + 0.06), pixEnergy));
+    // Smooth C1 blind luminance scan mask (used alone for vanilla emissives or combined with .ktx2.mcmeta hue_bands)
+    float blindMask = rel * rel * (3.0 - 2.0 * rel);
+
+    float lightNorm    = 1.0;
+    float darkDampMin  = 0.42;
+    float maxHdrGain   = 3.6;
+    float finalMask    = blindMask;
+
+    // Check .ktx2.mcmeta per-slice Hue-range & light-level (1..15) emissive config in EmissiveConfigSSBO
+    if (mat.is5ChEmissive && mat.emissiveSliceId > 0u && mat.emissiveSliceId < 640u) {
+        EmissiveSliceConfig cfg = emissiveConfigs[mat.emissiveSliceId];
+        if (cfg.header.x > 0.001) {
+            lightNorm   = clamp(cfg.header.x, 0.0, 1.0);
+            float blindW = clamp(cfg.header.y, 0.0, 1.0);
+            darkDampMin = clamp(cfg.header.z, 0.05, 1.0);
+            maxHdrGain  = clamp(cfg.header.w, 0.5, 10.0);
+
+            // Convert perceptual sRGB albedo to HSV so .mcmeta hue_min/hue_max degrees match image editors 1:1
+            vec3 srgbPix = pow(clamp(mat.albedo, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+            vec3 hsv     = rgbToHsv(srgbPix);
+
+            float hueEmit = 0.0;
+            bool hasBands = false;
+            float valMins[4] = float[4](cfg.bandValMin.x, cfg.bandValMin.y, cfg.bandValMin.z, cfg.bandValMin.w);
+            for (int b = 0; b < 4; ++b) {
+                float bandEm = cfg.band[b].w;
+                if (bandEm <= 0.001) continue;
+                hasBands = true;
+                float hw = hueBandWeight(hsv.x, cfg.band[b].x, cfg.band[b].y);
+                float sw = smoothstep(max(0.0, cfg.band[b].z - 0.12), cfg.band[b].z + 0.08, hsv.y);
+                float vw = smoothstep(max(0.0, valMins[b] - 0.14), valMins[b] + 0.10, hsv.z);
+                hueEmit = max(hueEmit, hw * sw * vw * bandEm);
+            }
+            if (hasBands) {
+                finalMask = clamp(max(hueEmit, blindMask * blindW), 0.0, 1.5);
+            } else {
+                finalMask = blindMask;
+            }
+        }
+    }
+
+    // Gently damp dark non-glowing regions (darkDampMin..1.0) so frames & crust contrast crisply without crushing to flat black
+    outDarkDamp     = mix(darkDampMin, 1.0, smoothstep(texMin, max(texMean, texMin + 0.06), pixEnergy));
 
     // Slightly brightened & saturated diffuse-map mean color drives the unified glowing light-source hue & 4-arm optical beam
     float meanLuma    = max(dot(meanColor, LUMA_WEIGHTS), 1e-4);
-    vec3  satMean     = max(mix(vec3(meanLuma), meanColor, 1.42), vec3(0.0));
+    vec3  satMean     = max(mix(vec3(meanLuma), meanColor, 1.38), vec3(0.0));
     vec3  normSatMean = satMean * (pixEnergy / max(computeLuminanceEnergy(satMean), 0.05));
-    vec3  emissiveCol = mix(mat.albedo, normSatMean, 0.50);
+    vec3  emissiveCol = mix(mat.albedo, normSatMean, 0.40);
 
-    // Smooth progressive HDR emission boost on the brightest pixels only
-    float hdrGain   = softMask * (1.45 + 11.2 * pow(softMask, 1.75));
+    // Calibrated HDR emission gain (preserves crisp 1K texture readability without bleaching emissive blocks flat white!)
+    float hdrGain   = finalMask * lightNorm * maxHdrGain;
 
     outEmissive     = emissiveCol * hdrGain;
-    outEmissiveMask = softMask;
+    outEmissiveMask = clamp(finalMask * lightNorm, 0.0, 1.0);
 }
 
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
