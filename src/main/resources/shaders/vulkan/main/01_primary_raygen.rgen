@@ -454,12 +454,14 @@ void main() {
                 continue;
             }
 
-            // Pure KTX2-driven Fresnel specular vs diffuse energy split (wool G=0,B=0 -> F0=0, F_nv=0 -> ZERO matte shine!)
-            float NdotV_surf = max(0.08, dot(V, shadingN));
-            float surfSmooth = clamp(1.0 - prd.roughness, 0.0, 1.0);
-            vec3 F0 = mix(vec3(0.04 * surfSmooth), prd.albedo, prd.metallic);
-            vec3 F_nv = F0 + (max(vec3(surfSmooth), F0) - F0) * pow(1.0 - NdotV_surf, 5.0);
-            float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
+            // Pure KTX2-driven Fresnel specular vs diffuse energy split (wool G=0,B=0 -> reflActivity=0 -> ZERO matte shine!)
+            float NdotV_surf   = max(0.08, dot(V, shadingN));
+            float surfSmooth   = clamp(1.0 - prd.roughness, 0.0, 1.0);
+            float reflActivity = smoothstep(0.0, 0.16, max(surfSmooth, prd.metallic));
+            vec3  metalF0      = max(prd.albedo, vec3(0.22));
+            vec3  F0           = mix(vec3(0.08 * surfSmooth), metalF0, prd.metallic);
+            vec3  F_nv         = F0 + (max(vec3(reflActivity), F0) - F0) * pow(1.0 - NdotV_surf, 5.0);
+            float fresnelMax   = max(F_nv.r, max(F_nv.g, F_nv.b));
 
             bool tracedPrimaryDeterministicSpec = false;
             // Pure GGX VNDF reflection ray driven 100% by exact KTX2 pixel smoothness (rhgsbm.g) & metalness (rhgsbm.b)
@@ -467,7 +469,7 @@ void main() {
             if (bounce == 0u && prd.hitKind == 1u && (surfSmooth > 0.015 || prd.metallic > 0.015)) {
                 vec3  savedHitPos     = prd.worldPos;
                 vec3  savedAlbedo     = prd.albedo;
-                float savedRough      = clamp(prd.roughness, 0.01, 1.0);
+                float savedRough      = clamp(prd.roughness, 0.008, 1.0);
                 float savedSmooth     = clamp(1.0 - savedRough, 0.0, 1.0);
                 float savedMetal      = clamp(prd.metallic, 0.0, 1.0);
                 float savedAo         = prd.ao;
@@ -484,12 +486,13 @@ void main() {
                     vec3  H          = normalize(V + specDir);
                     float VdotH      = clamp(dot(V, H), 0.0, 1.0);
                     float NdotL_spec = max(0.05, dot(shadingN, specDir));
-                    vec3  specF0     = mix(vec3(0.04 * savedSmooth), savedAlbedo, savedMetal);
-                    vec3  F_vh       = specF0 + (max(vec3(savedSmooth), specF0) - specF0) * pow(1.0 - VdotH, 5.0);
+                    float sReflAct   = smoothstep(0.0, 0.16, max(savedSmooth, savedMetal));
+                    vec3  specF0     = mix(vec3(0.08 * savedSmooth), max(savedAlbedo, vec3(0.22)), savedMetal);
+                    vec3  F_vh       = specF0 + (max(vec3(sReflAct), specF0) - specF0) * pow(1.0 - VdotH, 5.0);
                     float alpha      = savedRough * savedRough;
                     float a2         = alpha * alpha;
                     float g1L        = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
-                    vec3  specWeight = F_vh * g1L * savedAo;
+                    vec3  specWeight = F_vh * g1L * mix(0.68, 1.0, savedAo);
 
                     if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.005) {
                         prd.radiance          = vec3(0.0);
@@ -586,7 +589,7 @@ void main() {
                     sOrigin = prd.worldPos - geomN * 0.012;
                 }
             } else if (uBranch < specChance) {
-                float effRough = clamp(prd.roughness, 0.01, 1.0);
+                float effRough = clamp(prd.roughness, 0.008, 1.0);
                 nextDir = SampleGGXVNDF(shadingN, V, effRough, u1, u2);
                 if (dot(nextDir, geomN) <= 0.001) {
                     break;
@@ -594,7 +597,7 @@ void main() {
                 vec3 H = normalize(V + nextDir);
                 float VdotH = clamp(dot(V, H), 0.0, 1.0);
                 float NdotL_spec = max(0.05, dot(shadingN, nextDir));
-                vec3 F_vh = F0 + (max(vec3(surfSmooth), F0) - F0) * pow(1.0 - VdotH, 5.0);
+                vec3 F_vh = F0 + (max(vec3(reflActivity), F0) - F0) * pow(1.0 - VdotH, 5.0);
                 float alpha = effRough * effRough;
                 float a2 = alpha * alpha;
                 float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));

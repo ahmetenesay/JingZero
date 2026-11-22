@@ -175,6 +175,8 @@ public final class VulkanBLAS {
                         if (ktx2Entry.binding().has5ChannelArray()) {
                             int faceSlice = ktx2Entry.resolveFaceSlice(cx, cy, cz);
                             int sharedPhys = ktx2Entry.binding().sharedPhysicsSlice();
+                            int physSlice = (sharedPhys > 0) ? sharedPhys : faceSlice;
+                            pbrFlags = pbrMgr.refinePbrFlagsForSlice(pbrFlags, physSlice);
 
                             remappedU[i0] = ktx2Entry.normalizeU(u0);
                             remappedV[i0] = ktx2Entry.normalizeV(v0);

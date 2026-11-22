@@ -126,8 +126,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     vec3 stdDev   = sqrt(variance);
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
-    // Clean SVGF 2.0 firefly rejection (eliminates 1-SPP GI fireflies while preserving genuine smooth metallic sun glints)
-    float glossFireflyScale = mix(1.0, 2.5, smoothstep(0.28, 0.06, centerRough));
+    // Clean SVGF 2.0 firefly rejection (eliminates 1-SPP GI fireflies while preserving crisp mirror & metallic reflections)
+    bool  isMirror          = (centerRough < 0.10);
+    float glossFireflyScale = isMirror ? 8.0 : mix(1.0, 3.2, smoothstep(0.32, 0.10, centerRough));
     if (nCount >= 1.0 && lumCenter > 1e-4) {
         float nMean = nLumSum / nCount;
         float nVar  = max(0.0, nLum2Sum / nCount - nMean * nMean);
@@ -208,7 +209,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         }
 
         float motionPx = length(motion * vec2(size));
-        float minAlpha = clamp((isGlossy ? 0.18 : 0.075) + motionPx * 0.04, 0.075, 0.50);
+        float minAlpha = isMirror
+                ? clamp(0.62 + motionPx * 0.12, 0.62, 0.92)
+                : clamp((isGlossy ? 0.24 : 0.075) + motionPx * 0.04, 0.075, 0.55);
         float alpha    = max(1.0 / localCount, minAlpha);
         temporalIrr    = mix(prevIrr, centerIrr, alpha);
     }
@@ -245,14 +248,19 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     vec3  centerAlbEnc   = centerAlbRough.rgb;
     vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
+    // Preserve razor-sharp mirror reflections (diamond, gold, copper, obsidian, water) without spatial A-Trous smearing
+    if (centerRough < 0.10) {
+        imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
+        return;
+    }
     // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
-    float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
+    float specDom        = clamp(1.0 - smoothstep(0.08, 0.36, centerRough), 0.0, 0.85);
     vec3  demodCenterAlb = mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
 
     // Demodulate primary 1K KTX2 albedo so spatial A-Trous filter smooths ONLY lighting/GI, keeping 100% crisp texture detail
     vec3  centerIrr      = centerColor / demodCenterAlb;
     float centerLum      = luminance(centerIrr);
-    float roughFactor    = smoothstep(0.04, 0.45, centerRough);
+    float roughFactor    = smoothstep(0.10, 0.45, centerRough);
 
     // 5x5 B3-spline A-Trous weights (1D: 1/16, 1/4, 3/8, 1/4, 1/16)
     const float h[5] = float[5](0.0625, 0.25, 0.375, 0.25, 0.0625);

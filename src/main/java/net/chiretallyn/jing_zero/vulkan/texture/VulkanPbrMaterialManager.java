@@ -305,6 +305,8 @@ public final class VulkanPbrMaterialManager {
     private final boolean[] pbrImagesAllocated = new boolean[5];
     private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
     private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
+    private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
+    private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
     private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
     private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
@@ -1063,23 +1065,32 @@ public final class VulkanPbrMaterialManager {
                 }
                 if (prefixChannelFlags.isEmpty()) continue;
 
-                // Check if this is a multi-color shared-physics group folder (wools, concretes, concrete_powders, glass_panes, redstone_lamp)
+                // Check if this is a multi-color shared-physics group folder (wools, concretes, concrete_powders, glass_panes, redstone_lamp, chiseled_iron)
                 String sharedPhysicsPrefix = switch (folderName) {
                     case "wools" -> "wool";
                     case "concretes" -> "concrete";
                     case "concrete_powders" -> "concrete_powder";
                     case "glass_panes" -> "glass_pane";
                     case "redstone_lamp" -> "redstone_lamp";
+                    case "chiseled_iron" -> "iron";
                     default -> null;
                 };
 
                 if (sharedPhysicsPrefix != null && prefixChannelFlags.containsKey(sharedPhysicsPrefix)) {
                     int sharedSlice = allocateSliceForFace(folderName + "/" + sharedPhysicsPrefix);
                     int sharedFlags = prefixChannelFlags.getOrDefault(sharedPhysicsPrefix, PBR_FLAGS_FULL_5CH);
+                    if (sharedSlice > 0 && sharedSlice < MAX_PBR_ARRAY_SLICES) {
+                        sliceChannelFlags[sharedSlice] = sharedFlags & CHANNEL_PRESENCE_MASK;
+                    }
                     if ("glass_pane".equals(sharedPhysicsPrefix)) {
                         Map<FaceOrientationSuffix, Integer> clearGlassMap = Map.of(FaceOrientationSuffix.ALL, sharedSlice);
                         registerDirectionalBlockMaterial("glass_pane", clearGlassMap, sharedSlice, sharedFlags, true);
                         registerDirectionalBlockMaterial("glass", clearGlassMap, sharedSlice, sharedFlags, true);
+                        registeredCount += 2;
+                    } else if ("iron".equals(sharedPhysicsPrefix)) {
+                        Map<FaceOrientationSuffix, Integer> ironMap = Map.of(FaceOrientationSuffix.ALL, sharedSlice);
+                        registerDirectionalBlockMaterial("iron", ironMap, sharedSlice, sharedFlags, true);
+                        registerDirectionalBlockMaterial("chiseled_iron", ironMap, sharedSlice, sharedFlags, true);
                         registeredCount += 2;
                     }
                     for (String colorPrefix : prefixChannelFlags.keySet()) {
@@ -1102,6 +1113,9 @@ public final class VulkanPbrMaterialManager {
                     for (var entry : prefixChannelFlags.entrySet()) {
                         ParsedFacePrefix parsed = FaceOrientationSuffix.parse(entry.getKey());
                         int slice = allocateSliceForFace(folderName + "/" + entry.getKey());
+                        if (slice > 0 && slice < MAX_PBR_ARRAY_SLICES) {
+                            sliceChannelFlags[slice] = entry.getValue() & CHANNEL_PRESENCE_MASK;
+                        }
                         blockFaces.computeIfAbsent(parsed.baseBlockName(), k -> new HashMap<>())
                                 .put(parsed.orientation(), slice);
                         blockCombinedFlags.merge(parsed.baseBlockName(), entry.getValue(), (a, b) -> a | b);
@@ -1120,6 +1134,26 @@ public final class VulkanPbrMaterialManager {
         }
         LOGGER.info("[VulkanPbrMaterialManager] Registered {} 6-face PBR block materials from {}", registeredCount, pbrDirectory);
         return registeredCount;
+    }
+
+    /**
+     * Masks {@code HAS_NORMAL | HAS_AO | HAS_EDGE | HAS_RHGSBM} against the channels that actually exist on
+     * {@code physicsSlice}, so faces missing an optional map (e.g. {@code spruce_log_side} without {@code _ao.ktx2})
+     * never sample zero-initialized black VRAM.
+     */
+    public int refinePbrFlagsForSlice(int baseFlags, int physicsSlice) {
+        if (physicsSlice <= 0 || physicsSlice >= MAX_PBR_ARRAY_SLICES) {
+            return baseFlags;
+        }
+        int present = sliceChannelFlags[physicsSlice];
+        if (present == 0) {
+            return baseFlags;
+        }
+        int refined = (baseFlags & ~CHANNEL_PRESENCE_MASK) | (baseFlags & present);
+        if ((refined & PBR_FLAG_HAS_RHGSBM) == 0) {
+            refined &= ~PBR_FLAG_ENABLE_POM;
+        }
+        return refined;
     }
 
     /**

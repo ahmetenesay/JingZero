@@ -501,10 +501,11 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
-    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
-    vec3 F0 = mix(vec3(0.04 * smoothness), albedo, metalness);
+    float smoothness   = clamp(1.0 - roughness, 0.0, 1.0);
+    float reflActivity = smoothstep(0.0, 0.16, max(smoothness, metalness));
+    vec3 F0 = mix(vec3(0.08 * smoothness), max(albedo, vec3(0.22)), metalness);
     float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3 F_ibl = F0 + (max(vec3(smoothness), F0) - F0) * fresnelGrazing;
+    vec3 F_ibl = F0 + (max(vec3(reflActivity), F0) - F0) * fresnelGrazing;
     vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
 
     float unusedTwilight;

@@ -583,12 +583,21 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.edge = 0.0;
         }
 
-        // 5. RHGSBM (_rhgsbm - 100% pure raw pixel values: R=Height, G=Smoothness, B=Metalness)
+        // 5. RHGSBM (_rhgsbm - 100% pure KTX2 pixel-driven PBR: R=Height, G=Smoothness, B=Metalness)
+        //    - G=0, B=0 (wool, stone, dirt): roughness=1.0, metalness=0.0 -> 100% bone-matte, ZERO shine
+        //    - G>0, B=0 (obsidian, glazed):  glassy smooth dielectric driven strictly by G
+        //    - G=0, B>0 (netherite, raw metal): crisp matte-brushed metal (tightened by B)
+        //    - G>0, B>0 (diamond, gold, copper, iron): razor-sharp colored mirror metal!
         if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
             vec3 rhgsbm   = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             mat.height    = rhgsbm.r;
-            mat.roughness = clamp(1.0 - rhgsbm.g, 0.01, 1.0);
-            mat.metalness = clamp(rhgsbm.b, 0.0, 1.0);
+            float smoothG = clamp(rhgsbm.g, 0.0, 1.0);
+            float metalB  = clamp(rhgsbm.b, 0.0, 1.0);
+            float baseRough = pow(1.0 - smoothG, 1.35);
+            // Metals (B>0) never devolve into chalky diffuse roughness=1.0; they stay crisp brushed/mirror metal
+            float metalRoughCap = mix(1.0, 0.30, metalB);
+            mat.roughness = clamp(min(baseRough, metalRoughCap) * mix(1.0, 0.65, metalB * smoothG), 0.008, 1.0);
+            mat.metalness = metalB;
         } else {
             mat.height    = 0.5;
             mat.roughness = 0.7;
@@ -688,19 +697,21 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
         return vec3(0.0);
     }
 
-    // Pure KTX2-driven Cook-Torrance GGX PBR with micro-roughness grazing attenuation:
-    // G=0, B=0 (wool, matte stone, dirt) -> smoothness=0, F0=0 -> 100% soft matte fabric/stone with ZERO plastic shine!
-    // G>0, B=0 (smooth glass/ceramic) -> crisp glassy dielectric Fresnel proportional strictly to rhgsbm.g
-    // B>0 (metals) -> full colored metallic Fresnel F0=albedo, sharpness strictly driven by rhgsbm.g
+    // Pure KTX2-driven Cook-Torrance GGX PBR:
+    // G=0, B=0 (wool, matte stone, dirt) -> smoothness=0, metalness=0 -> F0=0, F_max=0 -> 100% soft matte!
+    // G>0, B=0 (smooth obsidian/glass) -> vitreous glassy Fresnel F0 up to 0.08, grazing F -> 1.0
+    // B>0 (diamond, gold, iron, copper, netherite) -> full colored metallic Fresnel F0=albedo, grazing F -> 1.0
     float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
-    vec3 F0 = mix(vec3(0.04 * smoothness), albedo, metalness);
+    float reflActivity = smoothstep(0.0, 0.16, max(smoothness, metalness));
+    vec3 metalF0 = max(albedo, vec3(0.22));
+    vec3 F0 = mix(vec3(0.08 * smoothness), metalF0, metalness);
 
     float alpha  = roughness * roughness;
     float alpha2 = max(1e-6, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-7);
 
-    vec3 F_max = max(vec3(smoothness), F0);
+    vec3 F_max = max(vec3(reflActivity), F0);
     vec3 F = F0 + (F_max - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
@@ -943,6 +954,7 @@ void main() {
     PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT);
     uint pbrFlags = (rec.materialInfo.y & 0xFFFFu) | surf16.ktx2PbrFlags;
 
+    bool incomingSpecRefl = (prd.transKind == 4u);
     prd.transKind  = 0u;
     prd.hitAlpha   = mat.alpha;
     prd.waterColor = mat.waterTint;
@@ -1044,7 +1056,9 @@ void main() {
     // Energy-conserving skybox IBL driven by pixel-brightness Hierarchical Mip-Tree Importance Sampling on primary hits
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
     float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
-    float iblScale   = (push.enableGI != 0u) ? 0.36 : 0.95;
+    // Secondary / specular-reflection hits do not run rtSkyIbl, so give them full ambient + specular IBL
+    // so blocks & neighboring metals reflected inside diamond/gold/iron appear vivid instead of dark!
+    float iblScale   = (push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92);
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
         // Primary water reflection is traced directly in 01_primary_raygen.rgen when GI is enabled

@@ -89,14 +89,22 @@ void main() {
     float twilightFactor;
     vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);
 
+    if (isSpecReflection) {
+        // Restore vivid HDR dynamic range in mirror/metallic sky reflections (clouds, horizon, zenith)
+        int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+        float unusedTw;
+        float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
+        panoramicSky = applySoftSkyHdrContrast(panoramicSky, skyMean) * 1.45;
+    }
+
     vec3 skyWithSun = panoramicSky;
     if (prd.bounceIndex == 0u || isSpecReflection) {
         vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
         if (isSpecReflection) {
-            // Only genuinely smooth surfaces reflect a razor-sharp blazing HDR solar disc (matte rough surfaces scatter it)
-            float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 2.0);
-            float sunAlign   = smoothstep(0.994, 0.9996, dot(rayDir, sunDir));
-            float sunBoost   = mix(0.20, 4.6, sunAlign * smoothSpec);
+            // Smooth metals & glass reflect a vivid solar corona & razor-sharp blazing HDR solar disc
+            float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 1.6);
+            float sunAlign   = smoothstep(0.990, 0.9995, dot(rayDir, sunDir));
+            float sunBoost   = mix(0.65, 5.2, sunAlign * smoothSpec);
             solar *= sunBoost;
         }
         skyWithSun += solar;
