@@ -171,7 +171,8 @@ vec3 tonemapHdrToAces(vec3 hdr) {
         -0.07367, -0.00605,  1.07602
     );
     vec3 v = ACESInputMat * hdr;
-    return clamp(ACESOutputMat * ((v * (v + 0.032)) / (v * (0.983729 * v + 0.4329510) + 0.16)), 0.0, 1.0);
+    // Balanced dark-toe constant (0.088 vs 0.16) keeps rich highlights while preserving dark-block surface detail
+    return clamp(ACESOutputMat * ((v * (v + 0.036)) / (v * (0.983729 * v + 0.4329510) + 0.088)), 0.0, 1.0);
 }
 
 void main() {
@@ -300,17 +301,17 @@ void main() {
             vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.35) / max(haloLum, 1e-4));
             hdr += highlightGlow * (0.045 * bloomScale);
         }
-        hdr *= 1.10;
+        hdr *= 1.24;
 
         vec3 aces = tonemapHdrToAces(hdr);
 
         // Real 5-Tap AMD RCAS-style Contrast-Adaptive Sharpening
         float sharpness = clamp(push.colorModulator.r, 0.0, 1.0);
         if (sharpness > 0.01) {
-            vec3 nN = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0, -texel.y), uvMin, uvMax)) * 1.10);
-            vec3 nS = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0,  texel.y), uvMin, uvMax)) * 1.10);
-            vec3 nW = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(-texel.x, 0.0), uvMin, uvMax)) * 1.10);
-            vec3 nE = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2( texel.x, 0.0), uvMin, uvMax)) * 1.10);
+            vec3 nN = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0, -texel.y), uvMin, uvMax)) * 1.24);
+            vec3 nS = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0,  texel.y), uvMin, uvMax)) * 1.24);
+            vec3 nW = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(-texel.x, 0.0), uvMin, uvMax)) * 1.24);
+            vec3 nE = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2( texel.x, 0.0), uvMin, uvMax)) * 1.24);
             vec3 mn = min(aces, min(min(nN, nS), min(nW, nE)));
             vec3 mx = max(aces, max(max(nN, nS), max(nW, nE)));
             vec3 hitMin = min(mn, 1.0 - mx);

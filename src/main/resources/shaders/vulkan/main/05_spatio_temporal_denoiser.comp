@@ -41,9 +41,10 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     bool centerIsSky  = !isValidNormal(centerNormal);
 
     vec4  centerAlbRough = imageLoad(inAlbedoRoughness, pixel);
-    vec3  centerAlbedo   = centerAlbRough.rgb;
+    vec3  centerAlbEnc   = centerAlbRough.rgb;
+    vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
-    vec3  demodCenterAlb = max(centerAlbedo, vec3(0.04));
+    vec3  demodCenterAlb = max(centerAlbedo, vec3(0.006));
 
     // Preserve crisp sky without temporal smudging or disocclusion trails
     if (centerIsSky) {
@@ -84,7 +85,8 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
 
             vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
             if (any(isnan(sCol)) || any(isinf(sCol))) continue;
-            vec3 sIrr = sCol / max(nAlbRough.rgb, vec3(0.04));
+            vec3 nLinAlb = nAlbRough.rgb * nAlbRough.rgb;
+            vec3 sIrr = sCol / max(nLinAlb, vec3(0.006));
 
             cMin = min(cMin, sIrr);
             cMax = max(cMax, sIrr);
@@ -221,9 +223,10 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     }
 
     vec4  centerAlbRough = imageLoad(inAlbedoRoughness, pixel);
-    vec3  centerAlbedo   = centerAlbRough.rgb;
+    vec3  centerAlbEnc   = centerAlbRough.rgb;
+    vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
-    vec3  demodCenterAlb = max(centerAlbedo, vec3(0.04));
+    vec3  demodCenterAlb = max(centerAlbedo, vec3(0.006));
 
     // Demodulate primary 1K KTX2 albedo so spatial A-Trous filter smooths ONLY lighting/GI, keeping 100% crisp texture detail
     vec3  centerIrr      = centerColor / demodCenterAlb;
@@ -270,7 +273,7 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             if (depthW < 1e-4) continue;
 
             vec4  nAlbRough = imageLoad(inAlbedoRoughness, sampleCoord);
-            vec3  albDiff   = nAlbRough.rgb - centerAlbedo;
+            vec3  albDiff   = nAlbRough.rgb - centerAlbEnc;
             float albedoW   = exp(-dot(albDiff, albDiff) / albScale);
             if (albedoW < 1e-4) continue;
 
@@ -283,7 +286,8 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             float nVar    = max(0.0, nSample.a);
             if (any(isnan(nColor)) || any(isinf(nColor))) continue;
 
-            vec3  nIrr       = nColor / max(nAlbRough.rgb, vec3(0.04));
+            vec3  nLinAlb    = nAlbRough.rgb * nAlbRough.rgb;
+            vec3  nIrr       = nColor / max(nLinAlb, vec3(0.006));
             float nLum       = luminance(nIrr);
             float lumDiff    = abs(nLum - centerLum);
             vec3  colDiff    = nIrr - centerIrr;
