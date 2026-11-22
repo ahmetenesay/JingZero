@@ -1,6 +1,10 @@
 package net.chiretallyn.jing_zero.ui.video;
 
-import net.minecraft.client.Minecraft;
+import net.chiretallyn.embree.EmbreeLoader;
+import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.oidn.OidnLoader;
+import net.chiretallyn.vkl.VklLoader;
 import net.minecraft.client.Options;
 import net.minecraft.client.ParticleStatus;
 import net.minecraft.client.gui.GuiGraphics;
@@ -14,44 +18,41 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * JingZero Video Settings Screen.
+ * JingZero Pure GPU Skia Video Settings Screen.
  * <p>
- * Completely rebuilt with Skia architecture and strict 37-color palette consisting exclusively
- * of Acacia Wood Bark and Dark Diamond Blue color groups:
- * <ul>
- *   <li>Full-height left panel (1/4.5 of screen width, acacia bark background, blue pale text)</li>
- *   <li>'Görüntü Ayarları' title with floating top separator</li>
- *   <li>Category list, active setting description box with fading gradient, floating bottom separator</li>
- *   <li>4 action buttons: 'Kaydet', 'Kaydet & Çık', 'Geri Al', 'Çık'</li>
- *   <li>Right panel: 'Yapılandırma Alanı' with the darkest acacia bark title and light acacia separator</li>
- *   <li>Switches with '0 |' text, slidebars with active blue/inactive acacia split, and contoured dropdowns</li>
- * </ul>
+ * Renders 100% of its panels, rounded vector controls, soft elevation shadows,
+ * separators, description box gradients, and LCD subpixel typography directly via
+ * {@link SkiaOmniUpqualifier} ({@code SkiaCanvas}), wired live to {@link JZVideoConfig}.
  */
 public class JZVideoSettingsScreen extends Screen {
 
+    private static final String[] CATEGORIES = {
+            "Genel & Çözünürlük",
+            "İşleme & Performans",
+            "Grafik & Dünya",
+            "Hibrit Aygıt & API",
+            "Kalite, Süzme & AA"
+    };
+
+    private static final String[] ACTION_LABELS = {
+            "Kaydet", "Kaydet & Çık", "Geri Al", "Çık"
+    };
+
+    private static final String DEFAULT_DESCRIPTION =
+            "Açıklama görmek için herhangi bir ayarın üzerine gelin.";
+
     private final Screen parent;
     private final Options options;
+    private final JZVideoConfig cfg = JZVideoConfig.getInstance();
 
-    // Active Category (0 = Genel & Çözünürlük, 1 = İşleme & Performans, 2 = Grafik & Dünya, 3 = Kalite & Yeniden İşleme)
     private int activeCategory = 0;
-    private String currentDescription = "Bir ayarın üzerine gelerek detaylı açıklamasını buradan görüntüleyebilirsiniz.";
+    private int scrollOffset = 0;
+    private int maxScroll = 0;
+    private String currentDescription = DEFAULT_DESCRIPTION;
 
-    private final List<AbstractWidget> categoryWidgets = new ArrayList<>();
+    private final List<AbstractWidget> rightWidgets = new ArrayList<>();
+    private final List<Integer> rightWidgetBaseY = new ArrayList<>();
     private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
-
-    // Setting Stubs State
-    private static int shaderCompileType = 0;      // 0 = Sabit Binary Yükle, 1 = Yerinde JIT
-    private static int resolutionIndex = 0;        // 0 = 1920x1080 (16:9), 1 = 2560x1440 (2K), 2 = 3840x2160 (4K), 3 = Geçerli Pencere
-    private static int cloudType = 0;              // 0 = Gerçekçi, 1 = Voxel, 2 = Kapalı
-    private static int liquidType = 0;             // 0 = Gerçekçi, 1 = Voxel
-    private static boolean vignetteEnabled = true; // Vinyet
-    private static int shaderType = 2;             // 0 = Basic, 1 = Klasik, 2 = Vibrant, 3 = Gerçekçi
-    private static int shaderCategory = 0;         // 0 = Donanımsal Işın İzleme, 1 = Yazılımsal Yol İzleme, 2 = Rasterizasyon
-    private static int qualityImprovementMode = 0; // 0 = Matematik Katalog #01, 1 = #02, 2 = #03, 3 = Standart
-    private static int upscalingType = 0;          // 0 = DLSS, 1 = XeSS, 2 = NIS, 3 = FSR, 4 = Yerel Algoritma, 5 = Kapalı
-    private static int upscalingMode = 0;          // 0 = Kalite, 1 = Dengeli, 2 = Otomatik, 3 = Performans, 4 = Ultra Performans
-    private static int dynamicBlockDistance = 16;  // Dinamik Bloklar İşleme Azami Mesafesi
-    private static boolean highResTextureEnhance = true; // Yüksek Çözünürlüklü Dokularda Kalite İyileştirme
 
     public JZVideoSettingsScreen(Screen parent, Options options) {
         super(Component.literal("Görüntü Ayarları"));
@@ -67,108 +68,75 @@ public class JZVideoSettingsScreen extends Screen {
 
     private void rebuildUI() {
         clearWidgets();
-        categoryWidgets.clear();
+        rightWidgets.clear();
+        rightWidgetBaseY.clear();
         openDropdowns.clear();
+        scrollOffset = 0;
 
-        int leftWidth = (int) (this.width / 4.5f);
-        int rightLeft = leftWidth;
-        int rightWidth = this.width - leftWidth;
-
-        // ─────────────────────────────────────────────────────────────────
-        // LEFT PANEL BUTTONS: 4 ACTION BUTTONS AT BOTTOM
-        // ─────────────────────────────────────────────────────────────────
+        int leftWidth = computeLeftPanelWidth();
         int btnPad = 8;
         int btnH = 18;
         int btnW = (leftWidth - (btnPad * 3)) / 2;
         int btnY1 = this.height - (btnH * 2) - 14;
         int btnY2 = this.height - btnH - 8;
 
-        // 'Kaydet'
-        addRenderableWidget(createPaletteButton(
-                btnPad, btnY1, btnW, btnH, "Kaydet",
-                btn -> options.save()
-        ));
+        addRenderableWidget(new HitboxButton(btnPad, btnY1, btnW, btnH, "Kaydet", btn -> {
+            cfg.save();
+            options.save();
+            this.currentDescription = "Tüm video ve hibrit aygıt ayarları diske kaydedildi ve canlı olarak uygulandı.";
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY1, btnW, btnH, "Kaydet & Çık", btn -> {
+            cfg.save();
+            options.save();
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
+        addRenderableWidget(new HitboxButton(btnPad, btnY2, btnW, btnH, "Geri Al", btn -> {
+            cfg.load();
+            options.load();
+            rebuildUI();
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY2, btnW, btnH, "Çık", btn -> {
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
 
-        // 'Kaydet & Çık'
-        addRenderableWidget(createPaletteButton(
-                btnPad * 2 + btnW, btnY1, btnW, btnH, "Kaydet & Çık",
-                btn -> {
-                    options.save();
-                    if (minecraft != null) minecraft.setScreen(parent);
-                }
-        ));
-
-        // 'Geri Al'
-        addRenderableWidget(createPaletteButton(
-                btnPad, btnY2, btnW, btnH, "Geri Al",
-                btn -> {
-                    options.load();
-                    rebuildUI();
-                }
-        ));
-
-        // 'Çık'
-        addRenderableWidget(createPaletteButton(
-                btnPad * 2 + btnW, btnY2, btnW, btnH, "Çık",
-                btn -> {
-                    if (minecraft != null) minecraft.setScreen(parent);
-                }
-        ));
-
-        // ─────────────────────────────────────────────────────────────────
-        // LEFT PANEL: CATEGORY BUTTONS
-        // ─────────────────────────────────────────────────────────────────
-        String[] categories = {
-                "Genel & Çözünürlük",
-                "İşleme & Performans",
-                "Grafik & Dünya",
-                "Kalite & Yeniden İşleme"
-        };
-
-        int catStartY = 46;
-        int catH = 22;
-        int catGap = 4;
-        for (int i = 0; i < categories.length; i++) {
+        int catStartY = 44;
+        int catH = 20;
+        int catGap = 3;
+        for (int i = 0; i < CATEGORIES.length; i++) {
             final int catIdx = i;
-            Button catBtn = Button.builder(
-                    Component.literal(categories[i]),
+            addRenderableWidget(new HitboxButton(
+                    btnPad,
+                    catStartY + (i * (catH + catGap)),
+                    leftWidth - (btnPad * 2),
+                    catH,
+                    CATEGORIES[i],
                     btn -> {
                         this.activeCategory = catIdx;
                         rebuildUI();
                     }
-            ).bounds(btnPad, catStartY + (i * (catH + catGap)), leftWidth - (btnPad * 2), catH).build();
-            addRenderableWidget(catBtn);
+            ));
         }
 
-        // ─────────────────────────────────────────────────────────────────
-        // RIGHT PANEL: POPULATE ACTIVE CATEGORY CONTROLS
-        // ─────────────────────────────────────────────────────────────────
-        int contentLeft = rightLeft + 24;
-        int contentWidth = rightWidth - 48;
-        int rowStartY = 54;
-        int rowH = 26;
+        int contentLeft = leftWidth + 24;
+        int contentWidth = Math.max(120, (this.width - leftWidth) - 48);
+        int rowStartY = 48;
+        int rowH = 24;
         int row = 0;
-
-        java.util.function.Consumer<String> hoverSetter = desc -> this.currentDescription = desc;
+        Consumer<String> hoverSetter = desc -> this.currentDescription = desc;
 
         if (activeCategory == 0) {
-            // ─── KATEGORİ 1: GENEL & ÇÖZÜNÜRLÜK ───
-
-            // 1. Ekran Çözünürlüğü (Dropdown)
-            CyberDropdownWidget resDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Ekran Çözünürlüğü",
                     List.of("1920x1080 (16:9)", "2560x1440 (2K)", "3840x2160 (4K)", "Geçerli Pencere"),
-                    resolutionIndex,
-                    idx -> resolutionIndex = idx,
-                    "Tam ekran veya pencereli modda oyunun işleneceği fiziksel çözünürlüğü belirler.",
+                    cfg.resolutionIndex,
+                    idx -> { cfg.resolutionIndex = idx; cfg.applyToEngine(); },
+                    "Tam ekran veya pencereli modda oyunun işleneceği hedef çözünürlüğü belirler.",
                     hoverSetter
-            );
-            registerRightWidget(resDrop);
+            ));
 
-            // 2. GUI Ölçeği (Dropdown)
-            int curGui = options.guiScale().get();
-            CyberDropdownWidget guiDrop = new CyberDropdownWidget(
+            int curGui = Math.max(0, Math.min(4, options.guiScale().get()));
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "GUI Ölçeği",
                     List.of("Otomatik", "1x", "2x", "3x", "4x"),
@@ -177,13 +145,11 @@ public class JZVideoSettingsScreen extends Screen {
                         options.guiScale().set(idx);
                         if (minecraft != null) minecraft.resizeDisplay();
                     },
-                    "Kullanıcı arayüzü pencereleri, metinler ve butonların görüntü boyut oranını ayarlar.",
+                    "Skia 2D vektör arayüzü ve yazıların mantıksal ölçek katsayısını ayarlar.",
                     hoverSetter
-            );
-            registerRightWidget(guiDrop);
+            ));
 
-            // 3. Dikey Eşitleme (V-Sync) (Switch)
-            CyberSwitchWidget vsyncSwitch = new CyberSwitchWidget(
+            registerRightWidget(new CyberSwitchWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     Component.literal("Dikey Eşitleme (V-Sync)"),
                     options.enableVsync().get(),
@@ -193,15 +159,13 @@ public class JZVideoSettingsScreen extends Screen {
                             minecraft.getWindow().updateVsync(val);
                         }
                     },
-                    "Ekran kartı kare üretim hızını monitörün tazeleme frekansıyla senkronize ederek ekran yırtılmasını önler.",
+                    "Vulkan swapchain kare sunumunu monitör yenileme hızıyla senkronize eder.",
                     hoverSetter
-            );
-            registerRightWidget(vsyncSwitch);
+            ));
 
-            // 4. Azami Kare Hızı (FPS Limit) (Slider)
             int curFps = options.framerateLimit().get();
             double fpsNorm = curFps >= 260 ? 1.0 : (curFps - 10.0) / 250.0;
-            CyberSliderWidget fpsSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Azami Kare Hızı (FPS)",
                     fpsNorm,
@@ -213,14 +177,12 @@ public class JZVideoSettingsScreen extends Screen {
                         int f = (int) Math.round(10 + v * 250);
                         options.framerateLimit().set(f >= 260 ? 260 : f);
                     },
-                    "Oyunun saniyede oluşturacağı azami kare sınırını belirleyerek CPU/GPU enerji tüketimini dengeler.",
+                    "Azami FPS sınırını belirleyerek GPU/CPU güç ve sıcaklık dengesini yönetir.",
                     hoverSetter
-            );
-            registerRightWidget(fpsSlider);
+            ));
 
-            // 5. Görüş Alanı (FOV) (Slider)
             double curFov = (options.fov().get() - 30.0) / 80.0;
-            CyberSliderWidget fovSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Görüş Alanı (FOV)",
                     curFov,
@@ -228,441 +190,702 @@ public class JZVideoSettingsScreen extends Screen {
                         int fovVal = (int) Math.round(30 + v * 80);
                         return fovVal == 110 ? "Quake Pro" : fovVal + "°";
                     },
-                    v -> {
-                        int fovVal = (int) Math.round(30 + v * 80);
-                        options.fov().set(fovVal);
-                    },
-                    "Kameranın yatay görüş açısı genişliğini belirler. Yüksek değerler çevreyi daha geniş gösterir.",
+                    v -> options.fov().set((int) Math.round(30 + v * 80)),
+                    "Kameranın yatay görüş açısı genişliğini belirler.",
                     hoverSetter
-            );
-            registerRightWidget(fovSlider);
+            ));
 
-            // 6. Parlaklık / Gamma (Slider)
-            double curGamma = options.gamma().get();
-            CyberSliderWidget gammaSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Parlaklık / Gamma",
-                    curGamma,
+                    options.gamma().get(),
                     v -> {
                         int p = (int) Math.round(v * 100);
                         return p <= 0 ? "Karamsar (%0)" : (p >= 100 ? "Parlak (%100)" : "%" + p);
                     },
                     options.gamma()::set,
-                    "Karanlık mağaralar ve gece aydınlatmasının görünürlük eğrisini kontrol eder.",
+                    "Karanlık mağaralar ve gece aydınlatmasının temel görünürlük eğrisini ayarlar.",
                     hoverSetter
-            );
-            registerRightWidget(gammaSlider);
+            ));
+
+            double expNorm = (cfg.exposure - 0.4) / 1.6;
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "HDR Pozlama (Exposure)",
+                    expNorm,
+                    v -> String.format("%.2fx", 0.4 + v * 1.6),
+                    v -> {
+                        cfg.exposure = (float) (0.4 + v * 1.6);
+                        cfg.applyToEngine();
+                    },
+                    "Vulkan HWRT HDR görüntü hattının canlı pozlama çarpanını ayarlar.",
+                    hoverSetter
+            ));
+
+            double contrastNorm = (cfg.contrast - 0.80) / 0.45;
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Kontrast (Ton Eğrisi)",
+                    contrastNorm,
+                    v -> "%" + ((int) Math.round((0.80 + v * 0.45) * 100.0)),
+                    v -> {
+                        cfg.contrast = (float) (0.80 + v * 0.45);
+                        cfg.applyToEngine();
+                    },
+                    "ACES AP1 çıktı eğrisinin canlı kontrast çarpanını belirler.",
+                    hoverSetter
+            ));
 
         } else if (activeCategory == 1) {
-            // ─── KATEGORİ 2: İŞLEME & PERFORMANS ───
-
-            // 1. Arazi Oluşturma Azami Mesafesi (Slider: 2-32 chunks)
             int curDist = options.renderDistance().get();
-            double distNorm = (curDist - 2.0) / 30.0;
-            CyberSliderWidget distSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Arazi Oluşturma Azami Mesafesi",
-                    distNorm,
+                    "Arazi Oluşturma Mesafesi",
+                    (curDist - 2.0) / 30.0,
                     v -> ((int) Math.round(2 + v * 30)) + " Chunk",
                     v -> options.renderDistance().set((int) Math.round(2 + v * 30)),
-                    "Kameranın etrafında görsel olarak işlenen ve ekrana çizilen azami arazi mesafesi.",
+                    "Kameranın etrafında çizilen ve TLAS'a aktarılan azami arazi chunk yarıçapı.",
                     hoverSetter
-            );
-            registerRightWidget(distSlider);
+            ));
 
-            // 2. Fizik ve Mantık İşleme Azami Mesafesi (Slider: 5-32 chunks)
             int curSim = options.simulationDistance().get();
-            double simNorm = (curSim - 5.0) / 27.0;
-            CyberSliderWidget simSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Fizik ve Mantık İşleme Azami Mesafesi",
-                    simNorm,
+                    "Fizik ve Mantık Mesafesi",
+                    (curSim - 5.0) / 27.0,
                     v -> ((int) Math.round(5 + v * 27)) + " Chunk",
                     v -> options.simulationDistance().set((int) Math.round(5 + v * 27)),
-                    "Varlıkların yapay zekası, bitki büyümesi ve blok güncellemelerinin aktif işlendiği alan.",
+                    "Varlık yapay zekası, bitki büyümesi ve blok güncellemelerinin aktif işlendiği mesafe.",
                     hoverSetter
-            );
-            registerRightWidget(simSlider);
+            ));
 
-            // 3. Varlık Üretme ve İşleme Azami Mesafesi (Slider: 50% - 500%)
-            double curEnt = (options.entityDistanceScaling().get() - 0.5) / 4.5;
-            CyberSliderWidget entSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Varlık Üretme ve İşleme Azami Mesafesi",
-                    curEnt,
+                    "Varlık İşleme Mesafesi",
+                    (options.entityDistanceScaling().get() - 0.5) / 4.5,
                     v -> "%" + ((int) Math.round((0.5 + v * 4.5) * 100)),
                     v -> options.entityDistanceScaling().set(0.5 + v * 4.5),
-                    "Canlıların, yaratıkların ve eşyaların ne kadar uzaktan görünür olacağını ölçeklendirir.",
+                    "Canlıların ve eşyaların görünürlük mesafe çarpanı.",
                     hoverSetter
-            );
-            registerRightWidget(entSlider);
+            ));
 
-            // 4. Dinamik Bloklar İşleme Azami Mesafesi (Slider: 2 - 32 chunks)
-            double dynNorm = (dynamicBlockDistance - 2.0) / 30.0;
-            CyberSliderWidget dynSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Dinamik Bloklar İşleme Azami Mesafesi",
-                    dynNorm,
+                    "Dinamik Blok Mesafesi",
+                    (cfg.dynamicBlockDistance - 2.0) / 30.0,
                     v -> ((int) Math.round(2 + v * 30)) + " Chunk",
-                    v -> dynamicBlockDistance = (int) Math.round(2 + v * 30),
-                    "Sandık, fırın, flama gibi hareketli blok varlıklarının azami çizim mesafesi.",
+                    v -> {
+                        cfg.dynamicBlockDistance = (int) Math.round(2 + v * 30);
+                        cfg.applyToEngine();
+                    },
+                    "Sandık, fırın ve tabelaların azami işlenme mesafesi.",
                     hoverSetter
-            );
-            registerRightWidget(dynSlider);
+            ));
 
-            // 5. Azami Mipmap Seviyeleri (Slider: 0 - 4)
             int curMip = options.mipmapLevels().get();
-            CyberSliderWidget mipSlider = new CyberSliderWidget(
+            registerRightWidget(new CyberSliderWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Azami Mipmap Seviyeleri",
+                    "Azami Mipmap Seviyesi",
                     curMip / 4.0,
                     v -> "Seviye " + ((int) Math.round(v * 4)),
                     v -> options.mipmapLevels().set((int) Math.round(v * 4)),
-                    "Uzak dokulardaki kumlanmayı azaltan önceden küçültülmüş doku filtreleme seviyesi.",
+                    "4K PBR KTX2 dokularda Ray Cone LOD filtreleme ve moiré azaltma düzeyi.",
                     hoverSetter
-            );
-            registerRightWidget(mipSlider);
+            ));
 
-            // 6. Partikülleri İşle (Dropdown: Tümü / Azaltılmış / Asgari)
+            double biasNorm = (cfg.mipLodBias + 1.0) / 2.0;
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Doku LOD Sapması (Mip Bias)",
+                    biasNorm,
+                    v -> {
+                        float b = Math.round((-1.0f + v.floatValue() * 2.0f) * 4.0f) / 4.0f;
+                        return String.format("%+.2f", b);
+                    },
+                    v -> {
+                        cfg.mipLodBias = Math.round((-1.0f + v.floatValue() * 2.0f) * 4.0f) / 4.0f;
+                        cfg.applyToEngine();
+                    },
+                    "Vulkan VkSampler ve HWRT Ray-Cone doku netlik/yumuşaklık sapması (-1.00 = ekstra keskin).",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Hacimsel Sis Yoğunluğu",
+                    cfg.fogMultiplier / 2.0,
+                    v -> "%" + ((int) Math.round((v * 2.0) * 100.0)),
+                    v -> {
+                        cfg.fogMultiplier = (float) (v * 2.0);
+                        cfg.applyToEngine();
+                    },
+                    "Atmosferik görüş perspektifi, vadi sisi ve Mie güneş saçılması yoğunluğunu kontrol eder.",
+                    hoverSetter
+            ));
+
+            int curBiome = options.biomeBlendRadius().get();
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Biyom Karışımı (Renk Geçişi)",
+                    curBiome / 7.0,
+                    v -> {
+                        int r = (int) Math.round(v * 7.0);
+                        int side = r * 2 + 1;
+                        return r == 0 ? "Kapalı" : (side + "x" + side);
+                    },
+                    v -> options.biomeBlendRadius().set((int) Math.round(v * 7.0)),
+                    "Çimen, yaprak ve su renklerinin biyom sınırlarındaki yumuşak geçiş yarıçapı.",
+                    hoverSetter
+            ));
+
             ParticleStatus curPart = options.particles().get();
             int partIdx = curPart == ParticleStatus.ALL ? 0 : (curPart == ParticleStatus.DECREASED ? 1 : 2);
-            CyberDropdownWidget partDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Partikülleri İşle",
                     List.of("Tümü", "Azaltılmış", "Asgari"),
                     partIdx,
-                    idx -> {
-                        ParticleStatus next = idx == 0 ? ParticleStatus.ALL : (idx == 1 ? ParticleStatus.DECREASED : ParticleStatus.MINIMAL);
-                        options.particles().set(next);
-                    },
-                    "Dünyada oluşturulan duman, patlama, büyü ve ortam partiküllerinin yoğunluk seviyesi.",
+                    idx -> options.particles().set(idx == 0 ? ParticleStatus.ALL : (idx == 1 ? ParticleStatus.DECREASED : ParticleStatus.MINIMAL)),
+                    "Duman, patlama ve ortam partiküllerinin yoğunluğunu belirler.",
                     hoverSetter
-            );
-            registerRightWidget(partDrop);
+            ));
 
         } else if (activeCategory == 2) {
-            // ─── KATEGORİ 3: GRAFİK & DÜNYA ───
-
-            // 1. Shader Tipi (Dropdown: Basic / Klasik / Vibrant / Gerçekçi)
-            CyberDropdownWidget stDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Shader Tipi",
                     List.of("Basic", "Klasik", "Vibrant", "Gerçekçi"),
-                    shaderType,
-                    idx -> shaderType = idx,
-                    "Genel atmosfer ve aydınlatma sanatsal tonlama stilini seçer.",
+                    cfg.shaderType,
+                    idx -> { cfg.shaderType = idx; cfg.applyToEngine(); },
+                    "Canlı atmosferik pozlama, kontrast ve ortam ışığı profilini seçer.",
                     hoverSetter
-            );
-            registerRightWidget(stDrop);
+            ));
 
-            // 2. Shader Türü (Dropdown: Donanımsal Işın İzleme / Yazılımsal Yol İzleme / Rasterizasyon)
-            CyberDropdownWidget scDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Shader Türü",
                     List.of("Donanımsal Işın İzleme", "Yazılımsal Yol İzleme", "Rasterizasyon"),
-                    shaderCategory,
-                    idx -> shaderCategory = idx,
-                    "Işıklandırma hesaplama mimarisi: Donanım RTX/Vulkan RT, Yazılımsal Compute veya Standart Rasterizasyon.",
+                    cfg.shaderCategory,
+                    idx -> { cfg.shaderCategory = idx; cfg.applyToEngine(); },
+                    "Vulkan 1.4 Donanımsal RT pipeline veya Standart Rasterizasyon arasında geçiş yapar.",
                     hoverSetter
-            );
-            registerRightWidget(scDrop);
+            ));
 
-            // 3. Shader Derleme Türü (Dropdown: Sabit Binary Yükle / Yerinde JIT)
-            CyberDropdownWidget sctDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberSwitchWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Shader Derleme Türü",
-                    List.of("Sabit Binary Yükle", "Yerinde JIT"),
-                    shaderCompileType,
-                    idx -> shaderCompileType = idx,
-                    "SPIR-V shader'larının önceden derlenmiş binary olarak mı yoksa çalışma anında JIT mi yükleneceğini belirler.",
+                    Component.literal("Küresel Aydınlatma (GI)"),
+                    cfg.giEnabled,
+                    val -> { cfg.giEnabled = val; cfg.applyToEngine(); },
+                    "Çok sıçramalı yol izlemeli dolaylı ışık ve mağara sıçramalarını açar/kapatır.",
                     hoverSetter
-            );
-            registerRightWidget(sctDrop);
+            ));
 
-            // 4. Bulut Tipi (Dropdown: Gerçekçi / Voxel / Kapalı)
-            CyberDropdownWidget cloudDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberSwitchWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    Component.literal("Ray-Traced Gölgeler"),
+                    cfg.shadowsEnabled,
+                    val -> { cfg.shadowsEnabled = val; cfg.applyToEngine(); },
+                    "Güneş, ay ve renkli vitray kostik RT gölge ışınlarını açar/kapatır.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Gölge Yarım Gölgesi (Penumbra)",
+                    List.of("Keskin (0.0°)", "Yumuşak (0.5°)", "Geniş Sinematik (1.5°)"),
+                    cfg.shadowSoftness,
+                    idx -> { cfg.shadowSoftness = idx; cfg.applyToEngine(); },
+                    "Güneş gölge kenarlarının fiziksel koni yarıçapı yumuşaklığını ayarlar.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSwitchWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    Component.literal("Parallax Occlusion Mapping (POM)"),
+                    cfg.pomEnabled,
+                    val -> { cfg.pomEnabled = val; cfg.applyToEngine(); },
+                    "RHGSBM yükseklik haritası ile blok yüzeylerinde 3B derinlik kabartması uygular.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Ortam Kapatma Gücü (AO)",
+                    cfg.aoStrength / 1.5,
+                    v -> "%" + ((int) Math.round((v * 1.5) * 100.0)),
+                    v -> {
+                        cfg.aoStrength = (float) (v * 1.5);
+                        cfg.applyToEngine();
+                    },
+                    "Blok derzleri ve kuytularındaki mikro ortam gölgeleme derinliğini ayarlar.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Işın Sıçrama Sayısı",
+                    (cfg.maxBounces - 1.0) / 3.0,
+                    v -> ((int) Math.round(1 + v * 3)) + " Bounce",
+                    v -> {
+                        cfg.maxBounces = (int) Math.round(1 + v * 3);
+                        cfg.applyToEngine();
+                    },
+                    "GI ve cam/su yansımalarında azami ışın sıçrama derinliğini belirler (1-4).",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Piksel Başına Işın (SPP)",
+                    (cfg.samplesPerPixel - 1.0) / 3.0,
+                    v -> ((int) Math.round(1 + v * 3)) + " SPP",
+                    v -> {
+                        cfg.samplesPerPixel = (int) Math.round(1 + v * 3);
+                        cfg.applyToEngine();
+                    },
+                    "Kare başına piksel ışın örneklemesini ayarlar (Yüksek = daha temiz GI, daha düşük FPS).",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Bulut Tipi",
                     List.of("Gerçekçi", "Voxel", "Kapalı"),
-                    cloudType,
-                    idx -> cloudType = idx,
-                    "Gökyüzündeki bulutların geometrik ve hacimsel çizim modelini seçer.",
+                    cfg.cloudType,
+                    idx -> { cfg.cloudType = idx; cfg.applyToEngine(); },
+                    "Gökyüzü ve atmosferik sis yoğunluk profilini ayarlar.",
                     hoverSetter
-            );
-            registerRightWidget(cloudDrop);
+            ));
 
-            // 5. Sıvı Tipi (Dropdown: Gerçekçi / Voxel)
-            CyberDropdownWidget liquidDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Sıvı Tipi",
-                    List.of("Gerçekçi", "Voxel"),
-                    liquidType,
-                    idx -> liquidType = idx,
-                    "Su ve lav yüzeylerinin dalga simülasyonlu gerçekçi mi yoksa klasik voxel blok şeklinde mi gösterileceğini belirler.",
+                    List.of("Gerçekçi Dalga (Beer-Lambert)", "Voxel Klasik"),
+                    cfg.liquidType,
+                    idx -> { cfg.liquidType = idx; cfg.applyToEngine(); },
+                    "Su kırılması, çoklu oktav dalga mikro-dalgaları, kostikler ve Fresnel yansıma modelini seçer.",
                     hoverSetter
-            );
-            registerRightWidget(liquidDrop);
+            ));
 
-            // 6. Vinyet (Switch: "0 |")
-            CyberSwitchWidget vigSwitch = new CyberSwitchWidget(
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "HDR Bloom Parıltı Şiddeti",
+                    cfg.bloomIntensity / 1.5,
+                    v -> "%" + ((int) Math.round((v * 1.5) * 100.0)),
+                    v -> {
+                        cfg.bloomIntensity = (float) (v * 1.5);
+                        cfg.applyToEngine();
+                    },
+                    "Güneş, lav ve parlak specular vurguların etrafındaki HDR ışık halesini kontrol eder.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSwitchWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     Component.literal("Vinyet"),
-                    vignetteEnabled,
-                    val -> vignetteEnabled = val,
-                    "Ekran kenarlarındaki atmosferik karartma ve sinematik optik derinlik efektini açıp kapatır.",
+                    cfg.vignetteEnabled,
+                    val -> { cfg.vignetteEnabled = val; cfg.applyToEngine(); },
+                    "Ekran kenarlarındaki atmosferik optik karartma efektini açıp kapatır.",
                     hoverSetter
-            );
-            registerRightWidget(vigSwitch);
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Vinyet Karartma Şiddeti",
+                    (cfg.vignetteStrength - 0.01) / 0.34,
+                    v -> "%" + ((int) Math.round((0.01 + v * 0.34) * 100.0)),
+                    v -> {
+                        cfg.vignetteStrength = (float) (0.01 + v * 0.34);
+                        cfg.applyToEngine();
+                    },
+                    "Vinyet açıkken ekran köşelerine uygulanan optik düşüm şiddetini belirler.",
+                    hoverSetter
+            ));
 
         } else if (activeCategory == 3) {
-            // ─── KATEGORİ 4: KALİTE & YENİDEN İŞLEME ───
+            boolean hwrtReady = VulkanContext.getInstance().isHardwareRayTracingSupported();
+            boolean embreeReady = EmbreeLoader.isLoaded();
+            boolean vklReady = VklLoader.isLoaded();
+            boolean oidnReady = OidnLoader.isLoaded();
 
-            // 1. Çözünürlük Ölçeklendirmeli Yeniden İşleme Tipi (Dropdown: DLSS / XeSS / NIS / FSR / Yerel Algoritma / Kapalı)
-            CyberDropdownWidget upTypeDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Işın İzleme Aygıtı",
+                    List.of("GPU (Vulkan HWRT)", "Hibrit (GPU + Embree 4)", "CPU Fallback (Embree 4)"),
+                    cfg.rayTracingDevice,
+                    idx -> { cfg.rayTracingDevice = idx; cfg.applyToEngine(); },
+                    "Vulkan HWRT (" + (hwrtReady ? "Aktif" : "Yok") + ") / Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") yönlendirme seçicisi.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Hacimsel Öğeler (Volumetrik)",
+                    List.of("GPU (Vulkan Shader)", "Hibrit (GPU + Open VKL)", "CPU (Open VKL + TBB)"),
+                    cfg.volumetricDevice,
+                    idx -> { cfg.volumetricDevice = idx; cfg.applyToEngine(); },
+                    "Sis ve bulut yoğunluğu için Vulkan GPU / Open VKL (" + (vklReady ? "Hazır" : "Yok") + ") seçicisi.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Matematik & Hesaplama",
+                    List.of("Otomatik Hibrit (MKL+Vulkan)", "CPU (oneMKL + TBB)", "GPU (Vulkan Compute)"),
+                    cfg.computeMathDevice,
+                    idx -> { cfg.computeMathDevice = idx; cfg.applyToEngine(); },
+                    "Matris ve fizik hesaplamaları için oneMKL / Vulkan Compute iş dağılımı.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Gürültü Giderme (Denoiser)",
+                    List.of("GPU (SVGF 2.0 Compute)", "Kalite Modu (Intel OIDN)"),
+                    cfg.denoiserDevice,
+                    idx -> { cfg.denoiserDevice = idx; cfg.applyToEngine(); },
+                    "Gerçek zamanlı SVGF 2.0 ile Intel OIDN (" + (oidnReady ? "Hazır" : "Yok") + ") geçiş seçicisi.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Shader Derleme Modu",
+                    List.of("Sabit SPIR-V Binary Yükle", "Yerinde JIT Derleme"),
+                    cfg.shaderCompileType,
+                    idx -> { cfg.shaderCompileType = idx; cfg.applyToEngine(); },
+                    "Önceden derlenmiş Vulkan 1.4 SPIR-V modülleri ile dinamik shader derleme tercihini belirler.",
+                    hoverSetter
+            ));
+
+        } else if (activeCategory == 4) {
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Anti-Aliasing (Kenar Yumuşatma)",
+                    List.of("Kapalı", "TAA (Halton R2)", "FXAA (Kenar Yumuşatma)", "TAA + FXAA", "JZ-HyperAA (6-Katmanlı)"),
+                    cfg.aaMode,
+                    idx -> { cfg.aaMode = idx; cfg.applyToEngine(); },
+                    "Kenar kırılmalarını giderir; JZ-HyperAA 6 katmanlı adaptif hibrit yumuşatma uygular.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "RGSS (Döndürülmüş Izgara SSAA)",
+                    List.of("Kapalı (1x)", "RGSS 2x Süper Örnekleme", "RGSS 4x Süper Örnekleme"),
+                    cfg.rgssMode,
+                    idx -> { cfg.rgssMode = idx; cfg.applyToEngine(); },
+                    "Döndürülmüş alt-piksel ışın örneklemesiyle çit ve yaprak merdivenlenmesini azaltır.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Eşyönsüz Süzme (Anizotropik)",
+                    List.of("Kapalı (1x)", "2x Anizotropik", "4x Anizotropik", "8x Anizotropik", "16x Anizotropik"),
+                    cfg.anisotropyIndex,
+                    idx -> { cfg.anisotropyIndex = idx; cfg.applyToEngine(); },
+                    "Eğik açılı zemin ve blok dokularının uzaktaki keskinliğini korur.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "Doku Süzme Modu",
+                    List.of("En Yakın (Piksel)", "Bilinear", "Trilinear (Mip Blend)"),
+                    cfg.textureFilterMode,
+                    idx -> { cfg.textureFilterMode = idx; cfg.applyToEngine(); },
+                    "Dokular arası piksel ve mipmap geçiş yumuşatma yöntemini seçer.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberSliderWidget(
+                    contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
+                    "RCAS Adaptif Keskinleştirme",
+                    cfg.rcasSharpness,
+                    v -> "%" + ((int) Math.round(v * 100.0)),
+                    v -> {
+                        cfg.rcasSharpness = v.floatValue();
+                        cfg.applyToEngine();
+                    },
+                    "Hale oluşturmadan mikro detayları belirginleştiren RCAS keskinleştirme seviyesi.",
+                    hoverSetter
+            ));
+
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Yeniden İşleme Tipi",
-                    List.of("DLSS", "XeSS", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
-                    upscalingType,
-                    idx -> upscalingType = idx,
-                    "Donanım destekli yapay zeka veya uzamsal süper çözünürlük ölçeklendirme algoritması.",
+                    List.of("DLSS (Beklemede)", "XeSS (Beklemede)", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
+                    cfg.upscalingType,
+                    idx -> { cfg.upscalingType = idx; cfg.applyToEngine(); },
+                    "Süper çözünürlük ölçekleme algoritmasını seçer.",
                     hoverSetter
-            );
-            registerRightWidget(upTypeDrop);
+            ));
 
-            // 2. Çözünürlük Ölçeklendirmeli Yeniden İşleme Modu (Dropdown: Kalite / Dengeli / Otomatik / Performans / Ultra Performans)
-            CyberDropdownWidget upModeDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     "Yeniden İşleme Modu",
                     List.of("Kalite", "Dengeli", "Otomatik", "Performans", "Ultra Performans"),
-                    upscalingMode,
-                    idx -> upscalingMode = idx,
-                    "Yeniden işleme algoritmasının giriş çözünürlük katsayısı ve keskinleştirme dengesi.",
+                    cfg.upscalingMode,
+                    idx -> { cfg.upscalingMode = idx; cfg.applyToEngine(); },
+                    "Ölçekleme kalitesi ile FPS arasındaki hedef dengeyi ayarlar.",
                     hoverSetter
-            );
-            registerRightWidget(upModeDrop);
+            ));
 
-            // 3. Kalite İyileştirme Modu (Dropdown: Matematik Katalog #01 / #02 / #03 / Standart)
-            CyberDropdownWidget qimDrop = new CyberDropdownWidget(
+            registerRightWidget(new CyberDropdownWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
-                    "Kalite İyileştirme Modu",
-                    List.of("Matematik Katalog #01", "Matematik Katalog #02", "Matematik Katalog #03", "Standart"),
-                    qualityImprovementMode,
-                    idx -> qualityImprovementMode = idx,
-                    "Intel oneMKL ve Panama FFM destekli gelişmiş matrisel doku ve filtreleme katalog profili.",
+                    "Kalite Profili",
+                    List.of("Sinematik Ultra", "Dengeli Hibrit", "Keskin Performans", "Standart"),
+                    cfg.qualityImprovementMode,
+                    idx -> { cfg.qualityImprovementMode = idx; cfg.applyToEngine(); },
+                    "Skia 2D ve HDR ton eğrisi için genel netlik/kalite profilini seçer.",
                     hoverSetter
-            );
-            registerRightWidget(qimDrop);
+            ));
 
-            // 4. Yüksek Çözünürlüklü Dokularda Kalite İyileştirme Kullan (Switch: "0 |")
-            CyberSwitchWidget hrtSwitch = new CyberSwitchWidget(
+            registerRightWidget(new CyberSwitchWidget(
                     contentLeft, rowStartY + (row++ * rowH), contentWidth, 20,
                     Component.literal("Yüksek Çöz. Doku İyileştirme"),
-                    highResTextureEnhance,
-                    val -> highResTextureEnhance = val,
-                    "128x ve üzeri yüksek çözünürlüklü kaynak paketlerinde kenar korumalı filtreleme ve keskinlik uygular.",
+                    cfg.highResTextureEnhance,
+                    val -> { cfg.highResTextureEnhance = val; cfg.applyToEngine(); },
+                    "Yüksek çözünürlüklü dokularda kenar korumalı keskinleştirmeyi açar.",
                     hoverSetter
-            );
-            registerRightWidget(hrtSwitch);
+            ));
         }
+
+        int totalRowsH = row * rowH;
+        int visibleRowsH = Math.max(24, (this.height - 16) - rowStartY);
+        this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
+        updateScrolledWidgetPositions();
+    }
+
+    private void updateScrolledWidgetPositions() {
+        int viewTop = 44;
+        int viewBot = this.height - 10;
+        for (int i = 0; i < rightWidgets.size(); i++) {
+            AbstractWidget w = rightWidgets.get(i);
+            int targetY = rightWidgetBaseY.get(i) - scrollOffset;
+            w.setY(targetY);
+            boolean inside = (targetY >= viewTop - 2) && (targetY + w.getHeight() <= viewBot + 2);
+            w.visible = inside;
+            w.active = inside;
+        }
+    }
+
+    private int computeLeftPanelWidth() {
+        return Math.max(152, (int) (this.width / 4.5f));
     }
 
     private void registerRightWidget(AbstractWidget widget) {
         addRenderableWidget(widget);
-        categoryWidgets.add(widget);
+        rightWidgets.add(widget);
+        rightWidgetBaseY.add(widget.getY());
         if (widget instanceof CyberDropdownWidget cdw) {
             openDropdowns.add(cdw);
         }
     }
 
-    private Button createPaletteButton(int x, int y, int w, int h, String text, Button.OnPress onPress) {
-        return Button.builder(Component.literal(text), onPress)
-                .bounds(x, y, w, h)
-                .build();
-    }
-
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-        int leftWidth = (int) (this.width / 4.5f);
+        int leftWidth = computeLeftPanelWidth();
         int rightLeft = leftWidth;
         int rightWidth = this.width - leftWidth;
 
-        // ─────────────────────────────────────────────────────────────────
-        // 1. RIGHT PANEL BACKGROUND: Dark Diamond Blue (BLUE_950)
-        // ─────────────────────────────────────────────────────────────────
-        guiGraphics.fill(rightLeft, 0, this.width, this.height, JZVideoPalette.BLUE_950);
+        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        if (skia.isVectorUiReady()) {
+            // 1. RIGHT PANEL BACKGROUND (Rich Layered Dark Diamond Blue Palette)
+            skia.drawVectorRect(rightLeft, 0, rightWidth, this.height, JZVideoPalette.PALETTE_00000F);
+            skia.drawVectorRect(rightLeft, 0, rightWidth, 38, JZVideoPalette.PALETTE_00002A);
+            skia.drawVectorCard(rightLeft + 14.0f, 42.0f, rightWidth - 28.0f, this.height - 50.0f, 6.0f,
+                    JZVideoPalette.PALETTE_000020, JZVideoPalette.PALETTE_00214A, 1.0f, false);
 
-        // Right Panel Title: "Yapılandırma Alanı" in darkest acacia bark (BARK_900)
-        guiGraphics.drawString(
-                this.font,
-                "Yapılandırma Alanı",
-                rightLeft + 24,
-                20,
-                JZVideoPalette.BARK_900,
-                false
-        );
+            // High-Contrast Header & Dual-Tone Divider
+            String cfgHeader = "Yapılandırma Alanı";
+            float cfgCatX = rightLeft + 24.0f + skia.measureTextWidth(cfgHeader) + 8.0f;
+            skia.drawText(cfgHeader, rightLeft + 24.0f, 15.0f, JZVideoPalette.PALETTE_8D8477, true, true);
+            skia.drawText("•  " + CATEGORIES[activeCategory], cfgCatX, 15.0f, JZVideoPalette.PALETTE_7A7164, false, true);
+            skia.drawVectorLine(rightLeft + 24.0f, 34.0f, this.width - 24.0f, 34.0f,
+                    JZVideoPalette.PALETTE_8D8477, 1.0f);
+            skia.drawVectorLine(rightLeft + 24.0f, 35.5f, this.width - 24.0f, 35.5f,
+                    JZVideoPalette.PALETTE_00337C, 1.0f);
+            skia.drawVectorLine(rightLeft + 24.0f, 37.0f, this.width - 24.0f, 37.0f,
+                    JZVideoPalette.PALETTE_000722, 1.0f);
 
-        // Right Panel Light Acacia Separator below title (lightest acacia bark: PALETTE_8D8477)
-        guiGraphics.fill(rightLeft + 24, 34, this.width - 24, 35, JZVideoPalette.PALETTE_8D8477);
+            // 2. LEFT PANEL BACKGROUND (Full Acacia Wood Bark + Multi-Tone Borders)
+            skia.drawVectorRect(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
+            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_2F2829);
+            skia.drawVectorLine(leftWidth - 1.5f, 0, leftWidth - 1.5f, this.height, JZVideoPalette.PALETTE_003464, 1.5f);
+            skia.drawVectorLine(leftWidth - 0.5f, 0, leftWidth - 0.5f, this.height, JZVideoPalette.PALETTE_696259, 1.0f);
 
-        // ─────────────────────────────────────────────────────────────────
-        // 2. LEFT PANEL BACKGROUND: Acacia Wood Bark (PALETTE_241E1F)
-        // ─────────────────────────────────────────────────────────────────
-        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
+            float sepPad = leftWidth * 0.08f;
+            skia.drawVectorCard(sepPad, 9.0f, leftWidth - sepPad * 2.0f, 21.0f, 4.0f,
+                    JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_17458F, 1.0f, false);
+            skia.drawCenteredText("Görüntü Ayarları", leftWidth * 0.5f, 15.0f,
+                    JZVideoPalette.PALETTE_8D8477, true, true);
 
-        // Left Panel Right Border: PALETTE_3C3232
-        guiGraphics.fill(leftWidth - 1, 0, leftWidth, this.height, JZVideoPalette.PALETTE_3C3232);
+            skia.drawVectorLine(sepPad, 34.5f, leftWidth - sepPad, 34.5f, JZVideoPalette.PALETTE_655D53, 1.0f);
 
-        // Left Panel Title: 'Görüntü Ayarları' in blue pale text (PALETTE_17458F)
-        guiGraphics.drawCenteredString(
-                this.font,
-                "Görüntü Ayarları",
-                leftWidth / 2,
-                16,
-                JZVideoPalette.PALETTE_17458F
-        );
+            float catBottom = 44.0f + (CATEGORIES.length - 1) * 23.0f + 20.0f;
+            float midSepY = catBottom + 8.0f;
+            float botSepY = (this.height - 50.0f) - 8.0f;
+            skia.drawVectorLine(sepPad, midSepY, leftWidth - sepPad, midSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
 
-        // Top Separator (kenarları boşta: margins 10% on left and right) in Acacia Bark PALETTE_524C40
-        int sepPad = (int) (leftWidth * 0.10f);
-        guiGraphics.fill(sepPad, 34, leftWidth - sepPad, 35, JZVideoPalette.PALETTE_524C40);
+            // 3. VERTICALLY CENTERED SETTING INFO CARD WITH TRUE GAUSSIAN BLUR BACKDROP
+            float zoneTop = midSepY + 8.0f;
+            float zoneBot = botSepY - 8.0f;
+            float zoneH = zoneBot - zoneTop;
+            if (zoneH > 34.0f) {
+                float boxW = leftWidth - sepPad * 2.0f;
+                float wrapW = Math.max(40.0f, boxW - 16.0f);
+                List<String> wrapped = skia.wrapLines(currentDescription, wrapW);
+                int maxLines = Math.max(1, (int) ((zoneH - 28.0f) / 10.5f));
+                int lineCount = Math.min(wrapped.size(), maxLines);
+                float contentH = 16.0f + lineCount * 10.5f;
 
-        // Middle Separator below category list
-        int midSepY = 160;
-        guiGraphics.fill(sepPad, midSepY, leftWidth - sepPad, midSepY + 1, JZVideoPalette.PALETTE_524C40);
+                float padY = Math.max(8.0f, Math.min(18.0f, (zoneH - contentH) * 0.35f));
+                float cardH = Math.min(zoneH, contentH + padY * 2.0f);
+                float cardTop = zoneTop + (zoneH - cardH) * 0.5f;
 
-        // ─────────────────────────────────────────────────────────────────
-        // 3. ACTIVE SETTING DESCRIPTION BOX (GRADIENT FADING INVISIBLE BOX)
-        // ─────────────────────────────────────────────────────────────────
-        int descBoxTop = midSepY + 8;
-        int descBoxBottom = this.height - 62;
-        int descBoxH = descBoxBottom - descBoxTop;
+                float blurInsetX = Math.min(5.0f, boxW * 0.08f);
+                float blurInsetY = Math.min(4.0f, cardH * 0.12f);
+                skia.drawVectorGaussianBlurBox(
+                        sepPad + blurInsetX,
+                        cardTop + blurInsetY,
+                        Math.max(12.0f, boxW - blurInsetX * 2.0f),
+                        Math.max(12.0f, cardH - blurInsetY * 2.0f),
+                        6.0f,
+                        JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_3B393B, 215),
+                        7.5f);
 
-        if (descBoxH > 30) {
-            // Gradient fading top edge (translucent to invisible)
-            for (int g = 0; g < 8; g++) {
-                int alpha = (int) (g * 14);
-                int gradCol = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_241E1F, alpha);
-                guiGraphics.fill(sepPad, descBoxTop + g, leftWidth - sepPad, descBoxTop + g + 1, gradCol);
+                float contentTop = cardTop + Math.max(4.0f, (cardH - contentH) * 0.5f);
+                skia.drawVectorCard(sepPad + 7.0f, contentTop, 64.0f, 13.0f, 3.0f,
+                        JZVideoPalette.PALETTE_000F5C, JZVideoPalette.PALETTE_003D7C, 0.8f, false);
+                skia.drawText("Seçili Ayar", sepPad + 12.0f, contentTop + 2.5f,
+                        JZVideoPalette.PALETTE_8D8477, true, true);
+
+                float textY = contentTop + 17.5f;
+                for (int l = 0; l < lineCount; l++) {
+                    skia.drawText(wrapped.get(l), sepPad + 8.0f, textY + l * 10.5f,
+                            JZVideoPalette.PALETTE_7B7368, false, true);
+                }
             }
-            // Interior soft box: PALETTE_2F2829 with gentle alpha
-            guiGraphics.fill(sepPad, descBoxTop + 8, leftWidth - sepPad, descBoxBottom - 8,
-                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_2F2829, 110));
-            // Gradient fading bottom edge
-            for (int g = 0; g < 8; g++) {
-                int alpha = (int) ((7 - g) * 14);
-                int gradCol = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_241E1F, alpha);
-                guiGraphics.fill(sepPad, descBoxBottom - 8 + g, leftWidth - sepPad, descBoxBottom - 7 + g, gradCol);
+
+            skia.drawVectorLine(sepPad, botSepY, leftWidth - sepPad, botSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
+
+            // 4. LEFT PANEL SKIA VECTOR BUTTONS (Category Pills + 4 Action Buttons)
+            renderLeftPanelButtonsSkia(skia, leftWidth, mouseX, mouseY);
+
+            // 5. RIGHT PANEL WIDGETS + SCROLLBAR + DROPDOWN OVERLAYS
+            super.render(guiGraphics, mouseX, mouseY, partialTick);
+
+            if (maxScroll > 0) {
+                renderScrollbarSkia(skia);
             }
 
-            // Description Header in pale diamond blue (PALETTE_17458F)
-            guiGraphics.drawString(
-                    this.font,
-                    "// AÇIKLAMA",
-                    sepPad + 6,
-                    descBoxTop + 12,
-                    JZVideoPalette.PALETTE_17458F,
-                    false
-            );
-
-            // Multiline Description text in pale blue (PALETTE_17458F)
-            int wrapWidth = leftWidth - (sepPad * 2) - 12;
-            List<net.minecraft.util.FormattedCharSequence> lines =
-                    this.font.split(Component.literal(currentDescription), wrapWidth);
-            int textY = descBoxTop + 26;
-            for (int l = 0; l < Math.min(lines.size(), (descBoxH - 36) / 10); l++) {
-                guiGraphics.drawString(
-                        this.font,
-                        lines.get(l),
-                        sepPad + 6,
-                        textY + (l * 10),
-                        JZVideoPalette.PALETTE_17458F,
-                        false
-                );
+            for (CyberDropdownWidget drop : openDropdowns) {
+                drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
             }
+            return;
         }
 
-        // Bottom Separator above the 4 action buttons (kenarları boşta)
-        int botSepY = this.height - 52;
-        guiGraphics.fill(sepPad, botSepY, leftWidth - sepPad, botSepY + 1, JZVideoPalette.PALETTE_524C40);
-
-        // ─────────────────────────────────────────────────────────────────
-        // 4. RENDER WIDGETS
-        // ─────────────────────────────────────────────────────────────────
+        // Fallback path before Skia root surface init
+        guiGraphics.fill(rightLeft, 0, this.width, this.height, JZVideoPalette.PALETTE_00000F);
+        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
         super.render(guiGraphics, mouseX, mouseY, partialTick);
-
-        // Style Category Buttons & Action Buttons in left panel
-        renderLeftPanelButtonStyles(guiGraphics, mouseX, mouseY);
-
-        // ─────────────────────────────────────────────────────────────────
-        // 5. RENDER OPEN DROPDOWN OVERLAYS (Must draw on top of everything)
-        // ─────────────────────────────────────────────────────────────────
         for (CyberDropdownWidget drop : openDropdowns) {
             drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
         }
     }
 
-    private void renderLeftPanelButtonStyles(GuiGraphics guiGraphics, int mouseX, int mouseY) {
-        int leftWidth = (int) (this.width / 4.5f);
+    private void renderLeftPanelButtonsSkia(SkiaOmniUpqualifier skia, int leftWidth, int mouseX, int mouseY) {
         int btnPad = 8;
-        int catStartY = 46;
-        int catH = 22;
-        int catGap = 4;
+        int catStartY = 44;
+        int catH = 20;
+        int catGap = 3;
+        int bw = leftWidth - (btnPad * 2);
 
-        // Custom Acacia Bark palette styling for category buttons (all acacia bark tones):
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < CATEGORIES.length; i++) {
             int by = catStartY + (i * (catH + catGap));
-            int bx = btnPad;
-            int bw = leftWidth - (btnPad * 2);
             boolean active = (i == activeCategory);
-            boolean hovered = mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + catH;
+            boolean hovered = mouseX >= btnPad && mouseX <= btnPad + bw && mouseY >= by && mouseY <= by + catH;
 
-            int fillCol = active ? JZVideoPalette.PALETTE_484336 : (hovered ? JZVideoPalette.PALETTE_3C3232 : JZVideoPalette.PALETTE_2F2829);
-            int borderCol = active ? JZVideoPalette.PALETTE_7A7164 : (hovered ? JZVideoPalette.PALETTE_524C40 : JZVideoPalette.PALETTE_3C3232);
-            int textCol = active ? JZVideoPalette.PALETTE_8D8477 : (hovered ? JZVideoPalette.PALETTE_7B7368 : JZVideoPalette.PALETTE_585349);
+            int fillCol = active ? JZVideoPalette.PALETTE_001D45
+                    : (hovered ? JZVideoPalette.PALETTE_434043 : JZVideoPalette.PALETTE_3C3232);
+            int borderCol = active ? JZVideoPalette.PALETTE_8D8477
+                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_5A575A);
+            int textCol = active ? JZVideoPalette.PALETTE_8D8477
+                    : (hovered ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
 
-            guiGraphics.fill(bx, by, bx + bw, by + catH, fillCol);
-            guiGraphics.renderOutline(bx, by, bw, catH, borderCol);
-
-            String[] catNames = {
-                    "Genel & Çözünürlük",
-                    "İşleme & Performans",
-                    "Grafik & Dünya",
-                    "Kalite & Yeniden İşleme"
-            };
-            guiGraphics.drawCenteredString(this.font, catNames[i], bx + bw / 2, by + (catH - 8) / 2, textCol);
+            skia.drawVectorCard(btnPad, by, bw, catH, 4.0f, fillCol, borderCol, active ? 1.35f : 1.0f, false);
+            if (active) {
+                skia.drawVectorRoundRect(btnPad + 2.5f, by + 3.5f, 3.0f, catH - 7.0f, 1.5f, JZVideoPalette.PALETTE_17458F);
+            } else if (hovered) {
+                skia.drawVectorRoundRect(btnPad + 2.5f, by + 5.0f, 2.0f, catH - 10.0f, 1.0f, JZVideoPalette.PALETTE_003D7C);
+            }
+            String catLabel = skia.truncateToWidth(CATEGORIES[i], bw - 14.0f);
+            skia.drawCenteredText(catLabel, btnPad + bw * 0.5f, by + (catH - 8.0f) * 0.5f, textCol, active, true);
         }
 
-        // Custom Acacia Bark palette styling for the 4 action buttons at the bottom:
         int btnH = 18;
         int btnW = (leftWidth - (btnPad * 3)) / 2;
         int btnY1 = this.height - (btnH * 2) - 14;
         int btnY2 = this.height - btnH - 8;
-
-        int[][] btnBounds = {
+        int[][] bounds = {
                 { btnPad, btnY1 },
                 { btnPad * 2 + btnW, btnY1 },
                 { btnPad, btnY2 },
                 { btnPad * 2 + btnW, btnY2 }
         };
-        String[] btnNames = { "Kaydet", "Kaydet & Çık", "Geri Al", "Çık" };
 
-        for (int b = 0; b < 4; b++) {
-            int bx = btnBounds[b][0];
-            int by = btnBounds[b][1];
+        int[] baseFills = { JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_3B3B3B };
+        int[] hoverFills = { JZVideoPalette.PALETTE_071953, JZVideoPalette.PALETTE_00337C, JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_504B40 };
+        int[] baseBorders = { JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_5A575A };
+
+        for (int b = 0; b < ACTION_LABELS.length; b++) {
+            int bx = bounds[b][0];
+            int by = bounds[b][1];
             boolean hovered = mouseX >= bx && mouseX <= bx + btnW && mouseY >= by && mouseY <= by + btnH;
 
-            int fillCol = hovered ? JZVideoPalette.PALETTE_484336 : JZVideoPalette.PALETTE_2F2829;
-            int borderCol = hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_3C3232;
-            int textCol = hovered ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+            int fillCol = hovered ? hoverFills[b] : baseFills[b];
+            int borderCol = hovered ? JZVideoPalette.PALETTE_8D8477 : baseBorders[b];
+            int textCol = hovered ? JZVideoPalette.PALETTE_8D8477 : (b < 2 ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164);
 
-            guiGraphics.fill(bx, by, bx + btnW, by + btnH, fillCol);
-            guiGraphics.renderOutline(bx, by, btnW, btnH, borderCol);
-            guiGraphics.drawCenteredString(this.font, btnNames[b], bx + btnW / 2, by + (btnH - 8) / 2, textCol);
+            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, hovered ? 1.25f : 1.0f, false);
+            String label = skia.truncateToWidth(ACTION_LABELS[b], btnW - 8.0f);
+            skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, hovered, true);
         }
+    }
+
+    private void renderScrollbarSkia(SkiaOmniUpqualifier skia) {
+        float trackX = this.width - 12.0f;
+        float trackTop = 48.0f;
+        float trackH = Math.max(24.0f, this.height - 62.0f);
+        skia.drawVectorCard(trackX, trackTop, 5.0f, trackH, 2.5f,
+                JZVideoPalette.PALETTE_000020, JZVideoPalette.PALETTE_3B393B, 0.8f, false);
+
+        float ratio = trackH / (trackH + maxScroll);
+        float thumbH = Math.max(18.0f, trackH * ratio);
+        float progress = (maxScroll > 0) ? ((float) scrollOffset / (float) maxScroll) : 0f;
+        float thumbY = trackTop + (trackH - thumbH) * progress;
+        skia.drawVectorCard(trackX + 0.5f, thumbY, 4.0f, thumbH, 2.0f,
+                JZVideoPalette.PALETTE_003D7C, JZVideoPalette.PALETTE_8D8477, 0.8f, false);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
+            for (CyberDropdownWidget drop : openDropdowns) {
+                drop.setOpen(false);
+            }
+            int next = (int) Math.round(scrollOffset - delta * 18.0);
+            scrollOffset = Math.max(0, Math.min(maxScroll, next));
+            updateScrolledWidgetPositions();
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
     }
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        // If an open dropdown was clicked outside its popup, close it
         for (CyberDropdownWidget drop : openDropdowns) {
             if (drop.isOpen()) {
                 drop.mouseClicked(mouseX, mouseY, button);
@@ -670,5 +893,16 @@ public class JZVideoSettingsScreen extends Screen {
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    private static final class HitboxButton extends Button {
+        HitboxButton(int x, int y, int w, int h, String label, OnPress onPress) {
+            super(x, y, w, h, Component.literal(label), onPress, DEFAULT_NARRATION);
+        }
+
+        @Override
+        protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+            // Visuals rendered exclusively via SkiaOmniUpqualifier vector cards
+        }
     }
 }

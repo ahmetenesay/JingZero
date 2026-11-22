@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
+import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -9,12 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * Slidebar Widget using strictly the 37-color palette (Acacia Bark & Dark Diamond Blue).
- * <p>
- * Requirements:
- * - Active left side: Dark diamond blue (BLUE_500 / BLUE_400)
- * - Inactive right side: Acacia bark (BARK_700 / BARK_600)
- * - Oval / round thumb: BLUE_250 / BARK_200 with soft contour
+ * Pure GPU Skia Vector Slidebar Widget using strictly the 37-color Acacia Bark & Dark Diamond Blue palette.
  */
 public class CyberSliderWidget extends AbstractSliderButton {
 
@@ -36,7 +32,7 @@ public class CyberSliderWidget extends AbstractSliderButton {
             String description,
             Consumer<String> onHover
     ) {
-        super(x, y, width, height, Component.empty(), initialValue);
+        super(x, y, width, height, Component.empty(), Math.max(0.0, Math.min(1.0, initialValue)));
         this.prefix = prefix;
         this.valueFormatter = valueFormatter;
         this.onValueChange = onValueChange;
@@ -81,49 +77,53 @@ public class CyberSliderWidget extends AbstractSliderButton {
         int y = getY();
         int w = getWidth();
         int h = getHeight();
-
-        // 1. Inactive Right Side: Acacia wood bark (#2F2829)
-        guiGraphics.fill(x, y, x + w, y + h, JZVideoPalette.PALETTE_2F2829);
-
-        // 2. Active Left Side: Dark diamond blue (#00337C)
         int fillW = (int) (w * Math.max(0.0, Math.min(1.0, this.value)));
-        if (fillW > 0) {
-            guiGraphics.fill(x, y, x + fillW, y + h, JZVideoPalette.PALETTE_00337C);
-            // Subtle highlight on active top
-            guiGraphics.fill(x, y, x + fillW, y + 1, JZVideoPalette.PALETTE_003D7C);
+        boolean activeHover = isHoveredOrFocused();
+        int borderColor = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
+
+        float thumbW = 11.0f;
+        float thumbX = (float) (x + (w - thumbW) * this.value);
+        float thumbTop = y + 1.5f;
+        float thumbH = Math.max(4.0f, h - 3.0f);
+        int thumbFill = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_003D7D;
+        int thumbBorder = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
+        int trackBg = activeHover ? JZVideoPalette.PALETTE_3C3232 : JZVideoPalette.PALETTE_2F2829;
+        int activeFill = activeHover ? JZVideoPalette.PALETTE_00337C : JZVideoPalette.PALETTE_00285F;
+        int activeRim = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_133A72;
+        int textColor = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+
+        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        if (skia.isVectorUiReady()) {
+            // 1. Track Background (Acacia Wood Bark inactive right side + subtle inner shade)
+            skia.drawVectorRoundRect(x, y, w, h, 4.0f, trackBg);
+            skia.drawVectorLine(x + 3, y + h - 2.0f, x + w - 3, y + h - 2.0f, JZVideoPalette.PALETTE_484336, 1.0f);
+
+            // 2. Active Fill (Multi-tone Dark Diamond Blue left side + bright upper rim)
+            if (fillW > 2) {
+                skia.drawVectorRoundRect(x + 1, y + 1, fillW - 1, h - 2, 3.0f, activeFill);
+                skia.drawVectorLine(x + 3, y + 2.0f, x + fillW - 2, y + 2.0f, activeRim, 1.25f);
+            }
+
+            // 3. Outer Track Contour
+            skia.drawVectorRoundRectOutline(x, y, w, h, 4.0f, borderColor, activeHover ? 1.25f : 1.0f);
+
+            // 4. High-Contrast Rounded Pill Thumb + Dark Center Notch
+            skia.drawVectorCard(thumbX, thumbTop, thumbW, thumbH, 4.5f, thumbFill, thumbBorder, 1.25f, false);
+            float midX = thumbX + thumbW * 0.5f;
+            skia.drawVectorLine(midX, thumbTop + 3.0f, midX, thumbTop + thumbH - 3.0f, JZVideoPalette.PALETTE_00000F, 1.5f);
+
+            // 5. Crisp High-Contrast Skia LCD Text with dark drop shadow
+            skia.drawCenteredText(getMessage().getString(), x + w * 0.5f, y + (h - 8.0f) * 0.5f,
+                    textColor, activeHover, true);
+            return;
         }
 
-        // 3. Track Border: Acacia Bark (#504B40) when idle, Blue (#003D7C) when hovered
-        int borderColor = isHoveredOrFocused() ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_504B40;
+        // Minimal fallback if Skia isn't ready yet
+        guiGraphics.fill(x, y, x + w, y + h, trackBg);
+        if (fillW > 0) {
+            guiGraphics.fill(x, y, x + fillW, y + h, activeFill);
+        }
         guiGraphics.renderOutline(x, y, w, h, borderColor);
-
-        // 4. Oval / Round Thumb
-        int thumbW = 10;
-        int thumbX = (int) (x + (w - thumbW) * this.value);
-        int thumbTop = y + 1;
-        int thumbBot = y + h - 1;
-
-        // Draw rounded thumb using stepped layers (oval shape)
-        int thumbFill = isHoveredOrFocused() ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_133A72;
-        int thumbBorder = isHoveredOrFocused() ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_003D7D;
-
-        // Stepped rounded oval:
-        guiGraphics.fill(thumbX + 1, thumbTop, thumbX + thumbW - 1, thumbBot, thumbFill);
-        guiGraphics.fill(thumbX, thumbTop + 2, thumbX + thumbW, thumbBot - 2, thumbFill);
-        guiGraphics.renderOutline(thumbX, thumbTop, thumbW, thumbBot - thumbTop, thumbBorder);
-
-        // Inner vertical notch in center of thumb
-        int midX = thumbX + thumbW / 2;
-        guiGraphics.fill(midX - 1, thumbTop + 3, midX + 1, thumbBot - 3, JZVideoPalette.PALETTE_17458F);
-
-        // 5. Centered Value & Label Text in Dark Diamond Blue (#17458F)
-        int textColor = JZVideoPalette.PALETTE_17458F;
-        guiGraphics.drawCenteredString(
-                Minecraft.getInstance().font,
-                getMessage(),
-                x + w / 2,
-                y + (h - 8) / 2,
-                textColor
-        );
+        guiGraphics.drawCenteredString(Minecraft.getInstance().font, getMessage(), x + w / 2, y + (h - 8) / 2, textColor);
     }
 }

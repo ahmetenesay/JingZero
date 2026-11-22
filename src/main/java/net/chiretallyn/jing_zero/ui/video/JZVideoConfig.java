@@ -1,0 +1,324 @@
+package net.chiretallyn.jing_zero.ui.video;
+
+import net.chiretallyn.jing_zero.shader.ShaderSystem;
+import net.chiretallyn.jing_zero.ui.upqual2d.OmniConfig;
+import net.chiretallyn.jing_zero.ui.upqual2d.OmniFeature;
+import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+
+/**
+ * Persistent Live Configuration for JingZero Video Settings &amp; Hybrid Compute/RT Device Routing.
+ * <p>
+ * Backs all controls in {@link JZVideoSettingsScreen}, persists to
+ * {@code config/jing_zero_video.properties}, and pushes live updates directly to
+ * {@link ShaderSystem}, {@link VulkanContext}, {@link VulkanPbrMaterialManager},
+ * {@link VulkanTextureManager}, and {@link SkiaOmniUpqualifier}.
+ */
+public final class JZVideoConfig {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-VideoConfig");
+    private static final Path CONFIG_PATH = Path.of("config", "jing_zero_video.properties");
+    private static final JZVideoConfig INSTANCE = new JZVideoConfig();
+
+    public static JZVideoConfig getInstance() {
+        return INSTANCE;
+    }
+
+    // Kategori 0: Genel & Çözünürlük
+    public int resolutionIndex = 3;         // 0=1080p, 1=2K, 2=4K, 3=Geçerli Pencere
+    public float exposure = 1.0f;           // 0.4 .. 2.0
+    public float contrast = 1.0f;           // 0.80 .. 1.25
+
+    // Kategori 1: İşleme & Performans
+    public int dynamicBlockDistance = 16;   // 2 .. 32 chunks
+    public float mipLodBias = 0.0f;         // -1.0 .. +1.0 (Mipmap detay sapması)
+    public float fogMultiplier = 1.0f;      // 0.0 .. 2.0 (Hacimsel sis yoğunluk çarpanı)
+
+    // Kategori 2: Grafik & Dünya (Vulkan Shading)
+    public int shaderType = 2;              // 0=Basic, 1=Klasik, 2=Vibrant, 3=Gerçekçi
+    public int shaderCategory = 0;          // 0=Donanımsal Işın İzleme, 1=Yazılımsal Yol İzleme, 2=Rasterizasyon
+    public int shaderCompileType = 0;       // 0=Sabit Binary Yükle, 1=Yerinde JIT
+    public boolean giEnabled = true;        // Küresel Aydınlatma (GI)
+    public boolean shadowsEnabled = true;   // Gerçek Zamanlı Gölgeler
+    public int shadowSoftness = 1;          // 0=Keskin, 1=Yumuşak (0.5°), 2=Geniş (1.5°)
+    public boolean pomEnabled = true;       // Parallax Occlusion Mapping (POM)
+    public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
+    public int maxBounces = 3;              // 1 .. 4
+    public int samplesPerPixel = 1;         // 1 .. 4
+    public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
+    public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
+    public float bloomIntensity = 1.0f;     // 0.0 .. 1.5 (HDR parıltı şiddeti)
+    public boolean vignetteEnabled = true;  // Vinyet Açık/Kapalı
+    public float vignetteStrength = 0.04f;  // 0.01 .. 0.35
+
+    // Kategori 3: Hibrit Aygıt & API Seçicileri (Embree / OpenVKL / MKL fazları için stub seçiciler)
+    public int rayTracingDevice = 0;        // 0=GPU (Vulkan HWRT), 1=Hibrit (GPU + Embree 4), 2=CPU Fallback (Embree 4)
+    public int volumetricDevice = 0;        // 0=GPU (Vulkan Hacimsel), 1=Hibrit (GPU + Open VKL), 2=CPU (Open VKL + TBB)
+    public int computeMathDevice = 0;       // 0=Otomatik Hibrit (oneMKL + Vulkan), 1=Ağırlıklı CPU (oneMKL + TBB), 2=Ağırlıklı GPU (Vulkan Compute)
+    public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Compute), 1=Kalite (Intel OIDN / Hazır)
+
+    // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
+    public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=JZ-HyperAA (RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
+    public int rgssMode = 0;                // 0=Kapalı (1x), 1=RGSS 2x, 2=RGSS 4x
+    public int anisotropyIndex = 4;         // 0=1x (Kapalı), 1=2x, 2=4x, 3=8x, 4=16x (Vulkan VkSampler + RT textureGrad)
+    public int textureFilterMode = 2;       // 0=En Yakın, 1=Bilinear, 2=Trilinear
+    public float rcasSharpness = 0.25f;     // 0.0 .. 1.0 (AMD RCAS Adaptif Keskinleştirme)
+    public int upscalingType = 4;           // 0=DLSS (Güncelleme Bekliyor), 1=XeSS (Güncelleme Bekliyor), 2=NIS, 3=FSR, 4=Yerel Algoritma, 5=Kapalı
+    public int upscalingMode = 0;           // 0=Kalite, 1=Dengeli, 2=Otomatik, 3=Performans, 4=Ultra Performans
+    public int qualityImprovementMode = 0;  // 0=Matematik Katalog #01, 1=#02, 2=#03, 3=Standart
+    public boolean highResTextureEnhance = true;
+
+    private JZVideoConfig() {
+        load();
+        applyToEngine();
+    }
+
+    public synchronized void load() {
+        if (!Files.isRegularFile(CONFIG_PATH)) {
+            return;
+        }
+        Properties p = new Properties();
+        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
+            p.load(in);
+            resolutionIndex = clampInt(p.getProperty("resolutionIndex"), 0, 3, resolutionIndex);
+            exposure = clampFloat(p.getProperty("exposure"), 0.4f, 2.0f, exposure);
+            contrast = clampFloat(p.getProperty("contrast"), 0.80f, 1.25f, contrast);
+
+            dynamicBlockDistance = clampInt(p.getProperty("dynamicBlockDistance"), 2, 32, dynamicBlockDistance);
+            mipLodBias = clampFloat(p.getProperty("mipLodBias"), -1.0f, 1.0f, mipLodBias);
+            fogMultiplier = clampFloat(p.getProperty("fogMultiplier"), 0.0f, 2.0f, fogMultiplier);
+
+            shaderType = clampInt(p.getProperty("shaderType"), 0, 3, shaderType);
+            shaderCategory = clampInt(p.getProperty("shaderCategory"), 0, 2, shaderCategory);
+            shaderCompileType = clampInt(p.getProperty("shaderCompileType"), 0, 1, shaderCompileType);
+            giEnabled = parseBool(p.getProperty("giEnabled"), giEnabled);
+            shadowsEnabled = parseBool(p.getProperty("shadowsEnabled"), shadowsEnabled);
+            shadowSoftness = clampInt(p.getProperty("shadowSoftness"), 0, 2, shadowSoftness);
+            pomEnabled = parseBool(p.getProperty("pomEnabled"), pomEnabled);
+            aoStrength = clampFloat(p.getProperty("aoStrength"), 0.0f, 1.5f, aoStrength);
+            maxBounces = clampInt(p.getProperty("maxBounces"), 1, 4, maxBounces);
+            samplesPerPixel = clampInt(p.getProperty("samplesPerPixel"), 1, 4, samplesPerPixel);
+            cloudType = clampInt(p.getProperty("cloudType"), 0, 2, cloudType);
+            liquidType = clampInt(p.getProperty("liquidType"), 0, 1, liquidType);
+            bloomIntensity = clampFloat(p.getProperty("bloomIntensity"), 0.0f, 1.5f, bloomIntensity);
+            vignetteEnabled = parseBool(p.getProperty("vignetteEnabled"), vignetteEnabled);
+            vignetteStrength = clampFloat(p.getProperty("vignetteStrength"), 0.01f, 0.35f, vignetteStrength);
+
+            rayTracingDevice = clampInt(p.getProperty("rayTracingDevice"), 0, 2, rayTracingDevice);
+            volumetricDevice = clampInt(p.getProperty("volumetricDevice"), 0, 2, volumetricDevice);
+            computeMathDevice = clampInt(p.getProperty("computeMathDevice"), 0, 2, computeMathDevice);
+            denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
+
+            aaMode = clampInt(p.getProperty("aaMode"), 0, 4, aaMode);
+            rgssMode = clampInt(p.getProperty("rgssMode"), 0, 2, rgssMode);
+            anisotropyIndex = clampInt(p.getProperty("anisotropyIndex"), 0, 4, anisotropyIndex);
+            textureFilterMode = clampInt(p.getProperty("textureFilterMode"), 0, 2, textureFilterMode);
+            rcasSharpness = clampFloat(p.getProperty("rcasSharpness"), 0.0f, 1.0f, rcasSharpness);
+            upscalingType = clampInt(p.getProperty("upscalingType"), 0, 5, upscalingType);
+            upscalingMode = clampInt(p.getProperty("upscalingMode"), 0, 4, upscalingMode);
+            qualityImprovementMode = clampInt(p.getProperty("qualityImprovementMode"), 0, 3, qualityImprovementMode);
+            highResTextureEnhance = parseBool(p.getProperty("highResTextureEnhance"), highResTextureEnhance);
+        } catch (Throwable t) {
+            LOGGER.warn("[JZVideoConfig] Failed reading {}: {}", CONFIG_PATH, t.getMessage());
+        }
+        applyToEngine();
+    }
+
+    public synchronized void save() {
+        applyToEngine();
+        Properties p = new Properties();
+        p.setProperty("resolutionIndex", Integer.toString(resolutionIndex));
+        p.setProperty("exposure", Float.toString(exposure));
+        p.setProperty("contrast", Float.toString(contrast));
+
+        p.setProperty("dynamicBlockDistance", Integer.toString(dynamicBlockDistance));
+        p.setProperty("mipLodBias", Float.toString(mipLodBias));
+        p.setProperty("fogMultiplier", Float.toString(fogMultiplier));
+
+        p.setProperty("shaderType", Integer.toString(shaderType));
+        p.setProperty("shaderCategory", Integer.toString(shaderCategory));
+        p.setProperty("shaderCompileType", Integer.toString(shaderCompileType));
+        p.setProperty("giEnabled", Boolean.toString(giEnabled));
+        p.setProperty("shadowsEnabled", Boolean.toString(shadowsEnabled));
+        p.setProperty("shadowSoftness", Integer.toString(shadowSoftness));
+        p.setProperty("pomEnabled", Boolean.toString(pomEnabled));
+        p.setProperty("aoStrength", Float.toString(aoStrength));
+        p.setProperty("maxBounces", Integer.toString(maxBounces));
+        p.setProperty("samplesPerPixel", Integer.toString(samplesPerPixel));
+        p.setProperty("cloudType", Integer.toString(cloudType));
+        p.setProperty("liquidType", Integer.toString(liquidType));
+        p.setProperty("bloomIntensity", Float.toString(bloomIntensity));
+        p.setProperty("vignetteEnabled", Boolean.toString(vignetteEnabled));
+        p.setProperty("vignetteStrength", Float.toString(vignetteStrength));
+
+        p.setProperty("rayTracingDevice", Integer.toString(rayTracingDevice));
+        p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
+        p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
+        p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
+
+        p.setProperty("aaMode", Integer.toString(aaMode));
+        p.setProperty("rgssMode", Integer.toString(rgssMode));
+        p.setProperty("anisotropyIndex", Integer.toString(anisotropyIndex));
+        p.setProperty("textureFilterMode", Integer.toString(textureFilterMode));
+        p.setProperty("rcasSharpness", Float.toString(rcasSharpness));
+        p.setProperty("upscalingType", Integer.toString(upscalingType));
+        p.setProperty("upscalingMode", Integer.toString(upscalingMode));
+        p.setProperty("qualityImprovementMode", Integer.toString(qualityImprovementMode));
+        p.setProperty("highResTextureEnhance", Boolean.toString(highResTextureEnhance));
+
+        try {
+            if (CONFIG_PATH.getParent() != null) {
+                Files.createDirectories(CONFIG_PATH.getParent());
+            }
+            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
+                p.store(out, "JingZero Video & Hybrid Engine Configuration");
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[JZVideoConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
+        }
+    }
+
+    public int getAnisotropyMultiplier() {
+        return 1 << Math.max(0, Math.min(4, anisotropyIndex)); // 1, 2, 4, 8, 16
+    }
+
+    public synchronized void applyToEngine() {
+        // Note: Embree / OpenVKL / OIDN device selectors act as future-phase selectors; Vulkan HWRT stays governed by shaderCategory
+        boolean rtActiveByChoice = (shaderCategory != 2);
+        VulkanContext.getInstance().setUserRayTracingEnabled(rtActiveByChoice);
+
+        float profileExposure = switch (shaderType) {
+            case 0 -> exposure * 0.90f; // Basic
+            case 1 -> exposure * 1.00f; // Klasik
+            case 2 -> exposure * 1.10f; // Vibrant
+            default -> exposure * 1.05f; // Gerçekçi
+        };
+        float profileAmbient = switch (shaderType) {
+            case 0 -> 0.42f;
+            case 1 -> 0.30f;
+            case 2 -> 0.34f;
+            default -> 0.26f;
+        };
+        float baseFog = (cloudType == 2) ? 0.0005f : ((shaderType == 3) ? 0.0014f : 0.0010f);
+        float fogDensity = Math.max(0.0001f, baseFog * fogMultiplier);
+
+        boolean effectiveGi = giEnabled && (shaderCategory != 2);
+        boolean gpuDenoiser = true; // Keep Vulkan SVGF 2.0 active until Intel OIDN phase is connected
+
+        ShaderSystem ss = ShaderSystem.getInstance();
+        ss.applyVideoConfig(
+                maxBounces,
+                samplesPerPixel,
+                effectiveGi,
+                shadowsEnabled,
+                profileExposure,
+                profileAmbient,
+                fogDensity,
+                gpuDenoiser,
+                rayTracingDevice,
+                volumetricDevice,
+                computeMathDevice
+        );
+
+        boolean hyperAaOn = (aaMode == 4);
+        boolean taaOn = (aaMode == 1 || aaMode == 3 || hyperAaOn);
+        boolean fxaaOn = (aaMode == 2 || aaMode == 3);
+        float effectiveVig = vignetteEnabled ? vignetteStrength : 0.0f;
+        float effectiveRcas = highResTextureEnhance ? rcasSharpness : (rcasSharpness * 0.25f);
+        float effectiveAo = aoStrength;
+        float effectiveContrast = contrast;
+        // Quality Profile adjustments: 0=Sinematik Ultra, 1=Dengeli Hibrit, 2=Keskin Performans, 3=Standart
+        if (qualityImprovementMode == 0) {
+            effectiveAo = Math.min(1.5f, aoStrength * 1.08f);
+            effectiveContrast = Math.min(1.25f, contrast * 1.03f);
+        } else if (qualityImprovementMode == 2) {
+            effectiveRcas = Math.min(1.0f, effectiveRcas + 0.18f);
+        }
+        // NIS / FSR boost slight adaptive sharpness cleanly inside composite
+        if (upscalingType == 2 || upscalingType == 3) {
+            effectiveRcas = Math.min(1.0f, effectiveRcas + 0.15f);
+        }
+
+        ss.applyFilterAndPostConfig(
+                taaOn,
+                fxaaOn,
+                hyperAaOn,
+                rgssMode,
+                pomEnabled,
+                liquidType == 0,
+                shadowSoftness,
+                textureFilterMode,
+                mipLodBias,
+                effectiveAo,
+                effectiveRcas,
+                effectiveVig,
+                bloomIntensity,
+                effectiveContrast
+        );
+
+        // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias)
+        int aniso = getAnisotropyMultiplier();
+        VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
+        VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
+
+        // Drive Skia 2D / OmniUpqualifier Configuration live
+        OmniConfig omni = SkiaOmniUpqualifier.getInstance().getConfig();
+        if (omni != null) {
+            int rgssSamples = switch (rgssMode) {
+                case 1 -> 2;
+                case 2 -> 4;
+                default -> 1;
+            };
+            omni.setFeatureEnabled(OmniFeature.AA, aaMode != 0 || rgssMode != 0);
+            omni.setFeatureEnabled(OmniFeature.TAA, taaOn);
+            omni.setFeatureEnabled(OmniFeature.FXAA, fxaaOn || hyperAaOn);
+            omni.setFeatureEnabled(OmniFeature.RGSS_SSAA, rgssMode != 0);
+            omni.setRgssSamples(rgssSamples);
+            omni.setFeatureEnabled(OmniFeature.AF, aniso > 1 && textureFilterMode > 0);
+            omni.setAnisotropyLevel((float) aniso);
+            omni.setFeatureEnabled(OmniFeature.BILINEAR_TRILINEAR, textureFilterMode > 0);
+            omni.setFeatureEnabled(OmniFeature.MIPMAPPING, textureFilterMode == 2);
+            omni.setFeatureEnabled(OmniFeature.SHARPENING, effectiveRcas > 0.01f);
+            omni.setRcasSharpness(effectiveRcas);
+            omni.setFeatureEnabled(OmniFeature.BLOOM, bloomIntensity > 0.01f);
+            omni.setBloomIntensity(bloomIntensity);
+            omni.setContrast(contrast);
+            omni.setHdrExposure(profileExposure);
+        }
+    }
+
+    private static int clampInt(String raw, int min, int max, int fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static float clampFloat(String raw, float min, float max, float fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isNaN(v)) return fallback;
+            return Math.max(min, Math.min(max, v));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean parseBool(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        return Boolean.parseBoolean(raw.trim());
+    }
+}

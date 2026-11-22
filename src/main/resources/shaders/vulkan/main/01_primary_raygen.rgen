@@ -134,15 +134,33 @@ void main() {
     const vec2  size  = vec2(gl_LaunchSizeEXT.xy);
     const uint  frameIdx = camera.screenDim.z;
 
-    // R2 subpixel jitter for temporal AA edge refinement (motion vectors remain unjittered)
-    vec2 subJitter = HaltonJitter(frameIdx) * 0.5;
-    vec2 jitteredCenter   = vec2(pixel) + vec2(0.5) + subJitter;
+    bool hyperAa = isHyperAaEnabled();
     vec2 unjitteredCenter = vec2(pixel) + vec2(0.5);
+    vec2 unjitteredUV     = unjitteredCenter / size;
+    vec2 unjitteredD      = unjitteredUV * 2.0 - 1.0;
+
+    // FOVAA + RSSAA + SOSAA primary subpixel placement
+    float radialNorm   = clamp(length(unjitteredD) * 0.70710678, 0.0, 1.0);
+    float foveaMask    = mix(1.0, 0.48, radialNorm * radialNorm);
+    float tanHalfFov   = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
+    float fovTightness = clamp(0.75 / tanHalfFov, 0.65, 1.35);
+    float fovaaScale   = clamp(foveaMask * fovTightness, 0.45, 1.30);
+
+    vec2  radialDir    = normalize(unjitteredD + vec2(1e-4, -1e-4));
+    float parity       = ((pixel.x + pixel.y + int(frameIdx)) & 1) == 0 ? 1.0 : -1.0;
+    vec2  rssaaShift   = radialDir * (0.24 * parity * fovaaScale);
+    vec2  sosaaShift   = (((pixel.x ^ int(frameIdx)) & 1) == 0)
+            ? vec2(0.22 * parity, 0.0)
+            : vec2(0.0, 0.22 * parity);
+
+    // R2 subpixel jitter for temporal AA edge refinement (motion vectors remain unjittered)
+    vec2 subJitter = hyperAa
+            ? clamp((HaltonJitter(frameIdx) * 0.35 + rssaaShift * 0.55 + sosaaShift * 0.55) * fovaaScale, vec2(-0.48), vec2(0.48))
+            : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.5) : vec2(0.0));
+    vec2 jitteredCenter = vec2(pixel) + vec2(0.5) + subJitter;
 
     vec2 inUV          = jitteredCenter / size;
-    vec2 unjitteredUV  = unjitteredCenter / size;
     vec2 d             = inUV * 2.0 - 1.0;
-    vec2 unjitteredD   = unjitteredUV * 2.0 - 1.0;
 
     vec4 origin = camera.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);
 
@@ -167,13 +185,41 @@ void main() {
     vec3 rayDir        = normalize(direction.xyz);
 
     uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), 4u) : 0u;
-    uint spp  = clamp(push.samplesPerPixel, 1u, 2u);
+    uint spp  = clamp(push.samplesPerPixel, 1u, 4u);
+    uint rgssMode     = getRgssMode();
+    uint rgssCount    = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
+    uint totalSamples = rgssCount * spp;
+    uint dynSamples   = totalSamples;
+    vec3 sunDirNorm   = normalize(camera.sunDirection.xyz);
 
-    for (uint s = 0u; s < spp; s++) {
-        vec3 sampleRad  = vec3(0.0);
-        vec3 sThroughput = vec3(1.0);
-        vec3 sOrigin    = rayOrigin;
-        vec3 sDir       = rayDir;
+    for (uint s = 0u; s < dynSamples; s++) {
+        uint rgssIdx = s % rgssCount;
+        vec2 rgssOffset = vec2(0.0);
+        if (rgssMode == 1u) {
+            rgssOffset = (rgssIdx == 0u) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25);
+        } else if (rgssMode == 2u) {
+            if      (rgssIdx == 0u) rgssOffset = vec2( 0.375,  0.125);
+            else if (rgssIdx == 1u) rgssOffset = vec2(-0.125,  0.375);
+            else if (rgssIdx == 2u) rgssOffset = vec2(-0.375, -0.125);
+            else                    rgssOffset = vec2( 0.125, -0.375);
+        }
+        vec2 activeSubOffset = (hyperAa && totalSamples == 1u && s == 1u)
+                ? clamp((-rssaaShift - sosaaShift * 0.65) * 1.15 * fovaaScale, vec2(-0.48), vec2(0.48))
+                : ((rgssMode > 0u) ? clamp(subJitter * 0.35 + rgssOffset, vec2(-0.49), vec2(0.49)) : (subJitter + rgssOffset));
+        vec2 sUV     = (vec2(pixel) + vec2(0.5) + activeSubOffset) / size;
+        vec2 sD      = sUV * 2.0 - 1.0;
+        vec4 sTarget = camera.projInverse * vec4(sD.x, sD.y, 1.0, 1.0);
+        vec3 sPrimaryDir = normalize((camera.viewInverse * vec4(normalize(sTarget.xyz / sTarget.w), 0.0)).xyz);
+
+        vec3  sampleRad            = vec3(0.0);
+        vec3  sThroughput          = vec3(1.0);
+        vec3  sOrigin              = rayOrigin;
+        vec3  sDir                 = sPrimaryDir;
+        float sPrimaryHitT         = push.rayMaxDist;
+        float sPrimarySkyLight     = 1.0;
+        bool  waterRefractActive   = false;
+        vec3  waterBiomeColor      = vec3(0.15, 0.45, 0.80);
+        float waterSurfaceSkyLight = 1.0;
 
         for (uint bounce = 0u; bounce <= maxB; bounce++) {
             prd.radiance          = vec3(0.0);
@@ -190,6 +236,11 @@ void main() {
             prd.transmittance     = 1.0;
             prd.rngSeed           = rngSeed ^ (bounce * 0x9E3779B9u) ^ (s * 0x85EBCA6Bu);
             prd.bounceIndex       = bounce;
+            prd.skyLight          = 1.0;
+            prd.sunVisibility     = 0.0;
+            prd.transKind         = 0u;
+            prd.hitAlpha          = 1.0;
+            prd.waterColor        = vec3(1.0);
 
             uint rayFlags = gl_RayFlagsNoneEXT;
             float tMin = (bounce == 0u) ? push.rayMinDist : 0.008;
@@ -198,6 +249,8 @@ void main() {
             if (prd.hitKind == 0u) {
                 vec3 sky = prd.radiance;
                 if (bounce == 0u) {
+                    sPrimaryHitT     = push.rayMaxDist;
+                    sPrimarySkyLight = 1.0;
                     if (s == 0u) {
                         primaryNormal    = vec3(0.0);
                         primaryHitT      = push.rayMaxDist;
@@ -207,30 +260,66 @@ void main() {
                     }
                     sampleRad += sThroughput * sky;
                 } else {
+                    if (waterRefractActive) {
+                        vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
+                        vec3 sigmaWater  = vec3(0.28, 0.095, 0.055) + biomeAbsorb;
+                        sky *= exp(-sigmaWater * 24.0);
+                        waterRefractActive = false;
+                    }
                     // Anti-firefly sky clamp on indirect GI/reflection bounces
                     float maxSky = max(sky.r, max(sky.g, sky.b));
-                    if (maxSky > 6.5) {
-                        sky *= (6.5 / maxSky);
+                    if (maxSky > 4.0) {
+                        sky *= (4.0 / maxSky);
                     }
                     sampleRad += sThroughput * sky;
                 }
                 break;
             }
 
-            if (bounce == 0u && s == 0u) {
-                primaryNormal    = prd.normal;
-                primaryHitT      = prd.hitT;
-                primaryAlbedo    = prd.albedo;
-                primaryRoughness = prd.roughness;
-                primaryWorldPos  = prd.worldPos;
+            if (bounce == 0u) {
+                sPrimaryHitT     = prd.hitT;
+                sPrimarySkyLight = prd.skyLight;
+                if (s == 0u) {
+                    primaryNormal    = prd.normal;
+                    primaryHitT      = prd.hitT;
+                    primaryAlbedo    = prd.albedo;
+                    primaryRoughness = prd.roughness;
+                    primaryWorldPos  = prd.worldPos;
+                }
+            }
+
+            // Underwater Beer-Lambert depth absorption & sunlit caustic shimmer on refracted seafloor hits
+            if (waterRefractActive) {
+                float waterDepth = clamp(prd.hitT, 0.0, 64.0);
+                vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
+                vec3 sigmaWater  = vec3(0.28, 0.095, 0.055) + biomeAbsorb;
+                vec3 beerTint    = exp(-sigmaWater * waterDepth);
+
+                float sunElev     = smoothstep(-0.04, 0.12, sunDirNorm.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
+                float causticGate = prd.sunVisibility * sunElev * smoothstep(0.05, 0.40, waterSurfaceSkyLight);
+                if (causticGate > 0.005) {
+                    float caustic       = evaluateWaterCaustics(prd.worldPos, sunDirNorm, waterDepth, camera.camPos.w);
+                    float nDotS         = max(0.0, dot(normalize(prd.normal), sunDirNorm));
+                    float sunTw         = exp(-pow((sunDirNorm.y - 0.04) / 0.16, 2.0));
+                    vec3  sunCausticCol = mix(vec3(2.35, 2.25, 2.05), vec3(2.55, 0.85, 0.30), clamp(sunTw * 1.15, 0.0, 1.0));
+                    prd.radiance += prd.albedo * sunCausticCol * caustic * causticGate * nDotS * 1.15;
+                }
+
+                float dayWaterGlow = mix(0.05, 1.0, smoothstep(-0.18, 0.22, sunDirNorm.y));
+                vec3  waterScatter = waterBiomeColor * vec3(0.06, 0.16, 0.22) * dayWaterGlow
+                                   * smoothstep(0.05, 0.45, waterSurfaceSkyLight);
+                sampleRad += sThroughput * waterScatter * (vec3(1.0) - beerTint);
+
+                sThroughput *= beerTint;
+                waterRefractActive = false;
             }
 
             vec3 contrib = sThroughput * prd.radiance;
             if (bounce >= 1u) {
                 // Clamp high-energy indirect specular glints to prevent single-pixel fireflies
                 float cLum = Luminance(contrib);
-                if (cLum > 8.0) {
-                    contrib *= (8.0 / cLum);
+                if (cLum > 5.0) {
+                    contrib *= (5.0 / cLum);
                 }
             }
             sampleRad += contrib;
@@ -249,19 +338,122 @@ void main() {
                 sThroughput /= survivalProb;
             }
 
-            vec3 geomN = normalize(prd.geomNormal);
-            vec3 V     = normalize(-sDir);
+            vec3 geomN    = normalize(prd.geomNormal);
+            vec3 shadingN = normalize(prd.normal);
+            vec3 V        = normalize(-sDir);
             if (dot(V, geomN) < 0.0) {
                 geomN = -geomN;
             }
+            if (dot(shadingN, geomN) < 0.0) {
+                shadingN = geomN;
+            }
 
-            // Fresnel specular vs diffuse/transmission branch probability
+            // Deterministic Fresnel Reflection + Physical Refraction split on primary water/translucent hits
+            // Eliminates 1-SPP reflection/refraction salt-and-pepper noise while keeping reflections & caustics crisp
+            if (bounce == 0u && prd.hitKind == 2u) {
+                vec3  hitWorldPos  = prd.worldPos;
+                uint  hitTransKind = prd.transKind;
+                float hitSurfRough = prd.roughness;
+                vec3  hitAlbedo    = prd.albedo;
+                float hitAlpha     = prd.hitAlpha;
+                vec3  hitWaterCol  = prd.waterColor;
+                float hitSkyLight  = prd.skyLight;
+
+                bool  isWaterEnter = (hitTransKind == 1u);
+                bool  isWaterExit  = (hitTransKind == 3u);
+                float NdotV        = clamp(dot(shadingN, V), 0.001, 1.0);
+                float F0_scalar    = (isWaterEnter || isWaterExit) ? 0.02 : 0.04;
+                float fresnelS     = F0_scalar + (1.0 - F0_scalar) * pow(1.0 - NdotV, 5.0);
+
+                float eta = isWaterEnter ? (1.0 / 1.333) : (isWaterExit ? 1.333 : (1.0 / 1.04));
+                vec3  refracted = refract(sDir, shadingN, eta);
+                bool  totalInternalRefl = (dot(refracted, refracted) <= 0.001);
+                if (totalInternalRefl) {
+                    fresnelS = 1.0;
+                } else if (dot(refracted, geomN) > -0.01) {
+                    vec3 safeRefr = refract(sDir, geomN, eta);
+                    refracted = (dot(safeRefr, safeRefr) > 0.001) ? safeRefr : sDir;
+                }
+
+                // Trace crisp grazing reflection ray
+                vec2  sobol0    = OwenScrambledSobol(pixelIdx, s, frameIdx);
+                float reflRough = (isWaterEnter || isWaterExit)
+                        ? clamp(hitSurfRough, 0.015, 0.06)
+                        : clamp(hitSurfRough, 0.02, 0.16);
+                vec3 reflDir = SampleGGXVNDF(shadingN, V, reflRough, sobol0.x, sobol0.y);
+                if (dot(reflDir, geomN) <= 0.001) {
+                    reflDir = reflect(sDir, geomN);
+                }
+                reflDir = normalize(reflDir);
+
+                prd.radiance          = vec3(0.0);
+                prd.hitT              = push.rayMaxDist;
+                prd.normal            = vec3(0.0, 1.0, 0.0);
+                prd.geomNormal        = vec3(0.0, 1.0, 0.0);
+                prd.roughness         = 1.0;
+                prd.albedo            = vec3(0.0);
+                prd.metallic          = 0.0;
+                prd.ao                = 1.0;
+                prd.worldPos          = hitWorldPos + reflDir * push.rayMaxDist;
+                prd.hitKind           = 0u;
+                prd.transmittanceTint = vec3(1.0);
+                prd.transmittance     = 1.0;
+                prd.rngSeed           = rngSeed ^ 0xA511E9B3u ^ (s * 0x85EBCA6Bu);
+                prd.bounceIndex       = 1u;
+                prd.skyLight          = 1.0;
+                prd.sunVisibility     = 0.0;
+                prd.transKind         = 0u;
+                prd.hitAlpha          = 1.0;
+                prd.waterColor        = vec3(1.0);
+
+                traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                            hitWorldPos + geomN * 0.014, 0.008, reflDir, push.rayMaxDist, 0);
+
+                vec3 reflRad = prd.radiance;
+                if (prd.hitKind != 0u && !isWaterExit) {
+                    reflRad = applyVolumetricAerialPerspective(
+                        reflRad, hitWorldPos, reflDir, prd.hitT, push.rayMaxDist,
+                        sunDirNorm, prd.skyLight
+                    );
+                }
+                float rLum = Luminance(reflRad);
+                if (rLum > 10.0) {
+                    reflRad *= (10.0 / rLum);
+                }
+                sampleRad += sThroughput * fresnelS * reflRad;
+
+                if (totalInternalRefl || fresnelS >= 0.998) {
+                    break;
+                }
+
+                if (isWaterEnter) {
+                    waterRefractActive   = true;
+                    waterBiomeColor      = hitWaterCol;
+                    waterSurfaceSkyLight = hitSkyLight;
+                    sThroughput         *= (1.0 - fresnelS);
+                } else if (isWaterExit) {
+                    sThroughput         *= (1.0 - fresnelS);
+                } else {
+                    vec3 glassTint = mix(vec3(1.0), max(hitAlbedo, vec3(0.10)), clamp(hitAlpha * 0.85, 0.12, 0.80));
+                    sThroughput   *= glassTint * (1.0 - fresnelS);
+                }
+
+                sOrigin = hitWorldPos - geomN * 0.012;
+                sDir    = normalize(refracted);
+                continue;
+            }
+
+            // Fresnel specular vs diffuse/transmission branch probability (rough matte dielectrics stay diffuse to avoid 1-SPP white noise)
+            float NdotV_surf = max(0.08, dot(V, shadingN));
             vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
-            vec3 F  = F0 + (1.0 - F0) * pow(clamp(1.0 - dot(V, geomN), 0.0, 1.0), 5.0);
-            float fresnelMax = max(F.r, max(F.g, F.b));
-            float specChance = (prd.hitKind == 2u)
-                    ? clamp(max(0.16, fresnelMax * 2.2), 0.16, 0.94)
-                    : clamp(mix(fresnelMax, max(0.75, fresnelMax), prd.metallic), 0.04, 0.92);
+            vec3 F_nv = F0 + (max(vec3(1.0 - prd.roughness * 0.75), F0) - F0) * pow(1.0 - NdotV_surf, 5.0);
+            float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
+            bool allowStochasticSpec = (prd.hitKind == 2u) || (prd.metallic >= 0.20) || (prd.roughness <= 0.45);
+            float specChance = allowStochasticSpec
+                    ? ((prd.hitKind == 2u)
+                            ? clamp(max(0.16, fresnelMax * 2.2), 0.16, 0.94)
+                            : clamp(mix(fresnelMax, max(0.75, fresnelMax), prd.metallic), 0.04, 0.92))
+                    : 0.0;
 
             // Low-discrepancy STBN / Owen-Scrambled Sobol on first indirect bounce for blue-noise error distribution
             float uBranch;
@@ -283,41 +475,74 @@ void main() {
                 if (uBranch < specChance) {
                     // Glossy water/glass reflection of skybox & world
                     float effRough = clamp(prd.roughness, 0.02, 0.25);
-                    nextDir = SampleGGXVNDF(geomN, V, effRough, u1, u2);
+                    nextDir = SampleGGXVNDF(shadingN, V, effRough, u1, u2);
                     if (dot(nextDir, geomN) <= 0.001) {
                         nextDir = reflect(sDir, geomN);
                     }
-                    sThroughput *= mix(vec3(0.35), vec3(1.0), F) / specChance;
+                    sThroughput *= mix(vec3(0.35), vec3(1.0), F_nv) / specChance;
                     sOrigin = prd.worldPos + geomN * 0.012;
                 } else {
                     // Physical transmission / refraction through water & stained glass
-                    vec3 refracted = refract(sDir, geomN, 1.0 / 1.333);
+                    vec3 refracted = refract(sDir, shadingN, 1.0 / 1.333);
                     nextDir = (dot(refracted, refracted) > 0.001) ? normalize(refracted) : sDir;
                     vec3 transTint = mix(vec3(0.72, 0.86, 0.94), max(prd.albedo, vec3(0.18)), 0.35);
-                    sThroughput *= transTint * (1.0 - F) / (1.0 - specChance);
+                    sThroughput *= transTint * (1.0 - F_nv) / (1.0 - specChance);
                     sOrigin = prd.worldPos - geomN * 0.012;
                 }
             } else if (uBranch < specChance) {
                 float effRough = clamp(prd.roughness, 0.035, 0.98);
-                nextDir = SampleGGXVNDF(geomN, V, effRough, u1, u2);
+                nextDir = SampleGGXVNDF(shadingN, V, effRough, u1, u2);
+                if (dot(nextDir, geomN) <= 0.001) {
+                    break;
+                }
+                vec3 H = normalize(V + nextDir);
+                float VdotH = clamp(dot(V, H), 0.0, 1.0);
+                float NdotL_spec = max(0.05, dot(shadingN, nextDir));
+                vec3 F_vh = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+                float a2 = effRough * effRough;
+                float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
+                sThroughput *= (F_vh * g1L) / specChance;
+                sOrigin = prd.worldPos + geomN * 0.010;
+            } else {
+                nextDir = CosineWeightedHemisphere(shadingN, u1, u2);
                 if (dot(nextDir, geomN) <= 0.001) {
                     nextDir = CosineWeightedHemisphere(geomN, RandomFloat(rngSeed), RandomFloat(rngSeed));
                 }
-                sThroughput *= F / specChance;
-                sOrigin = prd.worldPos + geomN * 0.010;
-            } else {
-                nextDir = CosineWeightedHemisphere(geomN, u1, u2);
-                sThroughput *= prd.albedo * (1.0 - F) * (1.0 - prd.metallic) * mix(0.45, 1.0, prd.ao) / (1.0 - specChance);
+                vec3 kD = allowStochasticSpec ? ((1.0 - F_nv) / max(1e-3, 1.0 - specChance)) : (1.0 - F_nv);
+                sThroughput *= prd.albedo * kD * (1.0 - prd.metallic) * mix(0.45, 1.0, prd.ao);
                 sOrigin = prd.worldPos + geomN * 0.010;
             }
 
             sDir = normalize(nextDir);
         }
 
+        // Apply Volumetric Aerial Perspective, Height Fog & Subtle Mie Scattering on primary terrain/water hits
+        if (sPrimaryHitT < push.rayMaxDist) {
+            sampleRad = applyVolumetricAerialPerspective(
+                sampleRad, rayOrigin, sPrimaryDir, sPrimaryHitT, push.rayMaxDist,
+                sunDirNorm, sPrimarySkyLight
+            );
+        }
+
         radianceAccum += sampleRad;
+
+        if (hyperAa && totalSamples == 1u && s == 0u && primaryHitT < push.rayMaxDist) {
+            vec4 hPrevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+            float hMotionPx = 0.0;
+            if (abs(hPrevClip.w) > 1e-5) {
+                vec2 hPrevUV = (hPrevClip.xy / hPrevClip.w) * 0.5 + 0.5;
+                hMotionPx = length((unjitteredUV - hPrevUV) * size);
+            }
+            // VSTAA + VASAA + FOVAA adaptive spawn of conjugate RSSAA + SOSAA sample
+            float grazing = 1.0 - clamp(abs(dot(-normalize(unjitDir.xyz), primaryNormal)), 0.0, 1.0);
+            float angPrio = max(grazing * 1.15, clamp(hMotionPx * 0.14, 0.0, 1.0));
+            if ((hMotionPx >= 0.70 || grazing >= 0.42) && (angPrio * fovaaScale) >= 0.36) {
+                dynSamples = 2u;
+            }
+        }
     }
 
-    vec3 finalColor = (radianceAccum / float(spp)) * push.exposure;
+    vec3 finalColor = (radianceAccum / float(dynSamples)) * push.exposure;
     if (any(isnan(finalColor)) || any(isinf(finalColor))) {
         finalColor = vec3(0.0);
     }

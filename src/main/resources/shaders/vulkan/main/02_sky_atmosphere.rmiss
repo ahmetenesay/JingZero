@@ -79,24 +79,6 @@ vec3 compositeLunarDisc(vec3 baseSky, vec3 rayDir, vec3 sunDir) {
     return result + vec3(0.65, 0.78, 1.0) * aureole * nightWeight;
 }
 
-// Maps 3D normalized ray direction to 2D equirectangular UV [0, 1]
-vec2 dirToEquirectangularUV(vec3 dir) {
-    float phi = atan(dir.z, dir.x); // [-PI, PI]
-    float theta = asin(clamp(dir.y, -1.0, 1.0)); // [-PI/2, PI/2]
-    float u = phi / (2.0 * PI) + 0.5;
-    float v = 0.5 - theta / PI;
-    return vec2(u, v);
-}
-
-// Samples equirectangular HDR KTX2 panorama with explicit textureLod() so atan(dir.z, dir.x)
-// never triggers screen-space dFdx mipmap spikes along the -PI/+PI meridian, while hardware
-// VK_SAMPLER_ADDRESS_MODE_REPEAT handles seamless horizontal bilinear wrap at u = 0 / 1.
-vec3 samplePanoramaLod(sampler2D pano, vec2 uv, float lod) {
-    float u = fract(uv.x);
-    float v = clamp(uv.y, 0.0005, 0.9995);
-    return textureLod(pano, vec2(u, v), lod).rgb;
-}
-
 void main() {
     vec3 rayDir = normalize(gl_WorldRayDirectionEXT);
     vec3 sunDir = normalize(camera.sunDirection.xyz);
@@ -104,48 +86,20 @@ void main() {
     // Explicit LOD: full 4K detail on primary sky rays, smooth pre-filtered sky on GI bounces
     float skyLod = (prd.bounceIndex == 0u) ? 0.0 : 3.5;
 
-    // Sample Equirectangular HDR KTX2 Panoramas seamlessly across the 360-degree wrap boundary
-    vec2 skyUV      = dirToEquirectangularUV(rayDir);
-    vec3 dayColor   = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod);
-    vec3 nightColor = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod);
+    float twilightFactor;
+    vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);
 
-    // 1. Ultra-smooth C2 S-curve day/night cycle transition across the entire dawn & dusk twilight window
-    float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
-    float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
-
-    // Preserve cloud contrast in daytime & starry depth at night
-    vec3 panoramicSky = mix(nightColor * 0.90, dayColor * 0.54, dayFactor);
-
-    // 2. Smooth 3D Spherical Sunrise & Sunset Reddening (C-infinity Rayleigh/Mie optical depth)
-    // Uses pure 3D dot(rayDir, sunDir) & Gaussian horizon airmass — ZERO abs(y) kink, ZERO triangular peak!
-    float twilightFactor = exp(-pow((sunDir.y - 0.025) / 0.145, 2.0));
-    if (twilightFactor > 0.002) {
-        float cosSun         = dot(rayDir, sunDir);
-        float aboveHorizon   = smoothstep(-0.28, 0.04, rayDir.y);
-        float yPos           = max(0.0, rayDir.y);
-        float horizonBelt    = exp(-(yPos * yPos) * 14.0) * aboveHorizon;
-        float midSkyBelt     = exp(-(yPos * yPos) * 3.8)  * aboveHorizon;
-
-        // Strictly spherical 3D solar halo (circular/elliptical dome — cannot form triangles!)
-        float solarProximity = clamp(0.5 + 0.5 * cosSun, 0.0, 1.0);
-        float wideSolarDome  = solarProximity * solarProximity;
-        float mieLobe        = exp(-max(0.0, 1.0 - cosSun) * 3.2) * aboveHorizon;
-
-        // Warm tint on panorama clouds (fiery amber/pink underlighting near sunrise/sunset)
-        vec3 cloudWarmTint = mix(vec3(1.0), vec3(1.42, 0.72, 0.46), twilightFactor * (0.35 + 0.65 * wideSolarDome) * aboveHorizon);
-        panoramicSky *= cloudWarmTint;
-
-        // Silky spherical sunset core + broad crimson-amber horizon + subtle rose/violet dusk
-        vec3 sunsetCore    = vec3(1.15, 0.34, 0.09) * mieLobe * (0.55 + 0.45 * horizonBelt);
-        vec3 horizonAmber  = vec3(0.75, 0.24, 0.10) * horizonBelt * (0.35 + 0.65 * wideSolarDome);
-        vec3 antiSolarRose = vec3(0.32, 0.13, 0.19) * midSkyBelt * (1.0 - 0.5 * wideSolarDome);
-        vec3 zenithDusk    = vec3(0.07, 0.04, 0.13) * (1.0 - horizonBelt) * aboveHorizon;
-
-        panoramicSky += (sunsetCore * 0.85 + horizonAmber * 0.60 + antiSolarRose * 0.35 + zenithDusk * 0.25) * twilightFactor;
+    vec3 skyWithSun = panoramicSky;
+    if (prd.bounceIndex == 0u) {
+        skyWithSun += computeSolarFlare(rayDir, sunDir, twilightFactor);
+    } else {
+        // Indirect GI bounces rely on NEE in rchit for direct sunlight; add only soft corona to avoid sun-disc fireflies
+        float cosTheta = dot(rayDir, sunDir);
+        float sunVis   = smoothstep(-0.06, 0.12, sunDir.y);
+        float corona   = pow(max(0.0, cosTheta), 18.0) * 0.18 * sunVis;
+        vec3 flareTint = mix(vec3(1.00, 0.93, 0.78), vec3(1.30, 0.34, 0.09), clamp(twilightFactor * 1.15, 0.0, 1.0));
+        skyWithSun += flareTint * corona;
     }
-
-    vec3 solarFlare = computeSolarFlare(rayDir, sunDir, twilightFactor);
-    vec3 skyWithSun = panoramicSky + solarFlare;
     vec3 finalSky   = compositeLunarDisc(skyWithSun, rayDir, sunDir) * prd.transmittanceTint;
 
     prd.radiance = finalSky;
@@ -156,4 +110,9 @@ void main() {
     prd.metallic = 0.0;
     prd.worldPos = gl_WorldRayOriginEXT + rayDir * 10000.0;
     prd.hitKind = 0u; // Miss
+    prd.skyLight = 1.0;
+    prd.sunVisibility = 1.0;
+    prd.transKind = 0u;
+    prd.hitAlpha = 1.0;
+    prd.waterColor = vec3(1.0);
 }

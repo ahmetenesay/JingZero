@@ -70,14 +70,24 @@ public abstract class RenderSystemMixin {
         RenderSystem.replayQueue();
         Tesselator.getInstance().getBuilder().clear();
 
-        // 1. Upload Skia 2D raster buffer to Vulkan staging pipeline
+        // 1. Upload Skia 2D vector UI / typography buffer into Vulkan overlay texture when dirty
         try {
             SkiaOmniUpqualifier upqual = SkiaOmniUpqualifier.getInstance();
             SkiaSurface root = upqual.getRootSurface();
-            if (root != null) {
+            if (root != null && upqual.consumeDirtyFrame()) {
                 MemorySegment pixels = root.getPixelBuffer();
-                if (pixels != null && !pixels.equals(MemorySegment.NULL)) {
-                    upqual.presentUpqualifiedFrame(pixels, root.getWidth(), root.getHeight());
+                VulkanContext ctx = VulkanContext.getInstance();
+                var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                if (pixels != null && !pixels.equals(MemorySegment.NULL)
+                        && ctx.isInitialized() && texMgr.isInitialized()) {
+                    upqual.processRasterBuffer(pixels, root.getWidth(), root.getHeight());
+                    texMgr.uploadSubImage(
+                            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
+                            0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
+                    net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
+                }
+                if (root.getCanvas() != null) {
+                    root.getCanvas().clear(0x00000000);
                 }
             }
         } catch (Throwable ignored) {}

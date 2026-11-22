@@ -53,6 +53,9 @@ public final class VulkanTextureManager {
     private MemorySegment descriptorSetLayout = MemorySegment.NULL;
     private MemorySegment descriptorPool = MemorySegment.NULL;
     private MemorySegment defaultSampler = MemorySegment.NULL;
+    private volatile int samplerFilterMode = 2;   // 0=Nearest, 1=Bilinear, 2=Trilinear
+    private volatile int samplerAnisotropy = 16;  // 1..16
+    private volatile float samplerMipLodBias = 0.0f;
 
     private MemorySegment stagingBuffer = MemorySegment.NULL;
     private MemorySegment stagingMemory = MemorySegment.NULL;
@@ -159,33 +162,8 @@ public final class VulkanTextureManager {
             }
             this.descriptorPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
 
-            // 4. Create Default Sampler (Nearest Filtering for crisp Minecraft pixel-art & GUI)
-            MemorySegment samplerInfo = VkSamplerCreateInfo.allocate(arena);
-            VkSamplerCreateInfo.sType(samplerInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
-            VkSamplerCreateInfo.pNext(samplerInfo, MemorySegment.NULL);
-            VkSamplerCreateInfo.flags(samplerInfo, 0);
-            VkSamplerCreateInfo.magFilter(samplerInfo, 0 /* VK_FILTER_NEAREST */);
-            VkSamplerCreateInfo.minFilter(samplerInfo, 0 /* VK_FILTER_NEAREST */);
-            VkSamplerCreateInfo.mipmapMode(samplerInfo, 0 /* VK_SAMPLER_MIPMAP_MODE_NEAREST */);
-            VkSamplerCreateInfo.addressModeU(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
-            VkSamplerCreateInfo.addressModeV(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
-            VkSamplerCreateInfo.addressModeW(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
-            VkSamplerCreateInfo.mipLodBias(samplerInfo, 0.0f);
-            VkSamplerCreateInfo.anisotropyEnable(samplerInfo, 0);
-            VkSamplerCreateInfo.maxAnisotropy(samplerInfo, 1.0f);
-            VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
-            VkSamplerCreateInfo.compareOp(samplerInfo, 0 /* VK_COMPARE_OP_NEVER */);
-            VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
-            VkSamplerCreateInfo.maxLod(samplerInfo, 16.0f);
-            VkSamplerCreateInfo.borderColor(samplerInfo, 0 /* VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK */);
-            VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
-
-            MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkCreateSampler(device, samplerInfo, vkAlloc, pSampler);
-            if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("Failed to create sampler: " + res);
-            }
-            this.defaultSampler = MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
+            // 4. Create Default Sampler (crisp pixel magFilter + user-configured min/mip & hardware Anisotropy)
+            this.defaultSampler = createDefaultSamplerSegment(arena, vkAlloc, samplerFilterMode, samplerAnisotropy, samplerMipLodBias);
 
             // 5. Allocate Staging Buffer
             allocateStagingBuffer(stagingCapacity);
@@ -349,7 +327,10 @@ public final class VulkanTextureManager {
         if (!initialized || textureId <= 0 || width <= 0 || height <= 0) return;
 
         TextureEntry existing = textures.get(textureId);
-        if (existing != null && existing.width() >= width && existing.height() >= height) {
+        boolean exactMatch = (textureId == SKIA_2D_OVERLAY_TEX_ID)
+                ? (existing != null && existing.width() == width && existing.height() == height)
+                : (existing != null && existing.width() >= width && existing.height() >= height);
+        if (exactMatch) {
             return;
         }
 
@@ -419,9 +400,12 @@ public final class VulkanTextureManager {
         int targetW = Math.max(width, xOffset + width);
         int targetH = Math.max(height, yOffset + height);
 
-        if (entry == null || entry.width() < targetW || entry.height() < targetH) {
-            int allocW = Math.max(targetW, 256);
-            int allocH = Math.max(targetH, 256);
+        boolean needsPrepare = (textureId == SKIA_2D_OVERLAY_TEX_ID)
+                ? (entry == null || entry.width() != width || entry.height() != height)
+                : (entry == null || entry.width() < targetW || entry.height() < targetH);
+        if (needsPrepare) {
+            int allocW = (textureId == SKIA_2D_OVERLAY_TEX_ID) ? targetW : Math.max(targetW, 256);
+            int allocH = (textureId == SKIA_2D_OVERLAY_TEX_ID) ? targetH : Math.max(targetH, 256);
             prepareTexture(textureId, allocW, allocH);
             entry = textures.get(textureId);
             if (entry == null) return;
@@ -696,6 +680,7 @@ public final class VulkanTextureManager {
 
     public static final int RT_COMPOSITE_TEX_ID = 4095;
     public static final int MOON_CUSTOM_TEX_ID = 4094;
+    public static final int SKIA_2D_OVERLAY_TEX_ID = 4093;
     private volatile MemorySegment rtCompositeDescriptorSet = MemorySegment.NULL;
     private volatile MemorySegment moonCustomDescriptorSet = MemorySegment.NULL;
 
@@ -730,6 +715,109 @@ public final class VulkanTextureManager {
                 pbr.updateBindlessTexture(entry.id(), entry.imageView(), defaultSampler);
             }
         }
+    }
+
+    /**
+     * Dynamically updates the default sampler with user filtering mode, hardware
+     * Anisotropic Filtering (1x–16x), and Mipmap LOD Bias, rebinding all loaded descriptors.
+     */
+    public synchronized void updateSamplerSettings(int filterMode, int anisotropy, float mipLodBias) {
+        int clampedFilter = Math.max(0, Math.min(2, filterMode));
+        int clampedAniso = Math.max(1, Math.min(16, anisotropy));
+        float clampedBias = Math.max(-1.0f, Math.min(1.0f, mipLodBias));
+
+        if (clampedFilter == samplerFilterMode
+                && clampedAniso == samplerAnisotropy
+                && Math.abs(clampedBias - samplerMipLodBias) < 1e-4f
+                && !defaultSampler.equals(MemorySegment.NULL)) {
+            return;
+        }
+
+        this.samplerFilterMode = clampedFilter;
+        this.samplerAnisotropy = clampedAniso;
+        this.samplerMipLodBias = clampedBias;
+
+        if (!initialized || device.equals(MemorySegment.NULL)) {
+            return;
+        }
+
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment nextSampler;
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            nextSampler = createDefaultSamplerSegment(arena, vkAlloc, clampedFilter, clampedAniso, clampedBias);
+        } catch (Throwable t) {
+            return;
+        }
+
+        MemorySegment oldSampler = this.defaultSampler;
+        this.defaultSampler = nextSampler;
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            for (TextureEntry entry : textures.values()) {
+                if (entry == null || entry.descriptorSet().equals(MemorySegment.NULL)
+                        || entry.imageView().equals(MemorySegment.NULL)) {
+                    continue;
+                }
+                MemorySegment imgDesc = VkDescriptorImageInfo.allocate(arena);
+                VkDescriptorImageInfo.sampler(imgDesc, nextSampler);
+                VkDescriptorImageInfo.imageView(imgDesc, entry.imageView());
+                VkDescriptorImageInfo.imageLayout(imgDesc, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+                MemorySegment write = VkWriteDescriptorSet.allocate(arena);
+                VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(write, entry.descriptorSet());
+                VkWriteDescriptorSet.dstBinding(write, 0);
+                VkWriteDescriptorSet.dstArrayElement(write, 0);
+                VkWriteDescriptorSet.descriptorCount(write, 1);
+                VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                VkWriteDescriptorSet.pImageInfo(write, imgDesc);
+                Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+            }
+        }
+        replayBindlessTextures();
+
+        if (!oldSampler.equals(MemorySegment.NULL)) {
+            final MemorySegment dev = this.device;
+            VulkanContext.getInstance().deferCleanup(() -> {
+                if (!dev.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroySampler(dev, oldSampler, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment());
+                }
+            });
+        }
+    }
+
+    private MemorySegment createDefaultSamplerSegment(Arena arena, MemorySegment vkAlloc, int filterMode, int anisotropy, float mipLodBias) {
+        int minFilter = (filterMode == 0) ? 0 /* VK_FILTER_NEAREST */ : 1 /* VK_FILTER_LINEAR */;
+        int mipMode = (filterMode == 2) ? 1 /* VK_SAMPLER_MIPMAP_MODE_LINEAR */ : 0 /* VK_SAMPLER_MIPMAP_MODE_NEAREST */;
+        int anisoEnable = (anisotropy > 1 && filterMode > 0) ? 1 : 0;
+
+        MemorySegment samplerInfo = VkSamplerCreateInfo.allocate(arena);
+        VkSamplerCreateInfo.sType(samplerInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
+        VkSamplerCreateInfo.pNext(samplerInfo, MemorySegment.NULL);
+        VkSamplerCreateInfo.flags(samplerInfo, 0);
+        VkSamplerCreateInfo.magFilter(samplerInfo, 0 /* Keep crisp NEAREST pixel-art magnification for UI & vanilla sprites */);
+        VkSamplerCreateInfo.minFilter(samplerInfo, minFilter);
+        VkSamplerCreateInfo.mipmapMode(samplerInfo, mipMode);
+        VkSamplerCreateInfo.addressModeU(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
+        VkSamplerCreateInfo.addressModeV(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
+        VkSamplerCreateInfo.addressModeW(samplerInfo, 0 /* VK_SAMPLER_ADDRESS_MODE_REPEAT */);
+        VkSamplerCreateInfo.mipLodBias(samplerInfo, mipLodBias);
+        VkSamplerCreateInfo.anisotropyEnable(samplerInfo, anisoEnable);
+        VkSamplerCreateInfo.maxAnisotropy(samplerInfo, (float) Math.max(1, Math.min(16, anisotropy)));
+        VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
+        VkSamplerCreateInfo.compareOp(samplerInfo, 0 /* VK_COMPARE_OP_NEVER */);
+        VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.maxLod(samplerInfo, 16.0f);
+        VkSamplerCreateInfo.borderColor(samplerInfo, 0 /* VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK */);
+        VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
+
+        MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);
+        int res = Vulkan.vkCreateSampler(device, samplerInfo, vkAlloc, pSampler);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("Failed to create sampler: " + res);
+        }
+        return MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
     }
 
     private MemorySegment bindExternalImageDescriptor(MemorySegment existingSet, MemorySegment imageView, MemorySegment sampler) {

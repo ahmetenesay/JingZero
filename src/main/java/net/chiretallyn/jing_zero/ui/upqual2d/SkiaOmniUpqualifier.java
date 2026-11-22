@@ -7,6 +7,7 @@ import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
 import net.chiretallyn.jing_zero.vulkan.Vulkan2DRenderer;
 import net.chiretallyn.skia.Skia;
 import net.chiretallyn.skia.SkiaCanvas;
+import net.chiretallyn.skia.SkiaFastCanvas;
 import net.chiretallyn.skia.SkiaSurface;
 import net.chiretallyn.skia.SkSamplingOptions;
 import net.chiretallyn.skia.core.SkTextBlob_h;
@@ -120,8 +121,11 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
     private MemorySegment formatPaint = MemorySegment.NULL;
     private MemorySegment shadowPaint = MemorySegment.NULL;
     private MemorySegment imagePaint = MemorySegment.NULL;
+    private MemorySegment vectorFillPaint = MemorySegment.NULL;
+    private MemorySegment vectorStrokePaint = MemorySegment.NULL;
 
-    private boolean fontsInitialized = false;
+    private volatile boolean frameDirty = false;
+    private volatile boolean fontsInitialized = false;
 
     // 8-phase Halton(2,3) subpixel jitter sequence for 2D TAA
     private static final float[][] HALTON_SEQUENCE = {
@@ -139,19 +143,24 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         initEngineResources();
     }
 
-    private void initEngineResources() {
+    private synchronized void initEngineResources() {
+        if (fontsInitialized || !net.chiretallyn.skia.SkiaLoader.isLoaded()) {
+            return;
+        }
         try {
             SkiaFontSystem.init();
 
-            this.fontRegular = engineArena.allocate(64);
-            this.fontBold    = engineArena.allocate(64);
-            this.fontMedium  = engineArena.allocate(64);
-            this.fontTitle   = engineArena.allocate(64);
-            this.fontConcert = engineArena.allocate(64);
+            if (this.fontRegular.equals(MemorySegment.NULL)) this.fontRegular = engineArena.allocate(64);
+            if (this.fontBold.equals(MemorySegment.NULL))    this.fontBold    = engineArena.allocate(64);
+            if (this.fontMedium.equals(MemorySegment.NULL))  this.fontMedium  = engineArena.allocate(64);
+            if (this.fontTitle.equals(MemorySegment.NULL))   this.fontTitle   = engineArena.allocate(64);
+            if (this.fontConcert.equals(MemorySegment.NULL)) this.fontConcert = engineArena.allocate(64);
 
-            this.formatPaint = createPaint(255, 255, 255, 255, false, 0f);
-            this.shadowPaint = createPaint(255, 0, 0, 0, false, 0f);
-            this.imagePaint  = createPaint(255, 255, 255, 255, false, 0f);
+            this.formatPaint       = createPaint(255, 255, 255, 255, false, 0f);
+            this.shadowPaint       = createPaint(255, 0, 0, 0, false, 0f);
+            this.imagePaint        = createPaint(255, 255, 255, 255, false, 0f);
+            this.vectorFillPaint   = createPaint(255, 255, 255, 255, false, 0f);
+            this.vectorStrokePaint = createPaint(255, 255, 255, 255, true, 1.0f);
 
             setupReferenceFonts();
             this.fontsInitialized = true;
@@ -197,7 +206,7 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         Skia.SkFont_setSubpixel(font, true);
         Skia.SkFont_setBaselineSnap(font, true);
         Skia.SkFont_setLinearMetrics(font, true);
-        Skia.SkFont_setEdging(font, 2);  // 2 = kSubpixelAntiAlias
+        Skia.SkFont_setEdging(font, 1);  // 1 = kAntiAlias (crisp transparent compositing without RGB fringe)
         Skia.SkFont_setHinting(font, 3); // 3 = kFull
         Skia.SkFont_setForceAutoHinting(font, false);
     }
@@ -219,6 +228,10 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
             this.rootHeight = Math.max(1, height);
             this.rootSurface = new SkiaSurface(this.rootWidth, this.rootHeight);
             this.rootCanvas = this.rootSurface.getCanvas();
+            if (this.rootCanvas != null) {
+                this.rootCanvas.clear(0x00000000);
+            }
+            this.frameDirty = false;
         }
     }
 
@@ -230,6 +243,276 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         return rootCanvas;
     }
 
+    public float getActiveGuiScale() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getWindow() != null) {
+            return Math.max(1.0f, (float) mc.getWindow().getGuiScale());
+        }
+        return 1.0f;
+    }
+
+    public synchronized SkiaCanvas prepareScaledCanvas() {
+        if (!fontsInitialized) {
+            initEngineResources();
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getWindow() != null) {
+            ensureRootSurface(mc.getWindow().getWidth(), mc.getWindow().getHeight());
+        }
+        if (rootCanvas == null || !fontsInitialized) return null;
+        if (!frameDirty) {
+            rootCanvas.clear(0x00000000);
+            frameDirty = true;
+        }
+        return rootCanvas;
+    }
+
+    public boolean isVectorUiReady() {
+        if (!fontsInitialized) {
+            initEngineResources();
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.getWindow() != null) {
+            ensureRootSurface(mc.getWindow().getWidth(), mc.getWindow().getHeight());
+        }
+        return rootCanvas != null && fontsInitialized
+                && !vectorFillPaint.equals(MemorySegment.NULL)
+                && !vectorStrokePaint.equals(MemorySegment.NULL);
+    }
+
+    public synchronized boolean consumeDirtyFrame() {
+        if (!frameDirty) return false;
+        frameDirty = false;
+        return true;
+    }
+
+    public synchronized void clearRootCanvasForNextFrame() {
+        if (rootCanvas != null) {
+            rootCanvas.clear(0x00000000);
+        }
+        frameDirty = false;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Pure GPU Skia Vector UI Primitives (GUI-Space -> Native Framebuffer)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    public void drawVectorRect(float x, float y, float w, float h, int argb) {
+        if (w <= 0f || h <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        setPaintColor(vectorFillPaint, ensureAlphaIfOpaqueIntent(argb));
+        canvas.save();
+        canvas.scale(s, s);
+        canvas.drawRect(x, y, x + w, y + h, vectorFillPaint);
+        canvas.restore();
+    }
+
+    public void drawVectorRoundRect(float x, float y, float w, float h, float radius, int fillArgb) {
+        if (w <= 0f || h <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        setPaintColor(vectorFillPaint, fillArgb);
+        canvas.save();
+        canvas.scale(s, s);
+        if (radius <= 0.1f) {
+            canvas.drawRect(x, y, x + w, y + h, vectorFillPaint);
+        } else {
+            float r = Math.min(radius, Math.min(w, h) * 0.5f);
+            canvas.drawRoundRect(x, y, x + w, y + h, r, r, vectorFillPaint);
+        }
+        canvas.restore();
+    }
+
+    public void drawVectorRoundRectOutline(float x, float y, float w, float h, float radius, int strokeArgb, float strokeWidth) {
+        if (w <= 0f || h <= 0f || strokeWidth <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        float inset = strokeWidth * 0.5f;
+        setPaintColor(vectorStrokePaint, strokeArgb);
+        SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), strokeWidth);
+        canvas.save();
+        canvas.scale(s, s);
+        if (radius <= 0.1f) {
+            canvas.drawRect(x + inset, y + inset, x + w - inset, y + h - inset, vectorStrokePaint);
+        } else {
+            float r = Math.max(0f, Math.min(radius, Math.min(w, h) * 0.5f) - inset);
+            canvas.drawRoundRect(x + inset, y + inset, x + w - inset, y + h - inset, r, r, vectorStrokePaint);
+        }
+        canvas.restore();
+    }
+
+    public void drawVectorCard(float x, float y, float w, float h, float radius,
+                               int fillArgb, int borderArgb, float borderWidth, boolean softShadow) {
+        if (w <= 0f || h <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        float r = Math.min(radius, Math.min(w, h) * 0.5f);
+
+        canvas.save();
+        canvas.scale(s, s);
+        if (softShadow) {
+            for (int layer = 3; layer >= 1; layer--) {
+                float pad = layer * 1.5f;
+                int a = (4 - layer) * 18;
+                setPaintColor(vectorFillPaint, (a << 24));
+                canvas.drawRoundRect(x - pad, y - pad + 1.0f, x + w + pad, y + h + pad + 1.5f, r + pad * 0.5f, r + pad * 0.5f, vectorFillPaint);
+            }
+        }
+        if ((fillArgb >>> 24) > 0) {
+            setPaintColor(vectorFillPaint, fillArgb);
+            if (r <= 0.1f) {
+                canvas.drawRect(x, y, x + w, y + h, vectorFillPaint);
+            } else {
+                canvas.drawRoundRect(x, y, x + w, y + h, r, r, vectorFillPaint);
+            }
+        }
+        if (borderWidth > 0f && (borderArgb >>> 24) > 0) {
+            float inset = borderWidth * 0.5f;
+            setPaintColor(vectorStrokePaint, borderArgb);
+            SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), borderWidth);
+            if (r <= 0.1f) {
+                canvas.drawRect(x + inset, y + inset, x + w - inset, y + h - inset, vectorStrokePaint);
+            } else {
+                float br = Math.max(0f, r - inset);
+                canvas.drawRoundRect(x + inset, y + inset, x + w - inset, y + h - inset, br, br, vectorStrokePaint);
+            }
+        }
+        canvas.restore();
+    }
+
+    public void drawVectorVerticalFade(float x, float y, float w, float h, int topArgb, int bottomArgb, int steps) {
+        if (w <= 0f || h <= 0f || steps <= 0) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        int effectiveSteps = Math.max(steps, Math.min(96, Math.max(24, Math.round(h * s * 1.5f))));
+        float stepH = h / (float) effectiveSteps;
+        int a0 = (topArgb >>> 24) & 0xFF, r0 = (topArgb >>> 16) & 0xFF, g0 = (topArgb >>> 8) & 0xFF, b0 = topArgb & 0xFF;
+        int a1 = (bottomArgb >>> 24) & 0xFF, r1 = (bottomArgb >>> 16) & 0xFF, g1 = (bottomArgb >>> 8) & 0xFF, b1 = bottomArgb & 0xFF;
+
+        canvas.save();
+        canvas.scale(s, s);
+        Skia.SkPaint_setAntiAlias(vectorFillPaint, false);
+        for (int i = 0; i < effectiveSteps; i++) {
+            float t = (effectiveSteps == 1) ? 0.5f : (float) i / (float) (effectiveSteps - 1);
+            int a = Math.round(a0 + (a1 - a0) * t);
+            int r = Math.round(r0 + (r1 - r0) * t);
+            int g = Math.round(g0 + (g1 - g0) * t);
+            int b = Math.round(b0 + (b1 - b0) * t);
+            SkiaFastCanvas.paintSetARGB(vectorFillPaint.address(), a, r, g, b);
+            float y0 = y + i * stepH;
+            float y1 = (i == effectiveSteps - 1) ? (y + h) : (y + (i + 1) * stepH);
+            canvas.drawRect(x, y0, x + w, y1, vectorFillPaint);
+        }
+        Skia.SkPaint_setAntiAlias(vectorFillPaint, true);
+        canvas.restore();
+    }
+
+    /**
+     * Draws a translucent rounded box with a true Skia Gaussian blur mask filter
+     * ({@code SkBlurStyle.kNormal}), eliminating stepped transparency strips.
+     */
+    public void drawVectorGaussianBlurBox(float x, float y, float w, float h, float radius, int fillArgb, float blurSigma) {
+        if (w <= 0f || h <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+
+        MemorySegment maskFilter = resolveGaussianBlurFilter(blurSigma);
+        int a = (fillArgb >>> 24) & 0xFF;
+        int r = (fillArgb >>> 16) & 0xFF;
+        int g = (fillArgb >>> 8) & 0xFF;
+        int b = fillArgb & 0xFF;
+
+        canvas.save();
+        canvas.scale(s, s);
+        SkiaFastCanvas.paintSetARGB(vectorFillPaint.address(), a, r, g, b);
+        boolean hasMask = maskFilter != null && !maskFilter.equals(MemorySegment.NULL);
+        if (hasMask) {
+            Skia.SkPaint_setMaskFilter(vectorFillPaint, maskFilter);
+        }
+        if (radius > 0f) {
+            canvas.drawRoundRect(x, y, x + w, y + h, radius, radius, vectorFillPaint);
+        } else {
+            canvas.drawRect(x, y, x + w, y + h, vectorFillPaint);
+        }
+        if (hasMask) {
+            Skia.SkPaint_setMaskFilter(vectorFillPaint, MemorySegment.NULL);
+        }
+        canvas.restore();
+    }
+
+    private MemorySegment resolveGaussianBlurFilter(float sigma) {
+        if (sigma <= 0.05f) return MemorySegment.NULL;
+        if (cachedBlurMaskFilter != null && !cachedBlurMaskFilter.equals(MemorySegment.NULL)
+                && Math.abs(cachedBlurSigma - sigma) < 0.01f) {
+            return cachedBlurMaskFilter;
+        }
+        if (cachedBlurMaskFilter != null && !cachedBlurMaskFilter.equals(MemorySegment.NULL)) {
+            Skia.SkPaint_setMaskFilter(vectorFillPaint, MemorySegment.NULL);
+            Skia.SkRefCntBase_unref(cachedBlurMaskFilter);
+            cachedBlurMaskFilter = MemorySegment.NULL;
+        }
+        cachedBlurMaskFilter = Skia.SkMaskFilter_MakeBlur(0, sigma, true);
+        cachedBlurSigma = sigma;
+        return cachedBlurMaskFilter;
+    }
+
+    public void drawVectorLine(float x0, float y0, float x1, float y1, int argb, float strokeWidth) {
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        setPaintColor(vectorStrokePaint, argb);
+        SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), strokeWidth);
+        canvas.save();
+        canvas.scale(s, s);
+        canvas.drawLine(x0, y0, x1, y1, vectorStrokePaint);
+        canvas.restore();
+    }
+
+    public void drawVectorCircle(float cx, float cy, float radius, int fillArgb, int borderArgb, float borderWidth) {
+        if (radius <= 0f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        canvas.save();
+        canvas.scale(s, s);
+        if ((fillArgb >>> 24) > 0) {
+            setPaintColor(vectorFillPaint, fillArgb);
+            canvas.drawCircle(cx, cy, radius, vectorFillPaint);
+        }
+        if (borderWidth > 0f && (borderArgb >>> 24) > 0) {
+            setPaintColor(vectorStrokePaint, borderArgb);
+            SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), borderWidth);
+            canvas.drawCircle(cx, cy, Math.max(0.5f, radius - borderWidth * 0.5f), vectorStrokePaint);
+        }
+        canvas.restore();
+    }
+
+    public void drawVectorChevron(float cx, float cy, float halfSize, boolean up, int argb, float strokeWidth) {
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        setPaintColor(vectorStrokePaint, argb);
+        SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), strokeWidth);
+        SkiaFastCanvas.paintSetStrokeCap(vectorStrokePaint.address(), 1 /* kRound_Cap */);
+        canvas.save();
+        canvas.scale(s, s);
+        float dy = up ? -halfSize * 0.55f : halfSize * 0.55f;
+        canvas.drawLine(cx - halfSize, cy - dy, cx, cy + dy, vectorStrokePaint);
+        canvas.drawLine(cx, cy + dy, cx + halfSize, cy - dy, vectorStrokePaint);
+        canvas.restore();
+    }
+
+    private static int ensureAlphaIfOpaqueIntent(int argb) {
+        return ((argb & 0xFF000000) == 0) ? (argb | 0xFF000000) : argb;
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Typography API (Full GPU Skia, 2K Reference Optical Downscaling, Zero Drift)
     // ─────────────────────────────────────────────────────────────────────────
@@ -239,25 +522,49 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
      * baseline alignment (y + 7.0f), and authentic Minecraft directional drop shadow.
      */
     public int drawFormattedText(String text, float x, float y, int defaultColor, boolean dropShadow) {
+        return drawFormattedTextInternal(text, x, y, defaultColor, dropShadow, fontRegular);
+    }
+
+    public int drawText(String text, float x, float y, int color, boolean bold, boolean dropShadow) {
+        return drawFormattedTextInternal(text, x, y, color, dropShadow, bold ? fontBold : fontRegular);
+    }
+
+    public int drawCenteredText(String text, float centerX, float y, int color, boolean bold, boolean dropShadow) {
         if (text == null || text.isEmpty()) return 0;
+        float w = measureTextWidth(text);
+        return drawFormattedTextInternal(text, centerX - w * 0.5f, y, color, dropShadow, bold ? fontBold : fontRegular);
+    }
 
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && mc.getWindow() != null) {
-            ensureRootSurface(mc.getWindow().getWidth(), mc.getWindow().getHeight());
+    public String truncateToWidth(String text, float maxWidth) {
+        if (text == null || text.isEmpty()) return "";
+        if (measureTextWidth(text) <= maxWidth) return text;
+        String ellipsis = "...";
+        int end = text.length();
+        while (end > 1 && measureTextWidth(text.substring(0, end) + ellipsis) > maxWidth) {
+            end--;
         }
+        return text.substring(0, Math.max(0, end)) + ellipsis;
+    }
 
-        if (rootCanvas == null || !fontsInitialized) return 0;
+    private int drawFormattedTextInternal(String text, float x, float y, int defaultColor, boolean dropShadow, MemorySegment baseFont) {
+        if (text == null || text.isEmpty()) return 0;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return 0;
 
         String shaped = AdvancedTextShaper.shapeForSkia(text);
         if (shaped == null || shaped.isEmpty()) return 0;
 
         int argb = ensureAlpha(defaultColor);
+        float guiScale = getActiveGuiScale();
 
         // Baseline: In Minecraft, 'y' is the top of the 9px character box.
-        // Baseline is precisely at y + 7.0f.
+        // Baseline is precisely at y + 7.0f in GUI units.
         float baselineY = y + 7.0f;
 
-        float width = renderFormattedInternal(rootCanvas, shaped, x, baselineY, fontRegular, argb, dropShadow);
+        canvas.save();
+        canvas.scale(guiScale, guiScale);
+        float width = renderFormattedInternal(canvas, shaped, x, baselineY, baseFont, argb, dropShadow);
+        canvas.restore();
         return Math.round(width);
     }
 
@@ -291,19 +598,49 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
      * subpixel alignment with zero drift or layout displacement.
      */
     public float measureTextWidth(String text) {
+        return measureTextWidth(text, false);
+    }
+
+    public float measureTextWidth(String text, boolean bold) {
         if (text == null || text.isEmpty()) return 0f;
         String shaped = AdvancedTextShaper.shapeForSkia(text);
-        if (!fontsInitialized || fontRegular.equals(MemorySegment.NULL)) {
+        MemorySegment font = (bold && !fontBold.equals(MemorySegment.NULL)) ? fontBold : fontRegular;
+        if (!fontsInitialized || font.equals(MemorySegment.NULL)) {
             return text.length() * 6.0f; // Approx fallback
         }
         try (Arena localArena = TbbArena.ofConfined()) {
             byte[] utf8 = shaped.getBytes(StandardCharsets.UTF_8);
             MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
-            float refWidth = Skia.SkFont_measureText(fontRegular, textSeg, (long) utf8.length, 0, MemorySegment.NULL);
+            float refWidth = Skia.SkFont_measureText(font, textSeg, (long) utf8.length, 0, MemorySegment.NULL);
             return refWidth * FONT_SCALE;
         } catch (Throwable ignored) {
             return text.length() * 6.0f;
         }
+    }
+
+    public java.util.List<String> wrapLines(String text, float maxWidth) {
+        java.util.List<String> lines = new java.util.ArrayList<>();
+        if (text == null || text.isEmpty()) return lines;
+        String[] words = text.split("\\s+");
+        StringBuilder current = new StringBuilder();
+        for (String word : words) {
+            if (current.isEmpty()) {
+                current.append(word);
+            } else {
+                String candidate = current + " " + word;
+                if (measureTextWidth(candidate) <= maxWidth) {
+                    current.append(' ').append(word);
+                } else {
+                    lines.add(current.toString());
+                    current.setLength(0);
+                    current.append(word);
+                }
+            }
+        }
+        if (!current.isEmpty()) {
+            lines.add(current.toString());
+        }
+        return lines;
     }
 
     private float renderFormattedInternal(SkiaCanvas canvas, String text, float x, float y,
@@ -643,8 +980,17 @@ public final class SkiaOmniUpqualifier implements AutoCloseable {
         return new SkiaSurface(targetWidth * scale, targetHeight * scale);
     }
 
+    private MemorySegment cachedBlurMaskFilter = MemorySegment.NULL;
+    private float cachedBlurSigma = Float.NaN;
+
     @Override
     public void close() {
+        if (cachedBlurMaskFilter != null && !cachedBlurMaskFilter.equals(MemorySegment.NULL)) {
+            Skia.SkPaint_setMaskFilter(vectorFillPaint, MemorySegment.NULL);
+            Skia.SkRefCntBase_unref(cachedBlurMaskFilter);
+            cachedBlurMaskFilter = MemorySegment.NULL;
+            cachedBlurSigma = Float.NaN;
+        }
         if (rootSurface != null) {
             rootSurface.close();
         }

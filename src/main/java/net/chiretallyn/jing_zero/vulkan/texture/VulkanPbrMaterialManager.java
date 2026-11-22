@@ -11,7 +11,12 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystemAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
@@ -56,7 +61,10 @@ public final class VulkanPbrMaterialManager {
         return INSTANCE;
     }
 
-    /** Default 1K UASTC/BC7 KTX2 staging directory populated by the converter script. */
+    /** Default packaged 1K UASTC->BC7 KTX2 block PBR resource location. */
+    public static final String PACKAGED_PBR_BLOCK_RESOURCE = "/assets/jing_zero/textures/block";
+
+    /** Optional external 1K UASTC/BC7 KTX2 staging directory override populated by the converter script. */
     public static final Path DEFAULT_1K_KTX2_TEMP_DIR = Path.of("C:\\Users\\aziml\\my_projects\\JingZero\\temp");
 
     // Shader PBR feature flags matching common.glsl
@@ -263,6 +271,9 @@ public final class VulkanPbrMaterialManager {
     private MemorySegment set1DescriptorPool = MemorySegment.NULL;
     private MemorySegment set1DescriptorSet = MemorySegment.NULL;
     private MemorySegment pbrSampler = MemorySegment.NULL;
+    private volatile int samplerFilterMode = 2;   // 0=Nearest, 1=Bilinear, 2=Trilinear
+    private volatile int samplerAnisotropy = 16;  // 1, 2, 4, 8, 16
+    private volatile float samplerMipLodBias = 0.0f;
 
     private MemorySegment transferCommandPool = MemorySegment.NULL;
     private MemorySegment transferCommandBuffer = MemorySegment.NULL;
@@ -348,6 +359,8 @@ public final class VulkanPbrMaterialManager {
         bindAlias("crimson_nycelium", "minecraft:crimson_nylium");
         bindAlias("warped_nycelium", "minecraft:warped_nylium");
         bindAlias("chiseled_iron", "minecraft:iron_block");
+        bindAlias("iron", "minecraft:iron_block");
+        bindAlias("redstone_lamp_off", "minecraft:redstone_lamp");
         bindAlias("chiseled_copper_block", "minecraft:chiseled_copper");
         bindAlias("chiseled_stone", "minecraft:chiseled_stone_bricks");
 
@@ -408,7 +421,64 @@ public final class VulkanPbrMaterialManager {
     }
 
     /**
-     * Initializes Set 1 Descriptor Layout and auto-scans {@link #DEFAULT_1K_KTX2_TEMP_DIR} if present.
+     * Resolves packaged 1K KTX2 PBR textures from {@code /assets/jing_zero/textures/block}
+     * (either exploded dev resources or packed mod JAR) with dev source tree fallback.
+     */
+    private void loadFromPackagedResources() {
+        try {
+            URL resUrl = VulkanPbrMaterialManager.class.getResource(PACKAGED_PBR_BLOCK_RESOURCE);
+            if (resUrl != null) {
+                URI uri = resUrl.toURI();
+                if ("jar".equalsIgnoreCase(uri.getScheme())) {
+                    FileSystem fs = null;
+                    boolean closeFs = false;
+                    try {
+                        try {
+                            fs = FileSystems.newFileSystem(uri, Map.of());
+                            closeFs = true;
+                        } catch (FileSystemAlreadyExistsException already) {
+                            fs = FileSystems.getFileSystem(uri);
+                        }
+                        Path jarBlockDir = fs.getPath(PACKAGED_PBR_BLOCK_RESOURCE);
+                        if (Files.isDirectory(jarBlockDir)) {
+                            scanAndRegisterKtx2Directory(jarBlockDir);
+                            uploadScannedTextures(jarBlockDir);
+                            return;
+                        }
+                    } finally {
+                        if (closeFs && fs != null) {
+                            try { fs.close(); } catch (IOException ignored) {}
+                        }
+                    }
+                } else {
+                    Path dir = Path.of(uri);
+                    if (Files.isDirectory(dir)) {
+                        scanAndRegisterKtx2Directory(dir);
+                        uploadScannedTextures(dir);
+                        return;
+                    }
+                }
+            }
+
+            // Dev fallback if resources were generated directly in src/main/resources without re-running processResources
+            Path[] devFallbacks = {
+                    Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "block"),
+                    Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block")
+            };
+            for (Path fallback : devFallbacks) {
+                if (Files.isDirectory(fallback)) {
+                    scanAndRegisterKtx2Directory(fallback);
+                    uploadScannedTextures(fallback);
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning packaged PBR block textures: {}", t.getMessage());
+        }
+    }
+
+    /**
+     * Initializes Set 1 Descriptor Layout and auto-scans packaged &amp; staging KTX2 PBR directories.
      */
     public synchronized void init(MemorySegment vkDevice) {
         if (initialized) return;
@@ -456,6 +526,7 @@ public final class VulkanPbrMaterialManager {
             }
         }
 
+        loadFromPackagedResources();
         if (Files.isDirectory(DEFAULT_1K_KTX2_TEMP_DIR)) {
             scanAndRegisterKtx2Directory(DEFAULT_1K_KTX2_TEMP_DIR);
             uploadScannedTextures(DEFAULT_1K_KTX2_TEMP_DIR);
@@ -649,12 +720,13 @@ public final class VulkanPbrMaterialManager {
                 }
                 if (prefixChannelFlags.isEmpty()) continue;
 
-                // Check if this is a multi-color shared-physics group folder (wools, concretes, concrete_powders, glass_panes)
+                // Check if this is a multi-color shared-physics group folder (wools, concretes, concrete_powders, glass_panes, redstone_lamp)
                 String sharedPhysicsPrefix = switch (folderName) {
                     case "wools" -> "wool";
                     case "concretes" -> "concrete";
                     case "concrete_powders" -> "concrete_powder";
                     case "glass_panes" -> "glass_pane";
+                    case "redstone_lamp" -> "redstone_lamp";
                     default -> null;
                 };
 
@@ -858,22 +930,78 @@ public final class VulkanPbrMaterialManager {
     }
 
     private void createPbrSampler() {
-        if (device.equals(MemorySegment.NULL)) return;
+        MemorySegment created = createPbrSamplerSegment(samplerFilterMode, samplerAnisotropy, samplerMipLodBias);
+        if (!created.equals(MemorySegment.NULL)) {
+            this.pbrSampler = created;
+        }
+    }
+
+    /**
+     * Dynamically recreates the PBR texture sampler with user-configured filtering,
+     * hardware Anisotropic Filtering (1x–16x), and Mipmap LOD Bias, updating Descriptor Set 1 live.
+     */
+    public synchronized void updateSamplerSettings(int filterMode, int anisotropy, float mipLodBias) {
+        int clampedFilter = Math.max(0, Math.min(2, filterMode));
+        int clampedAniso = Math.max(1, Math.min(16, anisotropy));
+        float clampedBias = Math.max(-1.0f, Math.min(1.0f, mipLodBias));
+
+        if (clampedFilter == samplerFilterMode
+                && clampedAniso == samplerAnisotropy
+                && Math.abs(clampedBias - samplerMipLodBias) < 1e-4f
+                && !pbrSampler.equals(MemorySegment.NULL)) {
+            return;
+        }
+
+        this.samplerFilterMode = clampedFilter;
+        this.samplerAnisotropy = clampedAniso;
+        this.samplerMipLodBias = clampedBias;
+
+        if (device.equals(MemorySegment.NULL)) {
+            return;
+        }
+
+        MemorySegment nextSampler = createPbrSamplerSegment(clampedFilter, clampedAniso, clampedBias);
+        if (nextSampler.equals(MemorySegment.NULL)) {
+            return;
+        }
+
+        MemorySegment oldSampler = this.pbrSampler;
+        this.pbrSampler = nextSampler;
+        refreshSet1PbrSamplers();
+        VulkanTextureManager.getInstance().replayBindlessTextures();
+
+        if (!oldSampler.equals(MemorySegment.NULL)) {
+            final MemorySegment dev = this.device;
+            VulkanContext.getInstance().deferCleanup(() -> {
+                if (!dev.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroySampler(dev, oldSampler, TbbVulkanCallbacks.callbacksSegment());
+                }
+            });
+        }
+    }
+
+    private MemorySegment createPbrSamplerSegment(int filterMode, int anisotropy, float mipLodBias) {
+        if (device.equals(MemorySegment.NULL)) return MemorySegment.NULL;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
         try (Arena arena = TbbArena.ofConfined()) {
+            int magFilter = (filterMode == 0) ? 0 /* VK_FILTER_NEAREST */ : Vulkan.VK_FILTER_LINEAR();
+            int minFilter = (filterMode == 0) ? 0 /* VK_FILTER_NEAREST */ : Vulkan.VK_FILTER_LINEAR();
+            int mipMode = (filterMode == 2) ? Vulkan.VK_SAMPLER_MIPMAP_MODE_LINEAR() : 0 /* VK_SAMPLER_MIPMAP_MODE_NEAREST */;
+            int anisoEnable = (anisotropy > 1 && filterMode > 0) ? 1 : 0;
+
             MemorySegment samplerInfo = VkSamplerCreateInfo.allocate(arena);
             VkSamplerCreateInfo.sType(samplerInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
             VkSamplerCreateInfo.pNext(samplerInfo, MemorySegment.NULL);
             VkSamplerCreateInfo.flags(samplerInfo, 0);
-            VkSamplerCreateInfo.magFilter(samplerInfo, Vulkan.VK_FILTER_LINEAR());
-            VkSamplerCreateInfo.minFilter(samplerInfo, Vulkan.VK_FILTER_LINEAR());
-            VkSamplerCreateInfo.mipmapMode(samplerInfo, Vulkan.VK_SAMPLER_MIPMAP_MODE_LINEAR());
+            VkSamplerCreateInfo.magFilter(samplerInfo, magFilter);
+            VkSamplerCreateInfo.minFilter(samplerInfo, minFilter);
+            VkSamplerCreateInfo.mipmapMode(samplerInfo, mipMode);
             VkSamplerCreateInfo.addressModeU(samplerInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_REPEAT());
             VkSamplerCreateInfo.addressModeV(samplerInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_REPEAT());
             VkSamplerCreateInfo.addressModeW(samplerInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_REPEAT());
-            VkSamplerCreateInfo.mipLodBias(samplerInfo, 0.0f);
-            VkSamplerCreateInfo.anisotropyEnable(samplerInfo, 1);
-            VkSamplerCreateInfo.maxAnisotropy(samplerInfo, 16.0f);
+            VkSamplerCreateInfo.mipLodBias(samplerInfo, mipLodBias);
+            VkSamplerCreateInfo.anisotropyEnable(samplerInfo, anisoEnable);
+            VkSamplerCreateInfo.maxAnisotropy(samplerInfo, (float) anisotropy);
             VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
             VkSamplerCreateInfo.compareOp(samplerInfo, 0);
             VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
@@ -884,7 +1012,42 @@ public final class VulkanPbrMaterialManager {
             MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);
             int res = Vulkan.vkCreateSampler(device, samplerInfo, vkAlloc, pSampler);
             if (res == Vulkan.VK_SUCCESS()) {
-                this.pbrSampler = MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
+                return MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
+            }
+        }
+        return MemorySegment.NULL;
+    }
+
+    private void refreshSet1PbrSamplers() {
+        if (device.equals(MemorySegment.NULL) || set1DescriptorSet.equals(MemorySegment.NULL) || pbrSampler.equals(MemorySegment.NULL)) {
+            return;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(5, arena);
+            MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(5, arena);
+            int writeCount = 0;
+            for (int b = 0; b < 5; b++) {
+                if (pbrImageViews[b] == null || pbrImageViews[b].equals(MemorySegment.NULL)) continue;
+                MemorySegment imgInfoSlice = VkDescriptorImageInfo.asSlice(imageInfos, writeCount);
+                VkDescriptorImageInfo.sampler(imgInfoSlice, this.pbrSampler);
+                VkDescriptorImageInfo.imageView(imgInfoSlice, pbrImageViews[b]);
+                VkDescriptorImageInfo.imageLayout(imgInfoSlice, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+                MemorySegment writeSlice = VkWriteDescriptorSet.asSlice(writes, writeCount);
+                VkWriteDescriptorSet.sType(writeSlice, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeSlice, b);
+                VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
+                VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
+                VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                VkWriteDescriptorSet.pImageInfo(writeSlice, imgInfoSlice);
+                VkWriteDescriptorSet.pBufferInfo(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
+                writeCount++;
+            }
+            if (writeCount > 0) {
+                Vulkan.vkUpdateDescriptorSets(device, writeCount, writes, 0, MemorySegment.NULL);
             }
         }
     }

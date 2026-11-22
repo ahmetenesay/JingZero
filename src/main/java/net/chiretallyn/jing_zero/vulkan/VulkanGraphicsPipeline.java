@@ -4,7 +4,6 @@ import net.chiretallyn.vulkan.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import java.io.InputStream;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
@@ -79,9 +78,12 @@ public final class VulkanGraphicsPipeline {
             // 2. Create VkPipelineLayout (96 bytes push constant: mat4 + vec4 colorMod + int hasTex + int mode + float time + float cutout)
             createPipelineLayout(arena, vkAlloc);
 
-            // 3. Load shader modules and build default pipeline variant
-            byte[] vertBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_vert.spv");
-            byte[] fragBytes = loadResourceBytes("/assets/jing_zero/shaders/basic_ui_frag.spv");
+            // 3. Load shader modules (supporting precompiled .spv or runtime libshaderc JIT)
+            boolean preferJit = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType == 1;
+            byte[] vertBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
+                    "/assets/jing_zero/shaders/basic_ui_vert.spv", preferJit);
+            byte[] fragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
+                    "/assets/jing_zero/shaders/basic_ui_frag.spv", preferJit);
             this.vertModule = createShaderModule(device, vertBytes, arena, vkAlloc);
             this.fragModule = createShaderModule(device, fragBytes, arena, vkAlloc);
 
@@ -584,17 +586,6 @@ public final class VulkanGraphicsPipeline {
             throw new IllegalStateException("vkCreateShaderModule failed: " + res);
         }
         return MemorySegment.ofAddress(pMod.get(ValueLayout.JAVA_LONG, 0));
-    }
-
-    private byte[] loadResourceBytes(String path) {
-        try (InputStream is = getClass().getResourceAsStream(path)) {
-            if (is == null) {
-                throw new IllegalStateException("Shader resource not found: " + path);
-            }
-            return is.readAllBytes();
-        } catch (Exception e) {
-            throw new RuntimeException("Failed reading shader resource: " + path, e);
-        }
     }
 
     public boolean isInitialized() { return initialized; }

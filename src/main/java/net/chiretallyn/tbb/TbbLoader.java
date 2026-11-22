@@ -11,8 +11,8 @@ import java.nio.file.Path;
 public final class TbbLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("tbb")
-            .primary("windows-x64", "libtbb_java_bridge.dll", "tbb12.dll", "tbb.dll")
-            .primary("windows-arm64", "libtbb_java_bridge.dll", "tbb12.dll", "tbb.dll")
+            .primary("windows-x64", "libtbb_java_bridge.dll", "tbb12.dll", "tbb.dll", "tbbmalloc.dll")
+            .primary("windows-arm64", "libtbb_java_bridge.dll", "tbb12.dll", "tbb.dll", "tbbmalloc.dll")
             .primary("linux-x64", "libtbb_java_bridge.so", "libtbb.so.12", "libtbb.so")
             .primary("linux-arm64", "libtbb_java_bridge.so", "libtbb.so.12", "libtbb.so")
             .primary("macos-x64", "libtbb_java_bridge.dylib", "libtbb.12.dylib", "libtbb.dylib")

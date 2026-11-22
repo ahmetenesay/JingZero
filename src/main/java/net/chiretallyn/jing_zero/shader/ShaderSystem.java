@@ -59,6 +59,107 @@ public final class ShaderSystem {
     private final Matrix4f worldProjectionMatrix = new Matrix4f();
     private final org.joml.Matrix3f worldInvViewRot = new org.joml.Matrix3f();
 
+    // Live Video Settings & Hybrid Compute Profile (driven by JZVideoConfig)
+    private volatile int cfgMaxBounces = 3;
+    private volatile int cfgSamplesPerPixel = 1;
+    private volatile boolean cfgEnableGI = true;
+    private volatile boolean cfgEnableShadows = true;
+    private volatile float cfgExposure = 1.0f;
+    private volatile float cfgAmbientLevel = 0.28f;
+    private volatile float cfgFogDensity = 0.001f;
+    private volatile boolean cfgGpuDenoiser = true;
+    private volatile int cfgRayTracingDevice = 0;   // 0=GPU, 1=Hybrid, 2=CPU
+    private volatile int cfgVolumetricDevice = 0;   // 0=GPU, 1=Hybrid, 2=CPU
+    private volatile int cfgComputeMathDevice = 0;  // 0=Auto Hybrid, 1=CPU, 2=GPU
+
+    // Live AA / RGSS / Filtering / POM / Water / Post-Composite Settings
+    private volatile boolean cfgTaaEnabled = true;
+    private volatile boolean cfgFxaaEnabled = false;
+    private volatile boolean cfgHyperAaEnabled = true;
+    private volatile int cfgRgssMode = 0;            // 0=1x, 1=2x, 2=4x
+    private volatile boolean cfgPomEnabled = true;
+    private volatile boolean cfgWaterRealistic = true;
+    private volatile int cfgShadowSoftness = 1;      // 0=Sharp, 1=Soft 0.5deg, 2=UltraSoft 1.5deg
+    private volatile int cfgTexFilterMode = 2;       // 0=Nearest, 1=Bilinear, 2=Trilinear
+    private volatile float cfgMipLodBias = 0.0f;     // -1.0 .. +1.0
+    private volatile float cfgAoStrength = 1.0f;     // 0.0 .. 1.5
+    private volatile float cfgRcasSharpness = 0.25f; // 0.0 .. 1.0
+    private volatile float cfgVignetteStrength = 0.03f; // 0.0 .. 0.6
+    private volatile float cfgBloomIntensity = 1.0f; // 0.0 .. 1.5
+    private volatile float cfgContrast = 1.0f;       // 0.75 .. 1.35
+
+    public void applyVideoConfig(
+            int maxBounces,
+            int samplesPerPixel,
+            boolean enableGI,
+            boolean enableShadows,
+            float exposure,
+            float ambientLevel,
+            float fogDensity,
+            boolean gpuDenoiser,
+            int rayTracingDevice,
+            int volumetricDevice,
+            int computeMathDevice) {
+        int newBounces = Math.max(1, Math.min(4, maxBounces));
+        boolean denoiserChanged = (this.cfgGpuDenoiser != gpuDenoiser);
+        this.cfgMaxBounces = newBounces;
+        this.cfgSamplesPerPixel = Math.max(1, Math.min(4, samplesPerPixel));
+        this.cfgEnableGI = enableGI;
+        this.cfgEnableShadows = enableShadows;
+        this.cfgExposure = Math.max(0.2f, Math.min(3.0f, exposure));
+        this.cfgAmbientLevel = Math.max(0.05f, Math.min(1.0f, ambientLevel));
+        this.cfgFogDensity = Math.max(0.0001f, Math.min(0.02f, fogDensity));
+        this.cfgGpuDenoiser = gpuDenoiser;
+        this.cfgRayTracingDevice = rayTracingDevice;
+        this.cfgVolumetricDevice = volumetricDevice;
+        this.cfgComputeMathDevice = computeMathDevice;
+        if (denoiserChanged) {
+            this.historyNeedsSeed = true;
+        }
+    }
+
+    public void applyFilterAndPostConfig(
+            boolean taaEnabled,
+            boolean fxaaEnabled,
+            boolean hyperAaEnabled,
+            int rgssMode,
+            boolean pomEnabled,
+            boolean waterRealistic,
+            int shadowSoftness,
+            int texFilterMode,
+            float mipLodBias,
+            float aoStrength,
+            float rcasSharpness,
+            float vignetteStrength,
+            float bloomIntensity,
+            float contrast) {
+        this.cfgTaaEnabled = taaEnabled;
+        this.cfgFxaaEnabled = fxaaEnabled;
+        this.cfgHyperAaEnabled = hyperAaEnabled;
+        this.cfgRgssMode = Math.max(0, Math.min(2, rgssMode));
+        this.cfgPomEnabled = pomEnabled;
+        this.cfgWaterRealistic = waterRealistic;
+        this.cfgShadowSoftness = Math.max(0, Math.min(2, shadowSoftness));
+        this.cfgTexFilterMode = Math.max(0, Math.min(2, texFilterMode));
+        this.cfgMipLodBias = Math.max(-1.0f, Math.min(1.0f, mipLodBias));
+        this.cfgAoStrength = Math.max(0.0f, Math.min(1.5f, aoStrength));
+        this.cfgRcasSharpness = Math.max(0.0f, Math.min(1.0f, rcasSharpness));
+        this.cfgVignetteStrength = Math.max(0.0f, Math.min(0.6f, vignetteStrength));
+        this.cfgBloomIntensity = Math.max(0.0f, Math.min(1.5f, bloomIntensity));
+        this.cfgContrast = Math.max(0.75f, Math.min(1.35f, contrast));
+    }
+
+    public float getCompositeRcasSharpness() { return cfgRcasSharpness; }
+    public float getCompositeVignetteStrength() { return cfgVignetteStrength; }
+    public float getCompositeBloomIntensity() { return cfgBloomIntensity; }
+    public boolean isCompositeFxaaEnabled() { return cfgFxaaEnabled; }
+    public float getCompositeAaPostMode() { return cfgHyperAaEnabled ? 2.0f : (cfgFxaaEnabled ? 1.0f : 0.0f); }
+    public float getCompositeContrast() { return cfgContrast; }
+
+    public int getActiveRayTracingDevice() { return cfgRayTracingDevice; }
+    public int getActiveVolumetricDevice() { return cfgVolumetricDevice; }
+    public int getActiveComputeMathDevice() { return cfgComputeMathDevice; }
+
     private MemorySegment device = MemorySegment.NULL;
     private int width = 1;
     private int height = 1;
@@ -142,6 +243,7 @@ public final class ShaderSystem {
             }
 
             initialized = true;
+            net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().applyToEngine();
             NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
                     "Vulkan 1.4 HWRT Shader System & KTX2 Skyboxes armed (RT=" + rtReady + ").");
         } catch (Throwable t) {
@@ -836,14 +938,14 @@ public final class ShaderSystem {
         VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1000165000, rtPipelineLayout.address(), 0, 2, pSets.address(), 0, 0L);
 
         MemorySegment pc = arena.allocate(32);
-        pc.set(ValueLayout.JAVA_INT, 0, 3);       // maxBounces
-        pc.set(ValueLayout.JAVA_INT, 4, 1);       // samplesPerPixel
-        pc.set(ValueLayout.JAVA_FLOAT, 8, 0.05f); // rayMinDist
-        pc.set(ValueLayout.JAVA_FLOAT, 12, 512.0f); // rayMaxDist
-        pc.set(ValueLayout.JAVA_INT, 16, 1);      // enableGI
-        pc.set(ValueLayout.JAVA_INT, 20, 1);      // enableShadows
-        pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f); // roughnessThreshold
-        pc.set(ValueLayout.JAVA_FLOAT, 28, 1.0f); // exposure
+        pc.set(ValueLayout.JAVA_INT, 0, cfgMaxBounces);        // maxBounces
+        pc.set(ValueLayout.JAVA_INT, 4, cfgSamplesPerPixel);   // samplesPerPixel
+        pc.set(ValueLayout.JAVA_FLOAT, 8, 0.05f);              // rayMinDist
+        pc.set(ValueLayout.JAVA_FLOAT, 12, 512.0f);            // rayMaxDist
+        pc.set(ValueLayout.JAVA_INT, 16, cfgEnableGI ? 1 : 0); // enableGI
+        pc.set(ValueLayout.JAVA_INT, 20, cfgEnableShadows ? 1 : 0); // enableShadows
+        pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f);              // roughnessThreshold
+        pc.set(ValueLayout.JAVA_FLOAT, 28, cfgExposure);       // exposure
         VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
 
         // 6. Trace Primary Rays
@@ -871,7 +973,7 @@ public final class ShaderSystem {
                 0, 1, memBarrier.address(), 0, 0L, 0, 0L);
 
         // 8. Dispatch 5-Pass Ping-Pong A-SVGF 2.0 Denoiser (Pass 0=Temporal/Firefly, Passes 1..4=A-Trous 1,2,4,8)
-        if (!denoiserPipeline.equals(MemorySegment.NULL)) {
+        if (!denoiserPipeline.equals(MemorySegment.NULL) && cfgGpuDenoiser) {
             if (historyNeedsSeed) {
                 transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
                         Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 0x1000 /* TRANSFER */, 1, arena);
@@ -938,6 +1040,7 @@ public final class ShaderSystem {
             // Final pass landed in imgDenoised (GENERAL) -> transition to SHADER_READ_ONLY for VulkanDrawBridge composite
             transitionImage(cmd, imgDenoised.image(), 1, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
+            VulkanTextureManager.getInstance().bindRtCompositeView(imgDenoised.imageView(), skySampler);
         } else {
             transitionImage(cmd, imgRadiance.image(), 1, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20,
                     Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
@@ -1042,9 +1145,21 @@ public final class ShaderSystem {
         prevViewProj.get(mat); for (float v : mat) bb.putFloat(v);
         bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat(time);
         bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
-        bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(0.001f);
-        bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(0.28f);
-        bb.putInt(width).putInt(height).putInt(frameCounter++).putInt((moonPhase << 1) | 1);
+        bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(cfgFogDensity);
+        bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(cfgAmbientLevel);
+        int flags = (moonPhase << 1) | 1;
+        if (cfgTaaEnabled) flags |= (1 << 4);
+        flags |= ((cfgRgssMode & 3) << 5);
+        if (cfgPomEnabled) flags |= (1 << 7);
+        if (cfgWaterRealistic) flags |= (1 << 8);
+        flags |= ((cfgShadowSoftness & 3) << 9);
+        flags |= ((cfgTexFilterMode & 3) << 11);
+        int mipIdx = Math.max(0, Math.min(8, Math.round((cfgMipLodBias + 1.0f) * 4.0f)));
+        flags |= (mipIdx << 14);
+        int aoIdx = Math.max(0, Math.min(15, Math.round(cfgAoStrength * 10.0f)));
+        flags |= (aoIdx << 18);
+        if (cfgHyperAaEnabled) flags |= (1 << 22);
+        bb.putInt(width).putInt(height).putInt(frameCounter++).putInt(flags);
 
         VulkanFastCmd.unmapMemory(device.address(), cameraUboCarriers[slot].memory().address());
         prevViewProj.set(curViewProj);
@@ -1154,9 +1269,9 @@ public final class ShaderSystem {
 
     public MemorySegment loadShaderModule(MemorySegment device, String resourcePath) {
         return loadedShaderModules.computeIfAbsent(resourcePath, path -> {
-            try (InputStream in = getClass().getResourceAsStream(path)) {
-                if (in == null) throw new IllegalArgumentException("SPIR-V shader resource not found: " + path);
-                byte[] bytes = in.readAllBytes();
+            try {
+                boolean preferJit = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType == 1;
+                byte[] bytes = ShadercCompiler.loadOrCompileSpv(path, preferJit);
                 int alignedSize = (bytes.length + 3) & ~3;
                 try (Arena tempArena = Arena.ofConfined()) {
                     MemorySegment codeSeg = tempArena.allocate(alignedSize);

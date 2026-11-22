@@ -7,14 +7,150 @@ layout(set = 0, binding = 0) uniform sampler2D uTexture;
 
 layout(push_constant) uniform PushConstants {
     mat4 mvp;
-    vec4 colorModulator;
+    vec4 colorModulator; // For shaderMode==3: r=rcasSharpness, g=vignetteStrength, b=bloomIntensity, a=fxaaEnabled
     int hasTexture;
-    int shaderMode; // 0 = Standard, 1 = Sun Celestial + Rays, 2 = Moon Celestial + Halo
+    int shaderMode; // 0 = Standard, 1 = Sun Celestial + Rays, 2 = Moon Celestial + Halo, 3 = HDR RT Composite
     float timeSec;
-    float alphaCutout;
+    float alphaCutout; // For shaderMode==3: contrast multiplier (default 1.0)
 } push;
 
 layout(location = 0) out vec4 outColor;
+
+vec3 safeHdrTex(vec2 uv) {
+    vec3 c = texture(uTexture, uv).rgb;
+    if (any(isnan(c)) || any(isinf(c))) {
+        return vec3(0.0);
+    }
+    return max(c, vec3(0.0));
+}
+
+float hdrPerceptualLuma(vec3 c) {
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    return l / (1.0 + l);
+}
+
+// 1-Pass Luma-Guided FXAA OR JZ-HyperAA (RSSAA + SOSAA + NSSAA + VASAA + FOVAA) inside HDR composite buffer
+vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPostMode) {
+    vec3 rgbM = safeHdrTex(uv);
+    if (aaPostMode < 0.5) {
+        return rgbM;
+    }
+
+    if (aaPostMode >= 1.5) {
+        // JZ-HyperAA Screen-Space Stack: FOVAA + SOSAA + RSSAA + NSSAA (Negative Inversion Sampling) + VASAA
+        vec2  ndcPos    = uv * 2.0 - 1.0;
+        float radNorm   = clamp(length(ndcPos) * 0.70710678, 0.0, 1.0);
+        float fovMask   = mix(1.0, 0.45, radNorm * radNorm);
+
+        // SOSAA: Spatial Orthographic axis-aligned cardinal samples
+        vec3 rgbN = safeHdrTex(clamp(uv + vec2(0.0, -texel.y), uvMin, uvMax));
+        vec3 rgbS = safeHdrTex(clamp(uv + vec2(0.0,  texel.y), uvMin, uvMax));
+        vec3 rgbW = safeHdrTex(clamp(uv + vec2(-texel.x, 0.0), uvMin, uvMax));
+        vec3 rgbE = safeHdrTex(clamp(uv + vec2( texel.x, 0.0), uvMin, uvMax));
+
+        // RSSAA: Radial Shift Sampling inward & outward from fovea center
+        vec2 radDir   = normalize(ndcPos + vec2(1e-4, -1e-4));
+        vec2 radStep  = radDir * texel * mix(0.65, 1.05, radNorm);
+        vec3 rgbRadIn = safeHdrTex(clamp(uv - radStep, uvMin, uvMax));
+        vec3 rgbRadOt = safeHdrTex(clamp(uv + radStep, uvMin, uvMax));
+
+        // NSSAA: Negative Screen-Space Color Inversion Contrast Sampling (catches crisp HDR shimmering seams)
+        float invM     = 1.0 - hdrPerceptualLuma(rgbM);
+        float invN     = 1.0 - hdrPerceptualLuma(rgbN);
+        float invS     = 1.0 - hdrPerceptualLuma(rgbS);
+        float invW     = 1.0 - hdrPerceptualLuma(rgbW);
+        float invE     = 1.0 - hdrPerceptualLuma(rgbE);
+        float invRIn   = 1.0 - hdrPerceptualLuma(rgbRadIn);
+        float invROt   = 1.0 - hdrPerceptualLuma(rgbRadOt);
+
+        float gradH = abs(invE - invW);
+        float gradV = abs(invS - invN);
+        float gradR = abs(invROt - invRIn);
+        float nssaaContrast = max(max(gradH, gradV), gradR);
+        float spikeM = abs(0.25 * (invN + invS + invW + invE) - invM);
+        float nssaaEnergy = max(nssaaContrast, spikeM * 1.4);
+
+        if (nssaaEnergy < 0.032) {
+            return rgbM;
+        }
+
+        // VASAA: Angular tangent weighting — smooth strictly along the edge contour, never across it
+        float wHorizLine = exp(-gradH * 6.0);
+        float wVertLine  = exp(-gradV * 6.0);
+        float wRadLine   = exp(-gradR * 6.0);
+        float wNormSum   = max(wHorizLine + wVertLine + wRadLine, 1e-4);
+
+        vec3 sosaaHoriz = 0.5 * (rgbW + rgbE);
+        vec3 sosaaVert  = 0.5 * (rgbN + rgbS);
+        vec3 rssaaPair  = 0.5 * (rgbRadIn + rgbRadOt);
+        vec3 hyperTarget = (sosaaHoriz * wHorizLine + sosaaVert * wVertLine + rssaaPair * wRadLine) / wNormSum;
+
+        // Clamp residual safely into neighbor bounds & scale by FOVAA + NSSAA energy
+        vec3 localMin = min(rgbM, min(min(rgbN, rgbS), min(rgbW, rgbE)));
+        vec3 localMax = max(rgbM, max(max(rgbN, rgbS), max(rgbW, rgbE)));
+        hyperTarget   = clamp(hyperTarget, localMin, localMax);
+        float blendW  = clamp((nssaaEnergy - 0.032) * 1.75 * fovMask, 0.0, 0.65);
+        return mix(rgbM, hyperTarget, blendW);
+    }
+
+    vec3 rgbNW = safeHdrTex(clamp(uv + vec2(-0.75, -0.75) * texel, uvMin, uvMax));
+    vec3 rgbNE = safeHdrTex(clamp(uv + vec2( 0.75, -0.75) * texel, uvMin, uvMax));
+    vec3 rgbSW = safeHdrTex(clamp(uv + vec2(-0.75,  0.75) * texel, uvMin, uvMax));
+    vec3 rgbSE = safeHdrTex(clamp(uv + vec2( 0.75,  0.75) * texel, uvMin, uvMax));
+
+    float lumaNW = hdrPerceptualLuma(rgbNW);
+    float lumaNE = hdrPerceptualLuma(rgbNE);
+    float lumaSW = hdrPerceptualLuma(rgbSW);
+    float lumaSE = hdrPerceptualLuma(rgbSE);
+    float lumaM  = hdrPerceptualLuma(rgbM);
+
+    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    float lumaRange = lumaMax - lumaMin;
+    if (lumaRange < max(0.0312, lumaMax * 0.125)) {
+        return rgbM;
+    }
+
+    vec2 dir;
+    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+
+    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 1.0 / 128.0);
+    float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+    dir = clamp(dir * rcpDirMin, vec2(-6.0), vec2(6.0)) * texel;
+
+    vec3 rgbA = 0.5 * (
+        safeHdrTex(clamp(uv + dir * (1.0 / 3.0 - 0.5), uvMin, uvMax)) +
+        safeHdrTex(clamp(uv + dir * (2.0 / 3.0 - 0.5), uvMin, uvMax))
+    );
+    vec3 rgbB = rgbA * 0.5 + 0.25 * (
+        safeHdrTex(clamp(uv + dir * -0.5, uvMin, uvMax)) +
+        safeHdrTex(clamp(uv + dir *  0.5, uvMin, uvMax))
+    );
+    float lumaB = hdrPerceptualLuma(rgbB);
+    return (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+}
+
+// Soft highlight shoulder + Stephen Hill fitted ACES AP1 RRT+ODT
+vec3 tonemapHdrToAces(vec3 hdr) {
+    float hdrLum = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
+    if (hdrLum > 1.8) {
+        float softLum = 1.8 + (hdrLum - 1.8) / (1.0 + 0.35 * (hdrLum - 1.8));
+        hdr *= (softLum / hdrLum);
+    }
+    const mat3 ACESInputMat = mat3(
+        0.59719, 0.07600, 0.02840,
+        0.35458, 0.90834, 0.13383,
+        0.04823, 0.01566, 0.83777
+    );
+    const mat3 ACESOutputMat = mat3(
+         1.60475, -0.10208, -0.00327,
+        -0.53108,  1.10813, -0.07276,
+        -0.07367, -0.00605,  1.07602
+    );
+    vec3 v = ACESInputMat * hdr;
+    return clamp(ACESOutputMat * ((v * (v + 0.032)) / (v * (0.983729 * v + 0.4329510) + 0.16)), 0.0, 1.0);
+}
 
 void main() {
     vec4 texColor = vec4(1.0);
@@ -118,10 +254,67 @@ void main() {
     }
 
     if (push.shaderMode == 3) {
-        // HDR Ray-Traced & Denoised Radiance -> Exposure + ACES Filmic Tone Mapping + Linear-to-sRGB
-        vec3 hdr = max(texColor.rgb, vec3(0.0)) * 0.72;
-        vec3 aces = (hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14);
-        vec3 srgb = pow(clamp(aces, 0.0, 1.0), vec3(1.0 / 2.2));
+        // HDR Ray-Traced & Denoised Radiance -> Optional Luma FXAA + Bloom Veil + ACES AP1 + RCAS Sharpening + Contrast/Vignette + IEC sRGB
+        vec2 texSize = vec2(max(textureSize(uTexture, 0), ivec2(1)));
+        vec2 texel   = 1.0 / texSize;
+        vec2 uvMin   = texel * 0.5;
+        vec2 uvMax   = 1.0 - uvMin;
+        vec2 safeUv  = clamp(fragUV, uvMin, uvMax);
+
+        vec3 rawHdr = sampleHdrWithPostAA(safeUv, texel, uvMin, uvMax, push.colorModulator.a);
+
+        // Configurable HDR optical highlight veil / bloom intensity
+        float bloomScale = clamp(push.colorModulator.b, 0.0, 2.0);
+        vec3 hdr = rawHdr;
+        if (bloomScale > 0.001) {
+            vec2 d1 = texel * vec2( 2.2,  1.2);
+            vec2 d2 = texel * vec2(-1.2,  2.2);
+            vec3 tapA = safeHdrTex(clamp(safeUv + d1, uvMin, uvMax));
+            vec3 tapB = safeHdrTex(clamp(safeUv - d1, uvMin, uvMax));
+            vec3 tapC = safeHdrTex(clamp(safeUv + d2, uvMin, uvMax));
+            vec3 tapD = safeHdrTex(clamp(safeUv - d2, uvMin, uvMax));
+            vec3 avgHalo = 0.25 * (tapA + tapB + tapC + tapD);
+            float haloLum = dot(avgHalo, vec3(0.2126, 0.7152, 0.0722));
+            vec3 highlightGlow = avgHalo * (max(0.0, haloLum - 1.35) / max(haloLum, 1e-4));
+            hdr += highlightGlow * (0.045 * bloomScale);
+        }
+        hdr *= 1.10;
+
+        vec3 aces = tonemapHdrToAces(hdr);
+
+        // Real 5-Tap AMD RCAS-style Contrast-Adaptive Sharpening
+        float sharpness = clamp(push.colorModulator.r, 0.0, 1.0);
+        if (sharpness > 0.01) {
+            vec3 nN = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0, -texel.y), uvMin, uvMax)) * 1.10);
+            vec3 nS = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(0.0,  texel.y), uvMin, uvMax)) * 1.10);
+            vec3 nW = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2(-texel.x, 0.0), uvMin, uvMax)) * 1.10);
+            vec3 nE = tonemapHdrToAces(safeHdrTex(clamp(safeUv + vec2( texel.x, 0.0), uvMin, uvMax)) * 1.10);
+            vec3 mn = min(aces, min(min(nN, nS), min(nW, nE)));
+            vec3 mx = max(aces, max(max(nN, nS), max(nW, nE)));
+            vec3 hitMin = min(mn, 1.0 - mx);
+            float lobe  = -1.0 / mix(9.0, 5.0, sharpness);
+            float lumC  = dot(hitMin, vec3(0.2126, 0.7152, 0.0722));
+            float mxLum = max(dot(mx, vec3(0.2126, 0.7152, 0.0722)), 1e-4);
+            float w     = clamp(lumC / (4.0 * mxLum), 0.0, 1.0) * lobe;
+            vec3 sharpened = (aces + (nN + nS + nW + nE) * w) / max(1.0 + 4.0 * w, 1e-3);
+            aces = clamp(sharpened, mn * 0.90, min(vec3(1.0), mx * 1.08));
+        }
+
+        // Configurable Contrast + Optical Lens Vignette
+        float contrastCtrl = (push.alphaCutout > 0.05) ? clamp(push.alphaCutout, 0.65, 1.45) : 1.0;
+        aces = clamp((aces - 0.5) * contrastCtrl + 0.5, 0.0, 1.0);
+        aces = mix(aces, aces * aces * (3.0 - 2.0 * aces), 0.08);
+
+        float vigStrength = clamp(push.colorModulator.g, 0.0, 0.75);
+        if (vigStrength > 0.001) {
+            vec2 ndc = fragUV * 2.0 - 1.0;
+            aces *= max(0.0, 1.0 - vigStrength * dot(ndc, ndc));
+        }
+
+        // Exact IEC 61966-2-1 Linear-to-sRGB transfer function
+        vec3 srgbLow  = aces * 12.92;
+        vec3 srgbHigh = 1.055 * pow(max(aces, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+        vec3 srgb     = clamp(mix(srgbLow, srgbHigh, step(vec3(0.0031308), aces)), 0.0, 1.0);
         outColor = vec4(srgb, 1.0);
         return;
     }

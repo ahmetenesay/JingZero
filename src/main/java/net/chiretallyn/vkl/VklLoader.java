@@ -14,7 +14,8 @@ public final class VklLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("vkl")
             .primary("windows-x64", "openvkl.dll",
-                    "rkcommon.dll", "openvkl_module_cpu_device.dll", "openvkl_module_cpu_device_4.dll",
+                    "msvcp140.dll", "vcruntime140.dll", "rkcommon.dll",
+                    "openvkl_module_cpu_device.dll", "openvkl_module_cpu_device_4.dll",
                     "openvkl_module_cpu_device_8.dll", "openvkl_module_cpu_device_16.dll")
             .primary("linux-x64", "libopenvkl.so",
                     "librkcommon.so", "libopenvkl.so.2", "libopenvkl_module_cpu_device.so",

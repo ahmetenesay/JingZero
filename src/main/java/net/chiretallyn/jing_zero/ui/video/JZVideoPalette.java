@@ -50,7 +50,7 @@ public final class JZVideoPalette {
     public static final int PALETTE_504B40 = 0xFF504B40; // 80, 75, 64
     public static final int PALETTE_585349 = 0xFF585349; // 88, 83, 73
     public static final int PALETTE_696259 = 0xFF696259; // 105, 98, 89
-    public static final int PALETTE_7B7368 = 0xFF7B7368; // 122, 115, 104
+    public static final int PALETTE_7B7368 = 0xFF7B7368; // 123, 115, 104
     public static final int PALETTE_8D8477 = 0xFF8D8477; // 141, 132, 119
     public static final int PALETTE_3B3B3B = 0xFF3B3B3B; // 59, 59, 59
     public static final int PALETTE_241E1F = 0xFF241E1F; // 36, 30, 31

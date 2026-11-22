@@ -68,6 +68,7 @@ public final class VulkanContext {
     private boolean framebufferResized = false;
     private volatile boolean deviceLost = false;
     private boolean rayTracingEnabled = false;
+    private volatile boolean userRayTracingEnabled = true;
     private boolean timelineSemaphoreEnabled = false;
     private MemorySegment pfnVkCmdTraceRaysKHR = null;
 
@@ -229,15 +230,33 @@ public final class VulkanContext {
             }
             VkApplicationInfo.apiVersion(appInfo, targetApiVersion);
 
+            java.util.Set<String> availableExts = queryAvailableInstanceExtensions(arena);
             List<MemorySegment> extensions = new ArrayList<>();
-            extensions.add(Vulkan.VK_KHR_SURFACE_EXTENSION_NAME());
+            java.util.Set<String> addedExts = new java.util.HashSet<>();
 
-            String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-            if (os.contains("win")) {
-                extensions.add(Vulkan.VK_KHR_WIN32_SURFACE_EXTENSION_NAME());
+            addInstanceExtIfSupported("VK_KHR_surface", availableExts, addedExts, extensions, arena);
+            for (String glfwExt : VulkanWindowBridge.getRequiredGlfwInstanceExtensions()) {
+                addInstanceExtIfSupported(glfwExt, availableExts, addedExts, extensions, arena);
             }
 
-            MemorySegment pExtNames = arena.allocate(MemoryLayout.sequenceLayout(extensions.size(), Vulkan.C_POINTER));
+            String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+            int instanceFlags = 0;
+            if (os.contains("win")) {
+                addInstanceExtIfSupported("VK_KHR_win32_surface", availableExts, addedExts, extensions, arena);
+            } else if (os.contains("mac") || os.contains("darwin") || os.contains("osx")) {
+                if (!addInstanceExtIfSupported("VK_EXT_metal_surface", availableExts, addedExts, extensions, arena)) {
+                    addInstanceExtIfSupported("VK_MVK_macos_surface", availableExts, addedExts, extensions, arena);
+                }
+                if (addInstanceExtIfSupported("VK_KHR_portability_enumeration", availableExts, addedExts, extensions, arena)) {
+                    instanceFlags |= Vulkan.VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR();
+                }
+            } else {
+                addInstanceExtIfSupported("VK_KHR_xlib_surface", availableExts, addedExts, extensions, arena);
+                addInstanceExtIfSupported("VK_KHR_xcb_surface", availableExts, addedExts, extensions, arena);
+                addInstanceExtIfSupported("VK_KHR_wayland_surface", availableExts, addedExts, extensions, arena);
+            }
+
+            MemorySegment pExtNames = arena.allocate(MemoryLayout.sequenceLayout(Math.max(1, extensions.size()), Vulkan.C_POINTER));
             for (int i = 0; i < extensions.size(); i++) {
                 pExtNames.setAtIndex(Vulkan.C_POINTER, i, extensions.get(i));
             }
@@ -245,7 +264,7 @@ public final class VulkanContext {
             MemorySegment instInfo = VkInstanceCreateInfo.allocate(arena);
             VkInstanceCreateInfo.sType(instInfo, Vulkan.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO());
             VkInstanceCreateInfo.pNext(instInfo, MemorySegment.NULL);
-            VkInstanceCreateInfo.flags(instInfo, 0);
+            VkInstanceCreateInfo.flags(instInfo, instanceFlags);
             VkInstanceCreateInfo.pApplicationInfo(instInfo, appInfo);
             VkInstanceCreateInfo.enabledLayerCount(instInfo, 0);
             VkInstanceCreateInfo.ppEnabledLayerNames(instInfo, MemorySegment.NULL);
@@ -261,6 +280,45 @@ public final class VulkanContext {
             this.instance = MemorySegment.ofAddress(pInstance.get(ValueLayout.JAVA_LONG, 0));
             LOGGER.info("[VulkanContext] VkInstance created: 0x{}", Long.toHexString(this.instance.address()));
         }
+    }
+
+    private static java.util.Set<String> queryAvailableInstanceExtensions(Arena arena) {
+        java.util.Set<String> result = new java.util.HashSet<>();
+        try {
+            MemorySegment pCount = arena.allocate(Vulkan.C_INT);
+            if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
+                int count = pCount.get(ValueLayout.JAVA_INT, 0);
+                if (count > 0) {
+                    MemorySegment props = VkExtensionProperties.allocateArray(count, arena);
+                    if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, props) == Vulkan.VK_SUCCESS()) {
+                        for (int i = 0; i < count; i++) {
+                            MemorySegment slice = VkExtensionProperties.asSlice(props, i);
+                            result.add(VkExtensionProperties.extensionName(slice).getString(0));
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanContext] Instance extension enumeration notice: {}", t.getMessage());
+        }
+        return result;
+    }
+
+    private static boolean addInstanceExtIfSupported(
+            String extName,
+            java.util.Set<String> available,
+            java.util.Set<String> added,
+            List<MemorySegment> outList,
+            Arena arena) {
+        if (extName == null || extName.isEmpty() || added.contains(extName)) {
+            return false;
+        }
+        if (!available.isEmpty() && !available.contains(extName)) {
+            return false;
+        }
+        added.add(extName);
+        outList.add(arena.allocateFrom(extName));
+        return true;
     }
 
     private void createLogicalDevice() {
@@ -321,6 +379,9 @@ public final class VulkanContext {
 
             List<MemorySegment> extNames = new ArrayList<>();
             extNames.add(Vulkan.VK_KHR_SWAPCHAIN_EXTENSION_NAME());
+            if (supportedExts.contains("VK_KHR_portability_subset")) {
+                extNames.add(arena.allocateFrom("VK_KHR_portability_subset"));
+            }
             if (hasRT) {
                 extNames.add(Vulkan.VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME());
                 extNames.add(Vulkan.VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME());
@@ -748,7 +809,7 @@ public final class VulkanContext {
 
     private void dispatchRayTracingAndDenoiser(MemorySegment cmd, int imageIndex, Arena arena) {
         try {
-            if (!rayTracingEnabled) return;
+            if (!rayTracingEnabled || !userRayTracingEnabled) return;
             VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
             ShaderSystem shaderSys = ShaderSystem.getInstance();
             if (tlas != null && shaderSys.isRtReady()) {
@@ -922,6 +983,7 @@ public final class VulkanContext {
 
         VulkanDrawBridge.getInstance().destroyBuffers();
         ShaderSystem.getInstance().destroy(device);
+        net.chiretallyn.jing_zero.shader.ShadercCompiler.shutdown();
         VulkanGraphicsPipeline.getInstance().destroy();
         net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
         Vulkan2DRenderer.getInstance().destroyBuffer();
@@ -1239,7 +1301,10 @@ public final class VulkanContext {
     }
 
     public boolean isInitialized() { return initialized; }
-    public boolean isRayTracingEnabled() { return rayTracingEnabled; }
+    public boolean isRayTracingEnabled() { return rayTracingEnabled && userRayTracingEnabled; }
+    public boolean isHardwareRayTracingSupported() { return rayTracingEnabled; }
+    public void setUserRayTracingEnabled(boolean enabled) { this.userRayTracingEnabled = enabled; }
+    public boolean isUserRayTracingEnabled() { return userRayTracingEnabled; }
     public long getWindowHandle() { return windowHandle; }
     public int getWindowWidth() { return windowWidth; }
     public int getWindowHeight() { return windowHeight; }

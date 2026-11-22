@@ -183,10 +183,16 @@ public final class NativeAPIEventHandler {
         String description = "Unknown GLFW error";
         if (descriptionPtr != 0L) {
             try {
-                description = MemorySegment.ofAddress(descriptionPtr).getString(0, StandardCharsets.UTF_8);
+                description = MemorySegment.ofAddress(descriptionPtr).reinterpret(512).getString(0, StandardCharsets.UTF_8);
             } catch (Throwable t) {
                 description = "Failed reading error at 0x" + Long.toHexString(descriptionPtr);
             }
+        }
+
+        // Under bare-metal Vulkan (GLFW_NO_API), legacy OpenGL context checks trigger benign GLFW_NO_CURRENT_CONTEXT (0x10002)
+        if (errorCode == 0x10002 && net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized()) {
+            LOGGER.debug("[Vulkan 1.4] Suppressed benign GLFW_NO_CURRENT_CONTEXT (0x10002): {}", description);
+            return;
         }
 
         log(NativeAPI.VULKAN, LogLevel.ERROR, "GLFW Subsystem Error [0x" + Integer.toHexString(errorCode) + "]: " + description);

@@ -164,13 +164,24 @@ struct CameraData {
     vec4 sunDirection; // xyz = normalized sun dir, w = sun intensity
     vec4 skyZenith;    // rgb = sky color, w = fog density
     vec4 skyHorizon;   // rgb = horizon color, w = ambient light
-    uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0 = hdr, bits[3:1] = moonPhase 0..7)
+    uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=jzHyperAa)
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
 layout(binding = 1, set = 0) uniform CameraUBO {
     CameraData camera;
 };
+
+// Live Video Setting Flag Helpers packed in camera.screenDim.w
+bool  isTaaEnabled()     { return (camera.screenDim.w & (1u << 4)) != 0u; }
+uint  getRgssMode()      { return (camera.screenDim.w >> 5u) & 3u; }  // 0=1x, 1=2x, 2=4x
+bool  isPomEnabled()     { return (camera.screenDim.w & (1u << 7)) != 0u; }
+bool  isWaterRealistic() { return (camera.screenDim.w & (1u << 8)) != 0u; }
+uint  getShadowSoftness(){ return (camera.screenDim.w >> 9u) & 3u; }  // 0=Sharp, 1=Soft, 2=UltraSoft
+uint  getTexFilterMode() { return (camera.screenDim.w >> 11u) & 3u; } // 0=Nearest, 1=Bilinear, 2=Trilinear
+float getMipLodBias()    { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
+float getAoStrength()    { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
+bool  isHyperAaEnabled() { return (camera.screenDim.w & (1u << 22)) != 0u; }
 
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;
@@ -239,11 +250,278 @@ struct HitPayload {
     float ao;               // Sampled PBR ambient occlusion [0, 1]
     uint rngSeed;           // Propagated PCG seed for jittered NEE soft shadows
     uint bounceIndex;       // 0 = primary ray, 1+ = indirect bounces
+    float skyLight;         // Minecraft UV2 skylight [0, 1] for cave-gated aerial fog & caustics
+    float sunVisibility;    // Direct solar shadow visibility [0, 1] for shadow-gated caustics
+    uint transKind;         // 0 = opaque, 1 = entering water, 2 = glass/ice, 3 = exiting water from below
+    float hitAlpha;         // Surface diffuse alpha [0, 1]
+    vec3 waterColor;        // Linear biome water tint for Beer-Lambert underwater absorption
 };
 
 struct ShadowPayload {
     float visibility;       // 1.0 = fully lit, 0.0 = fully occluded, (0..1) = partial translucent shadow
     vec3  shadowColorTint;  // Colored caustic shadow tint from stained glass panes
 };
+
+// -----------------------------------------------------------------------------
+// Shared HDR Skybox Panorama & Image-Based Lighting (IBL) Helpers
+// -----------------------------------------------------------------------------
+
+// Maps 3D normalized ray direction to 2D equirectangular UV [0, 1]
+vec2 dirToEquirectangularUV(vec3 dir) {
+    float phi = atan(dir.z, dir.x); // [-PI, PI]
+    float theta = asin(clamp(dir.y, -1.0, 1.0)); // [-PI/2, PI/2]
+    float u = phi / (2.0 * PI) + 0.5;
+    float v = 0.5 - theta / PI;
+    return vec2(u, v);
+}
+
+// Samples equirectangular HDR KTX2 panorama with explicit textureLod() so atan(dir.z, dir.x)
+// never triggers screen-space dFdx mipmap spikes along the -PI/+PI meridian, while hardware
+// VK_SAMPLER_ADDRESS_MODE_REPEAT handles seamless horizontal bilinear wrap at u = 0 / 1.
+vec3 samplePanoramaLod(sampler2D pano, vec2 uv, float lod) {
+    float u = fract(uv.x);
+    float v = clamp(uv.y, 0.0005, 0.9995);
+    return textureLod(pano, vec2(u, v), lod).rgb;
+}
+
+// Evaluates blended Day/Night BC6H HDR Skybox with C-infinity spherical sunrise/sunset reddening
+vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilight) {
+    vec2 skyUV      = dirToEquirectangularUV(dir);
+    vec3 dayColor   = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod);
+    vec3 nightColor = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod);
+
+    float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
+    float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
+
+    vec3 panoramicSky = mix(nightColor * 0.90, dayColor * 0.54, dayFactor);
+
+    outTwilight = exp(-pow((sunDir.y - 0.025) / 0.145, 2.0));
+    if (outTwilight > 0.002) {
+        float cosSun         = dot(dir, sunDir);
+        float aboveHorizon   = smoothstep(-0.28, 0.04, dir.y);
+        float yPos           = max(0.0, dir.y);
+        float horizonBelt    = exp(-(yPos * yPos) * 14.0) * aboveHorizon;
+        float midSkyBelt     = exp(-(yPos * yPos) * 3.8)  * aboveHorizon;
+
+        float solarProximity = clamp(0.5 + 0.5 * cosSun, 0.0, 1.0);
+        float wideSolarDome  = solarProximity * solarProximity;
+        float mieLobe        = exp(-max(0.0, 1.0 - cosSun) * 3.2) * aboveHorizon;
+
+        vec3 cloudWarmTint = mix(vec3(1.0), vec3(1.42, 0.72, 0.46),
+                                 outTwilight * (0.35 + 0.65 * wideSolarDome) * aboveHorizon);
+        panoramicSky *= cloudWarmTint;
+
+        vec3 sunsetCore    = vec3(1.15, 0.34, 0.09) * mieLobe * (0.55 + 0.45 * horizonBelt);
+        vec3 horizonAmber  = vec3(0.75, 0.24, 0.10) * horizonBelt * (0.35 + 0.65 * wideSolarDome);
+        vec3 antiSolarRose = vec3(0.32, 0.13, 0.19) * midSkyBelt * (1.0 - 0.5 * wideSolarDome);
+        vec3 zenithDusk    = vec3(0.07, 0.04, 0.13) * (1.0 - horizonBelt) * aboveHorizon;
+
+        panoramicSky += (sunsetCore * 0.85 + horizonAmber * 0.60 + antiSolarRose * 0.35 + zenithDusk * 0.25) * outTwilight;
+    }
+    return panoramicSky;
+}
+
+// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL
+vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float edgeMask, float ao) {
+    float NdotV = max(0.08, dot(N, V));
+    vec3 R = reflect(-V, N);
+    // Prevent grazing reflections from dipping below horizon when normal-mapped
+    if (R.y < -0.15) {
+        R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
+    }
+
+    vec3 dielectricF0 = vec3(0.04 + edgeMask * 0.015);
+    vec3 F0 = mix(dielectricF0, albedo, metalness);
+    float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0) * (1.0 - roughness * 0.65);
+    vec3 F_ibl = F0 + (max(vec3(1.0 - roughness), F0) - F0) * fresnelGrazing;
+    vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
+
+    float unusedTwilight;
+    // High mip (~7.5) approximates cosine-convolved diffuse sky irradiance
+    vec3 irradiance = samplePanoramicSky(N, sunDir, 7.5, unusedTwilight);
+    vec3 diffuseIBL = kD * albedo * irradiance;
+
+    // Roughness-mapped pre-filtered environment reflection (damped on matte terrain to avoid white grazing glare)
+    float specMip = clamp(roughness * 8.0, 0.5, 8.0);
+    vec3 prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight);
+    float specVis = (1.0 - roughness * 0.72) * mix(0.25, 1.0, ao);
+    vec3 specularIBL = prefilteredSpec * F_ibl * specVis;
+
+    return (diffuseIBL + specularIBL) * ao;
+}
+
+// -----------------------------------------------------------------------------
+// Volumetric Aerial Perspective, Height Fog & Mie Scattering Helpers
+// -----------------------------------------------------------------------------
+
+// Overflow-proof analytical integral of exponential density exp(-(y - refHeight) / scaleHeight) along ray segment
+float evaluateExponentialHeightOpticalDepth(float yCam, float yHit, float refHeight, float scaleHeight, float effDist) {
+    float h0 = clamp((yCam - refHeight) / scaleHeight, -1.5, 18.0);
+    float h1 = clamp((yHit - refHeight) / scaleHeight, -1.5, 18.0);
+    float dh = h1 - h0;
+    float avgFactor = (abs(dh) > 1e-3)
+            ? ((exp(-h0) - exp(-h1)) / dh)
+            : exp(-0.5 * (h0 + h1));
+    return effDist * max(0.0, avgFactor);
+}
+
+// Physically-grounded Aerial Perspective + Valley Height Fog + Subtle Mie Sun Scattering.
+// Strictly gated by Minecraft UV2 skyLight so dark caves never glow with surface fog.
+vec3 applyVolumetricAerialPerspective(
+        vec3 sceneRadiance,
+        vec3 camPos,
+        vec3 rayDir,
+        float hitT,
+        float rayMaxDist,
+        vec3 sunDir,
+        float skyLight) {
+    if (hitT >= rayMaxDist - 0.5) {
+        return sceneRadiance;
+    }
+
+    float skyGate = smoothstep(0.02, 0.35, skyLight);
+    if (skyGate <= 0.001) {
+        return sceneRadiance;
+    }
+
+    float effDist = max(0.0, hitT - 4.0);
+    if (effDist <= 0.001) {
+        return sceneRadiance;
+    }
+
+    float yCam = camPos.y;
+    float yHit = camPos.y + rayDir.y * hitT;
+
+    float twilight;
+    vec3 skyFogDir = normalize(vec3(rayDir.x, max(rayDir.y, 0.015), rayDir.z));
+    vec3 skySample = samplePanoramicSky(skyFogDir, sunDir, 6.5, twilight);
+
+    float dayWeight   = smoothstep(-0.20, 0.24, sunDir.y);
+    float nightWeight = smoothstep(0.12, -0.18, sunDir.y);
+
+    // Subtle biome sky tinting from CameraUBO while preserving HDR sunset/skybox lighting
+    vec3 linearHor    = pow(clamp(camera.skyHorizon.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+    vec3 linearZen    = pow(clamp(camera.skyZenith.rgb,  vec3(0.0), vec3(1.0)), vec3(2.2));
+    vec3 biomeSkyTint = mix(linearHor, linearZen, clamp(max(rayDir.y, 0.0) * 1.8, 0.0, 1.0));
+    vec3 aerialColor  = mix(skySample, biomeSkyTint * 0.55 + skySample * 0.45, 0.16 * dayWeight);
+
+    // Subtle forward Henyey-Greenstein Mie sun scattering matching sunrise/sunset reddening
+    float cosTheta = dot(rayDir, sunDir);
+    float gSun     = 0.72;
+    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.05, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
+    float sunVis   = smoothstep(-0.05, 0.14, sunDir.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
+    vec3  mieTint  = mix(vec3(1.05, 0.96, 0.82), vec3(1.40, 0.44, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
+    vec3  mieGlow  = mieTint * hgSun * 0.40 * sunVis;
+
+    // Very subtle nocturnal lunar Mie scatter
+    float cosMoon  = dot(rayDir, -sunDir);
+    float gMoon    = 0.62;
+    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.08, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
+    mieGlow += vec3(0.45, 0.62, 0.95) * hgMoon * 0.04 * nightWeight;
+
+    // Layer 1: Large-scale atmospheric Rayleigh/Mie aerial perspective
+    float sigmaAir = max(camera.skyZenith.w * 2.5, 0.0022);
+    float tauAir   = max(0.08 * effDist * sigmaAir,
+                         evaluateExponentialHeightOpticalDepth(yCam, yHit, 62.0, 180.0, effDist) * sigmaAir);
+
+    // Layer 2: Low-lying valley mist (stronger at dawn/dusk, fading naturally at high altitude)
+    float sigmaMist = mix(0.0012, 0.0036, twilight) * mix(0.28, 1.0, dayWeight);
+    float tauMist   = evaluateExponentialHeightOpticalDepth(yCam, yHit, 63.0, 16.0, effDist) * sigmaMist;
+
+    float tauTotal  = (tauAir + tauMist) * skyGate;
+    float fogAmount = clamp(1.0 - exp(-tauTotal), 0.0, 0.84);
+
+    vec3 fogInScatter = aerialColor + mieGlow;
+    return mix(sceneRadiance, fogInScatter, fogAmount);
+}
+
+// -----------------------------------------------------------------------------
+// Animated Multi-Octave Water Micro-Ripple & Caustics Helpers
+// -----------------------------------------------------------------------------
+
+// Seamless 4-octave directional capillary waves in tangent space (periodic over 1200s tick wrap)
+vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec3 B, float hitDist, float timeSec) {
+    vec2 p = vec2(dot(worldPos, T), dot(worldPos, B));
+    if (abs(geomNormal.y) < 0.72) {
+        // Vertical / sloped flowing water advection downward
+        p.y -= timeSec * 1.35;
+    }
+
+    // Angular frequencies chosen as integer multiples of 2*PI/1200 so tick wrap is C-infinity seamless
+    const float w0 =  1.7802358; //  340 * 2pi/1200
+    const float w1 =  2.3038346; //  440 * 2pi/1200
+    const float w2 = -3.0892328; // -590 * 2pi/1200
+    const float w3 =  4.1887902; //  800 * 2pi/1200
+
+    const vec2 d0 = vec2( 0.821,  0.571);
+    const vec2 d1 = vec2(-0.459,  0.888);
+    const vec2 d2 = vec2( 0.929, -0.370);
+    const vec2 d3 = vec2(-0.682, -0.731);
+
+    float distAtten  = 1.0 / (1.0 + hitDist * 0.018);
+    float oct2Atten  = 1.0 / (1.0 + hitDist * 0.040);
+    float oct3Atten  = 1.0 / (1.0 + hitDist * 0.085);
+
+    vec2 grad = vec2(0.0);
+    grad += d0 * (0.048 * cos(dot(p, d0) *  2.35 - w0 * timeSec));
+    grad += d1 * (0.054 * cos(dot(p, d1) *  4.15 - w1 * timeSec));
+    grad += d2 * (0.060 * cos(dot(p, d2) *  7.90 - w2 * timeSec)) * oct2Atten;
+    grad += d3 * (0.056 * cos(dot(p, d3) * 14.50 - w3 * timeSec)) * oct3Atten;
+
+    grad *= distAtten;
+    return normalize(vec3(-grad.x, -grad.y, 1.0));
+}
+
+vec2 waterHash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+// Fast Voronoi cell-boundary distance (F2 - F1) producing sharp organic optical caustic ridges
+float waterVoronoiRidge(vec2 x, float phase) {
+    vec2 n = floor(x);
+    vec2 f = fract(x);
+
+    float md1 = 8.0;
+    float md2 = 8.0;
+    for (int j = -1; j <= 1; j++) {
+        for (int i = -1; i <= 1; i++) {
+            vec2 g = vec2(float(i), float(j));
+            vec2 o = waterHash22(n + g);
+            o = 0.5 + 0.42 * sin(phase + 6.2831853 * o);
+            vec2 r = g + o - f;
+            float d = dot(r, r);
+            if (d < md1) {
+                md2 = md1;
+                md1 = d;
+            } else if (d < md2) {
+                md2 = d;
+            }
+        }
+    }
+    return sqrt(md2) - sqrt(md1);
+}
+
+// Sunlit caustic shimmer projected along -sunDir onto submerged surfaces
+float evaluateWaterCaustics(vec3 worldPos, vec3 sunDir, float waterDepth, float timeSec) {
+    float depthEnv = smoothstep(0.04, 0.42, waterDepth) * exp(-waterDepth * 0.075);
+    if (depthEnv <= 0.002) {
+        return 0.0;
+    }
+
+    vec2 projXZ = worldPos.xz - sunDir.xz * (waterDepth / max(0.28, abs(sunDir.y)));
+    float p0 = 1.25663706 * timeSec; //  240 * 2pi/1200
+    float p1 = 1.78023581 * timeSec; //  340 * 2pi/1200
+
+    vec2 warp = 0.22 * vec2(sin(projXZ.y * 1.45 + p0), cos(projXZ.x * 1.45 - p1));
+    float rA = waterVoronoiRidge(projXZ * 0.85 + warp, p0);
+    float rB = waterVoronoiRidge(projXZ * 1.18 - warp * 0.8 + vec2(3.7, 1.9), -p1);
+
+    float filA = exp(-11.0 * rA);
+    float filB = exp(-13.0 * rB);
+    float caustic = clamp(filA * 0.58 + filB * 0.52 + filA * filB * 0.65, 0.0, 1.0);
+    return caustic * depthEnv;
+}
 
 #endif // JING_COMMON_HWRT_GLSL

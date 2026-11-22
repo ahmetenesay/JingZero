@@ -175,6 +175,8 @@ struct PbrMaterialSample {
     float height;
     float roughness;
     float metalness;
+    bool  isWater;
+    vec3  waterTint;
 };
 
 // Physically calibrated Ray Cone LOD (Ray Tracing Gems Ch. 20) driven by exact viewport pixel spread,
@@ -186,7 +188,27 @@ float computeRayConeLod(float hitDist, float NdotV, float texelsPerBlock, float 
     float coneFootprintWorld = (hitDist * pixelSpreadAngle) / max(0.20, NdotV);
     float baseLod = log2(max(1.0, coneFootprintWorld * texelsPerBlock));
     float bounceBias = float(bounceIndex) * 1.5;
-    return clamp(baseLod + bounceBias, 0.0, max(0.0, maxMipLod));
+    return clamp(baseLod + bounceBias + getMipLodBias(), 0.0, max(0.0, maxMipLod));
+}
+
+// True Ray-Cone tangent-space differentials for hardware VkSampler Anisotropic Filtering (1x..16x) in HWRT
+void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, uint bounceIndex,
+                             out vec2 dUVdx, out vec2 dUVdy) {
+    float screenH = max(1.0, float(camera.screenDim.y));
+    float tanHalfFovY = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
+    float coneRadius = hitDist * ((2.0 * tanHalfFovY) / screenH);
+    vec3 upRef = (abs(V.y) < 0.99) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 rx = normalize(cross(upRef, V));
+    vec3 ry = normalize(cross(V, rx));
+    float denom = max(0.12, abs(dot(V, geomN)));
+    vec3 pX = (rx - V * (dot(rx, geomN) / denom)) * coneRadius;
+    vec3 pY = (ry - V * (dot(ry, geomN) / denom)) * coneRadius;
+    float biasScale = exp2(clamp(getMipLodBias(), -1.5, 1.5) + float(bounceIndex) * 1.25);
+    if (getTexFilterMode() == 0u) {
+        biasScale *= 0.20;
+    }
+    dUVdx = vec2(dot(pX, T), dot(pX, B)) * biasScale;
+    dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
 vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, float lod) {
@@ -216,14 +238,20 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     return mix(currentUV, prevUV, weight);
 }
 
-void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod,
+void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, vec2 dUVdy,
                                    out vec3 outAlbedo, out float outAlpha, out vec3 outTangentNormal,
                                    out float outAo, out float outEdge,
                                    out float outHeight, out float outRoughness, out float outMetalness) {
     ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(texId)], 0), ivec2(16));
     vec2 pixelSize = 1.0 / vec2(texDim);
 
-    vec4 baseSample = textureLod(globalTextures[nonuniformEXT(texId)], uv, lod);
+    // For single-mip packed Minecraft atlases (blocks.png-atlas), cap hardware AF gradient footprint
+    // to ~1.25 texels so grazing angles never bleed across neighbor sprite borders into white/snow tiles.
+    bool isSingleMipAtlas = (textureQueryLevels(globalTextures[nonuniformEXT(texId)]) <= 1);
+    vec2 maxGradAtlas = isSingleMipAtlas ? (1.25 / vec2(texDim)) : vec2(0.015);
+    vec2 dUVdxAtlas = clamp(dUVdx * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
+    vec2 dUVdyAtlas = clamp(dUVdy * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
+    vec4 baseSample = textureGrad(globalTextures[nonuniformEXT(texId)], uv, dUVdxAtlas, dUVdyAtlas);
     // Decode sRGB atlas byte values (UNORM) into linear light space before PBR shading to avoid double-gamma washout
     outAlbedo = pow(max(baseSample.rgb, vec3(0.0)), vec3(2.2));
     outAlpha  = baseSample.a;
@@ -237,10 +265,10 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod,
     float l12 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2( 0.0,  1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
     float l22 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2( 1.0,  1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
 
-    float dX = (l20 + 2.0 * l21 + l22) - (l00 + 2.0 * l01 + l02);
-    float dY = (l02 + 2.0 * l12 + l22) - (l00 + 2.0 * l10 + l20);
+    float dX = clamp((l20 + 2.0 * l21 + l22) - (l00 + 2.0 * l01 + l02), -1.2, 1.2);
+    float dY = clamp((l02 + 2.0 * l12 + l22) - (l00 + 2.0 * l10 + l20), -1.2, 1.2);
 
-    const float normalStrength = 1.85;
+    const float normalStrength = 0.36;
     outTangentNormal = normalize(vec3(-dX * normalStrength, -dY * normalStrength, 1.0));
 
     float mean = (l00 + l10 + l20 + l01 + l21 + l02 + l12 + l22) * 0.125;
@@ -250,15 +278,18 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod,
 
     float centerLum = dot(outAlbedo, LUMA_WEIGHTS);
     outHeight    = clamp(centerLum, 0.0, 1.0);
-    outRoughness = clamp(sqrt(variance) * 3.5 + 0.35, 0.04, 1.0);
+    // Natural matte terrain roughness (0.68..0.96) avoids plastic white specular noise on grass, leaves, dirt & bark
+    outRoughness = clamp(0.72 + sqrt(variance) * 0.65, 0.64, 0.96);
     outMetalness = 0.0;
-    outAo        = clamp(pow(max(centerLum, 0.01) * 1.45, 0.8), 0.15, 1.0);
-    outEdge      = clamp(sqrt(dX * dX + dY * dY) * 0.65, 0.0, 1.0);
+    outAo        = clamp(pow(max(centerLum, 0.02) * 1.35, 0.65), 0.42, 1.0);
+    outEdge      = clamp(sqrt(dX * dX + dY * dY) * 0.28, 0.0, 0.55);
 }
 
 // Unified 6-Face Directional & Shared-Physics 5-Channel Auto-PBR Sampler
-PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 V, float hitDist) {
+PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 worldPos, vec3 V, float hitDist) {
     PbrMaterialSample mat;
+    mat.isWater   = false;
+    mat.waterTint = vec3(0.15, 0.45, 0.80);
 
     vec3 geomN = vec3(surf.geomNormal16);
     vec3 T     = vec3(surf.tangent16);
@@ -271,6 +302,10 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     uint faceSliceId = resolveDirectionalFaceSlice(surf.geomNormal16, rec);
     uint pbrFlags    = rec.materialInfo.y & 0xFFFFu;
     uint sharedPhys  = (rec.materialInfo.y >> 16u) & 0xFFFFu;
+
+    vec2 dUVdx;
+    vec2 dUVdy;
+    computeRayConeGradients(hitDist, V, geomN, T, B, prd.bounceIndex, dUVdx, dUVdy);
 
     vec3 tangentNormal;
 
@@ -286,20 +321,20 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 ? float(sharedPhys)
                 : diffuseSlice;
 
-        // Parallax Occlusion Mapping using RHGSBM.r (Heightness) when RHGSBM is present
-        if ((pbrFlags & PBR_FLAG_ENABLE_POM) != 0u && (pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u && hitDist < 24.0) {
+        // Parallax Occlusion Mapping using RHGSBM.r (Heightness) when POM & RHGSBM are enabled
+        if (isPomEnabled() && (pbrFlags & PBR_FLAG_ENABLE_POM) != 0u && (pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u && hitDist < 24.0) {
             vec3 viewDirTS = vec3(dot(V, T), dot(V, B), dot(V, geomN));
             uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lod);
         }
 
-        // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha for cutout/translucent blocks)
-        vec4 diffSample = textureLod(BlockTextures, vec3(uv, diffuseSlice), lod);
+        // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad)
+        vec4 diffSample = textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
         mat.albedo = diffSample.rgb;
         mat.alpha  = diffSample.a;
 
         // 2. Normal (_normal - Linear BC7, [0,1] -> [-1,1])
         if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
-            vec3 rawNormal = textureLod(BlockNormalTextures, vec3(uv, physicsSlice), lod).rgb;
+            vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             tangentNormal = rawNormal * 2.0 - 1.0;
         } else {
             tangentNormal = vec3(0.0, 0.0, 1.0);
@@ -307,21 +342,21 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
         // 3. AO (_ao - Linear BC7 .r; falls back to neutral 1.0 if block lacks _ao)
         if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
-            mat.ao = clamp(textureLod(BlockAoTextures, vec3(uv, physicsSlice), lod).r, 0.05, 1.0);
+            mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.05, 1.0);
         } else {
             mat.ao = 1.0;
         }
 
         // 4. Edge / Cavity (_edge - Linear BC7 .r; falls back to neutral 0.0 if block lacks _edge)
         if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
-            mat.edge = clamp(textureLod(BlockEdgeTextures, vec3(uv, physicsSlice), lod).r, 0.0, 1.0);
+            mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
         } else {
             mat.edge = 0.0;
         }
 
         // 5. RHGSBM (_rhgsbm - Linear BC7: .r = Heightness, .g = Smoothness, .b = Metalness)
         if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
-            vec3 rhgsbm = textureLod(BlockRHGSBMTextures, vec3(uv, physicsSlice), lod).rgb;
+            vec3 rhgsbm = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             mat.height = rhgsbm.r;
             float smoothness = clamp(rhgsbm.g, 0.0, 0.96);
             mat.roughness = clamp(1.0 - smoothness, 0.04, 1.0);
@@ -334,11 +369,48 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     } else {
         float atlasMaxMip = float(max(1, textureQueryLevels(globalTextures[nonuniformEXT(faceSliceId)])) - 1);
         float lod = computeRayConeLod(hitDist, NdotV, 16.0, min(atlasMaxMip, 4.0), prd.bounceIndex);
-        rehabGenerateMapsFromBindless(faceSliceId, uv, lod,
+        rehabGenerateMapsFromBindless(faceSliceId, uv, lod, dUVdx, dUVdy,
                                       mat.albedo, mat.alpha, tangentNormal,
                                       mat.ao, mat.edge,
                                       mat.height, mat.roughness, mat.metalness);
     }
+
+    vec3 biomeTint = surf.vertexColor;
+    uint packedTint = rec.materialInfo.w;
+    if (packedTint != 0u && packedTint != 0xFFFFFFFFu) {
+        vec3 tint = vec3(
+            float(packedTint & 0xFFu),
+            float((packedTint >> 8u) & 0xFFu),
+            float((packedTint >> 16u) & 0xFFu)
+        ) * (1.0 / 255.0);
+        biomeTint *= tint;
+    }
+
+    if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        bool hasWaterTint = (biomeTint.b > biomeTint.r * 1.10) || (biomeTint.g > biomeTint.r * 1.10);
+        if (hasWaterTint && mat.alpha > 0.15 && mat.alpha < 0.96) {
+            mat.isWater   = true;
+            mat.waterTint = clamp(biomeTint, vec3(0.06), vec3(0.95));
+            if (isWaterRealistic()) {
+                // Seamless animated multi-octave capillary micro-ripples
+                vec3 rippleTS = computeWaterMicroRippleNormalTS(worldPos, geomN, T, B, hitDist, camera.camPos.w);
+                tangentNormal = ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u)
+                        ? normalize(mix(tangentNormal, rippleTS, 0.75))
+                        : rippleTS;
+                mat.roughness = (abs(geomN.y) > 0.72) ? 0.022 : 0.048;
+            } else {
+                // Blocky voxel water surface profile
+                mat.roughness = 0.14;
+            }
+            mat.ao        = 1.0;
+            mat.edge      = 0.0;
+            mat.metalness = 0.0;
+        }
+    }
+
+    // Apply user-configured Ambient Occlusion Strength multiplier
+    float aoStr = getAoStrength();
+    mat.ao = clamp(1.0 - (1.0 - mat.ao) * aoStr, 0.04, 1.0);
 
     // Re-normalize tangent normal on 16-bit FP16 ALU and transform to World Space
     f16vec3 tNorm16 = f16RenormalizeUnit(f16vec3(tangentNormal));
@@ -350,22 +422,16 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     mat.worldNormal = vec3(worldN16);
 
     // Apply Edge / Cavity map accentuation & per-vertex biome tint (grass/foliage/water)
-    mat.albedo    = clamp(mat.albedo * surf.vertexColor * (1.0 + mat.edge * 0.12), vec3(0.0), vec3(1.0));
-    mat.roughness = clamp(mat.roughness - mat.edge * 0.08, 0.04, 1.0);
-    if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        // Water, ice, stained glass get crisp glossy reflections of skybox & world
-        mat.roughness = min(mat.roughness, 0.08);
-    }
-
-    // Apply packed RGBA8 Vertex/Biome Tint if non-zero
-    uint packedTint = rec.materialInfo.w;
-    if (packedTint != 0u && packedTint != 0xFFFFFFFFu) {
-        vec3 tint = vec3(
-            float(packedTint & 0xFFu),
-            float((packedTint >> 8u) & 0xFFu),
-            float((packedTint >> 16u) & 0xFFu)
-        ) * (1.0 / 255.0);
-        mat.albedo *= tint;
+    mat.albedo = clamp(mat.albedo * biomeTint * (1.0 + mat.edge * 0.06), vec3(0.0), vec3(1.0));
+    if (!mat.isWater) {
+        mat.roughness = clamp(mat.roughness - mat.edge * 0.04, 0.04, 1.0);
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+            // Ice and stained glass keep crisp glossy reflections
+            mat.roughness = min(mat.roughness, 0.06);
+        }
+    } else {
+        // Keep clean water chromaticity in G-Buffer albedo for crisp shoreline denoiser edge stopping
+        mat.albedo = clamp(mix(mat.albedo, mat.waterTint * 0.55, 0.50), vec3(0.03), vec3(1.0));
     }
 
     return mat;
@@ -415,6 +481,32 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, floa
     vec3  diffuse      = (vec3(1.0) - F) * (1.0 - metalness) * (albedo / PI) * lightScatter * viewScatter;
 
     return (diffuse + specular) * NdotL;
+}
+
+// Physically-grounded Water Surface Direct BRDF (IOR 1.333 F0=0.02 GGX glint + faint subsurface scatter)
+vec3 evaluateWaterDirectBRDF(vec3 N, vec3 V, vec3 L, float roughness, vec3 waterTint) {
+    vec3 H = normalize(V + L);
+    float NdotL = max(0.0, dot(N, L));
+    float NdotV = max(1e-5, dot(N, V));
+    float NdotH = max(0.0, dot(N, H));
+    float VdotH = max(0.0, dot(V, H));
+    if (NdotL <= 0.0) {
+        return vec3(0.0);
+    }
+
+    float alpha  = roughness * roughness;
+    float alpha2 = max(1e-5, alpha * alpha);
+    float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
+    float D      = alpha2 / (PI * denom * denom + 1e-5);
+    float F      = 0.02 + 0.98 * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+
+    float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
+    float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
+    float G       = 0.5 / max(lambdaV + lambdaL, 1e-5);
+
+    vec3 specular   = vec3(D * F * G);
+    vec3 subScatter = waterTint * (0.035 / PI) * (1.0 - F);
+    return (specular + subScatter) * NdotL;
 }
 
 uint rchitPcgHash(uint seed) {
@@ -477,18 +569,23 @@ void main() {
     DecodedSurface16 surf16 = evaluateGeometryFP16(rec, worldPos, bary16);
 
     vec3 geomNormal = normalize(vec3(surf16.geomNormal16));
-    if (dot(geomNormal, gl_WorldRayDirectionEXT) > 0.0) {
+    bool enteringFrontFace = (dot(geomNormal, gl_WorldRayDirectionEXT) <= 0.0);
+    if (!enteringFrontFace) {
         geomNormal = -geomNormal;
     }
 
     vec3 V = normalize(-gl_WorldRayDirectionEXT);
     vec3 L = normalize(camera.sunDirection.xyz);
 
-    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, V, gl_HitTEXT);
+    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT);
     uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
 
+    prd.transKind  = 0u;
+    prd.hitAlpha   = mat.alpha;
+    prd.waterColor = mat.waterTint;
     if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
         prd.hitKind = 2u; // Translucent surface (water / stained glass / ice)
+        prd.transKind = mat.isWater ? (enteringFrontFace ? 1u : 3u) : 2u;
     }
 
     uint packedOverlay = (rec.materialInfo.z >> 16u) & 0xFFFFu;
@@ -516,11 +613,14 @@ void main() {
 
     // Direct Sun NEE (with soft 0.5-deg penumbra jitter on primary hits + sunrise/sunset crimson reddening)
     vec3 sunLight = vec3(0.0);
+    float savedSunVis = 0.0;
     float sunElevationFade = smoothstep(-0.06, 0.10, L.y);
     float sunTwilight      = exp(-pow((L.y - 0.04) / 0.16, 2.0));
     if (camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
-        vec3 sunShadowDir = (prd.bounceIndex == 0u)
-                ? jitterConeDirection(L, 0.008, rchitRand(seed), rchitRand(seed))
+        uint sSoft = getShadowSoftness();
+        float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
+        vec3 sunShadowDir = (prd.bounceIndex == 0u && sunPenumbra > 0.0)
+                ? jitterConeDirection(L, sunPenumbra, rchitRand(seed), rchitRand(seed))
                 : L;
         float shadowVisibility = 0.0;
         vec3  shadowTint       = vec3(1.0);
@@ -531,13 +631,16 @@ void main() {
                 shadowVisibility = 1.0;
             }
         }
+        savedSunVis = shadowVisibility;
         if (shadowVisibility > 0.01) {
             // Noon warm daylight -> sunrise/sunset fiery amber-crimson sunlight
             vec3 noonSun   = vec3(2.55, 2.40, 2.15);
             vec3 sunsetSun = vec3(2.75, 0.78, 0.24);
             vec3 sunColor  = mix(noonSun, sunsetSun, clamp(sunTwilight * 1.15, 0.0, 1.0))
                            * camera.sunDirection.w * sunElevationFade * shadowTint;
-            vec3 pbrDirect = evaluateOmegaPBR(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge);
+            vec3 pbrDirect = mat.isWater
+                    ? evaluateWaterDirectBRDF(shadingN, V, L, mat.roughness, mat.waterTint)
+                    : evaluateOmegaPBR(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge);
             sunLight = pbrDirect * sunColor * shadowVisibility * mat.ao;
         }
     }
@@ -558,7 +661,9 @@ void main() {
         }
         if (moonVis > 0.01) {
             vec3 moonColor = vec3(0.28, 0.38, 0.62) * moonElevation * moonTint;
-            vec3 pbrMoon   = evaluateOmegaPBR(shadingN, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge);
+            vec3 pbrMoon   = mat.isWater
+                    ? evaluateWaterDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.waterTint)
+                    : evaluateOmegaPBR(shadingN, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge);
             moonLight = pbrMoon * moonColor * moonVis * mat.ao;
         }
     }
@@ -573,17 +678,28 @@ void main() {
     }
 
     // Caves have skyLightNorm == 0 & blockLightNorm == 0 -> truly dark unless torches/lava or cave-mouth GI reach them!
-    float nightDim    = mix(0.08, 1.0, smoothstep(-0.20, 0.22, L.y));
-    float skyVisTerm  = skyLightNorm * skyLightNorm * nightDim;
-    float ambientScale = (push.enableGI != 0u) ? 0.035 : 0.65;
-    vec3 skyAmbient = camera.skyHorizon.w * ambientScale * mat.albedo *
-                      mix(camera.skyHorizon.rgb, camera.skyZenith.rgb, clamp(shadingN.y * 0.5 + 0.5, 0.0, 1.0)) *
-                      mat.ao * skyVisTerm;
+    float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
+    float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
+    float iblScale   = (push.enableGI != 0u) ? 0.28 : 0.95;
+    vec3  iblLight   = vec3(0.0);
+    if (mat.isWater) {
+        // Primary water reflection is traced directly in 01_primary_raygen.rgen when GI is enabled
+        if (push.enableGI == 0u || prd.bounceIndex > 0u) {
+            iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 0.0, 1.0)
+                     * max(0.35, camera.skyHorizon.w) * 0.95 * skyVisTerm;
+        }
+    } else {
+        float glassIblAtten = (prd.transKind == 2u && push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.15 : 1.0;
+        iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge, mat.ao)
+                 * max(0.35, camera.skyHorizon.w) * iblScale * skyVisTerm * glassIblAtten;
+    }
+
     // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping
-    vec3 caveFloor = mat.albedo * vec3(0.004, 0.0045, 0.006) * mat.ao;
+    float surfaceDiffuseScale = mat.isWater ? 0.12 : 1.0;
+    vec3 caveFloor = mat.albedo * vec3(0.004, 0.0045, 0.006) * mat.ao * surfaceDiffuseScale;
 
     // Local torch / lantern / lava illumination strictly driven by true Minecraft UV2 blockLight
-    vec3 torchLight = mat.albedo * vec3(2.5, 1.40, 0.52) * pow(blockLightNorm, 2.4) * mat.ao;
+    vec3 torchLight = mat.albedo * vec3(2.5, 1.40, 0.52) * pow(blockLightNorm, 2.4) * mat.ao * surfaceDiffuseScale;
 
     // Self-luminous blocks (PBR_FLAG_EMISSIVE or max blockLight torches/lava/glowstone) drive real GI bounces in caves!
     vec3 emissive = ((rec.materialInfo.y & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 8.0) : vec3(0.0);
@@ -591,6 +707,8 @@ void main() {
         emissive += mat.albedo * vec3(2.8, 1.8, 0.9) * smoothstep(0.90, 0.98, blockLightNorm) * 2.2;
     }
 
-    prd.rngSeed = seed;
-    prd.radiance = (sunLight + moonLight + skyAmbient + caveFloor + torchLight + emissive) * prd.transmittanceTint;
+    prd.skyLight      = skyLightNorm;
+    prd.sunVisibility = savedSunVis;
+    prd.rngSeed       = seed;
+    prd.radiance      = (sunLight + moonLight + iblLight + caveFloor + torchLight + emissive) * prd.transmittanceTint;
 }

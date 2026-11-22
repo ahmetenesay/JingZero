@@ -65,10 +65,12 @@ public final class SkiaFontSystem {
 
     public static synchronized void init() {
         if (initialized) return;
-        initialized = true;
 
         try {
             fontMgrHandle = createFontMgr();
+            if (fontMgrHandle == null || fontMgrHandle.equals(MemorySegment.NULL)) {
+                return;
+            }
             int loadedCount = 0;
             for (String resPath : EMBEDDED_FONTS) {
                 MemorySegment tf = loadTypefaceFromResource(resPath);
@@ -77,7 +79,10 @@ public final class SkiaFontSystem {
                     loadedCount++;
                 }
             }
-            JingZero.LOGGER.info("[SkiaFontSystem] 100% Pure Skia in-memory font pipeline initialized ({}/{} SkTypefaces created via SkData -> SkFontMgr_makeFromData).", loadedCount, EMBEDDED_FONTS.length);
+            if (loadedCount > 0) {
+                initialized = true;
+                JingZero.LOGGER.info("[SkiaFontSystem] 100% Pure Skia in-memory font pipeline initialized ({}/{} SkTypefaces created via SkData -> SkFontMgr_makeFromData).", loadedCount, EMBEDDED_FONTS.length);
+            }
         } catch (Throwable t) {
             JingZero.LOGGER.warn("[SkiaFontSystem] Skia font pipeline initialization notice: {}", t.getMessage());
         }
