@@ -203,6 +203,168 @@ class Miniaudio_1 extends Miniaudio$shared {
     public static int MA_ENGINE_MAX_LISTENERS() {
         return MA_ENGINE_MAX_LISTENERS;
     }
+    private static final int verblib_max_sample_rate_multiplier = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_max_sample_rate_multiplier 4
+     * }
+     */
+    public static int verblib_max_sample_rate_multiplier() {
+        return verblib_max_sample_rate_multiplier;
+    }
+    private static final int verblib_numcombs = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_numcombs 8
+     * }
+     */
+    public static int verblib_numcombs() {
+        return verblib_numcombs;
+    }
+    private static final int verblib_numallpasses = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_numallpasses 4
+     * }
+     */
+    public static int verblib_numallpasses() {
+        return verblib_numallpasses;
+    }
+    private static final int verblib_stereospread = (int)23L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_stereospread 23
+     * }
+     */
+    public static int verblib_stereospread() {
+        return verblib_stereospread;
+    }
+    private static final int verblib_combtuningL1 = (int)1116L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL1 1116
+     * }
+     */
+    public static int verblib_combtuningL1() {
+        return verblib_combtuningL1;
+    }
+    private static final int verblib_combtuningL2 = (int)1188L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL2 1188
+     * }
+     */
+    public static int verblib_combtuningL2() {
+        return verblib_combtuningL2;
+    }
+    private static final int verblib_combtuningL3 = (int)1277L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL3 1277
+     * }
+     */
+    public static int verblib_combtuningL3() {
+        return verblib_combtuningL3;
+    }
+    private static final int verblib_combtuningL4 = (int)1356L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL4 1356
+     * }
+     */
+    public static int verblib_combtuningL4() {
+        return verblib_combtuningL4;
+    }
+    private static final int verblib_combtuningL5 = (int)1422L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL5 1422
+     * }
+     */
+    public static int verblib_combtuningL5() {
+        return verblib_combtuningL5;
+    }
+    private static final int verblib_combtuningL6 = (int)1491L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL6 1491
+     * }
+     */
+    public static int verblib_combtuningL6() {
+        return verblib_combtuningL6;
+    }
+    private static final int verblib_combtuningL7 = (int)1557L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL7 1557
+     * }
+     */
+    public static int verblib_combtuningL7() {
+        return verblib_combtuningL7;
+    }
+    private static final int verblib_combtuningL8 = (int)1617L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningL8 1617
+     * }
+     */
+    public static int verblib_combtuningL8() {
+        return verblib_combtuningL8;
+    }
+    private static final int verblib_allpasstuningL1 = (int)556L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningL1 556
+     * }
+     */
+    public static int verblib_allpasstuningL1() {
+        return verblib_allpasstuningL1;
+    }
+    private static final int verblib_allpasstuningL2 = (int)441L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningL2 441
+     * }
+     */
+    public static int verblib_allpasstuningL2() {
+        return verblib_allpasstuningL2;
+    }
+    private static final int verblib_allpasstuningL3 = (int)341L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningL3 341
+     * }
+     */
+    public static int verblib_allpasstuningL3() {
+        return verblib_allpasstuningL3;
+    }
+    private static final int verblib_allpasstuningL4 = (int)225L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningL4 225
+     * }
+     */
+    public static int verblib_allpasstuningL4() {
+        return verblib_allpasstuningL4;
+    }
+    private static final int VOCLIB_MAX_BANDS = (int)96L;
+    /**
+     * {@snippet lang=c :
+     * #define VOCLIB_MAX_BANDS 96
+     * }
+     */
+    public static int VOCLIB_MAX_BANDS() {
+        return VOCLIB_MAX_BANDS;
+    }
+    private static final int VOCLIB_MAX_FILTERS_PER_BAND = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * #define VOCLIB_MAX_FILTERS_PER_BAND 8
+     * }
+     */
+    public static int VOCLIB_MAX_FILTERS_PER_BAND() {
+        return VOCLIB_MAX_FILTERS_PER_BAND;
+    }
     /**
      * {@snippet lang=c :
      * typedef long long ptrdiff_t
@@ -39932,691 +40094,6 @@ class Miniaudio_1 extends Miniaudio$shared {
      */
     public static int ma_noise_type_pink() {
         return ma_noise_type_pink;
-    }
-    private static final int ma_noise_type_brownian = (int)2L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.ma_noise_type_brownian = 2
-     * }
-     */
-    public static int ma_noise_type_brownian() {
-        return ma_noise_type_brownian;
-    }
-
-    private static class ma_noise_config_init {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            ma_noise_config.layout(),
-            Miniaudio.C_INT,
-            Miniaudio.C_INT,
-            Miniaudio.C_INT,
-            Miniaudio.C_INT,
-            Miniaudio.C_DOUBLE
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_config_init");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_config_init$descriptor() {
-        return ma_noise_config_init.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
-     * }
-     */
-    public static MethodHandle ma_noise_config_init$handle() {
-        return ma_noise_config_init.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
-     * }
-     */
-    public static MemorySegment ma_noise_config_init$address() {
-        return ma_noise_config_init.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
-     * }
-     */
-    public static MemorySegment ma_noise_config_init(SegmentAllocator allocator, int format, int channels, int type, int seed, double amplitude) {
-        var mh$ = ma_noise_config_init.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_config_init", allocator, format, channels, type, seed, amplitude);
-            }
-            return (MemorySegment)mh$.invokeExact(allocator, format, channels, type, seed, amplitude);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_get_heap_size {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_get_heap_size");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_get_heap_size$descriptor() {
-        return ma_noise_get_heap_size.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
-     * }
-     */
-    public static MethodHandle ma_noise_get_heap_size$handle() {
-        return ma_noise_get_heap_size.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
-     * }
-     */
-    public static MemorySegment ma_noise_get_heap_size$address() {
-        return ma_noise_get_heap_size.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
-     * }
-     */
-    public static int ma_noise_get_heap_size(MemorySegment pConfig, MemorySegment pHeapSizeInBytes) {
-        var mh$ = ma_noise_get_heap_size.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_get_heap_size", pConfig, pHeapSizeInBytes);
-            }
-            return (int)mh$.invokeExact(pConfig, pHeapSizeInBytes);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_init_preallocated {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_init_preallocated");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_init_preallocated$descriptor() {
-        return ma_noise_init_preallocated.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
-     * }
-     */
-    public static MethodHandle ma_noise_init_preallocated$handle() {
-        return ma_noise_init_preallocated.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
-     * }
-     */
-    public static MemorySegment ma_noise_init_preallocated$address() {
-        return ma_noise_init_preallocated.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
-     * }
-     */
-    public static int ma_noise_init_preallocated(MemorySegment pConfig, MemorySegment pHeap, MemorySegment pNoise) {
-        var mh$ = ma_noise_init_preallocated.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_init_preallocated", pConfig, pHeap, pNoise);
-            }
-            return (int)mh$.invokeExact(pConfig, pHeap, pNoise);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_init {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_init");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_init$descriptor() {
-        return ma_noise_init.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
-     * }
-     */
-    public static MethodHandle ma_noise_init$handle() {
-        return ma_noise_init.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
-     * }
-     */
-    public static MemorySegment ma_noise_init$address() {
-        return ma_noise_init.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
-     * }
-     */
-    public static int ma_noise_init(MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pNoise) {
-        var mh$ = ma_noise_init.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_init", pConfig, pAllocationCallbacks, pNoise);
-            }
-            return (int)mh$.invokeExact(pConfig, pAllocationCallbacks, pNoise);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_uninit {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_uninit");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_uninit$descriptor() {
-        return ma_noise_uninit.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
-     * }
-     */
-    public static MethodHandle ma_noise_uninit$handle() {
-        return ma_noise_uninit.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
-     * }
-     */
-    public static MemorySegment ma_noise_uninit$address() {
-        return ma_noise_uninit.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
-     * }
-     */
-    public static void ma_noise_uninit(MemorySegment pNoise, MemorySegment pAllocationCallbacks) {
-        var mh$ = ma_noise_uninit.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_uninit", pNoise, pAllocationCallbacks);
-            }
-            mh$.invokeExact(pNoise, pAllocationCallbacks);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_read_pcm_frames {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_LONG_LONG,
-            Miniaudio.C_POINTER
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_read_pcm_frames");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_read_pcm_frames$descriptor() {
-        return ma_noise_read_pcm_frames.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
-     * }
-     */
-    public static MethodHandle ma_noise_read_pcm_frames$handle() {
-        return ma_noise_read_pcm_frames.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
-     * }
-     */
-    public static MemorySegment ma_noise_read_pcm_frames$address() {
-        return ma_noise_read_pcm_frames.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
-     * }
-     */
-    public static int ma_noise_read_pcm_frames(MemorySegment pNoise, MemorySegment pFramesOut, long frameCount, MemorySegment pFramesRead) {
-        var mh$ = ma_noise_read_pcm_frames.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_read_pcm_frames", pNoise, pFramesOut, frameCount, pFramesRead);
-            }
-            return (int)mh$.invokeExact(pNoise, pFramesOut, frameCount, pFramesRead);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_set_amplitude {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_DOUBLE
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_amplitude");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_set_amplitude$descriptor() {
-        return ma_noise_set_amplitude.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
-     * }
-     */
-    public static MethodHandle ma_noise_set_amplitude$handle() {
-        return ma_noise_set_amplitude.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
-     * }
-     */
-    public static MemorySegment ma_noise_set_amplitude$address() {
-        return ma_noise_set_amplitude.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
-     * }
-     */
-    public static int ma_noise_set_amplitude(MemorySegment pNoise, double amplitude) {
-        var mh$ = ma_noise_set_amplitude.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_set_amplitude", pNoise, amplitude);
-            }
-            return (int)mh$.invokeExact(pNoise, amplitude);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_set_seed {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_INT
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_seed");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_set_seed$descriptor() {
-        return ma_noise_set_seed.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
-     * }
-     */
-    public static MethodHandle ma_noise_set_seed$handle() {
-        return ma_noise_set_seed.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
-     * }
-     */
-    public static MemorySegment ma_noise_set_seed$address() {
-        return ma_noise_set_seed.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
-     * }
-     */
-    public static int ma_noise_set_seed(MemorySegment pNoise, int seed) {
-        var mh$ = ma_noise_set_seed.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_set_seed", pNoise, seed);
-            }
-            return (int)mh$.invokeExact(pNoise, seed);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-
-    private static class ma_noise_set_type {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            Miniaudio.C_INT,
-            Miniaudio.C_POINTER,
-            Miniaudio.C_INT
-        );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_type");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
-     * }
-     */
-    public static FunctionDescriptor ma_noise_set_type$descriptor() {
-        return ma_noise_set_type.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
-     * }
-     */
-    public static MethodHandle ma_noise_set_type$handle() {
-        return ma_noise_set_type.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
-     * }
-     */
-    public static MemorySegment ma_noise_set_type$address() {
-        return ma_noise_set_type.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
-     * }
-     */
-    public static int ma_noise_set_type(MemorySegment pNoise, int type) {
-        var mh$ = ma_noise_set_type.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_noise_set_type", pNoise, type);
-            }
-            return (int)mh$.invokeExact(pNoise, type);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM = (int)1L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM = 1
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM;
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE = (int)2L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE = 2
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE;
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC = (int)4L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC = 4
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC;
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT = (int)8L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT = 8
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT;
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH = (int)16L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH = 16
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH;
-    }
-    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING = (int)32L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING = 32
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING() {
-        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING;
-    }
-
-    private static class ma_resource_manager_pipeline_notifications_init {
-        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
-            ma_resource_manager_pipeline_notifications.layout()    );
-
-        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_resource_manager_pipeline_notifications_init");
-
-        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
-    }
-
-    /**
-     * Function descriptor for:
-     * {@snippet lang=c :
-     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
-     * }
-     */
-    public static FunctionDescriptor ma_resource_manager_pipeline_notifications_init$descriptor() {
-        return ma_resource_manager_pipeline_notifications_init.DESC;
-    }
-
-    /**
-     * Downcall method handle for:
-     * {@snippet lang=c :
-     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
-     * }
-     */
-    public static MethodHandle ma_resource_manager_pipeline_notifications_init$handle() {
-        return ma_resource_manager_pipeline_notifications_init.HANDLE;
-    }
-
-    /**
-     * Address for:
-     * {@snippet lang=c :
-     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
-     * }
-     */
-    public static MemorySegment ma_resource_manager_pipeline_notifications_init$address() {
-        return ma_resource_manager_pipeline_notifications_init.ADDR;
-    }
-
-    /**
-     * {@snippet lang=c :
-     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
-     * }
-     */
-    public static MemorySegment ma_resource_manager_pipeline_notifications_init(SegmentAllocator allocator) {
-        var mh$ = ma_resource_manager_pipeline_notifications_init.HANDLE;
-        try {
-            if (TRACE_DOWNCALLS) {
-                traceDowncall("ma_resource_manager_pipeline_notifications_init", allocator);
-            }
-            return (MemorySegment)mh$.invokeExact(allocator);
-        } catch (Error | RuntimeException ex) {
-           throw ex;
-        } catch (Throwable ex$) {
-           throw new AssertionError("should not reach here", ex$);
-        }
-    }
-    private static final int MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING = (int)1L;
-    /**
-     * {@snippet lang=c :
-     * enum <anonymous>.MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING = 1
-     * }
-     */
-    public static int MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING() {
-        return MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING;
     }
 }
 

@@ -17,6 +17,691 @@ public class Miniaudio extends Miniaudio_1 {
     Miniaudio() {
         // Should not be called directly
     }
+    private static final int ma_noise_type_brownian = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.ma_noise_type_brownian = 2
+     * }
+     */
+    public static int ma_noise_type_brownian() {
+        return ma_noise_type_brownian;
+    }
+
+    private static class ma_noise_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_noise_config.layout(),
+            Miniaudio.C_INT,
+            Miniaudio.C_INT,
+            Miniaudio.C_INT,
+            Miniaudio.C_INT,
+            Miniaudio.C_DOUBLE
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_config_init$descriptor() {
+        return ma_noise_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
+     * }
+     */
+    public static MethodHandle ma_noise_config_init$handle() {
+        return ma_noise_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
+     * }
+     */
+    public static MemorySegment ma_noise_config_init$address() {
+        return ma_noise_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_noise_config ma_noise_config_init(ma_format format, ma_uint32 channels, ma_noise_type type, ma_int32 seed, double amplitude)
+     * }
+     */
+    public static MemorySegment ma_noise_config_init(SegmentAllocator allocator, int format, int channels, int type, int seed, double amplitude) {
+        var mh$ = ma_noise_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_config_init", allocator, format, channels, type, seed, amplitude);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, format, channels, type, seed, amplitude);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_get_heap_size {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_get_heap_size");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_get_heap_size$descriptor() {
+        return ma_noise_get_heap_size.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
+     * }
+     */
+    public static MethodHandle ma_noise_get_heap_size$handle() {
+        return ma_noise_get_heap_size.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
+     * }
+     */
+    public static MemorySegment ma_noise_get_heap_size$address() {
+        return ma_noise_get_heap_size.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_get_heap_size(const ma_noise_config *pConfig, size_t *pHeapSizeInBytes)
+     * }
+     */
+    public static int ma_noise_get_heap_size(MemorySegment pConfig, MemorySegment pHeapSizeInBytes) {
+        var mh$ = ma_noise_get_heap_size.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_get_heap_size", pConfig, pHeapSizeInBytes);
+            }
+            return (int)mh$.invokeExact(pConfig, pHeapSizeInBytes);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_init_preallocated {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_init_preallocated");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_init_preallocated$descriptor() {
+        return ma_noise_init_preallocated.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
+     * }
+     */
+    public static MethodHandle ma_noise_init_preallocated$handle() {
+        return ma_noise_init_preallocated.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
+     * }
+     */
+    public static MemorySegment ma_noise_init_preallocated$address() {
+        return ma_noise_init_preallocated.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_init_preallocated(const ma_noise_config *pConfig, void *pHeap, ma_noise *pNoise)
+     * }
+     */
+    public static int ma_noise_init_preallocated(MemorySegment pConfig, MemorySegment pHeap, MemorySegment pNoise) {
+        var mh$ = ma_noise_init_preallocated.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_init_preallocated", pConfig, pHeap, pNoise);
+            }
+            return (int)mh$.invokeExact(pConfig, pHeap, pNoise);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_init$descriptor() {
+        return ma_noise_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
+     * }
+     */
+    public static MethodHandle ma_noise_init$handle() {
+        return ma_noise_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
+     * }
+     */
+    public static MemorySegment ma_noise_init$address() {
+        return ma_noise_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_init(const ma_noise_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_noise *pNoise)
+     * }
+     */
+    public static int ma_noise_init(MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pNoise) {
+        var mh$ = ma_noise_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_init", pConfig, pAllocationCallbacks, pNoise);
+            }
+            return (int)mh$.invokeExact(pConfig, pAllocationCallbacks, pNoise);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_uninit$descriptor() {
+        return ma_noise_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_noise_uninit$handle() {
+        return ma_noise_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_noise_uninit$address() {
+        return ma_noise_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_noise_uninit(ma_noise *pNoise, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_noise_uninit(MemorySegment pNoise, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_noise_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_uninit", pNoise, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pNoise, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_read_pcm_frames {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_LONG_LONG,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_read_pcm_frames");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_read_pcm_frames$descriptor() {
+        return ma_noise_read_pcm_frames.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
+     * }
+     */
+    public static MethodHandle ma_noise_read_pcm_frames$handle() {
+        return ma_noise_read_pcm_frames.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
+     * }
+     */
+    public static MemorySegment ma_noise_read_pcm_frames$address() {
+        return ma_noise_read_pcm_frames.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_read_pcm_frames(ma_noise *pNoise, void *pFramesOut, ma_uint64 frameCount, ma_uint64 *pFramesRead)
+     * }
+     */
+    public static int ma_noise_read_pcm_frames(MemorySegment pNoise, MemorySegment pFramesOut, long frameCount, MemorySegment pFramesRead) {
+        var mh$ = ma_noise_read_pcm_frames.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_read_pcm_frames", pNoise, pFramesOut, frameCount, pFramesRead);
+            }
+            return (int)mh$.invokeExact(pNoise, pFramesOut, frameCount, pFramesRead);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_set_amplitude {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_DOUBLE
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_amplitude");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_set_amplitude$descriptor() {
+        return ma_noise_set_amplitude.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
+     * }
+     */
+    public static MethodHandle ma_noise_set_amplitude$handle() {
+        return ma_noise_set_amplitude.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
+     * }
+     */
+    public static MemorySegment ma_noise_set_amplitude$address() {
+        return ma_noise_set_amplitude.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_amplitude(ma_noise *pNoise, double amplitude)
+     * }
+     */
+    public static int ma_noise_set_amplitude(MemorySegment pNoise, double amplitude) {
+        var mh$ = ma_noise_set_amplitude.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_set_amplitude", pNoise, amplitude);
+            }
+            return (int)mh$.invokeExact(pNoise, amplitude);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_set_seed {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_seed");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_set_seed$descriptor() {
+        return ma_noise_set_seed.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
+     * }
+     */
+    public static MethodHandle ma_noise_set_seed$handle() {
+        return ma_noise_set_seed.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
+     * }
+     */
+    public static MemorySegment ma_noise_set_seed$address() {
+        return ma_noise_set_seed.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_seed(ma_noise *pNoise, ma_int32 seed)
+     * }
+     */
+    public static int ma_noise_set_seed(MemorySegment pNoise, int seed) {
+        var mh$ = ma_noise_set_seed.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_set_seed", pNoise, seed);
+            }
+            return (int)mh$.invokeExact(pNoise, seed);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_noise_set_type {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_noise_set_type");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
+     * }
+     */
+    public static FunctionDescriptor ma_noise_set_type$descriptor() {
+        return ma_noise_set_type.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
+     * }
+     */
+    public static MethodHandle ma_noise_set_type$handle() {
+        return ma_noise_set_type.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
+     * }
+     */
+    public static MemorySegment ma_noise_set_type$address() {
+        return ma_noise_set_type.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_noise_set_type(ma_noise *pNoise, ma_noise_type type)
+     * }
+     */
+    public static int ma_noise_set_type(MemorySegment pNoise, int type) {
+        var mh$ = ma_noise_set_type.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_noise_set_type", pNoise, type);
+            }
+            return (int)mh$.invokeExact(pNoise, type);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM = 1
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_STREAM;
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE = (int)2L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE = 2
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_DECODE;
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC = (int)4L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC = 4
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC;
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT = (int)8L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT = 8
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT;
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH = (int)16L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH = 16
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_UNKNOWN_LENGTH;
+    }
+    private static final int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING = (int)32L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING = 32
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING() {
+        return MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_LOOPING;
+    }
+
+    private static class ma_resource_manager_pipeline_notifications_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_resource_manager_pipeline_notifications.layout()    );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_resource_manager_pipeline_notifications_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
+     * }
+     */
+    public static FunctionDescriptor ma_resource_manager_pipeline_notifications_init$descriptor() {
+        return ma_resource_manager_pipeline_notifications_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
+     * }
+     */
+    public static MethodHandle ma_resource_manager_pipeline_notifications_init$handle() {
+        return ma_resource_manager_pipeline_notifications_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
+     * }
+     */
+    public static MemorySegment ma_resource_manager_pipeline_notifications_init$address() {
+        return ma_resource_manager_pipeline_notifications_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_resource_manager_pipeline_notifications ma_resource_manager_pipeline_notifications_init()
+     * }
+     */
+    public static MemorySegment ma_resource_manager_pipeline_notifications_init(SegmentAllocator allocator) {
+        var mh$ = ma_resource_manager_pipeline_notifications_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_resource_manager_pipeline_notifications_init", allocator);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+    private static final int MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING = (int)1L;
+    /**
+     * {@snippet lang=c :
+     * enum <anonymous>.MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING = 1
+     * }
+     */
+    public static int MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING() {
+        return MA_RESOURCE_MANAGER_FLAG_NON_BLOCKING;
+    }
     private static final int MA_RESOURCE_MANAGER_FLAG_NO_THREADING = (int)2L;
     /**
      * {@snippet lang=c :
@@ -20097,6 +20782,2377 @@ public class Miniaudio extends Miniaudio_1 {
            throw new AssertionError("should not reach here", ex$);
         }
     }
+
+    private static class ma_channel_combiner_node_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_channel_combiner_node_config.layout(),
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_combiner_node_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_channel_combiner_node_config ma_channel_combiner_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_combiner_node_config_init$descriptor() {
+        return ma_channel_combiner_node_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_channel_combiner_node_config ma_channel_combiner_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MethodHandle ma_channel_combiner_node_config_init$handle() {
+        return ma_channel_combiner_node_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_channel_combiner_node_config ma_channel_combiner_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MemorySegment ma_channel_combiner_node_config_init$address() {
+        return ma_channel_combiner_node_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_channel_combiner_node_config ma_channel_combiner_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MemorySegment ma_channel_combiner_node_config_init(SegmentAllocator allocator, int channels) {
+        var mh$ = ma_channel_combiner_node_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_combiner_node_config_init", allocator, channels);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, channels);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_channel_combiner_node_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_combiner_node_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_combiner_node_init(ma_node_graph *pNodeGraph, const ma_channel_combiner_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_combiner_node *pSeparatorNode)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_combiner_node_init$descriptor() {
+        return ma_channel_combiner_node_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_combiner_node_init(ma_node_graph *pNodeGraph, const ma_channel_combiner_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_combiner_node *pSeparatorNode)
+     * }
+     */
+    public static MethodHandle ma_channel_combiner_node_init$handle() {
+        return ma_channel_combiner_node_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_combiner_node_init(ma_node_graph *pNodeGraph, const ma_channel_combiner_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_combiner_node *pSeparatorNode)
+     * }
+     */
+    public static MemorySegment ma_channel_combiner_node_init$address() {
+        return ma_channel_combiner_node_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_channel_combiner_node_init(ma_node_graph *pNodeGraph, const ma_channel_combiner_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_combiner_node *pSeparatorNode)
+     * }
+     */
+    public static int ma_channel_combiner_node_init(MemorySegment pNodeGraph, MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pSeparatorNode) {
+        var mh$ = ma_channel_combiner_node_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_combiner_node_init", pNodeGraph, pConfig, pAllocationCallbacks, pSeparatorNode);
+            }
+            return (int)mh$.invokeExact(pNodeGraph, pConfig, pAllocationCallbacks, pSeparatorNode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_channel_combiner_node_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_combiner_node_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_channel_combiner_node_uninit(ma_channel_combiner_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_combiner_node_uninit$descriptor() {
+        return ma_channel_combiner_node_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_channel_combiner_node_uninit(ma_channel_combiner_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_channel_combiner_node_uninit$handle() {
+        return ma_channel_combiner_node_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_channel_combiner_node_uninit(ma_channel_combiner_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_channel_combiner_node_uninit$address() {
+        return ma_channel_combiner_node_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_channel_combiner_node_uninit(ma_channel_combiner_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_channel_combiner_node_uninit(MemorySegment pSeparatorNode, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_channel_combiner_node_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_combiner_node_uninit", pSeparatorNode, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pSeparatorNode, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_channel_separator_node_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_channel_separator_node_config.layout(),
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_separator_node_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_channel_separator_node_config ma_channel_separator_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_separator_node_config_init$descriptor() {
+        return ma_channel_separator_node_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_channel_separator_node_config ma_channel_separator_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MethodHandle ma_channel_separator_node_config_init$handle() {
+        return ma_channel_separator_node_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_channel_separator_node_config ma_channel_separator_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MemorySegment ma_channel_separator_node_config_init$address() {
+        return ma_channel_separator_node_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_channel_separator_node_config ma_channel_separator_node_config_init(ma_uint32 channels)
+     * }
+     */
+    public static MemorySegment ma_channel_separator_node_config_init(SegmentAllocator allocator, int channels) {
+        var mh$ = ma_channel_separator_node_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_separator_node_config_init", allocator, channels);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, channels);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_channel_separator_node_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_separator_node_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_separator_node_init(ma_node_graph *pNodeGraph, const ma_channel_separator_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_separator_node *pSeparatorNode)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_separator_node_init$descriptor() {
+        return ma_channel_separator_node_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_separator_node_init(ma_node_graph *pNodeGraph, const ma_channel_separator_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_separator_node *pSeparatorNode)
+     * }
+     */
+    public static MethodHandle ma_channel_separator_node_init$handle() {
+        return ma_channel_separator_node_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_channel_separator_node_init(ma_node_graph *pNodeGraph, const ma_channel_separator_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_separator_node *pSeparatorNode)
+     * }
+     */
+    public static MemorySegment ma_channel_separator_node_init$address() {
+        return ma_channel_separator_node_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_channel_separator_node_init(ma_node_graph *pNodeGraph, const ma_channel_separator_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_channel_separator_node *pSeparatorNode)
+     * }
+     */
+    public static int ma_channel_separator_node_init(MemorySegment pNodeGraph, MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pSeparatorNode) {
+        var mh$ = ma_channel_separator_node_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_separator_node_init", pNodeGraph, pConfig, pAllocationCallbacks, pSeparatorNode);
+            }
+            return (int)mh$.invokeExact(pNodeGraph, pConfig, pAllocationCallbacks, pSeparatorNode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_channel_separator_node_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_channel_separator_node_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_channel_separator_node_uninit(ma_channel_separator_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_channel_separator_node_uninit$descriptor() {
+        return ma_channel_separator_node_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_channel_separator_node_uninit(ma_channel_separator_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_channel_separator_node_uninit$handle() {
+        return ma_channel_separator_node_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_channel_separator_node_uninit(ma_channel_separator_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_channel_separator_node_uninit$address() {
+        return ma_channel_separator_node_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_channel_separator_node_uninit(ma_channel_separator_node *pSeparatorNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_channel_separator_node_uninit(MemorySegment pSeparatorNode, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_channel_separator_node_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_channel_separator_node_uninit", pSeparatorNode, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pSeparatorNode, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_ltrim_node_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_ltrim_node_config.layout(),
+            Miniaudio.C_INT,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_ltrim_node_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_ltrim_node_config ma_ltrim_node_config_init(ma_uint32 channels, float threshold)
+     * }
+     */
+    public static FunctionDescriptor ma_ltrim_node_config_init$descriptor() {
+        return ma_ltrim_node_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_ltrim_node_config ma_ltrim_node_config_init(ma_uint32 channels, float threshold)
+     * }
+     */
+    public static MethodHandle ma_ltrim_node_config_init$handle() {
+        return ma_ltrim_node_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_ltrim_node_config ma_ltrim_node_config_init(ma_uint32 channels, float threshold)
+     * }
+     */
+    public static MemorySegment ma_ltrim_node_config_init$address() {
+        return ma_ltrim_node_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_ltrim_node_config ma_ltrim_node_config_init(ma_uint32 channels, float threshold)
+     * }
+     */
+    public static MemorySegment ma_ltrim_node_config_init(SegmentAllocator allocator, int channels, float threshold) {
+        var mh$ = ma_ltrim_node_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_ltrim_node_config_init", allocator, channels, threshold);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, channels, threshold);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_ltrim_node_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_ltrim_node_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_ltrim_node_init(ma_node_graph *pNodeGraph, const ma_ltrim_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_ltrim_node *pTrimNode)
+     * }
+     */
+    public static FunctionDescriptor ma_ltrim_node_init$descriptor() {
+        return ma_ltrim_node_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_ltrim_node_init(ma_node_graph *pNodeGraph, const ma_ltrim_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_ltrim_node *pTrimNode)
+     * }
+     */
+    public static MethodHandle ma_ltrim_node_init$handle() {
+        return ma_ltrim_node_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_ltrim_node_init(ma_node_graph *pNodeGraph, const ma_ltrim_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_ltrim_node *pTrimNode)
+     * }
+     */
+    public static MemorySegment ma_ltrim_node_init$address() {
+        return ma_ltrim_node_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_ltrim_node_init(ma_node_graph *pNodeGraph, const ma_ltrim_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_ltrim_node *pTrimNode)
+     * }
+     */
+    public static int ma_ltrim_node_init(MemorySegment pNodeGraph, MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pTrimNode) {
+        var mh$ = ma_ltrim_node_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_ltrim_node_init", pNodeGraph, pConfig, pAllocationCallbacks, pTrimNode);
+            }
+            return (int)mh$.invokeExact(pNodeGraph, pConfig, pAllocationCallbacks, pTrimNode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_ltrim_node_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_ltrim_node_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_ltrim_node_uninit(ma_ltrim_node *pTrimNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_ltrim_node_uninit$descriptor() {
+        return ma_ltrim_node_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_ltrim_node_uninit(ma_ltrim_node *pTrimNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_ltrim_node_uninit$handle() {
+        return ma_ltrim_node_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_ltrim_node_uninit(ma_ltrim_node *pTrimNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_ltrim_node_uninit$address() {
+        return ma_ltrim_node_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_ltrim_node_uninit(ma_ltrim_node *pTrimNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_ltrim_node_uninit(MemorySegment pTrimNode, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_ltrim_node_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_ltrim_node_uninit", pTrimNode, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pTrimNode, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_initialize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_LONG,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_initialize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int verblib_initialize(verblib *verb, unsigned long sample_rate, unsigned int channels)
+     * }
+     */
+    public static FunctionDescriptor verblib_initialize$descriptor() {
+        return verblib_initialize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int verblib_initialize(verblib *verb, unsigned long sample_rate, unsigned int channels)
+     * }
+     */
+    public static MethodHandle verblib_initialize$handle() {
+        return verblib_initialize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int verblib_initialize(verblib *verb, unsigned long sample_rate, unsigned int channels)
+     * }
+     */
+    public static MemorySegment verblib_initialize$address() {
+        return verblib_initialize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int verblib_initialize(verblib *verb, unsigned long sample_rate, unsigned int channels)
+     * }
+     */
+    public static int verblib_initialize(MemorySegment verb, int sample_rate, int channels) {
+        var mh$ = verblib_initialize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_initialize", verb, sample_rate, channels);
+            }
+            return (int)mh$.invokeExact(verb, sample_rate, channels);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_process {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_process");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_process(verblib *verb, const float *input_buffer, float *output_buffer, unsigned long frames)
+     * }
+     */
+    public static FunctionDescriptor verblib_process$descriptor() {
+        return verblib_process.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_process(verblib *verb, const float *input_buffer, float *output_buffer, unsigned long frames)
+     * }
+     */
+    public static MethodHandle verblib_process$handle() {
+        return verblib_process.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_process(verblib *verb, const float *input_buffer, float *output_buffer, unsigned long frames)
+     * }
+     */
+    public static MemorySegment verblib_process$address() {
+        return verblib_process.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_process(verblib *verb, const float *input_buffer, float *output_buffer, unsigned long frames)
+     * }
+     */
+    public static void verblib_process(MemorySegment verb, MemorySegment input_buffer, MemorySegment output_buffer, int frames) {
+        var mh$ = verblib_process.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_process", verb, input_buffer, output_buffer, frames);
+            }
+            mh$.invokeExact(verb, input_buffer, output_buffer, frames);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_room_size {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_room_size");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_room_size(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_room_size$descriptor() {
+        return verblib_set_room_size.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_room_size(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_room_size$handle() {
+        return verblib_set_room_size.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_room_size(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_room_size$address() {
+        return verblib_set_room_size.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_room_size(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_room_size(MemorySegment verb, float value) {
+        var mh$ = verblib_set_room_size.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_room_size", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_room_size {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_room_size");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_room_size(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_room_size$descriptor() {
+        return verblib_get_room_size.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_room_size(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_room_size$handle() {
+        return verblib_get_room_size.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_room_size(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_room_size$address() {
+        return verblib_get_room_size.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_room_size(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_room_size(MemorySegment verb) {
+        var mh$ = verblib_get_room_size.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_room_size", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_damping {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_damping");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_damping(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_damping$descriptor() {
+        return verblib_set_damping.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_damping(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_damping$handle() {
+        return verblib_set_damping.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_damping(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_damping$address() {
+        return verblib_set_damping.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_damping(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_damping(MemorySegment verb, float value) {
+        var mh$ = verblib_set_damping.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_damping", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_damping {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_damping");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_damping(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_damping$descriptor() {
+        return verblib_get_damping.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_damping(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_damping$handle() {
+        return verblib_get_damping.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_damping(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_damping$address() {
+        return verblib_get_damping.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_damping(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_damping(MemorySegment verb) {
+        var mh$ = verblib_get_damping.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_damping", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_width {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_width");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_width(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_width$descriptor() {
+        return verblib_set_width.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_width(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_width$handle() {
+        return verblib_set_width.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_width(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_width$address() {
+        return verblib_set_width.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_width(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_width(MemorySegment verb, float value) {
+        var mh$ = verblib_set_width.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_width", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_width {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_width");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_width(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_width$descriptor() {
+        return verblib_get_width.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_width(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_width$handle() {
+        return verblib_get_width.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_width(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_width$address() {
+        return verblib_get_width.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_width(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_width(MemorySegment verb) {
+        var mh$ = verblib_get_width.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_width", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_wet {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_wet");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_wet(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_wet$descriptor() {
+        return verblib_set_wet.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_wet(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_wet$handle() {
+        return verblib_set_wet.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_wet(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_wet$address() {
+        return verblib_set_wet.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_wet(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_wet(MemorySegment verb, float value) {
+        var mh$ = verblib_set_wet.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_wet", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_wet {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_wet");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_wet(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_wet$descriptor() {
+        return verblib_get_wet.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_wet(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_wet$handle() {
+        return verblib_get_wet.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_wet(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_wet$address() {
+        return verblib_get_wet.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_wet(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_wet(MemorySegment verb) {
+        var mh$ = verblib_get_wet.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_wet", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_dry {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_dry");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_dry(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_dry$descriptor() {
+        return verblib_set_dry.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_dry(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_dry$handle() {
+        return verblib_set_dry.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_dry(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_dry$address() {
+        return verblib_set_dry.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_dry(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_dry(MemorySegment verb, float value) {
+        var mh$ = verblib_set_dry.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_dry", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_dry {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_dry");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_dry(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_dry$descriptor() {
+        return verblib_get_dry.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_dry(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_dry$handle() {
+        return verblib_get_dry.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_dry(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_dry$address() {
+        return verblib_get_dry.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_dry(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_dry(MemorySegment verb) {
+        var mh$ = verblib_get_dry.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_dry", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_input_width {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_input_width");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_input_width(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_input_width$descriptor() {
+        return verblib_set_input_width.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_input_width(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_input_width$handle() {
+        return verblib_set_input_width.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_input_width(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_input_width$address() {
+        return verblib_set_input_width.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_input_width(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_input_width(MemorySegment verb, float value) {
+        var mh$ = verblib_set_input_width.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_input_width", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_input_width {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_input_width");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_input_width(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_input_width$descriptor() {
+        return verblib_get_input_width.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_input_width(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_input_width$handle() {
+        return verblib_get_input_width.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_input_width(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_input_width$address() {
+        return verblib_get_input_width.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_input_width(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_input_width(MemorySegment verb) {
+        var mh$ = verblib_get_input_width.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_input_width", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_set_mode {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_set_mode");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void verblib_set_mode(verblib *verb, float value)
+     * }
+     */
+    public static FunctionDescriptor verblib_set_mode$descriptor() {
+        return verblib_set_mode.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void verblib_set_mode(verblib *verb, float value)
+     * }
+     */
+    public static MethodHandle verblib_set_mode$handle() {
+        return verblib_set_mode.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void verblib_set_mode(verblib *verb, float value)
+     * }
+     */
+    public static MemorySegment verblib_set_mode$address() {
+        return verblib_set_mode.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void verblib_set_mode(verblib *verb, float value)
+     * }
+     */
+    public static void verblib_set_mode(MemorySegment verb, float value) {
+        var mh$ = verblib_set_mode.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_set_mode", verb, value);
+            }
+            mh$.invokeExact(verb, value);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_mode {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_mode");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float verblib_get_mode(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_mode$descriptor() {
+        return verblib_get_mode.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float verblib_get_mode(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_mode$handle() {
+        return verblib_get_mode.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float verblib_get_mode(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_mode$address() {
+        return verblib_get_mode.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float verblib_get_mode(const verblib *verb)
+     * }
+     */
+    public static float verblib_get_mode(MemorySegment verb) {
+        var mh$ = verblib_get_mode.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_mode", verb);
+            }
+            return (float)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class verblib_get_decay_time_in_frames {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_LONG,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("verblib_get_decay_time_in_frames");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * unsigned long verblib_get_decay_time_in_frames(const verblib *verb)
+     * }
+     */
+    public static FunctionDescriptor verblib_get_decay_time_in_frames$descriptor() {
+        return verblib_get_decay_time_in_frames.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * unsigned long verblib_get_decay_time_in_frames(const verblib *verb)
+     * }
+     */
+    public static MethodHandle verblib_get_decay_time_in_frames$handle() {
+        return verblib_get_decay_time_in_frames.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * unsigned long verblib_get_decay_time_in_frames(const verblib *verb)
+     * }
+     */
+    public static MemorySegment verblib_get_decay_time_in_frames$address() {
+        return verblib_get_decay_time_in_frames.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * unsigned long verblib_get_decay_time_in_frames(const verblib *verb)
+     * }
+     */
+    public static int verblib_get_decay_time_in_frames(MemorySegment verb) {
+        var mh$ = verblib_get_decay_time_in_frames.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("verblib_get_decay_time_in_frames", verb);
+            }
+            return (int)mh$.invokeExact(verb);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_reverb_node_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_reverb_node_config.layout(),
+            Miniaudio.C_INT,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_reverb_node_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_reverb_node_config ma_reverb_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static FunctionDescriptor ma_reverb_node_config_init$descriptor() {
+        return ma_reverb_node_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_reverb_node_config ma_reverb_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MethodHandle ma_reverb_node_config_init$handle() {
+        return ma_reverb_node_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_reverb_node_config ma_reverb_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MemorySegment ma_reverb_node_config_init$address() {
+        return ma_reverb_node_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_reverb_node_config ma_reverb_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MemorySegment ma_reverb_node_config_init(SegmentAllocator allocator, int channels, int sampleRate) {
+        var mh$ = ma_reverb_node_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_reverb_node_config_init", allocator, channels, sampleRate);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, channels, sampleRate);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_reverb_node_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_reverb_node_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_reverb_node_init(ma_node_graph *pNodeGraph, const ma_reverb_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_reverb_node *pReverbNode)
+     * }
+     */
+    public static FunctionDescriptor ma_reverb_node_init$descriptor() {
+        return ma_reverb_node_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_reverb_node_init(ma_node_graph *pNodeGraph, const ma_reverb_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_reverb_node *pReverbNode)
+     * }
+     */
+    public static MethodHandle ma_reverb_node_init$handle() {
+        return ma_reverb_node_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_reverb_node_init(ma_node_graph *pNodeGraph, const ma_reverb_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_reverb_node *pReverbNode)
+     * }
+     */
+    public static MemorySegment ma_reverb_node_init$address() {
+        return ma_reverb_node_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_reverb_node_init(ma_node_graph *pNodeGraph, const ma_reverb_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_reverb_node *pReverbNode)
+     * }
+     */
+    public static int ma_reverb_node_init(MemorySegment pNodeGraph, MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pReverbNode) {
+        var mh$ = ma_reverb_node_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_reverb_node_init", pNodeGraph, pConfig, pAllocationCallbacks, pReverbNode);
+            }
+            return (int)mh$.invokeExact(pNodeGraph, pConfig, pAllocationCallbacks, pReverbNode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_reverb_node_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_reverb_node_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_reverb_node_uninit(ma_reverb_node *pReverbNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_reverb_node_uninit$descriptor() {
+        return ma_reverb_node_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_reverb_node_uninit(ma_reverb_node *pReverbNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_reverb_node_uninit$handle() {
+        return ma_reverb_node_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_reverb_node_uninit(ma_reverb_node *pReverbNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_reverb_node_uninit$address() {
+        return ma_reverb_node_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_reverb_node_uninit(ma_reverb_node *pReverbNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_reverb_node_uninit(MemorySegment pReverbNode, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_reverb_node_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_reverb_node_uninit", pReverbNode, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pReverbNode, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_initialize {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_CHAR,
+            Miniaudio.C_CHAR,
+            Miniaudio.C_INT,
+            Miniaudio.C_CHAR
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_initialize");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int voclib_initialize(voclib_instance *instance, unsigned char bands, unsigned char filters_per_band, unsigned int sample_rate, unsigned char carrier_channels)
+     * }
+     */
+    public static FunctionDescriptor voclib_initialize$descriptor() {
+        return voclib_initialize.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int voclib_initialize(voclib_instance *instance, unsigned char bands, unsigned char filters_per_band, unsigned int sample_rate, unsigned char carrier_channels)
+     * }
+     */
+    public static MethodHandle voclib_initialize$handle() {
+        return voclib_initialize.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int voclib_initialize(voclib_instance *instance, unsigned char bands, unsigned char filters_per_band, unsigned int sample_rate, unsigned char carrier_channels)
+     * }
+     */
+    public static MemorySegment voclib_initialize$address() {
+        return voclib_initialize.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int voclib_initialize(voclib_instance *instance, unsigned char bands, unsigned char filters_per_band, unsigned int sample_rate, unsigned char carrier_channels)
+     * }
+     */
+    public static int voclib_initialize(MemorySegment instance, byte bands, byte filters_per_band, int sample_rate, byte carrier_channels) {
+        var mh$ = voclib_initialize.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_initialize", instance, bands, filters_per_band, sample_rate, carrier_channels);
+            }
+            return (int)mh$.invokeExact(instance, bands, filters_per_band, sample_rate, carrier_channels);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_process {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_process");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int voclib_process(voclib_instance *instance, const float *carrier_buffer, const float *modulator_buffer, float *output_buffer, unsigned int frames)
+     * }
+     */
+    public static FunctionDescriptor voclib_process$descriptor() {
+        return voclib_process.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int voclib_process(voclib_instance *instance, const float *carrier_buffer, const float *modulator_buffer, float *output_buffer, unsigned int frames)
+     * }
+     */
+    public static MethodHandle voclib_process$handle() {
+        return voclib_process.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int voclib_process(voclib_instance *instance, const float *carrier_buffer, const float *modulator_buffer, float *output_buffer, unsigned int frames)
+     * }
+     */
+    public static MemorySegment voclib_process$address() {
+        return voclib_process.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int voclib_process(voclib_instance *instance, const float *carrier_buffer, const float *modulator_buffer, float *output_buffer, unsigned int frames)
+     * }
+     */
+    public static int voclib_process(MemorySegment instance, MemorySegment carrier_buffer, MemorySegment modulator_buffer, MemorySegment output_buffer, int frames) {
+        var mh$ = voclib_process.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_process", instance, carrier_buffer, modulator_buffer, output_buffer, frames);
+            }
+            return (int)mh$.invokeExact(instance, carrier_buffer, modulator_buffer, output_buffer, frames);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_reset_history {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_reset_history");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void voclib_reset_history(voclib_instance *instance)
+     * }
+     */
+    public static FunctionDescriptor voclib_reset_history$descriptor() {
+        return voclib_reset_history.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void voclib_reset_history(voclib_instance *instance)
+     * }
+     */
+    public static MethodHandle voclib_reset_history$handle() {
+        return voclib_reset_history.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void voclib_reset_history(voclib_instance *instance)
+     * }
+     */
+    public static MemorySegment voclib_reset_history$address() {
+        return voclib_reset_history.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void voclib_reset_history(voclib_instance *instance)
+     * }
+     */
+    public static void voclib_reset_history(MemorySegment instance) {
+        var mh$ = voclib_reset_history.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_reset_history", instance);
+            }
+            mh$.invokeExact(instance);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_set_reaction_time {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_set_reaction_time");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int voclib_set_reaction_time(voclib_instance *instance, float reaction_time)
+     * }
+     */
+    public static FunctionDescriptor voclib_set_reaction_time$descriptor() {
+        return voclib_set_reaction_time.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int voclib_set_reaction_time(voclib_instance *instance, float reaction_time)
+     * }
+     */
+    public static MethodHandle voclib_set_reaction_time$handle() {
+        return voclib_set_reaction_time.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int voclib_set_reaction_time(voclib_instance *instance, float reaction_time)
+     * }
+     */
+    public static MemorySegment voclib_set_reaction_time$address() {
+        return voclib_set_reaction_time.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int voclib_set_reaction_time(voclib_instance *instance, float reaction_time)
+     * }
+     */
+    public static int voclib_set_reaction_time(MemorySegment instance, float reaction_time) {
+        var mh$ = voclib_set_reaction_time.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_set_reaction_time", instance, reaction_time);
+            }
+            return (int)mh$.invokeExact(instance, reaction_time);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_get_reaction_time {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_get_reaction_time");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float voclib_get_reaction_time(const voclib_instance *instance)
+     * }
+     */
+    public static FunctionDescriptor voclib_get_reaction_time$descriptor() {
+        return voclib_get_reaction_time.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float voclib_get_reaction_time(const voclib_instance *instance)
+     * }
+     */
+    public static MethodHandle voclib_get_reaction_time$handle() {
+        return voclib_get_reaction_time.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float voclib_get_reaction_time(const voclib_instance *instance)
+     * }
+     */
+    public static MemorySegment voclib_get_reaction_time$address() {
+        return voclib_get_reaction_time.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float voclib_get_reaction_time(const voclib_instance *instance)
+     * }
+     */
+    public static float voclib_get_reaction_time(MemorySegment instance) {
+        var mh$ = voclib_get_reaction_time.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_get_reaction_time", instance);
+            }
+            return (float)mh$.invokeExact(instance);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_set_formant_shift {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_FLOAT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_set_formant_shift");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * int voclib_set_formant_shift(voclib_instance *instance, float formant_shift)
+     * }
+     */
+    public static FunctionDescriptor voclib_set_formant_shift$descriptor() {
+        return voclib_set_formant_shift.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * int voclib_set_formant_shift(voclib_instance *instance, float formant_shift)
+     * }
+     */
+    public static MethodHandle voclib_set_formant_shift$handle() {
+        return voclib_set_formant_shift.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * int voclib_set_formant_shift(voclib_instance *instance, float formant_shift)
+     * }
+     */
+    public static MemorySegment voclib_set_formant_shift$address() {
+        return voclib_set_formant_shift.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * int voclib_set_formant_shift(voclib_instance *instance, float formant_shift)
+     * }
+     */
+    public static int voclib_set_formant_shift(MemorySegment instance, float formant_shift) {
+        var mh$ = voclib_set_formant_shift.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_set_formant_shift", instance, formant_shift);
+            }
+            return (int)mh$.invokeExact(instance, formant_shift);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class voclib_get_formant_shift {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_FLOAT,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("voclib_get_formant_shift");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * float voclib_get_formant_shift(const voclib_instance *instance)
+     * }
+     */
+    public static FunctionDescriptor voclib_get_formant_shift$descriptor() {
+        return voclib_get_formant_shift.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * float voclib_get_formant_shift(const voclib_instance *instance)
+     * }
+     */
+    public static MethodHandle voclib_get_formant_shift$handle() {
+        return voclib_get_formant_shift.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * float voclib_get_formant_shift(const voclib_instance *instance)
+     * }
+     */
+    public static MemorySegment voclib_get_formant_shift$address() {
+        return voclib_get_formant_shift.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * float voclib_get_formant_shift(const voclib_instance *instance)
+     * }
+     */
+    public static float voclib_get_formant_shift(MemorySegment instance) {
+        var mh$ = voclib_get_formant_shift.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("voclib_get_formant_shift", instance);
+            }
+            return (float)mh$.invokeExact(instance);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_vocoder_node_config_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            ma_vocoder_node_config.layout(),
+            Miniaudio.C_INT,
+            Miniaudio.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_vocoder_node_config_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_vocoder_node_config ma_vocoder_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static FunctionDescriptor ma_vocoder_node_config_init$descriptor() {
+        return ma_vocoder_node_config_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_vocoder_node_config ma_vocoder_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MethodHandle ma_vocoder_node_config_init$handle() {
+        return ma_vocoder_node_config_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_vocoder_node_config ma_vocoder_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MemorySegment ma_vocoder_node_config_init$address() {
+        return ma_vocoder_node_config_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_vocoder_node_config ma_vocoder_node_config_init(ma_uint32 channels, ma_uint32 sampleRate)
+     * }
+     */
+    public static MemorySegment ma_vocoder_node_config_init(SegmentAllocator allocator, int channels, int sampleRate) {
+        var mh$ = ma_vocoder_node_config_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_vocoder_node_config_init", allocator, channels, sampleRate);
+            }
+            return (MemorySegment)mh$.invokeExact(allocator, channels, sampleRate);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_vocoder_node_init {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+            Miniaudio.C_INT,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_vocoder_node_init");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * ma_result ma_vocoder_node_init(ma_node_graph *pNodeGraph, const ma_vocoder_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_vocoder_node *pVocoderNode)
+     * }
+     */
+    public static FunctionDescriptor ma_vocoder_node_init$descriptor() {
+        return ma_vocoder_node_init.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * ma_result ma_vocoder_node_init(ma_node_graph *pNodeGraph, const ma_vocoder_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_vocoder_node *pVocoderNode)
+     * }
+     */
+    public static MethodHandle ma_vocoder_node_init$handle() {
+        return ma_vocoder_node_init.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * ma_result ma_vocoder_node_init(ma_node_graph *pNodeGraph, const ma_vocoder_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_vocoder_node *pVocoderNode)
+     * }
+     */
+    public static MemorySegment ma_vocoder_node_init$address() {
+        return ma_vocoder_node_init.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * ma_result ma_vocoder_node_init(ma_node_graph *pNodeGraph, const ma_vocoder_node_config *pConfig, const ma_allocation_callbacks *pAllocationCallbacks, ma_vocoder_node *pVocoderNode)
+     * }
+     */
+    public static int ma_vocoder_node_init(MemorySegment pNodeGraph, MemorySegment pConfig, MemorySegment pAllocationCallbacks, MemorySegment pVocoderNode) {
+        var mh$ = ma_vocoder_node_init.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_vocoder_node_init", pNodeGraph, pConfig, pAllocationCallbacks, pVocoderNode);
+            }
+            return (int)mh$.invokeExact(pNodeGraph, pConfig, pAllocationCallbacks, pVocoderNode);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class ma_vocoder_node_uninit {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+            Miniaudio.C_POINTER,
+            Miniaudio.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("ma_vocoder_node_uninit");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang=c :
+     * void ma_vocoder_node_uninit(ma_vocoder_node *pVocoderNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static FunctionDescriptor ma_vocoder_node_uninit$descriptor() {
+        return ma_vocoder_node_uninit.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang=c :
+     * void ma_vocoder_node_uninit(ma_vocoder_node *pVocoderNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MethodHandle ma_vocoder_node_uninit$handle() {
+        return ma_vocoder_node_uninit.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang=c :
+     * void ma_vocoder_node_uninit(ma_vocoder_node *pVocoderNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static MemorySegment ma_vocoder_node_uninit$address() {
+        return ma_vocoder_node_uninit.ADDR;
+    }
+
+    /**
+     * {@snippet lang=c :
+     * void ma_vocoder_node_uninit(ma_vocoder_node *pVocoderNode, const ma_allocation_callbacks *pAllocationCallbacks)
+     * }
+     */
+    public static void ma_vocoder_node_uninit(MemorySegment pVocoderNode, MemorySegment pAllocationCallbacks) {
+        var mh$ = ma_vocoder_node_uninit.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("ma_vocoder_node_uninit", pVocoderNode, pAllocationCallbacks);
+            }
+            mh$.invokeExact(pVocoderNode, pAllocationCallbacks);
+        } catch (Error | RuntimeException ex) {
+           throw ex;
+        } catch (Throwable ex$) {
+           throw new AssertionError("should not reach here", ex$);
+        }
+    }
     /**
      * {@snippet lang=c :
      * #define MA_VERSION_STRING "0.11.26"
@@ -20180,6 +23236,258 @@ public class Miniaudio extends Miniaudio_1 {
      */
     public static int MA_SOUND_SOURCE_CHANNEL_COUNT() {
         return MA_SOUND_SOURCE_CHANNEL_COUNT;
+    }
+    private static final double verblib_silence_threshold = 80.0d;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_silence_threshold 80.0
+     * }
+     */
+    public static double verblib_silence_threshold() {
+        return verblib_silence_threshold;
+    }
+    private static final float verblib_muted = 0.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_muted 0.0
+     * }
+     */
+    public static float verblib_muted() {
+        return verblib_muted;
+    }
+    private static final float verblib_fixedgain = 0.014999999664723873f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_fixedgain 0.014999999664723873
+     * }
+     */
+    public static float verblib_fixedgain() {
+        return verblib_fixedgain;
+    }
+    private static final float verblib_scalewet = 3.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_scalewet 3.0
+     * }
+     */
+    public static float verblib_scalewet() {
+        return verblib_scalewet;
+    }
+    private static final float verblib_scaledry = 2.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_scaledry 2.0
+     * }
+     */
+    public static float verblib_scaledry() {
+        return verblib_scaledry;
+    }
+    private static final float verblib_scaledamp = 0.800000011920929f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_scaledamp 0.800000011920929
+     * }
+     */
+    public static float verblib_scaledamp() {
+        return verblib_scaledamp;
+    }
+    private static final float verblib_scaleroom = 0.2800000011920929f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_scaleroom 0.2800000011920929
+     * }
+     */
+    public static float verblib_scaleroom() {
+        return verblib_scaleroom;
+    }
+    private static final float verblib_offsetroom = 0.699999988079071f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_offsetroom 0.699999988079071
+     * }
+     */
+    public static float verblib_offsetroom() {
+        return verblib_offsetroom;
+    }
+    private static final float verblib_initialroom = 0.5f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialroom 0.5
+     * }
+     */
+    public static float verblib_initialroom() {
+        return verblib_initialroom;
+    }
+    private static final float verblib_initialdamp = 0.25f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialdamp 0.25
+     * }
+     */
+    public static float verblib_initialdamp() {
+        return verblib_initialdamp;
+    }
+    private static final float verblib_initialwet = 0.3333333432674408f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialwet 0.3333333432674408
+     * }
+     */
+    public static float verblib_initialwet() {
+        return verblib_initialwet;
+    }
+    private static final float verblib_initialdry = 0.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialdry 0.0
+     * }
+     */
+    public static float verblib_initialdry() {
+        return verblib_initialdry;
+    }
+    private static final float verblib_initialwidth = 1.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialwidth 1.0
+     * }
+     */
+    public static float verblib_initialwidth() {
+        return verblib_initialwidth;
+    }
+    private static final float verblib_initialinputwidth = 0.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialinputwidth 0.0
+     * }
+     */
+    public static float verblib_initialinputwidth() {
+        return verblib_initialinputwidth;
+    }
+    private static final float verblib_initialmode = 0.0f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_initialmode 0.0
+     * }
+     */
+    public static float verblib_initialmode() {
+        return verblib_initialmode;
+    }
+    private static final float verblib_freezemode = 0.5f;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_freezemode 0.5
+     * }
+     */
+    public static float verblib_freezemode() {
+        return verblib_freezemode;
+    }
+    private static final int verblib_combtuningR1 = (int)1139L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR1 1139
+     * }
+     */
+    public static int verblib_combtuningR1() {
+        return verblib_combtuningR1;
+    }
+    private static final int verblib_combtuningR2 = (int)1211L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR2 1211
+     * }
+     */
+    public static int verblib_combtuningR2() {
+        return verblib_combtuningR2;
+    }
+    private static final int verblib_combtuningR3 = (int)1300L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR3 1300
+     * }
+     */
+    public static int verblib_combtuningR3() {
+        return verblib_combtuningR3;
+    }
+    private static final int verblib_combtuningR4 = (int)1379L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR4 1379
+     * }
+     */
+    public static int verblib_combtuningR4() {
+        return verblib_combtuningR4;
+    }
+    private static final int verblib_combtuningR5 = (int)1445L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR5 1445
+     * }
+     */
+    public static int verblib_combtuningR5() {
+        return verblib_combtuningR5;
+    }
+    private static final int verblib_combtuningR6 = (int)1514L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR6 1514
+     * }
+     */
+    public static int verblib_combtuningR6() {
+        return verblib_combtuningR6;
+    }
+    private static final int verblib_combtuningR7 = (int)1580L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR7 1580
+     * }
+     */
+    public static int verblib_combtuningR7() {
+        return verblib_combtuningR7;
+    }
+    private static final int verblib_combtuningR8 = (int)1640L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_combtuningR8 1640
+     * }
+     */
+    public static int verblib_combtuningR8() {
+        return verblib_combtuningR8;
+    }
+    private static final int verblib_allpasstuningR1 = (int)579L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningR1 579
+     * }
+     */
+    public static int verblib_allpasstuningR1() {
+        return verblib_allpasstuningR1;
+    }
+    private static final int verblib_allpasstuningR2 = (int)464L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningR2 464
+     * }
+     */
+    public static int verblib_allpasstuningR2() {
+        return verblib_allpasstuningR2;
+    }
+    private static final int verblib_allpasstuningR3 = (int)364L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningR3 364
+     * }
+     */
+    public static int verblib_allpasstuningR3() {
+        return verblib_allpasstuningR3;
+    }
+    private static final int verblib_allpasstuningR4 = (int)248L;
+    /**
+     * {@snippet lang=c :
+     * #define verblib_allpasstuningR4 248
+     * }
+     */
+    public static int verblib_allpasstuningR4() {
+        return verblib_allpasstuningR4;
     }
 }
 
