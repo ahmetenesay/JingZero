@@ -437,8 +437,10 @@ void main() {
                     primaryNormal       = prd.normal;
                     primaryHitT         = prd.hitT;
                     primarySkyLightOut  = prd.skyLight;
-                    primaryAlbedo       = prd.albedo;
-                    primaryRoughness    = prd.roughness;
+                    // For translucent glass/water, keep neutral albedo & mirror roughness (<0.10) in G-Buffer so
+                    // SVGF temporal demodulation & A-Trous spatial blur NEVER smear or distort the refracted world behind glass!
+                    primaryAlbedo       = (prd.hitKind == 2u) ? vec3(1.0) : prd.albedo;
+                    primaryRoughness    = (prd.hitKind == 2u) ? min(prd.roughness, 0.04) : prd.roughness;
                     primaryWorldPos     = prd.worldPos;
                     primaryEmissiveMask = prd.emissiveMask;
                 }
@@ -517,14 +519,18 @@ void main() {
                 float F0_scalar = (isWaterEnter || isWaterExit) ? 0.02 : (r0Glass * r0Glass);
                 float fresnelS  = F0_scalar + (1.0 - F0_scalar) * pow(1.0 - NdotV, 5.0);
 
-                // Analyze glass chromaticity so clear glass is crystal transparent and stained glass tints rays vividly!
+                // Analyze glass optical class from empirical KTX2 RGBA:
+                //   - Clear glass:            alpha ~ 0.015 (<0.12), low saturation -> crystal transparent
+                //   - Chromatic stained glass: sat >= 0.08 (red/blue/green/yellow/etc.) -> vivid colored transmission + tinted reflection
+                //   - Achromatic tinted glass: alpha >= 0.12, sat < 0.08 (black/gray/white stained glass) -> smoked/frosted Beer-Lambert filter
                 float maxC = max(hitAlbedo.r, max(hitAlbedo.g, hitAlbedo.b));
                 float minC = min(hitAlbedo.r, min(hitAlbedo.g, hitAlbedo.b));
                 float glassSat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
                 vec3  glassHue = clamp(hitAlbedo / max(maxC, 0.06), vec3(0.05), vec3(1.0));
-                bool  isColoredGlass = (isGlassEnter || isGlassExit) && (glassSat >= 0.08);
-                // Opaque glass border/frame pixels (high alpha > 0.88 on clear glass frame): still let slight light through or reflect
-                float frameOpacity = (isGlassEnter && !isColoredGlass) ? smoothstep(0.72, 0.96, hitAlpha) : 0.0;
+                bool  isColoredGlass    = (isGlassEnter || isGlassExit) && (glassSat >= 0.08);
+                bool  isAchromaticGlass = (isGlassEnter || isGlassExit) && (!isColoredGlass) && (hitAlpha >= 0.12);
+                // Any residual semi-opaque bezel edge below the 0.90 rchit opaque cutoff
+                float frameOpacity = (isGlassEnter && !isColoredGlass && !isAchromaticGlass) ? smoothstep(0.72, 0.92, hitAlpha) : 0.0;
 
                 // Physical Snell refraction:
                 //   Water: air->water 1/1.333, water->air 1.333
@@ -544,11 +550,13 @@ void main() {
                 }
 
                 // Trace crisp Fresnel specular reflection ray on primary front translucent hit (water OR glass!)
+                bool tracedFrontRefl = false;
                 if (bounce == 0u && transDepth == 0u && (isWaterEnter || isWaterExit || isGlassEnter)) {
+                    tracedFrontRefl = true;
                     vec2  sobol0    = OwenScrambledSobol(pixelIdx, s, frameIdx);
                     float reflRough = (isWaterEnter || isWaterExit)
                             ? clamp(hitSurfRough, 0.015, 0.06)
-                            : clamp(hitSurfRough, 0.02, 0.14);
+                            : clamp(hitSurfRough, 0.015, 0.08);
                     vec3 reflDir = SampleGGXVNDF(shadingN, V, reflRough, sobol0.x, sobol0.y);
                     if (dot(reflDir, geomN) <= 0.001) {
                         reflDir = reflect(sDir, geomN);
@@ -591,12 +599,29 @@ void main() {
                     if (rLum > 42.0) {
                         reflRad *= (42.0 / rLum);
                     }
-                    // Colored stained glass gives grazing reflection a subtle chromatic dielectric sheen!
-                    vec3 reflTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.25) : vec3(1.0);
+                    // Colored stained glass gives grazing reflection a vivid chromatic dielectric sheen!
+                    vec3 reflTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.32)
+                                  : (isAchromaticGlass ? mix(vec3(0.85), clamp(hitAlbedo, vec3(0.25), vec3(1.0)), 0.35) : vec3(1.0));
                     sampleRad += sThroughput * fresnelS * reflTint * reflRad;
                 }
 
-                if (totalInternalRefl || fresnelS >= 0.995 || frameOpacity >= 0.95) {
+                // True Total Internal Reflection (TIR): bounce internally instead of breaking to pure black!
+                if (totalInternalRefl || fresnelS >= 0.995) {
+                    if (tracedFrontRefl) {
+                        break;
+                    }
+                    vec3 tirDir = reflect(sDir, shadingN);
+                    if (dot(tirDir, geomN) <= 0.001) {
+                        tirDir = reflect(sDir, geomN);
+                    }
+                    vec3 tirTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.22) : vec3(0.96);
+                    sThroughput *= tirTint;
+                    sOrigin      = hitWorldPos + geomN * 0.008;
+                    sDir         = normalize(tirDir);
+                    transDepth++;
+                    continue;
+                }
+                if (frameOpacity >= 0.95) {
                     break;
                 }
 
@@ -608,11 +633,19 @@ void main() {
                 } else if (isWaterExit) {
                     sThroughput         *= (1.0 - fresnelS);
                 } else if (isGlassEnter) {
-                    // Entering glass: crystal clear for plain glass; rich spectral filter for colored stained glass!
+                    // Entering glass: crystal clear, vivid colored stained glass, or smoked/frosted achromatic glass!
                     vec3 transFilter;
                     if (isColoredGlass) {
-                        float tintAmt = clamp(0.58 + hitAlpha * 0.36, 0.58, 0.94);
+                        float tintAmt = clamp(0.62 + hitAlpha * 0.34, 0.62, 0.94);
                         transFilter   = mix(vec3(1.0), glassHue, tintAmt) * mix(0.94, 0.78, clamp(hitAlpha * 0.5, 0.0, 1.0));
+                    } else if (isAchromaticGlass) {
+                        // Black/gray/white stained glass: Beer-Lambert smoked darkening or soft frosted white veil
+                        float smokeAmt = clamp(0.45 + hitAlpha * 0.70, 0.45, 0.86);
+                        vec3 targetTint = clamp(hitAlbedo, vec3(0.08), vec3(0.96));
+                        transFilter = mix(vec3(1.0), targetTint, smokeAmt);
+                        // Subtle frosted milky scatter for light-colored white/light-gray stained glass
+                        float milky = smoothstep(0.55, 0.90, maxC) * clamp(hitAlpha * 0.32, 0.0, 0.22);
+                        sampleRad += sThroughput * hitAlbedo * (milky * 0.35);
                     } else {
                         // Clear glass: ~96% transparent with subtle optical greenish-white glass clarity
                         transFilter = mix(vec3(0.96, 0.985, 0.975), hitAlbedo, frameOpacity * 0.5) * (1.0 - frameOpacity * 0.72);
@@ -620,7 +653,8 @@ void main() {
                     sThroughput *= transFilter * (1.0 - fresnelS);
                 } else {
                     // Exiting glass back-face: minimal second-surface Fresnel loss so double-faced glass blocks stay vivid & clear!
-                    vec3 exitTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.14) : vec3(0.98);
+                    vec3 exitTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.14)
+                                  : (isAchromaticGlass ? mix(vec3(1.0), clamp(hitAlbedo, vec3(0.35), vec3(0.98)), 0.16) : vec3(0.98));
                     sThroughput  *= exitTint * (1.0 - fresnelS * 0.35);
                 }
 

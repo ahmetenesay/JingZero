@@ -108,8 +108,11 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
         if (skia.isVectorUiReady()) {
             skia.drawVectorCard(x, y, w, h, 4.5f, bg, border, hover ? 1.25f : 1.0f, false);
 
-            // Left glyph: Down Arrow when collapsed -> Transforms into Circle node when expanded!
+            // Left glyph: Down Arrow when collapsed -> Transforms into Circle node when expanded,
+            // with the vertical tree stem emerging directly from the bottom of the circle!
             if (expanded) {
+                skia.drawVectorLine(cx, cy + NODE_RADIUS, cx, y + h + 0.5f,
+                        JZVideoPalette.PALETTE_003D7D, 1.55f);
                 skia.drawVectorCircle(cx, cy, NODE_RADIUS,
                         JZVideoPalette.PALETTE_17458F, iconCol, 1.35f);
                 skia.drawVectorCircle(cx, cy, 1.6f,

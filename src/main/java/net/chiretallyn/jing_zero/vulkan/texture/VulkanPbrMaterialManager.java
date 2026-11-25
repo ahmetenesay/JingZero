@@ -126,6 +126,10 @@ public final class VulkanPbrMaterialManager {
     private static final int DEFAULT_PBR_ARRAY_RES = resolveConfiguredPbrResolution();
     private static final int DEFAULT_PBR_MIP_LEVELS = 32 - Integer.numberOfLeadingZeros(DEFAULT_PBR_ARRAY_RES);
 
+    public static int getConfiguredPbrResolution() {
+        return DEFAULT_PBR_ARRAY_RES;
+    }
+
     private static int resolveConfiguredPbrResolution() {
         String prop = System.getProperty("jingzero.pbr.res", "").trim();
         if ("4096".equals(prop) || "4k".equalsIgnoreCase(prop)) return 4096;
@@ -628,10 +632,15 @@ public final class VulkanPbrMaterialManager {
             }
         }
 
-        loadFromPackagedResources();
-        if (Files.isDirectory(DEFAULT_1K_KTX2_TEMP_DIR)) {
-            scanAndRegisterKtx2Directory(DEFAULT_1K_KTX2_TEMP_DIR);
-            uploadScannedTextures(DEFAULT_1K_KTX2_TEMP_DIR);
+        try {
+            loadFromPackagedResources();
+            if (Files.isDirectory(DEFAULT_1K_KTX2_TEMP_DIR)) {
+                scanAndRegisterKtx2Directory(DEFAULT_1K_KTX2_TEMP_DIR);
+                uploadScannedTextures(DEFAULT_1K_KTX2_TEMP_DIR);
+            }
+        } finally {
+            // Guarantee 0 bytes of KTX2 staging buffer remain in CPU RAM after initialization even if a scan dir is empty
+            releaseStagingBuffer();
         }
 
         this.initialized = true;
@@ -719,8 +728,12 @@ public final class VulkanPbrMaterialManager {
         }
         if (isEmissiveBlockName(canonicalKey)
                 || isSliceEmissiveFromVram(topSlice)
+                || isSliceEmissiveFromVram(bottomSlice)
                 || isSliceEmissiveFromVram(northSlice)
-                || mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT))) {
+                || isSliceEmissiveFromVram(southSlice)
+                || isSliceEmissiveFromVram(eastSlice)
+                || isSliceEmissiveFromVram(westSlice)
+                || (!emissiveConfigInVram && mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT)))) {
             flags |= PBR_FLAG_EMISSIVE;
         }
 
@@ -1081,7 +1094,8 @@ public final class VulkanPbrMaterialManager {
                             Path mcmetaPath = f.resolveSibling(fname + ".mcmeta");
                             if (Files.isRegularFile(mcmetaPath)) {
                                 int slice = allocateSliceForFace(folderName + "/" + prefix);
-                                if (loadEmissiveMcmetaForSlice(slice, mcmetaPath)) {
+                                if (loadEmissiveMcmetaForSlice(slice, mcmetaPath) && !emissiveConfigInVram) {
+                                    // Headless-only fallback when no GPU VRAM aperture exists; on live GPU, CPU reads directly from VRAM!
                                     mcmetaEmissiveBlocks.add(prefix.toLowerCase(Locale.ROOT));
                                     ParsedFacePrefix parsedPfx = FaceOrientationSuffix.parse(prefix);
                                     mcmetaEmissiveBlocks.add(parsedPfx.baseBlockName().toLowerCase(Locale.ROOT));
@@ -2126,36 +2140,40 @@ public final class VulkanPbrMaterialManager {
             LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning textures for upload from {}: {}", pbrDir, e.getMessage());
         }
         if (items.isEmpty()) {
+            releaseStagingBuffer();
             return 0;
         }
 
         AtomicInteger uploaded = new AtomicInteger(0);
-        // Warm up BasisU transcoder tables on main thread with the first item
         try {
-            Ktx2UploadItem first = items.get(0);
-            if (uploadKtx2Slice(first.faceKey(), first.role(), Files.readAllBytes(first.file()))) {
-                uploaded.incrementAndGet();
-            }
-        } catch (IOException e) {
-            LOGGER.warn("[VulkanPbrMaterialManager] Failed reading first KTX2 {}: {}", items.get(0).file(), e.getMessage());
-        }
-
-        if (items.size() > 1) {
-            items.subList(1, items.size()).parallelStream().forEach(item -> {
-                try {
-                    byte[] bytes = Files.readAllBytes(item.file());
-                    if (uploadKtx2Slice(item.faceKey(), item.role(), bytes)) {
-                        uploaded.incrementAndGet();
-                    }
-                } catch (IOException e) {
-                    LOGGER.warn("[VulkanPbrMaterialManager] Failed reading KTX2 {}: {}", item.file(), e.getMessage());
+            // Warm up BasisU transcoder tables on main thread with the first item
+            try {
+                Ktx2UploadItem first = items.get(0);
+                if (uploadKtx2Slice(first.faceKey(), first.role(), Files.readAllBytes(first.file()))) {
+                    uploaded.incrementAndGet();
                 }
-            });
+            } catch (IOException e) {
+                LOGGER.warn("[VulkanPbrMaterialManager] Failed reading first KTX2 {}: {}", items.get(0).file(), e.getMessage());
+            }
+
+            if (items.size() > 1) {
+                items.subList(1, items.size()).parallelStream().forEach(item -> {
+                    try {
+                        byte[] bytes = Files.readAllBytes(item.file());
+                        if (uploadKtx2Slice(item.faceKey(), item.role(), bytes)) {
+                            uploaded.incrementAndGet();
+                        }
+                    } catch (IOException e) {
+                        LOGGER.warn("[VulkanPbrMaterialManager] Failed reading KTX2 {}: {}", item.file(), e.getMessage());
+                    }
+                });
+            }
+        } finally {
+            // Release transient 32MB host staging buffer unconditionally after VRAM DMA completion (100% VRAM / 0 B KTX2 RAM!)
+            releaseStagingBuffer();
         }
 
         int uploadedCount = uploaded.get();
-        // Release transient 32MB host staging buffer immediately after VRAM DMA completion (100% VRAM / 0 B KTX2 RAM!)
-        releaseStagingBuffer();
         if (uploadedCount > 0) {
             LOGGER.info("[VulkanPbrMaterialManager] Successfully DMA-uploaded {} KTX2 textures into 100% DEVICE_LOCAL GPU VRAM (staging RAM freed, 0 B KTX2 resident in RAM).", uploadedCount);
         }

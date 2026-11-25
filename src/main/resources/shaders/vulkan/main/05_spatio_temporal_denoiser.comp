@@ -423,30 +423,40 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
     float autoExpKey      = clamp(push.autoExpKey, 0.08, 0.60);
     float autoExpStrength = clamp(push.autoExpStrength, 0.0, 1.0);
 
-    // 1. Center-Weighted Photometric Scene Metering from Hardware HDR Mip Pyramid
+    // 1. Real Multi-Scale Optical Sensor Metering from Full Hardware HDR Mip Pyramid (1x1 top mip):
+    //    - globLum  (maxMip = 1x1): true full-frame average luminance (bright daylight vs dark cave)
+    //    - foveaLum (maxMip - 3 ~ 8x8): true central foveal metering (approaching a glowing light source!)
+    //    - localLum (maxMip - 4 ~ 16x16): local neighborhood adaptation (stronger nearby light suppresses weaker glow)
     float sceneMeteredLum = 0.24;
-    if (maxMip >= 1.0) {
-        float midMip  = max(0.0, maxMip - 1.0);
-        float cLum    = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, midMip));
-        float q0Lum   = luminance(safePyramidLod(vec2(0.32, 0.32), uvMin, uvMax, midMip));
-        float q1Lum   = luminance(safePyramidLod(vec2(0.68, 0.32), uvMin, uvMax, midMip));
-        float q2Lum   = luminance(safePyramidLod(vec2(0.32, 0.68), uvMin, uvMax, midMip));
-        float q3Lum   = luminance(safePyramidLod(vec2(0.68, 0.68), uvMin, uvMax, midMip));
-        float globLum = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, maxMip));
+    float localBrightLum  = 0.24;
+    if (maxMip >= 2.0) {
+        float globLum  = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, maxMip));
+        float foveaMip = max(1.0, maxMip - 3.0);
+        float cLum     = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, foveaMip));
+        float f0Lum    = luminance(safePyramidLod(vec2(0.42, 0.42), uvMin, uvMax, foveaMip));
+        float f1Lum    = luminance(safePyramidLod(vec2(0.58, 0.42), uvMin, uvMax, foveaMip));
+        float f2Lum    = luminance(safePyramidLod(vec2(0.42, 0.58), uvMin, uvMax, foveaMip));
+        float f3Lum    = luminance(safePyramidLod(vec2(0.58, 0.58), uvMin, uvMax, foveaMip));
+        float foveaLum = cLum * 0.44 + (f0Lum + f1Lum + f2Lum + f3Lum) * 0.14;
 
-        // Log-domain geometric-weighted blend prevents single bright sun pixel from crushing midtones,
-        // while still responding immediately when approaching a glowing block or stepping into bright daylight!
-        float foveaLum = cLum * 0.50 + (q0Lum + q1Lum + q2Lum + q3Lum) * 0.125;
-        float logAvg   = exp(
-            0.52 * log(max(foveaLum, 0.025)) +
-            0.48 * log(max(globLum,  0.025))
+        float localMip = max(1.0, maxMip - 4.0);
+        localBrightLum = luminance(safePyramidLod(uv, uvMin, uvMax, localMip));
+
+        // Log-domain geometric-weighted blend prevents a single sun pixel from crushing midtones,
+        // while responding immediately when approaching a glowing block or stepping into bright daylight!
+        float logAvg = exp(
+            0.54 * log(max(foveaLum, 0.020)) +
+            0.46 * log(max(globLum,  0.020))
         );
-        sceneMeteredLum = clamp(logAvg, 0.025, 16.0);
+        // Peak-dominant sensor highlight guard: when a very bright light source dominates the fovea or scene,
+        // electronic/biological auto-exposure stops down smoothly so weaker nearby glows contract naturally.
+        float dominantPeak = max(foveaLum, globLum);
+        sceneMeteredLum = clamp(mix(logAvg, dominantPeak, 0.22), 0.020, 24.0);
     }
 
     // 2. Optical Sensor / Biological Retina Exposure Adaptation Gain
-    float rawAutoGain     = clamp(autoExpKey / max(sceneMeteredLum, 0.045), 0.30, 2.15);
-    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.68), autoExpStrength);
+    float rawAutoGain     = clamp(autoExpKey / max(sceneMeteredLum, 0.040), 0.26, 2.20);
+    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.72), autoExpStrength);
 
     vec3 adaptedBase = baseHdr * adaptedExposure;
     if (bloomScale <= 0.001) {
@@ -456,10 +466,11 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
     }
 
     // 3. Photopic Iris Constriction / Aperture Spread Attenuation:
-    //    In bright daylight or right up close to an emissive source, high metered luminance constricts
-    //    wide-radius scatter lobes (b2, b3), keeping 1K textures razor sharp and suppressing daylight glow bleed.
-    float photopicSpread = mix(1.0, clamp(1.0 / (1.0 + sceneMeteredLum * 0.78), 0.22, 1.0), autoExpStrength);
-    float tightSpread    = mix(1.0, clamp(1.0 / (1.0 + sceneMeteredLum * 0.35), 0.45, 1.0), autoExpStrength);
+    //    In bright daylight, right up close to an emissive source, or next to a much brighter light source,
+    //    high metered luminance constricts wide-radius scatter lobes (b2, b3), suppressing glare bleed.
+    float irisDrive      = max(sceneMeteredLum, localBrightLum * 0.65);
+    float photopicSpread = mix(1.0, clamp(1.0 / (1.0 + irisDrive * 0.85), 0.18, 1.0), autoExpStrength);
+    float tightSpread    = mix(1.0, clamp(1.0 / (1.0 + irisDrive * 0.38), 0.42, 1.0), autoExpStrength);
 
     vec3 bloom = vec3(0.0);
     if (maxMip >= 2.0) {

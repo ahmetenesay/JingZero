@@ -343,6 +343,44 @@ public class SqliteWalAndBoostVerificationTest {
             }
             // Empty world close should not leave an empty/corrupt pack file
             assertTrue(!Files.exists(tmp.resolve("chunks.jzpack")), "Empty world close should not emit empty jzpack");
+
+            // Supercompression toggle OFF: closeWithoutFinalPack must preserve chunks.sqlite and delete stale jzpack
+            boolean prevSuper = JZVideoConfig.getInstance().chunkSupercompressionEnabled;
+            try {
+                JZVideoConfig.getInstance().chunkSupercompressionEnabled = false;
+                byte[] sample = makeSyntheticChunk(7, 8, 2048);
+                try (SqliteWalChunkStorage store = new SqliteWalChunkStorage(tmp, false)) {
+                    store.writeRawChunk(7, 8, sample);
+                }
+                assertTrue(Files.isRegularFile(tmp.resolve("chunks.sqlite")), "closeWithoutFinalPack must retain chunks.sqlite");
+                assertTrue(!Files.exists(tmp.resolve("chunks.jzpack")), "closeWithoutFinalPack must not emit chunks.jzpack");
+
+                // Re-open directly from SQLite WAL without unpacking
+                try (SqliteWalChunkStorage reopened = new SqliteWalChunkStorage(tmp, false)) {
+                    assertTrue(Arrays.equals(sample, reopened.readRawChunk(7, 8)), "Chunk must survive closeWithoutFinalPack");
+                }
+            } finally {
+                JZVideoConfig.getInstance().chunkSupercompressionEnabled = prevSuper;
+            }
+
+            // Corrupt chunks.jzpack on open must throw ChunkCorruptionException AND close SQLite cleanly (no Windows handle leak!)
+            Path corruptDir = Files.createTempDirectory("jz_sqlite_wal_corrupt_pack_");
+            try {
+                Files.write(corruptDir.resolve("chunks.jzpack"), "BAD_CORRUPT_PACK_HEADER_BYTES".getBytes(StandardCharsets.UTF_8));
+                expectThrows(ChunkCorruptionException.class, () -> {
+                    try {
+                        new SqliteWalChunkStorage(corruptDir, false).close();
+                    } catch (Exception e) {
+                        if (e instanceof RuntimeException re) throw re;
+                        throw new RuntimeException(e);
+                    }
+                }, "Corrupt chunks.jzpack must raise ChunkCorruptionException");
+                // If JDBC handle was leaked on Windows, Files.deleteIfExists on chunks.sqlite would fail with AccessDeniedException!
+                Files.deleteIfExists(corruptDir.resolve("chunks.sqlite"));
+                assertTrue(!Files.exists(corruptDir.resolve("chunks.sqlite")), "SQLite file handle must be released on constructor unpack failure");
+            } finally {
+                deleteTree(corruptDir);
+            }
         } finally {
             deleteTree(tmp);
         }

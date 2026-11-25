@@ -99,7 +99,13 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         openDatabase();
 
         if (Files.isRegularFile(packPath)) {
-            unpackFinalArchiveIntoWal();
+            try {
+                unpackFinalArchiveIntoWal();
+            } catch (Throwable t) {
+                closed = true;
+                closeJdbcQuietly();
+                throw t;
+            }
         }
     }
 
@@ -301,7 +307,32 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
      */
     @Override
     public void close() throws IOException {
-        closeAndFinalPack(getConfiguredZstdLevel());
+        if (isSupercompressionEnabled()) {
+            closeAndFinalPack(getConfiguredZstdLevel());
+        } else {
+            closeWithoutFinalPack();
+        }
+    }
+
+    public void closeWithoutFinalPack() throws IOException {
+        rwLock.writeLock().lock();
+        try {
+            if (closed) return;
+            closed = true;
+            try (Statement st = connection.createStatement()) {
+                st.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+            } catch (SQLException e) {
+                LOGGER.warn("[SqliteWalChunkStorage] WAL truncate checkpoint failed on close: {}", e.getMessage());
+            } finally {
+                closeJdbcQuietly();
+            }
+            // Ensure stale chunks.jzpack does not override the live SQLite database on next open
+            deleteQuietly(packPath);
+            LOGGER.info("[SqliteWalChunkStorage] Closed SQLite WAL storage without final .jzpack supercompression ({}).",
+                    sqlitePath.getFileName());
+        } finally {
+            rwLock.writeLock().unlock();
+        }
     }
 
     public void closeAndFinalPack(@ZstdCompressionLevel int finalZstdLevel) throws IOException {
@@ -357,20 +388,31 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                     byte[] solidCompressed = zstdCompress(solidBundle, lvl);
 
                     Path tmpPack = folder.resolve(FINAL_PACK_FILE_NAME + ".tmp");
-                    try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(tmpPack))) {
-                        out.writeInt(PACK_MAGIC);
-                        out.writeInt(PACK_VERSION);
-                        out.writeInt(lvl);
-                        out.writeInt(solidBundle.length);
-                        out.writeInt(computeCrc32(solidBundle));
-                        out.writeInt(solidCompressed.length);
-                        out.write(solidCompressed);
+                    try {
+                        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(tmpPack))) {
+                            out.writeInt(PACK_MAGIC);
+                            out.writeInt(PACK_VERSION);
+                            out.writeInt(lvl);
+                            out.writeInt(solidBundle.length);
+                            out.writeInt(computeCrc32(solidBundle));
+                            out.writeInt(solidCompressed.length);
+                            out.write(solidCompressed);
+                        }
+                        try {
+                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                        } catch (java.nio.file.AtomicMoveNotSupportedException | java.nio.file.AccessDeniedException moveEx) {
+                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                        packed = true;
+                        LOGGER.info("[SqliteWalChunkStorage] Final-packed {} chunks into {} (raw={} KB -> zstd-L{}={} KB).",
+                                chunkCount, packPath.getFileName(),
+                                solidBundle.length / 1024, lvl, solidCompressed.length / 1024);
+                    } finally {
+                        deleteQuietly(tmpPack);
                     }
-                    Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                    packed = true;
-                    LOGGER.info("[SqliteWalChunkStorage] Final-packed {} chunks into {} (raw={} KB -> zstd-L{}={} KB).",
-                            chunkCount, packPath.getFileName(),
-                            solidBundle.length / 1024, lvl, solidCompressed.length / 1024);
+                } else {
+                    // Empty world: ensure no stale chunks.jzpack resurrects deleted chunks on next open
+                    deleteQuietly(packPath);
                 }
             } catch (Throwable t) {
                 LOGGER.error("[SqliteWalChunkStorage] Final bulk-pack error (keeping live SQLite intact): {}", t.getMessage(), t);
@@ -502,6 +544,14 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
 
     private static void deleteQuietly(Path p) {
         try { Files.deleteIfExists(p); } catch (IOException ignored) {}
+    }
+
+    public static boolean isSupercompressionEnabled() {
+        try {
+            return JZVideoConfig.getInstance().chunkSupercompressionEnabled;
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     public static int getConfiguredZstdLevel() {

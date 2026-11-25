@@ -110,6 +110,7 @@ public final class VulkanBLAS {
             }
 
             // Compute per-vertex geometric normals from triangles, resolve Minesharp KTX2 block face materials,
+            // detect 90-degree exposed cube edges/corners for seamless heightmap edge-stitching,
             // and pack 32-byte PackedChunkVertex32
             float[] nx = new float[vertexCount];
             float[] ny = new float[vertexCount];
@@ -119,6 +120,15 @@ public final class VulkanBLAS {
             int[] vertFaceSlice = new int[vertexCount];
             int[] vertSharedPhys = new int[vertexCount];
             int[] vertPbrFlags = new int[vertexCount];
+            long[] vertPosKey = new long[vertexCount];
+            int[] triDirBit = new int[triangleCount];
+
+            // Open-addressed primitive long->int hash table mapping quantized 3D position -> 6-bit face direction mask
+            int hashCap = Math.max(64, Integer.highestOneBit(Math.max(1, vertexCount * 2) - 1) << 1);
+            int hashMask = hashCap - 1;
+            long[] hashKeys = new long[hashCap];
+            int[] hashVals = new int[hashCap];
+            boolean[] hashUsed = new boolean[hashCap];
 
             MemorySegment hVert = hostVertices.reinterpret(vertBytes);
             MemorySegment hIdx = hostIndices.reinterpret(idxBytes);
@@ -128,6 +138,10 @@ public final class VulkanBLAS {
 
             for (int v = 0; v < vertexCount; v++) {
                 long srcOff = (long) v * vertexStride;
+                float px = hVert.get(ValueLayout.JAVA_FLOAT, srcOff);
+                float py = hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 4L);
+                float pz = hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 8L);
+                vertPosKey[v] = packQuantizedPosKey(px, py, pz);
                 remappedU[v] = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 28L) : 0f;
                 remappedV[v] = (vertexStride >= 36) ? hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 32L) : 0f;
             }
@@ -154,6 +168,14 @@ public final class VulkanBLAS {
                 nx[i0] += cx; ny[i0] += cy; nz[i0] += cz;
                 nx[i1] += cx; ny[i1] += cy; nz[i1] += cz;
                 nx[i2] += cx; ny[i2] += cy; nz[i2] += cz;
+
+                int dirBit = dominantAxisFaceBit(cx, cy, cz);
+                triDirBit[t] = dirBit;
+                if (dirBit != 0) {
+                    orPosFaceBit(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i0], dirBit);
+                    orPosFaceBit(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i1], dirBit);
+                    orPosFaceBit(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i2], dirBit);
+                }
 
                 if (vertexStride >= 36) {
                     float u0 = hVert.get(ValueLayout.JAVA_FLOAT, b0 + 28L), v0 = hVert.get(ValueLayout.JAVA_FLOAT, b0 + 32L);
@@ -196,6 +218,46 @@ public final class VulkanBLAS {
                 }
             }
 
+            // Second pass: mark ONLY true 90-degree exposed edges (u=0:bit0, u=1:bit1, v=0:bit2, v=1:bit3)
+            // where BOTH edge vertices meet a perpendicular face normal; flat coplanar seams stay 0 for seamless tiling!
+            int[] vertCornerEdgeMask = new int[vertexCount];
+            for (int t = 0; t < triangleCount; t++) {
+                int dirBit = triDirBit[t];
+                if (dirBit == 0) continue;
+                long triOff = (long) t * 12L;
+                int i0 = hIdx.get(ValueLayout.JAVA_INT, triOff);
+                int i1 = hIdx.get(ValueLayout.JAVA_INT, triOff + 4L);
+                int i2 = hIdx.get(ValueLayout.JAVA_INT, triOff + 8L);
+                if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+                if (i0 == i1 || i1 == i2 || i0 == i2) continue;
+
+                boolean c0 = (lookupPosFaceBits(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i0]) & ~dirBit) != 0;
+                boolean c1 = (lookupPosFaceBits(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i1]) & ~dirBit) != 0;
+                boolean c2 = (lookupPosFaceBits(hashKeys, hashVals, hashUsed, hashMask, vertPosKey[i2]) & ~dirBit) != 0;
+
+                int edgeMask = 0;
+                if (c0 && c1) edgeMask |= classifyUvEdgeBit(remappedU[i0], remappedV[i0], remappedU[i1], remappedV[i1]);
+                if (c1 && c2) edgeMask |= classifyUvEdgeBit(remappedU[i1], remappedV[i1], remappedU[i2], remappedV[i2]);
+                if (c2 && c0) edgeMask |= classifyUvEdgeBit(remappedU[i2], remappedV[i2], remappedU[i0], remappedV[i0]);
+                if (edgeMask != 0) {
+                    vertCornerEdgeMask[i0] |= edgeMask;
+                    vertCornerEdgeMask[i1] |= edgeMask;
+                    vertCornerEdgeMask[i2] |= edgeMask;
+                }
+            }
+            // Propagate merged quad edgeMask across both triangles sharing the quad diagonal
+            for (int t = 0; t < triangleCount; t++) {
+                long triOff = (long) t * 12L;
+                int i0 = hIdx.get(ValueLayout.JAVA_INT, triOff);
+                int i1 = hIdx.get(ValueLayout.JAVA_INT, triOff + 4L);
+                int i2 = hIdx.get(ValueLayout.JAVA_INT, triOff + 8L);
+                if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) continue;
+                int combined = vertCornerEdgeMask[i0] | vertCornerEdgeMask[i1] | vertCornerEdgeMask[i2];
+                vertCornerEdgeMask[i0] = combined;
+                vertCornerEdgeMask[i1] = combined;
+                vertCornerEdgeMask[i2] = combined;
+            }
+
             if (!deviceLocalDma) {
                 copyHostToMapped(device, gpuIndexCarrier.memory(), hostIndices, idxBytes, arena);
             }
@@ -215,14 +277,15 @@ public final class VulkanBLAS {
                 float px = hVert.get(ValueLayout.JAVA_FLOAT, srcOff);
                 float py = hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 4L);
                 float pz = hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 8L);
-                int r8 = 255, g8 = 255, b8 = 255, a8 = 255;
+                int r8 = 255, g8 = 255, b8 = 255;
                 if (vertexStride >= 28) {
                     r8 = Math.max(0, Math.min(255, Math.round(hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 12L) * 255.0f)));
                     g8 = Math.max(0, Math.min(255, Math.round(hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 16L) * 255.0f)));
                     b8 = Math.max(0, Math.min(255, Math.round(hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 20L) * 255.0f)));
-                    a8 = Math.max(0, Math.min(255, Math.round(hVert.get(ValueLayout.JAVA_FLOAT, srcOff + 24L) * 255.0f)));
                 }
-                int packedRgba = (r8 & 0xFF) | ((g8 & 0xFF) << 8) | ((b8 & 0xFF) << 16) | ((a8 & 0xFF) << 24);
+                // Pack 0xA0 | 4-bit 90-degree corner edgeMask into unused high byte [31:24] of packedColor
+                int edgeTagByte = 0xA0 | (vertCornerEdgeMask[v] & 0x0F);
+                int packedRgba = (r8 & 0xFF) | ((g8 & 0xFF) << 8) | ((b8 & 0xFF) << 16) | ((edgeTagByte & 0xFF) << 24);
                 int rawLight = (hLights != null) ? hLights.get(ValueLayout.JAVA_INT, (long) v * 4L) : (240 << 16);
                 int blockL = Math.max(0, Math.min(240, rawLight & 0xFFFF));
                 int skyL = Math.max(0, Math.min(240, (rawLight >>> 16) & 0xFFFF));

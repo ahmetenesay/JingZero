@@ -590,8 +590,10 @@ public final class ShaderSystem {
     private void allocateGBuffers() {
         VulkanContext ctx = VulkanContext.getInstance();
         int storageSampled = 8 | 4 | 1 | 2; // STORAGE | SAMPLED | TRANSFER_SRC | TRANSFER_DST
-        int maxMips = Math.max(1, 32 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(width, height))));
-        this.denoisedMipLevels = Math.min(6, maxMips);
+        // Full 1x1 HDR mip pyramid so optical auto-exposure meters true full-frame luminance (maxMip = 1x1)
+        // AND foveal center luminance (maxMip - 3 ~ 8x8) cleanly at any resolution (1080p -> 11 mips, 4K -> 13 mips)
+        int maxDim = Math.max(1, Math.max(width, height));
+        this.denoisedMipLevels = Math.max(1, Math.min(13, 32 - Integer.numberOfLeadingZeros(maxDim)));
 
         imgRadiance        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgNormalDepth     = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
@@ -629,9 +631,10 @@ public final class ShaderSystem {
             transitionImage(cmd, imgDenoised.image(), 0, 5 /* SHADER_READ_ONLY */, 0, 0x20, 1, 0x80, denoisedMipLevels, cmdArena);
         });
 
+        MemorySegment screenClampSampler = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
         VulkanTextureManager.getInstance().bindRtCompositeView(
                 !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
-                skySampler);
+                screenClampSampler);
         this.historyNeedsSeed = true;
     }
 
@@ -1042,7 +1045,7 @@ public final class ShaderSystem {
                 writeImg(VkWriteDescriptorSet.asSlice(writes, dWBase + i), denoiserDescriptorSets[setIdx], i, 3, ii);
             }
             MemorySegment iiPyr = VkDescriptorImageInfo.asSlice(imgInfos, dIBase + 7);
-            VkDescriptorImageInfo.sampler(iiPyr, skySampler);
+            VkDescriptorImageInfo.sampler(iiPyr, !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler);
             VkDescriptorImageInfo.imageView(iiPyr, pyramidView);
             VkDescriptorImageInfo.imageLayout(iiPyr, 5 /* SHADER_READ_ONLY */);
             writeImg(VkWriteDescriptorSet.asSlice(writes, dWBase + 7), denoiserDescriptorSets[setIdx], 7, 1 /* COMBINED_IMAGE_SAMPLER */, iiPyr);
@@ -1230,13 +1233,14 @@ public final class ShaderSystem {
             transitionImage(cmd, imgNormalDepth.image(), 6, 1 /* GENERAL */, 0x0800, 0x0800,
                     0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
 
-            // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate 6-level hardware HDR mipmap chain
+            // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate full 1x1 hardware HDR mipmap chain
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
             dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
+            MemorySegment screenClampSampler = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
             VulkanTextureManager.getInstance().bindRtCompositeView(
                     !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
-                    skySampler);
+                    screenClampSampler);
         } else {
             // Even with denoiser disabled, copy mip 0 into imgDenoised and build the HDR mip pyramid for optical glare & bloom
             transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
@@ -1249,9 +1253,10 @@ public final class ShaderSystem {
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     0x1000 /* TRANSFER */, arena);
             dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, false, arena);
+            MemorySegment screenClampSampler = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
             VulkanTextureManager.getInstance().bindRtCompositeView(
                     !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
-                    skySampler);
+                    screenClampSampler);
         }
 
         rtProducedFrameThisFrame = true;
@@ -1517,10 +1522,23 @@ public final class ShaderSystem {
         perfFlags |= ((cfgMaxTransBounces & 7) << 5);
         if (cfgAntitheticGi)        perfFlags |= (1 << 8);
         if (cfgMaterializeEdgePower > 0.001f) perfFlags |= (1 << 9);
+        float nightVisionStrength = 0.0f;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc.player != null) {
+                net.minecraft.world.effect.MobEffectInstance nv = mc.player.getEffect(net.minecraft.world.effect.MobEffects.NIGHT_VISION);
+                if (nv != null) {
+                    int dur = nv.getDuration();
+                    nightVisionStrength = (dur > 200 || nv.isInfiniteDuration())
+                            ? 1.0f
+                            : Math.max(0.0f, 0.7f + 0.3f * (float) Math.sin(dur * Math.PI * 0.2));
+                }
+            }
+        } catch (Throwable ignored) {}
         bb.putInt(cfgVolumetricSteps)
           .putInt(cfgPomEnabled ? cfgPomQuality : 0)
           .putInt(perfFlags)
-          .putInt(0);
+          .putInt(Float.floatToRawIntBits(nightVisionStrength));
 
         VulkanFastCmd.unmapMemory(device.address(), cameraUboCarriers[slot].memory().address());
         prevViewProj.set(curViewProj);

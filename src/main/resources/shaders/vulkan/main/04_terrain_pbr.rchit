@@ -567,7 +567,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         mat.emissiveUv      = uv;
     }
 
-    vec3 biomeTint = surf.vertexColor;
+    vec3 rawVertexTint = surf.vertexColor;
+    vec3 biomeTint = rawVertexTint;
     if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         // Minesharp KTX2 diffuse textures already carry authored color (including green grass & leaves);
         // keep only gentle vertex AO without vanilla grayscale-template green tinting or darkening dark blocks
@@ -582,13 +583,14 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             float((packedTint >> 16u) & 0xFFu)
         ) * (1.0 / 255.0);
         biomeTint *= tint;
+        rawVertexTint *= tint;
     }
 
     if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        bool hasWaterTint = (biomeTint.b > biomeTint.r * 1.10) || (biomeTint.g > biomeTint.r * 1.10);
+        bool hasWaterTint = (rawVertexTint.b > rawVertexTint.r * 1.10) || (rawVertexTint.g > rawVertexTint.r * 1.10);
         if (hasWaterTint && mat.alpha > 0.15 && mat.alpha < 0.96) {
             mat.isWater   = true;
-            mat.waterTint = clamp(biomeTint, vec3(0.06), vec3(0.95));
+            mat.waterTint = clamp(rawVertexTint, vec3(0.06), vec3(0.95));
             if (isWaterRealistic()) {
                 // Seamless animated multi-octave capillary micro-ripples
                 vec3 rippleTS = computeWaterMicroRippleNormalTS(worldPos, geomN, T, B, hitDist, camera.camPos.w);
@@ -991,12 +993,22 @@ void main() {
     prd.waterColor = mat.waterTint;
     bool isGlass = false;
     if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        prd.hitKind = 2u; // Translucent surface (water / clear glass / stained glass / ice)
         if (mat.isWater) {
+            prd.hitKind = 2u; // Water surface
             prd.transKind = enteringFrontFace ? 1u : 3u;
+        } else if (mat.alpha >= 0.90) {
+            // Solid opaque glass frame/bezel border (alpha ~ 255 in glass_panes/*.ktx2):
+            // Render as solid opaque Materialize 5-channel PBR so frames have crisp metal/stone relief!
+            prd.hitKind = 1u;
+            isGlass = false;
         } else {
+            // Crystal-clear or stained glass pane interior (alpha ~ 4..77 in glass_panes/*.ktx2):
+            // Keep smooth optical dielectric roughness so reflections & refracted world stay razor-sharp!
             isGlass = true;
+            prd.hitKind = 2u;
             prd.transKind = enteringFrontFace ? 2u : 5u; // 2=entering glass/ice, 5=exiting glass/ice
+            mat.roughness = min(mat.roughness, 0.05);
+            mat.metalness = 0.0;
         }
     }
 
@@ -1143,9 +1155,12 @@ void main() {
         }
     }
 
-    // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping
+    // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping,
+    // seamlessly boosted by active Night Vision potion effect while preserving AO & PBR shading relief.
+    float nvStrength = getNightVisionStrength();
     float surfaceDiffuseScale = mat.isWater ? 0.12 : (isGlass ? smoothstep(0.55, 0.92, mat.alpha) * 0.6 : 1.0);
-    vec3 caveFloor = mat.albedo * vec3(0.004, 0.0045, 0.006) * mat.ao * surfaceDiffuseScale;
+    vec3 baseCaveFloor = mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), nvStrength);
+    vec3 caveFloor = mat.albedo * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
 
     // Local torch / lantern / lava illumination strictly driven by true Minecraft UV2 blockLight
     vec3 torchLight = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(blockLightNorm, 2.3) * mat.ao * surfaceDiffuseScale;

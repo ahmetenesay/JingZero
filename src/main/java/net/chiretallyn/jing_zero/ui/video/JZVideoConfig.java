@@ -47,6 +47,7 @@ public final class JZVideoConfig {
     public float mipLodBias = 0.0f;         // -1.0 .. +1.0 (Mipmap detay sapması)
     public float fogMultiplier = 1.0f;      // 0.0 .. 2.0 (Hacimsel sis yoğunluk çarpanı)
     public int chunkZstdLevel = 3;          // 1 .. 22 (SQLite WAL & final paketleme Zstd sıkıştırma seviyesi)
+    public boolean chunkSupercompressionEnabled = true; // Dünyadan çıkarken tekil .jzpack solid Zstd paketleme
 
     // Kategori 2: Grafik & Dünya (Vulkan Shading & Canlı Performans)
     public int shaderType = 2;              // 0=Basic, 1=Klasik, 2=Vibrant, 3=Gerçekçi
@@ -117,6 +118,7 @@ public final class JZVideoConfig {
             mipLodBias = clampFloat(p.getProperty("mipLodBias"), -1.0f, 1.0f, mipLodBias);
             fogMultiplier = clampFloat(p.getProperty("fogMultiplier"), 0.0f, 2.0f, fogMultiplier);
             chunkZstdLevel = clampInt(p.getProperty("chunkZstdLevel"), 1, 22, chunkZstdLevel);
+            chunkSupercompressionEnabled = parseBool(p.getProperty("chunkSupercompressionEnabled"), chunkSupercompressionEnabled);
 
             shaderType = clampInt(p.getProperty("shaderType"), 0, 3, shaderType);
             shaderCategory = clampInt(p.getProperty("shaderCategory"), 0, 2, shaderCategory);
@@ -180,6 +182,7 @@ public final class JZVideoConfig {
         p.setProperty("mipLodBias", Float.toString(mipLodBias));
         p.setProperty("fogMultiplier", Float.toString(fogMultiplier));
         p.setProperty("chunkZstdLevel", Integer.toString(chunkZstdLevel));
+        p.setProperty("chunkSupercompressionEnabled", Boolean.toString(chunkSupercompressionEnabled));
 
         p.setProperty("shaderType", Integer.toString(shaderType));
         p.setProperty("shaderCategory", Integer.toString(shaderCategory));

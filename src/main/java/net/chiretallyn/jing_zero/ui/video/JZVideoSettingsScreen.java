@@ -122,8 +122,10 @@ public class JZVideoSettingsScreen extends Screen {
     }
 
     private static String formatBaseMipRes(int mip) {
-        int res = Math.max(16, 1024 >> Math.max(0, Math.min(6, mip)));
-        return (res >= 1024) ? "1024px (1K - Mip 0)" : (res + "px (Mip " + mip + ")");
+        int baseRes = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getConfiguredPbrResolution();
+        int res = Math.max(16, baseRes >> Math.max(0, Math.min(6, mip)));
+        String kTag = (res >= 4096) ? "4K - " : ((res >= 2048) ? "2K - " : ((res >= 1024) ? "1K - " : ""));
+        return res + "px (" + kTag + "Mip " + mip + ")";
     }
 
     private void rebuildUI() {
@@ -386,7 +388,15 @@ public class JZVideoSettingsScreen extends Screen {
                                     },
                                     "SQLite WAL canlı chunk kaydı ve dünyadan çıkıştaki toplu final paketleme için Zstd (1-22) seviyesi. Çubuktaki işaretler: 1, 3, 9, 13, 16, 19, 20, 22.",
                                     hoverSetter
-                            ).withMarkers(ZSTD_MARKER_POSITIONS, ZSTD_MARKER_COLORS)
+                            ).withMarkers(ZSTD_MARKER_POSITIONS, ZSTD_MARKER_COLORS),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Dünya Çıkışı Süper Sıkıştırma"),
+                                    cfg.chunkSupercompressionEnabled,
+                                    val -> { cfg.chunkSupercompressionEnabled = val; cfg.applyToEngine(); },
+                                    "Açıkken dünyadan çıkıldığında tüm chunk blokları tekil chunks.jzpack solid Zstd paketine sıkıştırılır; kapalıyken hızlı açılış için doğrudan SQLite WAL korunur.",
+                                    hoverSetter
+                            )
                     ));
 
             addTreeGroup("cat1_distances", "Mesafe, Biyom & Partikül Kontrolleri", false,

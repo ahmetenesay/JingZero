@@ -167,7 +167,7 @@ struct CameraData {
     uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=jzHyperAa)
     vec4 shaderParams0;// x = autoExposureKey, y = materializeEdgePower, z = pomHeightDepth, w = baseTextureMip (0..6: 1024px..16px)
     vec4 shaderParams1;// x = autoExposureMin, y = autoExposureMax, z = normalStrength, w = glassIor (1.50)
-    uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge), w = reserved
+    uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge), w = floatBits(nightVisionStrength)
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -220,6 +220,7 @@ uint  getAnisoGlareMode()     { return (camera.shaderFlags2.z >> 3u) & 3u; } // 
 uint  getMaxTransBounces()    { return max(1u, (camera.shaderFlags2.z >> 5u) & 7u); }
 bool  isAntitheticGiEnabled() { return (camera.shaderFlags2.z & (1u << 8u)) != 0u; }
 bool  isMaterializeEdgeOn()   { return (camera.shaderFlags2.z & (1u << 9u)) != 0u; }
+float getNightVisionStrength() { return clamp(uintBitsToFloat(camera.shaderFlags2.w), 0.0, 1.0); }
 
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;

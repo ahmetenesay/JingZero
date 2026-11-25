@@ -89,21 +89,32 @@ void main() {
     sampleShadowSurface(rec, effFlags, texSample, vertexTint, isAlreadyLinear);
 
     if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        // Solid opaque glass frame / bezel border (alpha >= 0.90): casts a crisp opaque shadow!
+        if (texSample.a >= 0.90) {
+            shadowPrd.visibility = 0.0;
+            terminateRayEXT;
+        }
+
         // Real Beer-Lambert colored spectral light transmission through stained glass, glass panes & water!
         vec3 linearCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : pow(max(texSample.rgb, vec3(0.0)), vec3(2.2))) * vertexTint;
         float maxC = max(linearCol.r, max(linearCol.g, linearCol.b));
         float minC = min(linearCol.r, min(linearCol.g, linearCol.b));
         float sat  = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
 
-        if (sat < 0.08 && texSample.a < 0.55) {
+        if (sat < 0.08 && texSample.a < 0.12) {
             // Clear glass: transmits crisp uncolored sunlight cleanly (slight Fresnel surface loss)
-            shadowPrd.shadowColorTint *= vec3(0.93);
-        } else {
-            // Colored / stained glass or tinted water: projects vivid colored sunlight caustics behind the pane!
+            shadowPrd.shadowColorTint *= vec3(0.94);
+        } else if (sat >= 0.08) {
+            // Chromatic stained glass or tinted water: projects vivid colored sunlight caustics behind the pane!
             vec3 spectralHue = clamp(linearCol / max(maxC, 0.06), vec3(0.04), vec3(1.0));
-            float tintStr    = clamp(0.55 + texSample.a * 0.40, 0.55, 0.94);
-            float transScale = mix(0.92, 0.72, clamp(texSample.a * 0.5, 0.0, 1.0));
+            float tintStr    = clamp(0.60 + texSample.a * 0.36, 0.60, 0.94);
+            float transScale = mix(0.93, 0.72, clamp(texSample.a * 0.5, 0.0, 1.0));
             shadowPrd.shadowColorTint *= mix(vec3(1.0), spectralHue, tintStr) * transScale;
+        } else {
+            // Achromatic tinted/smoked/frosted glass (black/gray/white stained glass): preserves dark/milky attenuation!
+            float smokeAmt   = clamp(0.45 + texSample.a * 0.65, 0.45, 0.88);
+            vec3 targetTint  = clamp(linearCol, vec3(0.10), vec3(0.94));
+            shadowPrd.shadowColorTint *= mix(vec3(1.0), targetTint, smokeAmt);
         }
         ignoreIntersectionEXT;
     } else if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {

@@ -175,6 +175,12 @@ public abstract class LevelRendererMixin {
             return;
         }
 
+        // Preserve vanilla Spectator x-ray cave visibility: skip DIBSS occlusion culling in Spectator mode
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        if (mc.player != null && mc.player.isSpectator()) {
+            return;
+        }
+
         try {
             int count = this.renderChunksInFrustum.size();
             float[] aabbBounds = new float[count * 6];
