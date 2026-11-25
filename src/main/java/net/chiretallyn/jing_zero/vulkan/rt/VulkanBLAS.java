@@ -539,6 +539,116 @@ public final class VulkanBLAS {
         this.reservedRebarBytes = 0L;
     }
 
+    private static long packQuantizedPosKey(float px, float py, float pz) {
+        long ix = Math.round(px * 16.0f) & 0x1FFFFFL;
+        long iy = Math.round(py * 16.0f) & 0x1FFFFFL;
+        long iz = Math.round(pz * 16.0f) & 0x1FFFFFL;
+        return ix | (iy << 21) | (iz << 42);
+    }
+
+    private static int dominantAxisFaceBit(float cx, float cy, float cz) {
+        float ax = Math.abs(cx), ay = Math.abs(cy), az = Math.abs(cz);
+        if (ax < 1e-9f && ay < 1e-9f && az < 1e-9f) return 0;
+        if (ay >= ax && ay >= az) return (cy >= 0f) ? 4 : 8;
+        if (ax >= az) return (cx >= 0f) ? 1 : 2;
+        return (cz >= 0f) ? 16 : 32;
+    }
+
+    private static int mixPosHash(long key, int mask) {
+        long h = key ^ (key >>> 33);
+        h *= 0xff51afd7ed558ccdL;
+        h ^= (h >>> 33);
+        return ((int) h) & mask;
+    }
+
+    private static void orPosFaceBit(long[] keys, int[] vals, boolean[] used, int mask, long key, int bit) {
+        int slot = mixPosHash(key, mask);
+        while (used[slot]) {
+            if (keys[slot] == key) {
+                vals[slot] |= bit;
+                return;
+            }
+            slot = (slot + 1) & mask;
+        }
+        used[slot] = true;
+        keys[slot] = key;
+        vals[slot] = bit;
+    }
+
+    private static int lookupPosFaceBits(long[] keys, int[] vals, boolean[] used, int mask, long key) {
+        int slot = mixPosHash(key, mask);
+        while (used[slot]) {
+            if (keys[slot] == key) {
+                return vals[slot];
+            }
+            slot = (slot + 1) & mask;
+        }
+        return 0;
+    }
+
+    private static int classifyUvEdgeBit(float ua, float va, float ub, float vb) {
+        int bits = 0;
+        if (ua <= 0.02f && ub <= 0.02f && Math.abs(va - vb) > 0.05f) bits |= 1; // u == 0
+        if (ua >= 0.98f && ub >= 0.98f && Math.abs(va - vb) > 0.05f) bits |= 2; // u == 1
+        if (va <= 0.02f && vb <= 0.02f && Math.abs(ua - ub) > 0.05f) bits |= 4; // v == 0
+        if (va >= 0.98f && vb >= 0.98f && Math.abs(ua - ub) > 0.05f) bits |= 8; // v == 1
+        return bits;
+    }
+
+    /**
+     * Pure-Java helper computing 4-bit 90-degree exposed corner edge masks ({@code u0=1, u1=2, v0=4, v1=8})
+     * for unit verification of cube-edge heightmap stitching vs coplanar flat-wall seamless tiling.
+     */
+    public static int[] computeCornerEdgeMasks(float[] posX, float[] posY, float[] posZ,
+                                               float[] u, float[] v, int[] indices) {
+        int vc = posX.length;
+        int tc = indices.length / 3;
+        long[] keys = new long[vc];
+        int[] dirBits = new int[tc];
+        int cap = Math.max(64, Integer.highestOneBit(Math.max(1, vc * 2) - 1) << 1);
+        int mask = cap - 1;
+        long[] hk = new long[cap];
+        int[] hv = new int[cap];
+        boolean[] hu = new boolean[cap];
+        for (int i = 0; i < vc; i++) keys[i] = packQuantizedPosKey(posX[i], posY[i], posZ[i]);
+        for (int t = 0; t < tc; t++) {
+            int i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+            float e1x = posX[i1] - posX[i0], e1y = posY[i1] - posY[i0], e1z = posZ[i1] - posZ[i0];
+            float e2x = posX[i2] - posX[i0], e2y = posY[i2] - posY[i0], e2z = posZ[i2] - posZ[i0];
+            int db = dominantAxisFaceBit(e1y * e2z - e1z * e2y, e1z * e2x - e1x * e2z, e1x * e2y - e1y * e2x);
+            dirBits[t] = db;
+            if (db != 0) {
+                orPosFaceBit(hk, hv, hu, mask, keys[i0], db);
+                orPosFaceBit(hk, hv, hu, mask, keys[i1], db);
+                orPosFaceBit(hk, hv, hu, mask, keys[i2], db);
+            }
+        }
+        int[] out = new int[vc];
+        for (int t = 0; t < tc; t++) {
+            int db = dirBits[t];
+            if (db == 0) continue;
+            int i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+            boolean c0 = (lookupPosFaceBits(hk, hv, hu, mask, keys[i0]) & ~db) != 0;
+            boolean c1 = (lookupPosFaceBits(hk, hv, hu, mask, keys[i1]) & ~db) != 0;
+            boolean c2 = (lookupPosFaceBits(hk, hv, hu, mask, keys[i2]) & ~db) != 0;
+            int em = 0;
+            if (c0 && c1) em |= classifyUvEdgeBit(u[i0], v[i0], u[i1], v[i1]);
+            if (c1 && c2) em |= classifyUvEdgeBit(u[i1], v[i1], u[i2], v[i2]);
+            if (c2 && c0) em |= classifyUvEdgeBit(u[i2], v[i2], u[i0], v[i0]);
+            out[i0] |= em;
+            out[i1] |= em;
+            out[i2] |= em;
+        }
+        for (int t = 0; t < tc; t++) {
+            int i0 = indices[t * 3], i1 = indices[t * 3 + 1], i2 = indices[t * 3 + 2];
+            int comb = out[i0] | out[i1] | out[i2];
+            out[i0] = comb;
+            out[i1] = comb;
+            out[i2] = comb;
+        }
+        return out;
+    }
+
     public synchronized void destroy() {
         if (!built) {
             closeCarriersAndReleaseRebar(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine(), reservedRebarBytes);

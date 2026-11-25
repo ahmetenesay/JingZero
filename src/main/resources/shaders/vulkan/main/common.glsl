@@ -206,7 +206,7 @@ bool  isHyperAaEnabled()      { return (JZ_ENABLE_HYPER_AA != 0) && ((camera.scr
 
 float getAutoExposureKey()    { return clamp(camera.shaderParams0.x, 0.08, 0.60); }
 float getMaterializeEdgePow() { return clamp(camera.shaderParams0.y, 0.0, 2.0); }
-float getPomHeightDepth()     { return clamp(camera.shaderParams0.z, 0.005, 0.14); }
+float getPomHeightDepth() { return clamp(camera.shaderParams0.z, 0.005, 0.18); }
 float getBaseTextureMip()     { return clamp(camera.shaderParams0.w, 0.0, 6.0); }
 float getNormalStrength()     { return clamp(camera.shaderParams1.z, 0.0, 2.5); }
 float getGlassIor()           { return clamp(camera.shaderParams1.w, 1.05, 2.0); }

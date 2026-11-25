@@ -114,8 +114,8 @@ public final class ShaderSystem {
 
     // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure Controls (Zero-Stall UBO)
     private volatile int cfgVolumetricSteps = 4;        // 0=Off, 4=Low, 6=Med, 8=High
-    private volatile int cfgPomQuality = 1;             // 0=Off, 1=Fast(11+4), 2=Balanced(18+5), 3=Ultra(28+6)
-    private volatile float cfgPomHeightDepth = 0.045f;  // 0.005 .. 0.14
+    private volatile int cfgPomQuality = 1;             // 0=Off, 1=Fast(12+4), 2=Balanced(18+5), 3=Ultra(28+6)
+    private volatile float cfgPomHeightDepth = 0.080f;  // 0.005 .. 0.18 (±4cm default 50%-centered protrusion & recession)
     private volatile int cfgBaseTextureMip = 0;         // 0=1024px, 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px
     private volatile boolean cfgRtSpecReflections = true;
     private volatile boolean cfgRtSkyIbl = true;
@@ -147,7 +147,7 @@ public final class ShaderSystem {
             float glassIor) {
         this.cfgVolumetricSteps = Math.max(0, Math.min(12, volumetricSteps));
         this.cfgPomQuality = Math.max(0, Math.min(3, pomQuality));
-        this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.14f, pomHeightDepth));
+        this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.18f, pomHeightDepth));
         this.cfgBaseTextureMip = Math.max(0, Math.min(6, baseTextureMip));
         this.cfgRtSpecReflections = rtSpecReflections;
         this.cfgRtSkyIbl = rtSkyIbl;
@@ -1524,9 +1524,9 @@ public final class ShaderSystem {
         if (cfgMaterializeEdgePower > 0.001f) perfFlags |= (1 << 9);
         float nightVisionStrength = 0.0f;
         try {
-            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-            if (mc.player != null) {
-                net.minecraft.world.effect.MobEffectInstance nv = mc.player.getEffect(net.minecraft.world.effect.MobEffects.NIGHT_VISION);
+            net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();
+            if (mcNv.player != null) {
+                net.minecraft.world.effect.MobEffectInstance nv = mcNv.player.getEffect(net.minecraft.world.effect.MobEffects.NIGHT_VISION);
                 if (nv != null) {
                     int dur = nv.getDuration();
                     nightVisionStrength = (dur > 200 || nv.isInfiniteDuration())

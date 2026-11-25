@@ -57,8 +57,8 @@ public final class JZVideoConfig {
     public boolean shadowsEnabled = true;   // Gerçek Zamanlı Gölgeler
     public int shadowSoftness = 1;          // 0=Keskin, 1=Yumuşak (0.5°), 2=Geniş (1.5°)
     public boolean pomEnabled = true;       // Parallax Occlusion Mapping (50%-merkezli POM)
-    public int pomQuality = 1;              // 0=Kapalı, 1=Hızlı (11+4), 2=Dengeli (18+5), 3=Ultra (28+6)
-    public float pomHeightDepth = 0.045f;   // 0.01 .. 0.12 (50% merkezli 3B kabartma derinliği)
+    public int pomQuality = 1;              // 0=Kapalı, 1=Hızlı (12+4), 2=Dengeli (18+5), 3=Ultra (28+6)
+    public float pomHeightDepth = 0.080f;   // 0.01 .. 0.18 (50% merkezli ±kabarma & çökme derinliği)
     public float materializeEdgePower = 0.45f; // 0.0 .. 1.5 (Materialize Edge map keskinlik/derinlik)
     public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
     public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
@@ -128,7 +128,7 @@ public final class JZVideoConfig {
             shadowSoftness = clampInt(p.getProperty("shadowSoftness"), 0, 2, shadowSoftness);
             pomEnabled = parseBool(p.getProperty("pomEnabled"), pomEnabled);
             pomQuality = clampInt(p.getProperty("pomQuality"), 0, 3, pomQuality);
-            pomHeightDepth = clampFloat(p.getProperty("pomHeightDepth"), 0.01f, 0.12f, pomHeightDepth);
+            pomHeightDepth = clampFloat(p.getProperty("pomHeightDepth"), 0.01f, 0.18f, pomHeightDepth);
             materializeEdgePower = clampFloat(p.getProperty("materializeEdgePower"), 0.0f, 1.5f, materializeEdgePower);
             normalStrength = clampFloat(p.getProperty("normalStrength"), 0.0f, 2.0f, normalStrength);
             glassIor = clampFloat(p.getProperty("glassIor"), 1.10f, 1.80f, glassIor);

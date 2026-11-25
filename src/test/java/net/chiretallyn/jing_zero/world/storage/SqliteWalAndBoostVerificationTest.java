@@ -414,6 +414,47 @@ public class SqliteWalAndBoostVerificationTest {
         expectThrows(MipLevelException.class, () -> VulkanPbrMaterialManager.validateBaseMipLevel(-1), "Negative mip must throw");
         expectThrows(MipLevelException.class, () -> VulkanPbrMaterialManager.validateBaseMipLevel(99), "Excessive mip must throw");
         expectThrows(KtxHeaderException.class, () -> VulkanPbrMaterialManager.parseKtx2HeaderStrict(new byte[8]), "Bad KTX2 header must throw");
+        assertTrue(VulkanPbrMaterialManager.getConfiguredPbrResolution() >= 512, "Configured PBR resolution must be valid");
+
+        // Verify 90-degree cube corner edge-stitching mask vs coplanar flat-wall seamless tiling
+        // Quad A: Top (+Y) at y=1, x=[0..1], z=[0..1]
+        // Quad B: Front (+Z) at z=1, x=[0..1], y=[0..1] (meets Quad A at 90-degree edge y=1,z=1!)
+        // Quad C: Front (+Z) at z=1, x=[1..2], y=[0..1] (coplanar neighbor to Quad B at x=1 -> shared edge MUST stay 0!)
+        float[] px = {
+                0, 1, 1, 0, // Quad A (+Y): (0,1,0),(1,1,0),(1,1,1),(0,1,1)
+                0, 1, 1, 0, // Quad B (+Z): (0,1,1),(1,1,1),(1,0,1),(0,0,1)
+                1, 2, 2, 1  // Quad C (+Z): (1,1,1),(2,1,1),(2,0,1),(1,0,1)
+        };
+        float[] py = {
+                1, 1, 1, 1,
+                1, 1, 0, 0,
+                1, 1, 0, 0
+        };
+        float[] pz = {
+                0, 0, 1, 1,
+                1, 1, 1, 1,
+                1, 1, 1, 1
+        };
+        float[] u = {
+                0, 1, 1, 0,
+                0, 1, 1, 0,
+                0, 1, 1, 0
+        };
+        float[] v = {
+                0, 0, 1, 1,
+                0, 0, 1, 1,
+                0, 0, 1, 1
+        };
+        int[] idx = {
+                0, 3, 2, 0, 2, 1, // +Y normal
+                4, 7, 6, 4, 6, 5, // +Z normal (Quad B)
+                8, 11, 10, 8, 10, 9 // +Z normal (Quad C)
+        };
+        int[] edgeMasks = net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS.computeCornerEdgeMasks(px, py, pz, u, v, idx);
+        assertTrue((edgeMasks[0] & 8) != 0, "Top face (+Y) must mark v==1 (bit 8) where it meets 90-deg Front face");
+        assertTrue((edgeMasks[4] & 4) != 0, "Front face (+Z) Quad B must mark v==0 (bit 4) where it meets 90-deg Top face");
+        assertTrue((edgeMasks[4] & 2) == 0, "Coplanar shared edge u==1 (bit 2) between Quad B and Quad C MUST stay 0 for seamless flat-wall tiling");
+        assertTrue((edgeMasks[8] & 1) == 0, "Coplanar shared edge u==0 (bit 1) between Quad C and Quad B MUST stay 0 for seamless flat-wall tiling");
     }
 
     private static void testVideoConfigSettings() {

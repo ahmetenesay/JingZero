@@ -192,8 +192,9 @@ dependencies {
     compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
 
 
-    // Database: SQLite JDBC (SQLite 3.49.1)
+    // Database: SQLite JDBC (SQLite 3.49.1) - bound to both implementation and Forge minecraftLibrary for runClient ModLauncher
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
+    minecraftLibrary 'org.xerial:sqlite-jdbc:3.49.1.0'
 }
 
 // ==============================================================================

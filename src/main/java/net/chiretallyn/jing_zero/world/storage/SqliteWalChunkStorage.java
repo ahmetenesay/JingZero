@@ -112,7 +112,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     private void openDatabase() throws IOException {
         try {
             String jdbcUrl = "jdbc:sqlite:" + sqlitePath.toAbsolutePath();
-            this.connection = DriverManager.getConnection(jdbcUrl);
+            this.connection = org.sqlite.JDBC.createConnection(jdbcUrl, new java.util.Properties());
             try (Statement st = connection.createStatement()) {
                 st.execute("PRAGMA page_size = 8192");
                 st.execute("PRAGMA journal_mode = WAL");

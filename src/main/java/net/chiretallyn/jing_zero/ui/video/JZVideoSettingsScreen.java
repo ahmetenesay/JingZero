@@ -566,14 +566,14 @@ public class JZVideoSettingsScreen extends Screen {
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "POM Kabartma Derinliği",
-                                    (cfg.pomHeightDepth - 0.01) / 0.11,
-                                    v -> String.format("%.3f m", 0.01 + v * 0.11),
+                                    "POM Kabartma Derinliği (±%50)",
+                                    (cfg.pomHeightDepth - 0.01) / 0.17,
+                                    v -> String.format("%.3f m (±%.1f cm)", 0.01 + v * 0.17, (0.01 + v * 0.17) * 50.0),
                                     v -> {
-                                        cfg.pomHeightDepth = (float) (0.01 + v * 0.11);
+                                        cfg.pomHeightDepth = (float) (0.01 + v * 0.17);
                                         cfg.applyToEngine();
                                     },
-                                    "%50 merkezli çıkıntı (+derinlik/2) ve girinti (-derinlik/2) genliğini ayarlar.",
+                                    "%50 merkezli çıkıntı (+derinlik/2 dışa kabarma) ve girinti (-derinlik/2 içe çökme) genliğini, 90° kenar kaynaklı olarak ayarlar.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(

@@ -25,6 +25,7 @@ struct DecodedSurface16 {
     uint    ktx2FaceSlice;
     uint    ktx2SharedPhys;
     uint    ktx2PbrFlags;
+    uint cornerEdgeMask; // bits[3:0]: u=0(1), u=1(2), v=0(4), v=1(8) true 90-degree cube corners for seamless edge stitching
 };
 
 // Builds an orthonormal tangent/bitangent basis aligned with Minecraft cube face UV projection on FP16 ALUs
@@ -85,6 +86,7 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
     surf.ktx2FaceSlice  = 0u;
     surf.ktx2SharedPhys = 0u;
     surf.ktx2PbrFlags   = 0u;
+    surf.cornerEdgeMask = 0u;
 
     bool hasExactTriBasis = false;
     uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
@@ -161,6 +163,8 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             surf.ktx2FaceSlice  = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             surf.ktx2SharedPhys = uint(round(max(0.0, float(v0.normalAndUvV16.w))));
             surf.ktx2PbrFlags   = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
+uint edgeTagByte = (v0.packedColor >> 24u) & 0xFFu;
+surf.cornerEdgeMask = ((edgeTagByte & 0xF0u) == 0xA0u) ? (edgeTagByte & 0x0Fu): 0u;
         } else {
             ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
             PackedModelVertex16 v0 = vbuf.vertices[i0];
@@ -264,13 +268,42 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
+// Clamps POM ray UVs strictly against exposed 90-degree cube corners (never wrapping to the opposite face edge)
+// while keeping flat coplanar neighbor seams 100% seamless & tileable!
+vec2 clampUvToExposedCorners(vec2 sampleUV, uint cornerEdgeMask) {
+    if ((cornerEdgeMask & 1u) != 0u) sampleUV.x = max(0.001, sampleUV.x);
+    if ((cornerEdgeMask & 2u) != 0u) sampleUV.x = min(0.999, sampleUV.x);
+    if ((cornerEdgeMask & 4u) != 0u) sampleUV.y = max(0.001, sampleUV.y);
+    if ((cornerEdgeMask & 8u) != 0u) sampleUV.y = min(0.999, sampleUV.y);
+    return sampleUV;
+}
+
+// Samples the 50%-centered Materialize heightfield (RHGSBM.r) with watertight 90-degree cube-corner stitching:
+//   - On flat coplanar walls (cornerEdgeMask == 0): returns rawH unmodified (100% seamless tiling across blocks).
+//   - At exposed 90-degree block edges/corners: smoothly anchors both perpendicular faces to h = 0.50 (exact shared
+//     Minecraft block edge, displacement = 0) across a sculpted 3D bevel margin, eliminating all face-to-face cracks!
+float sampleStitchedHeight(vec2 sampleUV, float physicsSlice, float sampleMip, uint cornerEdgeMask, float bevelW) {
+    vec2 clampedUV = clampUvToExposedCorners(sampleUV, cornerEdgeMask);
+    float rawH = textureLod(BlockRHGSBMTextures, vec3(clampedUV, physicsSlice), sampleMip).r;
+    if (cornerEdgeMask == 0u) {
+        return rawH;
+    }
+    float cornerDist = 1.0;
+    if ((cornerEdgeMask & 1u) != 0u) cornerDist = min(cornerDist, clamp(clampedUV.x, 0.0, 1.0));
+    if ((cornerEdgeMask & 2u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - clampedUV.x, 0.0, 1.0));
+    if ((cornerEdgeMask & 4u) != 0u) cornerDist = min(cornerDist, clamp(clampedUV.y, 0.0, 1.0));
+    if ((cornerEdgeMask & 8u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - clampedUV.y, 0.0, 1.0));
+    float edgeStitch = smoothstep(0.0, bevelW, cornerDist);
+    return mix(0.5, rawH, edgeStitch);
+}
+
 // 50%-Centered Real-World Heightmap Relief / Parallax Occlusion Mapping (Materialize RHGSBM.r):
 //   - h == 0.50 (50% gray):  EXACTLY flush with the Minecraft block bounding box face (displacement = 0)
 //   - h <  0.50 (<50% dark): Recessed INWARD below the block bounding box (valleys / mortar / cracks)
-//   - h >  0.50 (>50% light): Protruding OUTWARD above the block bounding box (3D raised peaks / bevels)
-// Fast linear + binary-refinement raymarch (10x faster than 56-step 4-tap DDA; zero BC7 comb spikes).
+//   - h >  0.50 (>50% light): Protruding OUTWARD above the block bounding box (3D raised peaks / sculpted bevels)
+// Watertight across 90-degree cube edges via cornerEdgeMask; fast linear + binary-refinement raymarch.
 vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, vec3 lightDirTS,
-                                   float lod, float distFade,
+                                   float lod, float distFade, uint cornerEdgeMask,
                                    out float outPomShadow, out vec3 outPatchNormalTS,
                                    out bool outHitSteepWall, out float outWorldOffset) {
     outPomShadow     = 1.0;
@@ -284,7 +317,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     }
 
     float vz          = abs(viewDirTS.z);
-    float angleTaper  = smoothstep(0.08, 0.30, vz);
+    float angleTaper = smoothstep(0.04, 0.22, vz);
     float heightDepth = getPomHeightDepth() * distFade * angleTaper;
     if (heightDepth <= 1e-4) {
         return uv;
@@ -294,24 +327,25 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     float baseMip = getBaseTextureMip();
     // Sample heightfield at clean continuous mip (respects user's selected Base Resolution Mip!)
     float sampleMip = clamp(max(lod, max(baseMip, 1.0)), baseMip, float(numLevels - 1));
+    float bevelW = clamp(heightDepth * 1.10, 0.032, 0.13);
 
     // Full UV shift across height domain h in [1.0 (peak +0.5*depth) .. 0.0 (valley -0.5*depth)]
-    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.25));
+    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.20));
 
     // 50%-CENTERED ENVELOPE:
-    // At t = 0.0 (h = 1.0, peak +0.5*depth above block face): uv = uv - 0.5 * dirUV (shifted toward camera)
+    // At t = 0.0 (h = 1.0, peak +0.5*depth ABOVE block face): uv = uv - 0.5 * dirUV (shifted toward camera -> outward protrusion!)
     // At t = 0.5 (h = 0.5, exact Minecraft block bounding box): uv = uv (ZERO shift!)
-    // At t = 1.0 (h = 0.0, floor -0.5*depth below block face): uv = uv + 0.5 * dirUV (shifted away from camera)
+    // At t = 1.0 (h = 0.0, floor -0.5*depth BELOW block face): uv = uv + 0.5 * dirUV (shifted away from camera -> inward recession!)
     vec2 uvTop = uv - dirUV * 0.5;
 
-    int linearSteps = (pomQual >= 3u) ? 28 : ((pomQual == 2u) ? 18 : 11);
+    int linearSteps = (pomQual >= 3u) ? 28 : ((pomQual == 2u) ? 18 : 12);
     int binarySteps = (pomQual >= 3u) ? 6  : ((pomQual == 2u) ? 5  : 4);
     int shadowSteps = (pomQual >= 3u) ? 8  : ((pomQual == 2u) ? 6  : 4);
 
     float dt    = 1.0 / float(linearSteps);
     float tPrev = 0.0;
     float tCurr = 0.0;
-    float hPrev = textureLod(BlockRHGSBMTextures, vec3(uvTop, physicsSlice), sampleMip).r;
+    float hPrev = sampleStitchedHeight(uvTop, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hCurr = hPrev;
     bool  hit   = (hPrev >= 1.0 - 1e-4);
 
@@ -319,7 +353,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         for (int i = 1; i <= linearSteps; ++i) {
             tCurr = float(i) * dt;
             float rayH = 1.0 - tCurr;
-            hCurr = textureLod(BlockRHGSBMTextures, vec3(uvTop + dirUV * tCurr, physicsSlice), sampleMip).r;
+            hCurr = sampleStitchedHeight(uvTop + dirUV * tCurr, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             if (hCurr >= rayH) {
                 hit = true;
                 break;
@@ -339,7 +373,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         for (int b = 0; b < binarySteps; ++b) {
             float mid  = 0.5 * (lo + hi);
             float rayH = 1.0 - mid;
-            float hMid = textureLod(BlockRHGSBMTextures, vec3(uvTop + dirUV * mid, physicsSlice), sampleMip).r;
+            float hMid = sampleStitchedHeight(uvTop + dirUV * mid, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             if (hMid >= rayH) {
                 hi = mid;
                 hitH = hMid;
@@ -351,34 +385,34 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         hitH = clamp(1.0 - tHit, 0.0, 1.0);
     }
 
-    vec2 pomUV = uvTop + dirUV * tHit;
+    vec2 pomUV = clampUvToExposedCorners(uvTop + dirUV * tHit, cornerEdgeMask);
     // Signed 3D world offset relative to Minecraft block bounding box:
     //   h = 0.5 -> 0.0 (flush), h > 0.5 -> positive (protruding peak), h < 0.5 -> negative (sunken crevice)
     outWorldOffset = (hitH - 0.5) * heightDepth;
 
-    // Compute smooth analytic heightfield gradient normal at displaced UV
+    // Compute smooth analytic stitched heightfield + 3D corner-bevel gradient normal at displaced UV
     ivec2 hDim = max(textureSize(BlockRHGSBMTextures, int(sampleMip)).xy, ivec2(16));
     vec2  texStep = 1.0 / vec2(hDim);
-    float hR = textureLod(BlockRHGSBMTextures, vec3(pomUV + vec2(texStep.x, 0.0), physicsSlice), sampleMip).r;
-    float hL = textureLod(BlockRHGSBMTextures, vec3(pomUV - vec2(texStep.x, 0.0), physicsSlice), sampleMip).r;
-    float hD = textureLod(BlockRHGSBMTextures, vec3(pomUV + vec2(0.0, texStep.y), physicsSlice), sampleMip).r;
-    float hU = textureLod(BlockRHGSBMTextures, vec3(pomUV - vec2(0.0, texStep.y), physicsSlice), sampleMip).r;
-    float slopeScale = float(hDim.x) * heightDepth * 0.5;
+    float hR = sampleStitchedHeight(pomUV + vec2(texStep.x, 0.0), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hL = sampleStitchedHeight(pomUV - vec2(texStep.x, 0.0), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hD = sampleStitchedHeight(pomUV + vec2(0.0, texStep.y), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hU = sampleStitchedHeight(pomUV - vec2(0.0, texStep.y), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float slopeScale = float(hDim.x) * heightDepth * 0.55;
     outPatchNormalTS = normalize(vec3(-(hR - hL) * slopeScale, -(hD - hU) * slopeScale, 1.0));
-    outHitSteepWall  = (abs(hitH - 0.5) > 0.03);
+    outHitSteepWall = (abs(hitH - 0.5) > 0.015) || (length(outPatchNormalTS.xy) > 0.08);
 
-    // Smooth Heightfield Horizon Self-Shadowing toward Sun (lightDirTS)
-    if (lightDirTS.z > 0.06 && hitH < 0.96) {
-        vec2 sunUVSpan = (lightDirTS.xy / max(lightDirTS.z, 0.28)) * heightDepth * (1.0 - hitH);
+    // Crisp Heightfield Horizon Self-Shadowing toward Sun (lightDirTS): protruding >50% peaks cast real 3D shadows!
+    if (lightDirTS.z > 0.05 && hitH < 0.98) {
+        vec2 sunUVSpan = (lightDirTS.xy / max(lightDirTS.z, 0.24)) * heightDepth * (1.0 - hitH);
         float shadow = 1.0;
         for (int s = 1; s <= shadowSteps; ++s) {
             float fracS = float(s) / float(shadowSteps);
             vec2  sUV   = pomUV + sunUVSpan * fracS;
             float rayH  = mix(hitH, 1.0, fracS);
-            float surfH = textureLod(BlockRHGSBMTextures, vec3(sUV, physicsSlice), sampleMip).r;
+            float surfH = sampleStitchedHeight(sUV, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             float occ   = surfH - rayH;
-            if (occ > 0.015) {
-                float penumbra = clamp(1.0 - (occ * 3.4) / max(fracS, 0.22), 0.30, 1.0);
+            if (occ > 0.010) {
+                float penumbra = clamp(1.0 - (occ * 4.5) / max(fracS, 0.18), 0.15, 1.0);
                 shadow = min(shadow, penumbra);
             }
         }
@@ -499,7 +533,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             float pomSelfShadow = 1.0;
             float pomOff        = 0.0;
             uv = applyParallaxOcclusionMapping(uv, physicsSlice, viewDirTS, lightDirTS, lod, pomDistFade,
-                                               pomSelfShadow, pomPatchNormalTS, hitPomWall, pomOff);
+                                               surf.cornerEdgeMask, pomSelfShadow, pomPatchNormalTS, hitPomWall, pomOff);
             mat.pomShadow      = pomSelfShadow;
             mat.pomWorldOffset = pomOff;
         }
@@ -512,14 +546,14 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         mat.is5ChEmissive   = true;
         mat.emissiveUv      = uv;
 
-        // 2. Normal (_normal - Linear BC7, Materialize default DirectX +X/+Y down matches Vulkan +U/+V tangent basis)
+        // 2. Normal (_normal - Linear BC7, empirically verified +R=+U, +G=+V DirectX tangent basis)
         float normalStr = getNormalStrength();
         if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
             vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
             vec3 mapN = normalize(vec3((rawNormal.xy * 2.0 - 1.0) * normalStr, max(0.08, rawNormal.z * 2.0 - 1.0)));
             if (hitPomWall) {
-                // Clean Whiteout RNM fusion of authored 1K Materialize normal map and 50%-centered heightfield slope normal
-                tangentNormal = normalize(vec3(mapN.xy + pomPatchNormalTS.xy * 0.45, max(0.15, mapN.z * pomPatchNormalTS.z)));
+                // Clean Whiteout RNM fusion of authored 1K Materialize normal map and stitched 50%-centered 3D relief/bevel normal
+                tangentNormal = normalize(vec3(mapN.xy + pomPatchNormalTS.xy * 0.65, max(0.15, mapN.z * pomPatchNormalTS.z)));
             } else {
                 tangentNormal = mapN;
             }
@@ -1033,9 +1067,17 @@ void main() {
     prd.ao         = mat.ao;
 
     uint seed = prd.rngSeed ^ uint(gl_PrimitiveID * 1664525u + 1013904223u);
-    // Offset shadow origin by signed 50%-centered heightfield relief (+outward on peaks, -inward on depressions)
-    vec3 displacedOrigin = worldPos + geomNormal * clamp(mat.pomWorldOffset, -0.05, 0.05);
-    vec3 shadowOrigin    = displacedOrigin + geomNormal * 0.012;
+    // True 50%-centered 3D world-space & G-Buffer depth displacement:
+    //   h > 50% -> pomWorldOffset > 0 -> protrudes OUTWARD past the Minecraft bounding box (closer hitT)
+    //   h == 50% -> pomWorldOffset == 0 -> flush with exact Minecraft bounding box
+    //   h < 50% -> pomWorldOffset < 0 -> recessed INWARD below the bounding box (further hitT)
+    float clampedPomOff = clamp(mat.pomWorldOffset, -0.095, 0.095);
+    vec3 displacedOrigin = worldPos + geomNormal * clampedPomOff;
+    if (abs(clampedPomOff) > 1e-4) {
+        prd.worldPos = displacedOrigin;
+        prd.hitT = max(push.rayMinDist, gl_HitTEXT - clampedPomOff / max(abs(dot(V, geomNormal)), 0.22));
+    }
+    vec3 shadowOrigin = displacedOrigin + geomNormal * 0.012;
 
     // Direct Sun NEE (with soft 0.5-deg penumbra jitter on primary hits + sunrise/sunset crimson reddening)
     vec3 sunLight = vec3(0.0);
