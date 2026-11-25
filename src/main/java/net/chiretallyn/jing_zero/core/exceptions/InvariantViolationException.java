@@ -1,0 +1,11 @@
+package net.chiretallyn.jing_zero.core.exceptions;
+
+import net.chiretallyn.jing_zero.exceptions.JingZeroException;
+
+/** Core engine exception {@code InvariantViolationException}. */
+public class InvariantViolationException extends JingZeroException {
+    public InvariantViolationException(String message) { super("jing_zero_core", 0, "InvariantViolationException", message, null); }
+    public InvariantViolationException(String message, Throwable cause) { super("jing_zero_core", 0, "InvariantViolationException", message, cause); }
+    public InvariantViolationException(int code, String message) { super("jing_zero_core", code, "InvariantViolationException", message, null); }
+    public InvariantViolationException(int code, String message, Throwable cause) { super("jing_zero_core", code, "InvariantViolationException", message, cause); }
+}

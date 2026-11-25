@@ -1,4 +1,10 @@
 package net.chiretallyn.ktx;
+import net.chiretallyn.ktx.*;
+import net.chiretallyn.ktx.callbacks.*;
+import net.chiretallyn.ktx.types.*;
+import net.chiretallyn.ktx.exceptions.*;
+import net.chiretallyn.ktx.annotations.*;
+
 
 /**
  * Compatibility alias for standard jextract header class naming convention.

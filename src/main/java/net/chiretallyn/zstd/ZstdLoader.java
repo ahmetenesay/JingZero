@@ -1,4 +1,10 @@
 package net.chiretallyn.zstd;
+import net.chiretallyn.zstd.*;
+import net.chiretallyn.zstd.exceptions.*;
+import net.chiretallyn.zstd.types.*;
+import net.chiretallyn.zstd.exceptions.*;
+import net.chiretallyn.zstd.annotations.*;
+
 
 import net.chiretallyn.jing_zero.NativeLoader;
 import java.lang.foreign.SymbolLookup;

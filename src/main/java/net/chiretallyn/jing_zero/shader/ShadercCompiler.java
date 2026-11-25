@@ -1,9 +1,14 @@
 package net.chiretallyn.jing_zero.shader;
 
+import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
 import net.chiretallyn.shaderc.Shaderc;
-import net.chiretallyn.shaderc.shaderc_include_resolve_fn;
-import net.chiretallyn.shaderc.shaderc_include_result;
-import net.chiretallyn.shaderc.shaderc_include_result_release_fn;
+import net.chiretallyn.shaderc.annotations.ShaderOptimization;
+import net.chiretallyn.shaderc.annotations.SpirvVersion;
+import net.chiretallyn.shaderc.annotations.VulkanShader;
+import net.chiretallyn.shaderc.exceptions.ShaderCompileException;
+import net.chiretallyn.shaderc.callbacks.shaderc_include_resolve_fn;
+import net.chiretallyn.shaderc.types.shaderc_include_result;
+import net.chiretallyn.shaderc.callbacks.shaderc_include_result_release_fn;
 import net.chiretallyn.vulkan.VulkanLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -26,7 +31,16 @@ import java.util.concurrent.ConcurrentHashMap;
  * across all 6 platforms with classpath {@code #include} resolution (e.g. {@code common.glsl})
  * targeting Vulkan 1.4 / SPIR-V optimization.
  */
+@CoreSubsystem("shaderc-jit-compiler")
+@VulkanShader(targetEnv = "vulkan1.4")
+@SpirvVersion("1.6")
+@ShaderOptimization(level = "PERFORMANCE")
 public final class ShadercCompiler {
+
+    /** Validates a native {@code shaderc_compilation_result_t} via {@link ShaderCompileException}. */
+    public static void checkCompilationResult(MemorySegment result, String shaderName) {
+        ShaderCompileException.checkResult(result, shaderName);
+    }
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-Shaderc");
     private static final Object COMPILER_LOCK = new Object();

@@ -166,6 +166,7 @@ minecraft {
     }
 }
 
+sourceSets.main.java { exclude 'net/chiretallyn/jing_zero/gdeflate/**' }
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
@@ -191,11 +192,7 @@ dependencies {
     compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
 
 
-    // Hardware-accelerated and zero-copy streaming decompression native libraries:
-    // Zstandard JNI for ultra-fast chunk and asset cache decompression pipelines,
-    // and Brotli decoding for high-ratio payload unpacking.
-    implementation 'org.brotli:dec:0.1.2'
-    implementation 'com.github.luben:zstd-jni:1.5.7-14'
+    // Database: SQLite JDBC (SQLite 3.49.1)
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
 }
 
@@ -434,7 +431,31 @@ tasks.register('compileShaders') {
         }
 
         def glslcExe = findTool('glslc')
+        def glslangExe = findTool('glslangValidator')
+        def spirvLinkExe = findTool('spirv-link')
+        def spirvOptExe = findTool('spirv-opt')
+        def spirvValExe = findTool('spirv-val')
         println "[JingZero-Shaders] Using glslc: ${glslcExe}"
+        println "[JingZero-Shaders] Using glslangValidator: ${glslangExe}"
+        println "[JingZero-Shaders] Using spirv-link: ${spirvLinkExe}"
+
+        def runLoggedTool = { String tag, List<String> cmd, File workDir ->
+            def proc = new ProcessBuilder(cmd as String[])
+                    .directory(workDir)
+                    .redirectErrorStream(true)
+                    .start()
+            StringBuilder captured = new StringBuilder()
+            proc.inputStream.withReader('UTF-8') { reader ->
+                String line
+                while ((line = reader.readLine()) != null) {
+                    captured.append(line).append('\n')
+                    System.out.println("[${tag}] ${line}")
+                    System.out.flush()
+                }
+            }
+            int exitCode = proc.waitFor()
+            return [exitCode: exitCode, output: captured.toString().trim()]
+        }
 
         def tempDir = layout.buildDirectory.dir('tmp/spirv_compile_cache').get().asFile
         if (tempDir.exists()) {
@@ -450,65 +471,156 @@ tasks.register('compileShaders') {
                 exclude '**/unified/**'
             }
             rtAndCompTree.each { File shaderFile ->
-                def spvTarget = new File(shaderFile.parentFile, shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.')) + '.spv')
+                String ext = shaderFile.name.substring(shaderFile.name.lastIndexOf('.') + 1).toLowerCase()
+                String baseName = shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.'))
+                def spvTarget = new File(shaderFile.parentFile, baseName + '.spv')
                 def includeFiles = shaderFile.parentFile.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
-                shaderJobs << [src: shaderFile, dst: spvTarget, stage: null, includes: includeFiles]
+                shaderJobs << [src: shaderFile, dst: spvTarget, baseName: baseName, stageExt: ext, stage: null, includes: includeFiles]
             }
 
             def uiVert = file('src/main/resources/shaders/vulkan/main/basic_ui_vert.glsl')
             if (uiVert.exists()) {
-                shaderJobs << [src: uiVert, dst: new File(uiVert.parentFile, 'basic_ui_vert.spv'), stage: 'vert', includes: []]
+                shaderJobs << [src: uiVert, dst: new File(uiVert.parentFile, 'basic_ui_vert.spv'), baseName: 'basic_ui_vert', stageExt: 'vert', stage: 'vert', includes: []]
             }
             def uiFrag = file('src/main/resources/shaders/vulkan/main/basic_ui_frag.glsl')
             if (uiFrag.exists()) {
-                shaderJobs << [src: uiFrag, dst: new File(uiFrag.parentFile, 'basic_ui_frag.spv'), stage: 'frag', includes: []]
+                shaderJobs << [src: uiFrag, dst: new File(uiFrag.parentFile, 'basic_ui_frag.spv'), baseName: 'basic_ui_frag', stageExt: 'frag', stage: 'frag', includes: []]
+            }
+
+            // Group shaders by (directory, stageExt) to merge same-stage SPVs via glslangValidator + spirv-link
+            def grouped = shaderJobs.groupBy { job ->
+                "${(job.src as File).parentFile.absolutePath}|${job.stageExt}"
             }
 
             int compiledCount = 0
+            int mergedStageCount = 0
             int skippedCount = 0
 
-            shaderJobs.each { job ->
-                File src = job.src as File
-                File dst = job.dst as File
-                long latestInputMod = src.lastModified()
-                (job.includes as List<File>).each { File inc ->
-                    if (inc.lastModified() > latestInputMod) {
-                        latestInputMod = inc.lastModified()
-                    }
-                }
+            grouped.each { groupKey, List groupJobs ->
+                groupJobs.sort { a, b -> (a.src as File).name <=> (b.src as File).name }
+                if (groupJobs.size() > 1 && new File(glslangExe.toString()).exists() && new File(spirvLinkExe.toString()).exists()) {
+                    // Merge all same-stage shaders into a single minimal stage_<ext>.spv with unique entry points ep_<baseName>
+                    File parentDir = (groupJobs[0].src as File).parentFile
+                    String stageExt = groupJobs[0].stageExt as String
+                    File mergedDst = new File(parentDir, "stage_${stageExt}.spv")
 
-                if (!dst.exists() || latestInputMod > dst.lastModified()) {
-                    def cmd = [glslcExe.toString(), '--target-env=vulkan1.3', '-O']
-                    if (job.stage != null) {
-                        cmd << "-fshader-stage=${job.stage}".toString()
+                    long latestInputMod = 0L
+                    groupJobs.each { job ->
+                        File src = job.src as File
+                        if (src.lastModified() > latestInputMod) latestInputMod = src.lastModified()
+                        (job.includes as List<File>).each { File inc ->
+                            if (inc.lastModified() > latestInputMod) latestInputMod = inc.lastModified()
+                        }
                     }
-                    if (!job.includes.isEmpty()) {
-                        cmd << '-I' << src.parentFile.absolutePath.toString()
-                    }
-                    cmd << '-c' << src.absolutePath.toString()
-                    cmd << '-o' << dst.absolutePath.toString()
 
-                    println "[JingZero-Shaders] Compiling: ${project.relativePath(src)} -> ${dst.name}"
-                    def proc = new ProcessBuilder(cmd as String[])
-                            .directory(src.parentFile)
-                            .redirectErrorStream(true)
-                            .start()
-                    String output = proc.inputStream.getText('UTF-8')
-                    int exitCode = proc.waitFor()
+                    if (!mergedDst.exists() || latestInputMod > mergedDst.lastModified()) {
+                        def partialSpvs = []
+                        groupJobs.each { job ->
+                            File src = job.src as File
+                            String epName = "ep_${job.baseName}"
+                            File partialSpv = new File(tempDir, "${job.baseName}.${stageExt}.spv")
+                            def cmd = [
+                                    glslangExe.toString(),
+                                    '-V',
+                                    '--target-env', 'vulkan1.3',
+                                    '--source-entrypoint', 'main',
+                                    '-e', epName,
+                                    "-I${src.parentFile.absolutePath}".toString(),
+                                    src.absolutePath.toString(),
+                                    '-o', partialSpv.absolutePath.toString()
+                            ]
+                            println "[JingZero-Shaders] glslangValidator (${stageExt}): ${project.relativePath(src)} [entry=${epName}]"
+                            def res = runLoggedTool("glslangValidator:${src.name}", cmd, src.parentFile)
+                            if (res.exitCode != 0 || !partialSpv.exists()) {
+                                throw new GradleException("[JingZero-Shaders] glslangValidator FAILED for ${src.name} (exitCode=${res.exitCode}):\n${res.output}")
+                            }
+                            partialSpvs << partialSpv
+                        }
 
-                    if (output != null && !output.trim().isEmpty()) {
-                        println "[glslc output (${src.name})]:\n${output.trim()}"
+                        File linkedRaw = new File(tempDir, "stage_${stageExt}_linked.spv")
+                        def linkCmd = [spirvLinkExe.toString()]
+                        partialSpvs.each { File p -> linkCmd << p.absolutePath.toString() }
+                        linkCmd << '-o' << linkedRaw.absolutePath.toString()
+
+                        println "[JingZero-Shaders] Merging ${groupJobs.size()} '${stageExt}' shaders -> ${mergedDst.name}"
+                        def linkRes = runLoggedTool("spirv-link:${mergedDst.name}", linkCmd, parentDir)
+                        if (linkRes.exitCode != 0 || !linkedRaw.exists()) {
+                            throw new GradleException("[JingZero-Shaders] spirv-link FAILED for ${mergedDst.name} (exitCode=${linkRes.exitCode}):\n${linkRes.output}")
+                        }
+
+                        if (new File(spirvOptExe.toString()).exists()) {
+                            def optCmd = [spirvOptExe.toString(), '-O', linkedRaw.absolutePath.toString(), '-o', mergedDst.absolutePath.toString()]
+                            def optRes = runLoggedTool("spirv-opt:${mergedDst.name}", optCmd, parentDir)
+                            if (optRes.exitCode != 0 || !mergedDst.exists()) {
+                                mergedDst.bytes = linkedRaw.bytes
+                            }
+                        } else {
+                            mergedDst.bytes = linkedRaw.bytes
+                        }
+
+                        if (new File(spirvValExe.toString()).exists()) {
+                            def valCmd = [spirvValExe.toString(), '--target-env', 'vulkan1.3', mergedDst.absolutePath.toString()]
+                            def valRes = runLoggedTool("spirv-val:${mergedDst.name}", valCmd, parentDir)
+                            if (valRes.exitCode != 0) {
+                                throw new GradleException("[JingZero-Shaders] spirv-val FAILED for ${mergedDst.name} (exitCode=${valRes.exitCode}):\n${valRes.output}")
+                            }
+                        }
+
+                        // Remove redundant individual SPVs now consolidated inside stage_<ext>.spv
+                        groupJobs.each { job ->
+                            File redundantSpv = job.dst as File
+                            if (redundantSpv.exists() && redundantSpv != mergedDst) {
+                                redundantSpv.delete()
+                            }
+                        }
+                        mergedStageCount++
+                    } else {
+                        // Ensure redundant individual SPVs stay cleaned up
+                        groupJobs.each { job ->
+                            File redundantSpv = job.dst as File
+                            if (redundantSpv.exists() && redundantSpv != mergedDst) {
+                                redundantSpv.delete()
+                            }
+                        }
+                        skippedCount += groupJobs.size()
                     }
-                    if (exitCode != 0 || !dst.exists()) {
-                        throw new GradleException("[JingZero-Shaders] Shader compilation FAILED for ${src.name} (exitCode=${exitCode}):\n${output}")
-                    }
-                    compiledCount++
                 } else {
-                    skippedCount++
+                    // Single shader for this stage -> compile via glslc with live terminal output
+                    groupJobs.each { job ->
+                        File src = job.src as File
+                        File dst = job.dst as File
+                        long latestInputMod = src.lastModified()
+                        (job.includes as List<File>).each { File inc ->
+                            if (inc.lastModified() > latestInputMod) {
+                                latestInputMod = inc.lastModified()
+                            }
+                        }
+
+                        if (!dst.exists() || latestInputMod > dst.lastModified()) {
+                            def cmd = [glslcExe.toString(), '--target-env=vulkan1.3', '-O']
+                            if (job.stage != null) {
+                                cmd << "-fshader-stage=${job.stage}".toString()
+                            }
+                            if (!job.includes.isEmpty()) {
+                                cmd << '-I' << src.parentFile.absolutePath.toString()
+                            }
+                            cmd << '-c' << src.absolutePath.toString()
+                            cmd << '-o' << dst.absolutePath.toString()
+
+                            println "[JingZero-Shaders] glslc: ${project.relativePath(src)} -> ${dst.name}"
+                            def res = runLoggedTool("glslc:${src.name}", cmd, src.parentFile)
+                            if (res.exitCode != 0 || !dst.exists()) {
+                                throw new GradleException("[JingZero-Shaders] glslc FAILED for ${src.name} (exitCode=${res.exitCode}):\n${res.output}")
+                            }
+                            compiledCount++
+                        } else {
+                            skippedCount++
+                        }
+                    }
                 }
             }
 
-            println "[JingZero-Shaders] Done: ${compiledCount} compiled, ${skippedCount} up-to-date."
+            println "[JingZero-Shaders] Done: ${compiledCount} compiled via glslc, ${mergedStageCount} merged stage SPVs via glslangValidator+spirv-link, ${skippedCount} up-to-date."
         } finally {
             if (tempDir.exists()) {
                 tempDir.deleteDir()
@@ -528,7 +640,7 @@ tasks.named('processResources').configure {
 
 tasks.named('test').configure {
     enabled = false
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite'
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite'
 }
 
 tasks.register('runWorldEngineTestSuite', JavaExec) {
@@ -584,6 +696,14 @@ tasks.register('runTerrainPipelineTestSuite', JavaExec) {
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.vulkan.VulkanTerrainPipelineVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runBoostTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.world.storage.SqliteWalAndBoostVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
 }
 

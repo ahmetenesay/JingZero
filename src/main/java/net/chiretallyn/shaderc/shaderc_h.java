@@ -1,4 +1,10 @@
 package net.chiretallyn.shaderc;
+import net.chiretallyn.shaderc.*;
+import net.chiretallyn.shaderc.callbacks.*;
+import net.chiretallyn.shaderc.types.*;
+import net.chiretallyn.shaderc.exceptions.*;
+import net.chiretallyn.shaderc.annotations.*;
+
 
 /**
  * Compatibility alias for standard jextract header class naming convention.

@@ -1,4 +1,7 @@
 package net.chiretallyn.brotli;
+import net.chiretallyn.brotli.*;
+import net.chiretallyn.brotli.callbacks.*;
+
 
 /**
  * Compatibility alias for Google Brotli header class naming convention.

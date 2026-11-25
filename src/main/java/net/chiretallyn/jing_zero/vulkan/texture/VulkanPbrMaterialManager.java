@@ -1,8 +1,18 @@
 package net.chiretallyn.jing_zero.vulkan.texture;
 
 import net.chiretallyn.jing_zero.NativeAPIEventHandler;
+import net.chiretallyn.jing_zero.annotations.RenderThreadOnly;
+import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
+import net.chiretallyn.jing_zero.core.annotations.ZeroCopy;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.ktx.annotations.Bc7Compressed;
+import net.chiretallyn.ktx.annotations.KtxFormat;
+import net.chiretallyn.ktx.annotations.MipMapped;
+import net.chiretallyn.ktx.exceptions.KtxHeaderException;
+import net.chiretallyn.ktx.exceptions.MipLevelException;
 import net.chiretallyn.vulkan.*;
+import net.chiretallyn.vulkan.annotations.DeviceLocal;
+import net.chiretallyn.vulkan.exceptions.VulkanException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -52,6 +62,13 @@ import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
  *   <li>{@code -X (West)}: {@code _west} &rarr; {@code _xx} &rarr; {@code _side_xx} &rarr; {@code _hside} &rarr; {@code _side} &rarr; base</li>
  * </ul>
  */
+@CoreSubsystem("vulkan-pbr-material-manager")
+@DeviceLocal(rebarPreferred = true)
+@KtxFormat("UASTC_4x4")
+@Bc7Compressed
+@MipMapped(minLevels = 1, maxLevels = 12)
+@ZeroCopy(rebarPreferred = true)
+@RenderThreadOnly
 public final class VulkanPbrMaterialManager {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-PbrMaterial");
@@ -2244,5 +2261,39 @@ public final class VulkanPbrMaterialManager {
             }
         }
         initialized = false;
+    }
+
+    /**
+     * Strict KTX2 header parser that throws {@link KtxHeaderException} on corrupt/short/non-KTX2 payloads.
+     */
+    public static Ktx2TextureHeader parseKtx2HeaderStrict(byte[] data) {
+        try {
+            Ktx2TextureHeader hdr = parseKtx2Header(data);
+            if (hdr == null) {
+                throw new KtxHeaderException("Invalid or truncated KTX2 header (len=" + (data == null ? 0 : data.length) + ")");
+            }
+            return hdr;
+        } catch (KtxHeaderException e) {
+            throw e;
+        } catch (IllegalArgumentException e) {
+            throw new KtxHeaderException(e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Validates a base texture mip level against the PBR array mip chain, throwing {@link MipLevelException}
+     * if out of bounds.
+     */
+    public static int validateBaseMipLevel(int baseMipLevel) {
+        int maxMip = Math.max(0, DEFAULT_PBR_MIP_LEVELS - 1);
+        if (baseMipLevel < 0 || baseMipLevel > maxMip) {
+            throw new MipLevelException("Base mip level " + baseMipLevel + " out of range [0.." + maxMip + "]");
+        }
+        return baseMipLevel;
+    }
+
+    /** Checks a Vulkan result code via {@link VulkanException#check(int, String)}. */
+    public static void checkVkResult(int vkResult, String op) {
+        VulkanException.check(vkResult, op);
     }
 }

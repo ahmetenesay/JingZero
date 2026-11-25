@@ -1,4 +1,13 @@
 package net.chiretallyn.miniaudio;
+import net.chiretallyn.miniaudio.*;
+import net.chiretallyn.miniaudio.callbacks.*;
+import net.chiretallyn.miniaudio.config.*;
+import net.chiretallyn.miniaudio.device.*;
+import net.chiretallyn.miniaudio.dsp.*;
+import net.chiretallyn.miniaudio.types.*;
+import net.chiretallyn.miniaudio.exceptions.*;
+import net.chiretallyn.miniaudio.annotations.*;
+
 
 import net.chiretallyn.jing_zero.NativeLoader;
 import java.lang.foreign.SymbolLookup;

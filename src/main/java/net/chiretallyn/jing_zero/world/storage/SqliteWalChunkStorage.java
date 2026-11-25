@@ -1,15 +1,18 @@
 package net.chiretallyn.jing_zero.world.storage;
 
-import net.chiretallyn.jing_zero.core.ChunkCorruptionException;
-import net.chiretallyn.jing_zero.core.ChunkStorageException;
-import net.chiretallyn.jing_zero.core.CoreSubsystem;
-import net.chiretallyn.jing_zero.core.WorkerThreadSafe;
+import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
+import net.chiretallyn.jing_zero.core.annotations.WorkerThreadSafe;
+import net.chiretallyn.jing_zero.core.exceptions.ChunkCorruptionException;
+import net.chiretallyn.jing_zero.core.exceptions.ChunkStorageException;
 import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
+import net.chiretallyn.ktx.annotations.ZstdLevel;
 import net.chiretallyn.zstd.Zstd;
-import net.chiretallyn.zstd.ZstdCompressionException;
-import net.chiretallyn.zstd.ZstdCompressionLevel;
-import net.chiretallyn.zstd.ZstdDecompressionException;
 import net.chiretallyn.zstd.ZstdLoader;
+import net.chiretallyn.zstd.annotations.ZstdCompressionLevel;
+import net.chiretallyn.zstd.annotations.ZstdSolidArchive;
+import net.chiretallyn.zstd.exceptions.ZstdCompressionException;
+import net.chiretallyn.zstd.exceptions.ZstdDecompressionException;
+import net.chiretallyn.zstd.exceptions.ZstdException;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -55,6 +58,8 @@ import java.util.zip.CRC32;
  * </ul>
  */
 @CoreSubsystem("chunk-storage-sqlite-wal")
+@ZstdSolidArchive(extension = ".jzpack")
+@ZstdLevel(min = 1, max = 22, defaultLevel = 3)
 public final class SqliteWalChunkStorage implements AutoCloseable {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-ChunkStorage");
@@ -245,8 +250,14 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
             throw new ChunkCorruptionException("Null/invalid chunk blob at (" + chunkX + "," + chunkZ + ")");
         }
 
-        // Decompress & verify CRC32 OFF-LOCK
-        byte[] raw = zstdDecompress(compressed, rawLen);
+        // Decompress & verify CRC32 OFF-LOCK — any frame/CRC failure is isolated to this single chunk
+        final byte[] raw;
+        try {
+            raw = zstdDecompress(compressed, rawLen);
+        } catch (RuntimeException ex) {
+            throw new ChunkCorruptionException(
+                    "Corrupted Zstd payload for isolated chunk (" + chunkX + "," + chunkZ + "): " + ex.getMessage(), ex);
+        }
         int actualCrc = computeCrc32(raw);
         if (actualCrc != expectedCrc) {
             throw new ChunkCorruptionException(
@@ -512,63 +523,54 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     }
 
     /**
-     * Compresses {@code raw} using JingZero Panama FFM {@link Zstd} (libzstd 1.5.7) when available,
-     * falling back seamlessly to {@code zstd-jni} if the native Panama binary is not loaded.
+     * Compresses {@code raw} using JingZero Panama FFM {@link Zstd} (libzstd 1.5.7).
      */
     public static byte[] zstdCompress(byte[] raw, @ZstdCompressionLevel int level) {
         int lvl = clampZstdLevel(level);
-        if (ZstdLoader.isAvailable()) {
-            try (Arena arena = Arena.ofConfined()) {
-                long bound = Zstd.ZSTD_compressBound(raw.length);
-                MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
-                if (raw.length > 0) {
-                    MemorySegment.copy(MemorySegment.ofArray(raw), 0L, srcSeg, 0L, raw.length);
-                }
-                MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
-                long written = Zstd.ZSTD_compress(dstSeg, bound, srcSeg, raw.length, lvl);
-                if (Zstd.ZSTD_isError(written) != 0) {
-                    throw new ZstdCompressionException("Panama ZSTD_compress failed: code=" + written);
-                }
-                byte[] out = new byte[(int) written];
-                MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, (int) written);
-                return out;
-            } catch (ZstdCompressionException e) {
-                throw e;
-            } catch (Throwable fallback) {
-                // Fall through to zstd-jni
-            }
+        if (!ZstdLoader.isAvailable()) {
+            throw new ZstdCompressionException("Zstd native library is not available for compression");
         }
-        return com.github.luben.zstd.Zstd.compress(raw, lvl);
+        try (Arena arena = Arena.ofConfined()) {
+            long bound = Zstd.ZSTD_compressBound(raw.length);
+            MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
+            if (raw.length > 0) {
+                MemorySegment.copy(MemorySegment.ofArray(raw), 0L, srcSeg, 0L, raw.length);
+            }
+            MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
+            long written = Zstd.ZSTD_compress(dstSeg, bound, srcSeg, raw.length, lvl);
+            if (Zstd.ZSTD_isError(written) != 0) {
+                ZstdException.checkNativeResult(written, "ZSTD_compress(level=" + lvl + ")");
+                throw new ZstdCompressionException("Panama ZSTD_compress failed: code=" + written);
+            }
+            byte[] out = new byte[(int) written];
+            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, (int) written);
+            return out;
+        }
     }
 
     /**
-     * Decompresses {@code compressed} using JingZero Panama FFM {@link Zstd} when available,
-     * falling back seamlessly to {@code zstd-jni}.
+     * Decompresses {@code compressed} using JingZero Panama FFM {@link Zstd} (libzstd 1.5.7).
      */
     public static byte[] zstdDecompress(byte[] compressed, int expectedRawLen) {
         if (expectedRawLen == 0) {
             return new byte[0];
         }
-        if (ZstdLoader.isAvailable()) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
-                MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
-                MemorySegment dstSeg = arena.allocate(expectedRawLen);
-                long decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
-                if (Zstd.ZSTD_isError(decomp) != 0 || decomp != expectedRawLen) {
-                    throw new ZstdDecompressionException(
-                            "Panama ZSTD_decompress failed: result=" + decomp + " expected=" + expectedRawLen);
-                }
-                byte[] out = new byte[expectedRawLen];
-                MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, expectedRawLen);
-                return out;
-            } catch (ZstdDecompressionException e) {
-                throw e;
-            } catch (Throwable fallback) {
-                // Fall through to zstd-jni
-            }
+        if (!ZstdLoader.isAvailable()) {
+            throw new ZstdDecompressionException("Zstd native library is not available for decompression");
         }
-        return com.github.luben.zstd.Zstd.decompress(compressed, expectedRawLen);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
+            MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
+            MemorySegment dstSeg = arena.allocate(expectedRawLen);
+            long decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
+            if (Zstd.ZSTD_isError(decomp) != 0 || decomp != expectedRawLen) {
+                throw new ZstdDecompressionException(
+                        "Panama ZSTD_decompress failed: result=" + decomp + " expected=" + expectedRawLen);
+            }
+            byte[] out = new byte[expectedRawLen];
+            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, expectedRawLen);
+            return out;
+        }
     }
 
     private record RawChunkRecord(long key, byte[] rawBytes, int crc32) {}

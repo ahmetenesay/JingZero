@@ -1,4 +1,10 @@
 package net.chiretallyn.zstd;
+import net.chiretallyn.zstd.*;
+import net.chiretallyn.zstd.exceptions.*;
+import net.chiretallyn.zstd.types.*;
+import net.chiretallyn.zstd.exceptions.*;
+import net.chiretallyn.zstd.annotations.*;
+
 
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;

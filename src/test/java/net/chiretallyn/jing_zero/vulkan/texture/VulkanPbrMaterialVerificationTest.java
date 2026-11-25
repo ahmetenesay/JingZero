@@ -265,8 +265,8 @@ public class VulkanPbrMaterialVerificationTest {
         // AO (Offset 8): (255, 255, 255, 255) -> 1.0 occlusion
         assertEquals((byte) -1, neutral.get(ValueLayout.JAVA_BYTE, 8L), "AO");
 
-        // Edge (Offset 12): (0, 0, 0, 255) -> 0.0 edge wear
-        assertEquals((byte) 0, neutral.get(ValueLayout.JAVA_BYTE, 12L), "Edge");
+        // Edge (Offset 12): (128, 128, 128, 255) -> Materialize 0.5-centered neutral edge map
+        assertEquals((byte) 128, neutral.get(ValueLayout.JAVA_BYTE, 12L), "Edge");
 
         // RHGSBM (Offset 16): (128, 77, 0, 255) -> Height=0.5, Smoothness=0.3, Metalness=0.0
         assertEquals((byte) 128, neutral.get(ValueLayout.JAVA_BYTE, 16L), "Height");

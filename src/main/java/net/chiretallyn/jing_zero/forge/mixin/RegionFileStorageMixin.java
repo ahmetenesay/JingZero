@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
-import net.chiretallyn.jing_zero.core.ChunkCorruptionException;
+import net.chiretallyn.jing_zero.core.exceptions.ChunkCorruptionException;
 import net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;

@@ -2,7 +2,7 @@ package net.chiretallyn.jing_zero.vulkan.texture;
 
 import net.chiretallyn.ktx.KTX;
 import net.chiretallyn.ktx.KtxLoader;
-import net.chiretallyn.ktx.ktxTexture2;
+import net.chiretallyn.ktx.types.ktxTexture2;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 

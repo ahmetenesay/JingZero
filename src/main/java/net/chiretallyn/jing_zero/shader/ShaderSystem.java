@@ -2,9 +2,16 @@ package net.chiretallyn.jing_zero.shader;
 
 import net.chiretallyn.ktx.KtxLoader;
 import net.chiretallyn.ktx.KTX;
-import net.chiretallyn.ktx.ktxTexture2;
+import net.chiretallyn.ktx.types.ktxTexture2;
 import net.chiretallyn.jing_zero.NativeAPIEventHandler;
+import net.chiretallyn.jing_zero.annotations.EnginePhase;
+import net.chiretallyn.jing_zero.annotations.FrameTimeCritical;
+import net.chiretallyn.jing_zero.annotations.RenderThreadOnly;
+import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
+import net.chiretallyn.jing_zero.exceptions.PipelineStageException;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.vulkan.annotations.RayTracingPipeline;
+import net.chiretallyn.vulkan.exceptions.VulkanException;
 import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
 import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
@@ -36,7 +43,24 @@ import java.util.concurrent.ConcurrentHashMap;
  * Ray Tracing Pipelines ({@code vkCreateRayTracingPipelinesKHR}), SBT, and Spatio-Temporal
  * Compute Denoiser pipelines via Panama FFM. Zero LWJGL, Zero JNI.
  */
+@CoreSubsystem("vulkan-hwrt-shader-system")
+@RayTracingPipeline(maxRecursionDepth = 2)
+@EnginePhase(value = "HWRT_AND_DENOISE", order = 30)
+@FrameTimeCritical(budgetMs = 8.33)
+@RenderThreadOnly
 public final class ShaderSystem {
+
+    /** Guard validating that HWRT pipeline initialization completed before dispatch. */
+    public void requireRtPipelineReady() {
+        if (!rtReady) {
+            throw new PipelineStageException("HWRT Ray Tracing pipeline is not initialized/ready");
+        }
+    }
+
+    /** Validates a Vulkan API status returned during shader/pipeline setup. */
+    public static void checkShaderVkResult(int vkResult, String stage) {
+        VulkanException.check(vkResult, stage);
+    }
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-ShaderSystem");
     private static final ShaderSystem INSTANCE = new ShaderSystem();
@@ -755,7 +779,7 @@ public final class ShaderSystem {
         Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
         this.rtPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
 
-        String[] modPaths = {
+        String[] individualPaths = {
                 "/shaders/vulkan/main/01_primary_raygen.spv",
                 "/shaders/vulkan/main/02_sky_atmosphere.spv",
                 "/shaders/vulkan/main/03_shadow.spv",
@@ -763,17 +787,49 @@ public final class ShaderSystem {
                 "/shaders/vulkan/main/06_translucent_alpha.spv",
                 "/shaders/vulkan/main/07_shadow_alpha.spv"
         };
+        String[] mergedPaths = {
+                null,
+                "/shaders/vulkan/main/stage_rmiss.spv",
+                "/shaders/vulkan/main/stage_rmiss.spv",
+                null,
+                "/shaders/vulkan/main/stage_rahit.spv",
+                "/shaders/vulkan/main/stage_rahit.spv"
+        };
+        String[] mergedEntryNames = {
+                "main",
+                "ep_02_sky_atmosphere",
+                "ep_03_shadow",
+                "main",
+                "ep_06_translucent_alpha",
+                "ep_07_shadow_alpha"
+        };
+
         MemorySegment[] mods = new MemorySegment[6];
+        String[] activeEntryNames = new String[6];
         for (int i = 0; i < 6; i++) {
-            mods[i] = loadShaderModule(device, modPaths[i]);
-            if (mods[i] == null || mods[i].equals(MemorySegment.NULL)) {
-                throw new IllegalStateException("Aborting vkCreateRayTracingPipelinesKHR: failed to load shader module '" + modPaths[i] + "'");
+            MemorySegment loaded = null;
+            String entry = "main";
+            // In precompiled SPV mode, prefer same-stage merged SPVs (stage_rmiss.spv, stage_rahit.spv)
+            boolean useMergedSpv = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType == 0;
+            if (useMergedSpv && mergedPaths[i] != null) {
+                loaded = loadShaderModule(device, mergedPaths[i]);
+                if (loaded != null && !loaded.equals(MemorySegment.NULL)) {
+                    entry = mergedEntryNames[i];
+                }
             }
+            if (loaded == null || loaded.equals(MemorySegment.NULL)) {
+                loaded = loadShaderModule(device, individualPaths[i]);
+                entry = "main";
+            }
+            if (loaded == null || loaded.equals(MemorySegment.NULL)) {
+                throw new IllegalStateException("Aborting vkCreateRayTracingPipelinesKHR: failed to load shader module '" + individualPaths[i] + "'");
+            }
+            mods[i] = loaded;
+            activeEntryNames[i] = entry;
         }
 
         MemorySegment stages = VkPipelineShaderStageCreateInfo.allocateArray(6, arena);
         int[] stageBits = {0x00000100, 0x00000800, 0x00000800, 0x00000400, 0x00000200, 0x00000200};
-        MemorySegment mainStr = arena.allocateFrom("main");
         for (int i = 0; i < 6; i++) {
             MemorySegment st = VkPipelineShaderStageCreateInfo.asSlice(stages, i);
             VkPipelineShaderStageCreateInfo.sType(st, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
@@ -781,7 +837,7 @@ public final class ShaderSystem {
             VkPipelineShaderStageCreateInfo.flags(st, 0);
             VkPipelineShaderStageCreateInfo.stage(st, stageBits[i]);
             VkPipelineShaderStageCreateInfo.module(st, mods[i]);
-            VkPipelineShaderStageCreateInfo.pName(st, mainStr);
+            VkPipelineShaderStageCreateInfo.pName(st, arena.allocateFrom(activeEntryNames[i]));
             VkPipelineShaderStageCreateInfo.pSpecializationInfo(st, MemorySegment.NULL);
         }
 

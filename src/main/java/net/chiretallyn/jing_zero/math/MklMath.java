@@ -1,8 +1,12 @@
 package net.chiretallyn.jing_zero.math;
 
+import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.mkl.MKLNative;
 import net.chiretallyn.mkl.MklLoader;
+import net.chiretallyn.mkl.annotations.BlasRoutine;
+import net.chiretallyn.mkl.annotations.MatrixLayout;
+import net.chiretallyn.mkl.exceptions.MklException;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -29,7 +33,15 @@ import java.lang.invoke.MethodType;
  *   <li>Zero compile-time dependencies on org.joml, org.lwjgl, or external math libraries.</li>
  * </ul>
  */
+@CoreSubsystem("onemkl-math-engine")
+@MatrixLayout("ROW_MAJOR")
+@BlasRoutine("cblas_sgemm")
 public final class MklMath {
+
+    /** Validates matrix dimensions via {@link MklException#checkDimensions(int, int, int, String)}. */
+    public static void validateMatrixBuffer(int rows, int cols, float[] buf, String routine) {
+        MklException.checkDimensions(rows, cols, buf == null ? 0 : buf.length, routine);
+    }
 
     private static final int CBLAS_ROW_MAJOR = 101;
     private static final int CBLAS_NO_TRANS = 111;
