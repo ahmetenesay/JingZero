@@ -8,7 +8,7 @@ hitAttributeEXT vec2 attribs;
 
 layout(location = 0) rayPayloadInEXT HitPayload prd;
 
-vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
+vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
     vec2 uv = vec2(0.0);
     f16vec3 geomNormal16 = f16vec3(0.0, 1.0, 0.0);
 
@@ -27,7 +27,7 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
         float w1 = attribs.x;
         float w2 = attribs.y;
 
-        if ((pbrFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+        if ((effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
             ChunkVertex32Buffer cbuf = ChunkVertex32Buffer(rec.vertexBufferBDA);
             PackedChunkVertex32 v0 = cbuf.vertices[i0];
             PackedChunkVertex32 v1 = cbuf.vertices[i1];
@@ -36,11 +36,17 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
             geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
             uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
+            effFlags |= vPbrFlags;
+            if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+                // Always accept translucent glass/stained_glass/water/ice hits so rchit + raygen run
+                // real Fresnel reflection, Snell refraction, and colored spectral transmission!
+                return vec4(1.0);
+            }
             if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-                if ((vPbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) == 0u) {
+                if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u) {
                     return vec4(1.0);
                 }
-                float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)), 0.0, 2.0);
+                float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + getBaseTextureMip(), getBaseTextureMip(), 6.0);
                 return textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), alphaLod);
             }
         } else {
@@ -56,10 +62,12 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
         }
     }
 
+    if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        return vec4(1.0);
+    }
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
-    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-        // Gentle distance-based mip LOD preserves distant cutout leaf coverage without aliasing moire
-        float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)), 0.0, 2.0);
+    if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + getBaseTextureMip(), getBaseTextureMip(), 6.0);
         return textureLod(BlockTextures, vec3(uv, float(sliceId)), alphaLod);
     }
     return textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);
@@ -68,18 +76,18 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, uint pbrFlags) {
 void main() {
     uint instanceIdx = uint(max(0, gl_InstanceCustomIndexEXT));
     GeometryInstanceRecord rec = instanceRecords[instanceIdx];
-    uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
+    uint effFlags = rec.materialInfo.y & 0xFFFFu;
 
-    vec4 texSample = sampleHitAlphaAndColor(rec, pbrFlags);
+    vec4 texSample = sampleHitAlphaAndColor(rec, effFlags);
 
-    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
-        // Leaves, tall grass, ferns, flowers, crops, rails: pass straight through transparent holes
+    // Translucent glass / stained glass / water / ice ALWAYS hits rchit for physical reflection + colored refraction!
+    if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        return;
+    }
+
+    if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
+        // Leaves, tall grass, ferns, flowers, crops, rails: pass straight through transparent cutout holes
         if (texSample.a < 0.5) {
-            ignoreIntersectionEXT;
-        }
-    } else if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        // Clear glass interior (very low alpha): pass through cleanly while tinting cumulative transmittance
-        if (texSample.a < 0.08) {
             ignoreIntersectionEXT;
         }
     }

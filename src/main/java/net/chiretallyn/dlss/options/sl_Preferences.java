@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.options;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -22,7 +22,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * {@snippet lang=c :
  * struct sl_Preferences {
  *     sl_BaseStructure base;
- *     bool showConsole;
+ *     _Bool showConsole;
  *     sl_LogLevel logLevel;
  *     const wchar_t **pathsToPlugins;
  *     uint32_t numPathsToPlugins;
@@ -127,7 +127,7 @@ public class sl_Preferences {
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * bool showConsole
+     * _Bool showConsole
      * }
      */
     public static final OfBoolean showConsole$layout() {
@@ -139,7 +139,7 @@ public class sl_Preferences {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * bool showConsole
+     * _Bool showConsole
      * }
      */
     public static final long showConsole$offset() {
@@ -149,7 +149,7 @@ public class sl_Preferences {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * bool showConsole
+     * _Bool showConsole
      * }
      */
     public static boolean showConsole(MemorySegment struct) {
@@ -159,7 +159,7 @@ public class sl_Preferences {
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * bool showConsole
+     * _Bool showConsole
      * }
      */
     public static void showConsole(MemorySegment struct, boolean fieldValue) {

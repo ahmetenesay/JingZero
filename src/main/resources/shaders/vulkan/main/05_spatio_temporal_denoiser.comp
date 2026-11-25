@@ -16,10 +16,12 @@ layout(binding = 6, set = 0, rgba8)   uniform readonly  image2D inAlbedoRoughnes
 layout(binding = 7, set = 0)          uniform sampler2D         inHdrMipPyramid;
 
 layout(push_constant) uniform DenoiserPush {
-    int   stepSize;   // 0 = Temporal + Firefly; 1,2,4,8 = A-Trous; -2 = Surface-Warped & Depth-Occluded Optical Glare
-    float phiColor;   // Color/variance sensitivity (or bloomScale when stepSize == -2)
-    float phiNormal;  // Normal edge sensitivity (or frameCounter when stepSize == -2)
-    float phiDepth;   // Depth edge sensitivity (or maxMipLevels when stepSize == -2)
+    int   stepSize;        // 0 = Temporal + Firefly; 1,2,4,8 = A-Trous; -2 = Camera Auto-Exposure + Optical Glare
+    float phiColor;        // Color/variance sensitivity (or bloomScale when stepSize == -2)
+    float phiNormal;       // Normal edge sensitivity (or frameCounter when stepSize == -2)
+    float phiDepth;        // Depth edge sensitivity (or maxMipLevels when stepSize == -2)
+    float autoExpKey;      // Optical sensor target middle-gray EV key (~0.24) when stepSize == -2
+    float autoExpStrength; // 0.0 = Manual Exposure, 1.0 = Full Camera Auto-Exposure & Light Adaptation
 } push;
 
 float luminance(vec3 c) {
@@ -51,10 +53,41 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
     vec3  demodCenterAlb = centerIsEmissive ? vec3(1.0) : mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
 
-    // Preserve crisp sky without temporal smudging or disocclusion trails
+    // Temporally stabilize volumetric sun/moon god-rays seen against the sky while keeping sun/moon/stars crisp
     if (centerIsSky) {
-        imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
-        imageStore(outDenoisedRadiance, pixel, vec4(center, 0.0));
+        vec2 fSize  = vec2(size);
+        vec2 uv     = (vec2(pixel) + vec2(0.5)) / fSize;
+        vec2 motion = imageLoad(inMotionVector, pixel).rg;
+        vec2 prevUv = uv - motion;
+        vec3 outSky = center;
+        if (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0) {
+            ivec2 prevPx = clamp(ivec2(floor(prevUv * fSize)), ivec2(0), size - 1);
+            vec4  prevND = imageLoad(inPrevNormalDepth, prevPx);
+            if (!isValidNormal(prevND.xyz)) {
+                vec3 skyMin = center;
+                vec3 skyMax = center;
+                for (int sy = -1; sy <= 1; ++sy) {
+                    for (int sx = -1; sx <= 1; ++sx) {
+                        if (sx == 0 && sy == 0) continue;
+                        ivec2 sc = clamp(pixel + ivec2(sx, sy), ivec2(0), size - 1);
+                        if (!isValidNormal(imageLoad(inNormalDepth, sc).xyz)) {
+                            vec3 s = imageLoad(inRadiance, sc).rgb;
+                            if (!any(isnan(s)) && !any(isinf(s))) {
+                                skyMin = min(skyMin, s);
+                                skyMax = max(skyMax, s);
+                            }
+                        }
+                    }
+                }
+                vec3 prevSky = imageLoad(imgHistoryRadiance, prevPx).rgb;
+                if (!any(isnan(prevSky)) && !any(isinf(prevSky))) {
+                    vec3 clampedPrev = clamp(prevSky, skyMin * 0.90, skyMax * 1.10 + vec3(0.02));
+                    outSky = mix(clampedPrev, center, 0.25);
+                }
+            }
+        }
+        imageStore(imgHistoryRadiance, pixel, vec4(outSky, 1.0));
+        imageStore(outDenoisedRadiance, pixel, vec4(outSky, 0.0));
         return;
     }
 
@@ -371,9 +404,12 @@ vec3 extractGlareExcess(vec3 hdrCol, float threshold, float satBoost) {
     return satCol * (excess / max(l, 1e-4));
 }
 
-// Physically-Based Surface-Shaped, Structure-Tensor-Guided, Depth-Occluded & Chromatically-Dispersed 4-Arm Optical Glare
-// Replaces any static tilted star with living beams that warp over 3D normals/textures, bend around occluders, and
-// dynamically stretch/shrink with HDR intensity, 3D distance, and surface roughness.
+// Physically-Based Camera Optical Sensor Auto-Exposure (Center-Weighted Metering) + Multi-Mip Optical Glare Veil
+// Naturally contracts emissive bloom/glare spread when:
+//   1. Approaching a bright light source (foveal luminance rises -> iris/aperture stops down)
+//   2. Standing in bright daylight (ambient solar luminance stops down sensor)
+//   3. A significantly brighter light source enters the field of view (dynamic range adaptation)
+// And expands optical sensitivity organically in dark caves & night!
 void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
     vec2 fSize = vec2(max(size, ivec2(1)));
     vec2 texel = 1.0 / fSize;
@@ -381,184 +417,66 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
     vec2 uvMax = vec2(1.0) - uvMin;
     vec2 uv    = (vec2(pixel) + vec2(0.5)) * texel;
 
-    vec3  baseHdr    = safePyramidLod(uv, uvMin, uvMax, 0.0);
-    float bloomScale = clamp(push.phiColor, 0.0, 2.0);
-    float maxMip     = max(0.0, push.phiDepth - 1.0);
+    vec3  baseHdr         = safePyramidLod(uv, uvMin, uvMax, 0.0);
+    float bloomScale      = clamp(push.phiColor, 0.0, 2.0);
+    float maxMip          = max(0.0, push.phiDepth - 1.0);
+    float autoExpKey      = clamp(push.autoExpKey, 0.08, 0.60);
+    float autoExpStrength = clamp(push.autoExpStrength, 0.0, 1.0);
+
+    // 1. Center-Weighted Photometric Scene Metering from Hardware HDR Mip Pyramid
+    float sceneMeteredLum = 0.24;
+    if (maxMip >= 1.0) {
+        float midMip  = max(0.0, maxMip - 1.0);
+        float cLum    = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, midMip));
+        float q0Lum   = luminance(safePyramidLod(vec2(0.32, 0.32), uvMin, uvMax, midMip));
+        float q1Lum   = luminance(safePyramidLod(vec2(0.68, 0.32), uvMin, uvMax, midMip));
+        float q2Lum   = luminance(safePyramidLod(vec2(0.32, 0.68), uvMin, uvMax, midMip));
+        float q3Lum   = luminance(safePyramidLod(vec2(0.68, 0.68), uvMin, uvMax, midMip));
+        float globLum = luminance(safePyramidLod(vec2(0.50, 0.50), uvMin, uvMax, maxMip));
+
+        // Log-domain geometric-weighted blend prevents single bright sun pixel from crushing midtones,
+        // while still responding immediately when approaching a glowing block or stepping into bright daylight!
+        float foveaLum = cLum * 0.50 + (q0Lum + q1Lum + q2Lum + q3Lum) * 0.125;
+        float logAvg   = exp(
+            0.52 * log(max(foveaLum, 0.025)) +
+            0.48 * log(max(globLum,  0.025))
+        );
+        sceneMeteredLum = clamp(logAvg, 0.025, 16.0);
+    }
+
+    // 2. Optical Sensor / Biological Retina Exposure Adaptation Gain
+    float rawAutoGain     = clamp(autoExpKey / max(sceneMeteredLum, 0.045), 0.30, 2.15);
+    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.68), autoExpStrength);
+
+    vec3 adaptedBase = baseHdr * adaptedExposure;
     if (bloomScale <= 0.001) {
-        imageStore(outDenoisedRadiance, pixel, vec4(baseHdr, 0.0));
+        if (any(isnan(adaptedBase)) || any(isinf(adaptedBase))) adaptedBase = baseHdr;
+        imageStore(outDenoisedRadiance, pixel, vec4(adaptedBase, 0.0));
         return;
     }
 
-    // 1. Read Center G-Buffer Surface Shape (1K World Normal + Linear Ray Depth + Albedo/Roughness)
-    vec4  cND       = imageLoad(inNormalDepth, pixel);
-    vec3  cNorm     = cND.xyz;
-    float cDepth    = cND.w;
-    bool  cIsSky    = !isValidNormal(cNorm);
-    vec4  cAlbR     = imageLoad(inAlbedoRoughness, pixel);
-    float cRough    = cAlbR.a;
-    float cAlbLum   = luminance(cAlbR.rgb * cAlbR.rgb);
+    // 3. Photopic Iris Constriction / Aperture Spread Attenuation:
+    //    In bright daylight or right up close to an emissive source, high metered luminance constricts
+    //    wide-radius scatter lobes (b2, b3), keeping 1K textures razor sharp and suppressing daylight glow bleed.
+    float photopicSpread = mix(1.0, clamp(1.0 / (1.0 + sceneMeteredLum * 0.78), 0.22, 1.0), autoExpStrength);
+    float tightSpread    = mix(1.0, clamp(1.0 / (1.0 + sceneMeteredLum * 0.35), 0.45, 1.0), autoExpStrength);
 
-    // 2. Local 3D Normal Curvature + 2D HDR Luminance Structure Tensor (aligns streaks to real glowing ridges & bevels)
-    ivec2 pxL = clamp(pixel + ivec2(-3,  0), ivec2(0), size - 1);
-    ivec2 pxR = clamp(pixel + ivec2( 3,  0), ivec2(0), size - 1);
-    ivec2 pxU = clamp(pixel + ivec2( 0, -3), ivec2(0), size - 1);
-    ivec2 pxD = clamp(pixel + ivec2( 0,  3), ivec2(0), size - 1);
-
-    vec3 nL = imageLoad(inNormalDepth, pxL).xyz;
-    vec3 nR = imageLoad(inNormalDepth, pxR).xyz;
-    vec3 nU = imageLoad(inNormalDepth, pxU).xyz;
-    vec3 nD = imageLoad(inNormalDepth, pxD).xyz;
-    vec3 dNdx = (isValidNormal(nR) && isValidNormal(nL)) ? (nR - nL) * 0.5 : vec3(0.0);
-    vec3 dNdy = (isValidNormal(nD) && isValidNormal(nU)) ? (nD - nU) * 0.5 : vec3(0.0);
-
-    float stLod = min(1.5, maxMip);
-    float lL = luminance(safePyramidLod(uv + vec2(-3.0,  0.0) * texel, uvMin, uvMax, stLod));
-    float lR = luminance(safePyramidLod(uv + vec2( 3.0,  0.0) * texel, uvMin, uvMax, stLod));
-    float lU = luminance(safePyramidLod(uv + vec2( 0.0, -3.0) * texel, uvMin, uvMax, stLod));
-    float lD = luminance(safePyramidLod(uv + vec2( 0.0,  3.0) * texel, uvMin, uvMax, stLod));
-    float gx = (lR - lL) * 0.5;
-    float gy = (lD - lU) * 0.5;
-    float jxx = gx * gx;
-    float jyy = gy * gy;
-    float jxy = gx * gy;
-    float traceJ = jxx + jyy;
-    float diffJ  = jxx - jyy;
-    float eigDiff = sqrt(diffJ * diffJ + 4.0 * jxy * jxy);
-    float coherence = eigDiff / (traceJ + 0.06);
-    // Tangent along the bright ridge (perpendicular to gradient)
-    float thetaStruct = 0.5 * atan(2.0 * jxy, diffJ) + 1.5707963;
-
-    // 3. Dynamic Per-Pixel Optical Frame: Lens Astigmatism + 3D Normal Curvature + Texture Structure Tensor
-    vec2  ndc         = uv * 2.0 - vec2(1.0);
-    float radNdc      = clamp(length(ndc), 0.0, 1.414);
-    float lensAstig   = atan(ndc.y, ndc.x + 1e-4) * 0.24 * smoothstep(0.05, 1.15, radNdc);
-    float normalTwist = cIsSky ? 0.0 : ((cNorm.x * 0.58 - cNorm.z * 0.44) + (cNorm.y - 0.5) * 0.34 + (dNdx.x - dNdy.y) * 0.52);
-    float baseAngle   = lensAstig + normalTwist * 0.72;
-    // Smooth angular wrap toward dominant bright texture ridge when coherent
-    float dTheta      = atan(sin(thetaStruct - baseAngle), cos(thetaStruct - baseAngle));
-    float theta0      = baseAngle + dTheta * clamp(coherence * 0.48, 0.0, 0.48);
-
-    // Anisotropic non-orthogonal shear driven by surface geometry & lens coma (never a rigid 90-deg fixed cross!)
-    float anisoShear  = cIsSky
-            ? (ndc.x * ndc.y * 0.16)
-            : clamp((cNorm.x * cNorm.z) * 0.36 + (dNdx.y - dNdy.x) * 0.30 + ndc.x * ndc.y * 0.14, -0.42, 0.42);
-
-    vec2 armDirs[4];
-    armDirs[0] = vec2( cos(theta0),                       sin(theta0));
-    armDirs[1] = -armDirs[0];
-    armDirs[2] = vec2( cos(theta0 + 1.5707963 + anisoShear), sin(theta0 + 1.5707963 + anisoShear));
-    armDirs[3] = -armDirs[2];
-
-    // Surface roughness & texture micro-relief modulation at the receiving pixel
-    float smoothReceive = cIsSky ? 1.05 : mix(0.66, 1.32, 1.0 - cRough);
-    float texMicroMod   = cIsSky ? 1.0  : mix(0.80, 1.14, clamp(cAlbLum * 1.45, 0.0, 1.0));
-
-    // 4. Curved, Surface-Warping, Depth-Occluded 4-Arm Diffraction March (3 Nyquist-Continuous Mip Tiers)
-    //    Every step advects along local 3D surface normals, checks foreground depth occlusion, scales arm length
-    //    by HDR source energy & 3D distance, and applies Fraunhofer spectral dispersion (R wider, B tighter).
-    const int TOTAL_STEPS = 22;
-    float lod1 = min(1.2, maxMip);
-    float lod2 = min(2.2, maxMip);
-    float lod3 = min(3.2, maxMip);
-
-    vec3 starburst = vec3(0.0);
-
-    for (int a = 0; a < 4; ++a) {
-        vec2  curDir    = armDirs[a];
-        vec2  posPx     = vec2(pixel) + vec2(0.5);
-        float distPx    = 0.0;
-        float pathTrans = 1.0;
-
-        for (int i = 0; i < TOTAL_STEPS; ++i) {
-            float stepPx = (i < 7) ? 2.1 : ((i < 15) ? 4.4 : 8.2);
-            float mipLod = (i < 7) ? lod1 : ((i < 15) ? lod2 : lod3);
-            float thresh = (i < 7) ? 2.25 : ((i < 15) ? 1.80 : 1.45);
-            float satBst = (i < 7) ? 1.38 : ((i < 15) ? 1.44 : 1.50);
-
-            posPx  += curDir * stepPx;
-            distPx += stepPx;
-
-            vec2 tapUv = posPx * texel;
-            if (tapUv.x < uvMin.x || tapUv.x > uvMax.x || tapUv.y < uvMin.y || tapUv.y > uvMax.y) {
-                break;
-            }
-
-            ivec2 tapPx  = clamp(ivec2(posPx), ivec2(0), size - 1);
-            vec4  tapND  = imageLoad(inNormalDepth, tapPx);
-            vec3  tapN   = tapND.xyz;
-            float tapDep = tapND.w;
-            bool  tapSky = !isValidNormal(tapN);
-            float tapRgh = imageLoad(inAlbedoRoughness, tapPx).a;
-
-            // Surface-shape advection: curve the glare arm gently over 3D normal contours & micro-relief!
-            if (!cIsSky && !tapSky) {
-                vec2  perpDir  = vec2(-curDir.y, curDir.x);
-                vec2  normDelta = vec2(tapN.x - cNorm.x, tapN.z - cNorm.z);
-                float bend     = dot(normDelta, perpDir) * 0.13 + (tapRgh - cRough) * 0.032;
-                curDir = normalize(curDir + perpDir * clamp(bend, -0.15, 0.15));
-            } else if (!tapSky) {
-                // Sky/horizon silhouette gently bends grazing optical diffraction
-                vec2  perpDir = vec2(-curDir.y, curDir.x);
-                float bend    = dot(tapN.xy, perpDir) * 0.05;
-                curDir = normalize(curDir + perpDir * clamp(bend, -0.08, 0.08));
-            }
-
-            // Real Depth Occlusion: if a closer foreground solid stands in front of this light sample,
-            // attenuate behind the occluder while leaving a soft physical silhouette diffraction wrap.
-            float depthVis = 1.0;
-            if (!cIsSky) {
-                float depthGap = tapDep - cDepth;
-                if (depthGap > 0.75) {
-                    float occMask  = smoothstep(0.75, max(2.2, tapDep * 0.22), depthGap);
-                    float edgeWrap = exp(-distPx * 0.085);
-                    depthVis = mix(1.0, edgeWrap * 0.35, occMask);
-                }
-                // If an intervening closer pillar blocks the path between source and receiver, damp transmittance
-                if (!tapSky && tapDep < cDepth - 1.2) {
-                    pathTrans *= 0.84;
-                }
-            }
-
-            // Physical Fraunhofer Spectral Chromatic Dispersion (longer Red diffracts +9% wider, shorter Blue -9% tighter)
-            vec2 dispStep = curDir * (distPx * 0.09) * texel;
-            float rC = safePyramidLod(tapUv + dispStep, uvMin, uvMax, mipLod).r;
-            float gC = safePyramidLod(tapUv,            uvMin, uvMax, mipLod).g;
-            float bC = safePyramidLod(tapUv - dispStep, uvMin, uvMax, mipLod).b;
-            vec3 rawTap = vec3(rC, gC, bC);
-
-            vec3 excess = extractGlareExcess(rawTap, thresh, satBst);
-            float exLum = luminance(excess);
-            if (exLum > 1e-4) {
-                // Dynamic energy- & 3D-distance-driven arm length (bright/close lights swell huge; dim/far shrink to twinkles; celestial bodies span wide!)
-                float energyLen = 14.0 + 48.0 * log2(1.0 + exLum * 1.15);
-                float distScale = tapSky ? 1.95 : clamp(1.28 / (1.0 + tapDep * 0.042), 0.24, 1.32);
-                float srcSmooth = tapSky ? 1.30 : mix(0.78, 1.22, 1.0 - tapRgh);
-                float effLen    = max(8.0, energyLen * distScale * smoothReceive * srcSmooth);
-
-                float tipFade   = 1.0 - smoothstep(float(TOTAL_STEPS - 5), float(TOTAL_STEPS), float(i));
-                float atten     = exp(-distPx / effLen) * (stepPx * 0.0125) * tipFade * depthVis * pathTrans * texMicroMod;
-                starburst      += excess * atten;
-            }
-        }
-    }
-
-    // Soft highlight roll-off so intense glare stays lush and colorful instead of clipping flat white
-    starburst = (starburst * 1.25) / (vec3(1.0) + starburst * 0.36);
-
-    // 5. Clean Photographic Multi-Mip Optical Bloom Veil (from hardware mip pyramid, zero double-bloom in composite)
     vec3 bloom = vec3(0.0);
     if (maxMip >= 2.0) {
-        vec3 b1 = safePyramidLod(uv, uvMin, uvMax, min(1.5, maxMip));
-        vec3 b2 = safePyramidLod(uv, uvMin, uvMax, min(3.0, maxMip));
-        vec3 b3 = safePyramidLod(uv, uvMin, uvMax, min(4.5, maxMip));
-        bloom += extractGlareExcess(b1, 1.50, 1.28) * 0.078;
-        bloom += extractGlareExcess(b2, 1.28, 1.32) * 0.050;
-        bloom += extractGlareExcess(b3, 1.08, 1.38) * 0.030;
+        vec3 b1 = safePyramidLod(uv, uvMin, uvMax, min(1.5, maxMip)) * adaptedExposure;
+        vec3 b2 = safePyramidLod(uv, uvMin, uvMax, min(3.0, maxMip)) * adaptedExposure;
+        vec3 b3 = safePyramidLod(uv, uvMin, uvMax, min(4.5, maxMip)) * adaptedExposure;
+        bloom += extractGlareExcess(b1, 1.55, 1.24) * 0.068 * tightSpread;
+        bloom += extractGlareExcess(b2, 1.35, 1.28) * 0.048 * photopicSpread;
+        bloom += extractGlareExcess(b3, 1.15, 1.32) * 0.030 * (photopicSpread * photopicSpread);
     }
 
-    vec3 outHdr = baseHdr + (bloom + starburst) * bloomScale;
+    // Soft highlight roll-off so HDR bloom stays rich and never clips flat white
+    bloom = bloom / (vec3(1.0) + bloom * 0.35);
+
+    vec3 outHdr = adaptedBase + bloom * bloomScale;
     if (any(isnan(outHdr)) || any(isinf(outHdr))) {
-        outHdr = baseHdr;
+        outHdr = adaptedBase;
     }
     imageStore(outDenoisedRadiance, pixel, vec4(outHdr, 0.0));
 }

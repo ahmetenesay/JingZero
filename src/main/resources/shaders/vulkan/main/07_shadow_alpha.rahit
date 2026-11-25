@@ -8,10 +8,11 @@ hitAttributeEXT vec2 attribs;
 
 layout(location = 1) rayPayloadInEXT ShadowPayload shadowPrd;
 
-void sampleShadowSurface(GeometryInstanceRecord rec, uint pbrFlags, out vec4 texSample, out vec3 vertexTint) {
+void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out vec4 texSample, out vec3 vertexTint, out bool isAlreadyLinear) {
     vec2 uv = vec2(0.0);
     f16vec3 geomNormal16 = f16vec3(0.0, 1.0, 0.0);
     vertexTint = vec3(1.0);
+    isAlreadyLinear = false;
 
     if (rec.vertexBufferBDA != 0ul) {
         uint i0 = uint(gl_PrimitiveID) * 3u;
@@ -28,7 +29,7 @@ void sampleShadowSurface(GeometryInstanceRecord rec, uint pbrFlags, out vec4 tex
         float w1 = attribs.x;
         float w2 = attribs.y;
 
-        if ((pbrFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+        if ((effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
             ChunkVertex32Buffer cbuf = ChunkVertex32Buffer(rec.vertexBufferBDA);
             PackedChunkVertex32 v0 = cbuf.vertices[i0];
             PackedChunkVertex32 v1 = cbuf.vertices[i1];
@@ -41,14 +42,17 @@ void sampleShadowSurface(GeometryInstanceRecord rec, uint pbrFlags, out vec4 tex
             vertexTint = pow(max(c0 * w0 + c1 * w1 + c2 * w2, vec3(0.0)), vec3(2.2));
             uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
+            effFlags |= vPbrFlags;
             if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-                if ((vPbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) == 0u) {
+                if ((effFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) == 0u) {
                     texSample = vec4(1.0);
                     vertexTint = vec3(1.0);
+                    isAlreadyLinear = true;
                     return;
                 }
-                texSample = textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), 0.0);
+                texSample = textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), getBaseTextureMip());
                 vertexTint = vec3(1.0);
+                isAlreadyLinear = true; // VK_FORMAT_BC7_SRGB_BLOCK hardware-decoded to linear!
                 return;
             }
         } else {
@@ -65,36 +69,50 @@ void sampleShadowSurface(GeometryInstanceRecord rec, uint pbrFlags, out vec4 tex
     }
 
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
-    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-        texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), 0.0);
+    if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), getBaseTextureMip());
+        isAlreadyLinear = true;
     } else {
         texSample = textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);
+        isAlreadyLinear = false;
     }
 }
 
 void main() {
     uint instanceIdx = uint(max(0, gl_InstanceCustomIndexEXT));
     GeometryInstanceRecord rec = instanceRecords[instanceIdx];
-    uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
+    uint effFlags = rec.materialInfo.y & 0xFFFFu;
 
     vec4 texSample;
     vec3 vertexTint;
-    sampleShadowSurface(rec, pbrFlags, texSample, vertexTint);
+    bool isAlreadyLinear;
+    sampleShadowSurface(rec, effFlags, texSample, vertexTint, isAlreadyLinear);
 
-    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
+    if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        // Real Beer-Lambert colored spectral light transmission through stained glass, glass panes & water!
+        vec3 linearCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : pow(max(texSample.rgb, vec3(0.0)), vec3(2.2))) * vertexTint;
+        float maxC = max(linearCol.r, max(linearCol.g, linearCol.b));
+        float minC = min(linearCol.r, min(linearCol.g, linearCol.b));
+        float sat  = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+
+        if (sat < 0.08 && texSample.a < 0.55) {
+            // Clear glass: transmits crisp uncolored sunlight cleanly (slight Fresnel surface loss)
+            shadowPrd.shadowColorTint *= vec3(0.93);
+        } else {
+            // Colored / stained glass or tinted water: projects vivid colored sunlight caustics behind the pane!
+            vec3 spectralHue = clamp(linearCol / max(maxC, 0.06), vec3(0.04), vec3(1.0));
+            float tintStr    = clamp(0.55 + texSample.a * 0.40, 0.55, 0.94);
+            float transScale = mix(0.92, 0.72, clamp(texSample.a * 0.5, 0.0, 1.0));
+            shadowPrd.shadowColorTint *= mix(vec3(1.0), spectralHue, tintStr) * transScale;
+        }
+        ignoreIntersectionEXT;
+    } else if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
         if (texSample.a < 0.5) {
             // Sunlight streams through gaps between leaves & foliage for dappled shadows
             ignoreIntersectionEXT;
         }
-        // Opaque leaf/branch pixel blocks direct sunlight completely
         shadowPrd.visibility = 0.0;
         terminateRayEXT;
-    } else if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        // Stained glass / water casts colored caustic shadow tint and lets remaining light pass
-        vec3 linearCol = pow(max(texSample.rgb, vec3(0.05)), vec3(2.2)) * vertexTint;
-        float opacity  = clamp(texSample.a * 0.72, 0.06, 0.70);
-        shadowPrd.shadowColorTint *= mix(vec3(1.0), linearCol, opacity) * (1.0 - opacity * 0.35);
-        ignoreIntersectionEXT;
     } else {
         shadowPrd.visibility = 0.0;
         terminateRayEXT;

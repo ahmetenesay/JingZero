@@ -200,19 +200,13 @@ void main() {
     }
 
     if (push.shaderMode == 1) {
-        // Pure Procedural Sun: zero dependency on static texture, emit optical solar core, dynamic corona rays & halo
+        // Pure Procedural Sun: crisp solar core & smooth radial atmospheric corona
         vec2 p = fragUV - vec2(0.5);
         float dist = length(p);
-        float angle = atan(p.y, p.x);
 
         float coreDisc = 1.0 - smoothstep(0.06, 0.12, dist);
-
-        float rayA = pow(max(0.0, cos(angle * 4.0 + push.timeSec * 0.25)), 6.0);
-        float rayB = pow(max(0.0, cos(angle * 8.0 - push.timeSec * 0.15 + 1.1)), 10.0);
-        float angularRays = 0.55 + 0.45 * (rayA * 0.65 + rayB * 0.35);
-
         float edgeFade = smoothstep(0.48, 0.18, dist);
-        float corona = exp(-dist * 8.5) * 1.35 * angularRays * edgeFade;
+        float corona = exp(-dist * 8.5) * 1.15 * edgeFade;
         float innerHalo = exp(-dist * 18.0) * 1.10 * edgeFade;
 
         vec3 sunGlow = vec3(1.0, 0.88, 0.58) * corona + vec3(1.0, 0.96, 0.85) * innerHalo;
@@ -272,11 +266,9 @@ void main() {
         vec3 litMoon = moonTex.rgb * 1.35;
         vec3 moonColor = mix(earthshine, litMoon, terminator);
 
-        // Dynamic lunar aureole & silver rays around lit perimeter
-        float angle = atan(p.y, p.x);
-        float rayPattern = 0.75 + 0.25 * pow(max(0.0, cos(angle * 4.0 - push.timeSec * 0.10)), 8.0);
-        float aureoleFade = exp(-max(0.0, dist - 0.40) * 14.0) * rayPattern * terminator;
-        vec3 silverAureole = vec3(0.70, 0.82, 1.0) * aureoleFade * 0.65;
+        // Smooth circular lunar aureole around lit perimeter
+        float aureoleFade = exp(-max(0.0, dist - 0.40) * 14.0) * terminator;
+        vec3 silverAureole = vec3(0.70, 0.82, 1.0) * aureoleFade * 0.55;
 
         // Quad edge fade to eliminate square boundary box
         float quadFade = smoothstep(0.495, 0.44, dist);

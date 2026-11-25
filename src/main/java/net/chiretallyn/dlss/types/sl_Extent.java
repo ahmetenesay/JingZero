@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.types;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -21,8 +21,8 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
 /**
  * {@snippet lang=c :
  * struct sl_Extent {
- *     uint32_t left;
  *     uint32_t top;
+ *     uint32_t left;
  *     uint32_t width;
  *     uint32_t height;
  * }
@@ -35,8 +35,8 @@ public class sl_Extent {
     }
 
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
-        DLSS.C_INT.withName("left"),
         DLSS.C_INT.withName("top"),
+        DLSS.C_INT.withName("left"),
         DLSS.C_INT.withName("width"),
         DLSS.C_INT.withName("height")
     ).withName("sl_Extent");
@@ -46,50 +46,6 @@ public class sl_Extent {
      */
     public static final GroupLayout layout() {
         return $LAYOUT;
-    }
-
-    private static final OfInt left$LAYOUT = (OfInt)$LAYOUT.select(groupElement("left"));
-
-    /**
-     * Layout for field:
-     * {@snippet lang=c :
-     * uint32_t left
-     * }
-     */
-    public static final OfInt left$layout() {
-        return left$LAYOUT;
-    }
-
-    private static final long left$OFFSET = $LAYOUT.byteOffset(groupElement("left"));
-
-    /**
-     * Offset for field:
-     * {@snippet lang=c :
-     * uint32_t left
-     * }
-     */
-    public static final long left$offset() {
-        return left$OFFSET;
-    }
-
-    /**
-     * Getter for field:
-     * {@snippet lang=c :
-     * uint32_t left
-     * }
-     */
-    public static int left(MemorySegment struct) {
-        return struct.get(left$LAYOUT, left$OFFSET);
-    }
-
-    /**
-     * Setter for field:
-     * {@snippet lang=c :
-     * uint32_t left
-     * }
-     */
-    public static void left(MemorySegment struct, int fieldValue) {
-        struct.set(left$LAYOUT, left$OFFSET, fieldValue);
     }
 
     private static final OfInt top$LAYOUT = (OfInt)$LAYOUT.select(groupElement("top"));
@@ -134,6 +90,50 @@ public class sl_Extent {
      */
     public static void top(MemorySegment struct, int fieldValue) {
         struct.set(top$LAYOUT, top$OFFSET, fieldValue);
+    }
+
+    private static final OfInt left$LAYOUT = (OfInt)$LAYOUT.select(groupElement("left"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint32_t left
+     * }
+     */
+    public static final OfInt left$layout() {
+        return left$LAYOUT;
+    }
+
+    private static final long left$OFFSET = $LAYOUT.byteOffset(groupElement("left"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint32_t left
+     * }
+     */
+    public static final long left$offset() {
+        return left$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint32_t left
+     * }
+     */
+    public static int left(MemorySegment struct) {
+        return struct.get(left$LAYOUT, left$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint32_t left
+     * }
+     */
+    public static void left(MemorySegment struct, int fieldValue) {
+        struct.set(left$LAYOUT, left$OFFSET, fieldValue);
     }
 
     private static final OfInt width$LAYOUT = (OfInt)$LAYOUT.select(groupElement("width"));

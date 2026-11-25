@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.types;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -22,7 +22,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * {@snippet lang=c :
  * struct sl_FrameToken {
  *     sl_BaseStructure base;
- *     uint32_t frameIndex;
+ *     void *vtable;
  * }
  * }
  */
@@ -34,8 +34,7 @@ public class sl_FrameToken {
 
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
         sl_BaseStructure.layout().withName("base"),
-        DLSS.C_INT.withName("frameIndex"),
-        MemoryLayout.paddingLayout(4)
+        DLSS.C_POINTER.withName("vtable")
     ).withName("sl_FrameToken");
 
     /**
@@ -89,48 +88,48 @@ public class sl_FrameToken {
         MemorySegment.copy(fieldValue, 0L, struct, base$OFFSET, base$LAYOUT.byteSize());
     }
 
-    private static final OfInt frameIndex$LAYOUT = (OfInt)$LAYOUT.select(groupElement("frameIndex"));
+    private static final AddressLayout vtable$LAYOUT = (AddressLayout)$LAYOUT.select(groupElement("vtable"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * uint32_t frameIndex
+     * void *vtable
      * }
      */
-    public static final OfInt frameIndex$layout() {
-        return frameIndex$LAYOUT;
+    public static final AddressLayout vtable$layout() {
+        return vtable$LAYOUT;
     }
 
-    private static final long frameIndex$OFFSET = $LAYOUT.byteOffset(groupElement("frameIndex"));
+    private static final long vtable$OFFSET = $LAYOUT.byteOffset(groupElement("vtable"));
 
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * uint32_t frameIndex
+     * void *vtable
      * }
      */
-    public static final long frameIndex$offset() {
-        return frameIndex$OFFSET;
+    public static final long vtable$offset() {
+        return vtable$OFFSET;
     }
 
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * uint32_t frameIndex
+     * void *vtable
      * }
      */
-    public static int frameIndex(MemorySegment struct) {
-        return struct.get(frameIndex$LAYOUT, frameIndex$OFFSET);
+    public static MemorySegment vtable(MemorySegment struct) {
+        return struct.get(vtable$LAYOUT, vtable$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * uint32_t frameIndex
+     * void *vtable
      * }
      */
-    public static void frameIndex(MemorySegment struct, int fieldValue) {
-        struct.set(frameIndex$LAYOUT, frameIndex$OFFSET, fieldValue);
+    public static void vtable(MemorySegment struct, MemorySegment fieldValue) {
+        struct.set(vtable$LAYOUT, vtable$OFFSET, fieldValue);
     }
 
     /**

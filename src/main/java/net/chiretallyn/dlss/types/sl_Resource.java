@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.types;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -22,8 +22,8 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * {@snippet lang=c :
  * struct sl_Resource {
  *     sl_BaseStructure base;
- *     sl_ResourceType type;
- *     void *nativeResource;
+ *     uint32_t type;
+ *     void *native;
  *     void *memory;
  *     void *view;
  *     uint32_t state;
@@ -35,7 +35,8 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  *     uint64_t gpuVirtualAddress;
  *     uint32_t flags;
  *     uint32_t usage;
- *     uint32_t reserved;
+ *     uint16_t internalFlags;
+ *     uint16_t reserved;
  * }
  * }
  */
@@ -49,7 +50,7 @@ public class sl_Resource {
         sl_BaseStructure.layout().withName("base"),
         DLSS.C_INT.withName("type"),
         MemoryLayout.paddingLayout(4),
-        DLSS.C_POINTER.withName("nativeResource"),
+        DLSS.C_POINTER.withName("native"),
         DLSS.C_POINTER.withName("memory"),
         DLSS.C_POINTER.withName("view"),
         DLSS.C_INT.withName("state"),
@@ -61,7 +62,8 @@ public class sl_Resource {
         DLSS.C_LONG_LONG.withName("gpuVirtualAddress"),
         DLSS.C_INT.withName("flags"),
         DLSS.C_INT.withName("usage"),
-        DLSS.C_INT.withName("reserved"),
+        DLSS.C_SHORT.withName("internalFlags"),
+        DLSS.C_SHORT.withName("reserved"),
         MemoryLayout.paddingLayout(4)
     ).withName("sl_Resource");
 
@@ -121,7 +123,7 @@ public class sl_Resource {
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static final OfInt type$layout() {
@@ -133,7 +135,7 @@ public class sl_Resource {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static final long type$offset() {
@@ -143,7 +145,7 @@ public class sl_Resource {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static int type(MemorySegment struct) {
@@ -153,55 +155,55 @@ public class sl_Resource {
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static void type(MemorySegment struct, int fieldValue) {
         struct.set(type$LAYOUT, type$OFFSET, fieldValue);
     }
 
-    private static final AddressLayout nativeResource$LAYOUT = (AddressLayout)$LAYOUT.select(groupElement("nativeResource"));
+    private static final AddressLayout native_$LAYOUT = (AddressLayout)$LAYOUT.select(groupElement("native"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * void *nativeResource
+     * void *native
      * }
      */
-    public static final AddressLayout nativeResource$layout() {
-        return nativeResource$LAYOUT;
+    public static final AddressLayout native_$layout() {
+        return native_$LAYOUT;
     }
 
-    private static final long nativeResource$OFFSET = $LAYOUT.byteOffset(groupElement("nativeResource"));
+    private static final long native_$OFFSET = $LAYOUT.byteOffset(groupElement("native"));
 
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * void *nativeResource
+     * void *native
      * }
      */
-    public static final long nativeResource$offset() {
-        return nativeResource$OFFSET;
+    public static final long native_$offset() {
+        return native_$OFFSET;
     }
 
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * void *nativeResource
+     * void *native
      * }
      */
-    public static MemorySegment nativeResource(MemorySegment struct) {
-        return struct.get(nativeResource$LAYOUT, nativeResource$OFFSET);
+    public static MemorySegment native_(MemorySegment struct) {
+        return struct.get(native_$LAYOUT, native_$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * void *nativeResource
+     * void *native
      * }
      */
-    public static void nativeResource(MemorySegment struct, MemorySegment fieldValue) {
-        struct.set(nativeResource$LAYOUT, nativeResource$OFFSET, fieldValue);
+    public static void native_(MemorySegment struct, MemorySegment fieldValue) {
+        struct.set(native_$LAYOUT, native_$OFFSET, fieldValue);
     }
 
     private static final AddressLayout memory$LAYOUT = (AddressLayout)$LAYOUT.select(groupElement("memory"));
@@ -688,15 +690,59 @@ public class sl_Resource {
         struct.set(usage$LAYOUT, usage$OFFSET, fieldValue);
     }
 
-    private static final OfInt reserved$LAYOUT = (OfInt)$LAYOUT.select(groupElement("reserved"));
+    private static final OfShort internalFlags$LAYOUT = (OfShort)$LAYOUT.select(groupElement("internalFlags"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * uint32_t reserved
+     * uint16_t internalFlags
      * }
      */
-    public static final OfInt reserved$layout() {
+    public static final OfShort internalFlags$layout() {
+        return internalFlags$LAYOUT;
+    }
+
+    private static final long internalFlags$OFFSET = $LAYOUT.byteOffset(groupElement("internalFlags"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint16_t internalFlags
+     * }
+     */
+    public static final long internalFlags$offset() {
+        return internalFlags$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint16_t internalFlags
+     * }
+     */
+    public static short internalFlags(MemorySegment struct) {
+        return struct.get(internalFlags$LAYOUT, internalFlags$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint16_t internalFlags
+     * }
+     */
+    public static void internalFlags(MemorySegment struct, short fieldValue) {
+        struct.set(internalFlags$LAYOUT, internalFlags$OFFSET, fieldValue);
+    }
+
+    private static final OfShort reserved$LAYOUT = (OfShort)$LAYOUT.select(groupElement("reserved"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint16_t reserved
+     * }
+     */
+    public static final OfShort reserved$layout() {
         return reserved$LAYOUT;
     }
 
@@ -705,7 +751,7 @@ public class sl_Resource {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * uint32_t reserved
+     * uint16_t reserved
      * }
      */
     public static final long reserved$offset() {
@@ -715,20 +761,20 @@ public class sl_Resource {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * uint32_t reserved
+     * uint16_t reserved
      * }
      */
-    public static int reserved(MemorySegment struct) {
+    public static short reserved(MemorySegment struct) {
         return struct.get(reserved$LAYOUT, reserved$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * uint32_t reserved
+     * uint16_t reserved
      * }
      */
-    public static void reserved(MemorySegment struct, int fieldValue) {
+    public static void reserved(MemorySegment struct, short fieldValue) {
         struct.set(reserved$LAYOUT, reserved$OFFSET, fieldValue);
     }
 

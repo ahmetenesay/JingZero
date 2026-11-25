@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.state;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 

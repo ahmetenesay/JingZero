@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.callbacks;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -20,7 +20,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
 
 /**
  * {@snippet lang=c :
- * typedef void (*sl_PFunOnAPIErrorCallback)(uint32_t)
+ * typedef void (*sl_PFunOnAPIErrorCallback)(const sl_APIError *)
  * }
  */
 public final class sl_PFunOnAPIErrorCallback {
@@ -33,11 +33,11 @@ public final class sl_PFunOnAPIErrorCallback {
      * The function pointer signature, expressed as a functional interface
      */
     public interface Function {
-        void apply(int lastError);
+        void apply(MemorySegment lastError);
     }
 
     private static final FunctionDescriptor $DESC = FunctionDescriptor.ofVoid(
-        DLSS.C_INT
+        DLSS.C_POINTER
     );
 
     /**
@@ -62,7 +62,7 @@ public final class sl_PFunOnAPIErrorCallback {
     /**
      * Invoke the upcall stub {@code funcPtr}, with given parameters
      */
-    public static void invoke(MemorySegment funcPtr, int lastError) {
+    public static void invoke(MemorySegment funcPtr, MemorySegment lastError) {
         try {
              DOWN$MH.invokeExact(funcPtr, lastError);
         } catch (Error | RuntimeException ex) {

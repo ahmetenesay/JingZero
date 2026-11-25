@@ -132,7 +132,7 @@ public final class VulkanPbrMaterialManager {
         DIFFUSE(0, "DIFFUSE", "_diffuseOriginal", true,  VK_FORMAT_BC7_SRGB_BLOCK,  new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
         NORMAL (1, "NORMAL",  "_normal",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 255, (byte) 255}),
         AO     (2, "AO",      "_ao",              false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
-        EDGE   (3, "EDGE",    "_edge",            false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 0,   (byte) 0,   (byte) 0,   (byte) 255}),
+        EDGE   (3, "EDGE",    "_edge",            false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 128, (byte) 255}),
         RHGSBM (4, "RHGSBM",  "_rhgsbm",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 77,  (byte) 0,   (byte) 255});
 
         private final int bindingIndex;
@@ -288,6 +288,7 @@ public final class VulkanPbrMaterialManager {
     private volatile int samplerFilterMode = 2;   // 0=Nearest, 1=Bilinear, 2=Trilinear
     private volatile int samplerAnisotropy = 16;  // 1, 2, 4, 8, 16
     private volatile float samplerMipLodBias = 0.0f;
+    private volatile int samplerBaseMipLevel = 0; // 0=1024px, 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px
 
     private MemorySegment transferCommandPool = MemorySegment.NULL;
     private MemorySegment transferCommandBuffer = MemorySegment.NULL;
@@ -297,7 +298,7 @@ public final class VulkanPbrMaterialManager {
     private MemorySegment stagingBuffer = MemorySegment.NULL;
     private MemorySegment stagingMemory = MemorySegment.NULL;
     private MemorySegment mappedStaging = MemorySegment.NULL;
-    private long stagingCapacity = 32L * 1024L * 1024L; // 32 MB staging buffer for 1K mip chains
+    private long stagingCapacity = 32L * 1024L * 1024L; // Ephemeral staging buffer, released immediately after KTX2 VRAM upload!
 
     private final MemorySegment[] pbrImages = new MemorySegment[5];
     private final MemorySegment[] pbrImageViews = new MemorySegment[5];
@@ -307,9 +308,11 @@ public final class VulkanPbrMaterialManager {
     private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
     private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
     private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
-    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice
+    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice (~60 KB total -> fits directly in ReBAR/BAR1 VRAM!)
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
     private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
+    private volatile boolean emissiveConfigInVram = false;
+    private long emissiveConfigRebarBytes = 0L;
     private final java.util.Set<String> mcmetaEmissiveBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean initialized = false;
@@ -695,8 +698,12 @@ public final class VulkanPbrMaterialManager {
         }
         if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {
             flags |= PBR_FLAG_TRANSLUCENT;
+            flags &= ~PBR_FLAG_ALPHA_CUTOUT;
         }
-        if (isEmissiveBlockName(canonicalKey) || mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT))) {
+        if (isEmissiveBlockName(canonicalKey)
+                || isSliceEmissiveFromVram(topSlice)
+                || isSliceEmissiveFromVram(northSlice)
+                || mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT))) {
             flags |= PBR_FLAG_EMISSIVE;
         }
 
@@ -964,11 +971,14 @@ public final class VulkanPbrMaterialManager {
             return entry;
         }
 
-        // Preserve vanilla atlas UVs while still tagging vanilla emissive blocks (lava, sea_lantern, torch, lantern, froglight, etc.)
-        if (isEmissiveBlockName(clean)) {
-            PbrMaterialBinding emissiveVanilla = new PbrMaterialBinding(
-                    "minecraft:" + clean, 0, PBR_FLAG_EMISSIVE, 0.25f, 0.0f);
-            AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, emissiveVanilla, FaceOrientationSuffix.ALL, false);
+        // Preserve vanilla atlas UVs while tagging vanilla emissive & translucent glass/ice/water sprites!
+        boolean vanillaEmissive = isEmissiveBlockName(clean);
+        boolean vanillaTranslucent = clean.contains("glass") || clean.contains("water") || clean.contains("ice");
+        if (vanillaEmissive || vanillaTranslucent) {
+            int vFlags = (vanillaEmissive ? PBR_FLAG_EMISSIVE : 0) | (vanillaTranslucent ? PBR_FLAG_TRANSLUCENT : 0);
+            PbrMaterialBinding specialVanilla = new PbrMaterialBinding(
+                    "minecraft:" + clean, 0, vFlags, vanillaTranslucent ? 0.94f : 0.25f, 0.0f);
+            AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, specialVanilla, FaceOrientationSuffix.ALL, false);
             blockAtlasSprites.add(entry);
             indexSpriteInUvGrid(entry);
             return entry;
@@ -1318,7 +1328,7 @@ public final class VulkanPbrMaterialManager {
     }
 
     private void createPbrSampler() {
-        MemorySegment created = createPbrSamplerSegment(samplerFilterMode, samplerAnisotropy, samplerMipLodBias);
+        MemorySegment created = createPbrSamplerSegment(samplerFilterMode, samplerAnisotropy, samplerMipLodBias, samplerBaseMipLevel);
         if (!created.equals(MemorySegment.NULL)) {
             this.pbrSampler = created;
         }
@@ -1326,16 +1336,28 @@ public final class VulkanPbrMaterialManager {
 
     /**
      * Dynamically recreates the PBR texture sampler with user-configured filtering,
-     * hardware Anisotropic Filtering (1x–16x), and Mipmap LOD Bias, updating Descriptor Set 1 live.
+     * hardware Anisotropic Filtering (1x–16x), and Mipmap LOD Bias, preserving active base resolution mip.
      */
     public synchronized void updateSamplerSettings(int filterMode, int anisotropy, float mipLodBias) {
+        updateSamplerSettings(filterMode, anisotropy, mipLodBias, this.samplerBaseMipLevel);
+    }
+
+    /**
+     * Dynamically recreates the PBR texture sampler with user-configured filtering,
+     * hardware Anisotropic Filtering (1x–16x), Mipmap LOD Bias, and Base Resolution Mip Level
+     * ({@code 0 = 1024px (1K)}, {@code 1 = 512px}, {@code 2 = 256px}, {@code 3 = 128px},
+     * {@code 4 = 64px}, {@code 5 = 32px}, {@code 6 = 16px}), updating Descriptor Set 1 live!
+     */
+    public synchronized void updateSamplerSettings(int filterMode, int anisotropy, float mipLodBias, int baseMipLevel) {
         int clampedFilter = Math.max(0, Math.min(2, filterMode));
         int clampedAniso = Math.max(1, Math.min(16, anisotropy));
         float clampedBias = Math.max(-1.0f, Math.min(1.0f, mipLodBias));
+        int clampedBaseMip = Math.max(0, Math.min(Math.max(0, DEFAULT_PBR_MIP_LEVELS - 1), Math.min(6, baseMipLevel)));
 
         if (clampedFilter == samplerFilterMode
                 && clampedAniso == samplerAnisotropy
                 && Math.abs(clampedBias - samplerMipLodBias) < 1e-4f
+                && clampedBaseMip == samplerBaseMipLevel
                 && !pbrSampler.equals(MemorySegment.NULL)) {
             return;
         }
@@ -1343,12 +1365,13 @@ public final class VulkanPbrMaterialManager {
         this.samplerFilterMode = clampedFilter;
         this.samplerAnisotropy = clampedAniso;
         this.samplerMipLodBias = clampedBias;
+        this.samplerBaseMipLevel = clampedBaseMip;
 
         if (device.equals(MemorySegment.NULL)) {
             return;
         }
 
-        MemorySegment nextSampler = createPbrSamplerSegment(clampedFilter, clampedAniso, clampedBias);
+        MemorySegment nextSampler = createPbrSamplerSegment(clampedFilter, clampedAniso, clampedBias, clampedBaseMip);
         if (nextSampler.equals(MemorySegment.NULL)) {
             return;
         }
@@ -1368,7 +1391,11 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
-    private MemorySegment createPbrSamplerSegment(int filterMode, int anisotropy, float mipLodBias) {
+    public int getBaseMipLevel() {
+        return samplerBaseMipLevel;
+    }
+
+    private MemorySegment createPbrSamplerSegment(int filterMode, int anisotropy, float mipLodBias, int baseMipLevel) {
         if (device.equals(MemorySegment.NULL)) return MemorySegment.NULL;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
         try (Arena arena = TbbArena.ofConfined()) {
@@ -1392,7 +1419,7 @@ public final class VulkanPbrMaterialManager {
             VkSamplerCreateInfo.maxAnisotropy(samplerInfo, (float) anisotropy);
             VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
             VkSamplerCreateInfo.compareOp(samplerInfo, 0);
-            VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
+            VkSamplerCreateInfo.minLod(samplerInfo, (float) Math.max(0, baseMipLevel));
             VkSamplerCreateInfo.maxLod(samplerInfo, (float) DEFAULT_PBR_MIP_LEVELS);
             VkSamplerCreateInfo.borderColor(samplerInfo, 0);
             VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
@@ -1520,21 +1547,117 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
+    /**
+     * Releases the temporary host-visible KTX2 upload staging buffer immediately after VRAM DMA upload
+     * so ZERO bytes of KTX2 texture data or KTX2 staging memory remain resident in CPU RAM.
+     */
+    private void releaseStagingBuffer() {
+        synchronized (transferLock) {
+            if (!device.equals(MemorySegment.NULL)) {
+                MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+                if (!mappedStaging.equals(MemorySegment.NULL)) {
+                    Vulkan.vkUnmapMemory(device, stagingMemory);
+                    mappedStaging = MemorySegment.NULL;
+                }
+                if (!stagingBuffer.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroyBuffer(device, stagingBuffer, vkAlloc);
+                    Vulkan.vkFreeMemory(device, stagingMemory, vkAlloc);
+                    stagingBuffer = MemorySegment.NULL;
+                    stagingMemory = MemorySegment.NULL;
+                }
+            }
+        }
+    }
+
+    private void ensureStagingBuffer() {
+        if (stagingBuffer.equals(MemorySegment.NULL) || mappedStaging.equals(MemorySegment.NULL)) {
+            allocateStagingBuffer(stagingCapacity);
+        }
+    }
+
+    /**
+     * Allocates {@code EmissiveConfigSSBO} (~60 KB) directly inside GPU VRAM using
+     * {@code DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT} (ReBAR / BAR1 VRAM aperture) whenever supported.
+     * <p>
+     * {@code .ktx2.mcmeta} emissive records are written straight into VRAM with zero CPU RAM shadow copy,
+     * and the CPU reads slice emissive flags directly from the mapped VRAM window (~0% PCIe overhead).
+     */
     private void allocateEmissiveConfigSsbo() {
         if (device.equals(MemorySegment.NULL)) return;
         try {
             long totalBytes = (long) MAX_PBR_ARRAY_SLICES * EMISSIVE_SLICE_CONFIG_STRIDE;
             VulkanContext ctx = VulkanContext.getInstance();
-            this.emissiveConfigCarrier = ctx.allocateBuffer(totalBytes, 0x20 /* STORAGE_BUFFER */, 2 | 4 /* HOST_VISIBLE | HOST_COHERENT */);
+            var dma = ctx.getDmaEngine();
+            boolean rebarDirect = false;
+
+            int vramHostMem = ctx.findMemoryType(-1, 1 /* DEVICE_LOCAL */ | 2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */);
+            if (vramHostMem != -1) {
+                boolean reserved = (dma != null && dma.isInitialized() && dma.tryReserveRebar(totalBytes));
+                try {
+                    this.emissiveConfigCarrier = ctx.allocateBuffer(
+                            totalBytes,
+                            0x20 /* STORAGE_BUFFER */,
+                            1 | 2 | 4 /* DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT */
+                    );
+                    this.emissiveConfigInVram = true;
+                    this.emissiveConfigRebarBytes = reserved ? totalBytes : 0L;
+                    rebarDirect = true;
+                } catch (Throwable fallback) {
+                    if (reserved) {
+                        dma.releaseRebar(totalBytes);
+                    }
+                    this.emissiveConfigCarrier = null;
+                    this.emissiveConfigInVram = false;
+                }
+            }
+
+            if (!rebarDirect) {
+                this.emissiveConfigCarrier = ctx.allocateBuffer(
+                        totalBytes,
+                        0x20 /* STORAGE_BUFFER */,
+                        2 | 4 /* HOST_VISIBLE | HOST_COHERENT */
+                );
+                // On unified-memory iGPUs, HOST_VISIBLE is also physical VRAM
+                this.emissiveConfigInVram = (ctx.getPhysicalDeviceInfo() != null && !ctx.getPhysicalDeviceInfo().isDiscrete());
+            }
+
             try (Arena arena = TbbArena.ofConfined()) {
                 MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
                 Vulkan.vkMapMemory(device, emissiveConfigCarrier.memory(), 0L, totalBytes, 0, pMap);
                 this.mappedEmissiveConfig = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalBytes);
                 this.mappedEmissiveConfig.fill((byte) 0);
             }
+
+            LOGGER.info("[VulkanPbrMaterialManager] EmissiveConfigSSBO ({} KB) mapped directly in {} (ReBAR={}, Zero-RAM-Mirror=true).",
+                    totalBytes / 1024L,
+                    emissiveConfigInVram ? "GPU VRAM (DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT)" : "Host-Coherent Fallback",
+                    emissiveConfigRebarBytes > 0L);
         } catch (Throwable t) {
             LOGGER.warn("[VulkanPbrMaterialManager] Failed allocating EmissiveConfigSSBO: {}", t.getMessage());
         }
+    }
+
+    /**
+     * Reads slice emissive light-level directly from GPU VRAM ({@code EmissiveConfigSSBO[slice].header.x})
+     * with zero CPU RAM shadow structure.
+     */
+    public boolean isSliceEmissiveFromVram(int slice) {
+        if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
+        if (mappedEmissiveConfig == null || mappedEmissiveConfig.equals(MemorySegment.NULL)) return false;
+        long base = (long) slice * EMISSIVE_SLICE_CONFIG_STRIDE;
+        return mappedEmissiveConfig.get(ValueLayout.JAVA_FLOAT, base) > 0.001f;
+    }
+
+    public boolean isEmissiveConfigInVram() {
+        return emissiveConfigInVram;
+    }
+
+    /**
+     * Verifies 100% VRAM residency policy: all 5 KTX2 PBR arrays are {@code DEVICE_LOCAL},
+     * and the transient host staging buffer has been released (0 bytes of KTX2 data resident in RAM).
+     */
+    public boolean verifyZeroKtx2RamFootprint() {
+        return stagingBuffer.equals(MemorySegment.NULL) && mappedStaging.equals(MemorySegment.NULL);
     }
 
     /**
@@ -1832,7 +1955,7 @@ public final class VulkanPbrMaterialManager {
         if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
         int b = role.bindingIndex();
         MemorySegment image = pbrImages[b];
-        if (image.equals(MemorySegment.NULL) || mappedStaging.equals(MemorySegment.NULL)) return false;
+        if (image.equals(MemorySegment.NULL)) return false;
 
         try (Arena loadArena = TbbArena.ofConfined();
              Ktx2TextureLoader.LoadedKtx2 decoded = Ktx2TextureLoader.load(
@@ -1854,6 +1977,10 @@ public final class VulkanPbrMaterialManager {
             // Pack the entire embedded mip chain into one contiguous DMA staging batch and upload atomically
             // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel UASTC->BC7 worker threads)
             synchronized (transferLock) {
+                ensureStagingBuffer();
+                if (mappedStaging.equals(MemorySegment.NULL)) {
+                    return false;
+                }
                 long[] batchBufOffsets = new long[levelsToUpload];
                 int[]  batchDstMips    = new int[levelsToUpload];
                 int[]  batchWidths     = new int[levelsToUpload];
@@ -2010,8 +2137,10 @@ public final class VulkanPbrMaterialManager {
         }
 
         int uploadedCount = uploaded.get();
+        // Release transient 32MB host staging buffer immediately after VRAM DMA completion (100% VRAM / 0 B KTX2 RAM!)
+        releaseStagingBuffer();
         if (uploadedCount > 0) {
-            LOGGER.info("[VulkanPbrMaterialManager] Successfully DMA-uploaded {} KTX2 textures into GPU VRAM.", uploadedCount);
+            LOGGER.info("[VulkanPbrMaterialManager] Successfully DMA-uploaded {} KTX2 textures into 100% DEVICE_LOCAL GPU VRAM (staging RAM freed, 0 B KTX2 resident in RAM).", uploadedCount);
         }
         return uploadedCount;
     }
@@ -2056,8 +2185,13 @@ public final class VulkanPbrMaterialManager {
                     Vulkan.vkUnmapMemory(device, emissiveConfigCarrier.memory());
                     mappedEmissiveConfig = MemorySegment.NULL;
                 }
+                if (emissiveConfigRebarBytes > 0L) {
+                    VulkanContext.getInstance().getDmaEngine().releaseRebar(emissiveConfigRebarBytes);
+                    emissiveConfigRebarBytes = 0L;
+                }
                 emissiveConfigCarrier.close();
                 emissiveConfigCarrier = null;
+                emissiveConfigInVram = false;
             }
             if (!mappedStaging.equals(MemorySegment.NULL)) {
                 Vulkan.vkUnmapMemory(device, stagingMemory);

@@ -38,23 +38,39 @@ public final class JZVideoConfig {
     public int resolutionIndex = 3;         // 0=1080p, 1=2K, 2=4K, 3=Geçerli Pencere
     public float exposure = 1.0f;           // 0.4 .. 2.0
     public float contrast = 1.0f;           // 0.80 .. 1.25
+    public boolean autoExposureEnabled = true; // Kamera Optik Otomatik Pozlama & Işık Adaptasyonu
+    public float autoExposureKey = 0.24f;   // 0.10 .. 0.45 (Orta gri hedef EV)
 
-    // Kategori 1: İşleme & Performans
+    // Kategori 1: İşleme, Doku & Dünya Depolama
     public int dynamicBlockDistance = 16;   // 2 .. 32 chunks
+    public int baseTextureMipLevel = 0;     // 0=1024px (1K), 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px
     public float mipLodBias = 0.0f;         // -1.0 .. +1.0 (Mipmap detay sapması)
     public float fogMultiplier = 1.0f;      // 0.0 .. 2.0 (Hacimsel sis yoğunluk çarpanı)
+    public int chunkZstdLevel = 3;          // 1 .. 22 (SQLite WAL & final paketleme Zstd sıkıştırma seviyesi)
 
-    // Kategori 2: Grafik & Dünya (Vulkan Shading)
+    // Kategori 2: Grafik & Dünya (Vulkan Shading & Canlı Performans)
     public int shaderType = 2;              // 0=Basic, 1=Klasik, 2=Vibrant, 3=Gerçekçi
     public int shaderCategory = 0;          // 0=Donanımsal Işın İzleme, 1=Yazılımsal Yol İzleme, 2=Rasterizasyon
     public int shaderCompileType = 0;       // 0=Sabit Binary Yükle, 1=Yerinde JIT
     public boolean giEnabled = true;        // Küresel Aydınlatma (GI)
     public boolean shadowsEnabled = true;   // Gerçek Zamanlı Gölgeler
     public int shadowSoftness = 1;          // 0=Keskin, 1=Yumuşak (0.5°), 2=Geniş (1.5°)
-    public boolean pomEnabled = true;       // Parallax Occlusion Mapping (POM)
+    public boolean pomEnabled = true;       // Parallax Occlusion Mapping (50%-merkezli POM)
+    public int pomQuality = 1;              // 0=Kapalı, 1=Hızlı (11+4), 2=Dengeli (18+5), 3=Ultra (28+6)
+    public float pomHeightDepth = 0.045f;   // 0.01 .. 0.12 (50% merkezli 3B kabartma derinliği)
+    public float materializeEdgePower = 0.45f; // 0.0 .. 1.5 (Materialize Edge map keskinlik/derinlik)
+    public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
+    public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
     public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
-    public int maxBounces = 3;              // 1 .. 4
+    public int maxBounces = 2;              // 1 .. 4 (Varsayılan 2 = akıcı FPS + tam GI)
     public int samplesPerPixel = 1;         // 1 .. 4
+    public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (4 Adım), 2=Orta (6 Adım), 3=Yüksek (8 Adım)
+    public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
+    public boolean rtSkyIbl = true;         // RT Gökyüzü Önem Örneklemeli IBL
+    public int anisoGlareMode = 1;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol)
+    public int maxTransBounces = 6;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
+    public boolean antitheticGi = false;    // Ekstra Antithetic Emissive GI Işını
+    public int denoiserPasses = 2;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
     public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
     public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
     public float bloomIntensity = 1.0f;     // 0.0 .. 1.5 (HDR parıltı şiddeti)
@@ -93,10 +109,14 @@ public final class JZVideoConfig {
             resolutionIndex = clampInt(p.getProperty("resolutionIndex"), 0, 3, resolutionIndex);
             exposure = clampFloat(p.getProperty("exposure"), 0.4f, 2.0f, exposure);
             contrast = clampFloat(p.getProperty("contrast"), 0.80f, 1.25f, contrast);
+            autoExposureEnabled = parseBool(p.getProperty("autoExposureEnabled"), autoExposureEnabled);
+            autoExposureKey = clampFloat(p.getProperty("autoExposureKey"), 0.10f, 0.45f, autoExposureKey);
 
             dynamicBlockDistance = clampInt(p.getProperty("dynamicBlockDistance"), 2, 32, dynamicBlockDistance);
+            baseTextureMipLevel = clampInt(p.getProperty("baseTextureMipLevel"), 0, 6, baseTextureMipLevel);
             mipLodBias = clampFloat(p.getProperty("mipLodBias"), -1.0f, 1.0f, mipLodBias);
             fogMultiplier = clampFloat(p.getProperty("fogMultiplier"), 0.0f, 2.0f, fogMultiplier);
+            chunkZstdLevel = clampInt(p.getProperty("chunkZstdLevel"), 1, 22, chunkZstdLevel);
 
             shaderType = clampInt(p.getProperty("shaderType"), 0, 3, shaderType);
             shaderCategory = clampInt(p.getProperty("shaderCategory"), 0, 2, shaderCategory);
@@ -105,9 +125,21 @@ public final class JZVideoConfig {
             shadowsEnabled = parseBool(p.getProperty("shadowsEnabled"), shadowsEnabled);
             shadowSoftness = clampInt(p.getProperty("shadowSoftness"), 0, 2, shadowSoftness);
             pomEnabled = parseBool(p.getProperty("pomEnabled"), pomEnabled);
+            pomQuality = clampInt(p.getProperty("pomQuality"), 0, 3, pomQuality);
+            pomHeightDepth = clampFloat(p.getProperty("pomHeightDepth"), 0.01f, 0.12f, pomHeightDepth);
+            materializeEdgePower = clampFloat(p.getProperty("materializeEdgePower"), 0.0f, 1.5f, materializeEdgePower);
+            normalStrength = clampFloat(p.getProperty("normalStrength"), 0.0f, 2.0f, normalStrength);
+            glassIor = clampFloat(p.getProperty("glassIor"), 1.10f, 1.80f, glassIor);
             aoStrength = clampFloat(p.getProperty("aoStrength"), 0.0f, 1.5f, aoStrength);
             maxBounces = clampInt(p.getProperty("maxBounces"), 1, 4, maxBounces);
             samplesPerPixel = clampInt(p.getProperty("samplesPerPixel"), 1, 4, samplesPerPixel);
+            volumetricShaftsQuality = clampInt(p.getProperty("volumetricShaftsQuality"), 0, 3, volumetricShaftsQuality);
+            rtSpecReflections = parseBool(p.getProperty("rtSpecReflections"), rtSpecReflections);
+            rtSkyIbl = parseBool(p.getProperty("rtSkyIbl"), rtSkyIbl);
+            anisoGlareMode = clampInt(p.getProperty("anisoGlareMode"), 0, 2, anisoGlareMode);
+            maxTransBounces = clampInt(p.getProperty("maxTransBounces"), 1, 7, maxTransBounces);
+            antitheticGi = parseBool(p.getProperty("antitheticGi"), antitheticGi);
+            denoiserPasses = clampInt(p.getProperty("denoiserPasses"), 0, 4, denoiserPasses);
             cloudType = clampInt(p.getProperty("cloudType"), 0, 2, cloudType);
             liquidType = clampInt(p.getProperty("liquidType"), 0, 1, liquidType);
             bloomIntensity = clampFloat(p.getProperty("bloomIntensity"), 0.0f, 1.5f, bloomIntensity);
@@ -140,10 +172,14 @@ public final class JZVideoConfig {
         p.setProperty("resolutionIndex", Integer.toString(resolutionIndex));
         p.setProperty("exposure", Float.toString(exposure));
         p.setProperty("contrast", Float.toString(contrast));
+        p.setProperty("autoExposureEnabled", Boolean.toString(autoExposureEnabled));
+        p.setProperty("autoExposureKey", Float.toString(autoExposureKey));
 
         p.setProperty("dynamicBlockDistance", Integer.toString(dynamicBlockDistance));
+        p.setProperty("baseTextureMipLevel", Integer.toString(baseTextureMipLevel));
         p.setProperty("mipLodBias", Float.toString(mipLodBias));
         p.setProperty("fogMultiplier", Float.toString(fogMultiplier));
+        p.setProperty("chunkZstdLevel", Integer.toString(chunkZstdLevel));
 
         p.setProperty("shaderType", Integer.toString(shaderType));
         p.setProperty("shaderCategory", Integer.toString(shaderCategory));
@@ -152,9 +188,21 @@ public final class JZVideoConfig {
         p.setProperty("shadowsEnabled", Boolean.toString(shadowsEnabled));
         p.setProperty("shadowSoftness", Integer.toString(shadowSoftness));
         p.setProperty("pomEnabled", Boolean.toString(pomEnabled));
+        p.setProperty("pomQuality", Integer.toString(pomQuality));
+        p.setProperty("pomHeightDepth", Float.toString(pomHeightDepth));
+        p.setProperty("materializeEdgePower", Float.toString(materializeEdgePower));
+        p.setProperty("normalStrength", Float.toString(normalStrength));
+        p.setProperty("glassIor", Float.toString(glassIor));
         p.setProperty("aoStrength", Float.toString(aoStrength));
         p.setProperty("maxBounces", Integer.toString(maxBounces));
         p.setProperty("samplesPerPixel", Integer.toString(samplesPerPixel));
+        p.setProperty("volumetricShaftsQuality", Integer.toString(volumetricShaftsQuality));
+        p.setProperty("rtSpecReflections", Boolean.toString(rtSpecReflections));
+        p.setProperty("rtSkyIbl", Boolean.toString(rtSkyIbl));
+        p.setProperty("anisoGlareMode", Integer.toString(anisoGlareMode));
+        p.setProperty("maxTransBounces", Integer.toString(maxTransBounces));
+        p.setProperty("antitheticGi", Boolean.toString(antitheticGi));
+        p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
         p.setProperty("cloudType", Integer.toString(cloudType));
         p.setProperty("liquidType", Integer.toString(liquidType));
         p.setProperty("bloomIntensity", Float.toString(bloomIntensity));
@@ -266,7 +314,31 @@ public final class JZVideoConfig {
                 effectiveContrast
         );
 
-        // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias)
+        int volSteps = switch (volumetricShaftsQuality) {
+            case 0 -> 0;
+            case 1 -> 4;
+            case 2 -> 6;
+            default -> 8;
+        };
+        ss.applyDynamicShaderPerfConfig(
+                volSteps,
+                pomEnabled ? pomQuality : 0,
+                pomHeightDepth,
+                baseTextureMipLevel,
+                rtSpecReflections,
+                rtSkyIbl,
+                anisoGlareMode,
+                maxTransBounces,
+                antitheticGi,
+                denoiserPasses,
+                autoExposureEnabled,
+                autoExposureKey,
+                materializeEdgePower,
+                normalStrength,
+                glassIor
+        );
+
+        // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)
         int aniso = getAnisotropyMultiplier();
         try {
             if (VulkanContext.getInstance().isInitialized()) {
@@ -274,7 +346,7 @@ public final class JZVideoConfig {
                 ss.reloadShaders(shaderCompileType);
             }
         } catch (Throwable ignored) {}
-        VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
+        VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
 
         // Drive Skia 2D / OmniUpqualifier Configuration live

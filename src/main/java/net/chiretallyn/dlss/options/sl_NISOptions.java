@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.options;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -23,6 +23,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * struct sl_NISOptions {
  *     sl_BaseStructure base;
  *     sl_NISMode mode;
+ *     sl_NISHDR hdrMode;
  *     float sharpness;
  * }
  * }
@@ -36,7 +37,9 @@ public class sl_NISOptions {
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
         sl_BaseStructure.layout().withName("base"),
         DLSS.C_INT.withName("mode"),
-        DLSS.C_FLOAT.withName("sharpness")
+        DLSS.C_INT.withName("hdrMode"),
+        DLSS.C_FLOAT.withName("sharpness"),
+        MemoryLayout.paddingLayout(4)
     ).withName("sl_NISOptions");
 
     /**
@@ -132,6 +135,50 @@ public class sl_NISOptions {
      */
     public static void mode(MemorySegment struct, int fieldValue) {
         struct.set(mode$LAYOUT, mode$OFFSET, fieldValue);
+    }
+
+    private static final OfInt hdrMode$LAYOUT = (OfInt)$LAYOUT.select(groupElement("hdrMode"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_NISHDR hdrMode
+     * }
+     */
+    public static final OfInt hdrMode$layout() {
+        return hdrMode$LAYOUT;
+    }
+
+    private static final long hdrMode$OFFSET = $LAYOUT.byteOffset(groupElement("hdrMode"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_NISHDR hdrMode
+     * }
+     */
+    public static final long hdrMode$offset() {
+        return hdrMode$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_NISHDR hdrMode
+     * }
+     */
+    public static int hdrMode(MemorySegment struct) {
+        return struct.get(hdrMode$LAYOUT, hdrMode$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_NISHDR hdrMode
+     * }
+     */
+    public static void hdrMode(MemorySegment struct, int fieldValue) {
+        struct.set(hdrMode$LAYOUT, hdrMode$OFFSET, fieldValue);
     }
 
     private static final OfFloat sharpness$LAYOUT = (OfFloat)$LAYOUT.select(groupElement("sharpness"));

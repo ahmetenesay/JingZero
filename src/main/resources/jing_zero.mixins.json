@@ -39,7 +39,8 @@
         "PathFinderMixin",
         "PotentialCalculatorMixin",
         "ServerLevelWorldMixin",
-        "ResourceLocationMixin"
+        "ResourceLocationMixin",
+        "RegionFileStorageMixin"
     ],
     "client": [
         "TextureAtlasMixin",

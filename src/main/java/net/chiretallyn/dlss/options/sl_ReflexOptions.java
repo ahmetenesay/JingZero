@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.options;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -23,9 +23,10 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * struct sl_ReflexOptions {
  *     sl_BaseStructure base;
  *     sl_ReflexMode mode;
- *     bool useMarkersToOptimize;
- *     uint32_t virtualKey;
  *     uint32_t frameLimitUs;
+ *     _Bool useMarkersToOptimize;
+ *     uint16_t virtualKey;
+ *     uint32_t idThread;
  * }
  * }
  */
@@ -38,10 +39,11 @@ public class sl_ReflexOptions {
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
         sl_BaseStructure.layout().withName("base"),
         DLSS.C_INT.withName("mode"),
+        DLSS.C_INT.withName("frameLimitUs"),
         DLSS.C_BOOL.withName("useMarkersToOptimize"),
-        MemoryLayout.paddingLayout(3),
-        DLSS.C_INT.withName("virtualKey"),
-        DLSS.C_INT.withName("frameLimitUs")
+        MemoryLayout.paddingLayout(1),
+        DLSS.C_SHORT.withName("virtualKey"),
+        DLSS.C_INT.withName("idThread")
     ).withName("sl_ReflexOptions");
 
     /**
@@ -139,94 +141,6 @@ public class sl_ReflexOptions {
         struct.set(mode$LAYOUT, mode$OFFSET, fieldValue);
     }
 
-    private static final OfBoolean useMarkersToOptimize$LAYOUT = (OfBoolean)$LAYOUT.select(groupElement("useMarkersToOptimize"));
-
-    /**
-     * Layout for field:
-     * {@snippet lang=c :
-     * bool useMarkersToOptimize
-     * }
-     */
-    public static final OfBoolean useMarkersToOptimize$layout() {
-        return useMarkersToOptimize$LAYOUT;
-    }
-
-    private static final long useMarkersToOptimize$OFFSET = $LAYOUT.byteOffset(groupElement("useMarkersToOptimize"));
-
-    /**
-     * Offset for field:
-     * {@snippet lang=c :
-     * bool useMarkersToOptimize
-     * }
-     */
-    public static final long useMarkersToOptimize$offset() {
-        return useMarkersToOptimize$OFFSET;
-    }
-
-    /**
-     * Getter for field:
-     * {@snippet lang=c :
-     * bool useMarkersToOptimize
-     * }
-     */
-    public static boolean useMarkersToOptimize(MemorySegment struct) {
-        return struct.get(useMarkersToOptimize$LAYOUT, useMarkersToOptimize$OFFSET);
-    }
-
-    /**
-     * Setter for field:
-     * {@snippet lang=c :
-     * bool useMarkersToOptimize
-     * }
-     */
-    public static void useMarkersToOptimize(MemorySegment struct, boolean fieldValue) {
-        struct.set(useMarkersToOptimize$LAYOUT, useMarkersToOptimize$OFFSET, fieldValue);
-    }
-
-    private static final OfInt virtualKey$LAYOUT = (OfInt)$LAYOUT.select(groupElement("virtualKey"));
-
-    /**
-     * Layout for field:
-     * {@snippet lang=c :
-     * uint32_t virtualKey
-     * }
-     */
-    public static final OfInt virtualKey$layout() {
-        return virtualKey$LAYOUT;
-    }
-
-    private static final long virtualKey$OFFSET = $LAYOUT.byteOffset(groupElement("virtualKey"));
-
-    /**
-     * Offset for field:
-     * {@snippet lang=c :
-     * uint32_t virtualKey
-     * }
-     */
-    public static final long virtualKey$offset() {
-        return virtualKey$OFFSET;
-    }
-
-    /**
-     * Getter for field:
-     * {@snippet lang=c :
-     * uint32_t virtualKey
-     * }
-     */
-    public static int virtualKey(MemorySegment struct) {
-        return struct.get(virtualKey$LAYOUT, virtualKey$OFFSET);
-    }
-
-    /**
-     * Setter for field:
-     * {@snippet lang=c :
-     * uint32_t virtualKey
-     * }
-     */
-    public static void virtualKey(MemorySegment struct, int fieldValue) {
-        struct.set(virtualKey$LAYOUT, virtualKey$OFFSET, fieldValue);
-    }
-
     private static final OfInt frameLimitUs$LAYOUT = (OfInt)$LAYOUT.select(groupElement("frameLimitUs"));
 
     /**
@@ -269,6 +183,138 @@ public class sl_ReflexOptions {
      */
     public static void frameLimitUs(MemorySegment struct, int fieldValue) {
         struct.set(frameLimitUs$LAYOUT, frameLimitUs$OFFSET, fieldValue);
+    }
+
+    private static final OfBoolean useMarkersToOptimize$LAYOUT = (OfBoolean)$LAYOUT.select(groupElement("useMarkersToOptimize"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * _Bool useMarkersToOptimize
+     * }
+     */
+    public static final OfBoolean useMarkersToOptimize$layout() {
+        return useMarkersToOptimize$LAYOUT;
+    }
+
+    private static final long useMarkersToOptimize$OFFSET = $LAYOUT.byteOffset(groupElement("useMarkersToOptimize"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * _Bool useMarkersToOptimize
+     * }
+     */
+    public static final long useMarkersToOptimize$offset() {
+        return useMarkersToOptimize$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * _Bool useMarkersToOptimize
+     * }
+     */
+    public static boolean useMarkersToOptimize(MemorySegment struct) {
+        return struct.get(useMarkersToOptimize$LAYOUT, useMarkersToOptimize$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * _Bool useMarkersToOptimize
+     * }
+     */
+    public static void useMarkersToOptimize(MemorySegment struct, boolean fieldValue) {
+        struct.set(useMarkersToOptimize$LAYOUT, useMarkersToOptimize$OFFSET, fieldValue);
+    }
+
+    private static final OfShort virtualKey$LAYOUT = (OfShort)$LAYOUT.select(groupElement("virtualKey"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint16_t virtualKey
+     * }
+     */
+    public static final OfShort virtualKey$layout() {
+        return virtualKey$LAYOUT;
+    }
+
+    private static final long virtualKey$OFFSET = $LAYOUT.byteOffset(groupElement("virtualKey"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint16_t virtualKey
+     * }
+     */
+    public static final long virtualKey$offset() {
+        return virtualKey$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint16_t virtualKey
+     * }
+     */
+    public static short virtualKey(MemorySegment struct) {
+        return struct.get(virtualKey$LAYOUT, virtualKey$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint16_t virtualKey
+     * }
+     */
+    public static void virtualKey(MemorySegment struct, short fieldValue) {
+        struct.set(virtualKey$LAYOUT, virtualKey$OFFSET, fieldValue);
+    }
+
+    private static final OfInt idThread$LAYOUT = (OfInt)$LAYOUT.select(groupElement("idThread"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint32_t idThread
+     * }
+     */
+    public static final OfInt idThread$layout() {
+        return idThread$LAYOUT;
+    }
+
+    private static final long idThread$OFFSET = $LAYOUT.byteOffset(groupElement("idThread"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint32_t idThread
+     * }
+     */
+    public static final long idThread$offset() {
+        return idThread$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint32_t idThread
+     * }
+     */
+    public static int idThread(MemorySegment struct) {
+        return struct.get(idThread$LAYOUT, idThread$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint32_t idThread
+     * }
+     */
+    public static void idThread(MemorySegment struct, int fieldValue) {
+        struct.set(idThread$LAYOUT, idThread$OFFSET, fieldValue);
     }
 
     /**

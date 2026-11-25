@@ -19,6 +19,20 @@ public class CyberSliderWidget extends AbstractSliderButton {
     private final Consumer<Double> onValueChange;
     private final String description;
     private final Consumer<String> onHover;
+    private double[] markerPositions = null;
+    private int[] markerColors = null;
+
+    /**
+     * Attaches thin vertical rectangle tick markers along the slider track using palette colors
+     * (e.g. Zstd canonical compression levels 1, 3, 9, 13, 16, 19, 20, 22).
+     */
+    public CyberSliderWidget withMarkers(double[] normalizedPositions, int[] argbColors) {
+        if (normalizedPositions != null && argbColors != null && normalizedPositions.length == argbColors.length) {
+            this.markerPositions = normalizedPositions.clone();
+            this.markerColors = argbColors.clone();
+        }
+        return this;
+    }
 
     public CyberSliderWidget(
             int x,
@@ -109,14 +123,27 @@ public class CyberSliderWidget extends AbstractSliderButton {
                 }
             }
 
-            // 3. Outer Track Contour
+            // 3. Thin vertical palette-colored marker rectangles (e.g. Zstd canonical levels 1,3,9,13,16,19,20,22)
+            if (markerPositions != null && markerColors != null) {
+                float usableSpan = Math.max(1.0f, w - thumbW);
+                float tickW = 2.4f;
+                float tickH = Math.max(4.0f, h - 5.0f);
+                float tickY = y + (h - tickH) * 0.5f;
+                for (int i = 0; i < markerPositions.length; i++) {
+                    float mp = (float) Math.max(0.0, Math.min(1.0, markerPositions[i]));
+                    float mx = x + thumbW * 0.5f + usableSpan * mp - tickW * 0.5f;
+                    skia.drawVectorRoundRect(mx, tickY, tickW, tickH, 0.8f, markerColors[i]);
+                }
+            }
+
+            // 4. Outer Track Contour
             skia.drawVectorRoundRectOutline(x, y, w, h, 4.0f, borderColor, activeHover ? 1.25f : 1.0f);
 
-            // 4. High-Contrast Rounded Pill Thumb + Dark Center Notch
+            // 5. High-Contrast Rounded Pill Thumb + Dark Center Notch
             skia.drawVectorCard(thumbX, thumbTop, thumbW, thumbH, 4.5f, thumbFill, thumbBorder, 1.25f, false);
             skia.drawVectorLine(midX, thumbTop + 3.0f, midX, thumbTop + thumbH - 3.0f, JZVideoPalette.PALETTE_00000F, 1.5f);
 
-            // 5. Crisp High-Contrast Skia LCD Text with dark drop shadow
+            // 6. Crisp High-Contrast Skia LCD Text with dark drop shadow
             skia.drawCenteredText(getMessage().getString(), x + w * 0.5f, y + (h - 8.0f) * 0.5f,
                     textColor, activeHover, true);
             return;
@@ -126,6 +153,13 @@ public class CyberSliderWidget extends AbstractSliderButton {
         guiGraphics.fill(x, y, x + w, y + h, trackBg);
         if (fillW > 0) {
             guiGraphics.fill(x, y, x + fillW, y + h, activeFill);
+        }
+        if (markerPositions != null && markerColors != null) {
+            int usable = Math.max(1, w - 10);
+            for (int i = 0; i < markerPositions.length; i++) {
+                int mx = x + 5 + (int) Math.round(usable * Math.max(0.0, Math.min(1.0, markerPositions[i])));
+                guiGraphics.fill(mx - 1, y + 2, mx + 1, y + h - 2, markerColors[i]);
+            }
         }
         guiGraphics.renderOutline(x, y, w, h, borderColor);
         guiGraphics.drawCenteredString(Minecraft.getInstance().font, getMessage(), x + w / 2, y + (h - 8) / 2, textColor);

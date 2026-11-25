@@ -46,7 +46,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 272L; // 3x mat4 (192) + 4x vec4 (64) + uvec4 (16)
+    private static final long CAMERA_UBO_SIZE = 320L; // 3x mat4 (192) + 4x vec4 (64) + uvec4 (16) + 2x vec4 (32) + uvec4 (16)
 
     private final ConcurrentHashMap<String, MemorySegment> loadedShaderModules = new ConcurrentHashMap<>();
     private volatile boolean initialized = false;
@@ -60,7 +60,7 @@ public final class ShaderSystem {
     private final org.joml.Matrix3f worldInvViewRot = new org.joml.Matrix3f();
 
     // Live Video Settings & Hybrid Compute Profile (driven by JZVideoConfig)
-    private volatile int cfgMaxBounces = 3;
+    private volatile int cfgMaxBounces = 2;
     private volatile int cfgSamplesPerPixel = 1;
     private volatile boolean cfgEnableGI = true;
     private volatile boolean cfgEnableShadows = true;
@@ -87,6 +87,56 @@ public final class ShaderSystem {
     private volatile float cfgVignetteStrength = 0.03f; // 0.0 .. 0.6
     private volatile float cfgBloomIntensity = 1.0f; // 0.0 .. 1.5
     private volatile float cfgContrast = 1.0f;       // 0.75 .. 1.35
+
+    // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure Controls (Zero-Stall UBO)
+    private volatile int cfgVolumetricSteps = 4;        // 0=Off, 4=Low, 6=Med, 8=High
+    private volatile int cfgPomQuality = 1;             // 0=Off, 1=Fast(11+4), 2=Balanced(18+5), 3=Ultra(28+6)
+    private volatile float cfgPomHeightDepth = 0.045f;  // 0.005 .. 0.14
+    private volatile int cfgBaseTextureMip = 0;         // 0=1024px, 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px
+    private volatile boolean cfgRtSpecReflections = true;
+    private volatile boolean cfgRtSkyIbl = true;
+    private volatile int cfgAnisoGlareMode = 1;         // 0=Off, 1=1-Ray Temporal, 2=Full 4-Arm
+    private volatile int cfgMaxTransBounces = 6;        // 1..7 transparent glass/water surfaces
+    private volatile boolean cfgAntitheticGi = false;
+    private volatile int cfgDenoiserPasses = 2;         // 0..4 A-Trous spatial passes (default 2 = ultra-fast & crisp)
+    private volatile boolean cfgAutoExposureEnabled = true;
+    private volatile float cfgAutoExposureKey = 0.24f;  // 0.08 .. 0.60 middle-gray EV key
+    private volatile float cfgMaterializeEdgePower = 0.45f; // 0.0 .. 1.5 Materialize _EdgePower
+    private volatile float cfgNormalStrength = 1.0f;    // 0.0 .. 2.0
+    private volatile float cfgGlassIor = 1.50f;         // 1.05 .. 2.0
+
+    public void applyDynamicShaderPerfConfig(
+            int volumetricSteps,
+            int pomQuality,
+            float pomHeightDepth,
+            int baseTextureMip,
+            boolean rtSpecReflections,
+            boolean rtSkyIbl,
+            int anisoGlareMode,
+            int maxTransBounces,
+            boolean antitheticGi,
+            int denoiserPasses,
+            boolean autoExposureEnabled,
+            float autoExposureKey,
+            float materializeEdgePower,
+            float normalStrength,
+            float glassIor) {
+        this.cfgVolumetricSteps = Math.max(0, Math.min(12, volumetricSteps));
+        this.cfgPomQuality = Math.max(0, Math.min(3, pomQuality));
+        this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.14f, pomHeightDepth));
+        this.cfgBaseTextureMip = Math.max(0, Math.min(6, baseTextureMip));
+        this.cfgRtSpecReflections = rtSpecReflections;
+        this.cfgRtSkyIbl = rtSkyIbl;
+        this.cfgAnisoGlareMode = Math.max(0, Math.min(2, anisoGlareMode));
+        this.cfgMaxTransBounces = Math.max(1, Math.min(7, maxTransBounces));
+        this.cfgAntitheticGi = antitheticGi;
+        this.cfgDenoiserPasses = Math.max(0, Math.min(4, denoiserPasses));
+        this.cfgAutoExposureEnabled = autoExposureEnabled;
+        this.cfgAutoExposureKey = Math.max(0.08f, Math.min(0.60f, autoExposureKey));
+        this.cfgMaterializeEdgePower = Math.max(0.0f, Math.min(2.0f, materializeEdgePower));
+        this.cfgNormalStrength = Math.max(0.0f, Math.min(2.5f, normalStrength));
+        this.cfgGlassIor = Math.max(1.05f, Math.min(2.0f, glassIor));
+    }
 
     public void applyVideoConfig(
             int maxBounces,
@@ -821,7 +871,7 @@ public final class ShaderSystem {
         MemorySegment pushRange = VkPushConstantRange.allocate(arena);
         VkPushConstantRange.stageFlags(pushRange, 0x00000020 /* COMPUTE */);
         VkPushConstantRange.offset(pushRange, 0);
-        VkPushConstantRange.size(pushRange, 16);
+        VkPushConstantRange.size(pushRange, 24);
 
         MemorySegment pipeLayoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
         VkPipelineLayoutCreateInfo.sType(pipeLayoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
@@ -1072,29 +1122,45 @@ public final class ShaderSystem {
             VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, denoiserPipeline.address());
             int groupX = (width + 15) / 16;
             int groupY = (height + 15) / 16;
-            int[] steps = {0, 1, 2, 4, 8};
+            int activeATrous = Math.max(0, Math.min(4, cfgDenoiserPasses));
+            int totalPasses = 1 + activeATrous; // Pass 0 = Temporal/Firefly, Passes 1..activeATrous = A-Trous (1, 2, 4, 8)
+            int[] allSteps = {0, 1, 2, 4, 8};
             float[] phiColors = {1.4f, 1.4f, 1.25f, 1.1f, 0.95f};
 
             MemorySegment pDenSet = arena.allocate(ValueLayout.JAVA_LONG);
-            MemorySegment dpc = arena.allocate(16);
-            dpc.set(ValueLayout.JAVA_FLOAT, 8, 0.35f); // phiNormal
-            dpc.set(ValueLayout.JAVA_FLOAT, 12, 0.5f); // phiDepth
+            MemorySegment dpc = arena.allocate(24);
+            dpc.set(ValueLayout.JAVA_FLOAT, 8, 0.35f);  // phiNormal
+            dpc.set(ValueLayout.JAVA_FLOAT, 12, 0.5f);  // phiDepth
+            dpc.set(ValueLayout.JAVA_FLOAT, 16, cfgAutoExposureKey);
+            dpc.set(ValueLayout.JAVA_FLOAT, 20, cfgAutoExposureEnabled ? 1.0f : 0.0f);
 
-            for (int pass = 0; pass < steps.length; pass++) {
+            for (int pass = 0; pass < totalPasses; pass++) {
                 pDenSet.set(ValueLayout.JAVA_LONG, 0, denoiserDescriptorSets[pass & 1].address());
                 VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pDenSet.address(), 0, 0L);
 
-                dpc.set(ValueLayout.JAVA_INT, 0, steps[pass]);
+                dpc.set(ValueLayout.JAVA_INT, 0, allSteps[pass]);
                 dpc.set(ValueLayout.JAVA_FLOAT, 4, phiColors[pass]);
-                VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 16, dpc.address());
+                VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 24, dpc.address());
                 VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
 
-                if (pass + 1 < steps.length) {
+                if (pass + 1 < totalPasses) {
                     VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                             Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                             Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                             0, 1, memBarrier.address(), 0, 0L, 0, 0L);
                 }
+            }
+
+            // If an odd number of A-Trous passes ran (1 or 3), result landed in imgRadiance -> copy to imgDenoised mip 0
+            boolean landedInRadiance = ((totalPasses & 1) == 0);
+            if (landedInRadiance) {
+                transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, 0x1000, 0x0800,
+                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 1, arena);
+                transitionImageSingleMip(cmd, imgDenoised.image(), 1, 7 /* TRANSFER_DST */, 0x0800, 0x1000,
+                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 0, 1, arena);
+                copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
+                transitionImageSingleMip(cmd, imgDenoised.image(), 7, 1 /* GENERAL */, 0x1000, 0x1000,
+                        0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
             }
 
             // Update imgPrevNormalDepth from current imgNormalDepth for next frame's disocclusion check
@@ -1111,7 +1177,7 @@ public final class ShaderSystem {
             // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate 6-level hardware HDR mipmap chain
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
-            dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, true, arena);
+            dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
             VulkanTextureManager.getInstance().bindRtCompositeView(
                     !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView(),
                     skySampler);
@@ -1165,7 +1231,7 @@ public final class ShaderSystem {
      */
     private void dispatchSurfaceWarpedOpticalGlare(MemorySegment cmd, long cmdAddr, int width, int height,
                                                    boolean radianceInGeneral, Arena arena) {
-        if (denoiserPipeline.equals(MemorySegment.NULL) || cfgBloomIntensity <= 0.001f) {
+        if (denoiserPipeline.equals(MemorySegment.NULL) || (cfgBloomIntensity <= 0.001f && !cfgAutoExposureEnabled)) {
             return;
         }
         // Ensure imgRadiance (scratch target) is in GENERAL layout ready for COMPUTE write
@@ -1178,12 +1244,14 @@ public final class ShaderSystem {
         MemorySegment pSet = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserDescriptorSets[1].address());
         VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pSet.address(), 0, 0L);
 
-        MemorySegment gpc = arena.allocate(16);
-        gpc.set(ValueLayout.JAVA_INT,   0, -2); // stepSize = -2 -> runOpticalGlarePass
+        MemorySegment gpc = arena.allocate(24);
+        gpc.set(ValueLayout.JAVA_INT,   0, -2); // stepSize = -2 -> Camera Auto-Exposure + Optical Glare Pass
         gpc.set(ValueLayout.JAVA_FLOAT, 4, cfgBloomIntensity);
         gpc.set(ValueLayout.JAVA_FLOAT, 8, (float) (frameCounter & 0xFFFF));
         gpc.set(ValueLayout.JAVA_FLOAT, 12, (float) denoisedMipLevels);
-        VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 16, gpc.address());
+        gpc.set(ValueLayout.JAVA_FLOAT, 16, cfgAutoExposureKey);
+        gpc.set(ValueLayout.JAVA_FLOAT, 20, cfgAutoExposureEnabled ? 1.0f : 0.0f);
+        VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 24, gpc.address());
 
         int groupX = (width + 15) / 16;
         int groupY = (height + 15) / 16;
@@ -1375,6 +1443,28 @@ public final class ShaderSystem {
         flags |= (aoIdx << 18);
         if (cfgHyperAaEnabled) flags |= (1 << 22);
         bb.putInt(width).putInt(height).putInt(frameCounter++).putInt(flags);
+
+        // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure UBO tail (bytes 272..319)
+        bb.putFloat(cfgAutoExposureKey)
+          .putFloat(cfgMaterializeEdgePower)
+          .putFloat(cfgPomHeightDepth)
+          .putFloat((float) cfgBaseTextureMip);
+        bb.putFloat(0.28f)
+          .putFloat(2.40f)
+          .putFloat(cfgNormalStrength)
+          .putFloat(cfgGlassIor);
+        int perfFlags = 0;
+        if (cfgAutoExposureEnabled) perfFlags |= 1;
+        if (cfgRtSpecReflections)   perfFlags |= (1 << 1);
+        if (cfgRtSkyIbl)            perfFlags |= (1 << 2);
+        perfFlags |= ((cfgAnisoGlareMode & 3) << 3);
+        perfFlags |= ((cfgMaxTransBounces & 7) << 5);
+        if (cfgAntitheticGi)        perfFlags |= (1 << 8);
+        if (cfgMaterializeEdgePower > 0.001f) perfFlags |= (1 << 9);
+        bb.putInt(cfgVolumetricSteps)
+          .putInt(cfgPomEnabled ? cfgPomQuality : 0)
+          .putInt(perfFlags)
+          .putInt(0);
 
         VulkanFastCmd.unmapMemory(device.address(), cameraUboCarriers[slot].memory().address());
         prevViewProj.set(curViewProj);

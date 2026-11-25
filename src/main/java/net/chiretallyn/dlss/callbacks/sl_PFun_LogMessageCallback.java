@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.callbacks;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -20,7 +20,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
 
 /**
  * {@snippet lang=c :
- * typedef void (*sl_PFun_LogMessageCallback)(sl_LogLevel, const char *)
+ * typedef void (*sl_PFun_LogMessageCallback)(sl_LogType, const char *)
  * }
  */
 public final class sl_PFun_LogMessageCallback {
@@ -33,7 +33,7 @@ public final class sl_PFun_LogMessageCallback {
      * The function pointer signature, expressed as a functional interface
      */
     public interface Function {
-        void apply(int level, MemorySegment message);
+        void apply(int type, MemorySegment msg);
     }
 
     private static final FunctionDescriptor $DESC = FunctionDescriptor.ofVoid(
@@ -63,9 +63,9 @@ public final class sl_PFun_LogMessageCallback {
     /**
      * Invoke the upcall stub {@code funcPtr}, with given parameters
      */
-    public static void invoke(MemorySegment funcPtr, int level, MemorySegment message) {
+    public static void invoke(MemorySegment funcPtr, int type, MemorySegment msg) {
         try {
-             DOWN$MH.invokeExact(funcPtr, level, message);
+             DOWN$MH.invokeExact(funcPtr, type, msg);
         } catch (Error | RuntimeException ex) {
             throw ex;
         } catch (Throwable ex$) {

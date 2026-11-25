@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.state;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -22,9 +22,12 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * {@snippet lang=c :
  * struct sl_ReflexState {
  *     sl_BaseStructure base;
- *     bool lowLatencyAvailable;
- *     bool flashIndicatorDriverMarkerAvailable;
+ *     _Bool lowLatencyAvailable;
+ *     _Bool latencyReportAvailable;
+ *     uint32_t statsWindowMessage;
  *     sl_ReflexReport frameReport[64];
+ *     _Bool flashIndicatorDriverControlled;
+ *     sl_ReflexReport2 frameReport2[64];
  * }
  * }
  */
@@ -37,9 +40,13 @@ public class sl_ReflexState {
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
         sl_BaseStructure.layout().withName("base"),
         DLSS.C_BOOL.withName("lowLatencyAvailable"),
-        DLSS.C_BOOL.withName("flashIndicatorDriverMarkerAvailable"),
-        MemoryLayout.paddingLayout(6),
-        MemoryLayout.sequenceLayout(64, sl_ReflexReport.layout()).withName("frameReport")
+        DLSS.C_BOOL.withName("latencyReportAvailable"),
+        MemoryLayout.paddingLayout(2),
+        DLSS.C_INT.withName("statsWindowMessage"),
+        MemoryLayout.sequenceLayout(64, sl_ReflexReport.layout()).withName("frameReport"),
+        DLSS.C_BOOL.withName("flashIndicatorDriverControlled"),
+        MemoryLayout.paddingLayout(7),
+        MemoryLayout.sequenceLayout(64, sl_ReflexReport2.layout()).withName("frameReport2")
     ).withName("sl_ReflexState");
 
     /**
@@ -98,7 +105,7 @@ public class sl_ReflexState {
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * bool lowLatencyAvailable
+     * _Bool lowLatencyAvailable
      * }
      */
     public static final OfBoolean lowLatencyAvailable$layout() {
@@ -110,7 +117,7 @@ public class sl_ReflexState {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * bool lowLatencyAvailable
+     * _Bool lowLatencyAvailable
      * }
      */
     public static final long lowLatencyAvailable$offset() {
@@ -120,7 +127,7 @@ public class sl_ReflexState {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * bool lowLatencyAvailable
+     * _Bool lowLatencyAvailable
      * }
      */
     public static boolean lowLatencyAvailable(MemorySegment struct) {
@@ -130,55 +137,99 @@ public class sl_ReflexState {
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * bool lowLatencyAvailable
+     * _Bool lowLatencyAvailable
      * }
      */
     public static void lowLatencyAvailable(MemorySegment struct, boolean fieldValue) {
         struct.set(lowLatencyAvailable$LAYOUT, lowLatencyAvailable$OFFSET, fieldValue);
     }
 
-    private static final OfBoolean flashIndicatorDriverMarkerAvailable$LAYOUT = (OfBoolean)$LAYOUT.select(groupElement("flashIndicatorDriverMarkerAvailable"));
+    private static final OfBoolean latencyReportAvailable$LAYOUT = (OfBoolean)$LAYOUT.select(groupElement("latencyReportAvailable"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * bool flashIndicatorDriverMarkerAvailable
+     * _Bool latencyReportAvailable
      * }
      */
-    public static final OfBoolean flashIndicatorDriverMarkerAvailable$layout() {
-        return flashIndicatorDriverMarkerAvailable$LAYOUT;
+    public static final OfBoolean latencyReportAvailable$layout() {
+        return latencyReportAvailable$LAYOUT;
     }
 
-    private static final long flashIndicatorDriverMarkerAvailable$OFFSET = $LAYOUT.byteOffset(groupElement("flashIndicatorDriverMarkerAvailable"));
+    private static final long latencyReportAvailable$OFFSET = $LAYOUT.byteOffset(groupElement("latencyReportAvailable"));
 
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * bool flashIndicatorDriverMarkerAvailable
+     * _Bool latencyReportAvailable
      * }
      */
-    public static final long flashIndicatorDriverMarkerAvailable$offset() {
-        return flashIndicatorDriverMarkerAvailable$OFFSET;
+    public static final long latencyReportAvailable$offset() {
+        return latencyReportAvailable$OFFSET;
     }
 
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * bool flashIndicatorDriverMarkerAvailable
+     * _Bool latencyReportAvailable
      * }
      */
-    public static boolean flashIndicatorDriverMarkerAvailable(MemorySegment struct) {
-        return struct.get(flashIndicatorDriverMarkerAvailable$LAYOUT, flashIndicatorDriverMarkerAvailable$OFFSET);
+    public static boolean latencyReportAvailable(MemorySegment struct) {
+        return struct.get(latencyReportAvailable$LAYOUT, latencyReportAvailable$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * bool flashIndicatorDriverMarkerAvailable
+     * _Bool latencyReportAvailable
      * }
      */
-    public static void flashIndicatorDriverMarkerAvailable(MemorySegment struct, boolean fieldValue) {
-        struct.set(flashIndicatorDriverMarkerAvailable$LAYOUT, flashIndicatorDriverMarkerAvailable$OFFSET, fieldValue);
+    public static void latencyReportAvailable(MemorySegment struct, boolean fieldValue) {
+        struct.set(latencyReportAvailable$LAYOUT, latencyReportAvailable$OFFSET, fieldValue);
+    }
+
+    private static final OfInt statsWindowMessage$LAYOUT = (OfInt)$LAYOUT.select(groupElement("statsWindowMessage"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint32_t statsWindowMessage
+     * }
+     */
+    public static final OfInt statsWindowMessage$layout() {
+        return statsWindowMessage$LAYOUT;
+    }
+
+    private static final long statsWindowMessage$OFFSET = $LAYOUT.byteOffset(groupElement("statsWindowMessage"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint32_t statsWindowMessage
+     * }
+     */
+    public static final long statsWindowMessage$offset() {
+        return statsWindowMessage$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint32_t statsWindowMessage
+     * }
+     */
+    public static int statsWindowMessage(MemorySegment struct) {
+        return struct.get(statsWindowMessage$LAYOUT, statsWindowMessage$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint32_t statsWindowMessage
+     * }
+     */
+    public static void statsWindowMessage(MemorySegment struct, int fieldValue) {
+        struct.set(statsWindowMessage$LAYOUT, statsWindowMessage$OFFSET, fieldValue);
     }
 
     private static final SequenceLayout frameReport$LAYOUT = (SequenceLayout)$LAYOUT.select(groupElement("frameReport"));
@@ -262,6 +313,133 @@ public class sl_ReflexState {
      */
     public static void frameReport(MemorySegment struct, long index0, MemorySegment fieldValue) {
         MemorySegment.copy(fieldValue, 0L, frameReport(struct, index0), 0L, sl_ReflexReport.layout().byteSize());
+    }
+
+    private static final OfBoolean flashIndicatorDriverControlled$LAYOUT = (OfBoolean)$LAYOUT.select(groupElement("flashIndicatorDriverControlled"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * _Bool flashIndicatorDriverControlled
+     * }
+     */
+    public static final OfBoolean flashIndicatorDriverControlled$layout() {
+        return flashIndicatorDriverControlled$LAYOUT;
+    }
+
+    private static final long flashIndicatorDriverControlled$OFFSET = $LAYOUT.byteOffset(groupElement("flashIndicatorDriverControlled"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * _Bool flashIndicatorDriverControlled
+     * }
+     */
+    public static final long flashIndicatorDriverControlled$offset() {
+        return flashIndicatorDriverControlled$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * _Bool flashIndicatorDriverControlled
+     * }
+     */
+    public static boolean flashIndicatorDriverControlled(MemorySegment struct) {
+        return struct.get(flashIndicatorDriverControlled$LAYOUT, flashIndicatorDriverControlled$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * _Bool flashIndicatorDriverControlled
+     * }
+     */
+    public static void flashIndicatorDriverControlled(MemorySegment struct, boolean fieldValue) {
+        struct.set(flashIndicatorDriverControlled$LAYOUT, flashIndicatorDriverControlled$OFFSET, fieldValue);
+    }
+
+    private static final SequenceLayout frameReport2$LAYOUT = (SequenceLayout)$LAYOUT.select(groupElement("frameReport2"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static final SequenceLayout frameReport2$layout() {
+        return frameReport2$LAYOUT;
+    }
+
+    private static final long frameReport2$OFFSET = $LAYOUT.byteOffset(groupElement("frameReport2"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static final long frameReport2$offset() {
+        return frameReport2$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static MemorySegment frameReport2(MemorySegment struct) {
+        return struct.asSlice(frameReport2$OFFSET, frameReport2$LAYOUT.byteSize());
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static void frameReport2(MemorySegment struct, MemorySegment fieldValue) {
+        MemorySegment.copy(fieldValue, 0L, struct, frameReport2$OFFSET, frameReport2$LAYOUT.byteSize());
+    }
+
+    private static long[] frameReport2$DIMS = { 64 };
+
+    /**
+     * Dimensions for array field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static long[] frameReport2$dimensions() {
+        return frameReport2$DIMS;
+    }
+    private static final MethodHandle frameReport2$ELEM_HANDLE = frameReport2$LAYOUT.sliceHandle(sequenceElement());
+
+    /**
+     * Indexed getter for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static MemorySegment frameReport2(MemorySegment struct, long index0) {
+        try {
+            return (MemorySegment)frameReport2$ELEM_HANDLE.invokeExact(struct, frameReport2$OFFSET, index0);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Indexed setter for field:
+     * {@snippet lang=c :
+     * sl_ReflexReport2 frameReport2[64]
+     * }
+     */
+    public static void frameReport2(MemorySegment struct, long index0, MemorySegment fieldValue) {
+        MemorySegment.copy(fieldValue, 0L, frameReport2(struct, index0), 0L, sl_ReflexReport2.layout().byteSize());
     }
 
     /**

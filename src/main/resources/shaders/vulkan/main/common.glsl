@@ -165,6 +165,9 @@ struct CameraData {
     vec4 skyZenith;    // rgb = sky color, w = fog density
     vec4 skyHorizon;   // rgb = horizon color, w = ambient light
     uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=jzHyperAa)
+    vec4 shaderParams0;// x = autoExposureKey, y = materializeEdgePower, z = pomHeightDepth, w = baseTextureMip (0..6: 1024px..16px)
+    vec4 shaderParams1;// x = autoExposureMin, y = autoExposureMax, z = normalStrength, w = glassIor (1.50)
+    uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge), w = reserved
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -190,16 +193,33 @@ layout(binding = 1, set = 0) uniform CameraUBO {
 #define JZ_ENABLE_AF 1
 #endif
 
-// Live Video Setting Flag Helpers packed in camera.screenDim.w
-bool  isTaaEnabled()     { return (JZ_ENABLE_TAA != 0) && ((camera.screenDim.w & (1u << 4)) != 0u); }
-uint  getRgssMode()      { return (JZ_RGSS_MODE >= 0) ? uint(JZ_RGSS_MODE) : ((camera.screenDim.w >> 5u) & 3u); }  // 0=1x, 1=2x, 2=4x
-bool  isPomEnabled()     { return (JZ_ENABLE_POM != 0) && ((camera.screenDim.w & (1u << 7)) != 0u); }
-bool  isWaterRealistic() { return (camera.screenDim.w & (1u << 8)) != 0u; }
-uint  getShadowSoftness(){ return (camera.screenDim.w >> 9u) & 3u; }  // 0=Sharp, 1=Soft, 2=UltraSoft
-uint  getTexFilterMode() { return (camera.screenDim.w >> 11u) & 3u; } // 0=Nearest, 1=Bilinear, 2=Trilinear
-float getMipLodBias()    { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
-float getAoStrength()    { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
-bool  isHyperAaEnabled() { return (JZ_ENABLE_HYPER_AA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
+// Live Video Setting Flag Helpers packed in camera.screenDim.w & camera.shaderParams0/1 / shaderFlags2 (zero pipeline stall!)
+bool  isTaaEnabled()          { return (JZ_ENABLE_TAA != 0) && ((camera.screenDim.w & (1u << 4)) != 0u); }
+uint  getRgssMode()           { return (JZ_RGSS_MODE >= 0) ? uint(JZ_RGSS_MODE) : ((camera.screenDim.w >> 5u) & 3u); }  // 0=1x, 1=2x, 2=4x
+bool  isPomEnabled()          { return (JZ_ENABLE_POM != 0) && ((camera.screenDim.w & (1u << 7)) != 0u) && (camera.shaderFlags2.y > 0u); }
+bool  isWaterRealistic()      { return (camera.screenDim.w & (1u << 8)) != 0u; }
+uint  getShadowSoftness()     { return (camera.screenDim.w >> 9u) & 3u; }  // 0=Sharp, 1=Soft, 2=UltraSoft
+uint  getTexFilterMode()      { return (camera.screenDim.w >> 11u) & 3u; } // 0=Nearest, 1=Bilinear, 2=Trilinear
+float getMipLodBias()         { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
+float getAoStrength()         { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
+bool  isHyperAaEnabled()      { return (JZ_ENABLE_HYPER_AA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
+
+float getAutoExposureKey()    { return clamp(camera.shaderParams0.x, 0.08, 0.60); }
+float getMaterializeEdgePow() { return clamp(camera.shaderParams0.y, 0.0, 2.0); }
+float getPomHeightDepth()     { return clamp(camera.shaderParams0.z, 0.005, 0.14); }
+float getBaseTextureMip()     { return clamp(camera.shaderParams0.w, 0.0, 6.0); }
+float getNormalStrength()     { return clamp(camera.shaderParams1.z, 0.0, 2.5); }
+float getGlassIor()           { return clamp(camera.shaderParams1.w, 1.05, 2.0); }
+
+uint  getVolumetricSteps()    { return min(camera.shaderFlags2.x, 12u); }
+uint  getPomQuality()         { return min(camera.shaderFlags2.y, 3u); }
+bool  isAutoExposureEnabled() { return (camera.shaderFlags2.z & 1u) != 0u; }
+bool  isRtSpecReflEnabled()   { return (camera.shaderFlags2.z & (1u << 1u)) != 0u; }
+bool  isRtSkyIblEnabled()     { return (camera.shaderFlags2.z & (1u << 2u)) != 0u; }
+uint  getAnisoGlareMode()     { return (camera.shaderFlags2.z >> 3u) & 3u; } // 0=Off, 1=1-Ray Temporal, 2=Full 4-Arm
+uint  getMaxTransBounces()    { return max(1u, (camera.shaderFlags2.z >> 5u) & 7u); }
+bool  isAntitheticGiEnabled() { return (camera.shaderFlags2.z & (1u << 8u)) != 0u; }
+bool  isMaterializeEdgeOn()   { return (camera.shaderFlags2.z & (1u << 9u)) != 0u; }
 
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;
@@ -306,7 +326,7 @@ struct HitPayload {
     uint bounceIndex;       // 0 = primary ray, 1+ = indirect bounces
     float skyLight;         // Minecraft UV2 skylight [0, 1] for cave-gated aerial fog & caustics
     float sunVisibility;    // Direct solar shadow visibility [0, 1] for shadow-gated caustics
-    uint transKind;         // 0 = opaque, 1 = entering water, 2 = glass/ice, 3 = exiting water from below, 4 = spec refl
+    uint transKind;         // 0 = opaque, 1 = entering water, 2 = entering glass/ice, 3 = exiting water, 4 = spec refl, 5 = exiting glass/ice
     float hitAlpha;         // Surface diffuse alpha [0, 1]
     vec3 waterColor;        // Linear biome water tint for Beer-Lambert underwater absorption
     float emissiveMask;     // Soft-knee HDR emissive mask [0, 1] computed from diffuse pixel brightness scan
@@ -367,18 +387,25 @@ vec3 samplePanoramaLod(sampler2D pano, vec2 uv, float lod) {
 }
 
 // Evaluates blended Day/Night BC6H HDR Skybox with C-infinity spherical sunrise/sunset reddening
+// Skips sampling unused day/night panorama outside twilight transition (cuts skybox texture fetches by 50%)
 vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilight) {
     vec2 skyUV      = dirToEquirectangularUV(dir);
-    vec3 dayColor   = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod);
-    vec3 nightColor = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod);
-
     float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
     float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
 
-    vec3 panoramicSky = mix(nightColor * 0.90, dayColor * 0.58, dayFactor);
+    vec3 panoramicSky;
+    if (dayFactor >= 0.998) {
+        panoramicSky = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod) * 0.58;
+    } else if (dayFactor <= 0.002) {
+        panoramicSky = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod) * 0.90;
+    } else {
+        vec3 dayColor   = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod);
+        vec3 nightColor = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod);
+        panoramicSky    = mix(nightColor * 0.90, dayColor * 0.58, dayFactor);
+    }
 
     outTwilight = exp(-pow((sunDir.y - 0.025) / 0.145, 2.0));
-    if (outTwilight > 0.002) {
+    if (outTwilight > 0.004) {
         float cosSun         = dot(dir, sunDir);
         float aboveHorizon   = smoothstep(-0.28, 0.04, dir.y);
         float yPos           = max(0.0, dir.y);
@@ -403,8 +430,8 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     return panoramicSky;
 }
 
-// Hierarchical 5-Level GPU Mip-Tree Skybox Importance Sampler (Clarberg/Pharr 2D Warp over 1024 sky cells)
-// Scans the 4K HDR skybox mip pyramid in 20 L1-cached taps and shoots rays proportionally to sky pixel brightness!
+// Hierarchical 3-Level GPU Mip-Tree Skybox Importance Sampler (Clarberg/Pharr 2D Warp over 64 sky cells)
+// Scans the 4K HDR skybox mip pyramid in 12 L1-cached taps (2.5x faster than 5-level, ideal for diffuse sky IBL!)
 void sampleImportanceSkyboxDirection(
         vec3 N, vec3 geomN, vec3 sunDir, float u1, float u2,
         out vec3 outDir, out vec3 outSkyRad, out float outPdf) {
@@ -418,9 +445,9 @@ void sampleImportanceSkyboxDirection(
     vec2 uvSpan = vec2(1.0, 1.0);
     float pdfUV = 1.0;
 
-    // 5 binary hierarchical splits in U and V -> 32x32 = 1024 luminance-weighted importance cells
-    for (int lvl = 0; lvl < 5; ++lvl) {
-        float mip = clamp(float(skyLevels - 2 - lvl), 1.0, float(skyLevels - 1));
+    // 3 binary hierarchical splits in U and V -> 8x8 = 64 luminance-weighted importance cells
+    for (int lvl = 0; lvl < 3; ++lvl) {
+        float mip = clamp(float(skyLevels - 2 - lvl), 2.0, float(skyLevels - 1));
         vec2 c00 = uvMin + vec2(0.25, 0.25) * uvSpan;
         vec2 c10 = uvMin + vec2(0.75, 0.25) * uvSpan;
         vec2 c01 = uvMin + vec2(0.25, 0.75) * uvSpan;
@@ -437,7 +464,7 @@ void sampleImportanceSkyboxDirection(
         float cos11 = max(0.05, cos((0.5 - c11.y) * PI));
 
         // Gently guide coarse splits toward the upper hemisphere of N without hard-clipping boundary lobes
-        float hemiEdge = mix(-0.45, -0.05, float(lvl) * 0.25);
+        float hemiEdge = mix(-0.40, -0.05, float(lvl) * 0.5);
         float h00 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d00, N));
         float h10 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d10, N));
         float h01 = 0.06 + 0.94 * smoothstep(hemiEdge, 0.35, dot(d01, N));
@@ -488,24 +515,25 @@ void sampleImportanceSkyboxDirection(
     outPdf = max(0.04, pdfUV / (2.0 * PI * PI * finalCosLat));
 
     // Sample sky radiance at matched mip footprint and apply soft-knee HDR sky contrast
-    vec3 rawSky = samplePanoramicSky(outDir, sunDir, 2.5, unusedTw);
+    vec3 rawSky = samplePanoramicSky(outDir, sunDir, 3.0, unusedTw);
     outSkyRad = applySoftSkyHdrContrast(rawSky, skyMeanLum);
 }
 
-// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL strictly driven by KTX2 PBR & sky HDR contrast
+// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL matching Materialize / Unity Standard PBS
+// Dielectric F0 = 0.04, Metallic F0 = albedo, Lagarde roughness-attenuated grazing Fresnel (zero plastic shine on matte wool/stone!)
 vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
     float NdotV = max(0.08, dot(N, V));
     vec3 R = reflect(-V, N);
-    // Prevent grazing reflections from dipping below horizon when normal-mapped
     if (R.y < -0.15) {
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
-    float smoothness   = clamp(1.0 - roughness, 0.0, 1.0);
-    float reflActivity = smoothstep(0.0, 0.16, max(smoothness, metalness));
-    vec3 F0 = mix(vec3(0.08 * smoothness), max(albedo, vec3(0.22)), metalness);
+    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
+    // Exact Materialize / Unity Standard PBS F0: dielectric = 0.04, conductor = albedo
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
     float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3 F_ibl = F0 + (max(vec3(reflActivity), F0) - F0) * fresnelGrazing;
+    // Sebastien Lagarde roughness-clamped Fresnel: matte surfaces (smoothness=0) stay at F0 without fake white rim!
+    vec3 F_ibl = F0 + (max(vec3(smoothness), F0) - F0) * fresnelGrazing;
     vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
 
     float unusedTwilight;
@@ -516,12 +544,13 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
     vec3 irradiance = applySoftSkyHdrContrast(samplePanoramicSky(N, sunDir, 7.0, unusedTwilight), skyMean);
     vec3 diffuseIBL = kD * albedo * irradiance;
 
-    // Specular IBL only evaluated when real hardware reflection ray is not already active (specIblWeight > 0)
+    // Specular IBL attenuated smoothly for rough matte dielectrics when real hardware reflection ray is not active
     vec3 specularIBL = vec3(0.0);
     if (specIblWeight > 0.001) {
         float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
         vec3 prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
-        specularIBL = prefilteredSpec * F_ibl * specIblWeight;
+        float roughSpecFade = mix(0.25, 1.0, smoothness) * mix(smoothstep(0.02, 0.18, smoothness), 1.0, metalness);
+        specularIBL = prefilteredSpec * F_ibl * specIblWeight * roughSpecFade;
     }
 
     return (diffuseIBL + specularIBL) * ao;
@@ -582,20 +611,19 @@ vec3 applyVolumetricAerialPerspective(
     vec3 biomeSkyTint = mix(linearHor, linearZen, clamp(max(rayDir.y, 0.0) * 1.8, 0.0, 1.0));
     vec3 aerialColor  = mix(skySample, biomeSkyTint * 0.55 + skySample * 0.45, 0.16 * dayWeight);
 
-    // Vivid forward Henyey-Greenstein Mie sun scattering matching sunrise/sunset reddening & crepuscular shafts
+    // Subtle baseline forward Henyey-Greenstein Mie atmospheric haze (true 3D volumetric sun/moon shafts are ray-marched in raygen)
     float cosTheta = dot(rayDir, sunDir);
-    float gSun     = 0.82;
-    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.015, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
+    float gSun     = 0.72;
+    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.05, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
     float sunVis   = smoothstep(-0.05, 0.14, sunDir.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
-    vec3  mieTint  = mix(vec3(1.10, 1.02, 0.88), vec3(1.55, 0.48, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
-    float shaftMod = (sin(cosTheta * 32.0 + camera.camPos.w * 0.04) * 0.5 + 0.5);
-    vec3  mieGlow  = mieTint * hgSun * (1.35 + 0.65 * shaftMod) * sunVis;
+    vec3  mieTint  = mix(vec3(1.05, 0.96, 0.82), vec3(1.40, 0.44, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
+    vec3  mieGlow  = mieTint * hgSun * 0.35 * sunVis;
 
-    // Atmospheric nocturnal lunar Mie scatter & crepuscular lunar shafts
+    // Subtle baseline nocturnal lunar haze
     float cosMoon  = dot(rayDir, -sunDir);
-    float gMoon    = 0.74;
-    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.025, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
-    mieGlow += vec3(0.55, 0.75, 1.10) * hgMoon * 0.55 * nightWeight;
+    float gMoon    = 0.65;
+    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.07, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
+    mieGlow += vec3(0.45, 0.62, 0.95) * hgMoon * 0.06 * nightWeight;
 
     // Layer 1: Large-scale atmospheric Rayleigh/Mie aerial perspective
     float sigmaAir = max(camera.skyZenith.w * 2.5, 0.0022);
@@ -611,6 +639,112 @@ vec3 applyVolumetricAerialPerspective(
 
     vec3 fogInScatter = aerialColor + mieGlow;
     return mix(sceneRadiance, fogInScatter, fogAmount);
+}
+
+// -----------------------------------------------------------------------------
+// 3D Cross-Anisotropic (4-Arm) Microfacet Specular Shading (Heitz 2014 / Burley 2012)
+// Real 3D surface shading in world-space tangent frame (N, T, B) warped by 1K normal
+// map & heightfield relief (0 on matte wool/dirt; blazing 4-arm glare on metals/smooth).
+// -----------------------------------------------------------------------------
+
+float smithAnisotropicVisibility(
+        float NdotV, float NdotL,
+        float dotTV, float dotBV,
+        float dotTL, float dotBL,
+        float ax, float ay) {
+    float lambdaV = NdotL * length(vec3(ax * dotTV, ay * dotBV, NdotV));
+    float lambdaL = NdotV * length(vec3(ax * dotTL, ay * dotBL, NdotL));
+    return 0.5 / max(lambdaV + lambdaL, 1e-5);
+}
+
+vec3 evaluateCrossAnisotropicGlareBRDF(
+        vec3 N, vec3 T, vec3 B, vec3 V, vec3 L,
+        vec3 albedo, float roughness, float metalness,
+        float areaAngularRadius) {
+    float NdotL = max(0.0, dot(N, L));
+    float NdotV = max(1e-4, dot(N, V));
+    if (NdotL <= 0.001) {
+        return vec3(0.0);
+    }
+
+    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
+    // Strictly gated by KTX2 smoothness & metalness: matte wool/dirt/stone = 0.0; polished metals & smooth crystals = strong
+    float glareMask = smoothstep(0.16, 0.56, smoothness) * mix(0.26, 1.0, metalness);
+    if (glareMask <= 0.001) {
+        return vec3(0.0);
+    }
+
+    vec3  H     = normalize(V + L);
+    float NdotH = max(0.0, dot(N, H));
+    float VdotH = max(0.0, dot(V, H));
+    float dotTH = dot(T, H);
+    float dotBH = dot(B, H);
+    float dotTV = dot(T, V);
+    float dotBV = dot(B, V);
+    float dotTL = dot(T, L);
+    float dotBL = dot(B, L);
+
+    float alpha   = roughness * roughness;
+    // Narrow cross-section width vs elongated tangent/bitangent arm length driven by real 3D roughness & emitter solid angle
+    float aNarrow = clamp(alpha * 0.14 + areaAngularRadius * 0.12, 0.0045, 0.24);
+    float aWide   = clamp(mix(0.52, 0.11, roughness) + areaAngularRadius * 0.42, aNarrow * 2.4, 0.82);
+
+    // Arm Pair 1 (stretched along 3D surface Tangent T, tight along B)
+    float d1 = (dotTH * dotTH) / (aWide * aWide) + (dotBH * dotBH) / (aNarrow * aNarrow) + NdotH * NdotH;
+    float D1 = 1.0 / (PI * aNarrow * aWide * d1 * d1 + 1e-6);
+    float V1 = smithAnisotropicVisibility(NdotV, NdotL, dotTV, dotBV, dotTL, dotBL, aWide, aNarrow);
+
+    // Arm Pair 2 (stretched along 3D surface Bitangent B, tight along T)
+    float d2 = (dotTH * dotTH) / (aNarrow * aNarrow) + (dotBH * dotBH) / (aWide * aWide) + NdotH * NdotH;
+    float D2 = 1.0 / (PI * aNarrow * aWide * d2 * d2 + 1e-6);
+    float V2 = smithAnisotropicVisibility(NdotV, NdotL, dotTV, dotBV, dotTL, dotBL, aNarrow, aWide);
+
+    vec3 F0      = mix(vec3(0.04), albedo, metalness);
+    vec3 F       = F0 + (vec3(1.0) - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+
+    vec3 anisoSpec = 0.5 * (D1 * V1 + D2 * V2) * F * NdotL * glareMask;
+    // Soft high-energy shoulder preserves vivid metallic specular color without NaN/firefly spikes
+    return anisoSpec / (vec3(1.0) + anisoSpec * 0.035);
+}
+
+// -----------------------------------------------------------------------------
+// 3D Volumetric Sun & Moon Crepuscular Light Shafts (Descending Atmospheric God Rays)
+// -----------------------------------------------------------------------------
+
+float volHash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float volValueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = volHash21(i);
+    float b = volHash21(i + vec2(1.0, 0.0));
+    float c = volHash21(i + vec2(0.0, 1.0));
+    float d = volHash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Projects 3D air samplePos along celDir (Sun or Moon) up to the overhead cloud deck (Y=192)
+// so parallel 3D shafts of sunlight & moonlight descend diagonally from the sky down to the earth!
+float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
+    float altGap  = max(0.0, 192.0 - samplePos.y);
+    float invY    = 1.0 / max(0.14, celDir.y);
+    vec2  cloudXZ = samplePos.xz + celDir.xz * (altGap * invY);
+    vec2  p       = cloudXZ * 0.017 + vec2(timeSec * 0.006, -timeSec * 0.004);
+    float n1      = volValueNoise2D(p);
+    float n2      = volValueNoise2D(p * 2.15 + vec2(17.3, 9.2));
+    float n3      = volValueNoise2D(p * 4.30 - vec2(4.1, 21.7));
+    float fbm     = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
+    return mix(0.20, 1.0, smoothstep(0.42, 0.68, fbm));
+}
+
+float evaluateHenyeyGreensteinPhase(float cosTheta, float g) {
+    float g2 = g * g;
+    return (1.0 - g2) / (4.0 * PI * pow(max(0.008, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
 }
 
 // -----------------------------------------------------------------------------

@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.options;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -31,9 +31,16 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  *     sl_Boolean colorBuffersHDR;
  *     sl_Boolean indicatorInvertAxisX;
  *     sl_Boolean indicatorInvertAxisY;
- *     sl_Boolean useAutoExposure;
+ *     sl_DLSSDNormalRoughnessMode normalRoughnessMode;
+ *     sl_float4x4 worldToCameraView;
+ *     sl_float4x4 cameraViewToWorld;
  *     sl_Boolean alphaUpscalingEnabled;
- *     float normalRoughnessScale;
+ *     sl_DLSSDPreset dlaaPreset;
+ *     sl_DLSSDPreset qualityPreset;
+ *     sl_DLSSDPreset balancedPreset;
+ *     sl_DLSSDPreset performancePreset;
+ *     sl_DLSSDPreset ultraPerformancePreset;
+ *     sl_DLSSDPreset ultraQualityPreset;
  * }
  * }
  */
@@ -54,9 +61,17 @@ public class sl_DLSSDOptions {
         DLSS.C_INT.withName("colorBuffersHDR"),
         DLSS.C_INT.withName("indicatorInvertAxisX"),
         DLSS.C_INT.withName("indicatorInvertAxisY"),
-        DLSS.C_INT.withName("useAutoExposure"),
+        DLSS.C_INT.withName("normalRoughnessMode"),
+        sl_float4x4.layout().withName("worldToCameraView"),
+        sl_float4x4.layout().withName("cameraViewToWorld"),
         DLSS.C_INT.withName("alphaUpscalingEnabled"),
-        DLSS.C_FLOAT.withName("normalRoughnessScale")
+        DLSS.C_INT.withName("dlaaPreset"),
+        DLSS.C_INT.withName("qualityPreset"),
+        DLSS.C_INT.withName("balancedPreset"),
+        DLSS.C_INT.withName("performancePreset"),
+        DLSS.C_INT.withName("ultraPerformancePreset"),
+        DLSS.C_INT.withName("ultraQualityPreset"),
+        MemoryLayout.paddingLayout(4)
     ).withName("sl_DLSSDOptions");
 
     /**
@@ -506,48 +521,136 @@ public class sl_DLSSDOptions {
         struct.set(indicatorInvertAxisY$LAYOUT, indicatorInvertAxisY$OFFSET, fieldValue);
     }
 
-    private static final OfInt useAutoExposure$LAYOUT = (OfInt)$LAYOUT.select(groupElement("useAutoExposure"));
+    private static final OfInt normalRoughnessMode$LAYOUT = (OfInt)$LAYOUT.select(groupElement("normalRoughnessMode"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * sl_Boolean useAutoExposure
+     * sl_DLSSDNormalRoughnessMode normalRoughnessMode
      * }
      */
-    public static final OfInt useAutoExposure$layout() {
-        return useAutoExposure$LAYOUT;
+    public static final OfInt normalRoughnessMode$layout() {
+        return normalRoughnessMode$LAYOUT;
     }
 
-    private static final long useAutoExposure$OFFSET = $LAYOUT.byteOffset(groupElement("useAutoExposure"));
+    private static final long normalRoughnessMode$OFFSET = $LAYOUT.byteOffset(groupElement("normalRoughnessMode"));
 
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * sl_Boolean useAutoExposure
+     * sl_DLSSDNormalRoughnessMode normalRoughnessMode
      * }
      */
-    public static final long useAutoExposure$offset() {
-        return useAutoExposure$OFFSET;
+    public static final long normalRoughnessMode$offset() {
+        return normalRoughnessMode$OFFSET;
     }
 
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * sl_Boolean useAutoExposure
+     * sl_DLSSDNormalRoughnessMode normalRoughnessMode
      * }
      */
-    public static int useAutoExposure(MemorySegment struct) {
-        return struct.get(useAutoExposure$LAYOUT, useAutoExposure$OFFSET);
+    public static int normalRoughnessMode(MemorySegment struct) {
+        return struct.get(normalRoughnessMode$LAYOUT, normalRoughnessMode$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * sl_Boolean useAutoExposure
+     * sl_DLSSDNormalRoughnessMode normalRoughnessMode
      * }
      */
-    public static void useAutoExposure(MemorySegment struct, int fieldValue) {
-        struct.set(useAutoExposure$LAYOUT, useAutoExposure$OFFSET, fieldValue);
+    public static void normalRoughnessMode(MemorySegment struct, int fieldValue) {
+        struct.set(normalRoughnessMode$LAYOUT, normalRoughnessMode$OFFSET, fieldValue);
+    }
+
+    private static final GroupLayout worldToCameraView$LAYOUT = (GroupLayout)$LAYOUT.select(groupElement("worldToCameraView"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_float4x4 worldToCameraView
+     * }
+     */
+    public static final GroupLayout worldToCameraView$layout() {
+        return worldToCameraView$LAYOUT;
+    }
+
+    private static final long worldToCameraView$OFFSET = $LAYOUT.byteOffset(groupElement("worldToCameraView"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_float4x4 worldToCameraView
+     * }
+     */
+    public static final long worldToCameraView$offset() {
+        return worldToCameraView$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_float4x4 worldToCameraView
+     * }
+     */
+    public static MemorySegment worldToCameraView(MemorySegment struct) {
+        return struct.asSlice(worldToCameraView$OFFSET, worldToCameraView$LAYOUT.byteSize());
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_float4x4 worldToCameraView
+     * }
+     */
+    public static void worldToCameraView(MemorySegment struct, MemorySegment fieldValue) {
+        MemorySegment.copy(fieldValue, 0L, struct, worldToCameraView$OFFSET, worldToCameraView$LAYOUT.byteSize());
+    }
+
+    private static final GroupLayout cameraViewToWorld$LAYOUT = (GroupLayout)$LAYOUT.select(groupElement("cameraViewToWorld"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_float4x4 cameraViewToWorld
+     * }
+     */
+    public static final GroupLayout cameraViewToWorld$layout() {
+        return cameraViewToWorld$LAYOUT;
+    }
+
+    private static final long cameraViewToWorld$OFFSET = $LAYOUT.byteOffset(groupElement("cameraViewToWorld"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_float4x4 cameraViewToWorld
+     * }
+     */
+    public static final long cameraViewToWorld$offset() {
+        return cameraViewToWorld$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_float4x4 cameraViewToWorld
+     * }
+     */
+    public static MemorySegment cameraViewToWorld(MemorySegment struct) {
+        return struct.asSlice(cameraViewToWorld$OFFSET, cameraViewToWorld$LAYOUT.byteSize());
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_float4x4 cameraViewToWorld
+     * }
+     */
+    public static void cameraViewToWorld(MemorySegment struct, MemorySegment fieldValue) {
+        MemorySegment.copy(fieldValue, 0L, struct, cameraViewToWorld$OFFSET, cameraViewToWorld$LAYOUT.byteSize());
     }
 
     private static final OfInt alphaUpscalingEnabled$LAYOUT = (OfInt)$LAYOUT.select(groupElement("alphaUpscalingEnabled"));
@@ -594,48 +697,268 @@ public class sl_DLSSDOptions {
         struct.set(alphaUpscalingEnabled$LAYOUT, alphaUpscalingEnabled$OFFSET, fieldValue);
     }
 
-    private static final OfFloat normalRoughnessScale$LAYOUT = (OfFloat)$LAYOUT.select(groupElement("normalRoughnessScale"));
+    private static final OfInt dlaaPreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("dlaaPreset"));
 
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * float normalRoughnessScale
+     * sl_DLSSDPreset dlaaPreset
      * }
      */
-    public static final OfFloat normalRoughnessScale$layout() {
-        return normalRoughnessScale$LAYOUT;
+    public static final OfInt dlaaPreset$layout() {
+        return dlaaPreset$LAYOUT;
     }
 
-    private static final long normalRoughnessScale$OFFSET = $LAYOUT.byteOffset(groupElement("normalRoughnessScale"));
+    private static final long dlaaPreset$OFFSET = $LAYOUT.byteOffset(groupElement("dlaaPreset"));
 
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * float normalRoughnessScale
+     * sl_DLSSDPreset dlaaPreset
      * }
      */
-    public static final long normalRoughnessScale$offset() {
-        return normalRoughnessScale$OFFSET;
+    public static final long dlaaPreset$offset() {
+        return dlaaPreset$OFFSET;
     }
 
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * float normalRoughnessScale
+     * sl_DLSSDPreset dlaaPreset
      * }
      */
-    public static float normalRoughnessScale(MemorySegment struct) {
-        return struct.get(normalRoughnessScale$LAYOUT, normalRoughnessScale$OFFSET);
+    public static int dlaaPreset(MemorySegment struct) {
+        return struct.get(dlaaPreset$LAYOUT, dlaaPreset$OFFSET);
     }
 
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * float normalRoughnessScale
+     * sl_DLSSDPreset dlaaPreset
      * }
      */
-    public static void normalRoughnessScale(MemorySegment struct, float fieldValue) {
-        struct.set(normalRoughnessScale$LAYOUT, normalRoughnessScale$OFFSET, fieldValue);
+    public static void dlaaPreset(MemorySegment struct, int fieldValue) {
+        struct.set(dlaaPreset$LAYOUT, dlaaPreset$OFFSET, fieldValue);
+    }
+
+    private static final OfInt qualityPreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("qualityPreset"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset qualityPreset
+     * }
+     */
+    public static final OfInt qualityPreset$layout() {
+        return qualityPreset$LAYOUT;
+    }
+
+    private static final long qualityPreset$OFFSET = $LAYOUT.byteOffset(groupElement("qualityPreset"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset qualityPreset
+     * }
+     */
+    public static final long qualityPreset$offset() {
+        return qualityPreset$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset qualityPreset
+     * }
+     */
+    public static int qualityPreset(MemorySegment struct) {
+        return struct.get(qualityPreset$LAYOUT, qualityPreset$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset qualityPreset
+     * }
+     */
+    public static void qualityPreset(MemorySegment struct, int fieldValue) {
+        struct.set(qualityPreset$LAYOUT, qualityPreset$OFFSET, fieldValue);
+    }
+
+    private static final OfInt balancedPreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("balancedPreset"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset balancedPreset
+     * }
+     */
+    public static final OfInt balancedPreset$layout() {
+        return balancedPreset$LAYOUT;
+    }
+
+    private static final long balancedPreset$OFFSET = $LAYOUT.byteOffset(groupElement("balancedPreset"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset balancedPreset
+     * }
+     */
+    public static final long balancedPreset$offset() {
+        return balancedPreset$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset balancedPreset
+     * }
+     */
+    public static int balancedPreset(MemorySegment struct) {
+        return struct.get(balancedPreset$LAYOUT, balancedPreset$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset balancedPreset
+     * }
+     */
+    public static void balancedPreset(MemorySegment struct, int fieldValue) {
+        struct.set(balancedPreset$LAYOUT, balancedPreset$OFFSET, fieldValue);
+    }
+
+    private static final OfInt performancePreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("performancePreset"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset performancePreset
+     * }
+     */
+    public static final OfInt performancePreset$layout() {
+        return performancePreset$LAYOUT;
+    }
+
+    private static final long performancePreset$OFFSET = $LAYOUT.byteOffset(groupElement("performancePreset"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset performancePreset
+     * }
+     */
+    public static final long performancePreset$offset() {
+        return performancePreset$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset performancePreset
+     * }
+     */
+    public static int performancePreset(MemorySegment struct) {
+        return struct.get(performancePreset$LAYOUT, performancePreset$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset performancePreset
+     * }
+     */
+    public static void performancePreset(MemorySegment struct, int fieldValue) {
+        struct.set(performancePreset$LAYOUT, performancePreset$OFFSET, fieldValue);
+    }
+
+    private static final OfInt ultraPerformancePreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("ultraPerformancePreset"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraPerformancePreset
+     * }
+     */
+    public static final OfInt ultraPerformancePreset$layout() {
+        return ultraPerformancePreset$LAYOUT;
+    }
+
+    private static final long ultraPerformancePreset$OFFSET = $LAYOUT.byteOffset(groupElement("ultraPerformancePreset"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraPerformancePreset
+     * }
+     */
+    public static final long ultraPerformancePreset$offset() {
+        return ultraPerformancePreset$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraPerformancePreset
+     * }
+     */
+    public static int ultraPerformancePreset(MemorySegment struct) {
+        return struct.get(ultraPerformancePreset$LAYOUT, ultraPerformancePreset$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraPerformancePreset
+     * }
+     */
+    public static void ultraPerformancePreset(MemorySegment struct, int fieldValue) {
+        struct.set(ultraPerformancePreset$LAYOUT, ultraPerformancePreset$OFFSET, fieldValue);
+    }
+
+    private static final OfInt ultraQualityPreset$LAYOUT = (OfInt)$LAYOUT.select(groupElement("ultraQualityPreset"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraQualityPreset
+     * }
+     */
+    public static final OfInt ultraQualityPreset$layout() {
+        return ultraQualityPreset$LAYOUT;
+    }
+
+    private static final long ultraQualityPreset$OFFSET = $LAYOUT.byteOffset(groupElement("ultraQualityPreset"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraQualityPreset
+     * }
+     */
+    public static final long ultraQualityPreset$offset() {
+        return ultraQualityPreset$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraQualityPreset
+     * }
+     */
+    public static int ultraQualityPreset(MemorySegment struct) {
+        return struct.get(ultraQualityPreset$LAYOUT, ultraQualityPreset$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_DLSSDPreset ultraQualityPreset
+     * }
+     */
+    public static void ultraQualityPreset(MemorySegment struct, int fieldValue) {
+        struct.set(ultraQualityPreset$LAYOUT, ultraQualityPreset$OFFSET, fieldValue);
     }
 
     /**

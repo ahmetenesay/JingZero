@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.types;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -22,7 +22,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * {@snippet lang=c :
  * struct sl_ResourceAllocationDesc {
  *     sl_BaseStructure base;
- *     sl_ResourceType type;
+ *     uint32_t type;
  *     void *desc;
  *     uint32_t state;
  *     void *heap;
@@ -101,7 +101,7 @@ public class sl_ResourceAllocationDesc {
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static final OfInt type$layout() {
@@ -113,7 +113,7 @@ public class sl_ResourceAllocationDesc {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static final long type$offset() {
@@ -123,7 +123,7 @@ public class sl_ResourceAllocationDesc {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static int type(MemorySegment struct) {
@@ -133,7 +133,7 @@ public class sl_ResourceAllocationDesc {
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * sl_ResourceType type
+     * uint32_t type
      * }
      */
     public static void type(MemorySegment struct, int fieldValue) {

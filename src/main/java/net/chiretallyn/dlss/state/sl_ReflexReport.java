@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.state;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -21,6 +21,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
 /**
  * {@snippet lang=c :
  * struct sl_ReflexReport {
+ *     sl_BaseStructure base;
  *     uint64_t frameID;
  *     uint64_t inputSampleTime;
  *     uint64_t simStartTime;
@@ -35,6 +36,8 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  *     uint64_t osRenderQueueEndTime;
  *     uint64_t gpuRenderStartTime;
  *     uint64_t gpuRenderEndTime;
+ *     uint32_t gpuActiveRenderTimeUs;
+ *     uint32_t gpuFrameTimeUs;
  * }
  * }
  */
@@ -45,6 +48,7 @@ public class sl_ReflexReport {
     }
 
     private static final GroupLayout $LAYOUT = MemoryLayout.structLayout(
+        sl_BaseStructure.layout().withName("base"),
         DLSS.C_LONG_LONG.withName("frameID"),
         DLSS.C_LONG_LONG.withName("inputSampleTime"),
         DLSS.C_LONG_LONG.withName("simStartTime"),
@@ -58,7 +62,9 @@ public class sl_ReflexReport {
         DLSS.C_LONG_LONG.withName("osRenderQueueStartTime"),
         DLSS.C_LONG_LONG.withName("osRenderQueueEndTime"),
         DLSS.C_LONG_LONG.withName("gpuRenderStartTime"),
-        DLSS.C_LONG_LONG.withName("gpuRenderEndTime")
+        DLSS.C_LONG_LONG.withName("gpuRenderEndTime"),
+        DLSS.C_INT.withName("gpuActiveRenderTimeUs"),
+        DLSS.C_INT.withName("gpuFrameTimeUs")
     ).withName("sl_ReflexReport");
 
     /**
@@ -66,6 +72,50 @@ public class sl_ReflexReport {
      */
     public static final GroupLayout layout() {
         return $LAYOUT;
+    }
+
+    private static final GroupLayout base$LAYOUT = (GroupLayout)$LAYOUT.select(groupElement("base"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * sl_BaseStructure base
+     * }
+     */
+    public static final GroupLayout base$layout() {
+        return base$LAYOUT;
+    }
+
+    private static final long base$OFFSET = $LAYOUT.byteOffset(groupElement("base"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * sl_BaseStructure base
+     * }
+     */
+    public static final long base$offset() {
+        return base$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * sl_BaseStructure base
+     * }
+     */
+    public static MemorySegment base(MemorySegment struct) {
+        return struct.asSlice(base$OFFSET, base$LAYOUT.byteSize());
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * sl_BaseStructure base
+     * }
+     */
+    public static void base(MemorySegment struct, MemorySegment fieldValue) {
+        MemorySegment.copy(fieldValue, 0L, struct, base$OFFSET, base$LAYOUT.byteSize());
     }
 
     private static final OfLong frameID$LAYOUT = (OfLong)$LAYOUT.select(groupElement("frameID"));
@@ -682,6 +732,94 @@ public class sl_ReflexReport {
      */
     public static void gpuRenderEndTime(MemorySegment struct, long fieldValue) {
         struct.set(gpuRenderEndTime$LAYOUT, gpuRenderEndTime$OFFSET, fieldValue);
+    }
+
+    private static final OfInt gpuActiveRenderTimeUs$LAYOUT = (OfInt)$LAYOUT.select(groupElement("gpuActiveRenderTimeUs"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint32_t gpuActiveRenderTimeUs
+     * }
+     */
+    public static final OfInt gpuActiveRenderTimeUs$layout() {
+        return gpuActiveRenderTimeUs$LAYOUT;
+    }
+
+    private static final long gpuActiveRenderTimeUs$OFFSET = $LAYOUT.byteOffset(groupElement("gpuActiveRenderTimeUs"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint32_t gpuActiveRenderTimeUs
+     * }
+     */
+    public static final long gpuActiveRenderTimeUs$offset() {
+        return gpuActiveRenderTimeUs$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint32_t gpuActiveRenderTimeUs
+     * }
+     */
+    public static int gpuActiveRenderTimeUs(MemorySegment struct) {
+        return struct.get(gpuActiveRenderTimeUs$LAYOUT, gpuActiveRenderTimeUs$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint32_t gpuActiveRenderTimeUs
+     * }
+     */
+    public static void gpuActiveRenderTimeUs(MemorySegment struct, int fieldValue) {
+        struct.set(gpuActiveRenderTimeUs$LAYOUT, gpuActiveRenderTimeUs$OFFSET, fieldValue);
+    }
+
+    private static final OfInt gpuFrameTimeUs$LAYOUT = (OfInt)$LAYOUT.select(groupElement("gpuFrameTimeUs"));
+
+    /**
+     * Layout for field:
+     * {@snippet lang=c :
+     * uint32_t gpuFrameTimeUs
+     * }
+     */
+    public static final OfInt gpuFrameTimeUs$layout() {
+        return gpuFrameTimeUs$LAYOUT;
+    }
+
+    private static final long gpuFrameTimeUs$OFFSET = $LAYOUT.byteOffset(groupElement("gpuFrameTimeUs"));
+
+    /**
+     * Offset for field:
+     * {@snippet lang=c :
+     * uint32_t gpuFrameTimeUs
+     * }
+     */
+    public static final long gpuFrameTimeUs$offset() {
+        return gpuFrameTimeUs$OFFSET;
+    }
+
+    /**
+     * Getter for field:
+     * {@snippet lang=c :
+     * uint32_t gpuFrameTimeUs
+     * }
+     */
+    public static int gpuFrameTimeUs(MemorySegment struct) {
+        return struct.get(gpuFrameTimeUs$LAYOUT, gpuFrameTimeUs$OFFSET);
+    }
+
+    /**
+     * Setter for field:
+     * {@snippet lang=c :
+     * uint32_t gpuFrameTimeUs
+     * }
+     */
+    public static void gpuFrameTimeUs(MemorySegment struct, int fieldValue) {
+        struct.set(gpuFrameTimeUs$LAYOUT, gpuFrameTimeUs$OFFSET, fieldValue);
     }
 
     /**

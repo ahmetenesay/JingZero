@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.state;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -23,7 +23,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
  * struct sl_DLSSGState {
  *     sl_BaseStructure base;
  *     uint64_t estimatedVRAMUsageInBytes;
- *     sl_DLSSGStatus status;
+ *     uint32_t status;
  *     uint32_t minWidthOrHeight;
  *     uint32_t numFramesActuallyPresented;
  *     uint32_t numFramesToGenerateMax;
@@ -156,7 +156,7 @@ public class sl_DLSSGState {
     /**
      * Layout for field:
      * {@snippet lang=c :
-     * sl_DLSSGStatus status
+     * uint32_t status
      * }
      */
     public static final OfInt status$layout() {
@@ -168,7 +168,7 @@ public class sl_DLSSGState {
     /**
      * Offset for field:
      * {@snippet lang=c :
-     * sl_DLSSGStatus status
+     * uint32_t status
      * }
      */
     public static final long status$offset() {
@@ -178,7 +178,7 @@ public class sl_DLSSGState {
     /**
      * Getter for field:
      * {@snippet lang=c :
-     * sl_DLSSGStatus status
+     * uint32_t status
      * }
      */
     public static int status(MemorySegment struct) {
@@ -188,7 +188,7 @@ public class sl_DLSSGState {
     /**
      * Setter for field:
      * {@snippet lang=c :
-     * sl_DLSSGStatus status
+     * uint32_t status
      * }
      */
     public static void status(MemorySegment struct, int fieldValue) {

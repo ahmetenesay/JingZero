@@ -2,9 +2,9 @@
 
 package net.chiretallyn.dlss.callbacks;
 import net.chiretallyn.dlss.*;
+import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.options.*;
 import net.chiretallyn.dlss.state.*;
-import net.chiretallyn.dlss.callbacks.*;
 import net.chiretallyn.dlss.types.*;
 
 
@@ -20,7 +20,7 @@ import static java.lang.foreign.MemoryLayout.PathElement.*;
 
 /**
  * {@snippet lang=c :
- * typedef void (*sl_PFun_ResourceAllocateCallback)(const sl_ResourceAllocationDesc *, sl_Resource *)
+ * typedef sl_Resource (*sl_PFun_ResourceAllocateCallback)(const sl_ResourceAllocationDesc *, void *)
  * }
  */
 public final class sl_PFun_ResourceAllocateCallback {
@@ -33,10 +33,11 @@ public final class sl_PFun_ResourceAllocateCallback {
      * The function pointer signature, expressed as a functional interface
      */
     public interface Function {
-        void apply(MemorySegment desc, MemorySegment resource);
+        MemorySegment apply(MemorySegment desc, MemorySegment device);
     }
 
-    private static final FunctionDescriptor $DESC = FunctionDescriptor.ofVoid(
+    private static final FunctionDescriptor $DESC = FunctionDescriptor.of(
+        sl_Resource.layout(),
         DLSS.C_POINTER,
         DLSS.C_POINTER
     );
@@ -63,9 +64,9 @@ public final class sl_PFun_ResourceAllocateCallback {
     /**
      * Invoke the upcall stub {@code funcPtr}, with given parameters
      */
-    public static void invoke(MemorySegment funcPtr, MemorySegment desc, MemorySegment resource) {
+    public static MemorySegment invoke(MemorySegment funcPtr, SegmentAllocator alloc, MemorySegment desc, MemorySegment device) {
         try {
-             DOWN$MH.invokeExact(funcPtr, desc, resource);
+            return (MemorySegment) DOWN$MH.invokeExact(funcPtr, alloc, desc, device);
         } catch (Error | RuntimeException ex) {
             throw ex;
         } catch (Throwable ex$) {

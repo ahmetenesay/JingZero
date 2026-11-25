@@ -196,6 +196,7 @@ dependencies {
     // and Brotli decoding for high-ratio payload unpacking.
     implementation 'org.brotli:dec:0.1.2'
     implementation 'com.github.luben:zstd-jni:1.5.7-14'
+    implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
 }
 
 // ==============================================================================
