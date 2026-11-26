@@ -5,6 +5,8 @@ import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.memory.TbbAllocator;
 import net.chiretallyn.dlss.DlssLoader;
 import net.chiretallyn.embree.EmbreeLoader;
+import net.chiretallyn.jing_zero.audio.JZAudioConfig;
+import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.mkl.MklLoader;
 import net.chiretallyn.oidn.OidnLoader;
 import net.chiretallyn.skia.SkiaLoader;
@@ -171,6 +173,17 @@ public class JingZero {
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().init();
         } catch (Throwable t) {
             LOGGER.error("[JingZero] Failed booting World / TerrainRenderEngine:", t);
+        }
+
+        // 9. Miniaudio 0.11.26 Bare-Metal Multichannel Audio Engine (100% OpenAL Replacement)
+        try {
+            MiniaudioLoader.load();
+            JZAudioConfig.getInstance();
+            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.MINIAUDIO, true,
+                    "Miniaudio 0.11.26 Multichannel Audio & Embree 4 CPU ART ready (OpenAL disabled)");
+        } catch (Throwable t) {
+            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.MINIAUDIO, t.getMessage());
+            LOGGER.warn("[JingZero] Miniaudio native runtime unavailable: {}", t.getMessage());
         }
     }
 

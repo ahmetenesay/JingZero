@@ -44,7 +44,8 @@ public final class NativeAPIEventHandler {
         EMBREE("Embree 4", 0x00A3E0, "Intel High-Performance Ray Tracing BVH"),
         MKL("oneMKL", 0x005A9C, "Intel Math Kernel Library (AVX-512 BLAS)"),
         DLSS("NVIDIA DLSS", 0x76B900, "NVIDIA Streamline / DLSS 3.x Super-Resolution"),
-        XESS("Intel XeSS", 0x00D2FF, "Intel Xe Super Sampling & Frame Generation");
+        XESS("Intel XeSS", 0x00D2FF, "Intel Xe Super Sampling & Frame Generation"),
+        MINIAUDIO("Miniaudio", 0x00E676, "Bare-Metal Multichannel Audio & DSP Graph (Zero OpenAL)");
 
         private final String displayName;
         private final int brandRgb;

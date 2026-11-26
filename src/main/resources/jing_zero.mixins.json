@@ -81,7 +81,14 @@
       "VertexBufferMixin",
       "ModelPartGpuMixin",
       "ItemInHandRendererMixin",
-      "ItemRendererGpuMixin"
+      "ItemRendererGpuMixin",
+      "LibraryMixin",
+      "ChannelMixin",
+      "ListenerMixin",
+      "SoundBufferMixin",
+      "OpenAlUtilMixin",
+      "SoundEngineMixin",
+      "SoundOptionsScreenMixin"
     ],
     "injectors": {
         "defaultRequire": 1

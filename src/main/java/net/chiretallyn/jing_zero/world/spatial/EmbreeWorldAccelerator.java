@@ -537,503 +537,77 @@ public final class EmbreeWorldAccelerator {
     // 1. VOXEL RAY SCENE (RTC_GEOMETRY_TYPE_QUAD — 100% NATIVE C++ SIMD RAYCAST)
     // =========================================================================
 
-    /**
-     * Embree 4 {@code RTC_GEOMETRY_TYPE_QUAD} BVH scene built from axis-aligned block/voxel boxes.
-     * Executes ray-box intersections and shadow/LOS occlusion tests 100% natively inside {@code embree4.dll}
-     * with ZERO JVM upcalls per ray.
-     */
-    public static final class VoxelRayScene implements AutoCloseable {
-        private final MemorySegment scene;
-        private final float[] fallbackBounds;
-        private final int boxCount;
-        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
-        private final AtomicBoolean closed = new AtomicBoolean(false);
-
-        /**
-         * Builds a committed Embree 4 quad-mesh BVH from {@code boxCount} AABBs
-         * ({@code bounds[i*6 + 0..5] = minX, minY, minZ, maxX, maxY, maxZ}).
-         */
-        public VoxelRayScene(float[] bounds, int boxCount) {
-            int count = (bounds == null || boxCount <= 0) ? 0 : Math.min(boxCount, bounds.length / 6);
-            this.boxCount = count;
-            this.fallbackBounds = (count > 0) ? java.util.Arrays.copyOf(bounds, count * 6) : new float[0];
-
-            MemorySegment sc = MemorySegment.NULL;
-            if (AVAILABLE && count > 0) {
-                try {
-                    sc = EmbreeNative.rtcNewScene(DEVICE);
-                    EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_ROBUST());
-                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
-
-                    MemorySegment geom = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_QUAD());
-                    long vertCount = (long) count * 8L;
-                    long quadCount = (long) count * 6L;
-
-                    MemorySegment vBuf = EmbreeNative.rtcSetNewGeometryBuffer(
-                            geom, EmbreeNative.RTC_BUFFER_TYPE_VERTEX(), 0,
-                            EmbreeNative.RTC_FORMAT_FLOAT3(), 16L, vertCount).reinterpret(vertCount * 16L);
-                    MemorySegment iBuf = EmbreeNative.rtcSetNewGeometryBuffer(
-                            geom, EmbreeNative.RTC_BUFFER_TYPE_INDEX(), 0,
-                            EmbreeNative.RTC_FORMAT_UINT4(), 16L, quadCount).reinterpret(quadCount * 16L);
-
-                    for (int b = 0; b < count; b++) {
-                        int off = b * 6;
-                        float x0 = bounds[off], y0 = bounds[off + 1], z0 = bounds[off + 2];
-                        float x1 = bounds[off + 3], y1 = bounds[off + 4], z1 = bounds[off + 5];
-
-                        long vBase = (long) b * 8L;
-                        putVert(vBuf, vBase + 0, x0, y0, z0);
-                        putVert(vBuf, vBase + 1, x1, y0, z0);
-                        putVert(vBuf, vBase + 2, x1, y1, z0);
-                        putVert(vBuf, vBase + 3, x0, y1, z0);
-                        putVert(vBuf, vBase + 4, x0, y0, z1);
-                        putVert(vBuf, vBase + 5, x1, y0, z1);
-                        putVert(vBuf, vBase + 6, x1, y1, z1);
-                        putVert(vBuf, vBase + 7, x0, y1, z1);
-
-                        int vi = b * 8;
-                        long qBase = (long) b * 6L;
-                        // 6 faces: -Z, +Z, -Y, +Y, -X, +X
-                        putQuad(iBuf, qBase + 0, vi + 0, vi + 3, vi + 2, vi + 1);
-                        putQuad(iBuf, qBase + 1, vi + 4, vi + 5, vi + 6, vi + 7);
-                        putQuad(iBuf, qBase + 2, vi + 0, vi + 1, vi + 5, vi + 4);
-                        putQuad(iBuf, qBase + 3, vi + 3, vi + 7, vi + 6, vi + 2);
-                        putQuad(iBuf, qBase + 4, vi + 0, vi + 4, vi + 7, vi + 3);
-                        putQuad(iBuf, qBase + 5, vi + 1, vi + 2, vi + 6, vi + 5);
-                    }
-
-                    EmbreeNative.rtcCommitGeometry(geom);
-                    EmbreeNative.rtcAttachGeometry(sc, geom);
-                    EmbreeNative.rtcReleaseGeometry(geom);
-                    EmbreeNative.rtcCommitScene(sc);
-                } catch (Throwable t) {
-                    LOGGER.warn("[EmbreeWorldAccelerator] VoxelRayScene build failed, using fallback: {}", t.getMessage());
-                    if (!sc.equals(MemorySegment.NULL)) {
-                        try { EmbreeNative.rtcReleaseScene(sc); } catch (Throwable ignored) {}
-                    }
-                    sc = MemorySegment.NULL;
-                }
+    private static void intersectRayFallback(
+            float[] bounds, int count,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float tNear, float tFar,
+            RayHitResult out) {
+        float bestT = tFar;
+        int bestIdx = -1;
+        int bestAxis = 0;
+        float bestSign = 0.0F;
+        for (int i = 0; i < count; i++) {
+            int o = i * 6;
+            float minX = bounds[o], minY = bounds[o + 1], minZ = bounds[o + 2];
+            float maxX = bounds[o + 3], maxY = bounds[o + 4], maxZ = bounds[o + 5];
+            float tMin = tNear;
+            float tMax = bestT;
+            int axis = 0;
+            float sign = -1.0F;
+            if (Math.abs(dx) < 1e-12F) {
+                if (ox < minX || ox > maxX) continue;
+            } else {
+                float inv = 1.0F / dx;
+                float t0 = (minX - ox) * inv;
+                float t1 = (maxX - ox) * inv;
+                float s = -1.0F;
+                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
+                if (t0 > tMin) { tMin = t0; axis = 0; sign = s; }
+                if (t1 < tMax) tMax = t1;
+                if (tMin > tMax) continue;
             }
-            this.scene = sc;
-        }
-
-        private static void putVert(MemorySegment buf, long index, float x, float y, float z) {
-            long off = index * 16L;
-            buf.set(ValueLayout.JAVA_FLOAT, off, x);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 4L, y);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 8L, z);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 12L, 0.0F);
-        }
-
-        private static void putQuad(MemorySegment buf, long index, int v0, int v1, int v2, int v3) {
-            long off = index * 16L;
-            buf.set(ValueLayout.JAVA_INT, off, v0);
-            buf.set(ValueLayout.JAVA_INT, off + 4L, v1);
-            buf.set(ValueLayout.JAVA_INT, off + 8L, v2);
-            buf.set(ValueLayout.JAVA_INT, off + 12L, v3);
-        }
-
-        public int getBoxCount() {
-            return boxCount;
-        }
-
-        public boolean isNative() {
-            return !closed.get() && !scene.equals(MemorySegment.NULL);
-        }
-
-        public void intersectRay(
-                float ox, float oy, float oz,
-                float dx, float dy, float dz,
-                float tNear, float tFar,
-                RayHitResult out) {
-            out.reset();
-            if (boxCount == 0 || closed.get()) return;
-            WorldEngineCoordinator.recordEmbreeRays(1);
-
-            lock.readLock().lock();
-            try {
-                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    EmbreeScratch sc = SCRATCH.get();
-                    MemorySegment rh = sc.rayHit1;
-                    MemorySegment ray = RTCRayHit.ray(rh);
-                    MemorySegment hit = RTCRayHit.hit(rh);
-
-                    RTCRay.org_x(ray, ox);
-                    RTCRay.org_y(ray, oy);
-                    RTCRay.org_z(ray, oz);
-                    RTCRay.tnear(ray, tNear);
-                    RTCRay.dir_x(ray, dx);
-                    RTCRay.dir_y(ray, dy);
-                    RTCRay.dir_z(ray, dz);
-                    RTCRay.time(ray, 0.0F);
-                    RTCRay.tfar(ray, tFar);
-                    RTCRay.mask(ray, -1);
-                    RTCRay.id(ray, 0);
-                    RTCRay.flags(ray, 0);
-
-                    int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
-                    RTCHit.geomID(hit, invalid);
-                    RTCHit.primID(hit, invalid);
-                    RTCHit.instID(hit, 0L, invalid);
-
-                    EmbreeNative.rtcIntersect1(scene, rh, MemorySegment.NULL);
-
-                    if (RTCHit.geomID(hit) != invalid) {
-                        int primId = RTCHit.primID(hit);
-                        out.hit = true;
-                        out.t = RTCRay.tfar(ray);
-                        out.primIndex = primId / 6;
-                        out.faceIndex = primId % 6;
-                        out.ngX = RTCHit.Ng_x(hit);
-                        out.ngY = RTCHit.Ng_y(hit);
-                        out.ngZ = RTCHit.Ng_z(hit);
-                    }
-                    return;
-                }
-            } finally {
-                lock.readLock().unlock();
+            if (Math.abs(dy) < 1e-12F) {
+                if (oy < minY || oy > maxY) continue;
+            } else {
+                float inv = 1.0F / dy;
+                float t0 = (minY - oy) * inv;
+                float t1 = (maxY - oy) * inv;
+                float s = -1.0F;
+                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
+                if (t0 > tMin) { tMin = t0; axis = 1; sign = s; }
+                if (t1 < tMax) tMax = t1;
+                if (tMin > tMax) continue;
             }
-
-            // Software fallback
-            intersectRayFallback(fallbackBounds, boxCount, ox, oy, oz, dx, dy, dz, tNear, tFar, out);
-        }
-
-        public boolean isOccluded(
-                float ox, float oy, float oz,
-                float dx, float dy, float dz,
-                float tNear, float tFar) {
-            if (boxCount == 0 || closed.get()) return false;
-            WorldEngineCoordinator.recordEmbreeRays(1);
-
-            lock.readLock().lock();
-            try {
-                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    EmbreeScratch sc = SCRATCH.get();
-                    MemorySegment ray = sc.ray1;
-                    RTCRay.org_x(ray, ox);
-                    RTCRay.org_y(ray, oy);
-                    RTCRay.org_z(ray, oz);
-                    RTCRay.tnear(ray, tNear);
-                    RTCRay.dir_x(ray, dx);
-                    RTCRay.dir_y(ray, dy);
-                    RTCRay.dir_z(ray, dz);
-                    RTCRay.time(ray, 0.0F);
-                    RTCRay.tfar(ray, tFar);
-                    RTCRay.mask(ray, -1);
-                    RTCRay.id(ray, 0);
-                    RTCRay.flags(ray, 0);
-
-                    EmbreeNative.rtcOccluded1(scene, ray, MemorySegment.NULL);
-                    return RTCRay.tfar(ray) < 0.0F;
-                }
-            } finally {
-                lock.readLock().unlock();
+            if (Math.abs(dz) < 1e-12F) {
+                if (oz < minZ || oz > maxZ) continue;
+            } else {
+                float inv = 1.0F / dz;
+                float t0 = (minZ - oz) * inv;
+                float t1 = (maxZ - oz) * inv;
+                float s = -1.0F;
+                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
+                if (t0 > tMin) { tMin = t0; axis = 2; sign = s; }
+                if (t1 < tMax) tMax = t1;
+                if (tMin > tMax) continue;
             }
-
-            return isOccludedFallback(fallbackBounds, boxCount, ox, oy, oz, dx, dy, dz, tNear, tFar);
-        }
-
-        /**
-         * Batched SIMD ray occlusion test — dispatches 16-wide packets ({@code rtcOccluded16}) or
-         * 8-wide AVX2 packets ({@code rtcOccluded8}) depending on host CPU native packet width.
-         */
-        public void occludedBatch(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                boolean[] outOccluded, int count) {
-            if (count <= 0 || outOccluded == null) return;
-            int n = Math.min(count, outOccluded.length);
-            if (boxCount == 0 || closed.get()) {
-                java.util.Arrays.fill(outOccluded, 0, n, false);
-                return;
-            }
-            WorldEngineCoordinator.recordEmbreeRays(n);
-
-            lock.readLock().lock();
-            try {
-                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    if (NATIVE_RAY16) {
-                        occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
-                    } else if (NATIVE_RAY8) {
-                        occludedBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
-                    } else {
-                        occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
-                    }
-                    return;
-                }
-            } finally {
-                lock.readLock().unlock();
-            }
-
-            for (int i = 0; i < n; i++) {
-                outOccluded[i] = isOccludedFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i]);
+            if (tMin >= tNear && tMin <= bestT) {
+                bestT = tMin;
+                bestIdx = i;
+                bestAxis = axis;
+                bestSign = sign;
             }
         }
-
-        /**
-         * Explicit 16-wide SIMD packet occlusion test via {@code EmbreeNative.rtcOccluded16}.
-         */
-        public void occludedBatch16(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                boolean[] outOccluded, int count) {
-            if (count <= 0 || outOccluded == null) return;
-            int n = Math.min(count, outOccluded.length);
-            if (boxCount == 0 || closed.get()) {
-                java.util.Arrays.fill(outOccluded, 0, n, false);
-                return;
-            }
-            WorldEngineCoordinator.recordEmbreeRays(n);
-
-            lock.readLock().lock();
-            try {
-                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
-                    return;
-                }
-            } finally {
-                lock.readLock().unlock();
-            }
-
-            for (int i = 0; i < n; i++) {
-                outOccluded[i] = isOccludedFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i]);
-            }
-        }
-
-        private void occludedBatch8Internal(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                boolean[] outOccluded, int n) {
-            EmbreeScratch sc = SCRATCH.get();
-            MemorySegment valid = sc.valid8;
-            MemorySegment ray8 = sc.ray8;
-            for (int base = 0; base < n; base += 8) {
-                int lanes = Math.min(8, n - base);
-                for (int l = 0; l < 8; l++) {
-                    if (l < lanes) {
-                        int idx = base + l;
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
-                        RTCRay8.org_x(ray8, l, ox[idx]);
-                        RTCRay8.org_y(ray8, l, oy[idx]);
-                        RTCRay8.org_z(ray8, l, oz[idx]);
-                        RTCRay8.tnear(ray8, l, tNear[idx]);
-                        RTCRay8.dir_x(ray8, l, dx[idx]);
-                        RTCRay8.dir_y(ray8, l, dy[idx]);
-                        RTCRay8.dir_z(ray8, l, dz[idx]);
-                        RTCRay8.time(ray8, l, 0.0F);
-                        RTCRay8.tfar(ray8, l, tFar[idx]);
-                        RTCRay8.mask(ray8, l, -1);
-                        RTCRay8.id(ray8, l, idx);
-                        RTCRay8.flags(ray8, l, 0);
-                    } else {
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
-                    }
-                }
-                EmbreeNative.rtcOccluded8(valid, scene, ray8, MemorySegment.NULL);
-                for (int l = 0; l < lanes; l++) {
-                    outOccluded[base + l] = RTCRay8.tfar(ray8, l) < 0.0F;
-                }
-            }
-        }
-
-        private void occludedBatch16Internal(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                boolean[] outOccluded, int n) {
-            EmbreeScratch sc = SCRATCH.get();
-            MemorySegment valid = sc.valid16;
-            MemorySegment ray16 = sc.ray16;
-            for (int base = 0; base < n; base += 16) {
-                int lanes = Math.min(16, n - base);
-                for (int l = 0; l < 16; l++) {
-                    if (l < lanes) {
-                        int idx = base + l;
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
-                        RTCRay16.org_x(ray16, l, ox[idx]);
-                        RTCRay16.org_y(ray16, l, oy[idx]);
-                        RTCRay16.org_z(ray16, l, oz[idx]);
-                        RTCRay16.tnear(ray16, l, tNear[idx]);
-                        RTCRay16.dir_x(ray16, l, dx[idx]);
-                        RTCRay16.dir_y(ray16, l, dy[idx]);
-                        RTCRay16.dir_z(ray16, l, dz[idx]);
-                        RTCRay16.time(ray16, l, 0.0F);
-                        RTCRay16.tfar(ray16, l, tFar[idx]);
-                        RTCRay16.mask(ray16, l, -1);
-                        RTCRay16.id(ray16, l, idx);
-                        RTCRay16.flags(ray16, l, 0);
-                    } else {
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
-                    }
-                }
-                EmbreeNative.rtcOccluded16(valid, scene, ray16, MemorySegment.NULL);
-                for (int l = 0; l < lanes; l++) {
-                    outOccluded[base + l] = RTCRay16.tfar(ray16, l) < 0.0F;
-                }
-            }
-        }
-
-        /**
-         * Batched SIMD closest-hit ray intersection ({@code rtcIntersect8} / {@code rtcIntersect16}).
-         * Writes hit distance {@code outT[i]} (or {@code tFar[i]} on miss) and box index {@code outBoxIdx[i]} ({@code -1} on miss).
-         */
-        public void intersectBatch(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                float[] outT, int[] outBoxIdx, int count) {
-            if (count <= 0 || outT == null || outBoxIdx == null) return;
-            int n = Math.min(count, Math.min(outT.length, outBoxIdx.length));
-            if (boxCount == 0 || closed.get()) {
-                for (int i = 0; i < n; i++) {
-                    outT[i] = tFar[i];
-                    outBoxIdx[i] = -1;
-                }
-                return;
-            }
-            WorldEngineCoordinator.recordEmbreeRays(n);
-
-            lock.readLock().lock();
-            try {
-                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    if (NATIVE_RAY16) {
-                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, n);
-                    } else if (NATIVE_RAY8) {
-                        intersectBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, n);
-                    } else {
-                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, n);
-                    }
-                    return;
-                }
-            } finally {
-                lock.readLock().unlock();
-            }
-
-            RayHitResult tmp = new RayHitResult();
-            for (int i = 0; i < n; i++) {
-                intersectRayFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i], tmp);
-                outT[i] = tmp.hit ? tmp.t : tFar[i];
-                outBoxIdx[i] = tmp.hit ? tmp.primIndex : -1;
-            }
-        }
-
-        private void intersectBatch8Internal(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                float[] outT, int[] outBoxIdx, int n) {
-            EmbreeScratch sc = SCRATCH.get();
-            MemorySegment valid = sc.valid8;
-            MemorySegment rh8 = sc.rayHit8;
-            MemorySegment ray8 = RTCRayHit8.ray(rh8);
-            MemorySegment hit8 = RTCRayHit8.hit(rh8);
-            int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
-
-            for (int base = 0; base < n; base += 8) {
-                int lanes = Math.min(8, n - base);
-                for (int l = 0; l < 8; l++) {
-                    if (l < lanes) {
-                        int idx = base + l;
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
-                        RTCRay8.org_x(ray8, l, ox[idx]);
-                        RTCRay8.org_y(ray8, l, oy[idx]);
-                        RTCRay8.org_z(ray8, l, oz[idx]);
-                        RTCRay8.tnear(ray8, l, tNear[idx]);
-                        RTCRay8.dir_x(ray8, l, dx[idx]);
-                        RTCRay8.dir_y(ray8, l, dy[idx]);
-                        RTCRay8.dir_z(ray8, l, dz[idx]);
-                        RTCRay8.time(ray8, l, 0.0F);
-                        RTCRay8.tfar(ray8, l, tFar[idx]);
-                        RTCRay8.mask(ray8, l, -1);
-                        RTCRay8.id(ray8, l, idx);
-                        RTCRay8.flags(ray8, l, 0);
-                        RTCHit8.geomID(hit8, l, invalid);
-                        RTCHit8.primID(hit8, l, invalid);
-                        RTCHit8.instID(hit8, 0L, l, invalid);
-                    } else {
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
-                    }
-                }
-                EmbreeNative.rtcIntersect8(valid, scene, rh8, MemorySegment.NULL);
-                for (int l = 0; l < lanes; l++) {
-                    int idx = base + l;
-                    if (RTCHit8.geomID(hit8, l) != invalid) {
-                        outT[idx] = RTCRay8.tfar(ray8, l);
-                        outBoxIdx[idx] = RTCHit8.primID(hit8, l) / 6;
-                    } else {
-                        outT[idx] = tFar[idx];
-                        outBoxIdx[idx] = -1;
-                    }
-                }
-            }
-        }
-
-        private void intersectBatch16Internal(
-                float[] ox, float[] oy, float[] oz,
-                float[] dx, float[] dy, float[] dz,
-                float[] tNear, float[] tFar,
-                float[] outT, int[] outBoxIdx, int n) {
-            EmbreeScratch sc = SCRATCH.get();
-            MemorySegment valid = sc.valid16;
-            MemorySegment rh16 = sc.rayHit16;
-            MemorySegment ray16 = RTCRayHit16.ray(rh16);
-            MemorySegment hit16 = RTCRayHit16.hit(rh16);
-            int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
-
-            for (int base = 0; base < n; base += 16) {
-                int lanes = Math.min(16, n - base);
-                for (int l = 0; l < 16; l++) {
-                    if (l < lanes) {
-                        int idx = base + l;
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
-                        RTCRay16.org_x(ray16, l, ox[idx]);
-                        RTCRay16.org_y(ray16, l, oy[idx]);
-                        RTCRay16.org_z(ray16, l, oz[idx]);
-                        RTCRay16.tnear(ray16, l, tNear[idx]);
-                        RTCRay16.dir_x(ray16, l, dx[idx]);
-                        RTCRay16.dir_y(ray16, l, dy[idx]);
-                        RTCRay16.dir_z(ray16, l, dz[idx]);
-                        RTCRay16.time(ray16, l, 0.0F);
-                        RTCRay16.tfar(ray16, l, tFar[idx]);
-                        RTCRay16.mask(ray16, l, -1);
-                        RTCRay16.id(ray16, l, idx);
-                        RTCRay16.flags(ray16, l, 0);
-                        RTCHit16.geomID(hit16, l, invalid);
-                        RTCHit16.primID(hit16, l, invalid);
-                        RTCHit16.instID(hit16, 0L, l, invalid);
-                    } else {
-                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
-                    }
-                }
-                EmbreeNative.rtcIntersect16(valid, scene, rh16, MemorySegment.NULL);
-                for (int l = 0; l < lanes; l++) {
-                    int idx = base + l;
-                    if (RTCHit16.geomID(hit16, l) != invalid) {
-                        outT[idx] = RTCRay16.tfar(ray16, l);
-                        outBoxIdx[idx] = RTCHit16.primID(hit16, l) / 6;
-                    } else {
-                        outT[idx] = tFar[idx];
-                        outBoxIdx[idx] = -1;
-                    }
-                }
-            }
-        }
-
-        @Override
-        public void close() {
-            if (!closed.compareAndSet(false, true)) return;
-            lock.writeLock().lock();
-            try {
-                if (!scene.equals(MemorySegment.NULL)) {
-                    EmbreeNative.rtcReleaseScene(scene);
-                }
-            } catch (Throwable ignored) {
-            } finally {
-                lock.writeLock().unlock();
-            }
+        out.reset();
+        if (bestIdx >= 0) {
+            out.hit = true;
+            out.t = bestT;
+            out.primIndex = bestIdx;
+            out.faceIndex = (bestAxis == 2) ? (bestSign < 0.0F ? 0 : 1)
+                    : ((bestAxis == 1) ? (bestSign < 0.0F ? 2 : 3) : (bestSign < 0.0F ? 4 : 5));
+            out.ngX = bestAxis == 0 ? bestSign : 0.0F;
+            out.ngY = bestAxis == 1 ? bestSign : 0.0F;
+            out.ngZ = bestAxis == 2 ? bestSign : 0.0F;
         }
     }
 
@@ -1481,74 +1055,529 @@ public final class EmbreeWorldAccelerator {
         return tMin <= tFar && tMax >= tNear;
     }
 
-    private static void intersectRayFallback(
-            float[] bounds, int count,
-            float ox, float oy, float oz,
-            float dx, float dy, float dz,
-            float tNear, float tFar,
-            RayHitResult out) {
-        float bestT = tFar;
-        int bestIdx = -1;
-        int bestAxis = 0;
-        float bestSign = 0.0F;
-        for (int i = 0; i < count; i++) {
-            int o = i * 6;
-            float minX = bounds[o], minY = bounds[o + 1], minZ = bounds[o + 2];
-            float maxX = bounds[o + 3], maxY = bounds[o + 4], maxZ = bounds[o + 5];
-            float tMin = tNear;
-            float tMax = bestT;
-            int axis = 0;
-            float sign = -1.0F;
-            if (Math.abs(dx) < 1e-12F) {
-                if (ox < minX || ox > maxX) continue;
-            } else {
-                float inv = 1.0F / dx;
-                float t0 = (minX - ox) * inv;
-                float t1 = (maxX - ox) * inv;
-                float s = -1.0F;
-                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
-                if (t0 > tMin) { tMin = t0; axis = 0; sign = s; }
-                if (t1 < tMax) tMax = t1;
-                if (tMin > tMax) continue;
+    /**
+     * Embree 4 {@code RTC_GEOMETRY_TYPE_QUAD} BVH scene built from axis-aligned block/voxel boxes.
+     * Executes ray-box intersections and shadow/LOS occlusion tests 100% natively inside {@code embree4.dll}
+     * with ZERO JVM upcalls per ray.
+     */
+    public static final class VoxelRayScene implements AutoCloseable {
+        private final MemorySegment scene;
+        private final float[] fallbackBounds;
+        private final int boxCount;
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        /**
+         * Builds a committed Embree 4 quad-mesh BVH from {@code boxCount} AABBs
+         * ({@code bounds[i*6 + 0..5] = minX, minY, minZ, maxX, maxY, maxZ}).
+         */
+        public VoxelRayScene(float[] bounds, int boxCount) {
+            int count = (bounds == null || boxCount <= 0) ? 0 : Math.min(boxCount, bounds.length / 6);
+            this.boxCount = count;
+            this.fallbackBounds = (count > 0) ? java.util.Arrays.copyOf(bounds, count * 6) : new float[0];
+
+            MemorySegment sc = MemorySegment.NULL;
+            if (AVAILABLE && count > 0) {
+                try {
+                    sc = EmbreeNative.rtcNewScene(DEVICE);
+                    EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_ROBUST());
+                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
+
+                    MemorySegment geom = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_QUAD());
+                    long vertCount = (long) count * 8L;
+                    long quadCount = (long) count * 6L;
+
+                    MemorySegment vBuf = EmbreeNative.rtcSetNewGeometryBuffer(
+                            geom, EmbreeNative.RTC_BUFFER_TYPE_VERTEX(), 0,
+                            EmbreeNative.RTC_FORMAT_FLOAT3(), 16L, vertCount).reinterpret(vertCount * 16L);
+                    MemorySegment iBuf = EmbreeNative.rtcSetNewGeometryBuffer(
+                            geom, EmbreeNative.RTC_BUFFER_TYPE_INDEX(), 0,
+                            EmbreeNative.RTC_FORMAT_UINT4(), 16L, quadCount).reinterpret(quadCount * 16L);
+
+                    for (int b = 0; b < count; b++) {
+                        int off = b * 6;
+                        float x0 = bounds[off], y0 = bounds[off + 1], z0 = bounds[off + 2];
+                        float x1 = bounds[off + 3], y1 = bounds[off + 4], z1 = bounds[off + 5];
+
+                        long vBase = (long) b * 8L;
+                        putVert(vBuf, vBase + 0, x0, y0, z0);
+                        putVert(vBuf, vBase + 1, x1, y0, z0);
+                        putVert(vBuf, vBase + 2, x1, y1, z0);
+                        putVert(vBuf, vBase + 3, x0, y1, z0);
+                        putVert(vBuf, vBase + 4, x0, y0, z1);
+                        putVert(vBuf, vBase + 5, x1, y0, z1);
+                        putVert(vBuf, vBase + 6, x1, y1, z1);
+                        putVert(vBuf, vBase + 7, x0, y1, z1);
+
+                        int vi = b * 8;
+                        long qBase = (long) b * 6L;
+                        // 6 faces: -Z, +Z, -Y, +Y, -X, +X
+                        putQuad(iBuf, qBase + 0, vi + 0, vi + 3, vi + 2, vi + 1);
+                        putQuad(iBuf, qBase + 1, vi + 4, vi + 5, vi + 6, vi + 7);
+                        putQuad(iBuf, qBase + 2, vi + 0, vi + 1, vi + 5, vi + 4);
+                        putQuad(iBuf, qBase + 3, vi + 3, vi + 7, vi + 6, vi + 2);
+                        putQuad(iBuf, qBase + 4, vi + 0, vi + 4, vi + 7, vi + 3);
+                        putQuad(iBuf, qBase + 5, vi + 1, vi + 2, vi + 6, vi + 5);
+                    }
+
+                    EmbreeNative.rtcCommitGeometry(geom);
+                    EmbreeNative.rtcAttachGeometry(sc, geom);
+                    EmbreeNative.rtcReleaseGeometry(geom);
+                    EmbreeNative.rtcCommitScene(sc);
+                } catch (Throwable t) {
+                    LOGGER.warn("[EmbreeWorldAccelerator] VoxelRayScene build failed, using fallback: {}", t.getMessage());
+                    if (!sc.equals(MemorySegment.NULL)) {
+                        try { EmbreeNative.rtcReleaseScene(sc); } catch (Throwable ignored) {}
+                    }
+                    sc = MemorySegment.NULL;
+                }
             }
-            if (Math.abs(dy) < 1e-12F) {
-                if (oy < minY || oy > maxY) continue;
-            } else {
-                float inv = 1.0F / dy;
-                float t0 = (minY - oy) * inv;
-                float t1 = (maxY - oy) * inv;
-                float s = -1.0F;
-                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
-                if (t0 > tMin) { tMin = t0; axis = 1; sign = s; }
-                if (t1 < tMax) tMax = t1;
-                if (tMin > tMax) continue;
+            this.scene = sc;
+        }
+
+        private static void putVert(MemorySegment buf, long index, float x, float y, float z) {
+            long off = index * 16L;
+            buf.set(ValueLayout.JAVA_FLOAT, off, x);
+            buf.set(ValueLayout.JAVA_FLOAT, off + 4L, y);
+            buf.set(ValueLayout.JAVA_FLOAT, off + 8L, z);
+            buf.set(ValueLayout.JAVA_FLOAT, off + 12L, 0.0F);
+        }
+
+        private static void putQuad(MemorySegment buf, long index, int v0, int v1, int v2, int v3) {
+            long off = index * 16L;
+            buf.set(ValueLayout.JAVA_INT, off, v0);
+            buf.set(ValueLayout.JAVA_INT, off + 4L, v1);
+            buf.set(ValueLayout.JAVA_INT, off + 8L, v2);
+            buf.set(ValueLayout.JAVA_INT, off + 12L, v3);
+        }
+
+        public int getBoxCount() {
+            return boxCount;
+        }
+
+        public boolean isNative() {
+            return !closed.get() && !scene.equals(MemorySegment.NULL);
+        }
+
+        public void intersectRay(
+                float ox, float oy, float oz,
+                float dx, float dy, float dz,
+                float tNear, float tFar,
+                RayHitResult out) {
+            out.reset();
+            if (boxCount == 0 || closed.get()) return;
+            WorldEngineCoordinator.recordEmbreeRays(1);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    EmbreeScratch sc = SCRATCH.get();
+                    MemorySegment rh = sc.rayHit1;
+                    MemorySegment ray = RTCRayHit.ray(rh);
+                    MemorySegment hit = RTCRayHit.hit(rh);
+
+                    RTCRay.org_x(ray, ox);
+                    RTCRay.org_y(ray, oy);
+                    RTCRay.org_z(ray, oz);
+                    RTCRay.tnear(ray, tNear);
+                    RTCRay.dir_x(ray, dx);
+                    RTCRay.dir_y(ray, dy);
+                    RTCRay.dir_z(ray, dz);
+                    RTCRay.time(ray, 0.0F);
+                    RTCRay.tfar(ray, tFar);
+                    RTCRay.mask(ray, -1);
+                    RTCRay.id(ray, 0);
+                    RTCRay.flags(ray, 0);
+
+                    int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+                    RTCHit.geomID(hit, invalid);
+                    RTCHit.primID(hit, invalid);
+                    RTCHit.instID(hit, 0L, invalid);
+
+                    EmbreeNative.rtcIntersect1(scene, rh, MemorySegment.NULL);
+
+                    if (RTCHit.geomID(hit) != invalid) {
+                        int primId = RTCHit.primID(hit);
+                        out.hit = true;
+                        out.t = RTCRay.tfar(ray);
+                        out.primIndex = primId / 6;
+                        out.faceIndex = primId % 6;
+                        out.ngX = RTCHit.Ng_x(hit);
+                        out.ngY = RTCHit.Ng_y(hit);
+                        out.ngZ = RTCHit.Ng_z(hit);
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
             }
-            if (Math.abs(dz) < 1e-12F) {
-                if (oz < minZ || oz > maxZ) continue;
-            } else {
-                float inv = 1.0F / dz;
-                float t0 = (minZ - oz) * inv;
-                float t1 = (maxZ - oz) * inv;
-                float s = -1.0F;
-                if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; s = 1.0F; }
-                if (t0 > tMin) { tMin = t0; axis = 2; sign = s; }
-                if (t1 < tMax) tMax = t1;
-                if (tMin > tMax) continue;
+
+            // Software fallback
+            intersectRayFallback(fallbackBounds, boxCount, ox, oy, oz, dx, dy, dz, tNear, tFar, out);
+        }
+
+        public boolean isOccluded(
+                float ox, float oy, float oz,
+                float dx, float dy, float dz,
+                float tNear, float tFar) {
+            if (boxCount == 0 || closed.get()) return false;
+            WorldEngineCoordinator.recordEmbreeRays(1);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    EmbreeScratch sc = SCRATCH.get();
+                    MemorySegment ray = sc.ray1;
+                    RTCRay.org_x(ray, ox);
+                    RTCRay.org_y(ray, oy);
+                    RTCRay.org_z(ray, oz);
+                    RTCRay.tnear(ray, tNear);
+                    RTCRay.dir_x(ray, dx);
+                    RTCRay.dir_y(ray, dy);
+                    RTCRay.dir_z(ray, dz);
+                    RTCRay.time(ray, 0.0F);
+                    RTCRay.tfar(ray, tFar);
+                    RTCRay.mask(ray, -1);
+                    RTCRay.id(ray, 0);
+                    RTCRay.flags(ray, 0);
+
+                    EmbreeNative.rtcOccluded1(scene, ray, MemorySegment.NULL);
+                    return RTCRay.tfar(ray) < 0.0F;
+                }
+            } finally {
+                lock.readLock().unlock();
             }
-            if (tMin >= tNear && tMin <= bestT) {
-                bestT = tMin;
-                bestIdx = i;
-                bestAxis = axis;
-                bestSign = sign;
+
+            return isOccludedFallback(fallbackBounds, boxCount, ox, oy, oz, dx, dy, dz, tNear, tFar);
+        }
+
+        /**
+         * Batched SIMD ray occlusion test — dispatches 16-wide packets ({@code rtcOccluded16}) or
+         * 8-wide AVX2 packets ({@code rtcOccluded8}) depending on host CPU native packet width.
+         */
+        public void occludedBatch(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                boolean[] outOccluded, int count) {
+            if (count <= 0 || outOccluded == null) return;
+            int n = Math.min(count, outOccluded.length);
+            if (boxCount == 0 || closed.get()) {
+                java.util.Arrays.fill(outOccluded, 0, n, false);
+                return;
+            }
+            WorldEngineCoordinator.recordEmbreeRays(n);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    if (NATIVE_RAY16) {
+                        occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
+                    } else if (NATIVE_RAY8) {
+                        occludedBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
+                    } else {
+                        occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            for (int i = 0; i < n; i++) {
+                outOccluded[i] = isOccludedFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i]);
             }
         }
-        if (bestIdx >= 0) {
-            out.hit = true;
-            out.t = bestT;
-            out.primIndex = bestIdx;
-            out.ngX = bestAxis == 0 ? bestSign : 0.0F;
-            out.ngY = bestAxis == 1 ? bestSign : 0.0F;
-            out.ngZ = bestAxis == 2 ? bestSign : 0.0F;
+
+        /**
+         * Explicit 16-wide SIMD packet occlusion test via {@code EmbreeNative.rtcOccluded16}.
+         */
+        public void occludedBatch16(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                boolean[] outOccluded, int count) {
+            if (count <= 0 || outOccluded == null) return;
+            int n = Math.min(count, outOccluded.length);
+            if (boxCount == 0 || closed.get()) {
+                java.util.Arrays.fill(outOccluded, 0, n, false);
+                return;
+            }
+            WorldEngineCoordinator.recordEmbreeRays(n);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    occludedBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outOccluded, n);
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            for (int i = 0; i < n; i++) {
+                outOccluded[i] = isOccludedFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i]);
+            }
+        }
+
+        private void occludedBatch8Internal(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                boolean[] outOccluded, int n) {
+            EmbreeScratch sc = SCRATCH.get();
+            MemorySegment valid = sc.valid8;
+            MemorySegment ray8 = sc.ray8;
+            for (int base = 0; base < n; base += 8) {
+                int lanes = Math.min(8, n - base);
+                for (int l = 0; l < 8; l++) {
+                    if (l < lanes) {
+                        int idx = base + l;
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
+                        RTCRay8.org_x(ray8, l, ox[idx]);
+                        RTCRay8.org_y(ray8, l, oy[idx]);
+                        RTCRay8.org_z(ray8, l, oz[idx]);
+                        RTCRay8.tnear(ray8, l, tNear[idx]);
+                        RTCRay8.dir_x(ray8, l, dx[idx]);
+                        RTCRay8.dir_y(ray8, l, dy[idx]);
+                        RTCRay8.dir_z(ray8, l, dz[idx]);
+                        RTCRay8.time(ray8, l, 0.0F);
+                        RTCRay8.tfar(ray8, l, tFar[idx]);
+                        RTCRay8.mask(ray8, l, -1);
+                        RTCRay8.id(ray8, l, idx);
+                        RTCRay8.flags(ray8, l, 0);
+                    } else {
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
+                    }
+                }
+                EmbreeNative.rtcOccluded8(valid, scene, ray8, MemorySegment.NULL);
+                for (int l = 0; l < lanes; l++) {
+                    outOccluded[base + l] = RTCRay8.tfar(ray8, l) < 0.0F;
+                }
+            }
+        }
+
+        private void occludedBatch16Internal(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                boolean[] outOccluded, int n) {
+            EmbreeScratch sc = SCRATCH.get();
+            MemorySegment valid = sc.valid16;
+            MemorySegment ray16 = sc.ray16;
+            for (int base = 0; base < n; base += 16) {
+                int lanes = Math.min(16, n - base);
+                for (int l = 0; l < 16; l++) {
+                    if (l < lanes) {
+                        int idx = base + l;
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
+                        RTCRay16.org_x(ray16, l, ox[idx]);
+                        RTCRay16.org_y(ray16, l, oy[idx]);
+                        RTCRay16.org_z(ray16, l, oz[idx]);
+                        RTCRay16.tnear(ray16, l, tNear[idx]);
+                        RTCRay16.dir_x(ray16, l, dx[idx]);
+                        RTCRay16.dir_y(ray16, l, dy[idx]);
+                        RTCRay16.dir_z(ray16, l, dz[idx]);
+                        RTCRay16.time(ray16, l, 0.0F);
+                        RTCRay16.tfar(ray16, l, tFar[idx]);
+                        RTCRay16.mask(ray16, l, -1);
+                        RTCRay16.id(ray16, l, idx);
+                        RTCRay16.flags(ray16, l, 0);
+                    } else {
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
+                    }
+                }
+                EmbreeNative.rtcOccluded16(valid, scene, ray16, MemorySegment.NULL);
+                for (int l = 0; l < lanes; l++) {
+                    outOccluded[base + l] = RTCRay16.tfar(ray16, l) < 0.0F;
+                }
+            }
+        }
+
+        /**
+         * Batched SIMD closest-hit ray intersection ({@code rtcIntersect8} / {@code rtcIntersect16}).
+         * Writes hit distance {@code outT[i]} (or {@code tFar[i]} on miss) and box index {@code outBoxIdx[i]} ({@code -1} on miss).
+         */
+        public void intersectBatch(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                float[] outT, int[] outBoxIdx, int count) {
+            intersectBatchWithFaces(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, null, count);
+        }
+
+        /**
+         * Batched SIMD closest-hit ray intersection ({@code rtcIntersect8} / {@code rtcIntersect16})
+         * writing hit distance {@code outT[i]}, box index {@code outBoxIdx[i]} ({@code -1} on miss),
+         * and optional box face index {@code outFaceIdx[i]} ({@code 0=-Z, 1=+Z, 2=-Y, 3=+Y, 4=-X, 5=+X}).
+         */
+        public void intersectBatchWithFaces(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int count) {
+            if (count <= 0 || outT == null || outBoxIdx == null) return;
+            int n = Math.min(count, Math.min(outT.length, outBoxIdx.length));
+            if (outFaceIdx != null) {
+                n = Math.min(n, outFaceIdx.length);
+            }
+            if (boxCount == 0 || closed.get()) {
+                for (int i = 0; i < n; i++) {
+                    outT[i] = tFar[i];
+                    outBoxIdx[i] = -1;
+                    if (outFaceIdx != null) outFaceIdx[i] = -1;
+                }
+                return;
+            }
+            WorldEngineCoordinator.recordEmbreeRays(n);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    if (NATIVE_RAY16) {
+                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                    } else if (NATIVE_RAY8) {
+                        intersectBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                    } else {
+                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            RayHitResult tmp = new RayHitResult();
+            for (int i = 0; i < n; i++) {
+                intersectRayFallback(fallbackBounds, boxCount, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i], tmp);
+                outT[i] = tmp.hit ? tmp.t : tFar[i];
+                outBoxIdx[i] = tmp.hit ? tmp.primIndex : -1;
+                if (outFaceIdx != null) {
+                    outFaceIdx[i] = tmp.hit ? tmp.faceIndex : -1;
+                }
+            }
+        }
+
+        private void intersectBatch8Internal(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n) {
+            EmbreeScratch sc = SCRATCH.get();
+            MemorySegment valid = sc.valid8;
+            MemorySegment rh8 = sc.rayHit8;
+            MemorySegment ray8 = RTCRayHit8.ray(rh8);
+            MemorySegment hit8 = RTCRayHit8.hit(rh8);
+            int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+
+            for (int base = 0; base < n; base += 8) {
+                int lanes = Math.min(8, n - base);
+                for (int l = 0; l < 8; l++) {
+                    if (l < lanes) {
+                        int idx = base + l;
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
+                        RTCRay8.org_x(ray8, l, ox[idx]);
+                        RTCRay8.org_y(ray8, l, oy[idx]);
+                        RTCRay8.org_z(ray8, l, oz[idx]);
+                        RTCRay8.tnear(ray8, l, tNear[idx]);
+                        RTCRay8.dir_x(ray8, l, dx[idx]);
+                        RTCRay8.dir_y(ray8, l, dy[idx]);
+                        RTCRay8.dir_z(ray8, l, dz[idx]);
+                        RTCRay8.time(ray8, l, 0.0F);
+                        RTCRay8.tfar(ray8, l, tFar[idx]);
+                        RTCRay8.mask(ray8, l, -1);
+                        RTCRay8.id(ray8, l, idx);
+                        RTCRay8.flags(ray8, l, 0);
+                        RTCHit8.geomID(hit8, l, invalid);
+                        RTCHit8.primID(hit8, l, invalid);
+                        RTCHit8.instID(hit8, 0L, l, invalid);
+                    } else {
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
+                    }
+                }
+                EmbreeNative.rtcIntersect8(valid, scene, rh8, MemorySegment.NULL);
+                for (int l = 0; l < lanes; l++) {
+                    int idx = base + l;
+                    if (RTCHit8.geomID(hit8, l) != invalid) {
+                        int primId = RTCHit8.primID(hit8, l);
+                        outT[idx] = RTCRay8.tfar(ray8, l);
+                        outBoxIdx[idx] = primId / 6;
+                        if (outFaceIdx != null) outFaceIdx[idx] = primId % 6;
+                    } else {
+                        outT[idx] = tFar[idx];
+                        outBoxIdx[idx] = -1;
+                        if (outFaceIdx != null) outFaceIdx[idx] = -1;
+                    }
+                }
+            }
+        }
+
+        private void intersectBatch16Internal(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n) {
+            EmbreeScratch sc = SCRATCH.get();
+            MemorySegment valid = sc.valid16;
+            MemorySegment rh16 = sc.rayHit16;
+            MemorySegment ray16 = RTCRayHit16.ray(rh16);
+            MemorySegment hit16 = RTCRayHit16.hit(rh16);
+            int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+
+            for (int base = 0; base < n; base += 16) {
+                int lanes = Math.min(16, n - base);
+                for (int l = 0; l < 16; l++) {
+                    if (l < lanes) {
+                        int idx = base + l;
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
+                        RTCRay16.org_x(ray16, l, ox[idx]);
+                        RTCRay16.org_y(ray16, l, oy[idx]);
+                        RTCRay16.org_z(ray16, l, oz[idx]);
+                        RTCRay16.tnear(ray16, l, tNear[idx]);
+                        RTCRay16.dir_x(ray16, l, dx[idx]);
+                        RTCRay16.dir_y(ray16, l, dy[idx]);
+                        RTCRay16.dir_z(ray16, l, dz[idx]);
+                        RTCRay16.time(ray16, l, 0.0F);
+                        RTCRay16.tfar(ray16, l, tFar[idx]);
+                        RTCRay16.mask(ray16, l, -1);
+                        RTCRay16.id(ray16, l, idx);
+                        RTCRay16.flags(ray16, l, 0);
+                        RTCHit16.geomID(hit16, l, invalid);
+                        RTCHit16.primID(hit16, l, invalid);
+                        RTCHit16.instID(hit16, 0L, l, invalid);
+                    } else {
+                        valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
+                    }
+                }
+                EmbreeNative.rtcIntersect16(valid, scene, rh16, MemorySegment.NULL);
+                for (int l = 0; l < lanes; l++) {
+                    int idx = base + l;
+                    if (RTCHit16.geomID(hit16, l) != invalid) {
+                        int primId = RTCHit16.primID(hit16, l);
+                        outT[idx] = RTCRay16.tfar(ray16, l);
+                        outBoxIdx[idx] = primId / 6;
+                        if (outFaceIdx != null) outFaceIdx[idx] = primId % 6;
+                    } else {
+                        outT[idx] = tFar[idx];
+                        outBoxIdx[idx] = -1;
+                        if (outFaceIdx != null) outFaceIdx[idx] = -1;
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            lock.writeLock().lock();
+            try {
+                if (!scene.equals(MemorySegment.NULL)) {
+                    EmbreeNative.rtcReleaseScene(scene);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
     }
 

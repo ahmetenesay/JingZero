@@ -651,7 +651,15 @@ tasks.named('processResources').configure {
 
 tasks.named('test').configure {
     enabled = false
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite'
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite'
+}
+
+tasks.register('runAudioTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.audio.MiniaudioAndEmbreeArtVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--enable-native-access=ALL-UNNAMED']
 }
 
 tasks.register('runWorldEngineTestSuite', JavaExec) {

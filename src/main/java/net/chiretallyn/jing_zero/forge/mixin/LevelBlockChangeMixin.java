@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.world.spatial.WorldSpatialManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
@@ -11,8 +12,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Keeps per-{@link Level} Intel Embree 4 chunk voxel BVHs strictly coherent across every
- * {@code setBlock} mutation on both client and server dimensions, and releases native scenes on close.
+ * Keeps per-{@link Level} Intel Embree 4 chunk voxel BVHs &amp; acoustic ray-tracing caches
+ * strictly coherent across every {@code setBlock} mutation on both client and server dimensions,
+ * and releases native scenes on close.
  */
 @Mixin(value = Level.class, remap = false)
 public abstract class LevelBlockChangeMixin {
@@ -20,15 +22,23 @@ public abstract class LevelBlockChangeMixin {
     @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("RETURN"))
     private void onSetBlockReturn(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
-            WorldSpatialManager mgr = WorldSpatialManager.getIfPresent((Level) (Object) this);
+            Level level = (Level) (Object) this;
+            WorldSpatialManager mgr = WorldSpatialManager.getIfPresent(level);
             if (mgr != null) {
                 mgr.invalidateBlock(pos);
+            }
+            if (level.isClientSide) {
+                EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
             }
         }
     }
 
     @Inject(method = "close", at = @At("TAIL"))
     private void onLevelClose(CallbackInfo ci) {
-        WorldSpatialManager.closeForLevel((Level) (Object) this);
+        Level level = (Level) (Object) this;
+        WorldSpatialManager.closeForLevel(level);
+        if (level.isClientSide) {
+            EmbreeAcousticEngine.getInstance().onLevelClose(level);
+        }
     }
 }
