@@ -71,6 +71,7 @@ public final class JZVideoConfig {
     public int anisoGlareMode = 1;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol)
     public int maxTransBounces = 4;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
     public boolean antitheticGi = false;    // Ekstra Antithetic Emissive GI Işını
+    public boolean endBlackHoleEnabled = true; // The End Dönen Karadelik + Kütleçekimsel Merceklenme
     public int denoiserPasses = 1;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
     public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
     public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
@@ -141,6 +142,7 @@ public final class JZVideoConfig {
             anisoGlareMode = clampInt(p.getProperty("anisoGlareMode"), 0, 2, anisoGlareMode);
             maxTransBounces = clampInt(p.getProperty("maxTransBounces"), 1, 7, maxTransBounces);
             antitheticGi = parseBool(p.getProperty("antitheticGi"), antitheticGi);
+            endBlackHoleEnabled = parseBool(p.getProperty("endBlackHoleEnabled"), endBlackHoleEnabled);
             denoiserPasses = clampInt(p.getProperty("denoiserPasses"), 0, 4, denoiserPasses);
             cloudType = clampInt(p.getProperty("cloudType"), 0, 2, cloudType);
             liquidType = clampInt(p.getProperty("liquidType"), 0, 1, liquidType);
@@ -205,6 +207,7 @@ public final class JZVideoConfig {
         p.setProperty("anisoGlareMode", Integer.toString(anisoGlareMode));
         p.setProperty("maxTransBounces", Integer.toString(maxTransBounces));
         p.setProperty("antitheticGi", Boolean.toString(antitheticGi));
+        p.setProperty("endBlackHoleEnabled", Boolean.toString(endBlackHoleEnabled));
         p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
         p.setProperty("cloudType", Integer.toString(cloudType));
         p.setProperty("liquidType", Integer.toString(liquidType));
@@ -338,7 +341,8 @@ public final class JZVideoConfig {
                 autoExposureKey,
                 materializeEdgePower,
                 normalStrength,
-                glassIor
+                glassIor,
+                endBlackHoleEnabled
         );
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)

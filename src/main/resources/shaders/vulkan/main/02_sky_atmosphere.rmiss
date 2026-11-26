@@ -97,9 +97,19 @@ void main() {
     float twilightFactor;
     vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);
 
-    if (isSpecReflection) {
+    if (isEndDimension()) {
+        if (isEndBlackHoleEnabled()) {
+            panoramicSky = evaluateEndBlackHole(rayDir, panoramicSky, skyLod, camera.camPos.w);
+        }
+        if (isSpecReflection) {
+            int skyLevels = max(6, textureQueryLevels(skyboxEndSampler));
+            float unusedTw;
+            float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
+            panoramicSky = applySoftSkyHdrContrast(panoramicSky, skyMean) * 1.25;
+        }
+    } else if (isSpecReflection) {
         // Restore vivid HDR dynamic range in mirror/metallic sky reflections (clouds, horizon, zenith)
-        int skyLevels = max(6, isEndDimension() ? textureQueryLevels(skyboxEndSampler) : textureQueryLevels(skyboxDaySampler));
+        int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
         float unusedTw;
         float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
         panoramicSky = applySoftSkyHdrContrast(panoramicSky, skyMean) * 1.45;

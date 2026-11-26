@@ -128,6 +128,7 @@ public final class ShaderSystem {
     private volatile float cfgMaterializeEdgePower = 0.45f; // 0.0 .. 1.5 Materialize _EdgePower
     private volatile float cfgNormalStrength = 1.0f;    // 0.0 .. 2.0
     private volatile float cfgGlassIor = 1.50f;         // 1.05 .. 2.0
+    private volatile boolean cfgEndBlackHoleEnabled = true;
 
     public void applyDynamicShaderPerfConfig(
             int volumetricSteps,
@@ -145,6 +146,30 @@ public final class ShaderSystem {
             float materializeEdgePower,
             float normalStrength,
             float glassIor) {
+        applyDynamicShaderPerfConfig(
+                volumetricSteps, pomQuality, pomHeightDepth, baseTextureMip,
+                rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
+                antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
+                materializeEdgePower, normalStrength, glassIor, this.cfgEndBlackHoleEnabled);
+    }
+
+    public void applyDynamicShaderPerfConfig(
+            int volumetricSteps,
+            int pomQuality,
+            float pomHeightDepth,
+            int baseTextureMip,
+            boolean rtSpecReflections,
+            boolean rtSkyIbl,
+            int anisoGlareMode,
+            int maxTransBounces,
+            boolean antitheticGi,
+            int denoiserPasses,
+            boolean autoExposureEnabled,
+            float autoExposureKey,
+            float materializeEdgePower,
+            float normalStrength,
+            float glassIor,
+            boolean endBlackHoleEnabled) {
         this.cfgVolumetricSteps = Math.max(0, Math.min(12, volumetricSteps));
         this.cfgPomQuality = Math.max(0, Math.min(3, pomQuality));
         this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.18f, pomHeightDepth));
@@ -160,6 +185,7 @@ public final class ShaderSystem {
         this.cfgMaterializeEdgePower = Math.max(0.0f, Math.min(2.0f, materializeEdgePower));
         this.cfgNormalStrength = Math.max(0.0f, Math.min(2.5f, normalStrength));
         this.cfgGlassIor = Math.max(1.05f, Math.min(2.0f, glassIor));
+        this.cfgEndBlackHoleEnabled = endBlackHoleEnabled;
     }
 
     public void applyVideoConfig(
@@ -794,20 +820,20 @@ public final class ShaderSystem {
         this.rtPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
 
         String[] individualPaths = {
-                "/shaders/vulkan/main/01_primary_raygen.spv",
-                "/shaders/vulkan/main/02_sky_atmosphere.spv",
-                "/shaders/vulkan/main/03_shadow.spv",
-                "/shaders/vulkan/main/04_terrain_pbr.spv",
-                "/shaders/vulkan/main/06_translucent_alpha.spv",
-                "/shaders/vulkan/main/07_shadow_alpha.spv"
+                "/shaders/vulkan/compiled/01_primary_raygen.spv",
+                "/shaders/vulkan/compiled/02_sky_atmosphere.spv",
+                "/shaders/vulkan/compiled/03_shadow.spv",
+                "/shaders/vulkan/compiled/04_terrain_pbr.spv",
+                "/shaders/vulkan/compiled/06_translucent_alpha.spv",
+                "/shaders/vulkan/compiled/07_shadow_alpha.spv"
         };
         String[] mergedPaths = {
                 null,
-                "/shaders/vulkan/main/stage_rmiss.spv",
-                "/shaders/vulkan/main/stage_rmiss.spv",
+                "/shaders/vulkan/compiled/stage_rmiss.spv",
+                "/shaders/vulkan/compiled/stage_rmiss.spv",
                 null,
-                "/shaders/vulkan/main/stage_rahit.spv",
-                "/shaders/vulkan/main/stage_rahit.spv"
+                "/shaders/vulkan/compiled/stage_rahit.spv",
+                "/shaders/vulkan/compiled/stage_rahit.spv"
         };
         String[] mergedEntryNames = {
                 "main",
@@ -956,7 +982,7 @@ public final class ShaderSystem {
         Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
         this.denoiserPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
 
-        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/main/05_spatio_temporal_denoiser.spv");
+        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/compiled/05_spatio_temporal_denoiser.spv");
         if (compMod == null || compMod.equals(MemorySegment.NULL)) {
             throw new IllegalStateException("Aborting vkCreateComputePipelines: failed to load denoiser shader module");
         }
@@ -1545,6 +1571,7 @@ public final class ShaderSystem {
             }
         } catch (Throwable ignored) {
         }
+        if (cfgEndBlackHoleEnabled) perfFlags |= (1 << 12);
         float nightVisionStrength = 0.0f;
         try {
             net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();

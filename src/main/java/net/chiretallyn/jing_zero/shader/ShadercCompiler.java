@@ -148,6 +148,9 @@ public final class ShadercCompiler {
                 if (glslMtime > spvMtime) {
                     byte[] freshSpv = compileResourceToSpv(glslResourcePath, inferShaderKind(glslResourcePath), null);
                     if (freshSpv != null && freshSpv.length >= 20) {
+                        if (spvFile.getParent() != null) {
+                            java.nio.file.Files.createDirectories(spvFile.getParent());
+                        }
                         java.nio.file.Files.write(spvFile, freshSpv);
                         LOGGER.info("[ShadercCompiler] Refreshed precompiled '{}' from updated GLSL '{}' ({} bytes).",
                                 spvFile.getFileName(), glslFile.getFileName(), freshSpv.length);
@@ -398,16 +401,26 @@ public final class ShadercCompiler {
         if (spvPath == null) return null;
         if (!spvPath.endsWith(".spv")) return spvPath;
         String base = spvPath.substring(0, spvPath.length() - 4);
+        List<String> baseCandidates = new ArrayList<>(2);
+        baseCandidates.add(base);
+        if (base.contains("/shaders/vulkan/compiled/")) {
+            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/main/"));
+        } else if (base.startsWith("shaders/vulkan/compiled/")) {
+            baseCandidates.add("shaders/vulkan/main/" + base.substring("shaders/vulkan/compiled/".length()));
+        }
         String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".comp", ".vert", ".frag", ".glsl"};
-        for (String ext : exts) {
-            String candidate = base + ext;
-            try (InputStream in = ShadercCompiler.class.getResourceAsStream(candidate)) {
-                if (in != null) {
+        for (String baseCand : baseCandidates) {
+            for (String ext : exts) {
+                String candidate = baseCand + ext;
+                try (InputStream in = ShadercCompiler.class.getResourceAsStream(candidate)) {
+                    if (in != null) {
+                        return candidate;
+                    }
+                } catch (Exception ignored) {
+                }
+                if (readDevWorkspaceFileBytes(candidate) != null) {
                     return candidate;
                 }
-            } catch (Exception ignored) {}
-            if (readDevWorkspaceFileBytes(candidate) != null) {
-                return candidate;
             }
         }
         return null;

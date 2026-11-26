@@ -541,6 +541,17 @@ public class JZVideoSettingsScreen extends Screen {
                                     val -> { cfg.antitheticGi = val; cfg.applyToEngine(); },
                                     "Işık blokları yakınında ek ikiz dolaylı GI ışını atar (kapalıyken çok daha yüksek FPS).",
                                     hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("End Karadeliği (Kütleçekimsel Mercek)"),
+                                    cfg.endBlackHoleEnabled,
+                                    val -> {
+                                        cfg.endBlackHoleEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "The End gökyüzünde güneş/ay döngüsüyle dönen, panoramayı kütleçekimle büken mor akresyon diskli karadelik.",
+                                    hoverSetter
                             )
                     ));
 

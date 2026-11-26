@@ -467,25 +467,28 @@ tasks.register('compileShaders') {
         try {
             def shaderJobs = []
 
+            def compiledSpvDir = file('src/main/resources/shaders/vulkan/compiled')
+            compiledSpvDir.mkdirs()
+
             def rtAndCompTree = fileTree('src/main/resources/shaders/vulkan') {
                 include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
-                exclude '**/unified/**'
+                exclude '**/unified/**', '**/compiled/**'
             }
             rtAndCompTree.each { File shaderFile ->
                 String ext = shaderFile.name.substring(shaderFile.name.lastIndexOf('.') + 1).toLowerCase()
                 String baseName = shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.'))
-                def spvTarget = new File(shaderFile.parentFile, baseName + '.spv')
+                def spvTarget = new File(compiledSpvDir, baseName + '.spv')
                 def includeFiles = shaderFile.parentFile.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
                 shaderJobs << [src: shaderFile, dst: spvTarget, baseName: baseName, stageExt: ext, stage: null, includes: includeFiles]
             }
 
             def uiVert = file('src/main/resources/shaders/vulkan/main/basic_ui_vert.glsl')
             if (uiVert.exists()) {
-                shaderJobs << [src: uiVert, dst: new File(uiVert.parentFile, 'basic_ui_vert.spv'), baseName: 'basic_ui_vert', stageExt: 'vert', stage: 'vert', includes: []]
+                shaderJobs << [src: uiVert, dst: new File(compiledSpvDir, 'basic_ui_vert.spv'), baseName: 'basic_ui_vert', stageExt: 'vert', stage: 'vert', includes: []]
             }
             def uiFrag = file('src/main/resources/shaders/vulkan/main/basic_ui_frag.glsl')
             if (uiFrag.exists()) {
-                shaderJobs << [src: uiFrag, dst: new File(uiFrag.parentFile, 'basic_ui_frag.spv'), baseName: 'basic_ui_frag', stageExt: 'frag', stage: 'frag', includes: []]
+                shaderJobs << [src: uiFrag, dst: new File(compiledSpvDir, 'basic_ui_frag.spv'), baseName: 'basic_ui_frag', stageExt: 'frag', stage: 'frag', includes: []]
             }
 
             // Group shaders by (directory, stageExt) to merge same-stage SPVs via glslangValidator + spirv-link
@@ -503,7 +506,7 @@ tasks.register('compileShaders') {
                     // Merge all same-stage shaders into a single minimal stage_<ext>.spv with unique entry points ep_<baseName>
                     File parentDir = (groupJobs[0].src as File).parentFile
                     String stageExt = groupJobs[0].stageExt as String
-                    File mergedDst = new File(parentDir, "stage_${stageExt}.spv")
+                    File mergedDst = new File(compiledSpvDir, "stage_${stageExt}.spv")
 
                     long latestInputMod = 0L
                     groupJobs.each { job ->
@@ -567,23 +570,24 @@ tasks.register('compileShaders') {
                             }
                         }
 
-                        // Remove redundant individual SPVs now consolidated inside stage_<ext>.spv
-                        groupJobs.each { job ->
-                            File redundantSpv = job.dst as File
-                            if (redundantSpv.exists() && redundantSpv != mergedDst) {
-                                redundantSpv.delete()
-                            }
-                        }
                         mergedStageCount++
                     } else {
-                        // Ensure redundant individual SPVs stay cleaned up
-                        groupJobs.each { job ->
-                            File redundantSpv = job.dst as File
-                            if (redundantSpv.exists() && redundantSpv != mergedDst) {
-                                redundantSpv.delete()
-                            }
-                        }
                         skippedCount += groupJobs.size()
+                    }
+                    // Ensure redundant individual SPVs and legacy source-dir SPVs stay cleaned up
+                    groupJobs.each { job ->
+                        File redundantSpv = job.dst as File
+                        if (redundantSpv.exists() && redundantSpv != mergedDst) {
+                            redundantSpv.delete()
+                        }
+                        File legacyIndividualSpv = new File((job.src as File).parentFile, "${job.baseName}.spv")
+                        if (legacyIndividualSpv.parentFile != compiledSpvDir && legacyIndividualSpv.exists()) {
+                            legacyIndividualSpv.delete()
+                        }
+                    }
+                    File legacyMergedSpv = new File(parentDir, "stage_${stageExt}.spv")
+                    if (parentDir != compiledSpvDir && legacyMergedSpv.exists()) {
+                        legacyMergedSpv.delete()
                     }
                 } else {
                     // Single shader for this stage -> compile via glslc with live terminal output
@@ -598,6 +602,7 @@ tasks.register('compileShaders') {
                         }
 
                         if (!dst.exists() || latestInputMod > dst.lastModified()) {
+                            dst.parentFile.mkdirs()
                             def cmd = [glslcExe.toString(), '--target-env=vulkan1.3', '-O']
                             if (job.stage != null) {
                                 cmd << "-fshader-stage=${job.stage}".toString()
@@ -616,6 +621,11 @@ tasks.register('compileShaders') {
                             compiledCount++
                         } else {
                             skippedCount++
+                        }
+
+                        File legacyIndividualSpv = new File(src.parentFile, "${job.baseName}.spv")
+                        if (src.parentFile != compiledSpvDir && legacyIndividualSpv.exists()) {
+                            legacyIndividualSpv.delete()
                         }
                     }
                 }
