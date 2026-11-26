@@ -34,10 +34,15 @@ public final class VulkanGraphicsPipeline {
     public static final int BLEND_ADDITIVE = 2;
 
     public static int makeStateKey(int blendMode, boolean depthTest, boolean depthWrite, int depthCompareOp) {
+        return makeStateKey(blendMode, depthTest, depthWrite, depthCompareOp, false);
+    }
+
+    public static int makeStateKey(int blendMode, boolean depthTest, boolean depthWrite, int depthCompareOp, boolean depthBias) {
         return (blendMode & 0x3)
                 | (depthTest ? 4 : 0)
                 | (depthWrite ? 8 : 0)
-                | ((depthCompareOp & 0x7) << 4);
+                | ((depthCompareOp & 0x7) << 4)
+                | (depthBias ? 128 : 0);
     }
 
     private MemorySegment device = MemorySegment.NULL;
@@ -285,6 +290,7 @@ public final class VulkanGraphicsPipeline {
         boolean depthTest = (stateKey & 4) != 0;
         boolean depthWrite = (stateKey & 8) != 0;
         int depthOp = (stateKey >>> 4) & 0x7;
+        boolean depthBias = (stateKey & 128) != 0;
 
         MemorySegment stages = VkPipelineShaderStageCreateInfo.allocateArray(2, arena);
 
@@ -359,7 +365,7 @@ public final class VulkanGraphicsPipeline {
         VkPipelineViewportStateCreateInfo.scissorCount(viewportState, 1);
         VkPipelineViewportStateCreateInfo.pScissors(viewportState, MemorySegment.NULL);
 
-        // Rasterization State: no face culling, fill
+        // Rasterization State: no face culling, fill (with optional polygon offset for breaking cracks / decals)
         MemorySegment rasterizer = VkPipelineRasterizationStateCreateInfo.allocate(arena);
         VkPipelineRasterizationStateCreateInfo.sType(rasterizer, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO());
         VkPipelineRasterizationStateCreateInfo.pNext(rasterizer, MemorySegment.NULL);
@@ -369,7 +375,10 @@ public final class VulkanGraphicsPipeline {
         VkPipelineRasterizationStateCreateInfo.polygonMode(rasterizer, 0 /* VK_POLYGON_MODE_FILL */);
         VkPipelineRasterizationStateCreateInfo.cullMode(rasterizer, 0 /* VK_CULL_MODE_NONE */);
         VkPipelineRasterizationStateCreateInfo.frontFace(rasterizer, 0 /* VK_FRONT_FACE_COUNTER_CLOCKWISE */);
-        VkPipelineRasterizationStateCreateInfo.depthBiasEnable(rasterizer, 0);
+        VkPipelineRasterizationStateCreateInfo.depthBiasEnable(rasterizer, depthBias ? 1 : 0);
+        VkPipelineRasterizationStateCreateInfo.depthBiasConstantFactor(rasterizer, depthBias ? -3.0f : 0.0f);
+        VkPipelineRasterizationStateCreateInfo.depthBiasClamp(rasterizer, 0.0f);
+        VkPipelineRasterizationStateCreateInfo.depthBiasSlopeFactor(rasterizer, depthBias ? -3.0f : 0.0f);
         VkPipelineRasterizationStateCreateInfo.lineWidth(rasterizer, 1.0f);
 
         // Multisample State

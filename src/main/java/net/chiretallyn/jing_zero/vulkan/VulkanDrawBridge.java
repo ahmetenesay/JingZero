@@ -66,6 +66,8 @@ public final class VulkanDrawBridge {
     private volatile boolean stateDepthTest = false;
     private volatile boolean stateDepthWrite = false;
     private volatile int stateDepthCompareOp = 3; // VK_COMPARE_OP_LESS_OR_EQUAL
+    private volatile boolean statePolygonOffset = false;
+    private volatile boolean worldRenderPhase = false;
     private final long startTimeNanos = System.nanoTime();
 
     private final List<DrawBatch> recordedBatches = new ArrayList<>();
@@ -136,6 +138,14 @@ public final class VulkanDrawBridge {
         this.stateDepthWrite = enabled;
     }
 
+    public void setPolygonOffsetEnabled(boolean enabled) {
+        this.statePolygonOffset = enabled;
+    }
+
+    public void setWorldRenderPhase(boolean active) {
+        this.worldRenderPhase = active;
+    }
+
     public void setDepthFunc(int glDepthFunc) {
         this.stateDepthCompareOp = switch (glDepthFunc) {
             case 512 /* GL_NEVER */    -> 0;
@@ -151,6 +161,9 @@ public final class VulkanDrawBridge {
     }
 
     public synchronized void recordClearMask(int glMask) {
+        if (worldRenderPhase) {
+            return;
+        }
         if ((glMask & 0x0100 /* GL_DEPTH_BUFFER_BIT */) != 0 && !recordedBatches.isEmpty()) {
             recordedBatches.add(new DrawBatch(0, 0, 0, null, null, 0, 0, 0, 0f, true, false));
         }
@@ -198,7 +211,7 @@ public final class VulkanDrawBridge {
         }
 
         int stateKey = VulkanGraphicsPipeline.makeStateKey(
-                blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp
+                blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp, statePolygonOffset
         );
         recordedBatches.add(new DrawBatch(
                 firstIndex, indexCount, 0, mvpFloats, colorMod, effectiveTexId,
@@ -771,6 +784,8 @@ public final class VulkanDrawBridge {
                 stateBlendEnabled = true;
                 stateDepthTest = false;
                 stateDepthWrite = false;
+                statePolygonOffset = false;
+                worldRenderPhase = false;
                 net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
             }
         }
@@ -817,7 +832,8 @@ public final class VulkanDrawBridge {
         currentVertexOffset += 4;
         currentIndexOffset += 6;
 
-        int compKey = VulkanGraphicsPipeline.makeStateKey(blendMode, false, false, 7);
+        boolean writeRtDepth = (shaderMode == 3);
+        int compKey = VulkanGraphicsPipeline.makeStateKey(blendMode, writeRtDepth, writeRtDepth, 7, false);
         MemorySegment compPipe = pipe.getOrCreatePipeline(compKey);
         VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, compPipe.address());
 

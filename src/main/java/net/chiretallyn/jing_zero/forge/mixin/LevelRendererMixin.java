@@ -106,6 +106,7 @@ public abstract class LevelRendererMixin {
 
             net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
             if (ctx.isInitialized()) {
+                net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setWorldRenderPhase(true);
                 net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
                 if (tlas != null) {
                     tlas.clearInstances();
@@ -369,6 +370,7 @@ public abstract class LevelRendererMixin {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());
         } finally {
+            net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setWorldRenderPhase(false);
             net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().setWorldRecording(false);
         }
     }

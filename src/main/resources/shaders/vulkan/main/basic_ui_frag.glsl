@@ -14,6 +14,7 @@ layout(location = 0) in vec4 fragColor;
 layout(location = 1) in vec2 fragUV;
 
 layout(set = 0, binding = 0) uniform sampler2D uTexture;
+layout (set = 0, binding = 1) uniform sampler2D uDepthTexture;
 
 layout(push_constant) uniform PushConstants {
     mat4 mvp;
@@ -194,6 +195,7 @@ vec3 tonemapHdrToAces(vec3 hdr) {
 }
 
 void main() {
+    gl_FragDepth = gl_FragCoord.z;
     vec4 texColor = vec4(1.0);
     if (push.hasTexture != 0) {
         texColor = texture(uTexture, fragUV);
@@ -335,6 +337,8 @@ void main() {
         vec3 srgbLow  = aces * 12.92;
         vec3 srgbHigh = 1.055 * pow(max(aces, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
         vec3 srgb     = clamp(mix(srgbLow, srgbHigh, step(vec3(0.0031308), aces)), 0.0, 1.0);
+        float hwrtZ = textureLod(uDepthTexture, safeUv, 0.0).r;
+        gl_FragDepth = (isnan(hwrtZ) || isinf(hwrtZ)) ? 1.0 : clamp(hwrtZ, 0.0, 1.0);
         outColor = vec4(srgb, 1.0);
         return;
     }

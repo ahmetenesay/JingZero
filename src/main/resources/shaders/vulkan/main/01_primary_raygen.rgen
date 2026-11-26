@@ -355,6 +355,8 @@ void main() {
     float primaryRoughness    = 1.0;
     vec3  primaryWorldPos     = origin.xyz + normalize(unjitDir.xyz) * 512.0;
     float primaryEmissiveMask = 0.0;
+    bool recordedHwrtZ = false;
+    float hwrtDepthZ = 1.0;
 
     vec3 radianceAccum = vec3(0.0);
     vec3 throughput    = vec3(1.0);
@@ -491,6 +493,14 @@ void main() {
                     primaryRoughness    = (prd.hitKind == 2u) ? min(prd.roughness, 0.04) : prd.roughness;
                     primaryWorldPos     = prd.worldPos;
                     primaryEmissiveMask = prd.emissiveMask;
+                }
+            }
+
+            if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u) {
+                recordedHwrtZ = true;
+                vec4 clipZ = camera.currViewProj * vec4(prd.worldPos, 1.0);
+                if (abs(clipZ.w) > 1e-5) {
+                    hwrtDepthZ = clamp((clipZ.z / clipZ.w) * 0.5 + 0.5, 0.0, 1.0);
                 }
             }
 
@@ -1062,6 +1072,7 @@ void main() {
 
     imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + primaryEmissiveMask * 8.0));
     imageStore(imgNormalDepth, pixel, vec4(primaryNormal, primaryHitT));
+    imageStore(imgHwrtDepth, pixel, vec4(hwrtDepthZ, 0.0, 0.0, 0.0));
     imageStore(imgMotionVector, pixel, vec4(motion, 0.0, 0.0));
     // Encode albedo perceptually (sqrt) in R8G8B8A8_UNORM so dark block textures keep 10x shadow precision
     imageStore(imgAlbedoRoughness, pixel, vec4(sqrt(clamp(primaryAlbedo, vec3(0.0), vec3(1.0))), primaryRoughness));

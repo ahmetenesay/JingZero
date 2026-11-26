@@ -53,6 +53,7 @@ public final class VulkanTextureManager {
     private MemorySegment descriptorSetLayout = MemorySegment.NULL;
     private MemorySegment descriptorPool = MemorySegment.NULL;
     private MemorySegment defaultSampler = MemorySegment.NULL;
+    private MemorySegment depthNearestSampler = MemorySegment.NULL;
     private volatile int samplerFilterMode = 2;   // 0=Nearest, 1=Bilinear, 2=Trilinear
     private volatile int samplerAnisotropy = 16;  // 1..16
     private volatile float samplerMipLodBias = 0.0f;
@@ -120,20 +121,28 @@ public final class VulkanTextureManager {
             this.transferCommandBuffer = MemorySegment.ofAddress(pCmdBuf.get(ValueLayout.JAVA_LONG, 0));
             this.transferFence = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().createFence(false);
 
-            // 2. Create Descriptor Set Layout (Set 0, Binding 0: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-            MemorySegment binding = VkDescriptorSetLayoutBinding.allocate(arena);
-            VkDescriptorSetLayoutBinding.binding(binding, 0);
-            VkDescriptorSetLayoutBinding.descriptorType(binding, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-            VkDescriptorSetLayoutBinding.descriptorCount(binding, 1);
-            VkDescriptorSetLayoutBinding.stageFlags(binding, 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */);
-            VkDescriptorSetLayoutBinding.pImmutableSamplers(binding, MemorySegment.NULL);
+            // 2. Create Descriptor Set Layout (Set 0, Binding 0: uTexture, Binding 1: uDepthTexture for HWRT Z-Buffer)
+            MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(2, arena);
+            MemorySegment b0 = VkDescriptorSetLayoutBinding.asSlice(bindings, 0);
+            VkDescriptorSetLayoutBinding.binding(b0, 0);
+            VkDescriptorSetLayoutBinding.descriptorType(b0, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+            VkDescriptorSetLayoutBinding.descriptorCount(b0, 1);
+            VkDescriptorSetLayoutBinding.stageFlags(b0, 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */);
+            VkDescriptorSetLayoutBinding.pImmutableSamplers(b0, MemorySegment.NULL);
+
+            MemorySegment b1 = VkDescriptorSetLayoutBinding.asSlice(bindings, 1);
+            VkDescriptorSetLayoutBinding.binding(b1, 1);
+            VkDescriptorSetLayoutBinding.descriptorType(b1, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+            VkDescriptorSetLayoutBinding.descriptorCount(b1, 1);
+            VkDescriptorSetLayoutBinding.stageFlags(b1, 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */);
+            VkDescriptorSetLayoutBinding.pImmutableSamplers(b1, MemorySegment.NULL);
 
             MemorySegment layoutInfo = VkDescriptorSetLayoutCreateInfo.allocate(arena);
             VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
             VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
             VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
-            VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 1);
-            VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, binding);
+            VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 2);
+            VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
 
             MemorySegment pLayout = arena.allocate(Vulkan.C_POINTER);
             res = Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
@@ -142,10 +151,10 @@ public final class VulkanTextureManager {
             }
             this.descriptorSetLayout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
 
-            // 3. Create Descriptor Pool (Capable of 4096 textures)
+            // 3. Create Descriptor Pool (Capable of 4096 textures x 2 bindings = 8192 descriptors)
             MemorySegment poolSize = VkDescriptorPoolSize.allocate(arena);
             VkDescriptorPoolSize.type(poolSize, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-            VkDescriptorPoolSize.descriptorCount(poolSize, 4096);
+            VkDescriptorPoolSize.descriptorCount(poolSize, 8192);
 
             MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
             VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
@@ -163,7 +172,9 @@ public final class VulkanTextureManager {
             this.descriptorPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
 
             // 4. Create Default Sampler (crisp pixel magFilter + user-configured min/mip & hardware Anisotropy)
+            //    and Nearest/Clamp Depth Sampler (prevents edge halos when sampling HWRT R32F Z-Buffer)
             this.defaultSampler = createDefaultSamplerSegment(arena, vkAlloc, samplerFilterMode, samplerAnisotropy, samplerMipLodBias);
+            this.depthNearestSampler = createDepthNearestSamplerSegment(arena, vkAlloc);
 
             // 5. Allocate Staging Buffer
             allocateStagingBuffer(stagingCapacity);
@@ -637,23 +648,42 @@ public final class VulkanTextureManager {
         if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkAllocateDescriptorSets failed: " + res);
         MemorySegment descriptorSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
 
-        // 5. Write Descriptor Set (Combined Image Sampler)
-        MemorySegment imgDesc = VkDescriptorImageInfo.allocate(arena);
-        VkDescriptorImageInfo.sampler(imgDesc, defaultSampler);
-        VkDescriptorImageInfo.imageView(imgDesc, imageView);
-        VkDescriptorImageInfo.imageLayout(imgDesc, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+        // 5. Write Descriptor Set (Binding 0: Texture, Binding 1: Default/Dummy 1.0 Depth)
+        MemorySegment imgDesc = VkDescriptorImageInfo.allocateArray(2, arena);
+        MemorySegment i0 = VkDescriptorImageInfo.asSlice(imgDesc, 0);
+        VkDescriptorImageInfo.sampler(i0, defaultSampler);
+        VkDescriptorImageInfo.imageView(i0, imageView);
+        VkDescriptorImageInfo.imageLayout(i0, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
 
-        MemorySegment write = VkWriteDescriptorSet.allocate(arena);
-        VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-        VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
-        VkWriteDescriptorSet.dstSet(write, descriptorSet);
-        VkWriteDescriptorSet.dstBinding(write, 0);
-        VkWriteDescriptorSet.dstArrayElement(write, 0);
-        VkWriteDescriptorSet.descriptorCount(write, 1);
-        VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-        VkWriteDescriptorSet.pImageInfo(write, imgDesc);
+        MemorySegment dummyDepthView = (defaultWhiteTexture != null && !defaultWhiteTexture.imageView().equals(MemorySegment.NULL))
+                ? defaultWhiteTexture.imageView() : imageView;
+        MemorySegment i1 = VkDescriptorImageInfo.asSlice(imgDesc, 1);
+        VkDescriptorImageInfo.sampler(i1, !depthNearestSampler.equals(MemorySegment.NULL) ? depthNearestSampler : defaultSampler);
+        VkDescriptorImageInfo.imageView(i1, dummyDepthView);
+        VkDescriptorImageInfo.imageLayout(i1, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
 
-        Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+        MemorySegment writes = VkWriteDescriptorSet.allocateArray(2, arena);
+        MemorySegment w0 = VkWriteDescriptorSet.asSlice(writes, 0);
+        VkWriteDescriptorSet.sType(w0, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(w0, MemorySegment.NULL);
+        VkWriteDescriptorSet.dstSet(w0, descriptorSet);
+        VkWriteDescriptorSet.dstBinding(w0, 0);
+        VkWriteDescriptorSet.dstArrayElement(w0, 0);
+        VkWriteDescriptorSet.descriptorCount(w0, 1);
+        VkWriteDescriptorSet.descriptorType(w0, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+        VkWriteDescriptorSet.pImageInfo(w0, i0);
+
+        MemorySegment w1 = VkWriteDescriptorSet.asSlice(writes, 1);
+        VkWriteDescriptorSet.sType(w1, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(w1, MemorySegment.NULL);
+        VkWriteDescriptorSet.dstSet(w1, descriptorSet);
+        VkWriteDescriptorSet.dstBinding(w1, 1);
+        VkWriteDescriptorSet.dstArrayElement(w1, 0);
+        VkWriteDescriptorSet.descriptorCount(w1, 1);
+        VkWriteDescriptorSet.descriptorType(w1, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+        VkWriteDescriptorSet.pImageInfo(w1, i1);
+
+        Vulkan.vkUpdateDescriptorSets(device, 2, writes, 0, MemorySegment.NULL);
         VulkanPbrMaterialManager.getInstance().updateBindlessTexture(id, imageView, defaultSampler);
 
         return new TextureEntry(id, width, height, image, memory, imageView, descriptorSet);
@@ -711,7 +741,11 @@ public final class VulkanTextureManager {
         if (existing != null && !existing.equals(MemorySegment.NULL)) {
             return texId;
         }
-        MemorySegment created = bindExternalImageDescriptor(MemorySegment.NULL, imageView, sampler);
+        MemorySegment created = bindExternalImageDescriptor(
+                MemorySegment.NULL,
+                imageView,
+                sampler,
+                (defaultWhiteTexture != null) ? defaultWhiteTexture.imageView() : MemorySegment.NULL);
         if (created != null && !created.equals(MemorySegment.NULL)) {
             ktx2SliceDescriptorSets.put(texId, created);
             return texId;
@@ -720,7 +754,15 @@ public final class VulkanTextureManager {
     }
 
     public synchronized void bindRtCompositeView(MemorySegment imageView, MemorySegment sampler) {
-        MemorySegment updated = bindExternalImageDescriptor(rtCompositeDescriptorSet, imageView, sampler);
+        bindRtCompositeView(imageView, sampler,
+                (defaultWhiteTexture != null) ? defaultWhiteTexture.imageView() : MemorySegment.NULL);
+    }
+
+    public synchronized void bindRtCompositeView(MemorySegment imageView, MemorySegment sampler, MemorySegment depthImageView) {
+        MemorySegment depthView = (depthImageView != null && !depthImageView.equals(MemorySegment.NULL))
+                ? depthImageView
+                : ((defaultWhiteTexture != null) ? defaultWhiteTexture.imageView() : MemorySegment.NULL);
+        MemorySegment updated = bindExternalImageDescriptor(rtCompositeDescriptorSet, imageView, sampler, depthView);
         if (!updated.equals(MemorySegment.NULL)) {
             rtCompositeDescriptorSet = updated;
         }
@@ -730,7 +772,8 @@ public final class VulkanTextureManager {
      * Binds the custom 2K BC6H single Full Moon {@code VkImageView} so 2D sky draws sample {@code moon.ktx2}.
      */
     public synchronized void bindMoonCustomView(MemorySegment imageView, MemorySegment sampler) {
-        MemorySegment updated = bindExternalImageDescriptor(moonCustomDescriptorSet, imageView, sampler);
+        MemorySegment fallbackDepth = (defaultWhiteTexture != null) ? defaultWhiteTexture.imageView() : MemorySegment.NULL;
+        MemorySegment updated = bindExternalImageDescriptor(moonCustomDescriptorSet, imageView, sampler, fallbackDepth);
         if (!updated.equals(MemorySegment.NULL)) {
             moonCustomDescriptorSet = updated;
         }
@@ -855,7 +898,37 @@ public final class VulkanTextureManager {
         return MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
     }
 
-    private MemorySegment bindExternalImageDescriptor(MemorySegment existingSet, MemorySegment imageView, MemorySegment sampler) {
+    private MemorySegment createDepthNearestSamplerSegment(Arena arena, MemorySegment vkAlloc) {
+        MemorySegment samplerInfo = VkSamplerCreateInfo.allocate(arena);
+        VkSamplerCreateInfo.sType(samplerInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
+        VkSamplerCreateInfo.pNext(samplerInfo, MemorySegment.NULL);
+        VkSamplerCreateInfo.flags(samplerInfo, 0);
+        VkSamplerCreateInfo.magFilter(samplerInfo, 0 /* VK_FILTER_NEAREST */);
+        VkSamplerCreateInfo.minFilter(samplerInfo, 0 /* VK_FILTER_NEAREST */);
+        VkSamplerCreateInfo.mipmapMode(samplerInfo, 0 /* VK_SAMPLER_MIPMAP_MODE_NEAREST */);
+        VkSamplerCreateInfo.addressModeU(samplerInfo, 2 /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.addressModeV(samplerInfo, 2 /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.addressModeW(samplerInfo, 2 /* VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.mipLodBias(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.anisotropyEnable(samplerInfo, 0);
+        VkSamplerCreateInfo.maxAnisotropy(samplerInfo, 1.0f);
+        VkSamplerCreateInfo.compareEnable(samplerInfo, 0);
+        VkSamplerCreateInfo.compareOp(samplerInfo, 0 /* VK_COMPARE_OP_NEVER */);
+        VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.maxLod(samplerInfo, 0.0f);
+        VkSamplerCreateInfo.borderColor(samplerInfo, 2 /* VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE */);
+        VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
+
+        MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);
+        int res = Vulkan.vkCreateSampler(device, samplerInfo, vkAlloc, pSampler);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("Failed to create depth nearest sampler: " + res);
+        }
+        return MemorySegment.ofAddress(pSampler.get(ValueLayout.JAVA_LONG, 0));
+    }
+
+    private MemorySegment bindExternalImageDescriptor(
+            MemorySegment existingSet, MemorySegment imageView, MemorySegment sampler, MemorySegment depthView) {
         if (!initialized || device.equals(MemorySegment.NULL) || imageView == null || imageView.equals(MemorySegment.NULL)) {
             return MemorySegment.NULL;
         }
@@ -876,23 +949,34 @@ public final class VulkanTextureManager {
                 }
                 targetSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
             }
-            MemorySegment imgInfo = VkDescriptorImageInfo.allocate(arena);
-            VkDescriptorImageInfo.sampler(imgInfo, (sampler != null && !sampler.equals(MemorySegment.NULL)) ? sampler : defaultSampler);
-            VkDescriptorImageInfo.imageView(imgInfo, imageView);
-            VkDescriptorImageInfo.imageLayout(imgInfo, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+            MemorySegment effectiveDepth = (depthView != null && !depthView.equals(MemorySegment.NULL))
+                    ? depthView : imageView;
+            MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(2, arena);
+            MemorySegment i0 = VkDescriptorImageInfo.asSlice(imgInfos, 0);
+            VkDescriptorImageInfo.sampler(i0, (sampler != null && !sampler.equals(MemorySegment.NULL)) ? sampler : defaultSampler);
+            VkDescriptorImageInfo.imageView(i0, imageView);
+            VkDescriptorImageInfo.imageLayout(i0, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
 
-            MemorySegment write = VkWriteDescriptorSet.allocate(arena);
-            VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-            VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.dstSet(write, targetSet);
-            VkWriteDescriptorSet.dstBinding(write, 0);
-            VkWriteDescriptorSet.dstArrayElement(write, 0);
-            VkWriteDescriptorSet.descriptorCount(write, 1);
-            VkWriteDescriptorSet.descriptorType(write, 1 /* VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER */);
-            VkWriteDescriptorSet.pImageInfo(write, imgInfo);
-            VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
-            Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+            MemorySegment i1 = VkDescriptorImageInfo.asSlice(imgInfos, 1);
+            VkDescriptorImageInfo.sampler(i1, !depthNearestSampler.equals(MemorySegment.NULL) ? depthNearestSampler : defaultSampler);
+            VkDescriptorImageInfo.imageView(i1, effectiveDepth);
+            VkDescriptorImageInfo.imageLayout(i1, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(2, arena);
+            for (int b = 0; b < 2; b++) {
+                MemorySegment w = VkWriteDescriptorSet.asSlice(writes, b);
+                VkWriteDescriptorSet.sType(w, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(w, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(w, targetSet);
+                VkWriteDescriptorSet.dstBinding(w, b);
+                VkWriteDescriptorSet.dstArrayElement(w, 0);
+                VkWriteDescriptorSet.descriptorCount(w, 1);
+                VkWriteDescriptorSet.descriptorType(w, 1 /* VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER */);
+                VkWriteDescriptorSet.pImageInfo(w, b == 0 ? i0 : i1);
+                VkWriteDescriptorSet.pBufferInfo(w, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
+            }
+            Vulkan.vkUpdateDescriptorSets(device, 2, writes, 0, MemorySegment.NULL);
             return targetSet;
         }
     }
@@ -1034,6 +1118,10 @@ public final class VulkanTextureManager {
             if (!defaultSampler.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroySampler(device, defaultSampler, vkAlloc);
                 defaultSampler = MemorySegment.NULL;
+            }
+            if (!depthNearestSampler.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroySampler(device, depthNearestSampler, vkAlloc);
+                depthNearestSampler = MemorySegment.NULL;
             }
             if (!descriptorPool.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc);

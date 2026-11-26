@@ -1112,7 +1112,9 @@ void main() {
         vec3 endKeyDir = findEndNebulaKeyLight(endKeyCol);
         if (dot(shadingN, endKeyDir) > 0.0) {
             uint sSoft = getShadowSoftness();
-            float endPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.025 : 0.010);
+            float endPenumbra = isEndBlackHoleEnabled()
+            ? clamp(0.024 + 0.034 * getEndBlackHoleSize(), 0.024, 0.090)
+            : ((sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.025 : 0.010));
             vec3 endShadowDir = (prd.bounceIndex == 0u && endPenumbra > 0.0)
             ? jitterConeDirection(endKeyDir, endPenumbra, rchitRand(seed), rchitRand(seed))
             : endKeyDir;
@@ -1123,7 +1125,10 @@ void main() {
             }
             savedSunVis = endVis * mat.pomShadow;
             if (savedSunVis > 0.01) {
-                vec3 cosmicKey = endKeyCol * endTint * 2.15;
+                float bhKeyScale = isEndBlackHoleEnabled()
+                ? mix(2.60, 4.45, clamp((getEndBlackHoleSize() - 0.35) / 2.15, 0.0, 1.0))
+                : 2.15;
+                vec3 cosmicKey = endKeyCol * endTint * bhKeyScale;
                 vec3 pbrEnd = mat.isWater
                 ? evaluateWaterDirectBRDF(shadingN, V, endKeyDir, mat.roughness, mat.waterTint)
                 : (isGlass
@@ -1202,12 +1207,15 @@ void main() {
     //   - The End:   strictly driven by scanned skyboxEndSampler cosmic purple galaxies & nebulae (zero Overworld ambient boost!)
     //   - The Nether: dim volcanic cavern ambient
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
-    // In The End: drop ambient floor in shadowed regions so deep navy-indigo void carves dramatic relief
-    // against directional galaxy/nebula key light & specular reflections (no flat purple wash).
-    float skyVisTerm = endDim ? mix(0.28, 0.52, skyLightNorm) : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
+    // In The End: accretion disk & nebula sky bathe exposed island faces strongly while overhangs carve deep indigo contrast
+    bool bhActive = endDim && isEndBlackHoleEnabled();
+    float endOpenVis = max(skyLightNorm, savedSunVis * 0.85);
+    float skyVisTerm = endDim
+    ? (bhActive ? mix(0.58, 0.96, endOpenVis) : mix(0.32, 0.62, skyLightNorm))
+    : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
     float envAmbient = endDim ? 1.0 : (netherDim ? 0.65 : max(0.45, camera.skyHorizon.w));
     float iblScale = endDim
-    ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.58 : 0.85)
+    ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? (bhActive ? 0.92 : 0.62) : (bhActive ? 1.08 : 0.85))
     : ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92));
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
@@ -1230,7 +1238,7 @@ void main() {
         vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
         * envAmbient * iblScale * skyVisTerm;
 
-        if (!endDim && isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && skyLightNorm > 0.02) {
+        if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && (endDim || skyLightNorm > 0.02)) {
             vec3  iblDir;
             vec3  iblSkyRad;
             float iblPdf;
@@ -1244,13 +1252,14 @@ void main() {
                     vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
                     vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
                     float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
-                    if (maxS > 5.0) {
-                        rawSample *= (5.0 / maxS);
+                    if (maxS > 6.5) {
+                        rawSample *= (6.5 / maxS);
                     }
-                    rtSkyIbl = rawSample * mat.ao * max(0.45, camera.skyHorizon.w) * 0.42;
+                    float rtEnvFactor = endDim ? skyVisTerm : max(0.45, camera.skyHorizon.w);
+                    rtSkyIbl = rawSample * mat.ao * rtEnvFactor * (endDim ? 0.58 : 0.42);
                 }
             }
-            iblLight = rtSkyIbl * 0.45 + baseIbl * 0.55;
+            iblLight = endDim ? (rtSkyIbl * 0.42 + baseIbl * 0.78) : (rtSkyIbl * 0.45 + baseIbl * 0.55);
         } else {
             iblLight = baseIbl;
         }

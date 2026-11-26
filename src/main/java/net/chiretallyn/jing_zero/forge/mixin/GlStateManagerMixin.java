@@ -749,14 +749,18 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _enablePolygonOffset() {}
+    public static void _enablePolygonOffset() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setPolygonOffsetEnabled(true);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _disablePolygonOffset() {}
+    public static void _disablePolygonOffset() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setPolygonOffsetEnabled(false);
+    }
 
     /**
      * @author
