@@ -2,6 +2,7 @@
     "required": false,
     "minVersion": "0.8",
     "package": "net.chiretallyn.jing_zero.forge.mixin",
+  "plugin": "net.chiretallyn.jing_zero.forge.mixin.JingZeroMixinPlugin",
     "compatibilityLevel": "JAVA_17",
     "refmap": "jing_zero.refmap.json",
     "mixins": [
@@ -19,7 +20,6 @@
         "PlayerHarvestMixin",
         "AnvilMenuMixin",
         "AnvilBlockMixin",
-        "ExplosionPhysicsMixin",
         "LivingEntityPhysicsMixin",
         "ItemMixin",
         "ItemStackMixin",

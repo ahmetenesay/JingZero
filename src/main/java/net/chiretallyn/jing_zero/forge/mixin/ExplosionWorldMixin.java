@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import com.google.common.collect.Sets;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import net.chiretallyn.jing_zero.world.math.MklWorldMath;
 import net.chiretallyn.jing_zero.world.parallel.TbbWorldEngine;
@@ -26,16 +27,18 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraftforge.event.ForgeEventFactory;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Unites all 3 native libraries for Minecraft {@link Explosion}s:
@@ -43,7 +46,8 @@ import java.util.Optional;
  *   <li><b>Intel Embree 4:</b> 8/16-wide SIMD packet raycasting in {@link Explosion#getSeenPercent}.</li>
  *   <li><b>Intel oneTBB:</b> Parallel 1,352-ray block destruction march across pre-fetched read-only chunks.</li>
  *   <li><b>Intel oneMKL:</b> Pre-normalized 1,352 unit blast rays + vectorized entity blast damage and
- *       center-of-mass impulse computation (preserving {@link ExplosionPhysicsMixin}'s realistic downward impulse).</li>
+ *       center-of-mass impulse computation (eliminating artificial upward eye-level bias in both parallel
+ *       and fallback paths without any {@code @Redirect}).</li>
  * </ul>
  */
 @Mixin(value = Explosion.class, remap = false)
@@ -73,9 +77,16 @@ public abstract class ExplosionWorldMixin {
         }
     }
 
-    @Inject(method = {"explode", "m_46061_"}, at = @At("HEAD"), cancellable = true)
-    private void onExplode(CallbackInfo ci) {
-        if (this.level == null || this.radius <= 0.0F) return;
+    /**
+     * @author JingZero
+     * @reason Rewrite explosion block traversal + entity impulse calculation cleanly with oneTBB/oneMKL/Embree and center-of-mass impulse
+     */
+    @Overwrite(aliases = {"m_46061_", "explode"})
+    public void explode() {
+        if (this.level == null || this.radius <= 0.0F) {
+            this.jingZero$vanillaExplodeFallback();
+            return;
+        }
 
         // Pre-fetch all chunks in the maximum blast reach on the calling thread for 100% thread-safe TBB reads
         int maxReach = (int) Math.ceil(this.radius * 1.3F / 0.225F * 0.3F) + 2;
@@ -86,15 +97,19 @@ public abstract class ExplosionWorldMixin {
         int spanX = maxCX - minCX + 1;
         int spanZ = maxCZ - minCZ + 1;
 
-        // Guard extreme custom radius explosions -> fall back cleanly to vanilla loop
-        if (spanX > 16 || spanZ > 16) return;
+        // Guard extreme custom radius explosions -> fall back cleanly
+        if (spanX > 16 || spanZ > 16) {
+            this.jingZero$vanillaExplodeFallback();
+            return;
+        }
 
         ChunkAccess[] chunkGrid = new ChunkAccess[spanX * spanZ];
         for (int cz = minCZ; cz <= maxCZ; cz++) {
             for (int cx = minCX; cx <= maxCX; cx++) {
                 ChunkAccess c = this.level.getChunk(cx, cz, ChunkStatus.FULL, false);
                 if (c == null) {
-                    return; // Unloaded chunk border -> let vanilla handle chunk loading safely
+                    this.jingZero$vanillaExplodeFallback();
+                    return;
                 }
                 chunkGrid[(cz - minCZ) * spanX + (cx - minCX)] = c;
             }
@@ -169,7 +184,7 @@ public abstract class ExplosionWorldMixin {
                     if (dSq <= (double) f2 * (double) f2) {
                         active[activeCount] = ent;
                         ex[activeCount] = ent.getX();
-                        // Center-of-mass Y (matching ExplosionPhysicsMixin — no upward eye-level bias!)
+                        // Center-of-mass Y — no upward eye-level bias
                         ey[activeCount] = (ent instanceof PrimedTnt) ? ent.getY() : (ent.getY() + ent.getBbHeight() * 0.5D);
                         ez[activeCount] = ent.getZ();
                         seen[activeCount] = Explosion.getSeenPercent(expPos, ent);
@@ -219,7 +234,100 @@ public abstract class ExplosionWorldMixin {
                 }
             }
         }
+    }
 
-        ci.cancel();
+    @Unique
+    private void jingZero$vanillaExplodeFallback() {
+        Explosion self = (Explosion) (Object) this;
+        this.level.gameEvent(this.source, GameEvent.EXPLODE, new Vec3(this.x, this.y, this.z));
+        Set<BlockPos> set = Sets.newHashSet();
+        for (int j = 0; j < 16; ++j) {
+            for (int k = 0; k < 16; ++k) {
+                for (int l = 0; l < 16; ++l) {
+                    if (j == 0 || j == 15 || k == 0 || k == 15 || l == 0 || l == 15) {
+                        double d0 = (float) j / 15.0F * 2.0F - 1.0F;
+                        double d1 = (float) k / 15.0F * 2.0F - 1.0F;
+                        double d2 = (float) l / 15.0F * 2.0F - 1.0F;
+                        double d3 = Math.sqrt(d0 * d0 + d1 * d1 + d2 * d2);
+                        d0 /= d3;
+                        d1 /= d3;
+                        d2 /= d3;
+                        float f = this.radius * (0.7F + this.level.random.nextFloat() * 0.6F);
+                        double d4 = this.x;
+                        double d6 = this.y;
+                        double d8 = this.z;
+
+                        while (f > 0.0F) {
+                            BlockPos blockpos = BlockPos.containing(d4, d6, d8);
+                            BlockState blockstate = this.level.getBlockState(blockpos);
+                            FluidState fluidstate = this.level.getFluidState(blockpos);
+                            if (!this.level.isInWorldBounds(blockpos)) {
+                                break;
+                            }
+
+                            Optional<Float> optional = this.damageCalculator.getBlockExplosionResistance(
+                                    self, this.level, blockpos, blockstate, fluidstate);
+                            if (optional.isPresent()) {
+                                f -= (optional.get() + 0.3F) * 0.3F;
+                            }
+
+                            if (f > 0.0F && this.damageCalculator.shouldBlockExplode(self, this.level, blockpos, blockstate, f)) {
+                                set.add(blockpos);
+                            }
+
+                            d4 += d0 * (double) 0.3F;
+                            d6 += d1 * (double) 0.3F;
+                            d8 += d2 * (double) 0.3F;
+                            f -= 0.22500001F;
+                        }
+                    }
+                }
+            }
+        }
+
+        this.toBlow.addAll(set);
+        float f2 = this.radius * 2.0F;
+        int k1 = Mth.floor(this.x - (double) f2 - 1.0D);
+        int l1 = Mth.floor(this.x + (double) f2 + 1.0D);
+        int i2 = Mth.floor(this.y - (double) f2 - 1.0D);
+        int i1 = Mth.floor(this.y + (double) f2 + 1.0D);
+        int j2 = Mth.floor(this.z - (double) f2 - 1.0D);
+        int j1 = Mth.floor(this.z + (double) f2 + 1.0D);
+        List<Entity> list = this.level.getEntities(this.source, new AABB(k1, i2, j2, l1, i1, j1));
+        ForgeEventFactory.onExplosionDetonate(this.level, self, list, f2);
+        Vec3 vec3 = new Vec3(this.x, this.y, this.z);
+
+        for (int k2 = 0; k2 < list.size(); ++k2) {
+            Entity entity = list.get(k2);
+            if (!entity.ignoreExplosion()) {
+                double d12 = Math.sqrt(entity.distanceToSqr(vec3)) / (double) f2;
+                if (d12 <= 1.0D) {
+                    double d5 = entity.getX() - this.x;
+                    double d7 = (entity instanceof PrimedTnt ? entity.getY() : (entity.getY() + entity.getBbHeight() * 0.5D)) - this.y;
+                    double d9 = entity.getZ() - this.z;
+                    double d13 = Math.sqrt(d5 * d5 + d7 * d7 + d9 * d9);
+                    if (d13 != 0.0D) {
+                        d5 /= d13;
+                        d7 /= d13;
+                        d9 /= d13;
+                        double d14 = Explosion.getSeenPercent(vec3, entity);
+                        double d10 = (1.0D - d12) * d14;
+                        entity.hurt(this.getDamageSource(), (float) ((int) ((d10 * d10 + d10) / 2.0D * 7.0D * (double) f2 + 1.0D)));
+                        double d11 = d10;
+                        if (entity instanceof LivingEntity livingentity) {
+                            d11 = ProtectionEnchantment.getExplosionKnockbackAfterDampener(livingentity, d10);
+                        }
+
+                        Vec3 impulse = new Vec3(d5 * d11, d7 * d11, d9 * d11);
+                        entity.setDeltaMovement(entity.getDeltaMovement().add(impulse));
+                        if (entity instanceof Player player) {
+                            if (!player.isSpectator() && (!player.isCreative() || !player.getAbilities().flying)) {
+                                this.hitPlayers.put(player, impulse);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

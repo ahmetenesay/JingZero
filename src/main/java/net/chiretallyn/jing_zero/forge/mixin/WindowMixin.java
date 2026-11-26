@@ -6,13 +6,11 @@ import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.lwjgl.glfw.GLFW;
-import org.lwjgl.opengl.GL;
-import org.lwjgl.opengl.GLCapabilities;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = Window.class, remap = false)
@@ -26,34 +24,6 @@ public abstract class WindowMixin {
 
     private int lastWidth = 0;
     private int lastHeight = 0;
-
-    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwWindowHint(II)V"))
-    private void redirectGlfwWindowHint(int hint, int value) {
-        if (hint == GLFW.GLFW_CLIENT_API) {
-            LOGGER.info("[WindowMixin] Overriding GLFW_CLIENT_API ({}) -> GLFW_NO_API for 100% Pure Bare-Metal Vulkan Window!", value);
-            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
-            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
-            return;
-        }
-        if (hint == GLFW.GLFW_OPENGL_PROFILE || hint == GLFW.GLFW_OPENGL_FORWARD_COMPAT ||
-            hint == GLFW.GLFW_CONTEXT_VERSION_MAJOR || hint == GLFW.GLFW_CONTEXT_VERSION_MINOR ||
-            hint == GLFW.GLFW_CONTEXT_CREATION_API) {
-            // Suppress OpenGL context hints in pure Vulkan mode
-            return;
-        }
-        GLFW.glfwWindowHint(hint, value);
-    }
-
-    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwMakeContextCurrent(J)V"))
-    private void redirectMakeContextCurrent(long window) {
-        LOGGER.info("[WindowMixin] Bare-metal Vulkan active: Suppressed GLFW.glfwMakeContextCurrent(0x{})!", Long.toHexString(window));
-    }
-
-    @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Lorg/lwjgl/opengl/GL;createCapabilities()Lorg/lwjgl/opengl/GLCapabilities;"))
-    private GLCapabilities redirectCreateCapabilities() {
-        LOGGER.info("[WindowMixin] Bare-metal Vulkan active: Suppressed GL.createCapabilities()!");
-        return null;
-    }
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void onWindowInit(CallbackInfo ci) {
@@ -89,12 +59,15 @@ public abstract class WindowMixin {
         JZMemoryEngine.onFrameEnd();
     }
 
-    @Inject(method = "defaultErrorCallback", at = @At("HEAD"), cancellable = true)
-    private void onDefaultErrorCallback(int error, long description, CallbackInfo ci) {
+    /**
+     * @author JingZero
+     * @reason Route GLFW errors directly into NativeAPIEventHandler
+     */
+    @Overwrite(aliases = {"m_85382_", "defaultErrorCallback"})
+    public void defaultErrorCallback(int error, long description) {
         try {
             net.chiretallyn.jing_zero.NativeAPIEventHandler.handleGlfwError(error, description);
         } catch (Throwable ignored) {}
-        ci.cancel();
     }
 
     @Inject(method = "close", at = @At("HEAD"))
