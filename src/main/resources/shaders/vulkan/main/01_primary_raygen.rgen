@@ -24,7 +24,7 @@ float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
         samplePos,
         0.05,
         celDir,
-        180.0,
+        300.0,
         1
     );
     outTint = shadowPrd.shadowColorTint;
@@ -63,11 +63,12 @@ vec3 evaluateVolumetricCelestialShafts(
     bool useSun = true;
 
     if (endDim) {
-        // The End: direction & color come directly from the brightest galaxy/accretion core in skyboxEndSampler
+        // The End: direction from brightest galaxy/accretion core, strictly deep cosmic violet hue (zero milky white wash!)
         vec3 endKeyCol = vec3(0.0);
         celDir = findEndNebulaKeyLight(endKeyCol);
-        shaftBaseColor = endKeyCol * vec3(0.78, 0.44, 1.25) * 0.48;
-        hgAniso = 0.78;
+        float keyLum = clamp(dot(endKeyCol, LUMA_WEIGHTS), 0.30, 0.85);
+        shaftBaseColor = vec3(0.45, 0.14, 0.98) * keyLum * 0.34;
+        hgAniso = 0.84;
     } else {
         float sunElev = smoothstep(-0.04, 0.14, sunDirNorm.y);
         float sunPower = sunElev * clamp(camera.sunDirection.w, 0.0, 1.2);
@@ -85,7 +86,7 @@ vec3 evaluateVolumetricCelestialShafts(
         }
 
         celDir = useSun ? sunDirNorm : moonDir;
-        hgAniso = useSun ? 0.80 : 0.72;
+        hgAniso = useSun ? 0.82 : 0.76;
         twilight = exp(-pow((sunDirNorm.y - 0.03) / 0.16, 2.0));
         if (useSun) {
             vec3 noonCol = vec3(1.18, 1.08, 0.90);
@@ -96,23 +97,24 @@ vec3 evaluateVolumetricCelestialShafts(
         }
     }
 
-    // Physically-based Hillaire/Frostbite forward-scattering Mie phase (zero oversized circular sky fog cone!)
+    // Tight physically-based Mie forward-scattering cone so downward pit/cliff views never accumulate fake beams
     float cosTheta = dot(rayDir, celDir);
-    if (cosTheta <= 0.10) {
+    float minCos = endDim ? 0.38 : 0.24;
+    if (cosTheta <= minCos) {
         return vec3(0.0);
     }
     float phaseFwd = evaluateHenyeyGreensteinPhase(cosTheta, hgAniso);
-    float fwdWindow = smoothstep(0.10, 0.55, cosTheta);
-    float phaseGain = clamp(phaseFwd * 0.85, 0.0, 1.65) * fwdWindow;
+    float fwdWindow = pow(smoothstep(minCos, 0.90, cosTheta), 1.45);
+    float phaseGain = clamp(phaseFwd * 0.75, 0.0, 1.45) * fwdWindow;
     if (phaseGain <= 0.002) {
         return vec3(0.0);
     }
 
     bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
-    int effectiveSteps = clamp((volSteps + 1) / 2 + 1, 2, 5);
-    float maxMarchDist = isSkyRay ? (endDim ? 46.0 : 38.0) : min(hitT, endDim ? 54.0 : 44.0);
-    float minMarchDist = 1.5;
-    if (maxMarchDist <= minMarchDist + 0.25) {
+    int effectiveSteps = clamp(max(volSteps, 6), 6, 10);
+    float maxMarchDist = isSkyRay ? (endDim ? 58.0 : 48.0) : min(hitT, endDim ? 58.0 : 48.0);
+    float minMarchDist = endDim ? 4.5 : 3.0;
+    if (maxMarchDist <= minMarchDist + 0.5) {
         return vec3(0.0);
     }
 
@@ -122,15 +124,15 @@ vec3 evaluateVolumetricCelestialShafts(
     vec3  inScatter = vec3(0.0);
     float occludedAccum = 0.0;
 
-    float baseFog = max(camera.skyZenith.w * 0.95, 0.00075);
-    float mistBoost = useSun ? mix(1.0, 1.45, twilight) : 1.15;
-    float stableJit = 0.35 + 0.30 * jitter;
+    float baseFog = max(camera.skyZenith.w * 0.85, 0.00065);
+    float mistBoost = useSun ? mix(1.0, 1.40, twilight) : 1.10;
 
     for (int i = 0; i < effectiveSteps; ++i) {
-        float u0 = (float(i) + stableJit) / float(effectiveSteps);
+        float u0 = (float(i) + jitter) / float(effectiveSteps);
         float u1 = (float(i + 1)) / float(effectiveSteps);
-        float tSample = minMarchDist + span * (u0 * (0.45 + 0.55 * u0));
-        float tEnd = minMarchDist + span * (u1 * (0.45 + 0.55 * u1));
+        // Near-biased quadratic step placement catches overhangs & cliff lips without coarse slab leaks
+        float tSample = minMarchDist + span * (u0 * (0.35 + 0.65 * u0));
+        float tEnd = minMarchDist + span * (u1 * (0.35 + 0.65 * u1));
         float dt      = max(0.25, tEnd - prevT);
         prevT = tEnd;
 
@@ -140,12 +142,12 @@ vec3 evaluateVolumetricCelestialShafts(
         float mistDens;
         if (endDim) {
             float hAboveVoid = max(0.0, samplePos.y - 45.0);
-            airDens = 0.00055 * exp(-hAboveVoid / 85.0);
-            mistDens = 0.00045 * exp(-max(0.0, 65.0 - samplePos.y) / 22.0);
+            airDens = 0.00022 * exp(-hAboveVoid / 80.0);
+            mistDens = 0.00018 * exp(-max(0.0, 62.0 - samplePos.y) / 22.0);
         } else {
             float hAboveSea = max(0.0, samplePos.y - 62.0);
             airDens = baseFog * exp(-hAboveSea / 145.0);
-            mistDens = (0.0011 * mistBoost) * exp(-hAboveSea / 26.0);
+            mistDens = (0.00085 * mistBoost) * exp(-hAboveSea / 26.0);
         }
         float sigmaS = airDens + mistDens;
 
@@ -153,7 +155,7 @@ vec3 evaluateVolumetricCelestialShafts(
         float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
         occludedAccum += (1.0 - geomVis);
         if (geomVis > 0.005) {
-            float nearFade = smoothstep(1.5, 6.0, tSample);
+            float nearFade = smoothstep(endDim ? 6.5 : 4.0, endDim ? 20.0 : 14.0, tSample);
             vec3 stepLight = shaftBaseColor * shadowTint * (geomVis * phaseGain * nearFade);
             inScatter += transmittance * stepLight * (sigmaS * dt);
         }
@@ -164,12 +166,22 @@ vec3 evaluateVolumetricCelestialShafts(
         }
     }
 
-    // In The End: open starfield/nebula sky gets ZERO ambient halo (minSkyGate = 0.0);
-    // cosmic violet shafts ONLY appear where obsidian pillars/islands cast alternating crepuscular shadow/light fingers.
-    float contrastGate = isSkyRay ? smoothstep(endDim ? 0.08 : 0.0, 0.40, occludedAccum / float(effectiveSteps)) : 1.0;
-    float minSkyGate = endDim ? 0.0 : 0.18;
-    vec3 shafts = (inScatter * 0.78) / (vec3(1.0) + inScatter * 0.55);
-    return shafts * mix(minSkyGate, 1.0, contrastGate);
+    float occludedFrac = occludedAccum / float(effectiveSteps);
+    float contrastGate;
+    if (endDim) {
+        // In The End: zero open-sky smudge and zero foreground washout over dark shadowed walls/void pits;
+        // subtle violet shafts appear only where silhouette occlusion alternates across islands & pillars.
+        float distGate = isSkyRay ? 1.0 : smoothstep(10.0, 28.0, maxMarchDist);
+        contrastGate = smoothstep(0.08, 0.40, occludedFrac) * distGate;
+    } else if (isSkyRay) {
+        contrastGate = mix(0.14, 1.0, smoothstep(0.0, 0.35, occludedFrac));
+    } else {
+        // Prevent open outside air from washing out shadowed cave interiors near the player
+        float caveGate = mix(smoothstep(0.02, 0.30, primarySkyLight), 1.0, smoothstep(14.0, 34.0, maxMarchDist));
+        contrastGate = caveGate;
+    }
+    vec3 shafts = (inScatter * 0.65) / (vec3(1.0) + inScatter * 0.55);
+    return shafts * contrastGate;
 }
 
 // =============================================================================
@@ -723,21 +735,24 @@ void main() {
                 sThroughput /= survivalProb;
             }
 
-            // Exact Materialize / Unity Standard PBS Fresnel split (dielectric F0=0.04, metallic F0=albedo)
+            // Exact Materialize / Unity BRDF1_Unity_PBS Fresnel split (dielectric F0=0.04, metallic F0=albedo)
             float NdotV_surf = max(0.08, dot(V, shadingN));
-            float surfSmooth = clamp(1.0 - prd.roughness, 0.0, 1.0);
+            float surfPercepRough = clamp(prd.roughness, 0.045, 1.0);
+            float surfSmooth = 1.0 - surfPercepRough;
+            float oneMinusRefl = 0.96 * (1.0 - clamp(prd.metallic, 0.0, 1.0));
             vec3  F0         = mix(vec3(0.04), prd.albedo, prd.metallic);
-            vec3  F_max_nv   = mix(max(vec3(surfSmooth), F0), vec3(1.0), prd.metallic);
-            vec3  F_nv       = F0 + (F_max_nv - F0) * pow(1.0 - NdotV_surf, 5.0);
+            float grazingIbl = clamp(surfSmooth + (1.0 - oneMinusRefl), 0.0, 1.0);
+            vec3  F_nv       = mix(F0, vec3(grazingIbl), pow(1.0 - NdotV_surf, 5.0));
             float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
 
+            float rtSpecW = computeRtSpecBlend(surfPercepRough, prd.metallic);
             bool tracedPrimaryDeterministicSpec = false;
-            // Deterministic GGX VNDF reflection ray on glossy/metallic primary hits (live toggleable via CameraUBO!)
-            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && (surfSmooth > 0.08 || prd.metallic > 0.05)) {
+            // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
+            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.005) {
                 vec3  savedHitPos     = prd.worldPos;
                 vec3  savedAlbedo     = prd.albedo;
-                float savedRough      = clamp(prd.roughness, 0.045, 1.0);
-                float savedSmooth     = clamp(1.0 - savedRough, 0.0, 1.0);
+                float savedRough      = surfPercepRough;
+                float savedSmooth     = surfSmooth;
                 float savedMetal      = clamp(prd.metallic, 0.0, 1.0);
                 float savedAo         = prd.ao;
                 float savedBlockLight = prd.blockLight;
@@ -762,12 +777,13 @@ void main() {
                     float VdotH      = clamp(dot(V, H), 0.0, 1.0);
                     float NdotL_spec = max(0.05, dot(shadingN, specDir));
                     vec3  specF0     = mix(vec3(0.04), savedAlbedo, savedMetal);
-                    vec3  specFMax   = mix(max(vec3(savedSmooth), specF0), vec3(1.0), savedMetal);
-                    vec3  F_vh       = specF0 + (specFMax - specF0) * pow(1.0 - VdotH, 5.0);
+                    float specGrazing = clamp(savedSmooth + (1.0 - 0.96 * (1.0 - savedMetal)), 0.0, 1.0);
+                    vec3  F_vh       = mix(specF0, vec3(specGrazing), pow(1.0 - VdotH, 5.0));
                     float alpha      = savedRough * savedRough;
                     float a2         = alpha * alpha;
+                    float surfRed    = 1.0 / (a2 + 1.0);
                     float g1L        = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
-                    vec3  specWeight = F_vh * g1L * mix(0.68, 1.0, savedAo);
+                    vec3  specWeight = F_vh * g1L * surfRed * savedAo * rtSpecW;
 
                     bool  foundEmitFace   = false;
                     vec3  foundEmitCenter = vec3(0.0);
@@ -902,9 +918,9 @@ void main() {
                 }
             }
 
-            // Fresnel specular vs diffuse branch probability driven by Materialize PBR Fresnel
-            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.02) && (surfSmooth > 0.08 || prd.metallic > 0.05);
-            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.02, 0.95) : 0.0;
+            // Fresnel specular vs diffuse GI bounce split matching Materialize BRDF1_Unity_PBS
+            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.02) && (surfSmooth > 0.25 || prd.metallic > 0.15);
+            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.02, 0.92) : 0.0;
 
             float uBranch;
             float u1;
@@ -930,11 +946,12 @@ void main() {
                 vec3 H = normalize(V + nextDir);
                 float VdotH = clamp(dot(V, H), 0.0, 1.0);
                 float NdotL_spec = max(0.05, dot(shadingN, nextDir));
-                vec3 F_vh = F0 + (F_max_nv - F0) * pow(1.0 - VdotH, 5.0);
+                vec3 F_vh = mix(F0, vec3(grazingIbl), pow(1.0 - VdotH, 5.0));
                 float alpha = effRough * effRough;
                 float a2 = alpha * alpha;
+                float surfRed = 1.0 / (a2 + 1.0);
                 float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
-                sThroughput *= (F_vh * g1L) / specChance;
+                sThroughput *= (F_vh * g1L * surfRed) / specChance;
                 sOrigin = prd.worldPos + geomN * 0.010;
             } else {
                 vec3 kD = allowStochasticSpec ? ((1.0 - F_nv) / max(1e-3, 1.0 - specChance)) : (1.0 - F_nv);

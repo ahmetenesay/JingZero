@@ -426,7 +426,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     return pomUV;
 }
 
-void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, vec2 dUVdy,
+void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, vec2 dUVdy, bool isEntityPart,
                                    out vec3 outAlbedo, out float outAlpha, out vec3 outTangentNormal,
                                    out float outAo, out float outEdge,
                                    out float outHeight, out float outRoughness, out float outMetalness) {
@@ -469,12 +469,26 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
                       (l02 - mean) * (l02 - mean) + (l12 - mean) * (l12 - mean) + (l22 - mean) * (l22 - mean)) * 0.125;
 
     float centerLum = dot(outAlbedo, LUMA_WEIGHTS);
+    float maxC = max(outAlbedo.r, max(outAlbedo.g, outAlbedo.b));
+    float minC = min(outAlbedo.r, min(outAlbedo.g, outAlbedo.b));
+    float chromaSat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float edgeMag = sqrt(dX * dX + dY * dY);
     outHeight    = clamp(centerLum, 0.0, 1.0);
-    // Natural matte terrain roughness (0.68..0.96) avoids plastic white specular noise on grass, leaves, dirt & bark
-    outRoughness = clamp(0.72 + sqrt(variance) * 0.65, 0.64, 0.96);
-    outMetalness = 0.0;
+    if (isEntityPart) {
+        // Materialize Blit_Metallic / Blit_Smoothness style heuristic for entity armor/tools/golems/equipment:
+        // crisp bright neutral steel/silver trims & bright high-chroma gems get genuine metallic/glossy response,
+        // while low-lum/earthy mobs & organic textures remain naturally matte.
+        float steelSig = smoothstep(0.42, 0.78, centerLum) * (1.0 - smoothstep(0.08, 0.22, chromaSat));
+        float goldCyanSig = smoothstep(0.45, 0.85, maxC) * smoothstep(0.48, 0.82, chromaSat) * (1.0 - smoothstep(0.25, 0.65, outAlbedo.g < outAlbedo.r ? 0.0 : outAlbedo.g - outAlbedo.b));
+        outMetalness = clamp(steelSig * 0.78 + goldCyanSig * 0.45, 0.0, 0.85);
+        outRoughness = clamp(0.76 - smoothstep(0.30, 0.82, maxC) * 0.36 - outMetalness * 0.24 + sqrt(variance) * 0.25, 0.20, 0.92);
+    } else {
+        // Natural matte terrain roughness (0.64..0.96) avoids plastic white specular noise on grass, leaves, dirt & bark
+        outRoughness = clamp(0.72 + sqrt(variance) * 0.65, 0.64, 0.96);
+        outMetalness = 0.0;
+    }
     outAo        = clamp(pow(max(centerLum, 0.02) * 1.35, 0.65), 0.42, 1.0);
-    outEdge      = clamp(sqrt(dX * dX + dY * dY) * 0.28, 0.0, 0.55);
+    outEdge      = clamp(0.5 + (edgeMag - 0.12) * 0.45, 0.25, 0.78);
 }
 
 // Unified 6-Face Directional & Shared-Physics 5-Channel Auto-PBR Sampler
@@ -596,7 +610,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     } else {
         float atlasMaxMip = float(max(1, textureQueryLevels(globalTextures[nonuniformEXT(faceSliceId)])) - 1);
         float lod = computeRayConeLod(hitDist, NdotV, 16.0, min(atlasMaxMip, 4.0), prd.bounceIndex);
-        rehabGenerateMapsFromBindless(faceSliceId, uv, lod, dUVdx, dUVdy,
+        bool isEnt = ((pbrFlags & PBR_FLAG_IS_ENTITY_PART) != 0u);
+        rehabGenerateMapsFromBindless(faceSliceId, uv, lod, dUVdx, dUVdy, isEnt,
                                       mat.albedo, mat.alpha, tangentNormal,
                                       mat.ao, mat.edge,
                                       mat.height, mat.roughness, mat.metalness);
@@ -716,19 +731,18 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
         return vec3(0.0);
     }
 
-    // Exact Materialize / Unity Standard PBS Cook-Torrance GGX BRDF:
-    //   Dielectric F0 = 0.04 (IOR ~1.5), Metallic F0 = albedo, Perceptual Roughness = 1.0 - Smoothness
-    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
+    // Exact Materialize / Unity BRDF1_Unity_PBS Direct Specular & Diffuse:
+    //   Direct FresnelTerm uses F90 = 1.0 (smoothness only scales indirect IBL grazingTerm!)
+    //   DiffuseAndSpecularFromMetallic uses oneMinusReflectivity = 0.96 * (1 - metalness)
+    float perceptualRoughness = clamp(roughness, 0.045, 1.0);
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
 
-    float alpha  = roughness * roughness;
+    float alpha  = perceptualRoughness * perceptualRoughness;
     float alpha2 = max(1e-6, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-7);
 
-    // Roughness-attenuated grazing Fresnel avoids plastic white highlights on bone-matte fabrics/stone (smoothness=0)
-    vec3 F_max = mix(max(vec3(smoothness), F0), vec3(1.0), metalness);
-    vec3 F = F0 + (F_max - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    vec3 F = F0 + (vec3(1.0) - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
@@ -736,16 +750,17 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
 
     vec3 specular = D * F * G;
 
-    float E_ss       = exp(-roughness * 1.5) * 0.5 + 0.5;
+    float E_ss       = exp(-perceptualRoughness * 1.5) * 0.5 + 0.5;
     vec3  F_avg      = F0 + (1.0 - F0) * 0.047619;
     vec3  fms        = (F_avg * F_avg * E_ss) / max(vec3(1e-4), (1.0 - F_avg * (1.0 - E_ss)));
     vec3  energyComp = 1.0 + fms * (1.0 / E_ss - 1.0) * alpha;
     specular *= energyComp;
 
-    float fd90         = 0.5 + 2.0 * VdotH * VdotH * roughness;
+    float fd90         = 0.5 + 2.0 * VdotH * VdotH * perceptualRoughness;
     float lightScatter = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotL, 0.0, 1.0), 5.0);
     float viewScatter  = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3  diffuse      = (vec3(1.0) - F) * (1.0 - metalness) * (albedo / PI) * lightScatter * viewScatter;
+    float oneMinusReflectivity = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
+    vec3  diffuse      = (vec3(1.0) - F) * oneMinusReflectivity * (albedo / PI) * lightScatter * viewScatter;
 
     // Optional 3D Cross-Anisotropic (4-Arm) Microfacet Specular Glare (live toggleable via CameraUBO)
     vec3 anisoGlare = vec3(0.0);
@@ -1208,8 +1223,9 @@ void main() {
             * envAmbient * 0.55 * skyVisTerm * frameMask;
         }
     } else {
+        // Exact non-overlapping partition: rtSpecBlend + specIblWeight == 1.0 (zero double-counting!)
         float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u && isRtSpecReflEnabled())
-        ? smoothstep(0.08, 0.45, mat.roughness)
+        ? (1.0 - computeRtSpecBlend(mat.roughness, mat.metalness))
         : 1.0;
         vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
         * envAmbient * iblScale * skyVisTerm;
@@ -1225,8 +1241,7 @@ void main() {
                 vec3 skyTint = vec3(1.0);
                 float skyVis = (push.enableShadows != 0u) ? traceVisibilityRay(shadowOrigin, iblDir, skyTint) : 1.0;
                 if (skyVis > 0.01) {
-                    vec3 F0_ibl = mix(vec3(0.04), mat.albedo, mat.metalness);
-                    vec3 kD_ibl = (vec3(1.0) - F0_ibl) * (1.0 - mat.metalness);
+                    vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
                     vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
                     float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
                     if (maxS > 5.0) {
@@ -1241,15 +1256,33 @@ void main() {
         }
     }
 
-    // Ultra-subtle eye-adaptation floor (0.004) so deep caves stay authentically dark without pure #000000 clipping,
-    // seamlessly boosted by active Night Vision potion effect while preserving AO & PBR shading relief.
+    // Ultra-subtle eye-adaptation floor (0.004) + Materialize metallic energy conservation
+    // + microfacet GGX catchlights in local block/torchlight so metals & polished blocks gleam indoors.
     float nvStrength = getNightVisionStrength();
+    float kD_local = max(0.04, 0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
     float surfaceDiffuseScale = mat.isWater ? 0.12 : (isGlass ? smoothstep(0.55, 0.92, mat.alpha) * 0.6 : 1.0);
     vec3 baseCaveFloor = mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), nvStrength);
-    vec3 caveFloor = mat.albedo * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
+    vec3 caveFloor = mat.albedo * kD_local * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
 
-    // Local torch / lantern / lava illumination strictly driven by true Minecraft UV2 blockLight
-    vec3 torchLight = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(blockLightNorm, 2.3) * mat.ao * surfaceDiffuseScale;
+    // Local torch / lantern / lava illumination strictly driven by UV2 blockLight (diffuse + metallic/crystal GGX sheen)
+    vec3 torchCol = vec3(2.4, 1.38, 0.54);
+    float torchFalloff = pow(blockLightNorm, 2.3) * surfaceDiffuseScale;
+    vec3 torchDiffuse = mat.albedo * kD_local * torchCol * torchFalloff * mat.ao;
+    vec3 torchSpec = vec3(0.0);
+    if (blockLightNorm > 0.02 && !isGlass) {
+        vec3 torchL = normalize(V + shadingN * 0.55);
+        vec3 torchH = normalize(V + torchL);
+        float tNdotH = max(0.0, dot(shadingN, torchH));
+        float tRough = clamp(mat.roughness, 0.06, 0.95);
+        float tAlpha = tRough * tRough;
+        float tAlpha2 = max(1e-4, tAlpha * tAlpha);
+        float tDen = tNdotH * tNdotH * (tAlpha2 - 1.0) + 1.0;
+        float tD = tAlpha2 / (PI * tDen * tDen + 1e-5);
+        vec3 tF0 = mix(vec3(0.04), mat.albedo, mat.metalness);
+        float tF_scale = (1.0 / (tAlpha2 + 1.0)) * clamp((1.0 - tRough) * 0.85 + mat.metalness, 0.04, 1.0);
+        torchSpec = tF0 * (tD * 0.065 * tF_scale) * torchCol * pow(blockLightNorm, 1.9) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
+    }
+    vec3 torchLight = torchDiffuse + torchSpec;
 
     // Diffuse-Scanned Soft-Knee HDR Emissive Masking: amplifies ONLY the brightest pixels on primary view
     // while exporting unified diffuse-mean color & light level (1..15) for secondary reflection & 3D anisotropic glare!

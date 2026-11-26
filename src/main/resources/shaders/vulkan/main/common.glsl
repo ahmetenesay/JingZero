@@ -610,8 +610,20 @@ vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
     return applySoftSkyHdrContrast(irr, skyMean);
 }
 
+// Unified specular RT-vs-IBL partition weight matching Materialize/Unity perceptual smoothness:
+//   - Smooth dielectrics (roughness < 0.50) & conductors (metalness > 0.25) trace deterministic HWRT GGX reflections
+//   - Rough matte dielectrics (stone, wood, dirt, wool) rely smoothly on convolved Panorama Specular IBL (zero double-counting!)
+float computeRtSpecBlend(float roughness, float metalness) {
+    float dielectricW = 1.0 - smoothstep(0.24, 0.50, roughness);
+    float conductorW = mix(0.0, mix(1.0, 0.45, smoothstep(0.40, 0.85, roughness)), smoothstep(0.15, 0.45, metalness));
+    return clamp(max(dielectricW, conductorW), 0.0, 1.0);
+}
+
 // Dual-lobe (Panorama-Scanned Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL
-// Dielectric F0 = 0.04, Metallic F0 = albedo, Lagarde roughness-attenuated grazing Fresnel
+// 1:1 BoundingBoxSoftware/Materialize SurfacePBS & Unity BRDF1_Unity_PBS formulation:
+//   - DiffuseAndSpecularFromMetallic: F0 = mix(0.04, albedo, metalness), oneMinusReflectivity = 0.96 * (1 - metalness)
+//   - Unity_GlossyEnvironment mip curve: p * (1.7 - 0.7 * p) * maxMip
+//   - surfaceReduction = 1.0 / (alpha^2 + 1.0) & FresnelLerp(F0, grazingTerm, NdotV)
 vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
     bool endDim = isEndDimension();
     float NdotV = max(0.08, dot(N, V));
@@ -620,25 +632,30 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
-    float smoothness = clamp(1.0 - roughness, 0.0, 1.0);
-    // Exact Materialize / Unity Standard PBS F0: dielectric = 0.04, conductor = albedo
+    float perceptualRoughness = clamp(roughness, 0.045, 1.0);
+    float smoothness = 1.0 - perceptualRoughness;
+    float alpha = perceptualRoughness * perceptualRoughness;
+    float surfaceReduction = 1.0 / (alpha * alpha + 1.0);
+
+    float oneMinusReflectivity = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    float grazingTerm = clamp(smoothness + (1.0 - oneMinusReflectivity), 0.0, 1.0);
     float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    // Sebastien Lagarde roughness-clamped Fresnel: matte surfaces (smoothness=0) stay at F0 without fake white rim!
-    vec3 F_ibl = F0 + (max(vec3(smoothness), F0) - F0) * fresnelGrazing;
-    vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
+    vec3 F_ibl = mix(F0, vec3(grazingTerm), fresnelGrazing);
+    vec3 kD = vec3(oneMinusReflectivity);
 
     vec3 irradiance = sampleScannedPanoramaIrradiance(N, sunDir, endDim);
     vec3 diffuseIBL = kD * albedo * irradiance;
 
-    // Specular IBL attenuated smoothly for rough matte dielectrics when real hardware reflection ray is not active
+    // Roughness-convolved Specular IBL with horizon fade & Materialize surfaceReduction
     vec3 specularIBL = vec3(0.0);
     if (specIblWeight > 0.001) {
         float unusedTwilight;
-        float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
+        float mipPercep = perceptualRoughness * (1.7 - 0.7 * perceptualRoughness);
+        float specMip = clamp(mipPercep * (endDim ? 7.0 : 6.0), 0.0, 7.5);
         vec3 prefilteredSpec;
         if (endDim) {
-            prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight) * 1.75;
+            prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight);
         } else if (isNetherDimension()) {
             prefilteredSpec = mix(vec3(0.18, 0.05, 0.03), vec3(0.42, 0.14, 0.04), smoothstep(-0.4, 0.5, -R.y));
         } else {
@@ -646,8 +663,8 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
             float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTwilight)), 0.04);
             prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
         }
-        float roughSpecFade = mix(0.25, 1.0, smoothness) * mix(smoothstep(0.02, 0.18, smoothness), 1.0, metalness);
-        specularIBL = prefilteredSpec * F_ibl * specIblWeight * roughSpecFade;
+        float horizonOcc = clamp(1.0 + dot(R, N), 0.0, 1.0);
+        specularIBL = surfaceReduction * prefilteredSpec * F_ibl * (horizonOcc * horizonOcc) * specIblWeight;
     }
 
     return (diffuseIBL + specularIBL) * ao;
@@ -684,15 +701,15 @@ vec3 applyVolumetricAerialPerspective(
 
     // The End: pure galactic purple depth veil from actual skyboxEndSampler panorama (NO Overworld white sun Mie cone!)
     if (isEndDimension()) {
-        float effEndDist = max(0.0, hitT - 6.0);
+        float effEndDist = max(0.0, hitT - 12.0);
         if (effEndDist <= 0.01) {
             return sceneRadiance;
         }
         float unusedTw;
         vec3 endHorizonSample = samplePanoramicSky(normalize(vec3(rayDir.x, 0.0, rayDir.z)), sunDir, 6.0, unusedTw);
-        vec3 endFogCol = max(endHorizonSample, vec3(0.035, 0.014, 0.065));
-        float sigmaEnd = max(camera.skyZenith.w * 0.9, 0.0018);
-        float endFog = clamp(1.0 - exp(-effEndDist * sigmaEnd), 0.0, 0.65);
+        vec3 endFogCol = endHorizonSample * 0.28 + vec3(0.015, 0.007, 0.032);
+        float sigmaEnd = max(camera.skyZenith.w * 0.45, 0.0012);
+        float endFog = clamp(1.0 - exp(-effEndDist * sigmaEnd), 0.0, 0.42);
         return mix(sceneRadiance, endFogCol, endFog);
     }
 

@@ -374,25 +374,30 @@ void main() {
         float VdotH = max(0.0, dot(H, V));
 
         vec3 F0 = mix(vec3(0.04), albedo, metalness);
-        vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
-        float a2 = roughness * roughness * roughness * roughness;
+        vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - VdotH, 5.0);
+        float alpha = roughness * roughness;
+        float a2 = max(1e-4, alpha * alpha);
+        float surfaceReduction = 1.0 / (a2 + 1.0);
+        float oneMinusReflectivity = 0.96 * (1.0 - metalness);
+        float grazingTerm = clamp((1.0 - roughness) + (1.0 - oneMinusReflectivity), 0.0, 1.0);
+        vec3 F_ibl = mix(F0, vec3(grazingTerm), pow(1.0 - NdotV, 5.0));
+
         float denom = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
         float D = a2 / max(3.14159265 * denom * denom, 1e-4);
         float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
         float G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
         vec3 specDirect = (D * G * F) / max(4.0 * NdotV * NdotL, 0.05);
 
-        // Studio + Sky IBL hemisphere reflection for crisp inventory items
+        // Studio + Sky IBL hemisphere reflection matching Materialize BRDF1_Unity_PBS
         vec3 skyTop = vec3(0.76, 0.85, 1.02);
         vec3 gndBot = vec3(0.28, 0.26, 0.24);
         vec3 iblDiff = mix(gndBot, skyTop, N.y * 0.5 + 0.5);
         vec3 R = reflect(-V, N);
         vec3 iblSpec = mix(vec3(0.32, 0.36, 0.44), vec3(1.05, 1.02, 0.98), smoothstep(-0.3, 0.8, R.y));
-        vec3 kD = (vec3(1.0) - F) * (1.0 - metalness * 0.65);
 
-        vec3 litLin = albedo * (iblDiff * 0.62 + vec3(0.95, 0.92, 0.86) * NdotL * 0.52) * kD
+        vec3 litLin = albedo * oneMinusReflectivity * (iblDiff * 0.62 + vec3(0.95, 0.92, 0.86) * NdotL * 0.52)
         + specDirect * NdotL * vec3(1.10, 1.06, 0.98) * 0.35
-        + iblSpec * F * mix(0.25, 0.85, 1.0 - roughness) * 0.48;
+        + surfaceReduction * iblSpec * F_ibl * 0.52;
         litLin = clamp(litLin, vec3(0.0), vec3(1.6));
         litLin = litLin / (vec3(1.0) + litLin * 0.22);
 
