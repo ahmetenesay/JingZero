@@ -220,6 +220,7 @@ uint  getAnisoGlareMode()     { return (camera.shaderFlags2.z >> 3u) & 3u; } // 
 uint  getMaxTransBounces()    { return max(1u, (camera.shaderFlags2.z >> 5u) & 7u); }
 bool  isAntitheticGiEnabled() { return (camera.shaderFlags2.z & (1u << 8u)) != 0u; }
 bool  isMaterializeEdgeOn()   { return (camera.shaderFlags2.z & (1u << 9u)) != 0u; }
+bool isEndDimension() { return (camera.shaderFlags2.z & (1u << 10u)) != 0u; }
 float getNightVisionStrength() { return clamp(uintBitsToFloat(camera.shaderFlags2.w), 0.0, 1.0); }
 
 // G-Buffer Output Storage Images
@@ -237,8 +238,9 @@ layout(binding = 8, set = 0, scalar) readonly buffer InstanceGeometrySSBO {
     GeometryInstanceRecord instanceRecords[];
 };
 
-// Dedicated 2K BC6H Single Full Moon Sampler (Set 0, Binding 9)
+// Dedicated 2K BC6H Single Full Moon Sampler (Set 0, Binding 9) & End Panorama Sampler (Set 0, Binding 10)
 layout(binding = 9, set = 0) uniform sampler2D moonSampler;
+layout (binding = 10, set = 0) uniform sampler2D skyboxEndSampler;
 
 // -----------------------------------------------------------------------------
 // Set 1: 5-Channel Auto-PBR Texture Array Suite (1K UASTC -> BC7 KTX2) + Bindless
@@ -387,10 +389,26 @@ vec3 samplePanoramaLod(sampler2D pano, vec2 uv, float lod) {
     return textureLod(pano, vec2(u, v), lod).rgb;
 }
 
+vec3 sampleSeamlessEndPanorama(vec2 uv, float lod) {
+    float u = fract(uv.x);
+    float d = min(u, 1.0 - u);
+    vec3 primary = samplePanoramaLod(skyboxEndSampler, vec2(u, uv.y), lod);
+    if (d >= 0.035) {
+        return primary;
+    }
+    vec3 opposite = samplePanoramaLod(skyboxEndSampler, vec2(1.0 - u, uv.y), lod);
+    float w = 0.5 * (1.0 - smoothstep(0.0, 0.035, d));
+    return mix(primary, opposite, w);
+}
+
 // Evaluates blended Day/Night BC6H HDR Skybox with C-infinity spherical sunrise/sunset reddening
 // Skips sampling unused day/night panorama outside twilight transition (cuts skybox texture fetches by 50%)
 vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilight) {
-    vec2 skyUV      = dirToEquirectangularUV(dir);
+    vec2 skyUV = dirToEquirectangularUV(dir);
+    if (isEndDimension()) {
+        outTwilight = 0.0;
+        return sampleSeamlessEndPanorama(skyUV, skyLod) * 0.90;
+    }
     float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
     float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
 

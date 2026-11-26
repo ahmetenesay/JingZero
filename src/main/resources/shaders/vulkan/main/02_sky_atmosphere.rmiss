@@ -99,32 +99,37 @@ void main() {
 
     if (isSpecReflection) {
         // Restore vivid HDR dynamic range in mirror/metallic sky reflections (clouds, horizon, zenith)
-        int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+        int skyLevels = max(6, isEndDimension() ? textureQueryLevels(skyboxEndSampler) : textureQueryLevels(skyboxDaySampler));
         float unusedTw;
         float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
         panoramicSky = applySoftSkyHdrContrast(panoramicSky, skyMean) * 1.45;
     }
 
-    vec3 skyWithSun = panoramicSky;
-    if (prd.bounceIndex == 0u || isSpecReflection) {
-        vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
-        if (isSpecReflection) {
-            // Smooth metals & glass reflect a vivid solar corona & razor-sharp blazing HDR solar disc
-            float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 1.6);
-            float sunAlign   = smoothstep(0.990, 0.9995, dot(rayDir, sunDir));
-            float sunBoost   = mix(0.65, 5.2, sunAlign * smoothSpec);
-            solar *= sunBoost;
-        }
-        skyWithSun += solar;
+    vec3 finalSky;
+    if (isEndDimension()) {
+        finalSky = panoramicSky * prd.transmittanceTint;
     } else {
-        // Indirect GI bounces rely on NEE in rchit for direct sunlight; add only soft corona to avoid sun-disc fireflies
-        float cosTheta = dot(rayDir, sunDir);
-        float sunVis   = smoothstep(-0.06, 0.12, sunDir.y);
-        float corona   = pow(max(0.0, cosTheta), 18.0) * 0.18 * sunVis;
-        vec3 flareTint = mix(vec3(1.00, 0.93, 0.78), vec3(1.30, 0.34, 0.09), clamp(twilightFactor * 1.15, 0.0, 1.0));
-        skyWithSun += flareTint * corona;
+        vec3 skyWithSun = panoramicSky;
+        if (prd.bounceIndex == 0u || isSpecReflection) {
+            vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
+            if (isSpecReflection) {
+                // Smooth metals & glass reflect a vivid solar corona & razor-sharp blazing HDR solar disc
+                float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 1.6);
+                float sunAlign = smoothstep(0.990, 0.9995, dot(rayDir, sunDir));
+                float sunBoost = mix(0.65, 5.2, sunAlign * smoothSpec);
+                solar *= sunBoost;
+            }
+            skyWithSun += solar;
+        } else {
+            // Indirect GI bounces rely on NEE in rchit for direct sunlight; add only soft corona to avoid sun-disc fireflies
+            float cosTheta = dot(rayDir, sunDir);
+            float sunVis = smoothstep(-0.06, 0.12, sunDir.y);
+            float corona = pow(max(0.0, cosTheta), 18.0) * 0.18 * sunVis;
+            vec3 flareTint = mix(vec3(1.00, 0.93, 0.78), vec3(1.30, 0.34, 0.09), clamp(twilightFactor * 1.15, 0.0, 1.0));
+            skyWithSun += flareTint * corona;
+        }
+        finalSky = compositeLunarDisc(skyWithSun, rayDir, sunDir) * prd.transmittanceTint;
     }
-    vec3 finalSky   = compositeLunarDisc(skyWithSun, rayDir, sunDir) * prd.transmittanceTint;
 
     prd.radiance = finalSky;
     prd.hitT = 10000.0;

@@ -249,6 +249,9 @@ public final class ShaderSystem {
     private MemorySegment nightSkyImage = MemorySegment.NULL;
     private MemorySegment nightSkyMemory = MemorySegment.NULL;
     private MemorySegment nightSkyView = MemorySegment.NULL;
+    private MemorySegment endSkyImage = MemorySegment.NULL;
+    private MemorySegment endSkyMemory = MemorySegment.NULL;
+    private MemorySegment endSkyView = MemorySegment.NULL;
     private MemorySegment moonImage = MemorySegment.NULL;
     private MemorySegment moonMemory = MemorySegment.NULL;
     private MemorySegment moonView = MemorySegment.NULL;
@@ -379,6 +382,13 @@ public final class ShaderSystem {
                 nightSkyImage = MemorySegment.ofAddress(nightHandles[0]);
                 nightSkyMemory = MemorySegment.ofAddress(nightHandles[1]);
                 nightSkyView = MemorySegment.ofAddress(nightHandles[2]);
+            }
+
+            long[] endHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/skybox_end_4k.ktx2");
+            if (endHandles != null) {
+                endSkyImage = MemorySegment.ofAddress(endHandles[0]);
+                endSkyMemory = MemorySegment.ofAddress(endHandles[1]);
+                endSkyView = MemorySegment.ofAddress(endHandles[2]);
             }
 
             long[] moonHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/moon.ktx2");
@@ -668,17 +678,18 @@ public final class ShaderSystem {
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
         int rtStages = 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800; // RAYGEN | ANY_HIT | CLOSEST_HIT | MISS
 
-        // Set 0: 10 bindings (0: AS, 1: UBO, 2..5: Storage Images, 6..7: Skybox Samplers, 8: InstanceSSBO, 9: MoonSampler)
+        // Set 0: 11 bindings (0: AS, 1: UBO, 2..5: Storage Images, 6..7: Day/Night Skybox, 8: InstanceSSBO, 9: MoonSampler, 10: End Skybox)
         int[] types = {
                 1000150000, // VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
                 6,          // UNIFORM_BUFFER
                 3, 3, 3, 3, // STORAGE_IMAGE
                 1, 1,       // COMBINED_IMAGE_SAMPLER (Day/Night Skybox)
                 7,          // STORAGE_BUFFER
-                1           // COMBINED_IMAGE_SAMPLER (Single 2K BC6H Moon)
+                1,          // COMBINED_IMAGE_SAMPLER (Single 2K BC6H Moon)
+                1           // COMBINED_IMAGE_SAMPLER (End Panorama Skybox)
         };
-        MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(10, arena);
-        for (int i = 0; i < 10; i++) {
+        MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(11, arena);
+        for (int i = 0; i < 11; i++) {
             MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(bindings, i);
             VkDescriptorSetLayoutBinding.binding(b, i);
             VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
@@ -690,7 +701,7 @@ public final class ShaderSystem {
         VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
         VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
         VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
-        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 10);
+        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 11);
         VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
         MemorySegment pLayout = arena.allocate(Vulkan.C_POINTER);
         Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
@@ -721,7 +732,7 @@ public final class ShaderSystem {
         // Pool (double-buffered Set 0 + 2 Ping-Pong Denoiser/Optical-Glare sets)
         MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(5, arena);
         int[] pTypes = {1000150000, 6, 3, 1, 7};
-        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 4 * FRAME_SLOTS + 14, 3 * FRAME_SLOTS + 2, FRAME_SLOTS};
+        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 4 * FRAME_SLOTS + 14, 4 * FRAME_SLOTS + 2, FRAME_SLOTS};
         for (int i = 0; i < 5; i++) {
             MemorySegment s = VkDescriptorPoolSize.asSlice(poolSizes, i);
             VkDescriptorPoolSize.type(s, pTypes[i]);
@@ -974,26 +985,27 @@ public final class ShaderSystem {
     }
 
     private void updateStaticDescriptors(Arena arena) {
-        int writesPerSet0 = 9;
+        int writesPerSet0 = 10;
         int totalWrites = writesPerSet0 * FRAME_SLOTS + 16;
         MemorySegment writes = VkWriteDescriptorSet.allocateArray(totalWrites, arena);
         MemorySegment bufInfos = VkDescriptorBufferInfo.allocateArray(2 * FRAME_SLOTS, arena);
-        MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(7 * FRAME_SLOTS + 16, arena);
+        MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(8 * FRAME_SLOTS + 16, arena);
 
         MemorySegment[] views = {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgAlbedoRoughness.imageView()};
         MemorySegment dayV = !daySkyView.equals(MemorySegment.NULL) ? daySkyView : imgAlbedoRoughness.imageView();
         MemorySegment nightV = !nightSkyView.equals(MemorySegment.NULL) ? nightSkyView : dayV;
+        MemorySegment endV = !endSkyView.equals(MemorySegment.NULL) ? endSkyView : nightV;
         MemorySegment moonV = !moonView.equals(MemorySegment.NULL) ? moonView : dayV;
         MemorySegment moonSamp = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
-        MemorySegment[] skySamplers = {skySampler, skySampler, moonSamp};
-        MemorySegment[] skyViews = {dayV, nightV, moonV};
-        int[] skyBindings = {6, 7, 9};
+        MemorySegment[] skySamplers = {skySampler, skySampler, moonSamp, skySampler};
+        MemorySegment[] skyViews = {dayV, nightV, moonV, endV};
+        int[] skyBindings = {6, 7, 9, 10};
 
         for (int s = 0; s < FRAME_SLOTS; s++) {
             MemorySegment set0 = set0DescriptorSets[s];
             int wBase = s * writesPerSet0;
             int bBase = s * 2;
-            int iBase = s * 7;
+            int iBase = s * 8;
 
             // Set 0 Binding 1: CameraUBO
             MemorySegment uboInfo = VkDescriptorBufferInfo.asSlice(bufInfos, bBase);
@@ -1011,8 +1023,8 @@ public final class ShaderSystem {
                 writeImg(VkWriteDescriptorSet.asSlice(writes, wBase + 1 + i), set0, 2 + i, 3, ii);
             }
 
-            // Set 0 Bindings 6, 7 & 9: HDR BC6H Skybox Day/Night & Single Moon Samplers
-            for (int i = 0; i < 3; i++) {
+            // Set 0 Bindings 6, 7, 9 & 10: HDR BC6H Skybox Day/Night, Single Moon & End Panorama Samplers
+            for (int i = 0; i < 4; i++) {
                 MemorySegment iiSky = VkDescriptorImageInfo.asSlice(imgInfos, iBase + 4 + i);
                 VkDescriptorImageInfo.sampler(iiSky, skySamplers[i]);
                 VkDescriptorImageInfo.imageView(iiSky, skyViews[i]);
@@ -1025,7 +1037,7 @@ public final class ShaderSystem {
             VkDescriptorBufferInfo.buffer(ssboInfo, instanceSsboCarriers[s].buffer());
             VkDescriptorBufferInfo.offset(ssboInfo, 0L);
             VkDescriptorBufferInfo.range(ssboInfo, (long) MAX_SSBO_INSTANCES * 64L);
-            writeBuf(VkWriteDescriptorSet.asSlice(writes, wBase + 8), set0, 8, 7, ssboInfo);
+            writeBuf(VkWriteDescriptorSet.asSlice(writes, wBase + 9), set0, 8, 7, ssboInfo);
         }
 
         // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised) & [1] (imgDenoised -> imgRadiance) + Binding 7 inHdrMipPyramid
@@ -1036,7 +1048,7 @@ public final class ShaderSystem {
         MemorySegment pyramidView = !imgDenoisedSampledView.equals(MemorySegment.NULL) ? imgDenoisedSampledView : imgDenoised.imageView();
         for (int setIdx = 0; setIdx < 2; setIdx++) {
             int dWBase = writesPerSet0 * FRAME_SLOTS + setIdx * 8;
-            int dIBase = 7 * FRAME_SLOTS + setIdx * 8;
+            int dIBase = 8 * FRAME_SLOTS + setIdx * 8;
             for (int i = 0; i < 7; i++) {
                 MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, dIBase + i);
                 VkDescriptorImageInfo.sampler(ii, MemorySegment.NULL);
@@ -1522,6 +1534,13 @@ public final class ShaderSystem {
         perfFlags |= ((cfgMaxTransBounces & 7) << 5);
         if (cfgAntitheticGi)        perfFlags |= (1 << 8);
         if (cfgMaterializeEdgePower > 0.001f) perfFlags |= (1 << 9);
+        try {
+            net.minecraft.client.Minecraft mcDim = net.minecraft.client.Minecraft.getInstance();
+            if (mcDim.level != null && mcDim.level.dimension() == net.minecraft.world.level.Level.END) {
+                perfFlags |= (1 << 10);
+            }
+        } catch (Throwable ignored) {
+        }
         float nightVisionStrength = 0.0f;
         try {
             net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();
@@ -1763,22 +1782,22 @@ public final class ShaderSystem {
         }
         if (!set0Layout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorSetLayout(device, set0Layout, vkAlloc); set0Layout = MemorySegment.NULL; }
         if (!denoiserSetLayout.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorSetLayout(device, denoiserSetLayout, vkAlloc); denoiserSetLayout = MemorySegment.NULL; }
-        MemorySegment[] viewsToDestroy = {daySkyView, nightSkyView, moonView};
+        MemorySegment[] viewsToDestroy = {daySkyView, nightSkyView, endSkyView, moonView};
         for (MemorySegment v : viewsToDestroy) {
             if (!v.equals(MemorySegment.NULL)) Vulkan.vkDestroyImageView(device, v, vkAlloc);
         }
-        daySkyView = nightSkyView = moonView = MemorySegment.NULL;
+        daySkyView = nightSkyView = endSkyView = moonView = MemorySegment.NULL;
 
-        MemorySegment[] imgsToDestroy = {daySkyImage, nightSkyImage, moonImage};
-        MemorySegment[] memsToFree = {daySkyMemory, nightSkyMemory, moonMemory};
+        MemorySegment[] imgsToDestroy = {daySkyImage, nightSkyImage, endSkyImage, moonImage};
+        MemorySegment[] memsToFree = {daySkyMemory, nightSkyMemory, endSkyMemory, moonMemory};
         for (int i = 0; i < imgsToDestroy.length; i++) {
             if (!imgsToDestroy[i].equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyImage(device, imgsToDestroy[i], vkAlloc);
                 Vulkan.vkFreeMemory(device, memsToFree[i], vkAlloc);
             }
         }
-        daySkyImage = nightSkyImage = moonImage = MemorySegment.NULL;
-        daySkyMemory = nightSkyMemory = moonMemory = MemorySegment.NULL;
+        daySkyImage = nightSkyImage = endSkyImage = moonImage = MemorySegment.NULL;
+        daySkyMemory = nightSkyMemory = endSkyMemory = moonMemory = MemorySegment.NULL;
 
         if (!skySampler.equals(MemorySegment.NULL)) { Vulkan.vkDestroySampler(device, skySampler, vkAlloc); skySampler = MemorySegment.NULL; }
         if (!moonSampler.equals(MemorySegment.NULL)) { Vulkan.vkDestroySampler(device, moonSampler, vkAlloc); moonSampler = MemorySegment.NULL; }
