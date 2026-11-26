@@ -1169,22 +1169,24 @@ float bhSmoothFbm(vec2 p) {
     return n;
 }
 
+vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec);
+
 vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     vec3 bhDir = getEndBlackHoleDir(timeSec);
     float bhScale = getEndBlackHoleSize();
-    float bhDist = 46.0 / bhScale; // Keeps observer safely outside R_sim even at 2.50x size
-    const float R_sim = 20.5;
+    float bhDist = 48.0 / bhScale; // Keeps observer safely outside R_sim even at 2.50x size
+    const float R_sim = 24.0;
     const float R_sim2 = R_sim * R_sim;
 
     vec3 centerRel = bhDir * bhDist;
     float proj = dot(centerRel, rayDir);
     if (proj <= 0.0) {
-        return baseSky;
+        return isEndPulsarEnabled() ? evaluateEndPulsar(rayDir, baseSky, skyLod, timeSec) : baseSky;
     }
     vec3 perpVec = centerRel - rayDir * proj;
     float b2 = dot(perpVec, perpVec);
     if (b2 >= R_sim2) {
-        return baseSky;
+        return isEndPulsarEnabled() ? evaluateEndPulsar(rayDir, baseSky, skyLod, timeSec) : baseSky;
     }
 
     vec3 bhTangent, orbitPole, diskN, diskU, diskV;
@@ -1228,7 +1230,7 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
             captured = true;
             break;
         }
-        if (i > 4 && r > 21.2 && dot(pos, dir) > 0.0) {
+        if (i > 4 && r > 25.0 && dot(pos, dir) > 0.0) {
             break;
         }
 
@@ -1341,9 +1343,12 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
         ringGlow = mix(vec3(0.55, 0.22, 1.28), vec3(1.15, 0.92, 1.45), clamp(ringSharp * 0.62, 0.0, 1.0))
         * photonRing * transmittance;
 
-        float warpBlend = 1.0 - smoothstep(225.0, R_sim2, b2);
+        float warpBlend = 1.0 - smoothstep(320.0, R_sim2, b2);
         vec3 lensedDir = normalize(mix(rayDir, dir, warpBlend));
         bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.92;
+        if (isEndPulsarEnabled()) {
+            bgColor = evaluateEndPulsar(lensedDir, bgColor, skyLod, timeSec);
+        }
     }
 
     // Hue-preserving highlight rolloff keeps vivid #8000FF electric purple saturation without pastel/steam washout
@@ -1357,14 +1362,15 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
 }
 
 // -----------------------------------------------------------------------------
-// Rotating The End Magnetar / Pulsar: Twin Sweeping #0080FF Relativistic Radiation
-// Cones + Parker-Spiral Swept Wake (#2B0080 / #001A4D) + Blazing Neutron Core
+// Rotating The End Magnetar / Pulsar: Textured Neutron Core, Focused Analytical
+// Bipolar #0080FF Radiation Cones (+ Controlled #00FF80 Pulse Accents), and
+// Crystalline Dipole Field Loops — Depth-Occluded & Lensed by End Black Hole
 // -----------------------------------------------------------------------------
 vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     vec3 pDir = getEndPulsarDir(timeSec);
     float pScale = getEndPulsarSize();
-    float pDist = 62.0 / pScale;
-    const float R_pul = 28.0;
+    float pDist = 50.0 / pScale;
+    const float R_pul = 26.0;
     const float R_pul2 = R_pul * R_pul;
 
     vec3 centerRel = pDir * pDist;
@@ -1382,9 +1388,10 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     getEndPulsarAxes(pDir, spinAxis, spinU, spinV, magAxis);
     float spinPhase = getEndPulsarSpinPhase();
     float aimSurge = evaluateEndPulsarBeamAim(pDir, magAxis);
-    float blurAtten = 1.0 / (1.0 + skyLod * 0.34);
+    float blurAtten = 1.0 / (1.0 + skyLod * 0.30);
 
     // #0080FF Magnetar/Pulsar Spine + Restrained High-Energy #00FF80 Pulse Accents
+    const vec3 colDeepCrust = vec3(0.0000, 0.0220, 0.1650); // Dark magnetic crust plates (#002B70)
     const vec3 colOuterNavy = vec3(0.0000, 0.0331, 0.2159); // #003380 Soft outer cobalt scatter
     const vec3 colTailNavy = vec3(0.0000, 0.0103, 0.0742); // #001A4D Deep azure-navy tail
     const vec3 colTailIndigo = vec3(0.0242, 0.0000, 0.2159); // #2B0080 Indigo-violet bridge to #8000FF sky
@@ -1393,162 +1400,212 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     const vec3 colBeamBody = vec3(0.0103, 0.2623, 1.0000); // #1A8CFF High-energy pole jet flow
     const vec3 colCoreIce = vec3(0.2159, 0.5271, 1.0000); // #80C0FF High-energy radiation axis
     const vec3 colCoreBright = vec3(0.7913, 0.8879, 1.0000); // #E6F2FF Polar breakout glow
-    const vec3 colWhitePeak = vec3(1.2600, 1.3400, 1.5000); // #FFFFFF Peak core core-pulse luminance
+    const vec3 colWhitePeak = vec3(1.2200, 1.3000, 1.4600); // #FFFFFF Localized pole breakout peak
 
-    // #00FF80 Complementary High-Energy Radiation Accents (controlled highlight/rim/tail only)
-    const vec3 colPulseGreen = vec3(0.0000, 1.0000, 0.2159); // #00FF80 Thin center/crest energy highlight
+    // #00FF80 Complementary High-Energy Radiation Accents (thin core/crest, outer rim, tail fade only)
+    const vec3 colPulseGreen = vec3(0.0000, 1.0000, 0.2159); // #00FF80 Thin center/crest highlight
     const vec3 colPulseMint = vec3(0.0000, 0.7991, 0.1812); // #00E676 Pulse crest blend
-    const vec3 colIonRimHi = vec3(0.0000, 0.6038, 0.1441); // #00CC6A Subtle outer ionized shock rim
+    const vec3 colIonRimHi = vec3(0.0000, 0.6038, 0.1441); // #00CC6A Outer ionized shock rim
     const vec3 colIonRimLo = vec3(0.0000, 0.2159, 0.1169); // #008060 Soft ionized sheath edge
     const vec3 colTailEmerald = vec3(0.0000, 0.0908, 0.0578); // #005544 Decaying ionized tail mid
-    const vec3 colTailDeepEm = vec3(0.0000, 0.0103, 0.0273); // #001A2E Deep emerald-navy void fade
+    const vec3 colTailDeepEm = vec3(0.0000, 0.0103, 0.0273); // #001A2E Deep emerald-navy tail end
 
-    // 1. Dazzling Magnetar Core Sphere + Polar Hotspots + Blazing Halo
-    const float rStar = 0.68;
+    // 1. Textured Magnetar Core Sphere (Zero overexposed whitewash — crisp blue crust fissures & bright polar vents)
+    const float rStar = 1.15;
     const float rStar2 = rStar * rStar;
     float starMask = 0.0;
+    float tStarHit = 1e9;
     vec3 starCol = vec3(0.0);
     if (b2 < rStar2) {
-        float tHit = proj - sqrt(max(0.0, rStar2 - b2));
-        vec3 pHit = -centerRel + rayDir * tHit;
+        tStarHit = proj - sqrt(max(0.0, rStar2 - b2));
+        vec3 pHit = -centerRel + rayDir * tStarHit;
         vec3 nStar = normalize(pHit);
-        float limb = clamp(dot(nStar, -rayDir), 0.06, 1.0);
-        float poleCap = pow(abs(dot(nStar, magAxis)), 2.6);
-        float starPhi = atan(dot(nStar, spinV), dot(nStar, spinU) + 1e-6) - spinPhase;
-        float crustNoise = volValueNoise2D(vec2(cos(starPhi), sin(starPhi)) * 4.5 + vec2(dot(nStar, spinAxis) * 5.2));
-        float crustDetail = volValueNoise2D(vec2(cos(starPhi * 2.0), sin(starPhi * 2.0)) * 7.5 - spinPhase);
-        float fissure = smoothstep(0.45, 0.85, crustNoise * 0.65 + crustDetail * 0.35);
+        float NdotV = clamp(dot(nStar, -rayDir), 0.04, 1.0);
+        float rimFres = pow(1.0 - NdotV, 2.4);
+        float poleCap = pow(abs(dot(nStar, magAxis)), 4.6);
 
-        starCol = mix(colAzure8000FF * 1.15, colCoreIce * 1.25, fissure * 0.80 + pow(limb, 1.4) * 0.55);
-        starCol = mix(starCol, colCoreBright * 1.2, smoothstep(0.35, 0.88, poleCap + fissure * 0.35));
-        starCol = mix(starCol, colWhitePeak, clamp(pow(poleCap, 1.9) * (0.85 + 0.45 * aimSurge) + pow(limb, 3.0) * 0.45, 0.0, 1.0));
+        vec3 rU = spinU * cos(spinPhase) + spinV * sin(spinPhase);
+        vec3 rV = cross(spinAxis, rU);
+        vec3 nLoc = vec3(dot(nStar, rU), dot(nStar, spinAxis), dot(nStar, rV));
+
+        float f1 = bhSmoothFbm(nLoc.xy * 4.4 + vec2(nLoc.z * 2.1, -nLoc.z * 1.4));
+        float f2 = bhSmoothFbm(nLoc.zy * 7.4 - vec2(f1 * 2.2, -f1 * 1.7));
+        float fissure = pow(clamp(1.0 - abs(f2 * 2.0 - 1.0), 0.0, 1.0), 2.1);
+        float plates = smoothstep(0.28, 0.76, f1);
+
+        // High-contrast magnetized crust keeps deep cobalt #003380 plates visible beside bright #0080FF/#80C0FF magma veins
+        starCol = mix(colDeepCrust, colBeamDeep * 0.92, plates);
+        starCol = mix(starCol, colAzure8000FF * 1.05, fissure * 0.72);
+        starCol = mix(starCol, colCoreIce * 1.10, pow(fissure, 2.2) * 0.65);
+        starCol += colCoreIce * (rimFres * 0.72);
+        // Tight luminous eruption caps strictly around magnetic North & South poles
+        starCol = mix(starCol, colWhitePeak, clamp(poleCap * (0.85 + 0.35 * aimSurge), 0.0, 1.0));
         starMask = 1.0;
     }
 
+    // Exterior atmospheric corona glow strictly OUTSIDE star disk edge (never fogs crust texture!)
     float bDist = sqrt(b2);
-    float coronaGlow = exp(-bDist * 1.42) * (1.05 + 1.15 * aimSurge) * blurAtten;
-    float tightRim = exp(-pow((bDist - rStar) / 0.14, 2.0)) * 0.95 * blurAtten;
-    vec3 coronaCol = mix(colAzure8000FF, colCoreBright, exp(-bDist * 2.6)) * coronaGlow
-    + colCoreBright * tightRim;
+    float extDist = max(0.0, bDist - rStar * 0.94);
+    float extCorona = exp(-extDist * 1.45) * (0.62 + 0.55 * aimSurge) * (1.0 - starMask) * blurAtten;
+    float limbHalo = exp(-pow((bDist - rStar * 1.02) / 0.16, 2.0)) * (1.0 - starMask) * 0.85 * blurAtten;
+    vec3 coronaCol = mix(colOuterNavy, colAzure8000FF, exp(-extDist * 2.2)) * extCorona
+    + colCoreIce * limbHalo;
 
-    // 2. Volumetric 3D Twin Biconical Jets + Parker-Spiral Swept Tails + Crystalline Dipole Field Loops
     float halfChord = sqrt(max(0.0, R_pul2 - b2));
-    float tStart = max(0.0, proj - halfChord);
-    float tEnd = proj + halfChord;
-    const int STEPS = 30;
-    float dt = (tEnd - tStart) / float(STEPS);
+    float tMinBound = max(0.0, proj - halfChord);
+    float tMaxBound = proj + halfChord;
+
+    // 2. Analytic Closest-Interval Polar Jets (20 focused steps strictly inside jet cone — ZERO step skipping!)
+    vec3 pProj = -perpVec; // closest-to-origin point along rayDir
+    float dDotA = dot(rayDir, magAxis);
+    float sin2 = max(1e-4, 1.0 - dDotA * dDotA);
+    float deltaC = clamp((dot(pProj, magAxis) * dDotA) / sin2, -R_pul, R_pul);
+    float jetHalfSpan = clamp(4.6 / sqrt(sin2), 2.8, R_pul);
+    float tJ0 = max(tMinBound, (proj + deltaC) - jetHalfSpan);
+    float tJ1 = min(tMaxBound, (proj + deltaC) + jetHalfSpan);
 
     vec3 jetAccum = vec3(0.0);
-    for (int i = 0; i < STEPS; ++i) {
-        float tMid = tStart + (float(i) + 0.5) * dt;
-        vec3 p = -centerRel + rayDir * tMid;
-        float r2 = dot(p, p);
-        if (r2 < rStar2) {
-            continue;
+    if (tJ1 > tJ0 + 1e-4) {
+        const int STEPS_JET = 20;
+        float dtJ = (tJ1 - tJ0) / float(STEPS_JET);
+        for (int i = 0; i < STEPS_JET; ++i) {
+            float tMid = tJ0 + (float(i) + 0.5) * dtJ;
+            if (b2 < rStar2 && tMid > tStarHit) {
+                continue; // Occluded behind opaque star sphere
+            }
+            vec3 p = -centerRel + rayDir * tMid;
+            float r = length(p);
+            if (r < rStar * 0.90) {
+                continue;
+            }
+
+            // Gentle Parker-spiral sweep curvature as jet propagates away from star
+            float sweepLag = max(0.0, r - rStar) * 0.075;
+            float retPhase = spinPhase - sweepLag;
+            vec3 eqRet = spinU * cos(retPhase) + spinV * sin(retPhase);
+            vec3 magAtR = normalize(spinAxis * 0.74 + eqRet * 0.67);
+
+            float zAlong = dot(p, magAtR);
+            float sAbs = abs(zAlong);
+            vec3 perpAxis = p - magAtR * zAlong;
+            float dAxis = length(perpAxis);
+
+            float coneRadius = 0.28 + 0.095 * max(0.0, sAbs - rStar * 0.65);
+            float uRad = dAxis / coneRadius;
+            if (uRad >= 2.6) {
+                continue;
+            }
+
+            vec3 dipU = normalize(cross((abs(magAtR.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), magAtR));
+            vec3 dipV = cross(magAtR, dipU);
+            float azJet = atan(dot(perpAxis, dipV), dot(perpAxis, dipU) + 1e-6);
+
+            // Razor-sharp faceted radiation needles & periodic shock pulses along cone
+            float s1 = 0.45 + 0.55 * cos(azJet * 7.0 + r * 0.55 - spinPhase * 2.0);
+            float s2 = 0.50 + 0.50 * cos(azJet * 15.0 - r * 1.15 + spinPhase * 3.0);
+            float pulseWave = 0.52 + 0.48 * cos(r * 1.55 - spinPhase * 4.0);
+            float pulseCrest = smoothstep(0.66, 0.99, pulseWave);
+            float poleExitBoost = exp(-max(0.0, r - rStar) * 0.34);
+            float axialEnv = smoothstep(R_pul, 7.5, r) * (0.45 + 0.92 * poleExitBoost);
+
+            float profCore = exp(-uRad * uRad * 5.2);
+            float profMain = exp(-uRad * uRad * 1.35);
+            float profSheath = exp(-uRad * uRad * 0.36);
+            float ionShockRim = exp(-pow((uRad - 1.16) / 0.22, 2.0));
+
+            // Base #0080FF Jet Palette + Subtle Violet Fringe (#2B0080) + Controlled #00FF80 Accents
+            vec3 sheathCol = mix(colOuterNavy, colAzure8000FF, smoothstep(0.10, 0.72, profMain));
+            sheathCol = mix(sheathCol, mix(colOuterNavy, colTailIndigo, 0.65), (1.0 - profMain) * 0.42);
+            vec3 bodyCol = mix(colBeamDeep, colBeamBody, clamp(profMain * s1, 0.0, 1.0));
+            bodyCol = mix(bodyCol, colAzure8000FF, 0.35);
+
+            float coreHot = clamp(profCore * (0.68 + 0.55 * pulseWave + poleExitBoost * 0.85), 0.0, 1.45);
+            vec3 coreCol = mix(colCoreIce, colCoreBright, smoothstep(0.38, 0.92, coreHot));
+            coreCol = mix(coreCol, colWhitePeak, smoothstep(0.84, 1.32, coreHot));
+
+            // Restrained #00FF80 -> #00E676 ONLY along razor-thin core center line & traveling pulse peaks
+            vec3 pulseAccentCol = mix(colPulseMint, colPulseGreen, clamp(poleExitBoost + pulseCrest * 0.65, 0.0, 1.0));
+            float centerAccentMask = pow(profCore, 1.75) * (0.28 + 0.72 * pulseCrest) * 0.40;
+            coreCol = mix(coreCol, pulseAccentCol * 1.25, centerAccentMask);
+
+            vec3 beamCol = mix(sheathCol, bodyCol, smoothstep(0.08, 0.62, profMain));
+            beamCol = mix(beamCol, coreCol, smoothstep(0.24, 0.82, profCore));
+
+            // Thin #00CC6A -> #008060 outer ionized shock rim at low opacity
+            vec3 ionRimCol = mix(colIonRimLo, colIonRimHi, clamp(pulseWave, 0.0, 1.0));
+            beamCol = mix(beamCol, ionRimCol * 1.15, ionShockRim * 0.18);
+
+            // Swept trailing wake shifts quickly to #005544 -> #001A2E + #2B0080 at outer tail (r > 9.0)
+            float tailBlend = smoothstep(8.5, 22.5, r);
+            float tailWave = 0.52 + 0.48 * cos(r * 1.25 - spinPhase * 3.0);
+            vec3 tailCol = mix(mix(colTailDeepEm, colTailIndigo, 0.45), mix(colTailEmerald, colTailNavy, 0.48), tailWave);
+            beamCol = mix(beamCol, tailCol, tailBlend * 0.70);
+
+            float rayMod = 0.58 * s1 + 0.42 * s2;
+            float jetDens = (profSheath * 0.20 + profMain * 0.68 + profCore * 1.32 + ionShockRim * 0.14)
+            * (0.68 + 0.32 * pulseWave) * rayMod * axialEnv;
+            jetAccum += beamCol * (jetDens * dtJ * 0.74 * blurAtten);
         }
-        float r = sqrt(r2);
-
-        // Relativistic Parker-spiral retarded spin angle: sweeps curved trails behind rotating pole!
-        float sweepLag = max(0.0, r - rStar) * 0.115;
-        float retPhase = spinPhase - sweepLag;
-        vec3 eqRet = spinU * cos(retPhase) + spinV * sin(retPhase);
-        vec3 magAtR = normalize(spinAxis * 0.74 + eqRet * 0.67);
-
-        float zAlong = dot(p, magAtR);
-        float rAxis = abs(zAlong);
-        vec3 perpAxis = p - magAtR * zAlong;
-        float dAxis = length(perpAxis);
-        float tanAng = dAxis / max(rAxis, 0.28);
-
-        // Orthogonal frame around magAtR for azimuthal magnetic dipole arcs & faceted jet streaks
-        vec3 dipU = normalize(cross((abs(magAtR.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), magAtR));
-        vec3 dipV = cross(magAtR, dipU);
-        float azJet = atan(dot(perpAxis, dipV), dot(perpAxis, dipU) + 1e-6);
-
-        // Collimated cone profile + sharp faceted jet streaks (reference-image sharp energy rays)
-        float coneScale = 0.032 + 0.044 * pow(r / R_pul, 0.72);
-        float wCore = coneScale * 0.36;
-        float wMain = coneScale * 1.05;
-        float wSheath = coneScale * 2.30;
-
-        float profCore = exp(-pow(tanAng / wCore, 2.2));
-        float profMain = exp(-pow(tanAng / wMain, 2.0));
-        float profSheath = exp(-pow(tanAng / wSheath, 1.55));
-        float ionShockRim = exp(-pow((tanAng - wMain * 1.15) / (coneScale * 0.22), 2.0));
-
-        // High-energy traveling pulse shock waves & faceted azimuthal jet rays (locked to integer spinPhase harmonics)
-        float pulseOut = 0.56 + 0.44 * cos(r * 2.05 - spinPhase * 4.0);
-        float pulseCrest = smoothstep(0.68, 0.99, pulseOut);
-        float fineStreak = 0.58 + 0.42 * cos(azJet * 5.0 + r * 0.75 - spinPhase * 2.0);
-        float fineRay = 0.65 + 0.35 * cos(azJet * 11.0 - r * 1.15 + spinPhase * 3.0);
-        float rDecay = smoothstep(R_pul, R_pul * 0.30, r) * exp(-max(0.0, r - 1.4) * 0.068);
-        float poleExitBoost = exp(-max(0.0, r - rStar) * 0.40);
-
-        // Base #0080FF Palette: Outer (#0080FF -> #003380), Body (#1A8CFF -> #0066CC), Core (#80C0FF -> #E6F2FF -> #FFFFFF)
-        vec3 sheathCol = mix(colOuterNavy, colAzure8000FF, smoothstep(0.15, 0.75, profMain));
-        sheathCol = mix(sheathCol, mix(colOuterNavy, colTailIndigo, 0.55), (1.0 - profMain) * 0.35);
-        vec3 bodyCol = mix(colBeamDeep, colBeamBody, clamp(profMain * fineStreak, 0.0, 1.0));
-        bodyCol = mix(bodyCol, colAzure8000FF, 0.35);
-
-        float coreHot = clamp(profCore * (0.65 + 0.58 * pulseOut + poleExitBoost * 0.85), 0.0, 1.45);
-        vec3 coreCol = mix(colCoreIce, colCoreBright, smoothstep(0.42, 0.95, coreHot));
-        coreCol = mix(coreCol, colWhitePeak, smoothstep(0.86, 1.32, coreHot));
-
-        // Restrained #00FF80 -> #00E676 accent strictly on thin core center filament & pulse peaks
-        vec3 pulseAccentCol = mix(colPulseMint, colPulseGreen, clamp(poleExitBoost + pulseCrest * 0.6, 0.0, 1.0));
-        float centerAccentMask = pow(profCore, 2.2) * (0.32 + 0.68 * pulseCrest) * 0.38;
-        coreCol = mix(coreCol, pulseAccentCol * 1.25, centerAccentMask);
-
-        vec3 beamCol = mix(sheathCol, bodyCol, smoothstep(0.08, 0.62, profMain));
-        beamCol = mix(beamCol, coreCol, smoothstep(0.24, 0.84, profCore));
-
-        // Subtle #00CC6A -> #008060 outer ionized shock rim at low opacity (0.18 max)
-        vec3 ionRimCol = mix(colIonRimLo, colIonRimHi, clamp(pulseOut, 0.0, 1.0));
-        beamCol = mix(beamCol, ionRimCol * 1.15, ionShockRim * 0.18);
-
-        // Swept tail rapid decay into #005544 -> #001A2E + #2B0080 indigo bridge (never overwhelms End sky!)
-        float tailBlend = smoothstep(6.5, 22.5, r);
-        float periodicDecay = 0.52 + 0.48 * cos(r * 1.35 - spinPhase * 3.0);
-        vec3 tailCol = mix(mix(colTailDeepEm, colTailIndigo, 0.42), mix(colTailEmerald, colTailNavy, 0.48), periodicDecay);
-        beamCol = mix(beamCol, tailCol, tailBlend * 0.72);
-
-        float jetDensity = (profSheath * 0.16 + profMain * 0.56 + profCore * 1.22 + ionShockRim * 0.12)
-        * (0.64 + 0.36 * pulseOut) * (fineStreak * 0.65 + fineRay * 0.35) * rDecay;
-
-        // 3. Razor-Crisp Azimuthally-Segmented Dipole Magnetic Field Lines looping Pole-to-Pole (reference magnetar rings!)
-        vec3 fieldAccum = vec3(0.0);
-        if (r < 5.6 && r > (rStar * 0.96)) {
-            float cosLat2 = clamp(1.0 - (zAlong * zAlong) / max(r2, 1e-4), 0.04, 1.0);
-            float Lshell = r / cosLat2;
-            float ring1 = exp(-pow((Lshell - 1.85) / 0.11, 2.0));
-            float ring2 = exp(-pow((Lshell - 2.55) / 0.13, 2.0));
-            float ring3 = exp(-pow((Lshell - 3.45) / 0.16, 2.0));
-            float ring4 = exp(-pow((Lshell - 4.55) / 0.20, 2.0));
-
-            // Discrete flux loops curving around the magnetar equator (distinct crystalline arcs)
-            float arcMask1 = pow(0.5 + 0.5 * cos(azJet * 7.0 + 1.1 - spinPhase), 3.6);
-            float arcMask2 = pow(0.5 + 0.5 * cos(azJet * 9.0 + 3.4 - spinPhase * 2.0), 4.0);
-            float fieldIntensity = (ring1 * (0.35 + 0.65 * arcMask1)
-            + ring2 * (0.30 + 0.70 * arcMask2) * 0.85
-            + ring3 * (0.25 + 0.75 * arcMask1) * 0.65
-            + ring4 * (0.20 + 0.80 * arcMask2) * 0.45)
-            * exp(-max(0.0, r - 0.9) * 0.36);
-
-            // Inner loops gleam cyan-white (#80C0FF/#0080FF); outermost faint loops carry subtle #2B0080/#8000FF tint
-            vec3 loopCol = mix(colAzure8000FF, colCoreIce, smoothstep(3.8, 1.6, Lshell) * 0.65);
-            loopCol = mix(loopCol, mix(colTailIndigo * 2.2, colCoreIce, 0.25), smoothstep(2.8, 4.6, Lshell) * 0.48);
-            fieldAccum = loopCol * (fieldIntensity * 0.85);
-        }
-
-        vec3 stepEmit = beamCol * jetDensity + fieldAccum;
-        jetAccum += stepEmit * (dt * 0.25 * blurAtten);
     }
 
-    vec3 totalPulsar = mix(coronaCol, starCol + coronaCol * 0.35, starMask) + jetAccum;
-    // Hue-preserving peak compression retains vivid #0080FF + crisp #00FF80 pulse accents without muddying space
+    // 3. Focused Dipole Magnetosphere Sphere Marching (28 tight steps strictly inside R_dip = 7.4)
+    const float R_dip = 7.4;
+    const float R_dip2 = R_dip * R_dip;
+    vec3 dipoleAccum = vec3(0.0);
+    if (b2 < R_dip2) {
+        float halfDip = sqrt(max(0.0, R_dip2 - b2));
+        float tD0 = max(0.0, proj - halfDip);
+        float tD1 = proj + halfDip;
+        if (b2 < rStar2) {
+            tD1 = min(tD1, tStarHit); // Front half of magnetosphere arches cleanly in front of star
+        }
+        if (tD1 > tD0 + 1e-4) {
+            const int STEPS_DIP = 28;
+            float dtD = (tD1 - tD0) / float(STEPS_DIP);
+            vec3 dipU = normalize(cross((abs(magAxis.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), magAxis));
+            vec3 dipV = cross(magAxis, dipU);
+            for (int i = 0; i < STEPS_DIP; ++i) {
+                float tMid = tD0 + (float(i) + 0.5) * dtD;
+                vec3 p = -centerRel + rayDir * tMid;
+                float r2 = dot(p, p);
+                if (r2 < rStar2 * 0.85) {
+                    continue;
+                }
+                float r = sqrt(r2);
+                float zA = dot(p, magAxis);
+                vec3 perpA = p - magAxis * zA;
+                float cosLat2 = clamp(1.0 - (zA * zA) / max(r2, 1e-4), 0.03, 1.0);
+                float Lshell = r / cosLat2;
+
+                float ring1 = exp(-pow((Lshell - 2.05) / 0.17, 2.0));
+                float ring2 = exp(-pow((Lshell - 2.80) / 0.19, 2.0));
+                float ring3 = exp(-pow((Lshell - 3.70) / 0.22, 2.0));
+                float ring4 = exp(-pow((Lshell - 4.75) / 0.25, 2.0));
+                float ring5 = exp(-pow((Lshell - 5.95) / 0.28, 2.0));
+
+                float azD = atan(dot(perpA, dipV), dot(perpA, dipU) + 1e-6);
+                float arc1 = pow(0.5 + 0.5 * cos(azD * 7.0 + 0.8 - spinPhase), 3.0);
+                float arc2 = pow(0.5 + 0.5 * cos(azD * 10.0 + 3.1 - spinPhase * 2.0), 3.4);
+
+                float fInt = (ring1 * (0.28 + 0.72 * arc1)
+                + ring2 * (0.25 + 0.75 * arc2) * 0.92
+                + ring3 * (0.22 + 0.78 * arc1) * 0.76
+                + ring4 * (0.18 + 0.82 * arc2) * 0.58
+                + ring5 * (0.14 + 0.86 * arc1) * 0.42)
+                * smoothstep(R_dip, 1.6, r);
+
+                vec3 loopCol = mix(colAzure8000FF, colCoreIce, smoothstep(4.2, 1.9, Lshell) * 0.65);
+                loopCol = mix(loopCol, mix(colTailIndigo * 2.4, colCoreIce, 0.28), smoothstep(3.4, 5.8, Lshell) * 0.52);
+                dipoleAccum += loopCol * (fInt * dtD * 0.62 * blurAtten);
+            }
+        }
+    }
+
+    vec3 totalPulsar = mix(coronaCol, starCol, starMask) + jetAccum + dipoleAccum;
+    // Soft hue-preserving peak rolloff protects textured star & keeps #0080FF/#00FF80 vivid under ACES
     float maxP = max(totalPulsar.r, max(totalPulsar.g, totalPulsar.b));
-    if (maxP > 1.48) {
-        float compP = 1.48 + (maxP - 1.48) / (1.0 + (maxP - 1.48) * 0.56);
+    if (maxP > 1.38) {
+        float compP = 1.38 + (maxP - 1.38) / (1.0 + (maxP - 1.38) * 0.56);
         totalPulsar *= (compP / maxP);
     }
     return baseSky + totalPulsar;

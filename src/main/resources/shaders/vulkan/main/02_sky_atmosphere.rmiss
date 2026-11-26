@@ -100,8 +100,7 @@ void main() {
     if (isEndDimension()) {
         if (isEndBlackHoleEnabled()) {
             panoramicSky = evaluateEndBlackHole(rayDir, panoramicSky, skyLod, camera.camPos.w);
-        }
-        if (isEndPulsarEnabled()) {
+        } else if (isEndPulsarEnabled()) {
             panoramicSky = evaluateEndPulsar(rayDir, panoramicSky, skyLod, camera.camPos.w);
         }
         if (isSpecReflection) {
