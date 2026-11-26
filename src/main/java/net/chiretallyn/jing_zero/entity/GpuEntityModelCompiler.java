@@ -448,11 +448,11 @@ public final class GpuEntityModelCompiler {
             return false; // Empty ModelPart (no cubes) -> nothing to draw
         }
 
-        // Extract 4x4 Pose matrix and 3x3 Normal matrix via zero-JOML MethodHandles in MklMath
-        float[] mat4 = (pose != null) ? MklMath.extractMatrix4x4(pose.pose()) : new float[]{
+        // Extract 4x4 Pose matrix and 3x3 Normal matrix in true GLSL/JOML column-major layout
+        float[] mat4 = (pose != null) ? MklMath.extractMatrix4x4ColMajor(pose.pose()) : new float[]{
                 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1
         };
-        float[] norm3 = (pose != null) ? MklMath.extractMatrix3x3(pose.normal()) : new float[]{
+        float[] norm3 = (pose != null) ? MklMath.extractMatrix3x3ColMajor(pose.normal()) : new float[]{
                 1, 0, 0,  0, 1, 0,  0, 0, 1
         };
 
@@ -494,18 +494,16 @@ public final class GpuEntityModelCompiler {
 
     private float[] toWorldSpaceMat4(float[] mat4) {
         float[] out = new float[16];
-        if (viewmodelRecordingActive) {
-            float[] a = this.frameInvViewMat;
-            // Column-major 4x4 matrix multiply: out = invView * mat4
-            for (int c = 0; c < 4; c++) {
-                int cBase = c * 4;
-                float b0 = mat4[cBase], b1 = mat4[cBase + 1], b2 = mat4[cBase + 2], b3 = mat4[cBase + 3];
-                for (int r = 0; r < 4; r++) {
-                    out[cBase + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3;
-                }
+        // Both LevelRenderer.renderLevel entities/block-entities and ItemInHandRenderer viewmodels
+        // carry camera view rotation (V_camRot) on PoseStack; multiply by frameInvViewMat (V_camRot^-1)
+        // in column-major order before adding camera world origin (frameCamX, frameCamY, frameCamZ).
+        float[] a = this.frameInvViewMat;
+        for (int c = 0; c < 4; c++) {
+            int cBase = c * 4;
+            float b0 = mat4[cBase], b1 = mat4[cBase + 1], b2 = mat4[cBase + 2], b3 = mat4[cBase + 3];
+            for (int r = 0; r < 4; r++) {
+                out[cBase + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3;
             }
-        } else {
-            System.arraycopy(mat4, 0, out, 0, 16);
         }
         out[12] += (float) frameCamX;
         out[13] += (float) frameCamY;
@@ -532,7 +530,7 @@ public final class GpuEntityModelCompiler {
             return;
         }
 
-        float[] mat4 = MklMath.extractMatrix4x4(poseStack.last().pose());
+        float[] mat4 = MklMath.extractMatrix4x4ColMajor(poseStack.last().pose());
         float[] worldMat4 = toWorldSpaceMat4(mat4);
         float[] idNorm3 = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
 

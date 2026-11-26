@@ -1087,12 +1087,38 @@ void main() {
     bool netherDim = isNetherDimension();
     bool hasCelestial = !endDim && !netherDim;
 
-    // Direct Sun NEE (Overworld only — disabled in The End and The Nether!)
+    // Direct Sun / Moon NEE (Overworld) OR Directional Spiral-Galaxy / Accretion Key Light (The End)
     vec3 sunLight = vec3(0.0);
     float savedSunVis = 0.0;
     float sunElevationFade = smoothstep(-0.06, 0.10, L.y);
     float sunTwilight      = exp(-pow((L.y - 0.04) / 0.16, 2.0));
-    if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
+    if (endDim) {
+        vec3 endKeyCol;
+        vec3 endKeyDir = findEndNebulaKeyLight(endKeyCol);
+        if (dot(shadingN, endKeyDir) > 0.0) {
+            uint sSoft = getShadowSoftness();
+            float endPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.025 : 0.010);
+            vec3 endShadowDir = (prd.bounceIndex == 0u && endPenumbra > 0.0)
+            ? jitterConeDirection(endKeyDir, endPenumbra, rchitRand(seed), rchitRand(seed))
+            : endKeyDir;
+            float endVis = 0.0;
+            vec3 endTint = vec3(1.0);
+            if (dot(geomNormal, endShadowDir) > 0.0) {
+                endVis = (push.enableShadows != 0u) ? traceVisibilityRay(shadowOrigin, endShadowDir, endTint) : 1.0;
+            }
+            savedSunVis = endVis * mat.pomShadow;
+            if (savedSunVis > 0.01) {
+                vec3 cosmicKey = endKeyCol * endTint * 2.15;
+                vec3 pbrEnd = mat.isWater
+                ? evaluateWaterDirectBRDF(shadingN, V, endKeyDir, mat.roughness, mat.waterTint)
+                : (isGlass
+                ? evaluateGlassDirectBRDF(shadingN, V, endKeyDir, mat.roughness, mat.albedo, mat.alpha)
+                : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, endKeyDir,
+                                   mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                sunLight = pbrEnd * cosmicKey * savedSunVis * mix(0.75, 1.0, mat.ao);
+            }
+        }
+    } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
         uint sSoft = getShadowSoftness();
         float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
         vec3 sunShadowDir = (prd.bounceIndex == 0u && sunPenumbra > 0.0)
@@ -1161,10 +1187,12 @@ void main() {
     //   - The End:   strictly driven by scanned skyboxEndSampler cosmic purple galaxies & nebulae (zero Overworld ambient boost!)
     //   - The Nether: dim volcanic cavern ambient
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
-    float skyVisTerm = endDim ? max(mix(0.68, 1.0, skyLightNorm), 0.75) : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
+    // In The End: drop ambient floor in shadowed regions so deep navy-indigo void carves dramatic relief
+    // against directional galaxy/nebula key light & specular reflections (no flat purple wash).
+    float skyVisTerm = endDim ? mix(0.28, 0.52, skyLightNorm) : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
     float envAmbient = endDim ? 1.0 : (netherDim ? 0.65 : max(0.45, camera.skyHorizon.w));
     float iblScale = endDim
-    ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.88 : 1.05)
+    ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.58 : 0.85)
     : ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92));
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
@@ -1186,7 +1214,7 @@ void main() {
         vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
         * envAmbient * iblScale * skyVisTerm;
 
-        if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && skyLightNorm > 0.02) {
+        if (!endDim && isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && skyLightNorm > 0.02) {
             vec3  iblDir;
             vec3  iblSkyRad;
             float iblPdf;
@@ -1233,6 +1261,10 @@ void main() {
     bool  isEmissiveBlock  = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u);
     if (isEmissiveBlock) {
         evaluateScannedEmissive(mat, emissive, emissiveMask, darkDamp, unifiedMeanColor, unifiedLightNorm);
+        // Vivid hot-focal contrast in The End (End rods, beacons, portals, crying obsidian, amethyst)
+        if (endDim) {
+            emissive *= vec3(1.15, 1.02, 1.28);
+        }
     }
 
     if (prd.bounceIndex == 0u && !mat.isWater) {

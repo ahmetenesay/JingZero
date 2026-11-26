@@ -183,8 +183,10 @@ public final class MklMath {
     private static final ThreadLocal<ThreadScratch> SCRATCH = ThreadLocal.withInitial(ThreadScratch::new);
 
     private static volatile MethodHandle[] MATRIX4_GETTERS;
+    private static volatile MethodHandle[] MATRIX4_COL_GETTERS;
     private static volatile MethodHandle[] MATRIX4_SETTERS;
     private static volatile MethodHandle[] MATRIX3_GETTERS;
+    private static volatile MethodHandle[] MATRIX3_COL_GETTERS;
     private static volatile MethodHandle[] MATRIX3_SETTERS;
     private static volatile MethodHandle[] VEC3_GETTERS;
     private static volatile MethodHandle[] VEC3_SETTERS;
@@ -199,6 +201,17 @@ public final class MklMath {
     // JOML MATRIX4F REFLECTION ACCESSORS (ZERO COMPILE-TIME DEPENDENCY)
     // =========================================================================
 
+    private static MethodHandle[] resolveFloatGetters(Class<?> cls, String[] names) throws Throwable {
+        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+        MethodType mt = MethodType.methodType(float.class);
+        MethodHandle[] getters = new MethodHandle[names.length];
+        for (int i = 0; i < names.length; i++) {
+            getters[i] = lookup.findVirtual(cls, names[i], mt)
+                    .asType(MethodType.methodType(float.class, Object.class));
+        }
+        return getters;
+    }
+
     public static float[] extractMatrix4x4(Object matrixObj) {
         float[] mat = new float[16];
         if (matrixObj == null) {
@@ -211,21 +224,57 @@ public final class MklMath {
                 synchronized (MklMath.class) {
                     getters = MATRIX4_GETTERS;
                     if (getters == null) {
-                        Class<?> cls = matrixObj.getClass();
-                        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                        MethodType mt = MethodType.methodType(float.class);
                         String[] names = {
                             "m00", "m10", "m20", "m30",
                             "m01", "m11", "m21", "m31",
                             "m02", "m12", "m22", "m32",
                             "m03", "m13", "m23", "m33"
                         };
-                        getters = new MethodHandle[16];
-                        for (int i = 0; i < 16; i++) {
-                            getters[i] = lookup.findVirtual(cls, names[i], mt)
-                                    .asType(MethodType.methodType(float.class, Object.class));
-                        }
+                        getters = resolveFloatGetters(matrixObj.getClass(), names);
                         MATRIX4_GETTERS = getters;
+                    }
+                }
+            }
+            for (int i = 0; i < 16; i++) {
+                mat[i] = (float) getters[i].invokeExact(matrixObj);
+            }
+        } catch (Throwable t) {
+            mat[0] = 1.0f;
+            mat[5] = 1.0f;
+            mat[10] = 1.0f;
+            mat[15] = 1.0f;
+        }
+        return mat;
+    }
+
+    /**
+     * Extracts a JOML {@code Matrix4f} strictly in column-major order:
+     * {@code col0=[0..3], col1=[4..7], col2=[8..11], col3=[12..15]} where
+     * indices {@code 12, 13, 14} hold {@code m30, m31, m32} (translation X, Y, Z).
+     */
+    public static float[] extractMatrix4x4ColMajor(Object matrixObj) {
+        float[] mat = new float[16];
+        if (matrixObj == null) {
+            mat[0] = 1.0f;
+            mat[5] = 1.0f;
+            mat[10] = 1.0f;
+            mat[15] = 1.0f;
+            return mat;
+        }
+        try {
+            MethodHandle[] getters = MATRIX4_COL_GETTERS;
+            if (getters == null) {
+                synchronized (MklMath.class) {
+                    getters = MATRIX4_COL_GETTERS;
+                    if (getters == null) {
+                        String[] names = {
+                                "m00", "m01", "m02", "m03",
+                                "m10", "m11", "m12", "m13",
+                                "m20", "m21", "m22", "m23",
+                                "m30", "m31", "m32", "m33"
+                        };
+                        getters = resolveFloatGetters(matrixObj.getClass(), names);
+                        MATRIX4_COL_GETTERS = getters;
                     }
                 }
             }
@@ -285,20 +334,52 @@ public final class MklMath {
                 synchronized (MklMath.class) {
                     getters = MATRIX3_GETTERS;
                     if (getters == null) {
-                        Class<?> cls = matrixObj.getClass();
-                        MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                        MethodType mt = MethodType.methodType(float.class);
                         String[] names = {
                             "m00", "m10", "m20",
                             "m01", "m11", "m21",
                             "m02", "m12", "m22"
                         };
-                        getters = new MethodHandle[9];
-                        for (int i = 0; i < 9; i++) {
-                            getters[i] = lookup.findVirtual(cls, names[i], mt)
-                                    .asType(MethodType.methodType(float.class, Object.class));
-                        }
+                        getters = resolveFloatGetters(matrixObj.getClass(), names);
                         MATRIX3_GETTERS = getters;
+                    }
+                }
+            }
+            for (int i = 0; i < 9; i++) {
+                mat[i] = (float) getters[i].invokeExact(matrixObj);
+            }
+        } catch (Throwable t) {
+            mat[0] = 1.0f;
+            mat[4] = 1.0f;
+            mat[8] = 1.0f;
+        }
+        return mat;
+    }
+
+    /**
+     * Extracts a JOML {@code Matrix3f} strictly in column-major order:
+     * {@code col0=[0..2], col1=[3..5], col2=[6..8]}.
+     */
+    public static float[] extractMatrix3x3ColMajor(Object matrixObj) {
+        float[] mat = new float[9];
+        if (matrixObj == null) {
+            mat[0] = 1.0f;
+            mat[4] = 1.0f;
+            mat[8] = 1.0f;
+            return mat;
+        }
+        try {
+            MethodHandle[] getters = MATRIX3_COL_GETTERS;
+            if (getters == null) {
+                synchronized (MklMath.class) {
+                    getters = MATRIX3_COL_GETTERS;
+                    if (getters == null) {
+                        String[] names = {
+                                "m00", "m01", "m02",
+                                "m10", "m11", "m12",
+                                "m20", "m21", "m22"
+                        };
+                        getters = resolveFloatGetters(matrixObj.getClass(), names);
+                        MATRIX3_COL_GETTERS = getters;
                     }
                 }
             }

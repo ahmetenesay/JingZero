@@ -42,45 +42,58 @@ vec3 evaluateVolumetricCelestialShafts(
         vec3 sunDirNorm,
         float jitter,
         float timeSec) {
-    // The End & The Nether have no sun or moon — zero white/gray celestial shafts!
-    if (isEndDimension() || isNetherDimension()) {
+    // The Nether is enclosed bedrock/netherrack with zero celestial sky — no sky godrays!
+    if (isNetherDimension()) {
         return vec3(0.0);
     }
+    bool endDim = isEndDimension();
     int volSteps = int(getVolumetricSteps());
     if (push.enableShadows == 0u || volSteps <= 0) {
         return vec3(0.0);
     }
     // Early-out inside deep dark caves where neither camera nor hit sees sky light
-    if (hitT < push.rayMaxDist - 1.0 && primarySkyLight < 0.02) {
+    if (hitT < push.rayMaxDist - 1.0 && primarySkyLight < 0.02 && !endDim) {
         return vec3(0.0);
     }
 
-    float sunElev  = smoothstep(-0.04, 0.14, sunDirNorm.y);
-    float sunPower = sunElev * clamp(camera.sunDirection.w, 0.0, 1.2);
-
-    vec3  moonDir   = -sunDirNorm;
-    float moonElev  = smoothstep(-0.02, 0.16, moonDir.y);
-    int   moonPhase = int((camera.screenDim.w >> 1u) & 7u);
-    float phaseVis  = (moonPhase == 4) ? 0.12 : mix(0.45, 1.0, 0.5 + 0.5 * cos((float(moonPhase) / 8.0) * 2.0 * PI));
-    float moonPower = moonElev * smoothstep(0.10, -0.12, sunDirNorm.y) * phaseVis;
-
-    bool useSun = (sunPower >= moonPower);
-    float activePower = useSun ? sunPower : moonPower;
-    if (activePower <= 0.005) {
-        return vec3(0.0);
-    }
-
-    vec3 celDir = useSun ? sunDirNorm : moonDir;
-
-    // Color of descending shafts: warm golden/crimson-amber for Sun, silvery-blue for Moon
+    vec3 celDir;
     vec3 shaftBaseColor;
-    float twilight = exp(-pow((sunDirNorm.y - 0.03) / 0.16, 2.0));
-    if (useSun) {
-        vec3 noonCol = vec3(1.18, 1.08, 0.90);
-        vec3 sunsetCol = vec3(1.65, 0.50, 0.14);
-        shaftBaseColor = mix(noonCol, sunsetCol, clamp(twilight * 1.15, 0.0, 1.0)) * activePower;
+    float hgAniso = 0.78;
+    float twilight = 0.0;
+    bool useSun = true;
+
+    if (endDim) {
+        // The End: direction & color come directly from the brightest galaxy/accretion core in skyboxEndSampler
+        vec3 endKeyCol = vec3(0.0);
+        celDir = findEndNebulaKeyLight(endKeyCol);
+        shaftBaseColor = endKeyCol * vec3(0.78, 0.44, 1.25) * 0.48;
+        hgAniso = 0.78;
     } else {
-        shaftBaseColor = vec3(0.42, 0.58, 0.95) * activePower * 0.65;
+        float sunElev = smoothstep(-0.04, 0.14, sunDirNorm.y);
+        float sunPower = sunElev * clamp(camera.sunDirection.w, 0.0, 1.2);
+
+        vec3 moonDir = -sunDirNorm;
+        float moonElev = smoothstep(-0.02, 0.16, moonDir.y);
+        int moonPhase = int((camera.screenDim.w >> 1u) & 7u);
+        float phaseVis = (moonPhase == 4) ? 0.12 : mix(0.45, 1.0, 0.5 + 0.5 * cos((float(moonPhase) / 8.0) * 2.0 * PI));
+        float moonPower = moonElev * smoothstep(0.10, -0.12, sunDirNorm.y) * phaseVis;
+
+        useSun = (sunPower >= moonPower);
+        float activePower = useSun ? sunPower : moonPower;
+        if (activePower <= 0.005) {
+            return vec3(0.0);
+        }
+
+        celDir = useSun ? sunDirNorm : moonDir;
+        hgAniso = useSun ? 0.80 : 0.72;
+        twilight = exp(-pow((sunDirNorm.y - 0.03) / 0.16, 2.0));
+        if (useSun) {
+            vec3 noonCol = vec3(1.18, 1.08, 0.90);
+            vec3 sunsetCol = vec3(1.65, 0.50, 0.14);
+            shaftBaseColor = mix(noonCol, sunsetCol, clamp(twilight * 1.15, 0.0, 1.0)) * activePower;
+        } else {
+            shaftBaseColor = vec3(0.42, 0.58, 0.95) * activePower * 0.65;
+        }
     }
 
     // Physically-based Hillaire/Frostbite forward-scattering Mie phase (zero oversized circular sky fog cone!)
@@ -88,7 +101,7 @@ vec3 evaluateVolumetricCelestialShafts(
     if (cosTheta <= 0.10) {
         return vec3(0.0);
     }
-    float phaseFwd = evaluateHenyeyGreensteinPhase(cosTheta, useSun ? 0.80 : 0.72);
+    float phaseFwd = evaluateHenyeyGreensteinPhase(cosTheta, hgAniso);
     float fwdWindow = smoothstep(0.10, 0.55, cosTheta);
     float phaseGain = clamp(phaseFwd * 0.85, 0.0, 1.65) * fwdWindow;
     if (phaseGain <= 0.002) {
@@ -97,7 +110,7 @@ vec3 evaluateVolumetricCelestialShafts(
 
     bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
     int effectiveSteps = clamp((volSteps + 1) / 2 + 1, 2, 5);
-    float maxMarchDist = isSkyRay ? 38.0 : min(hitT, 44.0);
+    float maxMarchDist = isSkyRay ? (endDim ? 46.0 : 38.0) : min(hitT, endDim ? 54.0 : 44.0);
     float minMarchDist = 1.5;
     if (maxMarchDist <= minMarchDist + 0.25) {
         return vec3(0.0);
@@ -123,10 +136,18 @@ vec3 evaluateVolumetricCelestialShafts(
 
         vec3 samplePos = rayOrigin + rayDir * tSample;
 
-        float hAboveSea = max(0.0, samplePos.y - 62.0);
-        float airDens   = baseFog * exp(-hAboveSea / 145.0);
-        float mistDens = (0.0011 * mistBoost) * exp(-hAboveSea / 26.0);
-        float sigmaS    = airDens + mistDens;
+        float airDens;
+        float mistDens;
+        if (endDim) {
+            float hAboveVoid = max(0.0, samplePos.y - 45.0);
+            airDens = 0.00055 * exp(-hAboveVoid / 85.0);
+            mistDens = 0.00045 * exp(-max(0.0, 65.0 - samplePos.y) / 22.0);
+        } else {
+            float hAboveSea = max(0.0, samplePos.y - 62.0);
+            airDens = baseFog * exp(-hAboveSea / 145.0);
+            mistDens = (0.0011 * mistBoost) * exp(-hAboveSea / 26.0);
+        }
+        float sigmaS = airDens + mistDens;
 
         vec3 shadowTint;
         float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
@@ -143,9 +164,12 @@ vec3 evaluateVolumetricCelestialShafts(
         }
     }
 
-    float contrastGate = isSkyRay ? smoothstep(0.0, 0.35, occludedAccum / float(effectiveSteps)) : 1.0;
+    // In The End: open starfield/nebula sky gets ZERO ambient halo (minSkyGate = 0.0);
+    // cosmic violet shafts ONLY appear where obsidian pillars/islands cast alternating crepuscular shadow/light fingers.
+    float contrastGate = isSkyRay ? smoothstep(endDim ? 0.08 : 0.0, 0.40, occludedAccum / float(effectiveSteps)) : 1.0;
+    float minSkyGate = endDim ? 0.0 : 0.18;
     vec3 shafts = (inScatter * 0.78) / (vec3(1.0) + inScatter * 0.55);
-    return shafts * mix(0.18, 1.0, contrastGate);
+    return shafts * mix(minSkyGate, 1.0, contrastGate);
 }
 
 // =============================================================================

@@ -539,6 +539,31 @@ void sampleImportanceSkyboxDirection(
     outSkyRad = applySoftSkyHdrContrast(rawSky, skyMeanLum);
 }
 
+// Locates the brightest nebula/spiral-galaxy core direction & color directly from skyboxEndSampler
+// using a compact 8x3 mip-peak scan (fits in 1 GPU cache line) for sculptural End key light & shafts.
+vec3 findEndNebulaKeyLight(out vec3 outKeyColor) {
+    float scanMip = float(clamp(textureQueryLevels(skyboxEndSampler) - 4, 5, 9));
+    vec3 bestDir = normalize(vec3(0.45, 0.62, -0.64));
+    vec3 bestCol = vec3(0.62, 0.36, 0.96);
+    float bestLum = -1.0;
+
+    for (int iy = 0; iy < 3; ++iy) {
+        float v = 0.14 + float(iy) * 0.14; // upper sky latitude band
+        for (int ix = 0; ix < 8; ++ix) {
+            float u = (float(ix) + 0.5) / 8.0;
+            vec3 c = textureLod(skyboxEndSampler, vec2(u, v), scanMip).rgb;
+            float l = dot(c, vec3(0.28, 0.52, 0.20));
+            if (l > bestLum) {
+                bestLum = l;
+                bestCol = c;
+                bestDir = equirectangularUVToDir(vec2(u, v));
+            }
+        }
+    }
+    outKeyColor = mix(max(bestCol, vec3(0.18, 0.10, 0.32)), vec3(0.74, 0.42, 1.08), 0.35);
+    return bestDir;
+}
+
 // Full-Sphere / Hemisphere Golden-Angle Spherical Fibonacci Panorama Scanner for true Equirectangular IBL.
 // Scans the actual skybox panorama texture around surface normal N so The End is genuinely bathed in the
 // cosmic purple galaxy/nebula luminance of skyboxEndSampler (zero fake white sun!), and Overworld gets exact
@@ -572,8 +597,9 @@ vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
 
     vec3 irr = irrAccum / max(wAccum, 1e-4);
     if (endDim) {
-        // Pure End panorama irradiance: preserve vivid purple/violet galactic emission & true space brightness (zero desaturation!)
-        return irr * 1.15;
+        // Dramatic deep cosmic void + purple-violet End panorama irradiance:
+        // keeps shadowed crevices deep indigo-navy so directional galaxy key light sculpts crisp relief!
+        return irr * 0.46 + vec3(0.016, 0.009, 0.038);
     }
     if (isNetherDimension()) {
         // Warm basalt/crimson cavern ambient bounce
@@ -612,7 +638,7 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
         float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
         vec3 prefilteredSpec;
         if (endDim) {
-            prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight) * 1.15;
+            prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight) * 1.75;
         } else if (isNetherDimension()) {
             prefilteredSpec = mix(vec3(0.18, 0.05, 0.03), vec3(0.42, 0.14, 0.04), smoothstep(-0.4, 0.5, -R.y));
         } else {

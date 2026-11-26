@@ -110,7 +110,7 @@ public abstract class LevelRendererMixin {
                 if (tlas != null) {
                     tlas.clearInstances();
                     Matrix4f invView = new Matrix4f(poseStack.last().pose()).invert();
-                    float[] invViewMat = MklMath.extractMatrix4x4(invView);
+                    float[] invViewMat = MklMath.extractMatrix4x4ColMajor(invView);
                     net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().beginFrame(
                             tlas, camPos.x, camPos.y, camPos.z, invViewMat);
                 }
