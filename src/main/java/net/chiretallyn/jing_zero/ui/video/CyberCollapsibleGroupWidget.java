@@ -62,6 +62,10 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
         return expanded;
     }
 
+    public String getDescription() {
+        return description;
+    }
+
     public float getTreeAnchorX() {
         return getX() + NODE_OFFSET_X;
     }

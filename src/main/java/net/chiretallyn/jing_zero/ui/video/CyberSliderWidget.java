@@ -68,6 +68,10 @@ public class CyberSliderWidget extends AbstractSliderButton {
         this(x, y, width, height, prefix, initialValue, valueFormatter, onValueChange, null, null);
     }
 
+    public String getDescription() {
+        return description;
+    }
+
     @Override
     protected void updateMessage() {
         String formatted = valueFormatter != null ? valueFormatter.apply(this.value) : String.format("%.2f", this.value);

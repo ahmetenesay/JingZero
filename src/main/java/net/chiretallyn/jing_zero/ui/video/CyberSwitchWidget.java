@@ -40,6 +40,10 @@ public class CyberSwitchWidget extends AbstractWidget {
         return state;
     }
 
+    public String getDescription() {
+        return description;
+    }
+
     public void setState(boolean state) {
         this.state = state;
         this.animationProgress = state ? 1.0f : 0.0f;

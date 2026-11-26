@@ -340,6 +340,13 @@ public final class EmbreeAcousticEngine {
         if (!cfg.embreeArtEnabled || !EmbreeWorldAccelerator.isAvailable()) {
             return OcclusionMetrics.CLEAR;
         }
+        if (!cfg.artOcclusionEnabled) {
+            return EmbreeAcousticRayTracer.traceDirectOcclusion(
+                    null, listenerX, listenerY, listenerZ, srcX, srcY, srcZ,
+                    0.0f, cfg.artMaterialMode == 1,
+                    cfg.artAirAndFluidDamping, listenerFluid
+            );
+        }
         totalOcclusionQueries.incrementAndGet();
 
         SceneHolder holder = retainCurrentScene();
@@ -355,7 +362,7 @@ public final class EmbreeAcousticEngine {
                     holder.scene,
                     listenerX, listenerY, listenerZ,
                     srcX, srcY, srcZ,
-                    cfg.artOcclusionEnabled ? cfg.artOcclusionStrength : 0.0f,
+                    cfg.artOcclusionStrength,
                     cfg.artMaterialMode == 1,
                     cfg.artAirAndFluidDamping,
                     listenerFluid

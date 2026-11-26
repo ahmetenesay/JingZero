@@ -182,7 +182,8 @@ public final class JZAudioConfig {
         try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
             p.load(in);
 
-            deviceName = p.getProperty("deviceName", deviceName);
+            deviceName = net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager
+                    .normalizeDeviceName(p.getProperty("deviceName", deviceName));
             speakerLayout = clampInt(p.getProperty("speakerLayout"), 0, 4, speakerLayout);
             sampleRateIndex = clampInt(p.getProperty("sampleRateIndex"), 0, 3, sampleRateIndex);
             monoExpansionMode = clampInt(p.getProperty("monoExpansionMode"), 0, 2, monoExpansionMode);

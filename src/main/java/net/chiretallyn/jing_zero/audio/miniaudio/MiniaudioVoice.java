@@ -111,8 +111,25 @@ public final class MiniaudioVoice {
     public void setBypassAcousticDsp(boolean bypass) {
         this.bypassAcousticDsp = bypass;
         synchronized (voiceLock) {
+            if (bypass) {
+                curLpfCutoffHz = 20000.0f;
+                targetLpfCutoffHz = 20000.0f;
+                curDirectGain = 1.0f;
+                targetDirectGain = 1.0f;
+                curEarlySend = 0.0f;
+                targetEarlySend = 0.0f;
+                curReverbSend = 0.0f;
+                targetReverbSend = 0.0f;
+            }
             if (hasSound && soundSeg != null) {
                 evaluateTargets(JZAudioConfig.getInstance(), true);
+                if (bypass && hasDspChain && lpfNodeSeg != null && engine.acquireNativeReadLock()) {
+                    try {
+                        applyCurrentDspOutputsLocked();
+                    } finally {
+                        engine.releaseNativeReadLock();
+                    }
+                }
             }
         }
     }
@@ -521,24 +538,28 @@ public final class MiniaudioVoice {
             curEarlySend += (targetEarlySend - curEarlySend) * alpha;
             curReverbSend += (targetReverbSend - curReverbSend) * alpha;
 
-            if (splitterNodeSeg != null) {
-                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 0, curDirectGain);
-                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 1, curEarlySend);
-                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 2, curReverbSend);
-            } else {
-                Miniaudio.ma_node_set_output_bus_volume(lpfNodeSeg, 0, curDirectGain);
-            }
+            applyCurrentDspOutputsLocked();
+        }
+    }
 
-            if (Math.abs(curLpfCutoffHz - appliedLpfCutoffHz) / Math.max(200.0f, appliedLpfCutoffHz) > 0.05f) {
-                try (Arena tmp = Arena.ofConfined()) {
-                    int sr = engine.getSampleRate();
-                    double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, sr * 0.45));
-                    MemorySegment lpfCfg = Miniaudio.ma_lpf_config_init(
-                            tmp, Miniaudio.ma_format_f32(), engine.getChannels(), sr, safeCutoff, 2);
-                    int rc = Miniaudio.ma_lpf_node_reinit(lpfCfg, lpfNodeSeg);
-                    if (rc == Miniaudio.MA_SUCCESS()) {
-                        appliedLpfCutoffHz = curLpfCutoffHz;
-                    }
+    private void applyCurrentDspOutputsLocked() {
+        if (splitterNodeSeg != null) {
+            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 0, curDirectGain);
+            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 1, curEarlySend);
+            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 2, curReverbSend);
+        } else if (lpfNodeSeg != null) {
+            Miniaudio.ma_node_set_output_bus_volume(lpfNodeSeg, 0, curDirectGain);
+        }
+
+        if (lpfNodeSeg != null && Math.abs(curLpfCutoffHz - appliedLpfCutoffHz) / Math.max(200.0f, appliedLpfCutoffHz) > 0.05f) {
+            try (Arena tmp = Arena.ofConfined()) {
+                int sr = engine.getSampleRate();
+                double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, sr * 0.45));
+                MemorySegment lpfCfg = Miniaudio.ma_lpf_config_init(
+                        tmp, Miniaudio.ma_format_f32(), engine.getChannels(), sr, safeCutoff, 2);
+                int rc = Miniaudio.ma_lpf_node_reinit(lpfCfg, lpfNodeSeg);
+                if (rc == Miniaudio.MA_SUCCESS()) {
+                    appliedLpfCutoffHz = curLpfCutoffHz;
                 }
             }
         }

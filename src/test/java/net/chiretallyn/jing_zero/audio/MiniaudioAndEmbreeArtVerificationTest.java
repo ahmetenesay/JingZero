@@ -16,6 +16,7 @@ import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioSoundBuffer;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioStreamRing;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioVoice;
+import net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget;
 import net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator;
 import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.tbb.TbbLoader;
@@ -560,20 +561,19 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                     String.format("Live ma_lpf_node_reinit must attenuate 6kHz tone >8x (bright=%.4f, muffled=%.4f)",
                             brightEnergy, muffledEnergy));
 
-            // Toggle DSP bypass on same voice -> cutoff restores back to crisp 20 kHz
+            // Toggle DSP bypass on same voice -> must snap immediately without waiting for tick smoothing tail
             voice.setBypassAcousticDsp(true);
-            for (int t = 0; t < 25; t++) {
-                try {
-                    Thread.sleep(10);
-                } catch (InterruptedException ignored) {
-                }
-                eng.tick();
-            }
+            assertTrue(voice.getCurLpfCutoffHz() >= 19999.0f
+                            && Math.abs(voice.getCurDirectGain() - 1.0f) < 1e-4f
+                            && voice.getCurEarlySend() == 0.0f
+                            && voice.getCurReverbSend() == 0.0f,
+                    String.format("setBypassAcousticDsp(true) must snap DSP targets/state immediately (cutoff=%.1f, gain=%.3f, early=%.3f, rev=%.3f)",
+                            voice.getCurLpfCutoffHz(), voice.getCurDirectGain(), voice.getCurEarlySend(), voice.getCurReverbSend()));
             renderAndMeasureChannelEnergies(eng, 2, 1024);
-            float restoredEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
-            assertTrue(restoredEnergy > muffledEnergy * 4.0f,
-                    String.format("Live setBypassAcousticDsp(true) must restore 6kHz energy (restored=%.4f, muffled=%.4f)",
-                            restoredEnergy, muffledEnergy));
+            float restoredImmediateEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            assertTrue(restoredImmediateEnergy > muffledEnergy * 4.0f,
+                    String.format("Live setBypassAcousticDsp(true) must immediately restore 6kHz energy (restored=%.4f, muffled=%.4f)",
+                            restoredImmediateEnergy, muffledEnergy));
 
             eng.releaseVoice(voice);
             tone6k.release();
@@ -695,21 +695,24 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                             && Math.abs(cfg.maManualLpfCutoffHz - 20000.0f) < 1e-3f && cfg.artMaxBounces == 2,
                     "load() without file on disk must revert unsaved edits cleanly to defaults");
 
-            // 2. Corrupt / NaN / out-of-range properties must clamp safely
+            // 2. Corrupt / NaN / out-of-range / legacy prefix properties must normalize & clamp safely
             java.nio.file.Files.createDirectories(cfgPath.getParent());
             java.nio.file.Files.writeString(cfgPath,
-                    "speakerLayout=99\n" +
+                    "deviceName=OpenAL Soft on Logitech Z906\n" +
+                            "speakerLayout=99\n" +
                             "maManualLpfCutoffHz=NaN\n" +
                             "artMaxRange=-500\n" +
                             "artMaxBounces=99\n",
                     java.nio.charset.StandardCharsets.UTF_8);
             cfg.load();
+            assertTrue("Logitech Z906".equals(cfg.deviceName),
+                    "Legacy 'OpenAL Soft on ' prefix must normalize on load() (got '" + cfg.deviceName + "')");
             assertTrue(cfg.speakerLayout == 4, "Out-of-range speakerLayout clamps to max 4");
             assertTrue(Math.abs(cfg.maManualLpfCutoffHz - 20000.0f) < 1e-3f, "NaN cutoff falls back safely to default");
             assertTrue(Math.abs(cfg.artMaxRange - 16.0f) < 1e-3f, "Negative artMaxRange clamps to min 16");
             assertTrue(cfg.artMaxBounces == 3, "Out-of-range artMaxBounces clamps to max 3");
 
-            // 3. EmbreeAcousticEngine edge cases: null level / disabled ART returns CLEAR without TbbExecutor coupling
+            // 3. EmbreeAcousticEngine edge cases: null level / disabled ART / disabled occlusion without TbbExecutor coupling
             EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
             cfg.embreeArtEnabled = false;
             art.onConfigChanged(cfg);
@@ -717,18 +720,50 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             OcclusionMetrics occOff = art.solveSourceOcclusion(5.0, 64.0, 0.0);
             assertTrue(occOff.directGain() == 1.0f && occOff.lowPassCutoffHz() >= 19999.0f,
                     "Disabled Embree ART returns CLEAR occlusion immediately");
+
+            cfg.embreeArtEnabled = true;
+            cfg.artOcclusionEnabled = false;
+            cfg.artAirAndFluidDamping = true;
+            art.onConfigChanged(cfg);
+            OcclusionMetrics occNoGeom = art.solveSourceOcclusion(18.0, 64.0, 0.0);
+            assertTrue(occNoGeom.directGain() == 1.0f && occNoGeom.traversedBlocks() == 0.0f && occNoGeom.lowPassCutoffHz() < 20000.0f,
+                    "With artOcclusionEnabled=false, solveSourceOcclusion skips wall trace while preserving air/fluid damping");
+
             art.clearWorldState();
             assertTrue(art.getCachedSectionCount() == 0, "clearWorldState empties acoustic section cache");
 
-            // 4. Verify audio/ART classes carry no TbbExecutor / TbbArena coupling & JZAudioSettingsScreen uses JZVideoPalette + directionalAudio
+            // 4. Scrollable CyberDropdownWidget clamping & selection on small viewports (e.g. 240p GUI scale)
+            List<String> manyDevices = new ArrayList<>();
+            for (int d = 0; d < 18; d++) {
+                manyDevices.add("Output Device #" + d);
+            }
+            int[] chosenIdx = {-1};
+            CyberDropdownWidget drop = new CyberDropdownWidget(
+                    160, 120, 260, 20, "Ses Çıkış Aygıtı", manyDevices, 0,
+                    idx -> chosenIdx[0] = idx, "desc", d -> {
+            });
+            drop.setOpen(true);
+            // Default screen height when screen==null is 360; max visible rows is <= 10 and fits within [6..screenH-6]
+            drop.mouseScrolled(340.0, 150.0, -1.0);
+            int scrolledOffset = drop.getPopupScrollOffset();
+            assertTrue(scrolledOffset == 1, "Scrolling down open long dropdown advances scroll offset to 1 (got " + scrolledOffset + ")");
+            // Click first visible popup row (below = 120 + 20 + 2 = 142, row 0 -> 142..160)
+            assertTrue(drop.mouseClicked(340.0, 148.0, 0), "Clicking visible row inside open dropdown succeeds");
+            assertTrue(chosenIdx[0] == 1 && !drop.isOpen(),
+                    "Clicking row 0 after 1-row scroll selects index 1 and closes popup (got " + chosenIdx[0] + ")");
+
+            // 5. Verify audio/ART classes carry no TbbExecutor / TbbArena coupling & JZAudioSettingsScreen uses JZVideoPalette + directionalAudio + live hover fix
             java.nio.file.Path screenSrc = java.nio.file.Path.of("src", "main", "java", "net", "chiretallyn", "jing_zero", "ui", "audio", "JZAudioSettingsScreen.java");
             java.nio.file.Path engineSrc = java.nio.file.Path.of("src", "main", "java", "net", "chiretallyn", "jing_zero", "audio", "acoustic", "EmbreeAcousticEngine.java");
             if (java.nio.file.Files.isRegularFile(screenSrc) && java.nio.file.Files.isRegularFile(engineSrc)) {
                 String screenText = java.nio.file.Files.readString(screenSrc);
                 String engineText = java.nio.file.Files.readString(engineSrc);
                 assertTrue(screenText.contains("JZVideoPalette") && screenText.contains("options.directionalAudio()")
-                                && screenText.contains("options.showSubtitles()") && screenText.contains("SoundSource.values()"),
-                        "JZAudioSettingsScreen must use JZVideoPalette and include vanilla SoundSource, subtitles, and directionalAudio");
+                                && screenText.contains("options.showSubtitles()") && screenText.contains("SoundSource.values()")
+                                && screenText.contains("updateCurrentDescriptionForFrame")
+                                && screenText.contains("captureVanillaSoundSnapshot")
+                                && screenText.contains("Hazırlanıyor"),
+                        "JZAudioSettingsScreen must use JZVideoPalette, vanilla SoundSource/subtitles/directionalAudio, snapshot revert & hover fix");
                 assertTrue(!engineText.contains("TbbExecutor") && !engineText.contains("TbbTaskArena"),
                         "EmbreeAcousticEngine must not carry extra TbbExecutor/TbbTaskArena coupling");
             }
