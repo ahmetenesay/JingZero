@@ -129,6 +129,10 @@ public final class ShaderSystem {
     private volatile float cfgNormalStrength = 1.0f;    // 0.0 .. 2.0
     private volatile float cfgGlassIor = 1.50f;         // 1.05 .. 2.0
     private volatile boolean cfgEndBlackHoleEnabled = true;
+    private volatile float cfgEndBlackHoleSize = 1.0f;
+    private volatile float cfgEndBlackHoleCycleSpeed = 1.0f;
+    private double blackHoleOrbitPhaseRad = Double.NaN;
+    private double lastBlackHoleWorldSec = Double.NaN;
 
     public void applyDynamicShaderPerfConfig(
             int volumetricSteps,
@@ -150,7 +154,8 @@ public final class ShaderSystem {
                 volumetricSteps, pomQuality, pomHeightDepth, baseTextureMip,
                 rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
                 antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
-                materializeEdgePower, normalStrength, glassIor, this.cfgEndBlackHoleEnabled);
+                materializeEdgePower, normalStrength, glassIor,
+                this.cfgEndBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
     }
 
     public void applyDynamicShaderPerfConfig(
@@ -170,6 +175,59 @@ public final class ShaderSystem {
             float normalStrength,
             float glassIor,
             boolean endBlackHoleEnabled) {
+        applyDynamicShaderPerfConfig(
+                volumetricSteps, pomQuality, pomHeightDepth, baseTextureMip,
+                rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
+                antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
+                materializeEdgePower, normalStrength, glassIor,
+                endBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
+    }
+
+    public void applyDynamicShaderPerfConfig(
+            int volumetricSteps,
+            int pomQuality,
+            float pomHeightDepth,
+            int baseTextureMip,
+            boolean rtSpecReflections,
+            boolean rtSkyIbl,
+            int anisoGlareMode,
+            int maxTransBounces,
+            boolean antitheticGi,
+            int denoiserPasses,
+            boolean autoExposureEnabled,
+            float autoExposureKey,
+            float materializeEdgePower,
+            float normalStrength,
+            float glassIor,
+            boolean endBlackHoleEnabled,
+            float endBlackHoleSize) {
+        applyDynamicShaderPerfConfig(
+                volumetricSteps, pomQuality, pomHeightDepth, baseTextureMip,
+                rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
+                antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
+                materializeEdgePower, normalStrength, glassIor,
+                endBlackHoleEnabled, endBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
+    }
+
+    public void applyDynamicShaderPerfConfig(
+            int volumetricSteps,
+            int pomQuality,
+            float pomHeightDepth,
+            int baseTextureMip,
+            boolean rtSpecReflections,
+            boolean rtSkyIbl,
+            int anisoGlareMode,
+            int maxTransBounces,
+            boolean antitheticGi,
+            int denoiserPasses,
+            boolean autoExposureEnabled,
+            float autoExposureKey,
+            float materializeEdgePower,
+            float normalStrength,
+            float glassIor,
+            boolean endBlackHoleEnabled,
+            float endBlackHoleSize,
+            float endBlackHoleCycleSpeed) {
         this.cfgVolumetricSteps = Math.max(0, Math.min(12, volumetricSteps));
         this.cfgPomQuality = Math.max(0, Math.min(3, pomQuality));
         this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.18f, pomHeightDepth));
@@ -186,6 +244,8 @@ public final class ShaderSystem {
         this.cfgNormalStrength = Math.max(0.0f, Math.min(2.5f, normalStrength));
         this.cfgGlassIor = Math.max(1.05f, Math.min(2.0f, glassIor));
         this.cfgEndBlackHoleEnabled = endBlackHoleEnabled;
+        this.cfgEndBlackHoleSize = Math.max(0.35f, Math.min(2.50f, endBlackHoleSize));
+        this.cfgEndBlackHoleCycleSpeed = Math.max(0.0f, Math.min(24.0f, endBlackHoleCycleSpeed));
     }
 
     public void applyVideoConfig(
@@ -1467,7 +1527,23 @@ public final class ShaderSystem {
         float sunX = 0.35f, sunY = 0.85f, sunZ = 0.25f, sunInt = 1.0f;
         float zenR = 0.35f, zenG = 0.58f, zenB = 0.95f;
         float horR = 0.72f, horG = 0.84f, horB = 0.98f;
-        float time = (mc.level != null) ? (mc.level.getGameTime() % 24000L) / 20.0f : 0f;
+        float framePartialTick = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.getFrameTime())) : 0.0f;
+        float time = (mc.level != null) ? ((mc.level.getGameTime() % 24000L) + framePartialTick) / 20.0f : 0f;
+        double worldSec = (mc.level != null) ? (mc.level.getGameTime() + (double) framePartialTick) / 20.0 : 0.0;
+        if (Double.isNaN(blackHoleOrbitPhaseRad) || Double.isNaN(lastBlackHoleWorldSec)) {
+            blackHoleOrbitPhaseRad = ((worldSec / 1200.0) * (2.0 * Math.PI) * cfgEndBlackHoleCycleSpeed + 0.56) % (2.0 * Math.PI);
+        } else {
+            double dtSec = worldSec - lastBlackHoleWorldSec;
+            if (dtSec < -2.0 || dtSec > 10.0) {
+                blackHoleOrbitPhaseRad = ((worldSec / 1200.0) * (2.0 * Math.PI) * cfgEndBlackHoleCycleSpeed + 0.56) % (2.0 * Math.PI);
+            } else {
+                blackHoleOrbitPhaseRad = (blackHoleOrbitPhaseRad + dtSec * (2.0 * Math.PI / 1200.0) * cfgEndBlackHoleCycleSpeed) % (2.0 * Math.PI);
+            }
+        }
+        if (blackHoleOrbitPhaseRad < 0.0) {
+            blackHoleOrbitPhaseRad += 2.0 * Math.PI;
+        }
+        lastBlackHoleWorldSec = worldSec;
         int moonPhase = (mc.level != null) ? (mc.level.getMoonPhase() & 7) : 0;
 
         if (hasCapturedWorldCamera) {
@@ -1548,8 +1624,8 @@ public final class ShaderSystem {
           .putFloat(cfgMaterializeEdgePower)
           .putFloat(cfgPomHeightDepth)
           .putFloat((float) cfgBaseTextureMip);
-        bb.putFloat(0.28f)
-          .putFloat(2.40f)
+        bb.putFloat(cfgEndBlackHoleSize)
+                .putFloat((float) blackHoleOrbitPhaseRad)
           .putFloat(cfgNormalStrength)
           .putFloat(cfgGlassIor);
         int perfFlags = 0;
@@ -1572,6 +1648,7 @@ public final class ShaderSystem {
         } catch (Throwable ignored) {
         }
         if (cfgEndBlackHoleEnabled) perfFlags |= (1 << 12);
+        perfFlags |= (1 << 13); // Explicit blackHoleOrbitPhaseRad stored in shaderParams1.y
         float nightVisionStrength = 0.0f;
         try {
             net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();

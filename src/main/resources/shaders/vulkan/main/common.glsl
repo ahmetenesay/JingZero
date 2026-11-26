@@ -166,7 +166,7 @@ struct CameraData {
     vec4 skyHorizon;   // rgb = horizon color, w = ambient light
     uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=jzHyperAa)
     vec4 shaderParams0;// x = autoExposureKey, y = materializeEdgePower, z = pomHeightDepth, w = baseTextureMip (0..6: 1024px..16px)
-    vec4 shaderParams1;// x = autoExposureMin, y = autoExposureMax, z = normalStrength, w = glassIor (1.50)
+    vec4 shaderParams1;// x = endBlackHoleSize (0.35..2.50), y = autoExposureMax, z = normalStrength, w = glassIor (1.50)
     uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge), w = floatBits(nightVisionStrength)
 };
 
@@ -223,6 +223,7 @@ bool  isMaterializeEdgeOn()   { return (camera.shaderFlags2.z & (1u << 9u)) != 0
 bool isEndDimension() { return (camera.shaderFlags2.z & (1u << 10u)) != 0u; }
 bool isNetherDimension() { return (camera.shaderFlags2.z & (1u << 11u)) != 0u; }
 bool isEndBlackHoleEnabled() { return (camera.shaderFlags2.z & (1u << 12u)) != 0u; }
+float getEndBlackHoleSize() { float s = camera.shaderParams1.x; return (s > 0.01) ? clamp(s, 0.35, 2.50) : 1.0; }
 float getNightVisionStrength() { return clamp(uintBitsToFloat(camera.shaderFlags2.w), 0.0, 1.0); }
 
 // G-Buffer Output Storage Images
@@ -540,9 +541,11 @@ void sampleImportanceSkyboxDirection(
     outSkyRad = applySoftSkyHdrContrast(rawSky, skyMeanLum);
 }
 
-// Returns the orbiting unit world direction of The End cosmic Black Hole on a seamless 1200s celestial arc
+// Returns the orbiting unit world direction of The End cosmic Black Hole driven by live cycles speed
 vec3 getEndBlackHoleDir(float timeSec) {
-    float phase = (timeSec / 1200.0) * (2.0 * PI) + 0.56;
+    float phase = ((camera.shaderFlags2.z & (1u << 13u)) != 0u)
+    ? camera.shaderParams1.y
+    : ((timeSec / 1200.0) * (2.0 * PI) + 0.56);
     float c = cos(phase);
     float s = sin(phase);
     return normalize(vec3(c * 0.86 - 0.14 * s, s * 0.92, -0.44 * c + 0.34 * s));
@@ -576,7 +579,7 @@ vec3 findEndNebulaKeyLight(out vec3 outKeyColor) {
         float bhVis = smoothstep(-0.18, 0.10, bhDir.y);
         if (bhVis > 0.001) {
             bestDir = normalize(mix(bestDir, bhDir, bhVis));
-            nebCol = mix(nebCol, vec3(0.86, 0.38, 1.32), bhVis * 0.85);
+            nebCol = mix(nebCol, vec3(0.45, 0.14, 1.25), bhVis * 0.85);
         }
     }
     outKeyColor = nebCol;
@@ -908,11 +911,12 @@ float evaluateHenyeyGreensteinPhase(float cosTheta, float g) {
 
 // -----------------------------------------------------------------------------
 // Rotating The End Gargantua Black Hole: Relativistic Schwarzschild Geodesic Lensing
-// + Spinning Purple-Violet Doppler-Beamed Accretion Disk + Photon Sphere Ring
+// + Dynamic Keplerian Swirling/Scattering Purple-Violet Accretion Disk + Black Shadow
 // -----------------------------------------------------------------------------
 vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     vec3 bhDir = getEndBlackHoleDir(timeSec);
-    const float bhDist = 46.0;
+    float bhScale = getEndBlackHoleSize();
+    float bhDist = 46.0 / bhScale; // Keeps observer safely outside R_sim even at 2.50x size
     const float R_sim = 18.0;
     const float R_sim2 = R_sim * R_sim;
 
@@ -931,8 +935,8 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
     vec3 bhRight = normalize(cross(worldUp, bhDir));
     vec3 bhUp = cross(bhDir, bhRight);
 
-    // Tilted relativistic accretion disk plane (~17 deg inclination for iconic upper/lower Einstein arch)
-    vec3 diskN = normalize(bhUp * 0.94 + bhDir * 0.29 + bhRight * 0.18);
+    // Tilted relativistic accretion disk plane (~16 deg inclination for iconic upper & lower Einstein arches)
+    vec3 diskN = normalize(bhUp * 0.945 + bhDir * 0.275 + bhRight * 0.175);
     vec3 diskU = normalize(cross(bhDir, diskN));
     vec3 diskV = cross(diskN, diskU);
 
@@ -945,86 +949,166 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
     bool captured = false;
     float minR = 1e6;
     vec3 diskAccum = vec3(0.0);
+    vec3 haloAccum = vec3(0.0);
     float transmittance = 1.0;
 
+    // Integer-locked harmonics over 1200.0s wrap guarantee fast swirling plasma with zero 20-min wrap pop
     float rotCycle = (timeSec / 1200.0) * (2.0 * PI);
-    float blurAtten = 1.0 / (1.0 + skyLod * 0.45);
+    float blurAtten = 1.0 / (1.0 + skyLod * 0.50);
 
-    for (int i = 0; i < 38; ++i) {
+    for (int i = 0; i < 56; ++i) {
         float r2 = dot(pos, pos);
         float r = sqrt(r2);
         minR = min(minR, r);
-        if (r <= 1.05) {
+        if (r <= 1.04) {
             captured = true;
             break;
         }
-        if (i > 4 && r > 18.5 && dot(pos, dir) > 0.0) {
+        if (i > 4 && r > 18.6 && dot(pos, dir) > 0.0) {
             break;
         }
 
-        float dt = clamp(r * 0.19, 0.08, 1.05);
+        float dt = clamp(r * 0.13, 0.042, 0.86);
         // Exact Schwarzschild spatial light-bending acceleration: a = -1.5 * h^2 * r_vec / r^5
         vec3 acc = pos * (-1.5 * h2 / (r2 * r2 * r + 1e-4));
         vec3 newPos = pos + dir * dt + acc * (0.5 * dt * dt);
         vec3 newDir = normalize(dir + acc * dt);
 
-        // Intersect equatorial disk plane (captures both direct front disk & lensed far-side top/bottom arches)
+        // Subtle 3D volumetric coronal dust scatter hugging the disk faces (strictly outside shadow core r > 1.78)
+        float hPlane = abs(dot(pos, diskN));
+        float haloThick = 0.24 + 0.08 * max(0.0, r - 2.4);
+        if (r > 1.78 && r < 12.8 && hPlane < haloThick * 2.1) {
+            float rCyl = length(pos - diskN * dot(pos, diskN));
+            if (rCyl > 2.45) {
+                float phiH = atan(dot(pos, diskV), dot(pos, diskU));
+                float aH = phiH + 180.0 * rotCycle - 3.6 * log(max(rCyl, 1.0));
+                float nH = volValueNoise2D(vec2(cos(aH), sin(aH)) * (rCyl * 0.65));
+                float hProf = exp(-(hPlane * hPlane) / (haloThick * haloThick));
+                float rProf = smoothstep(2.45, 4.0, rCyl) * exp(-max(0.0, rCyl - 4.4) * 0.22);
+                float mistDens = hProf * rProf * (0.25 + 0.75 * nH) * dt * 0.042 * blurAtten;
+                haloAccum += transmittance * vec3(0.11, 0.00, 0.62) * mistDens;
+                transmittance *= (1.0 - clamp(mistDens * 0.45, 0.0, 0.22));
+            }
+        }
+
+        // Intersect equatorial accretion disk (captures direct front belt + gravitationally bent far arches)
         float d0 = dot(pos, diskN);
         float d1 = dot(newPos, diskN);
         if (d0 * d1 <= 0.0) {
             float frac = abs(d0) / max(abs(d0 - d1), 1e-5);
             vec3 hitP = mix(pos, newPos, frac);
             float rD = length(hitP);
-            if (rD >= 2.25 && rD <= 10.8) {
-                float rNorm = (rD - 2.25) / (10.8 - 2.25);
-                float env = smoothstep(0.0, 0.08, rNorm) * pow(max(0.0, 1.0 - rNorm), 1.55);
+            const float rInner = 2.68;
+            const float rOuter = 13.8;
+            if (rD >= rInner && rD <= rOuter) {
+                float rNorm = clamp((rD - rInner) / (rOuter - rInner), 0.0, 1.0);
+                float env = smoothstep(0.0, 0.045, rNorm) * pow(max(0.0, 1.0 - rNorm), 1.45);
 
-                float angVel = 120.0 / pow(max(rD * 0.36, 0.48), 1.35);
                 float phi = atan(dot(hitP, diskV), dot(hitP, diskU));
-                float swirl = phi + rotCycle * angVel;
-                float ringSeed = (rD * 3.8) - rotCycle * 48.0;
+                float logR = log(max(rD, 1.0));
 
-                vec2 nCoord1 = vec2(cos(swirl), sin(swirl)) * (0.55 * rD);
-                vec2 nCoord2 = vec2(cos(swirl * 2.0 + 1.7), sin(swirl * 2.0 + 1.7)) * (0.95 * rD);
-                float wisp1 = volValueNoise2D(nCoord1 * 1.45);
-                float wisp2 = volValueNoise2D(nCoord2 * 2.10);
-                float bands = 0.50 + 0.50 * sin(ringSeed + wisp1 * 3.6);
-                float dens = env * mix(0.45, 1.0, bands) * (0.45 + 0.65 * wisp2);
+                // Differential Keplerian orbital shear tuned for smooth 60+ FPS TAA temporal stability
+                float aIn = phi + 540.0 * rotCycle - 8.5 * logR;
+                float aMid = phi + 270.0 * rotCycle - 5.2 * logR;
+                float aOut = phi + 108.0 * rotCycle - 3.0 * logR;
 
-                vec3 velOrb = normalize(cross(diskN, hitP));
-                float doppler = dot(velOrb, -newDir);
-                float beam = pow(clamp(1.0 + doppler * 0.45, 0.45, 1.65), 2.3);
+                // Seamless polar-Cartesian projection avoids atan -PI/+PI seam completely
+                vec2 uvIn = vec2(cos(aIn), sin(aIn)) * (1.35 * logR + 0.65);
+                vec2 uvMid = vec2(cos(aMid), sin(aMid)) * (0.95 * rD * 0.45);
+                vec2 uvOut = vec2(cos(aOut), sin(aOut)) * (0.62 * rD * 0.35);
 
-                vec3 hotCore = vec3(1.40, 0.78, 1.85);
-                vec3 midViolet = vec3(0.76, 0.18, 1.28);
-                vec3 outerDark = vec3(0.26, 0.04, 0.56);
-                vec3 plasmaCol = mix(hotCore, midViolet, smoothstep(0.04, 0.42, rNorm));
-                plasmaCol = mix(plasmaCol, outerDark, smoothstep(0.42, 0.96, rNorm));
-                plasmaCol = mix(plasmaCol * vec3(0.78, 0.55, 0.92),
-                                plasmaCol * vec3(1.18, 1.08, 1.28),
-                                clamp(doppler * 0.5 + 0.5, 0.0, 1.0));
+                float fIn = volValueNoise2D(uvIn * 2.2) * 0.62 + volValueNoise2D(uvIn * 4.7 + 3.1) * 0.38;
+                float fMid = volValueNoise2D(uvMid * 1.8) * 0.60 + volValueNoise2D(uvMid * 3.9 - 5.4) * 0.40;
+                float fOut = volValueNoise2D(uvOut * 1.5 + 7.2) * 0.65 + volValueNoise2D(uvOut * 3.3) * 0.35;
 
-                float aLayer = clamp(dens * 0.86 * blurAtten, 0.0, 0.90);
-                diskAccum += transmittance * plasmaCol * (beam * aLayer * 2.45);
-                transmittance *= (1.0 - aLayer * 0.76);
+                float warp = mix(fIn, fMid, smoothstep(0.0, 0.55, rNorm));
+                warp = mix(warp, fOut, smoothstep(0.45, 1.0, rNorm));
+
+                // Magnetic spiral shear filaments & dark absorption lanes + outward-ejecting scatter sparks
+                float shearAz = mix(aIn, mix(aMid, aOut, smoothstep(0.38, 0.92, rNorm)), smoothstep(0.05, 0.50, rNorm));
+                float laneWave = 0.5 + 0.5 * sin((rD * 2.65 - 180.0 * rotCycle) + (warp - 0.5) * 6.2);
+                float filament = pow(1.0 - abs(sin(shearAz * 3.0 + (fMid - 0.5) * 4.5)), 2.2);
+                float fineThread = pow(clamp(1.0 - abs(fIn * 2.0 - 1.0), 0.0, 1.0), 1.85);
+
+                float ejectPhase = (rD * 1.45 - 216.0 * rotCycle) + warp * 2.4;
+                float ejectStreak = pow(max(0.0, sin(ejectPhase * 2.0)), 4.0)
+                * pow(max(0.0, 0.5 + 0.5 * cos(11.0 * aMid + fOut * 3.5)), 3.2);
+                float sparkKnots = smoothstep(0.68, 0.88,
+                                              volValueNoise2D(vec2(cos(aMid), sin(aMid)) * (rD * 1.65) + vec2(fIn, fOut) * 1.8));
+                float outerHaloWisps = smoothstep(0.30, 0.95, rNorm) * pow(fOut, 1.8) * (0.45 + 0.85 * ejectStreak);
+
+                float plasmaDens = env * (0.24 + 0.62 * laneWave) * (0.38 + 0.65 * filament + 0.42 * fineThread);
+                plasmaDens += (smoothstep(0.06, 0.35, rNorm) * pow(max(0.0, 1.0 - rNorm), 1.05))
+                * (sparkKnots * 0.85 + ejectStreak * 0.72);
+                plasmaDens += outerHaloWisps * 0.55;
+
+                // Relativistic Doppler beaming + gravitational redshift + #0055FF/#4D79FF blueshift wing
+                float gravRed = sqrt(clamp(1.0 - 1.02 / max(rD, 1.05), 0.16, 1.0));
+                float orbBeta = clamp(0.62 / sqrt(max(rD - 1.0, 0.55)), 0.14, 0.64);
+                vec3 velOrb = normalize(cross(diskN, hitP)) * orbBeta;
+                float lorentz = inversesqrt(max(0.20, 1.0 - dot(velOrb, velOrb)));
+                float dopplerD = 1.0 / (lorentz * (1.0 - dot(velOrb, -newDir)));
+                float freqShift = clamp(dopplerD * gravRed, 0.42, 1.72);
+                float relBeam = pow(freqShift, 2.55);
+
+                // Linearized #8000FF thermal spine: #E0B0FF/#FFFFFF (inner edge) -> #9D4EDD/#8000FF/#6A00F4 (plasma) -> #3B0099 (outer gas)
+                const vec3 colOuterIndigo = vec3(0.0437, 0.0000, 0.3185); // #3B0099
+                const vec3 colDeepViolet = vec3(0.1441, 0.0000, 0.9047); // #6A00F4
+                const vec3 colSpine8000FF = vec3(0.2159, 0.0000, 1.0000); // #8000FF
+                const vec3 colPlasmaVein = vec3(0.3372, 0.0762, 0.7231); // #9D4EDD
+                const vec3 colInnerHot = vec3(0.7454, 0.4342, 1.0000); // #E0B0FF
+                const vec3 colInnerWhite = vec3(1.1800, 0.9800, 1.4200); // #FFFFFF incandescent core highlight
+                const vec3 colBlueLow = vec3(0.0000, 0.0908, 1.0000); // #0055FF Doppler blueshift
+                const vec3 colBlueHigh = vec3(0.0742, 0.1912, 1.0000); // #4D79FF bright approaching wing
+
+                vec3 midBand = mix(colDeepViolet, colSpine8000FF, smoothstep(0.25, 0.72, laneWave));
+                midBand = mix(midBand, colPlasmaVein, clamp(filament * 0.65, 0.0, 0.70));
+
+                float innerRimMask = smoothstep(0.14, 0.015, rNorm);
+                vec3 hotEdgeCol = mix(colInnerHot, colInnerWhite, smoothstep(0.06, 0.005, rNorm) * 0.65);
+
+                vec3 baseCol = mix(midBand, colSpine8000FF, 0.35);
+                baseCol = mix(baseCol, colOuterIndigo, smoothstep(0.40, 0.94, rNorm));
+                baseCol = mix(baseCol, hotEdgeCol, innerRimMask);
+                baseCol = mix(baseCol, colInnerHot, clamp(sparkKnots * 0.75 + ejectStreak * 0.55, 0.0, 0.85));
+
+                // Subtle electric #0055FF / #4D79FF blueshift on approaching limb against #3B0099 receding side
+                float appBlend = smoothstep(0.98, 1.56, freqShift);
+                vec3 dopplerBlueCol = mix(colBlueLow, colBlueHigh, clamp(innerRimMask + filament * 0.45, 0.0, 1.0));
+                vec3 shiftedCol = mix(baseCol * mix(vec3(0.85, 0.72, 0.95), vec3(1.0), smoothstep(0.45, 1.0, freqShift)),
+                                      mix(baseCol, dopplerBlueCol * 1.18, 0.38),
+                                      appBlend);
+
+                // Sharp first-ring boost right outside #000000 horizon so the disk stands out cleanly over purple End sky
+                float innerContrastBoost = 1.0 + exp(-rNorm * 14.0) * 0.78;
+                float aLayer = clamp(plasmaDens * 0.88 * blurAtten, 0.0, 0.88);
+                diskAccum += transmittance * shiftedCol * (relBeam * aLayer * 1.48 * innerContrastBoost);
+                transmittance *= (1.0 - aLayer * 0.78);
             }
         }
         pos = newPos;
         dir = newDir;
     }
 
-    float photonRing = exp(-pow(max(0.0, minR - 1.56) / 0.22, 2.0)) * (1.45 / (1.0 + skyLod * 0.65));
-    vec3 ringGlow = vec3(1.05, 0.58, 1.55) * photonRing * transmittance;
+    vec3 ringGlow = vec3(0.0);
+    vec3 bgColor = vec3(0.0);
+    if (!captured) {
+        // Photon sphere ring strictly OUTSIDE the captured shadow so center stays pure obsidian black
+        float dPh = (minR - 1.525) / 0.055;
+        float dPhWide = (minR - 1.58) / 0.20;
+        float ringPrimary = exp(-dPh * dPh) * 1.55;
+        float ringAura = smoothstep(1.48, 1.56, minR) * exp(-dPhWide * dPhWide) * 0.38;
+        float photonRing = (ringPrimary + ringAura) / (1.0 + skyLod * 0.65);
+        ringGlow = vec3(0.86, 0.54, 1.45) * photonRing * transmittance;
 
-    vec3 bgColor;
-    if (captured) {
-        bgColor = vec3(0.0);
-    } else {
-        float warpBlend = smoothstep(R_sim2, 175.0, b2);
+        float warpBlend = 1.0 - smoothstep(175.0, R_sim2, b2);
         vec3 lensedDir = normalize(mix(rayDir, dir, warpBlend));
-        bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.90;
+        bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.92;
     }
-    return bgColor * transmittance + diskAccum + ringGlow;
+
+    vec3 totalDisk = diskAccum + haloAccum + ringGlow;
+    totalDisk = totalDisk / (vec3(1.0) + totalDisk * 0.18);
+    return bgColor * transmittance + totalDisk;
 }
 
 // -----------------------------------------------------------------------------

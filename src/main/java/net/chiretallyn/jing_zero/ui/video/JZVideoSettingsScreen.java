@@ -552,6 +552,34 @@ public class JZVideoSettingsScreen extends Screen {
                                     },
                                     "The End gökyüzünde güneş/ay döngüsüyle dönen, panoramayı kütleçekimle büken mor akresyon diskli karadelik.",
                                     hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "End Karadeliği Boyutu",
+                                    (cfg.endBlackHoleSize - 0.35) / 2.15,
+                                    v -> "%" + ((int) Math.round((0.35 + v * 2.15) * 100.0)),
+                                    v -> {
+                                        cfg.endBlackHoleSize = (float) (0.35 + v * 2.15);
+                                        cfg.applyToEngine();
+                                    },
+                                    "The End gökyüzündeki karadeliğin ve akresyon diskinin görünür boyutunu ayarlar (%35 .. %250).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "End Karadeliği Cycles Hızı",
+                                    cfg.endBlackHoleCycleSpeed / 24.0,
+                                    v -> {
+                                        double spd = v * 24.0;
+                                        return spd < 0.05 ? "Sabit (0.0x)" : String.format(java.util.Locale.ROOT, "%.1fx", spd);
+                                    },
+                                    v -> {
+                                        double spd = v * 24.0;
+                                        cfg.endBlackHoleCycleSpeed = (spd < 0.05) ? 0.0f : (float) spd;
+                                        cfg.applyToEngine();
+                                    },
+                                    "End karadeliğinin gökyüzündeki yörünge döngü (cycles) hızını ayarlar (0.0x = Sabit, 1.0x = Güneş/Ay döngüsü, max 24.0x).",
+                                    hoverSetter
                             )
                     ));
 
