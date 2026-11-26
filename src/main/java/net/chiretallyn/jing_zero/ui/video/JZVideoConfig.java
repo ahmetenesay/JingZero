@@ -74,6 +74,9 @@ public final class JZVideoConfig {
     public boolean endBlackHoleEnabled = true; // The End Dönen Karadelik + Kütleçekimsel Merceklenme
     public float endBlackHoleSize = 1.0f;      // 0.35 .. 2.50 (The End Karadelik Boyutu)
     public float endBlackHoleCycleSpeed = 1.0f; // 0.0 .. 24.0 (Güneş/Ay Döngü Cycles Hızı)
+    public boolean endPulsarEnabled = true;    // The End Sabit Konumlu Dönen Pulsar / Magnetar Radyasyon Hüzmesi
+    public float endPulsarSize = 1.0f;         // 0.35 .. 2.50 (The End Pulsar Boyutu)
+    public float endPulsarPulseSpeed = 1.0f;   // 0.0 .. 24.0 (Atım / Pulse Hızı)
     public int denoiserPasses = 1;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
     public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
     public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
@@ -147,6 +150,11 @@ public final class JZVideoConfig {
             endBlackHoleEnabled = parseBool(p.getProperty("endBlackHoleEnabled"), endBlackHoleEnabled);
             endBlackHoleSize = clampFloat(p.getProperty("endBlackHoleSize"), 0.35f, 2.50f, endBlackHoleSize);
             endBlackHoleCycleSpeed = clampFloat(p.getProperty("endBlackHoleCycleSpeed"), 0.0f, 24.0f, endBlackHoleCycleSpeed);
+            endPulsarEnabled = parseBool(p.getProperty("endPulsarEnabled"), endPulsarEnabled);
+            endPulsarSize = clampFloat(p.getProperty("endPulsarSize"), 0.35f, 2.50f, endPulsarSize);
+            endPulsarPulseSpeed = clampFloat(
+                    p.getProperty("endPulsarPulseSpeed", p.getProperty("endPulsarCycleSpeed")),
+                    0.0f, 24.0f, endPulsarPulseSpeed);
             denoiserPasses = clampInt(p.getProperty("denoiserPasses"), 0, 4, denoiserPasses);
             cloudType = clampInt(p.getProperty("cloudType"), 0, 2, cloudType);
             liquidType = clampInt(p.getProperty("liquidType"), 0, 1, liquidType);
@@ -214,6 +222,9 @@ public final class JZVideoConfig {
         p.setProperty("endBlackHoleEnabled", Boolean.toString(endBlackHoleEnabled));
         p.setProperty("endBlackHoleSize", Float.toString(endBlackHoleSize));
         p.setProperty("endBlackHoleCycleSpeed", Float.toString(endBlackHoleCycleSpeed));
+        p.setProperty("endPulsarEnabled", Boolean.toString(endPulsarEnabled));
+        p.setProperty("endPulsarSize", Float.toString(endPulsarSize));
+        p.setProperty("endPulsarPulseSpeed", Float.toString(endPulsarPulseSpeed));
         p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
         p.setProperty("cloudType", Integer.toString(cloudType));
         p.setProperty("liquidType", Integer.toString(liquidType));
@@ -350,7 +361,10 @@ public final class JZVideoConfig {
                 glassIor,
                 endBlackHoleEnabled,
                 endBlackHoleSize,
-                endBlackHoleCycleSpeed
+                endBlackHoleCycleSpeed,
+                endPulsarEnabled,
+                endPulsarSize,
+                endPulsarPulseSpeed
         );
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)

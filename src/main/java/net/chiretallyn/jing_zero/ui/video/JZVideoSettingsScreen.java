@@ -580,6 +580,45 @@ public class JZVideoSettingsScreen extends Screen {
                                     },
                                     "End karadeliğinin gökyüzündeki yörünge döngü (cycles) hızını ayarlar (0.0x = Sabit, 1.0x = Güneş/Ay döngüsü, max 24.0x).",
                                     hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("End Pulsarı / Magnetar"),
+                                    cfg.endPulsarEnabled,
+                                    val -> {
+                                        cfg.endPulsarEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "The End gökyüzünde sabit konumda duran, #0080FF elektrik mavisi ve #00FF80 atım vurgulu radyasyon hüzmeleri süpüren pulsar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "End Pulsarı Boyutu",
+                                    (cfg.endPulsarSize - 0.35) / 2.15,
+                                    v -> "%" + ((int) Math.round((0.35 + v * 2.15) * 100.0)),
+                                    v -> {
+                                        cfg.endPulsarSize = (float) (0.35 + v * 2.15);
+                                        cfg.applyToEngine();
+                                    },
+                                    "The End gökyüzündeki pulsar çekirdeğinin ve süpüren radyasyon hüzmelerinin boyutunu ayarlar (%35 .. %250).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "End Pulsarı Atım Hızı (Pulse)",
+                                    cfg.endPulsarPulseSpeed / 24.0,
+                                    v -> {
+                                        double spd = v * 24.0;
+                                        return spd < 0.05 ? "Sabit (0.0x)" : String.format(java.util.Locale.ROOT, "%.1fx", spd);
+                                    },
+                                    v -> {
+                                        double spd = v * 24.0;
+                                        cfg.endPulsarPulseSpeed = (spd < 0.05) ? 0.0f : (float) spd;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Gökyüzünde sabit duran pulsarın dönme ve yüksek enerjili jet atım (pulse) hızını ayarlar (0.0x = Sabit, 1.0x = Varsayılan, max 24.0x).",
+                                    hoverSetter
                             )
                     ));
 

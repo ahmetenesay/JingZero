@@ -101,6 +101,9 @@ void main() {
         if (isEndBlackHoleEnabled()) {
             panoramicSky = evaluateEndBlackHole(rayDir, panoramicSky, skyLod, camera.camPos.w);
         }
+        if (isEndPulsarEnabled()) {
+            panoramicSky = evaluateEndPulsar(rayDir, panoramicSky, skyLod, camera.camPos.w);
+        }
         if (isSpecReflection) {
             int skyLevels = max(6, textureQueryLevels(skyboxEndSampler));
             float unusedTw;

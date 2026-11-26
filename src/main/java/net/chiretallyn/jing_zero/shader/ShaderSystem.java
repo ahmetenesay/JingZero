@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 384L; // 4x mat4 (256) + 4x vec4 (64) + uvec4 (16) + 2x vec4 (32) + uvec4 (16)
+    private static final long CAMERA_UBO_SIZE = 400L; // 4x mat4 (256) + 4x vec4 (64) + uvec4 (16) + 2x vec4 (32) + uvec4 (16) + vec4 (16)
 
     private final ConcurrentHashMap<String, MemorySegment> loadedShaderModules = new ConcurrentHashMap<>();
     private volatile boolean initialized = false;
@@ -133,6 +133,12 @@ public final class ShaderSystem {
     private volatile float cfgEndBlackHoleCycleSpeed = 1.0f;
     private double blackHoleOrbitPhaseRad = Double.NaN;
     private double lastBlackHoleWorldSec = Double.NaN;
+    private volatile boolean cfgEndPulsarEnabled = true;
+    private volatile float cfgEndPulsarSize = 1.0f;
+    private volatile float cfgEndPulsarCycleSpeed = 1.0f;
+    private double pulsarOrbitPhaseRad = Double.NaN;
+    private double pulsarSpinPhaseRad = Double.NaN;
+    private double lastPulsarWorldSec = Double.NaN;
 
     public void applyDynamicShaderPerfConfig(
             int volumetricSteps,
@@ -155,7 +161,8 @@ public final class ShaderSystem {
                 rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
                 antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
                 materializeEdgePower, normalStrength, glassIor,
-                this.cfgEndBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
+                this.cfgEndBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed,
+                this.cfgEndPulsarEnabled, this.cfgEndPulsarSize, this.cfgEndPulsarCycleSpeed);
     }
 
     public void applyDynamicShaderPerfConfig(
@@ -180,7 +187,8 @@ public final class ShaderSystem {
                 rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
                 antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
                 materializeEdgePower, normalStrength, glassIor,
-                endBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
+                endBlackHoleEnabled, this.cfgEndBlackHoleSize, this.cfgEndBlackHoleCycleSpeed,
+                this.cfgEndPulsarEnabled, this.cfgEndPulsarSize, this.cfgEndPulsarCycleSpeed);
     }
 
     public void applyDynamicShaderPerfConfig(
@@ -206,7 +214,8 @@ public final class ShaderSystem {
                 rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
                 antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
                 materializeEdgePower, normalStrength, glassIor,
-                endBlackHoleEnabled, endBlackHoleSize, this.cfgEndBlackHoleCycleSpeed);
+                endBlackHoleEnabled, endBlackHoleSize, this.cfgEndBlackHoleCycleSpeed,
+                this.cfgEndPulsarEnabled, this.cfgEndPulsarSize, this.cfgEndPulsarCycleSpeed);
     }
 
     public void applyDynamicShaderPerfConfig(
@@ -228,6 +237,37 @@ public final class ShaderSystem {
             boolean endBlackHoleEnabled,
             float endBlackHoleSize,
             float endBlackHoleCycleSpeed) {
+        applyDynamicShaderPerfConfig(
+                volumetricSteps, pomQuality, pomHeightDepth, baseTextureMip,
+                rtSpecReflections, rtSkyIbl, anisoGlareMode, maxTransBounces,
+                antitheticGi, denoiserPasses, autoExposureEnabled, autoExposureKey,
+                materializeEdgePower, normalStrength, glassIor,
+                endBlackHoleEnabled, endBlackHoleSize, endBlackHoleCycleSpeed,
+                this.cfgEndPulsarEnabled, this.cfgEndPulsarSize, this.cfgEndPulsarCycleSpeed);
+    }
+
+    public void applyDynamicShaderPerfConfig(
+            int volumetricSteps,
+            int pomQuality,
+            float pomHeightDepth,
+            int baseTextureMip,
+            boolean rtSpecReflections,
+            boolean rtSkyIbl,
+            int anisoGlareMode,
+            int maxTransBounces,
+            boolean antitheticGi,
+            int denoiserPasses,
+            boolean autoExposureEnabled,
+            float autoExposureKey,
+            float materializeEdgePower,
+            float normalStrength,
+            float glassIor,
+            boolean endBlackHoleEnabled,
+            float endBlackHoleSize,
+            float endBlackHoleCycleSpeed,
+            boolean endPulsarEnabled,
+            float endPulsarSize,
+            float endPulsarCycleSpeed) {
         this.cfgVolumetricSteps = Math.max(0, Math.min(12, volumetricSteps));
         this.cfgPomQuality = Math.max(0, Math.min(3, pomQuality));
         this.cfgPomHeightDepth = Math.max(0.005f, Math.min(0.18f, pomHeightDepth));
@@ -246,6 +286,9 @@ public final class ShaderSystem {
         this.cfgEndBlackHoleEnabled = endBlackHoleEnabled;
         this.cfgEndBlackHoleSize = Math.max(0.35f, Math.min(2.50f, endBlackHoleSize));
         this.cfgEndBlackHoleCycleSpeed = Math.max(0.0f, Math.min(24.0f, endBlackHoleCycleSpeed));
+        this.cfgEndPulsarEnabled = endPulsarEnabled;
+        this.cfgEndPulsarSize = Math.max(0.35f, Math.min(2.50f, endPulsarSize));
+        this.cfgEndPulsarCycleSpeed = Math.max(0.0f, Math.min(24.0f, endPulsarCycleSpeed));
     }
 
     public void applyVideoConfig(
@@ -1563,6 +1606,21 @@ public final class ShaderSystem {
             blackHoleOrbitPhaseRad += 2.0 * Math.PI;
         }
         lastBlackHoleWorldSec = worldSec;
+
+        if (Double.isNaN(pulsarSpinPhaseRad) || Double.isNaN(lastPulsarWorldSec)) {
+            pulsarOrbitPhaseRad = 0.0;
+            pulsarSpinPhaseRad = (worldSec * 1.65 * cfgEndPulsarCycleSpeed) % (2.0 * Math.PI);
+        } else {
+            double dtSec = worldSec - lastPulsarWorldSec;
+            if (dtSec < -2.0 || dtSec > 10.0) {
+                pulsarSpinPhaseRad = (worldSec * 1.65 * cfgEndPulsarCycleSpeed) % (2.0 * Math.PI);
+            } else {
+                pulsarSpinPhaseRad = (pulsarSpinPhaseRad + dtSec * 1.65 * cfgEndPulsarCycleSpeed) % (2.0 * Math.PI);
+            }
+        }
+        pulsarOrbitPhaseRad = 0.0;
+        if (pulsarSpinPhaseRad < 0.0) pulsarSpinPhaseRad += 2.0 * Math.PI;
+        lastPulsarWorldSec = worldSec;
         int moonPhase = (mc.level != null) ? (mc.level.getMoonPhase() & 7) : 0;
 
         if (hasCapturedWorldCamera) {
@@ -1670,6 +1728,7 @@ public final class ShaderSystem {
         }
         if (cfgEndBlackHoleEnabled) perfFlags |= (1 << 12);
         perfFlags |= (1 << 13); // Explicit blackHoleOrbitPhaseRad stored in shaderParams1.y
+        if (cfgEndPulsarEnabled) perfFlags |= (1 << 14);
         float nightVisionStrength = 0.0f;
         try {
             net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();
@@ -1687,6 +1746,10 @@ public final class ShaderSystem {
           .putInt(cfgPomEnabled ? cfgPomQuality : 0)
           .putInt(perfFlags)
           .putInt(Float.floatToRawIntBits(nightVisionStrength));
+        bb.putFloat(cfgEndPulsarSize)
+                .putFloat((float) pulsarOrbitPhaseRad)
+                .putFloat((float) pulsarSpinPhaseRad)
+                .putFloat(cfgEndPulsarCycleSpeed);
 
         VulkanFastCmd.unmapMemory(device.address(), cameraUboCarriers[slot].memory().address());
         prevViewProj.set(curViewProj);

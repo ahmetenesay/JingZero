@@ -1102,9 +1102,10 @@ void main() {
     bool netherDim = isNetherDimension();
     bool hasCelestial = !endDim && !netherDim;
 
-    // Direct Sun / Moon NEE (Overworld) OR Directional Spiral-Galaxy / Accretion Key Light (The End)
+    // Direct Sun / Moon NEE (Overworld) OR Directional Spiral-Galaxy / Accretion + Pulsar Key Light (The End)
     vec3 sunLight = vec3(0.0);
     float savedSunVis = 0.0;
+    float savedPulsarVis = 0.0;
     float sunElevationFade = smoothstep(-0.06, 0.10, L.y);
     float sunTwilight      = exp(-pow((L.y - 0.04) / 0.16, 2.0));
     if (endDim) {
@@ -1136,6 +1137,36 @@ void main() {
                 : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, endKeyDir,
                                    mat.albedo, mat.roughness, mat.metalness, mat.edge));
                 sunLight = pbrEnd * cosmicKey * savedSunVis * mix(0.75, 1.0, mat.ao);
+            }
+        }
+        if (isEndPulsarEnabled()) {
+            vec3 pDir = getEndPulsarDir(camera.camPos.w);
+            if (dot(shadingN, pDir) > 0.0) {
+                float pScale = getEndPulsarSize();
+                float pPenumbra = clamp(0.012 + 0.018 * pScale, 0.012, 0.048);
+                vec3 pShadowDir = (prd.bounceIndex == 0u && pPenumbra > 0.0)
+                ? jitterConeDirection(pDir, pPenumbra, rchitRand(seed), rchitRand(seed))
+                : pDir;
+                float pVis = 0.0;
+                vec3 pTint = vec3(1.0);
+                if (dot(geomNormal, pShadowDir) > 0.0) {
+                    pVis = (push.enableShadows != 0u) ? traceVisibilityRay(shadowOrigin, pShadowDir, pTint) : 1.0;
+                }
+                savedPulsarVis = pVis * mat.pomShadow;
+                if (savedPulsarVis > 0.01) {
+                    vec3 sAxis, sU, sV, mAxis;
+                    getEndPulsarAxes(pDir, sAxis, sU, sV, mAxis);
+                    float aimSurge = evaluateEndPulsarBeamAim(pDir, mAxis);
+                    float pKeyScale = mix(1.45, 3.10, clamp((pScale - 0.35) / 2.15, 0.0, 1.0)) * (0.65 + 1.05 * aimSurge);
+                    vec3 pulsarKeyCol = mix(vec3(0.010, 0.280, 1.380), vec3(0.320, 0.660, 1.550), aimSurge * 0.70) * pTint * pKeyScale;
+                    vec3 pbrPulsar = mat.isWater
+                    ? evaluateWaterDirectBRDF(shadingN, V, pDir, mat.roughness, mat.waterTint)
+                    : (isGlass
+                    ? evaluateGlassDirectBRDF(shadingN, V, pDir, mat.roughness, mat.albedo, mat.alpha)
+                    : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, pDir,
+                                       mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                    sunLight += pbrPulsar * pulsarKeyCol * savedPulsarVis * mix(0.75, 1.0, mat.ao);
+                }
             }
         }
     } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
@@ -1207,9 +1238,9 @@ void main() {
     //   - The End:   strictly driven by scanned skyboxEndSampler cosmic purple galaxies & nebulae (zero Overworld ambient boost!)
     //   - The Nether: dim volcanic cavern ambient
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
-    // In The End: accretion disk & nebula sky bathe exposed island faces strongly while overhangs carve deep indigo contrast
-    bool bhActive = endDim && isEndBlackHoleEnabled();
-    float endOpenVis = max(skyLightNorm, savedSunVis * 0.85);
+    // In The End: accretion disk, pulsar & nebula sky bathe exposed island faces strongly while overhangs carve deep indigo contrast
+    bool bhActive = endDim && (isEndBlackHoleEnabled() || isEndPulsarEnabled());
+    float endOpenVis = max(skyLightNorm, max(savedSunVis, savedPulsarVis) * 0.85);
     float skyVisTerm = endDim
     ? (bhActive ? mix(0.58, 0.96, endOpenVis) : mix(0.32, 0.62, skyLightNorm))
     : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
