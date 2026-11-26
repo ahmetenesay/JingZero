@@ -78,7 +78,10 @@
         "BufferUploaderMixin",
         "TimerQueryMixin",
         "LevelRendererMixin",
-        "VertexBufferMixin"
+      "VertexBufferMixin",
+      "ModelPartGpuMixin",
+      "ItemInHandRendererMixin",
+      "ItemRendererGpuMixin"
     ],
     "injectors": {
         "defaultRequire": 1

@@ -1536,8 +1536,12 @@ public final class ShaderSystem {
         if (cfgMaterializeEdgePower > 0.001f) perfFlags |= (1 << 9);
         try {
             net.minecraft.client.Minecraft mcDim = net.minecraft.client.Minecraft.getInstance();
-            if (mcDim.level != null && mcDim.level.dimension() == net.minecraft.world.level.Level.END) {
-                perfFlags |= (1 << 10);
+            if (mcDim.level != null) {
+                if (mcDim.level.dimension() == net.minecraft.world.level.Level.END) {
+                    perfFlags |= (1 << 10);
+                } else if (mcDim.level.dimension() == net.minecraft.world.level.Level.NETHER) {
+                    perfFlags |= (1 << 11);
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -1576,6 +1580,11 @@ public final class ShaderSystem {
         for (int i = 0; i < count; i++) {
             VulkanTLAS.TlasInstanceEntry e = instances.get(i);
             long off = (long) i * 64L;
+            if (e.entitySsboSlot() >= 0) {
+                net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance()
+                        .copyRecordToGpuSsbo(e.entitySsboSlot(), dst, off);
+                continue;
+            }
             dst.set(ValueLayout.JAVA_LONG, off, e.blas().getPackedVertexBufferAddress());
             dst.set(ValueLayout.JAVA_LONG, off + 8L, e.blas().getIndexBufferAddress());
             // Identity 3x3 FP16 bone rotation rows

@@ -124,6 +124,11 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
 
         try {
             BufferBuilder.DrawState drawState = renderedBuffer.drawState();
+            if (drawState.indexOnly()) {
+                // Translucent chunk camera-distance resort updates ONLY the index buffer;
+                // hardware Ray Tracing BLAS stays 100% valid — never wipe glass/water BLAS on resort!
+                return;
+            }
             int vertexCount = drawState.vertexCount();
             int idxCount = drawState.indexCount();
             if (vertexCount <= 0) {

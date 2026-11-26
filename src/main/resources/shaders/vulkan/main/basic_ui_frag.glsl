@@ -339,18 +339,67 @@ void main() {
         return;
     }
 
-    if (push.shaderMode == 4) {
-        // 1K KTX2 BC7_SRGB block slice (breaking particles TerrainParticle & 2D KTX2 quads):
-        // Hardware already decoded BC7_SRGB -> linear, so re-encode exact IEC sRGB for the UNORM swapchain
-        vec3 lin     = clamp(texColor.rgb, vec3(0.0), vec3(1.0));
-        vec3 sLow    = lin * 12.92;
-        vec3 sHigh   = 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055;
-        vec3 texSrgb = clamp(mix(sLow, sHigh, step(vec3(0.0031308), lin)), 0.0, 1.0);
-        vec4 ktxOut  = vec4(texSrgb * fragColor.rgb, texColor.a * fragColor.a);
-        if (ktxOut.a < push.alphaCutout) {
+    if (push.shaderMode == 4 || push.shaderMode == 5) {
+        // shaderMode == 4: 1K KTX2 BC7_SRGB block slice (linear -> sRGB) with Studio IBL + PBR Specular
+        // shaderMode == 5: Inventory/Hotbar 2D/3D Item & Equipment with Studio IBL + GGX Specular PBR
+        float rawAlpha = texColor.a * fragColor.a;
+        if (rawAlpha < push.alphaCutout) {
             discard;
         }
-        outColor = ktxOut;
+        vec3 linBase = (push.shaderMode == 4)
+        ? clamp(texColor.rgb, vec3(0.0), vec3(1.0))
+        : pow(clamp(texColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+        vec3 linTint = pow(clamp(fragColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+        vec3 albedo = linBase * linTint;
+
+        // Micro-normal relief derived from local texture height/luma gradients for crisp GUI PBR bevels
+        float lC = dot(linBase, vec3(0.2126, 0.7152, 0.0722));
+        float gx = dFdx(lC);
+        float gy = dFdy(lC);
+        vec3 N = normalize(vec3(-gx * 3.8, gy * 3.8, 1.0));
+        vec3 V = vec3(0.0, 0.0, 1.0);
+        vec3 L = normalize(vec3(-0.45, 0.72, 0.52));
+        vec3 H = normalize(L + V);
+
+        float maxC = max(linBase.r, max(linBase.g, linBase.b));
+        float minC = min(linBase.r, min(linBase.g, linBase.b));
+        float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+        // Infer smoothness & subtle metallic sheen for bright/saturated ores, tools & polished blocks
+        float metalness = clamp(smoothstep(0.45, 0.85, lC) * 0.45 + smoothstep(0.55, 0.90, sat) * 0.25, 0.0, 0.75);
+        float roughness = clamp(mix(0.52, 0.16, lC * 0.7 + sat * 0.3), 0.14, 0.65);
+
+        float NdotL = max(0.0, dot(N, L));
+        float NdotV = max(0.05, dot(N, V));
+        float NdotH = max(0.0, dot(N, H));
+        float VdotH = max(0.0, dot(H, V));
+
+        vec3 F0 = mix(vec3(0.04), albedo, metalness);
+        vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+        float a2 = roughness * roughness * roughness * roughness;
+        float denom = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
+        float D = a2 / max(3.14159265 * denom * denom, 1e-4);
+        float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+        float G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
+        vec3 specDirect = (D * G * F) / max(4.0 * NdotV * NdotL, 0.05);
+
+        // Studio + Sky IBL hemisphere reflection for crisp inventory items
+        vec3 skyTop = vec3(0.76, 0.85, 1.02);
+        vec3 gndBot = vec3(0.28, 0.26, 0.24);
+        vec3 iblDiff = mix(gndBot, skyTop, N.y * 0.5 + 0.5);
+        vec3 R = reflect(-V, N);
+        vec3 iblSpec = mix(vec3(0.32, 0.36, 0.44), vec3(1.05, 1.02, 0.98), smoothstep(-0.3, 0.8, R.y));
+        vec3 kD = (vec3(1.0) - F) * (1.0 - metalness * 0.65);
+
+        vec3 litLin = albedo * (iblDiff * 0.62 + vec3(0.95, 0.92, 0.86) * NdotL * 0.52) * kD
+        + specDirect * NdotL * vec3(1.10, 1.06, 0.98) * 0.35
+        + iblSpec * F * mix(0.25, 0.85, 1.0 - roughness) * 0.48;
+        litLin = clamp(litLin, vec3(0.0), vec3(1.6));
+        litLin = litLin / (vec3(1.0) + litLin * 0.22);
+
+        vec3 sLow = litLin * 12.92;
+        vec3 sHigh = 1.055 * pow(max(litLin, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+        vec3 outSrgb = clamp(mix(sLow, sHigh, step(vec3(0.0031308), litLin)), 0.0, 1.0);
+        outColor = vec4(outSrgb, rawAlpha);
         return;
     }
 

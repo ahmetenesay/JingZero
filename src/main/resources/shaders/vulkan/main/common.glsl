@@ -221,6 +221,7 @@ uint  getMaxTransBounces()    { return max(1u, (camera.shaderFlags2.z >> 5u) & 7
 bool  isAntitheticGiEnabled() { return (camera.shaderFlags2.z & (1u << 8u)) != 0u; }
 bool  isMaterializeEdgeOn()   { return (camera.shaderFlags2.z & (1u << 9u)) != 0u; }
 bool isEndDimension() { return (camera.shaderFlags2.z & (1u << 10u)) != 0u; }
+bool isNetherDimension() { return (camera.shaderFlags2.z & (1u << 11u)) != 0u; }
 float getNightVisionStrength() { return clamp(uintBitsToFloat(camera.shaderFlags2.w), 0.0, 1.0); }
 
 // G-Buffer Output Storage Images
@@ -538,12 +539,58 @@ void sampleImportanceSkyboxDirection(
     outSkyRad = applySoftSkyHdrContrast(rawSky, skyMeanLum);
 }
 
-// Dual-lobe (Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL matching Materialize / Unity Standard PBS
-// Dielectric F0 = 0.04, Metallic F0 = albedo, Lagarde roughness-attenuated grazing Fresnel (zero plastic shine on matte wool/stone!)
+// Full-Sphere / Hemisphere Golden-Angle Spherical Fibonacci Panorama Scanner for true Equirectangular IBL.
+// Scans the actual skybox panorama texture around surface normal N so The End is genuinely bathed in the
+// cosmic purple galaxy/nebula luminance of skyboxEndSampler (zero fake white sun!), and Overworld gets exact
+// directional zenith/horizon/cloud color convolution.
+vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
+    vec3 upAxis = (abs(N.y) < 0.95) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(upAxis, N));
+    vec3 B = cross(N, T);
+
+    const float GOLDEN_ANGLE = 2.39996323;
+    const int NUM_TAPS = 12;
+    vec3 irrAccum = vec3(0.0);
+    float wAccum = 0.0;
+    float unusedTw;
+
+    // Cosine-weighted hemisphere scan over panorama at mip 4.5 (captures galaxies, nebulae & clouds accurately without single-texel noise)
+    float scanMip = endDim ? 4.2 : 5.2;
+    for (int i = 0; i < NUM_TAPS; ++i) {
+        float fi = (float(i) + 0.5) / float(NUM_TAPS);
+        // Cos-weighted distribution: sin^2(theta) = fi -> cos(theta) = sqrt(1 - fi), or wrap slightly below horizon in End space
+        float cosTheta = endDim ? mix(-0.25, 1.0, sqrt(1.0 - fi)) : sqrt(max(0.0, 1.0 - fi));
+        float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+        float phi = float(i) * GOLDEN_ANGLE;
+
+        vec3 sampleDir = normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta);
+        vec3 rawTex = samplePanoramicSky(sampleDir, sunDir, scanMip, unusedTw);
+        float w = endDim ? max(0.15, cosTheta * 0.8 + 0.25) : max(0.05, cosTheta);
+        irrAccum += rawTex * w;
+        wAccum += w;
+    }
+
+    vec3 irr = irrAccum / max(wAccum, 1e-4);
+    if (endDim) {
+        // Pure End panorama irradiance: preserve vivid purple/violet galactic emission & true space brightness (zero desaturation!)
+        return irr * 1.15;
+    }
+    if (isNetherDimension()) {
+        // Warm basalt/crimson cavern ambient bounce
+        return vec3(0.32, 0.11, 0.06);
+    }
+    int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+    float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
+    return applySoftSkyHdrContrast(irr, skyMean);
+}
+
+// Dual-lobe (Panorama-Scanned Diffuse Irradiance + Roughness-Filtered Specular) Skybox IBL
+// Dielectric F0 = 0.04, Metallic F0 = albedo, Lagarde roughness-attenuated grazing Fresnel
 vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
+    bool endDim = isEndDimension();
     float NdotV = max(0.08, dot(N, V));
     vec3 R = reflect(-V, N);
-    if (R.y < -0.15) {
+    if (!endDim && R.y < -0.15) {
         R = normalize(vec3(R.x, mix(R.y, 0.02, 0.5), R.z));
     }
 
@@ -555,19 +602,24 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
     vec3 F_ibl = F0 + (max(vec3(smoothness), F0) - F0) * fresnelGrazing;
     vec3 kD = (vec3(1.0) - F_ibl) * (1.0 - metalness);
 
-    float unusedTwilight;
-    int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
-    float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTwilight)), 0.04);
-
-    // High mip (~7.0) approximates cosine-convolved diffuse sky irradiance with soft-knee HDR brightness contrast
-    vec3 irradiance = applySoftSkyHdrContrast(samplePanoramicSky(N, sunDir, 7.0, unusedTwilight), skyMean);
+    vec3 irradiance = sampleScannedPanoramaIrradiance(N, sunDir, endDim);
     vec3 diffuseIBL = kD * albedo * irradiance;
 
     // Specular IBL attenuated smoothly for rough matte dielectrics when real hardware reflection ray is not active
     vec3 specularIBL = vec3(0.0);
     if (specIblWeight > 0.001) {
+        float unusedTwilight;
         float specMip = clamp(roughness * roughness * 8.0, 0.0, 8.0);
-        vec3 prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
+        vec3 prefilteredSpec;
+        if (endDim) {
+            prefilteredSpec = samplePanoramicSky(R, sunDir, specMip, unusedTwilight) * 1.15;
+        } else if (isNetherDimension()) {
+            prefilteredSpec = mix(vec3(0.18, 0.05, 0.03), vec3(0.42, 0.14, 0.04), smoothstep(-0.4, 0.5, -R.y));
+        } else {
+            int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
+            float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTwilight)), 0.04);
+            prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
+        }
         float roughSpecFade = mix(0.25, 1.0, smoothness) * mix(smoothstep(0.02, 0.18, smoothness), 1.0, metalness);
         specularIBL = prefilteredSpec * F_ibl * specIblWeight * roughSpecFade;
     }
@@ -602,6 +654,32 @@ vec3 applyVolumetricAerialPerspective(
         float skyLight) {
     if (hitT >= rayMaxDist - 0.5) {
         return sceneRadiance;
+    }
+
+    // The End: pure galactic purple depth veil from actual skyboxEndSampler panorama (NO Overworld white sun Mie cone!)
+    if (isEndDimension()) {
+        float effEndDist = max(0.0, hitT - 6.0);
+        if (effEndDist <= 0.01) {
+            return sceneRadiance;
+        }
+        float unusedTw;
+        vec3 endHorizonSample = samplePanoramicSky(normalize(vec3(rayDir.x, 0.0, rayDir.z)), sunDir, 6.0, unusedTw);
+        vec3 endFogCol = max(endHorizonSample, vec3(0.035, 0.014, 0.065));
+        float sigmaEnd = max(camera.skyZenith.w * 0.9, 0.0018);
+        float endFog = clamp(1.0 - exp(-effEndDist * sigmaEnd), 0.0, 0.65);
+        return mix(sceneRadiance, endFogCol, endFog);
+    }
+
+    // The Nether: warm volcanic basalt / crimson depth haze
+    if (isNetherDimension()) {
+        float effNethDist = max(0.0, hitT - 4.0);
+        if (effNethDist <= 0.01) {
+            return sceneRadiance;
+        }
+        vec3 nethColor = pow(clamp(camera.skyHorizon.rgb, vec3(0.02), vec3(1.0)), vec3(2.2)) * 0.45 + vec3(0.14, 0.035, 0.015);
+        float sigmaNeth = max(camera.skyZenith.w * 1.4, 0.0045);
+        float nethFog = clamp(1.0 - exp(-effNethDist * sigmaNeth), 0.0, 0.72);
+        return mix(sceneRadiance, nethColor, nethFog);
     }
 
     float skyGate = smoothstep(0.02, 0.35, skyLight);

@@ -181,6 +181,10 @@ surf.cornerEdgeMask = ((edgeTagByte & 0xF0u) == 0xA0u) ? (edgeTagByte & 0x0Fu): 
             f16vec2 uv2 = f16vec2(clamp(v2.posAndScale.w, float16_t(0.0), float16_t(1.0)), clamp(v2.normalAndUv.w, float16_t(0.0), float16_t(1.0)));
             surf.uv16 = f16BarycentricLerp2(uv0, uv1, uv2, bary16);
             surf.uv32 = vec2(surf.uv16);
+
+uint entLight = rec.materialInfo.z & 0xFFFFu;
+surf.blockLightNorm = clamp(float(entLight & 0xFFu) / 240.0, 0.0, 1.0);
+surf.skyLightNorm = clamp(float((entLight >> 8u) & 0xFFu) / 240.0, 0.0, 1.0);
         }
     } else {
         vec3 localPos = fract(worldPos + vec3(0.0001)) - vec3(0.5);
@@ -1079,12 +1083,16 @@ void main() {
     }
     vec3 shadowOrigin = displacedOrigin + geomNormal * 0.012;
 
-    // Direct Sun NEE (with soft 0.5-deg penumbra jitter on primary hits + sunrise/sunset crimson reddening)
+    bool endDim = isEndDimension();
+    bool netherDim = isNetherDimension();
+    bool hasCelestial = !endDim && !netherDim;
+
+    // Direct Sun NEE (Overworld only — disabled in The End and The Nether!)
     vec3 sunLight = vec3(0.0);
     float savedSunVis = 0.0;
     float sunElevationFade = smoothstep(-0.06, 0.10, L.y);
     float sunTwilight      = exp(-pow((L.y - 0.04) / 0.16, 2.0));
-    if (camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
+    if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
         uint sSoft = getShadowSoftness();
         float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
         vec3 sunShadowDir = (prd.bounceIndex == 0u && sunPenumbra > 0.0)
@@ -1114,11 +1122,11 @@ void main() {
         }
     }
 
-    // Direct Moon NEE (night / twilight illumination)
+    // Direct Moon NEE (Overworld night / twilight illumination only)
     vec3 moonLight = vec3(0.0);
     vec3 Lmoon = normalize(-L);
     float moonElevation = smoothstep(-0.02, 0.14, Lmoon.y);
-    if (moonElevation > 0.01 && dot(shadingN, Lmoon) > 0.0) {
+    if (hasCelestial && moonElevation > 0.01 && dot(shadingN, Lmoon) > 0.0) {
         float moonVis = 0.0;
         vec3 moonTint = vec3(1.0);
         if (dot(geomNormal, Lmoon) > 0.0) {
@@ -1148,27 +1156,35 @@ void main() {
         skyLightNorm   = min(skyLightNorm, float((packedLight >> 8u) & 0xFFu) / 240.0);
     }
 
-    // Energy-conserving skybox IBL driven by pixel-brightness Hierarchical Mip-Tree Importance Sampling on primary hits
+    // Energy-conserving Panorama-Scanned IBL:
+    //   - Overworld: modulated by true UV2 skyLight & day/night luminance
+    //   - The End:   strictly driven by scanned skyboxEndSampler cosmic purple galaxies & nebulae (zero Overworld ambient boost!)
+    //   - The Nether: dim volcanic cavern ambient
     float nightDim   = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
-    float skyVisTerm = skyLightNorm * skyLightNorm * nightDim;
-    float iblScale   = (push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92);
+    float skyVisTerm = endDim ? max(mix(0.68, 1.0, skyLightNorm), 0.75) : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
+    float envAmbient = endDim ? 1.0 : (netherDim ? 0.65 : max(0.45, camera.skyHorizon.w));
+    float iblScale = endDim
+    ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.88 : 1.05)
+    : ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92));
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
         if (push.enableGI == 0u || prd.bounceIndex > 0u) {
             iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 1.0, 1.0)
-                     * max(0.42, camera.skyHorizon.w) * 0.95 * skyVisTerm;
+            * envAmbient * 0.95 * skyVisTerm;
         }
     } else if (isGlass) {
         // Glass interior lets transmitted world light pass cleanly; only subtle frosted/border ambient scatter
         float frameMask = smoothstep(0.55, 0.92, mat.alpha);
         if (frameMask > 0.01) {
             iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, 0.0, 0.0, mat.ao)
-                     * max(0.45, camera.skyHorizon.w) * 0.55 * skyVisTerm * frameMask;
+            * envAmbient * 0.55 * skyVisTerm * frameMask;
         }
     } else {
-        float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u && isRtSpecReflEnabled()) ? 0.0 : 1.0;
+        float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u && isRtSpecReflEnabled())
+        ? smoothstep(0.08, 0.45, mat.roughness)
+        : 1.0;
         vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
-                     * max(0.45, camera.skyHorizon.w) * iblScale * skyVisTerm;
+        * envAmbient * iblScale * skyVisTerm;
 
         if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && skyLightNorm > 0.02) {
             vec3  iblDir;
@@ -1191,7 +1207,7 @@ void main() {
                     rtSkyIbl = rawSample * mat.ao * max(0.45, camera.skyHorizon.w) * 0.42;
                 }
             }
-            iblLight = rtSkyIbl * 0.78 + baseIbl * 0.22;
+            iblLight = rtSkyIbl * 0.45 + baseIbl * 0.55;
         } else {
             iblLight = baseIbl;
         }

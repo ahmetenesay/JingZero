@@ -74,6 +74,7 @@ public final class VulkanDrawBridge {
     private int overflowSkipCount = 0;
     private volatile boolean recordingVertexBuffer = false;
     private volatile boolean skiaOverlayActive = false;
+    private volatile boolean guiItemPbrActive = false;
 
     public void setRecordingVertexBuffer(boolean recording) {
         this.recordingVertexBuffer = recording;
@@ -81,6 +82,10 @@ public final class VulkanDrawBridge {
 
     public void setSkiaOverlayActive(boolean active) {
         this.skiaOverlayActive = active;
+    }
+
+    public void setGuiItemPbrActive(boolean active) {
+        this.guiItemPbrActive = active;
     }
 
     public record DrawBatch(
@@ -178,6 +183,9 @@ public final class VulkanDrawBridge {
 
         int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
                 .getInstance().resolveShaderMode(effectiveTexId);
+        if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
+            shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
+        }
 
         float alphaCutout;
         if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {

@@ -109,7 +109,10 @@ public abstract class LevelRendererMixin {
                 net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
                 if (tlas != null) {
                     tlas.clearInstances();
-                    net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().beginFrame(tlas);
+                    Matrix4f invView = new Matrix4f(poseStack.last().pose()).invert();
+                    float[] invViewMat = MklMath.extractMatrix4x4(invView);
+                    net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().beginFrame(
+                            tlas, camPos.x, camPos.y, camPos.z, invViewMat);
                 }
             }
         } catch (Throwable t) {
@@ -365,6 +368,8 @@ public abstract class LevelRendererMixin {
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());
+        } finally {
+            net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().setWorldRecording(false);
         }
     }
 }

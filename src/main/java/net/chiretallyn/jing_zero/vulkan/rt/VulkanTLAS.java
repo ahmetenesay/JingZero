@@ -26,19 +26,14 @@ public final class VulkanTLAS {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-TLAS");
 
     /**
-     * Per-instance TLAS entry binding a static {@link VulkanBLAS} to a dynamic 3x4 world transform,
-     * material record index, instance flags (FORCE_OPAQUE vs FORCE_NO_OPAQUE), and shader PBR flags.
+     * Registers a Bottom-Level Acceleration Structure (BLAS) with an identity transform into this TLAS scene.
      */
-    public record TlasInstanceEntry(
-            VulkanBLAS blas,
-            float[] transform3x4,
-            int customIndex,
-            int mask,
-            int sbtRecordOffset,
-            int textureId,
-            int instanceFlags,
-            int pbrFlags
-    ) {}
+    public synchronized void addInstance(VulkanBLAS blas) {
+        if (blas != null && blas.isBuilt()) {
+            int idx = boundInstances.size();
+            boundInstances.add(new TlasInstanceEntry(blas, IDENTITY_3X4, idx, 0xFF, 0, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0, -1));
+        }
+    }
 
     public static final int INSTANCE_FLAG_SOLID_OPAQUE       = 0x1 | 0x4; // TRIANGLE_FACING_CULL_DISABLE | FORCE_OPAQUE
     public static final int INSTANCE_FLAG_ALPHA_OR_TRANS     = 0x1 | 0x8; // TRIANGLE_FACING_CULL_DISABLE | FORCE_NO_OPAQUE
@@ -75,33 +70,45 @@ public final class VulkanTLAS {
         java.util.Arrays.fill(accelerationStructures, MemorySegment.NULL);
     }
 
-    /**
-     * Registers a Bottom-Level Acceleration Structure (BLAS) with an identity transform into this TLAS scene.
-     */
-    public synchronized void addInstance(VulkanBLAS blas) {
-        if (blas != null && blas.isBuilt()) {
-            int idx = boundInstances.size();
-            boundInstances.add(new TlasInstanceEntry(blas, IDENTITY_3X4, idx, 0xFF, 0, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0));
-        }
-    }
-
     public synchronized void addInstance(VulkanBLAS blas, float[] transform3x4, int customIndex, int mask, int sbtRecordOffset) {
-        addInstance(blas, transform3x4, customIndex, mask, sbtRecordOffset, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0);
+        addInstance(blas, transform3x4, customIndex, mask, sbtRecordOffset, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0, -1);
     }
 
     public synchronized void addInstance(VulkanBLAS blas, float[] transform3x4, int customIndex, int mask, int sbtRecordOffset, int textureId) {
-        addInstance(blas, transform3x4, customIndex, mask, sbtRecordOffset, textureId, INSTANCE_FLAG_SOLID_OPAQUE, 0);
+        addInstance(blas, transform3x4, customIndex, mask, sbtRecordOffset, textureId, INSTANCE_FLAG_SOLID_OPAQUE, 0, -1);
     }
 
     public synchronized void addInstance(VulkanBLAS blas, float[] transform3x4, int customIndex, int mask,
                                          int sbtRecordOffset, int textureId, int instanceFlags, int pbrFlags) {
+        addInstance(blas, transform3x4, customIndex, mask, sbtRecordOffset, textureId, instanceFlags, pbrFlags, -1);
+    }
+
+    public synchronized void addInstance(VulkanBLAS blas, float[] transform3x4, int customIndex, int mask,
+                                         int sbtRecordOffset, int textureId, int instanceFlags, int pbrFlags,
+                                         int entitySsboSlot) {
         if (blas != null && blas.isBuilt()) {
             float[] mat = (transform3x4 != null && transform3x4.length >= 12) ? transform3x4.clone() : IDENTITY_3X4;
             boundInstances.add(new TlasInstanceEntry(
                     blas, mat, customIndex & 0x00FFFFFF, mask & 0xFF, sbtRecordOffset & 0x00FFFFFF,
-                    textureId, instanceFlags & 0xFF, pbrFlags));
+                    textureId, instanceFlags & 0xFF, pbrFlags, entitySsboSlot));
         }
     }
+
+    /**
+     * Per-instance TLAS entry binding a static {@link VulkanBLAS} to a dynamic 3x4 world transform,
+     * material record index, instance flags (FORCE_OPAQUE vs FORCE_NO_OPAQUE), and shader PBR flags.
+     */
+    public record TlasInstanceEntry(
+            VulkanBLAS blas,
+            float[] transform3x4,
+            int customIndex,
+            int mask,
+            int sbtRecordOffset,
+            int textureId,
+            int instanceFlags,
+            int pbrFlags,
+            int entitySsboSlot
+    ) {}
 
     public synchronized List<TlasInstanceEntry> getBoundInstances() {
         return List.copyOf(boundInstances);

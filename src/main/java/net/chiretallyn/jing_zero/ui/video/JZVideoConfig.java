@@ -63,15 +63,15 @@ public final class JZVideoConfig {
     public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
     public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
     public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
-    public int maxBounces = 2;              // 1 .. 4 (Varsayılan 2 = akıcı FPS + tam GI)
+    public int maxBounces = 1;              // 1 .. 4 (Varsayılan 1 = yüksek FPS + temiz GI)
     public int samplesPerPixel = 1;         // 1 .. 4
-    public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (4 Adım), 2=Orta (6 Adım), 3=Yüksek (8 Adım)
+    public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (2 Adım), 2=Orta (4 Adım), 3=Yüksek (6 Adım)
     public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
-    public boolean rtSkyIbl = true;         // RT Gökyüzü Önem Örneklemeli IBL
+    public boolean rtSkyIbl = false;        // RT Gökyüzü Önem Örneklemeli IBL (Kapalı = sıfır gürültü + yüksek FPS)
     public int anisoGlareMode = 1;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol)
-    public int maxTransBounces = 6;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
+    public int maxTransBounces = 4;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
     public boolean antitheticGi = false;    // Ekstra Antithetic Emissive GI Işını
-    public int denoiserPasses = 2;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
+    public int denoiserPasses = 1;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
     public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
     public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
     public float bloomIntensity = 1.0f;     // 0.0 .. 1.5 (HDR parıltı şiddeti)
