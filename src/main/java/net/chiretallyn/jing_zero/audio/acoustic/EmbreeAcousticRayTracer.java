@@ -387,6 +387,7 @@ public final class EmbreeAcousticRayTracer {
         double accumOcc = 0.0;
         double accumThick = 0.0;
 
+        float[] boxBuf = new float[6];
         EmbreeWorldAccelerator.RayHitResult hit = new EmbreeWorldAccelerator.RayHitResult();
         for (int p = 0; p < 5; p++) {
             float psx = sx + tx * offT[p] + bx * offB[p];
@@ -413,17 +414,18 @@ public final class EmbreeAcousticRayTracer {
             double hfAbsSum = 0.0;
             double solidThick = 0.0;
 
-            float tCur = 0.03f;
+            float tCur = 0.02f;
+            float lastProcessedT = 0.0f;
             float pendingEnterT = -1.0f;
             int pendingEnterBox = -1;
             AcousticCategory pendingMat = AcousticCategory.STONE;
 
-            for (int step = 0; step < 10 && tCur < tLimit; step++) {
+            for (int step = 0; step < 48 && tCur < tLimit; step++) {
                 scene.rayScene.intersectRay(lx, ly, lz, pdx, pdy, pdz, tCur, tLimit, hit);
                 if (!hit.hit) {
                     if (pendingEnterBox >= 0) {
                         // Source stopped inside a solid block after entry
-                        float chord = Math.max(0.15f, Math.min(1.5f, tLimit - pendingEnterT));
+                        float chord = Math.max(0.05f, tLimit - Math.max(lastProcessedT, pendingEnterT));
                         solidThick += chord;
                         double trans = Math.pow(pendingMat.transmission, chord * occlusionStrength);
                         rayGain *= trans;
@@ -439,32 +441,40 @@ public final class EmbreeAcousticRayTracer {
                 if (dot <= 0.0f) {
                     // Entry face of a block/collider
                     if (pendingEnterBox >= 0 && pendingEnterBox != hit.primIndex) {
-                        float chord = Math.max(0.10f, Math.min(1.5f, hit.t - pendingEnterT));
+                        float chord = Math.max(0.02f, hit.t - Math.max(lastProcessedT, pendingEnterT));
                         solidThick += chord;
                         rayGain *= Math.pow(pendingMat.transmission, chord * occlusionStrength);
                         hfAbsSum += chord * (1.85 * (1.0 - pendingMat.transmission) + 1.40 * pendingMat.absHigh);
+                        lastProcessedT = hit.t;
                     }
                     pendingEnterT = hit.t;
                     pendingEnterBox = hit.primIndex;
                     pendingMat = cat;
                 } else {
                     // Exit face of a block/collider
-                    float entryT = (pendingEnterBox == hit.primIndex && pendingEnterT >= 0.0f)
-                            ? pendingEnterT
-                            : Math.max(tCur, hit.t - 0.5f);
-                    float chord = Math.max(0.08f, Math.min(2.0f, hit.t - entryT));
+                    float entryT;
+                    if (pendingEnterBox == hit.primIndex && pendingEnterT >= 0.0f) {
+                        entryT = Math.max(lastProcessedT, pendingEnterT);
+                    } else if (scene.rayScene.getBoxBounds(hit.primIndex, boxBuf)) {
+                        // Analytical entry into touching adjacent box (e.g. across section boundaries) or listener inside block
+                        float analyticalEnter = computeRayBoxEntryT(lx, ly, lz, pdx, pdy, pdz, boxBuf);
+                        entryT = Math.max(lastProcessedT, Math.max(0.0f, Math.min(hit.t, analyticalEnter)));
+                    } else {
+                        entryT = Math.max(lastProcessedT, hit.t - 0.5f);
+                    }
+                    float chord = Math.max(0.01f, hit.t - entryT);
                     solidThick += chord;
                     AcousticCategory mat = (pendingEnterBox == hit.primIndex) ? pendingMat : cat;
                     rayGain *= Math.pow(mat.transmission, chord * occlusionStrength);
                     hfAbsSum += chord * (1.85 * (1.0 - mat.transmission) + 1.40 * mat.absHigh);
+                    lastProcessedT = hit.t;
                     pendingEnterBox = -1;
                     pendingEnterT = -1.0f;
                 }
 
-                tCur = hit.t + 0.008f;
-                if (rayGain < 0.04) {
-                    rayGain = 0.04;
-                    break;
+                tCur = hit.t + 0.002f;
+                if (rayGain < 0.01) {
+                    rayGain = 0.01;
                 }
             }
 
@@ -515,6 +525,58 @@ public final class EmbreeAcousticRayTracer {
     private static float clamp(float val, float min, float max) {
         if (Float.isNaN(val)) return min;
         return Math.max(min, Math.min(max, val));
+    }
+
+    private static float computeRayBoxEntryT(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float[] box6) {
+        float tMin = -Float.MAX_VALUE;
+        float tMax = Float.MAX_VALUE;
+
+        if (Math.abs(dx) < 1e-8f) {
+            if (ox < box6[0] || ox > box6[3]) return 0.0f;
+        } else {
+            float inv = 1.0f / dx;
+            float t0 = (box6[0] - ox) * inv;
+            float t1 = (box6[3] - ox) * inv;
+            if (t0 > t1) {
+                float tmp = t0;
+                t0 = t1;
+                t1 = tmp;
+            }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+        }
+        if (Math.abs(dy) < 1e-8f) {
+            if (oy < box6[1] || oy > box6[4]) return 0.0f;
+        } else {
+            float inv = 1.0f / dy;
+            float t0 = (box6[1] - oy) * inv;
+            float t1 = (box6[4] - oy) * inv;
+            if (t0 > t1) {
+                float tmp = t0;
+                t0 = t1;
+                t1 = tmp;
+            }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+        }
+        if (Math.abs(dz) < 1e-8f) {
+            if (oz < box6[2] || oz > box6[5]) return 0.0f;
+        } else {
+            float inv = 1.0f / dz;
+            float t0 = (box6[2] - oz) * inv;
+            float t1 = (box6[5] - oz) * inv;
+            if (t0 > t1) {
+                float tmp = t0;
+                t0 = t1;
+                t1 = tmp;
+            }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+        }
+        return (tMin <= tMax) ? Math.max(0.0f, tMin) : 0.0f;
     }
 
     // -------------------------------------------------------------------------

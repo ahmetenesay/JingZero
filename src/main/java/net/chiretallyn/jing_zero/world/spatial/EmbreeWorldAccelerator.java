@@ -27,7 +27,6 @@ import net.chiretallyn.embree.types.RTCRayHit16;
 import net.chiretallyn.embree.types.RTCRayHit8;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.world.WorldEngineCoordinator;
-import net.chiretallyn.tbb.TbbLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -116,7 +115,7 @@ public final class EmbreeWorldAccelerator {
         MemorySegment colStub = MemorySegment.NULL;
 
         try {
-            TbbLoader.ensureLoaded();
+            // EmbreeLoader.ensureLoaded() already ensures Embree's built-in TBB dependency is loaded.
             EmbreeLoader.ensureLoaded();
 
             if (EmbreeLoader.isLoaded()) {
@@ -1153,6 +1152,20 @@ public final class EmbreeWorldAccelerator {
 
         public int getBoxCount() {
             return boxCount;
+        }
+
+        public boolean getBoxBounds(int boxIndex, float[] out6) {
+            if (out6 == null || out6.length < 6 || boxIndex < 0 || boxIndex >= boxCount) {
+                return false;
+            }
+            int o = boxIndex * 6;
+            out6[0] = fallbackBounds[o];
+            out6[1] = fallbackBounds[o + 1];
+            out6[2] = fallbackBounds[o + 2];
+            out6[3] = fallbackBounds[o + 3];
+            out6[4] = fallbackBounds[o + 4];
+            out6[5] = fallbackBounds[o + 5];
+            return true;
         }
 
         public boolean isNative() {

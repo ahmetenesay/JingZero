@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.audio.miniaudio;
 
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.config.ma_delay_config;
 import net.chiretallyn.miniaudio.config.ma_delay_node_config;
@@ -12,6 +11,7 @@ import net.chiretallyn.miniaudio.dsp.ma_lpf_node;
 import net.chiretallyn.miniaudio.dsp.ma_reverb_node;
 import net.chiretallyn.miniaudio.dsp.ma_splitter_node;
 import net.chiretallyn.miniaudio.types.verblib;
+import net.chiretallyn.miniaudio.types.verblib_comb;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -42,17 +42,17 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     // Early reflections rack
-    private final MemorySegment earlyInputSplitter;
+    private MemorySegment earlyInputSplitter;
     private final MemorySegment[] delayNodes = new MemorySegment[3];
 
     // Reverb rack
-    private final MemorySegment reverbInputNode;
-    private final MemorySegment dryOutputTarget;
+    private MemorySegment reverbInputNode;
+    private MemorySegment dryOutputTarget;
     private final List<MemorySegment> reverbNodes = new ArrayList<>(4);
     private final List<MemorySegment> helperSeparators = new ArrayList<>(6);
     private final List<MemorySegment> helperCombiners = new ArrayList<>(6);
     private MemorySegment lfeCrossoverLpf;
-    // Current smoothed parameters (atomic aligned 32-bit floats in C verblib / delay nodes)
+    // Current smoothed parameters
     private float curRoomSize = 0.35f;
     private float curDamping = 0.45f;
     private float curWidth = 0.80f;
@@ -62,12 +62,12 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     public MiniaudioAcousticBusRack(MemorySegment nodeGraph, MemorySegment endpoint, int channels, int sampleRate) {
         this.channels = Math.max(1, channels);
         this.sampleRate = Math.max(8000, sampleRate);
-        this.arena = TbbArena.ofShared();
+        this.arena = Arena.ofShared();
 
         try {
             // 0. Build THX-style 80 Hz 4th-order LFE crossover guard for 5.1 (Z906) / 7.1 systems
             // Prevents Miniaudio's spatializer from sending full-band mid/high frequencies to subwoofer ch 3
-            if (this.channels >= 5) {
+            if (this.channels >= 6) {
                 MemorySegment masterSep = arena.allocate(ma_channel_separator_node.layout());
                 checkRc(Miniaudio.ma_channel_separator_node_init(
                                 nodeGraph, Miniaudio.ma_channel_separator_node_config_init(arena, this.channels), MemorySegment.NULL, masterSep),
@@ -103,9 +103,10 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             // 1. Build 3-tap Early Reflections delay bank at full output channel count
             MemorySegment splitCfg = Miniaudio.ma_splitter_node_config_init(arena, this.channels);
             ma_splitter_node_config.outputBusCount(splitCfg, 3);
-            this.earlyInputSplitter = arena.allocate(ma_splitter_node.layout());
-            checkRc(Miniaudio.ma_splitter_node_init(nodeGraph, splitCfg, MemorySegment.NULL, earlyInputSplitter),
+            MemorySegment earlySplit = arena.allocate(ma_splitter_node.layout());
+            checkRc(Miniaudio.ma_splitter_node_init(nodeGraph, splitCfg, MemorySegment.NULL, earlySplit),
                     "ma_splitter_node_init(earlyInputSplitter)");
+            this.earlyInputSplitter = earlySplit;
 
             for (int i = 0; i < 3; i++) {
                 int delayFrames = Math.max(1, Math.round((TAP_DELAYS_MS[i] / 1000.0f) * this.sampleRate));
@@ -115,15 +116,16 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                 ma_delay_config.wet(dInner, 1.0f);
                 ma_delay_config.dry(dInner, 0.0f);
 
-                delayNodes[i] = arena.allocate(ma_delay_node.layout());
-                checkRc(Miniaudio.ma_delay_node_init(nodeGraph, dCfg, MemorySegment.NULL, delayNodes[i]),
+                MemorySegment dNode = arena.allocate(ma_delay_node.layout());
+                checkRc(Miniaudio.ma_delay_node_init(nodeGraph, dCfg, MemorySegment.NULL, dNode),
                         "ma_delay_node_init(tap" + i + ")");
-                Miniaudio.ma_delay_node_set_dry(delayNodes[i], 0.0f);
-                Miniaudio.ma_delay_node_set_wet(delayNodes[i], 1.0f);
+                delayNodes[i] = dNode;
+                Miniaudio.ma_delay_node_set_dry(dNode, 0.0f);
+                Miniaudio.ma_delay_node_set_wet(dNode, 1.0f);
 
-                checkRc(Miniaudio.ma_node_attach_output_bus(earlyInputSplitter, i, delayNodes[i], 0),
+                checkRc(Miniaudio.ma_node_attach_output_bus(earlyInputSplitter, i, dNode, 0),
                         "attach earlySplitter -> delay" + i);
-                checkRc(Miniaudio.ma_node_attach_output_bus(delayNodes[i], 0, dryOutputTarget, 0),
+                checkRc(Miniaudio.ma_node_attach_output_bus(dNode, 0, dryOutputTarget, 0),
                         "attach delay" + i + " -> dryTarget");
             }
 
@@ -151,6 +153,11 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                     // Quad: (FL, FR) and (BL, BR)
                     wireStereoReverbPair(nodeGraph, sepIn, combOut, 0, 1);
                     wireStereoReverbPair(nodeGraph, sepIn, combOut, 2, 3);
+                } else if (this.channels == 5) {
+                    // 5.0 Surround without LFE: (FL, FR), FC, (BL, BR)
+                    wireStereoReverbPair(nodeGraph, sepIn, combOut, 0, 1);
+                    wireMonoReverbChannel(nodeGraph, sepIn, combOut, 2);
+                    wireStereoReverbPair(nodeGraph, sepIn, combOut, 3, 4);
                 } else {
                     // 5.1 / 7.1 Surround SMPTE order: 0=FL, 1=FR, 2=FC, 3=LFE, 4=BL, 5=BR, 6=SL, 7=SR
                     wireStereoReverbPair(nodeGraph, sepIn, combOut, 0, 1);
@@ -289,10 +296,12 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             Miniaudio.ma_delay_node_set_decay(delayNodes[i], curEarlyDecay);
         }
 
-        // Update verblib parameters natively (calibrated to Freeverb/verblib scaling in miniaudio.dll)
-        float mappedRoom = 0.70f + curRoomSize * 0.27f;
-        float mappedDamp = curDamping * 0.40f;
-        float wet = 1.0f;
+        // miniaudio.dll embeds verblib internally without exporting verblib_set_* C symbols;
+        // mirror verblib_update() directly onto the aligned struct fields and comb[0..7] filters.
+        float mappedRoom = Miniaudio.verblib_offsetroom() + curRoomSize * Miniaudio.verblib_scaleroom();
+        float mappedDamp = curDamping * Miniaudio.verblib_scaledamp();
+        float mappedDamp2 = 1.0f - mappedDamp;
+        float wet = 1.0f; // verblib_set_wet(1/3) * verblib_scalewet(3.0) == 1.0 unity wet gain
         float wet1 = wet * (curWidth * 0.5f + 0.5f);
         float wet2 = wet * ((1.0f - curWidth) * 0.5f);
 
@@ -307,6 +316,20 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             verblib.wet1(v, wet1);
             verblib.wet2(v, wet2);
             verblib.width(v, curWidth);
+
+            boolean stereoReverb = verblib.channels(v) >= 2;
+            for (int c = 0; c < 8; c++) {
+                MemorySegment combL = verblib.combL(v, c);
+                verblib_comb.feedback(combL, mappedRoom);
+                verblib_comb.damp1(combL, mappedDamp);
+                verblib_comb.damp2(combL, mappedDamp2);
+                if (stereoReverb) {
+                    MemorySegment combR = verblib.combR(v, c);
+                    verblib_comb.feedback(combR, mappedRoom);
+                    verblib_comb.damp1(combR, mappedDamp);
+                    verblib_comb.damp2(combR, mappedDamp2);
+                }
+            }
         }
     }
 

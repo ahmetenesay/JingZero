@@ -28,7 +28,7 @@ import java.util.Map;
  * <ul>
  *   <li>Strips legacy {@code "OpenAL Soft on "} device prefixes during library load.</li>
  *   <li>Drives Miniaudio per-tick smoothing, Doppler velocity, and bus rack DSP updates.</li>
- *   <li>Streams listener pose &amp; {@code ClientLevel} into Intel Embree 4 + oneTBB CPU ART.</li>
+ *   <li>Streams listener pose &amp; {@code ClientLevel} into Intel Embree 4 CPU ART.</li>
  *   <li>Bypasses room occlusion/reverb cleanly on pure music channels ({@link SoundSource#MUSIC}).</li>
  *   <li>Handles live speaker topology / device hot-reloads smoothly from {@code JZAudioSettingsScreen}.</li>
  * </ul>
@@ -51,9 +51,8 @@ public abstract class SoundEngineMixin {
         if (options != null && options.soundDevice() != null) {
             String raw = options.soundDevice().get();
             String clean = MiniaudioDeviceManager.normalizeDeviceName(raw);
-            if (!clean.equals(raw)) {
-                options.soundDevice().set(clean);
-            }
+            // Sync config cleanly without invoking options.soundDevice().set() here, which would trigger
+            // OptionInstance.onValueUpdate -> soundManager.reload() recursively inside loadLibrary().
             JZAudioConfig cfg = JZAudioConfig.getInstance();
             if (!clean.isEmpty()) {
                 cfg.deviceName = clean;

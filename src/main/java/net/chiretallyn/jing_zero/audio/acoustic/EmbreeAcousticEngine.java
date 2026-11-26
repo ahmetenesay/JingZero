@@ -4,7 +4,6 @@ import net.chiretallyn.jing_zero.audio.JZAudioConfig;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.AcousticScene;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.OcclusionMetrics;
-import net.chiretallyn.jing_zero.threading.TbbExecutor;
 import net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -29,19 +28,23 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Stateful CPU Acoustic Ray Tracing Engine powered by Intel Embree 4 + Intel oneTBB.
+ * Stateful CPU Acoustic Ray Tracing Engine powered by Intel Embree 4.
  * <p>
  * Runs 100% on CPU (never GPU):
  * <ul>
  *   <li>Caches surface-culled acoustic geometry + {@link AcousticCategory} per {@link LevelChunkSection}.</li>
  *   <li>Invalidates sections immediately on {@code setBlock} mutations via {@code LevelBlockChangeMixin}.</li>
  *   <li>Assembles a sliding listener-anchored {@link AcousticScene} and solves multi-bounce room impulse
- *       field asynchronously on {@link TbbExecutor#COMPUTE} using zero Minecraft {@code Level} access off-thread.</li>
+ *       field asynchronously on a lightweight daemon worker thread ({@code JingZero-EmbreeART-Worker})
+ *       using zero Minecraft {@code Level} access off-thread; Embree 4 natively manages its own internal
+ *       TBB BVH build concurrency inside {@code embree4.dll}.</li>
  *   <li>Provides thread-safe ref-counted direct-path occlusion &amp; chord-thickness LPF lookup for all active voices.</li>
  * </ul>
  */
@@ -49,6 +52,12 @@ public final class EmbreeAcousticEngine {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-EmbreeART");
     private static final EmbreeAcousticEngine INSTANCE = new EmbreeAcousticEngine();
+    private static final ExecutorService ART_WORKER = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "JingZero-EmbreeART-Worker");
+        t.setDaemon(true);
+        t.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 1));
+        return t;
+    });
     private static final int MAX_CACHED_SECTIONS = 256;
     private static final long MIN_TRACE_INTERVAL_NS = 55_000_000L; // ~18 Hz environment RT refresh
     private final ConcurrentHashMap<Long, SectionAcousticData> sectionCache = new ConcurrentHashMap<>(128);
@@ -196,7 +205,7 @@ public final class EmbreeAcousticEngine {
     /**
      * Called on Minecraft client frame/tick (main/render thread) with current listener world pose.
      * Extracts missing local sections safely on the client thread, then schedules Embree BVH rebuild
-     * &amp; multi-bounce acoustic ray trace onto Intel oneTBB {@link TbbExecutor#COMPUTE}.
+     * &amp; multi-bounce acoustic ray trace onto the dedicated background ART CPU worker thread.
      */
     public void updateListener(
             @Nullable Level level,
@@ -306,18 +315,19 @@ public final class EmbreeAcousticEngine {
             } catch (Throwable t) {
                 LOGGER.debug("[EmbreeAcousticEngine] Async ART solve skipped: {}", t.getMessage());
             } finally {
-                workerRunning.set(false);
                 if (pendingRetrace.compareAndSet(true, false)) {
                     // Next frame/update will pick up immediately
                     lastTraceSubmitNs = 0L;
                 }
+                workerRunning.set(false);
             }
         };
 
         try {
-            TbbExecutor.COMPUTE.execute(task);
+            ART_WORKER.execute(task);
         } catch (Throwable t) {
-            task.run();
+            workerRunning.set(false);
+            LOGGER.debug("[EmbreeAcousticEngine] Failed scheduling ART worker task: {}", t.getMessage());
         }
     }
 
@@ -418,21 +428,10 @@ public final class EmbreeAcousticEngine {
         int baseZ = SectionPos.sectionToBlockCoord(sz);
         BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
 
-        // Precompute full-cube occupancy grid for interior face culling inside the 16x16x16 section
-        boolean[] fullCube = new boolean[16 * 16 * 16];
-        for (int ly = 0; ly < 16; ly++) {
-            for (int lz = 0; lz < 16; lz++) {
-                for (int lx = 0; lx < 16; lx++) {
-                    BlockState st = section.getBlockState(lx, ly, lz);
-                    if (st.isAir()) continue;
-                    mpos.set(baseX + lx, baseY + ly, baseZ + lz);
-                    if (st.isCollisionShapeFullBlock(level, mpos)) {
-                        fullCube[(ly << 8) | (lz << 4) | lx] = true;
-                    }
-                }
-            }
-        }
-
+        // Partition section blocks into:
+        // 1) Full-cube blocks -> 3D greedy-merged per SoundType AcousticCategory (zero hollow interiors)
+        // 2) Sub-voxel / non-full blocks (slabs, stairs, carpets, panes, foliage) -> exact VoxelShape AABBs
+        byte[] solidGrid = new byte[16 * 16 * 16];
         float[] boxes = new float[128 * 6];
         byte[] mats = new byte[128];
         int count = 0;
@@ -443,32 +442,25 @@ public final class EmbreeAcousticEngine {
                     BlockState st = section.getBlockState(lx, ly, lz);
                     if (st.isAir()) continue;
 
-                    int gridIdx = (ly << 8) | (lz << 4) | lx;
-                    // Skip strictly interior solid blocks completely surrounded by other full blocks inside this section
-                    if (fullCube[gridIdx]
-                            && lx > 0 && lx < 15
-                            && ly > 0 && ly < 15
-                            && lz > 0 && lz < 15
-                            && fullCube[gridIdx - 1] && fullCube[gridIdx + 1]
-                            && fullCube[gridIdx - 16] && fullCube[gridIdx + 16]
-                            && fullCube[gridIdx - 256] && fullCube[gridIdx + 256]) {
+                    mpos.set(baseX + lx, baseY + ly, baseZ + lz);
+                    net.minecraft.world.level.block.SoundType stSound = st.getSoundType(level, mpos, null);
+                    AcousticCategory cat = AcousticMaterialClassifier.classifySoundType(stSound);
+                    if (cat == AcousticCategory.AIR) continue;
+                    byte matOrd = (byte) cat.ordinal();
+
+                    if (st.isCollisionShapeFullBlock(level, mpos)) {
+                        solidGrid[(ly << 8) | (lz << 4) | lx] = (byte) ((matOrd & 0xFF) + 1);
                         continue;
                     }
 
-                    mpos.set(baseX + lx, baseY + ly, baseZ + lz);
                     VoxelShape shape = (st.is(Blocks.POWDER_SNOW) || st.is(Blocks.SCAFFOLDING))
                             ? st.getShape(level, mpos, CollisionContext.empty())
                             : st.getCollisionShape(level, mpos, CollisionContext.empty());
-                    if (shape.isEmpty()) {
-                        // Also capture non-solid leaf/wool-like sound dampeners or glass/leaves if they have visual shape
-                        AcousticCategory cat = AcousticMaterialClassifier.classifySoundType(st.getSoundType());
-                        if (cat == AcousticCategory.FOLIAGE_ORGANIC || cat == AcousticCategory.WOOL_SOFT) {
-                            shape = st.getShape(level, mpos, CollisionContext.empty());
-                        }
+                    if (shape.isEmpty() && (cat == AcousticCategory.FOLIAGE_ORGANIC || cat == AcousticCategory.WOOL_SOFT)) {
+                        shape = st.getShape(level, mpos, CollisionContext.empty());
                     }
                     if (shape.isEmpty()) continue;
 
-                    byte matOrd = (byte) AcousticMaterialClassifier.classifySoundType(st.getSoundType()).ordinal();
                     List<AABB> aabbs = shape.toAabbs();
                     for (int a = 0; a < aabbs.size(); a++) {
                         AABB bb = aabbs.get(a);
@@ -491,14 +483,92 @@ public final class EmbreeAcousticEngine {
             }
         }
 
+        SectionMesh merged = greedyMeshSolidGrid(solidGrid, boxes, mats, count);
         SectionAcousticData data = new SectionAcousticData(
                 sx, sy, sz,
-                count == 0 ? new float[0] : Arrays.copyOf(boxes, count * 6),
-                count == 0 ? new byte[0] : Arrays.copyOf(mats, count),
-                count
+                merged.boxCount == 0 ? new float[0] : Arrays.copyOf(merged.bounds, merged.boxCount * 6),
+                merged.boxCount == 0 ? new byte[0] : Arrays.copyOf(merged.mats, merged.boxCount),
+                merged.boxCount
         );
         cacheSection(key, data);
         return data;
+    }
+
+    public record SectionMesh(float[] bounds, byte[] mats, int boxCount) {
+    }
+
+    /**
+     * Greedy-merges contiguous full-cube voxels sharing the same {@link AcousticCategory} ordinal (+1)
+     * in a 16x16x16 section grid, preserving exact solid wall thickness with zero hollow interiors.
+     */
+    public static SectionMesh greedyMeshSolidGrid(byte[] solidGrid, float[] initialBoxes, byte[] initialMats, int initialCount) {
+        float[] boxes = (initialBoxes != null && initialBoxes.length > 0) ? initialBoxes : new float[64 * 6];
+        byte[] mats = (initialMats != null && initialMats.length > 0) ? initialMats : new byte[64];
+        int count = Math.max(0, initialCount);
+
+        for (int ly = 0; ly < 16; ly++) {
+            for (int lz = 0; lz < 16; lz++) {
+                for (int lx = 0; lx < 16; lx++) {
+                    int idx = (ly << 8) | (lz << 4) | lx;
+                    byte v = solidGrid[idx];
+                    if (v == 0) continue;
+
+                    int w = 1;
+                    while (lx + w < 16 && solidGrid[idx + w] == v) {
+                        w++;
+                    }
+
+                    int d = 1;
+                    outerZ:
+                    while (lz + d < 16) {
+                        int rowBase = (ly << 8) | ((lz + d) << 4) | lx;
+                        for (int dx = 0; dx < w; dx++) {
+                            if (solidGrid[rowBase + dx] != v) break outerZ;
+                        }
+                        d++;
+                    }
+
+                    int h = 1;
+                    outerY:
+                    while (ly + h < 16) {
+                        int planeBase = ((ly + h) << 8);
+                        for (int dz = 0; dz < d; dz++) {
+                            int rowBase = planeBase | ((lz + dz) << 4) | lx;
+                            for (int dx = 0; dx < w; dx++) {
+                                if (solidGrid[rowBase + dx] != v) break outerY;
+                            }
+                        }
+                        h++;
+                    }
+
+                    for (int dy = 0; dy < h; dy++) {
+                        int planeBase = ((ly + dy) << 8);
+                        for (int dz = 0; dz < d; dz++) {
+                            int rowBase = planeBase | ((lz + dz) << 4) | lx;
+                            for (int dx = 0; dx < w; dx++) {
+                                solidGrid[rowBase + dx] = 0;
+                            }
+                        }
+                    }
+
+                    if (count >= mats.length) {
+                        int nextCap = mats.length * 2;
+                        boxes = Arrays.copyOf(boxes, nextCap * 6);
+                        mats = Arrays.copyOf(mats, nextCap);
+                    }
+                    int o = count * 6;
+                    boxes[o] = lx;
+                    boxes[o + 1] = ly;
+                    boxes[o + 2] = lz;
+                    boxes[o + 3] = lx + w;
+                    boxes[o + 4] = ly + h;
+                    boxes[o + 5] = lz + d;
+                    mats[count] = (byte) ((v & 0xFF) - 1);
+                    count++;
+                }
+            }
+        }
+        return new SectionMesh(boxes, mats, count);
     }
 
     private void cacheSection(long key, SectionAcousticData entry) {

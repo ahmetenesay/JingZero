@@ -25,7 +25,7 @@ import java.util.OptionalLong;
 @Mixin(value = Library.class, remap = false)
 public abstract class LibraryMixin {
 
-    @Shadow
+    @Shadow(aliases = {"f_83685_"})
     @Final
     static Logger LOGGER;
 
@@ -68,6 +68,7 @@ public abstract class LibraryMixin {
         boolean ok = engine.initialize(deviceName);
         if (!ok) {
             LOGGER.error("[JingZero-Audio] Miniaudio engine initialization failed for device: {}", deviceName);
+            throw new IllegalStateException("Failed to initialize Miniaudio audio engine");
         }
     }
 
@@ -93,11 +94,10 @@ public abstract class LibraryMixin {
      * @author JingZero
      * @reason Query active playback device name from Miniaudio engine without ALC
      */
-    @Nullable
     @Overwrite(aliases = {"m_193471_", "getCurrentDeviceName"})
     public String getCurrentDeviceName() {
         String name = MiniaudioAudioEngine.getInstance().getActiveDeviceName();
-        return name == null || name.isEmpty() ? null : name;
+        return (name == null || name.isEmpty()) ? "Unknown" : name;
     }
 
     /**

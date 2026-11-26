@@ -5,7 +5,6 @@ import net.chiretallyn.jing_zero.NativeAPIEventHandler.NativeAPI;
 import net.chiretallyn.jing_zero.audio.JZAudioConfig;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.miniaudio.config.ma_engine_config;
@@ -85,9 +84,10 @@ public final class MiniaudioAudioEngine {
 
         if (!noDevice && deviceName != null && !deviceName.isBlank()) {
             MemorySegment devId = MiniaudioDeviceManager.allocateDeviceIdFor(deviceName, arena);
-            if (!devId.equals(MemorySegment.NULL)) {
-                ma_engine_config.pPlaybackDeviceID(cfg, devId);
+            if (devId.equals(MemorySegment.NULL)) {
+                return Miniaudio.MA_ERROR();
             }
+            ma_engine_config.pPlaybackDeviceID(cfg, devId);
         }
         return Miniaudio.ma_engine_init(cfg, pEngine);
     }
@@ -157,7 +157,7 @@ public final class MiniaudioAudioEngine {
                 default -> Miniaudio.ma_mono_expansion_mode_average();
             };
 
-            Arena a = TbbArena.ofShared();
+            Arena a = Arena.ofShared();
             MemorySegment pEng = a.allocate(ma_engine.layout());
             boolean ok = false;
             boolean usedOffline = forceNoDevice;
@@ -179,7 +179,7 @@ public final class MiniaudioAudioEngine {
                         ok = true;
                     }
                 }
-                // Attempt 3: system default device + device native channels/rate
+                // Attempt 3: system default device + device native channels/rate (only when requested device failed)
                 if (!ok && !cleanReq.isEmpty()) {
                     if (tryInitEngine(a, pEng, null, 0, 0, monoExp, false) == Miniaudio.MA_SUCCESS()) {
                         ok = true;
@@ -211,7 +211,15 @@ public final class MiniaudioAudioEngine {
             this.sampleRate = Math.max(8000, Miniaudio.ma_engine_get_sample_rate(pEng));
             this.nodeGraphSeg = Miniaudio.ma_engine_get_node_graph(pEng);
             this.endpointSeg = Miniaudio.ma_engine_get_endpoint(pEng);
-            this.activeDeviceName = resolvedName.isEmpty() && !devices.isEmpty() ? devices.get(0).name : resolvedName;
+            if (resolvedName == null || resolvedName.isEmpty()) {
+                resolvedName = !devices.isEmpty() ? devices.get(0).name : "Unknown";
+            } else if (!usedOffline) {
+                MiniaudioDeviceManager.DeviceEntry exactEntry = MiniaudioDeviceManager.findDeviceEntry(resolvedName);
+                if (exactEntry != null) {
+                    resolvedName = exactEntry.name;
+                }
+            }
+            this.activeDeviceName = resolvedName;
             this.initialDefaultDeviceName = defaultDev;
 
             try {
@@ -399,11 +407,9 @@ public final class MiniaudioAudioEngine {
         this.listenerUpX = 0f;
         this.listenerUpY = 1f;
         this.listenerUpZ = 0f;
-        this.masterVolume = 1.0f;
         if (acquireNativeReadLock()) {
             try {
                 applyListenerNativeLocked();
-                Miniaudio.ma_engine_set_volume(engineSeg, 1.0f);
             } finally {
                 releaseNativeReadLock();
             }
@@ -480,6 +486,11 @@ public final class MiniaudioAudioEngine {
             MiniaudioVoice v = it.next();
             if (v.isDestroyed()) {
                 it.remove();
+                if (v.isStreaming()) {
+                    streamingVoiceCount.updateAndGet(c -> Math.max(0, c - 1));
+                } else {
+                    staticVoiceCount.updateAndGet(c -> Math.max(0, c - 1));
+                }
                 continue;
             }
             v.tickUpdate(cfg, dt);
@@ -503,7 +514,7 @@ public final class MiniaudioAudioEngine {
         if (!initialized || !offlineNoDevice || outF32 == null || frameCount <= 0) return 0L;
         if (!acquireNativeReadLock()) return 0L;
         try {
-            try (Arena tmp = TbbArena.ofConfined()) {
+            try (Arena tmp = Arena.ofConfined()) {
                 MemorySegment pRead = tmp.allocate(ValueLayout.JAVA_LONG);
                 int rc = Miniaudio.ma_engine_read_pcm_frames(engineSeg, outF32, frameCount, pRead);
                 if (rc == Miniaudio.MA_SUCCESS()) {
@@ -545,6 +556,13 @@ public final class MiniaudioAudioEngine {
 
     private void shutdownLocked() {
         initialized = false;
+        // Stop native WASAPI / device audio thread BEFORE tearing down node graph voices & racks
+        if (!engineSeg.equals(MemorySegment.NULL)) {
+            try {
+                Miniaudio.ma_engine_stop(engineSeg);
+            } catch (Throwable ignored) {
+            }
+        }
         for (MiniaudioVoice v : activeVoices) {
             try {
                 v.destroy();

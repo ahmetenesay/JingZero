@@ -16,8 +16,7 @@ import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioSoundBuffer;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioStreamRing;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioVoice;
-import net.chiretallyn.jing_zero.memory.TbbArena;
-import net.chiretallyn.jing_zero.world.WorldEngineCoordinator;
+import net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator;
 import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.tbb.TbbLoader;
 
@@ -35,11 +34,12 @@ import java.util.List;
  * <ol>
  *   <li>Miniaudio 0.11.26 native boot, WASAPI device enumeration &amp; prefix normalization</li>
  *   <li>Multichannel 5.1 Surround (Logitech Z906 6-ch) &amp; Stereo (2-ch) VBAP panning + discrete {@code verblib} rack</li>
- *   <li>Static off-heap {@code TbbArena} PCM buffer format conversion (U8, S16 BE/LE, F32) &amp; edge cases</li>
+ *   <li>Static off-heap Panama {@code Arena} PCM buffer format conversion (U8, S16 BE/LE, F32) &amp; edge cases</li>
  *   <li>Lock-free {@code ma_pcm_rb} streaming ring buffer wrap-around, EOF drain &amp; voice state transitions</li>
  *   <li>Minecraft {@code SoundType} &amp; fluid acoustic classification</li>
  *   <li>Strictly CPU Intel Embree 4 Acoustic Ray Tracing: Stone vs Wool RT60, small vs large hall, glass/stone/double-wall/underwater occlusion</li>
  *   <li>Integrated Miniaudio DSP graph filtering verification + separated config persistence (ART vs Hazır Miniaudio)</li>
+ *   <li>Config revert-to-defaults, corrupt property clamping &amp; zero extra Java-side TBB coupling</li>
  * </ol>
  */
 public final class MiniaudioAndEmbreeArtVerificationTest {
@@ -52,9 +52,9 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
         System.out.println("  JingZero 100% Miniaudio + Embree 4 CPU ART Verification Suite");
         System.out.println("================================================================================");
 
-        runTest("Native Boot (TBB + Embree 4 + Miniaudio 0.11.26) & Device Enumeration",
+        runTest("Native Boot (Embree 4 -> Auto TBB + Miniaudio 0.11.26) & Device Enumeration",
                 MiniaudioAndEmbreeArtVerificationTest::testNativeBootAndDevices);
-        runTest("PCM Buffer Conversions (U8 / S16-BE / S16-LE / F32) & Null Edge Cases",
+        runTest("PCM Buffer Conversions (U8 / S16-BE / S16-LE / F32 / Direct Slice) & Null Edge Cases",
                 MiniaudioAndEmbreeArtVerificationTest::testSoundBufferFormatsAndRefCounts);
         runTest("5.1 Surround (Logitech Z906 6-ch) VBAP Spatial Panning & Discrete Verblib Rack",
                 MiniaudioAndEmbreeArtVerificationTest::testMultichannel51Z906AndStereo);
@@ -68,13 +68,18 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 MiniaudioAndEmbreeArtVerificationTest::testEmbreeCpuOcclusionPhysics);
         runTest("Miniaudio DSP LPF Cutoff Filtering & Config Mode Separation (ART vs Hazır MA)",
                 MiniaudioAndEmbreeArtVerificationTest::testConfigSeparationAndDspFiltering);
+        runTest("Dynamic Live LPF Reinit, DSP Bypass, 22kHz Stream Underrun Recovery",
+                MiniaudioAndEmbreeArtVerificationTest::testDynamicLpfReinitAndStreamResampling);
+        runTest("3D Greedy Section Meshing, 32m Touching Wall Chord & Ghost Device Fallback",
+                MiniaudioAndEmbreeArtVerificationTest::testThickWallGreedyMeshAndDeviceFallback);
+        runTest("Config Revert Defaults, Corrupt Clamp, ART Worker Edge Cases & Audio UI Contract",
+                MiniaudioAndEmbreeArtVerificationTest::testConfigRevertDefaultsAndAudioUiContract);
 
         System.out.println("================================================================================");
         System.out.printf("  AUDIO & EMBREE ART RESULTS: Passed: %d | Failed: %d%n", passed, failed);
         System.out.println("================================================================================");
 
         MiniaudioAudioEngine.getInstance().shutdown();
-        WorldEngineCoordinator.shutdown();
         if (failed > 0) {
             throw new RuntimeException("MiniaudioAndEmbreeArtVerificationTest FAILED with " + failed + " failures!");
         }
@@ -98,13 +103,14 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
     }
 
     private static void testNativeBootAndDevices() {
-        TbbLoader.load();
+        // EmbreeLoader.load() automatically loads Embree's built-in TBB dependency via TbbLoader.ensureLoaded()
         EmbreeLoader.load();
         MiniaudioLoader.load();
-        WorldEngineCoordinator.init();
 
         assertTrue(MiniaudioLoader.isLoaded(), "Miniaudio DLL must load via NativeLoader");
         assertTrue(EmbreeLoader.isLoaded(), "Embree 4 DLL must load via NativeLoader");
+        assertTrue(TbbLoader.isLoaded(), "EmbreeLoader must satisfy Embree's TBB dependency automatically");
+        assertTrue(EmbreeWorldAccelerator.isAvailable(), "EmbreeWorldAccelerator device must initialize cleanly");
         assertTrue("Miniaudio".equals(NativeAPI.MINIAUDIO.getDisplayName()), "NativeAPI.MINIAUDIO branding registered");
 
         List<String> devices = MiniaudioDeviceManager.getAvailableDeviceNames();
@@ -149,6 +155,17 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
         assertTrue(Math.abs(bF32.getPcmSegment().getAtIndex(ValueLayout.JAVA_SHORT, 0) - 16384) <= 2, "F32 +0.5 mapped S16");
         assertTrue(Math.abs(bF32.getPcmSegment().getAtIndex(ValueLayout.JAVA_SHORT, 1) + 16384) <= 2, "F32 -0.5 mapped S16");
         bF32.release();
+
+        // Direct ByteBuffer with non-zero position check (S16-LE slice)
+        ByteBuffer direct = ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN);
+        direct.putShort((short) 1111).putShort((short) 2222).putShort((short) -3333).putShort((short) 4444);
+        direct.position(4); // Slice starts at -3333
+        direct.limit(8);
+        MiniaudioSoundBuffer bDir = MiniaudioSoundBuffer.create(direct, new AudioFormat(48000, 16, 1, true, false));
+        assertTrue(bDir != null && bDir.getFrameCount() == 2, "Direct ByteBuffer slice converted 2 frames");
+        assertTrue(bDir.getPcmSegment().getAtIndex(ValueLayout.JAVA_SHORT, 0) == -3333, "Direct slice frame 0 matches");
+        assertTrue(bDir.getPcmSegment().getAtIndex(ValueLayout.JAVA_SHORT, 1) == 4444, "Direct slice frame 1 matches");
+        bDir.release();
     }
 
     private static void testMultichannel51Z906AndStereo() {
@@ -420,6 +437,16 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
     }
 
     private static void testConfigSeparationAndDspFiltering() {
+        java.nio.file.Path cfgPath = java.nio.file.Path.of("config", "jing_zero_audio.properties");
+        byte[] prevCfgBytes = null;
+        boolean hadPrevCfg = java.nio.file.Files.isRegularFile(cfgPath);
+        if (hadPrevCfg) {
+            try {
+                prevCfgBytes = java.nio.file.Files.readAllBytes(cfgPath);
+            } catch (java.io.IOException ignored) {
+            }
+        }
+
         JZAudioConfig cfg = JZAudioConfig.getInstance();
         cfg.speakerLayout = 3; // 5.1 Z906
         cfg.embreeArtEnabled = false;
@@ -470,12 +497,254 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                             brightEnergy, muffledEnergy));
         } finally {
             eng.shutdown();
-            // Restore clean sensible defaults
+            // Restore clean sensible defaults and preserve original config directory state
             cfg.speakerLayout = 0;
             cfg.embreeArtEnabled = true;
             cfg.maBuiltInDspEnabled = false;
             cfg.maManualLpfCutoffHz = 20000.0f;
-            cfg.save();
+            try {
+                if (hadPrevCfg && prevCfgBytes != null) {
+                    java.nio.file.Files.write(cfgPath, prevCfgBytes);
+                    cfg.load();
+                } else {
+                    java.nio.file.Files.deleteIfExists(cfgPath);
+                }
+            } catch (java.io.IOException ignored) {
+            }
+        }
+    }
+
+    private static void testDynamicLpfReinitAndStreamResampling() {
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        float prevCutoff = cfg.maManualLpfCutoffHz;
+
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = true;
+            cfg.maManualDelayWet = 0.0f;
+            cfg.maManualReverbWet = 0.0f;
+            cfg.maManualLpfCutoffHz = 20000.0f;
+
+            assertTrue(eng.initializeOffline(2, 48000), "48kHz stereo engine ready");
+            eng.setListenerPosition(0f, 0f, 0f);
+            eng.setListenerOrientation(0f, 0f, -1f, 0f, 1f, 0f);
+
+            // 1. Live ma_lpf_node_reinit on the SAME playing voice
+            MiniaudioSoundBuffer tone6k = createMonoSineBuffer(48000, 96000, 6000.0);
+            MiniaudioVoice voice = eng.acquireVoice(false);
+            assertTrue(voice != null, "Acquired static voice");
+            voice.linearAttenuation(24.0f);
+            voice.setPosition(0f, 0f, -2f);
+            voice.attachStaticBuffer(tone6k);
+            voice.play();
+            eng.tick();
+            float brightEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+
+            // Dynamically lower cutoff to 450 Hz on the SAME playing voice via ma_lpf_node_reinit
+            cfg.maManualLpfCutoffHz = 450.0f;
+            voice.onConfigLiveUpdate(cfg);
+            for (int t = 0; t < 25; t++) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException ignored) {
+                }
+                eng.tick();
+            }
+            // Discard transient filter settling buffer, then measure muffled steady-state energy
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float muffledEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            assertTrue(brightEnergy > muffledEnergy * 8.0f,
+                    String.format("Live ma_lpf_node_reinit must attenuate 6kHz tone >8x (bright=%.4f, muffled=%.4f)",
+                            brightEnergy, muffledEnergy));
+
+            // Toggle DSP bypass on same voice -> cutoff restores back to crisp 20 kHz
+            voice.setBypassAcousticDsp(true);
+            for (int t = 0; t < 25; t++) {
+                try {
+                    Thread.sleep(10);
+                } catch (InterruptedException ignored) {
+                }
+                eng.tick();
+            }
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float restoredEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            assertTrue(restoredEnergy > muffledEnergy * 4.0f,
+                    String.format("Live setBypassAcousticDsp(true) must restore 6kHz energy (restored=%.4f, muffled=%.4f)",
+                            restoredEnergy, muffledEnergy));
+
+            eng.releaseVoice(voice);
+            tone6k.release();
+
+            // 2. 22050 Hz stream resampling & temporary underrun recovery on 48000 Hz engine
+            AudioFormat fmt22k = new AudioFormat(22050, 16, 1, true, false);
+            MiniaudioStreamRing ring = new MiniaudioStreamRing(fmt22k, 4);
+            ByteBuffer halfSec = ByteBuffer.allocate(11025 * 2).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < 11025; i++) {
+                halfSec.putShort((short) Math.round(Math.sin(2.0 * Math.PI * 440.0 * i / 22050.0) * 16000.0));
+            }
+            halfSec.flip();
+            assertTrue(ring.writeChunk(halfSec, fmt22k) == 11025, "Wrote 0.5s 22kHz chunk");
+
+            MiniaudioVoice sv = eng.acquireVoice(true);
+            sv.setRelative(true);
+            sv.disableAttenuation();
+            sv.attachStreamRing(ring);
+            sv.play();
+
+            float eInitial = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 12000));
+            // Drain past 0.5s to induce temporary underrun without EOF
+            renderAndMeasureChannelEnergies(eng, 2, 24000);
+            assertTrue(!sv.stopped(), "Stream must remain alive during temporary underrun before EOF");
+
+            halfSec.rewind();
+            ring.writeChunk(halfSec, fmt22k);
+            float eAfterUnderrun = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 12000));
+            assertTrue(eInitial > 10.0f && eAfterUnderrun > 10.0f,
+                    String.format("22kHz stream must resample & resume after underrun (eInitial=%.2f, eAfter=%.2f)",
+                            eInitial, eAfterUnderrun));
+
+            eng.releaseVoice(sv);
+        } finally {
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            cfg.maManualLpfCutoffHz = prevCutoff;
+            eng.shutdown();
+        }
+    }
+
+    private static void testThickWallGreedyMeshAndDeviceFallback() {
+        // 1. 3D Greedy Meshing on solid 16x16x16 section with embedded 4x4x4 wool inlay
+        byte[] grid = new byte[16 * 16 * 16];
+        byte stoneVal = (byte) (AcousticCategory.STONE.ordinal() + 1);
+        byte woolVal = (byte) (AcousticCategory.WOOL_SOFT.ordinal() + 1);
+        java.util.Arrays.fill(grid, stoneVal);
+        for (int ly = 6; ly < 10; ly++) {
+            for (int lz = 6; lz < 10; lz++) {
+                for (int lx = 6; lx < 10; lx++) {
+                    grid[(ly << 8) | (lz << 4) | lx] = woolVal;
+                }
+            }
+        }
+        EmbreeAcousticEngine.SectionMesh mesh = EmbreeAcousticEngine.greedyMeshSolidGrid(grid, null, null, 0);
+        assertTrue(mesh.boxCount() > 1 && mesh.boxCount() < 32,
+                "Greedy mesh must collapse 4096 solid voxels + inlay into compact solid prisms (got " + mesh.boxCount() + ")");
+
+        // Trace straight through the greedy-meshed solid stone wall (outside wool inlay at y=2) -> full 16m thickness!
+        try (AcousticScene scGreedy = new AcousticScene(0, 0, 0, mesh.bounds(), mesh.mats(), mesh.boxCount())) {
+            OcclusionMetrics m16 = EmbreeAcousticRayTracer.traceDirectOcclusion(
+                    scGreedy, -2, 2, 8, 18, 2, 8, 1.0f, false, true, AcousticCategory.AIR);
+            assertTrue(m16.traversedBlocks() >= 15.5f && m16.traversedBlocks() <= 16.5f,
+                    String.format("Greedy-meshed solid section must report ~16.0 traversed blocks (got %.2f)", m16.traversedBlocks()));
+        }
+
+        // 2. Cross-section touching slabs [0..16] and [16..32] -> must measure ~32.0 blocks, never drop at x=16 boundary
+        float[] touchingBounds = {
+                0f, 0f, -4f, 16f, 6f, 4f,
+                16f, 0f, -4f, 32f, 6f, 4f
+        };
+        byte[] twoStone = {(byte) AcousticCategory.STONE.ordinal(), (byte) AcousticCategory.STONE.ordinal()};
+        try (AcousticScene scTouching = new AcousticScene(0, 0, 0, touchingBounds, twoStone, 2)) {
+            OcclusionMetrics m32 = EmbreeAcousticRayTracer.traceDirectOcclusion(
+                    scTouching, -2, 2, 0, 34, 2, 0, 1.0f, false, true, AcousticCategory.AIR);
+            assertTrue(m32.traversedBlocks() >= 31.0f && m32.traversedBlocks() <= 33.0f,
+                    String.format("Touching cross-section slabs must report ~32.0 blocks (got %.2f)", m32.traversedBlocks()));
+        }
+
+        // 3. Ghost / unplugged device fallback must NOT retain ghost name or trigger infinite disconnect loop
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        try {
+            for (int i = 0; i < 3; i++) {
+                boolean ok = eng.initialize("NonExistentGhostDevice_XYZ123");
+                assertTrue(ok, "Engine must fall back gracefully on missing device");
+                assertTrue(!"NonExistentGhostDevice_XYZ123".equals(eng.getActiveDeviceName()),
+                        "Fallback active device must not stay set to missing device name (got '" + eng.getActiveDeviceName() + "')");
+                assertTrue(!eng.isCurrentDeviceDisconnected(),
+                        "Fallback device must not falsely report disconnected (would cause infinite reload loop)");
+                eng.shutdown();
+            }
+        } finally {
+            eng.shutdown();
+        }
+    }
+
+    private static void testConfigRevertDefaultsAndAudioUiContract() {
+        java.nio.file.Path cfgPath = java.nio.file.Path.of("config", "jing_zero_audio.properties");
+        byte[] prevCfgBytes = null;
+        boolean hadPrevCfg = java.nio.file.Files.isRegularFile(cfgPath);
+        if (hadPrevCfg) {
+            try {
+                prevCfgBytes = java.nio.file.Files.readAllBytes(cfgPath);
+            } catch (java.io.IOException ignored) {
+            }
+        }
+
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        try {
+            // 1. Reverting via load() when config file does not exist must reset unsaved edits back to defaults
+            java.nio.file.Files.deleteIfExists(cfgPath);
+            cfg.speakerLayout = 4;
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = true;
+            cfg.maManualLpfCutoffHz = 600.0f;
+            cfg.artMaxBounces = 3;
+            cfg.load();
+            assertTrue(cfg.speakerLayout == 0 && cfg.embreeArtEnabled && !cfg.maBuiltInDspEnabled
+                            && Math.abs(cfg.maManualLpfCutoffHz - 20000.0f) < 1e-3f && cfg.artMaxBounces == 2,
+                    "load() without file on disk must revert unsaved edits cleanly to defaults");
+
+            // 2. Corrupt / NaN / out-of-range properties must clamp safely
+            java.nio.file.Files.createDirectories(cfgPath.getParent());
+            java.nio.file.Files.writeString(cfgPath,
+                    "speakerLayout=99\n" +
+                            "maManualLpfCutoffHz=NaN\n" +
+                            "artMaxRange=-500\n" +
+                            "artMaxBounces=99\n",
+                    java.nio.charset.StandardCharsets.UTF_8);
+            cfg.load();
+            assertTrue(cfg.speakerLayout == 4, "Out-of-range speakerLayout clamps to max 4");
+            assertTrue(Math.abs(cfg.maManualLpfCutoffHz - 20000.0f) < 1e-3f, "NaN cutoff falls back safely to default");
+            assertTrue(Math.abs(cfg.artMaxRange - 16.0f) < 1e-3f, "Negative artMaxRange clamps to min 16");
+            assertTrue(cfg.artMaxBounces == 3, "Out-of-range artMaxBounces clamps to max 3");
+
+            // 3. EmbreeAcousticEngine edge cases: null level / disabled ART returns CLEAR without TbbExecutor coupling
+            EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
+            cfg.embreeArtEnabled = false;
+            art.onConfigChanged(cfg);
+            art.updateListener(null, 0.0, 64.0, 0.0);
+            OcclusionMetrics occOff = art.solveSourceOcclusion(5.0, 64.0, 0.0);
+            assertTrue(occOff.directGain() == 1.0f && occOff.lowPassCutoffHz() >= 19999.0f,
+                    "Disabled Embree ART returns CLEAR occlusion immediately");
+            art.clearWorldState();
+            assertTrue(art.getCachedSectionCount() == 0, "clearWorldState empties acoustic section cache");
+
+            // 4. Verify audio/ART classes carry no TbbExecutor / TbbArena coupling & JZAudioSettingsScreen uses JZVideoPalette + directionalAudio
+            java.nio.file.Path screenSrc = java.nio.file.Path.of("src", "main", "java", "net", "chiretallyn", "jing_zero", "ui", "audio", "JZAudioSettingsScreen.java");
+            java.nio.file.Path engineSrc = java.nio.file.Path.of("src", "main", "java", "net", "chiretallyn", "jing_zero", "audio", "acoustic", "EmbreeAcousticEngine.java");
+            if (java.nio.file.Files.isRegularFile(screenSrc) && java.nio.file.Files.isRegularFile(engineSrc)) {
+                String screenText = java.nio.file.Files.readString(screenSrc);
+                String engineText = java.nio.file.Files.readString(engineSrc);
+                assertTrue(screenText.contains("JZVideoPalette") && screenText.contains("options.directionalAudio()")
+                                && screenText.contains("options.showSubtitles()") && screenText.contains("SoundSource.values()"),
+                        "JZAudioSettingsScreen must use JZVideoPalette and include vanilla SoundSource, subtitles, and directionalAudio");
+                assertTrue(!engineText.contains("TbbExecutor") && !engineText.contains("TbbTaskArena"),
+                        "EmbreeAcousticEngine must not carry extra TbbExecutor/TbbTaskArena coupling");
+            }
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("IO error in config/UI contract test", ioe);
+        } finally {
+            cfg.resetToDefaults();
+            try {
+                if (hadPrevCfg && prevCfgBytes != null) {
+                    java.nio.file.Files.write(cfgPath, prevCfgBytes);
+                    cfg.load();
+                } else {
+                    java.nio.file.Files.deleteIfExists(cfgPath);
+                }
+            } catch (java.io.IOException ignored) {
+            }
         }
     }
 
@@ -522,7 +791,7 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
     private static float[] renderAndMeasureChannelEnergies(MiniaudioAudioEngine eng, int ch, int totalFrames) {
         float[] energies = new float[ch];
         int chunk = Math.min(2048, totalFrames);
-        try (Arena a = TbbArena.ofConfined()) {
+        try (Arena a = Arena.ofConfined()) {
             MemorySegment buf = a.allocate((long) chunk * ch * 4L, 16L);
             int remaining = totalFrames;
             while (remaining > 0) {

@@ -21,11 +21,14 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.sounds.SoundSource;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 /**
@@ -37,8 +40,8 @@ import java.util.function.Consumer;
  *       topology, sample rate, and Minecraft category volume sliders — zero OpenAL).</li>
  *   <li>Category 1: <b>Miniaudio Uzamsal &amp; Hazır DSP</b> (Native multichannel VBAP panning without mandatory
  *       headphone HRTF, distance attenuation law, Doppler, and manual/static Miniaudio LPF/Delay/Verblib DSP).</li>
- *   <li>Category 2: <b>Embree 4 CPU Akustik (ART)</b> (Strictly CPU Intel Embree 4 + oneTBB acoustic ray tracing
- *       driven by Minecraft's {@code SoundType} &amp; {@code FluidState} classification).</li>
+ *   <li>Category 2: <b>Embree 4 CPU Akustik (ART)</b> (Strictly CPU Intel Embree 4 acoustic ray tracing
+ *       driven by Minecraft's {@code SoundType} &amp; {@code FluidState} classification on a dedicated background worker).</li>
  * </ul>
  */
 public class JZAudioSettingsScreen extends Screen {
@@ -151,9 +154,33 @@ public class JZAudioSettingsScreen extends Screen {
             if (minecraft != null) minecraft.setScreen(parent);
         }));
         addRenderableWidget(new HitboxButton(btnPad, btnY2, btnW, btnH, "Geri Al", btn -> {
+            int prevLayout = cfg.speakerLayout;
+            int prevSr = cfg.sampleRateIndex;
+            int prevMono = cfg.monoExpansionMode;
+            String prevDev = cfg.deviceName;
             cfg.load();
             options.load();
+            if (!Files.isRegularFile(Path.of("config", "jing_zero_audio.properties"))
+                    && options.soundDevice() != null) {
+                String optDev = MiniaudioDeviceManager.normalizeDeviceName(options.soundDevice().get());
+                if (!optDev.isEmpty()) {
+                    cfg.deviceName = optDev;
+                }
+            }
+            if (minecraft != null && minecraft.getSoundManager() != null) {
+                for (SoundSource src : SoundSource.values()) {
+                    minecraft.getSoundManager().updateSourceVolume(src, options.getSoundSourceVolume(src));
+                }
+            }
             cfg.applyToEngine();
+            boolean topologyChanged = prevLayout != cfg.speakerLayout
+                    || prevSr != cfg.sampleRateIndex
+                    || prevMono != cfg.monoExpansionMode
+                    || !Objects.equals(prevDev, cfg.deviceName);
+            if (topologyChanged) {
+                triggerAudioReloadIfNeeded();
+            }
+            this.currentDescription = "Kaydedilmemiş ses ve akustik değişiklikler geri alındı.";
             rebuildUI();
         }));
         addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY2, btnW, btnH, "Çık", btn -> {
@@ -216,11 +243,16 @@ public class JZAudioSettingsScreen extends Screen {
                                     selectedDevIdx,
                                     idx -> {
                                         String chosen = (idx <= 0 || idx > rawDevices.size()) ? "" : rawDevices.get(idx - 1);
+                                        String prevCfgDev = cfg.deviceName;
+                                        String prevOptDev = options.soundDevice().get();
                                         cfg.deviceName = chosen;
                                         options.soundDevice().set(chosen);
-                                        cfg.markTopologyDirty();
                                         cfg.applyToEngine();
-                                        triggerAudioReloadIfNeeded();
+                                        // OptionInstance.set() already fires soundManager.reload() when value changes
+                                        if (!Objects.equals(prevCfgDev, chosen)
+                                                && Objects.equals(prevOptDev, options.soundDevice().get())) {
+                                            triggerAudioReloadIfNeeded();
+                                        }
                                     },
                                     "Doğrudan Miniaudio üzerinden algılanan sistem ses çıkış uçları. Seçim anında yeniden bağlanır.",
                                     hoverSetter
@@ -237,10 +269,12 @@ public class JZAudioSettingsScreen extends Screen {
                                     ),
                                     cfg.speakerLayout,
                                     idx -> {
-                                        cfg.speakerLayout = idx;
-                                        cfg.markTopologyDirty();
-                                        cfg.applyToEngine();
-                                        triggerAudioReloadIfNeeded();
+                                        if (cfg.speakerLayout != idx) {
+                                            cfg.speakerLayout = idx;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
                                     },
                                     "Miniaudio mikser çıkış kanal sayısını belirler. Logitech Z906 gibi 5.1 sistemlerde ayrık 6 kanallı VBAP + surround yankı sunar.",
                                     hoverSetter
@@ -251,10 +285,12 @@ public class JZAudioSettingsScreen extends Screen {
                                     List.of("Otomatik", "44100 Hz", "48000 Hz (Önerilen)", "96000 Hz"),
                                     cfg.sampleRateIndex,
                                     idx -> {
-                                        cfg.sampleRateIndex = idx;
-                                        cfg.markTopologyDirty();
-                                        cfg.applyToEngine();
-                                        triggerAudioReloadIfNeeded();
+                                        if (cfg.sampleRateIndex != idx) {
+                                            cfg.sampleRateIndex = idx;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
                                     },
                                     "Miniaudio donanım mikseri örnekleme frekansı.",
                                     hoverSetter
@@ -265,10 +301,12 @@ public class JZAudioSettingsScreen extends Screen {
                                     List.of("Kopyala (Duplicate)", "Ortalama (Varsayılan)", "Yalnız Stereo (L/R)"),
                                     cfg.monoExpansionMode,
                                     idx -> {
-                                        cfg.monoExpansionMode = idx;
-                                        cfg.markTopologyDirty();
-                                        cfg.applyToEngine();
-                                        triggerAudioReloadIfNeeded();
+                                        if (cfg.monoExpansionMode != idx) {
+                                            cfg.monoExpansionMode = idx;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
                                     },
                                     "Mono oyun seslerinin çok kanallı hoparlör kurulumuna nasıl dağıtılacağını belirler.",
                                     hoverSetter
@@ -283,7 +321,7 @@ public class JZAudioSettingsScreen extends Screen {
                         childLeft, y, childWidth, 20,
                         formatSoundSourceName(source),
                         initialVol,
-                        v -> Math.round(v * 100.0) + "%",
+                        v -> v <= 0.004 ? "Kapalı" : "%" + Math.round(v * 100.0),
                         v -> options.getSoundSourceOptionInstance(source).set(v),
                         formatSoundSourceName(source) + " kanalı ses şiddeti (%0 - %100).",
                         hoverSetter
@@ -295,6 +333,14 @@ public class JZAudioSettingsScreen extends Screen {
                     options.showSubtitles().get(),
                     val -> options.showSubtitles().set(val),
                     "Oyun içi ses olayları için erişilebilirlik altyazı panelini açar.",
+                    hoverSetter
+            ));
+            mixerControls.add(y -> new CyberSwitchWidget(
+                    childLeft, y, childWidth, 20,
+                    Component.literal("Yönlü Ses (Directional Audio)"),
+                    options.directionalAudio().get(),
+                    val -> options.directionalAudio().set(val),
+                    "Minecraft'ın yönlü ses (HRTF) uyumluluk anahtarı; JingZero'da çok kanallı panlama Miniaudio VBAP tarafından yönetilir.",
                     hoverSetter
             ));
 
@@ -355,8 +401,11 @@ public class JZAudioSettingsScreen extends Screen {
                             )
                     ));
 
+            String manualDspDesc = cfg.embreeArtEnabled
+                    ? "Not: Embree CPU ART şu an açık olduğu için DSP düğümlerini ART yönetiyor. Manuel ayarlar yalnızca ART kapatıldığında uygulanır."
+                    : "Embree CPU ART kapalı — alttaki sabit ma_lpf_node / ma_delay_node / verblib kontrolleri canlı uygulanıyor.";
             addTreeGroup("aud_cat1_dsp", "Hazır Miniaudio Dahili DSP (Embree ART Kapalıyken)", true,
-                    "Embree CPU ART'tan tamamen bağımsız, sabit ma_lpf_node / ma_delay_node / verblib kontrolleri.",
+                    manualDspDesc,
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
@@ -448,7 +497,7 @@ public class JZAudioSettingsScreen extends Screen {
             EnvironmentMetrics metrics = EmbreeAcousticEngine.getInstance().getCurrentMetrics();
 
             addTreeGroup("aud_cat2_core", "Embree 4 CPU Akustik Çekirdeği (Yalnız CPU — Sıfır GPU)", true,
-                    "Intel Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") + oneTBB ile çalışan gerçek zamanlı CPU akustik ışın izleme.",
+                    "Intel Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") ile çalışan gerçek zamanlı CPU akustik ışın izleme.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
@@ -458,7 +507,7 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.embreeArtEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Tamamen CPU üzerinde Intel Embree 4 SIMD ışın paketleri (AVX2/AVX-512) ve oneTBB ile gerçek zamanlı oda akustiği, duvar engellemesi ve materyal bazlı yankı hesaplar.",
+                                    "Tamamen CPU üzerinde Intel Embree 4 SIMD ışın paketleri (AVX2/AVX-512) ile gerçek zamanlı oda akustiği, duvar engellemesi ve materyal bazlı yankı hesaplar.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
@@ -470,7 +519,7 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.artRayQuality = idx;
                                         cfg.applyToEngine();
                                     },
-                                    "Dinleyici çevresindeki küresel Fibonacci akustik ışın yoğunluğu. oneTBB çekirdeğinde asenkron izlenir.",
+                                    "Dinleyici çevresindeki küresel Fibonacci akustik ışın yoğunluğu. Arka plan CPU iş parçacığında asenkron izlenir.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -598,9 +647,9 @@ public class JZAudioSettingsScreen extends Screen {
                     ));
         }
 
-        int viewHeight = Math.max(80, this.height - 58);
-        int contentHeight = Math.max(0, cursorY[0] - 48);
-        this.maxScroll = Math.max(0, contentHeight - viewHeight);
+        int totalRowsH = Math.max(0, cursorY[0] - 48);
+        int visibleRowsH = Math.max(24, (this.height - 16) - 48);
+        this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
         updateScrolledWidgetPositions();
     }
 
@@ -730,8 +779,11 @@ public class JZAudioSettingsScreen extends Screen {
             String cfgHeader = "Ses & Akustik Alanı";
             float cfgCatX = rightLeft + 24.0f + skia.measureTextWidth(cfgHeader) + 8.0f;
             skia.drawText(cfgHeader, rightLeft + 24.0f, 15.0f, JZVideoPalette.PALETTE_8D8477, true, true);
-            skia.drawText("•  " + CATEGORIES[activeCategory] + "  [" + MiniaudioAudioEngine.describeLayout(MiniaudioAudioEngine.getInstance().getChannels()) + "]",
-                    cfgCatX, 15.0f, JZVideoPalette.PALETTE_7A7164, false, true);
+            float availHeaderW = Math.max(40.0f, (this.width - 24.0f) - cfgCatX);
+            String headerDetail = skia.truncateToWidth(
+                    "•  " + CATEGORIES[activeCategory] + "  [" + MiniaudioAudioEngine.describeLayout(MiniaudioAudioEngine.getInstance().getChannels()) + "]",
+                    availHeaderW);
+            skia.drawText(headerDetail, cfgCatX, 15.0f, JZVideoPalette.PALETTE_7A7164, false, true);
 
             skia.drawVectorLine(rightLeft + 24.0f, 34.0f, this.width - 24.0f, 34.0f, JZVideoPalette.PALETTE_8D8477, 1.0f);
             skia.drawVectorLine(rightLeft + 24.0f, 35.5f, this.width - 24.0f, 35.5f, JZVideoPalette.PALETTE_00337C, 1.0f);
@@ -806,7 +858,40 @@ public class JZAudioSettingsScreen extends Screen {
         }
 
         guiGraphics.fill(rightLeft, 0, this.width, this.height, JZVideoPalette.PALETTE_000E3C);
+        guiGraphics.fill(rightLeft, 0, this.width, 38, JZVideoPalette.PALETTE_001D45);
         guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
+        guiGraphics.fill(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_2F2829);
+        guiGraphics.fill(leftWidth - 1, 0, leftWidth, this.height, JZVideoPalette.PALETTE_696259);
+        if (this.font != null) {
+            guiGraphics.drawCenteredString(this.font, "Ses & Akustik", leftWidth / 2, 15, JZVideoPalette.PALETTE_8D8477);
+            guiGraphics.drawString(this.font, "Ses & Akustik Alanı • " + CATEGORIES[activeCategory],
+                    rightLeft + 24, 15, JZVideoPalette.PALETTE_8D8477, true);
+            int btnPad = 8;
+            int bw = leftWidth - (btnPad * 2);
+            for (int i = 0; i < CATEGORIES.length; i++) {
+                int by = 44 + (i * 23);
+                boolean active = (i == activeCategory);
+                guiGraphics.fill(btnPad, by, btnPad + bw, by + 20,
+                        active ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_3C3232);
+                guiGraphics.renderOutline(btnPad, by, bw, 20,
+                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_5A575A);
+                guiGraphics.drawCenteredString(this.font, CATEGORIES[i], btnPad + bw / 2, by + 6,
+                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
+            }
+            int btnH = 18;
+            int btnW = (leftWidth - (btnPad * 3)) / 2;
+            int btnY1 = this.height - (btnH * 2) - 14;
+            int btnY2 = this.height - btnH - 8;
+            int[][] bounds = {{btnPad, btnY1}, {btnPad * 2 + btnW, btnY1}, {btnPad, btnY2}, {btnPad * 2 + btnW, btnY2}};
+            int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_3B3B3B};
+            for (int b = 0; b < ACTION_LABELS.length; b++) {
+                int bx = bounds[b][0];
+                int by = bounds[b][1];
+                guiGraphics.fill(bx, by, bx + btnW, by + btnH, baseFills[b]);
+                guiGraphics.renderOutline(bx, by, btnW, btnH, JZVideoPalette.PALETTE_696259);
+                guiGraphics.drawCenteredString(this.font, ACTION_LABELS[b], bx + btnW / 2, by + 5, JZVideoPalette.PALETTE_8D8477);
+            }
+        }
         super.render(guiGraphics, mouseX, mouseY, partialTick);
         for (CyberDropdownWidget drop : openDropdowns) {
             drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
@@ -899,6 +984,13 @@ public class JZAudioSettingsScreen extends Screen {
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
+    @Override
+    public void onClose() {
+        if (minecraft != null) {
+            minecraft.setScreen(parent);
+        }
     }
 
     @Override

@@ -64,7 +64,6 @@ public abstract class ListenerMixin {
      */
     @Overwrite(aliases = {"m_83745_", "reset"})
     public void reset() {
-        this.gain = 1.0F;
         this.position = Vec3.ZERO;
         MiniaudioAudioEngine.getInstance().resetListener();
     }

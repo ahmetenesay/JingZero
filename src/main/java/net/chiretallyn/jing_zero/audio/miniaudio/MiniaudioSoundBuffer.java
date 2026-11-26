@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.audio.miniaudio;
 
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 
 import javax.annotation.Nullable;
@@ -14,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Reference-counted off-heap native PCM sample buffer stored in {@link TbbArena} ({@code tbbmalloc}).
+ * Reference-counted off-heap native PCM sample buffer stored in a Panama {@link Arena}.
  * <p>
  * Completely replaces OpenAL {@code AL10.alGenBuffers} / {@code alBufferData} while allowing any
  * number of concurrent {@link MiniaudioVoice} instances to share the immutable PCM frame data zero-copy
@@ -63,7 +62,7 @@ public final class MiniaudioSoundBuffer {
 
         // Normalize all inputs (8-bit unsigned/signed, 16-bit LE/BE, 32-bit float) to native s16 LE
         long dstBytes = frameCount * channels * 2L;
-        Arena arena = TbbArena.ofShared();
+        Arena arena = Arena.ofShared();
         try {
             MemorySegment pcmSeg = arena.allocate(dstBytes, 16L);
             convertPcmToNativeS16(dup, format, pcmSeg, frameCount, channels);

@@ -30,13 +30,13 @@ import java.nio.ByteBuffer;
 @Mixin(value = Channel.class, remap = false)
 public abstract class ChannelMixin implements MiniaudioChannelAccessor {
 
-    @Shadow
+    @Shadow(aliases = {"f_83641_"})
     @Final
     private static Logger LOGGER;
-    @Shadow
+    @Shadow(aliases = {"f_83645_"})
     @Nullable
     private AudioStream stream;
-    @Shadow
+    @Shadow(aliases = {"f_83644_"})
     private int streamingBufferSize;
 
     @Unique
@@ -46,9 +46,14 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     @Nullable
     private MiniaudioStreamRing jingZero$ring;
     @Unique
+    @Nullable
+    private ByteBuffer jingZero$pendingStreamChunk;
+    @Unique
     private AudioFormat jingZero$streamFormat;
     @Unique
     private boolean jingZero$bypassDsp = false;
+    @Unique
+    private boolean jingZero$destroyed = false;
 
     /**
      * @author JingZero
@@ -96,6 +101,9 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
 
     @Unique
     private MiniaudioVoice jingZero$ensureVoice() {
+        if (this.jingZero$destroyed) {
+            return null;
+        }
         if (this.jingZero$voice == null) {
             this.jingZero$voice = MiniaudioAudioEngine.getInstance().acquireVoice(false);
             if (this.jingZero$voice != null && this.jingZero$bypassDsp) {
@@ -111,6 +119,8 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
      */
     @Overwrite(aliases = {"m_83665_", "destroy"})
     public void destroy() {
+        this.jingZero$destroyed = true;
+        this.jingZero$pendingStreamChunk = null;
         if (this.stream != null) {
             try {
                 this.stream.close();
@@ -265,7 +275,7 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
 
     /**
      * @author JingZero
-     * @reason Attach off-heap TbbArena MiniaudioSoundBuffer zero-copy to MiniaudioVoice
+     * @reason Attach off-heap Panama MiniaudioSoundBuffer zero-copy to MiniaudioVoice
      */
     @Overwrite(aliases = {"m_83656_", "attachStaticBuffer"})
     public void attachStaticBuffer(SoundBuffer soundBuffer) {
@@ -318,12 +328,13 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
      */
     @Overwrite(aliases = {"m_83682_", "updateStream"})
     public void updateStream() {
+        if (this.jingZero$destroyed) return;
         MiniaudioStreamRing ring = this.jingZero$ring;
         if (this.stream == null || ring == null || ring.isEof()) {
             return;
         }
         int targetHighWater = ring.getSampleRate() * 3;
-        if (ring.availableReadFrames() < targetHighWater) {
+        if (this.jingZero$pendingStreamChunk != null || ring.availableReadFrames() < targetHighWater) {
             jingZero$pumpFramesIntoRing(2);
         }
     }
@@ -338,12 +349,38 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     }
 
     @Unique
+    private boolean jingZero$flushPendingChunk(MiniaudioStreamRing ring) {
+        ByteBuffer buf = this.jingZero$pendingStreamChunk;
+        if (buf == null || !buf.hasRemaining()) {
+            this.jingZero$pendingStreamChunk = null;
+            return true;
+        }
+        AudioFormat fmt = this.jingZero$streamFormat;
+        int channels = Math.max(1, fmt.getChannels());
+        int bits = Math.max(8, fmt.getSampleSizeInBits());
+        int bytesPerFrame = channels * Math.max(1, bits / 8);
+        int written = ring.writeChunk(buf, fmt);
+        int consumedBytes = written * bytesPerFrame;
+        if (consumedBytes > 0) {
+            buf.position(Math.min(buf.limit(), buf.position() + consumedBytes));
+        }
+        if (buf.remaining() < bytesPerFrame) {
+            this.jingZero$pendingStreamChunk = null;
+            return true;
+        }
+        return false;
+    }
+
+    @Unique
     private void jingZero$pumpFramesIntoRing(int maxChunks) {
         MiniaudioStreamRing ring = this.jingZero$ring;
-        if (this.stream == null || ring == null || ring.isEof()) return;
+        if (this.jingZero$destroyed || this.stream == null || ring == null || ring.isEof()) return;
 
         try {
             int maxBuffered = ring.getSampleRate() * 4;
+            if (this.jingZero$pendingStreamChunk != null && !jingZero$flushPendingChunk(ring)) {
+                return;
+            }
             for (int i = 0; i < maxChunks; i++) {
                 if (ring.availableReadFrames() >= maxBuffered) break;
                 ByteBuffer buf = this.stream.read(this.streamingBufferSize);
@@ -351,7 +388,10 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
                     ring.markEof();
                     break;
                 }
-                ring.writeChunk(buf, this.jingZero$streamFormat);
+                this.jingZero$pendingStreamChunk = buf;
+                if (!jingZero$flushPendingChunk(ring)) {
+                    break;
+                }
             }
         } catch (IOException e) {
             LOGGER.error("Failed to read from audio stream", e);

@@ -4,7 +4,6 @@ import net.chiretallyn.jing_zero.audio.JZAudioConfig;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.OcclusionMetrics;
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.config.ma_audio_buffer_config;
 import net.chiretallyn.miniaudio.config.ma_sound_config;
@@ -111,6 +110,11 @@ public final class MiniaudioVoice {
 
     public void setBypassAcousticDsp(boolean bypass) {
         this.bypassAcousticDsp = bypass;
+        synchronized (voiceLock) {
+            if (hasSound && soundSeg != null) {
+                evaluateTargets(JZAudioConfig.getInstance(), true);
+            }
+        }
     }
 
     public int getState() {
@@ -282,7 +286,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = TbbArena.ofShared();
+                Arena a = Arena.ofShared();
                 this.voiceArena = a;
 
                 MemorySegment ab = a.allocate(ma_audio_buffer.layout());
@@ -327,7 +331,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = TbbArena.ofShared();
+                Arena a = Arena.ofShared();
                 this.voiceArena = a;
                 initSoundAndDspLocked(a, ring.getDataSourceSegment());
             } finally {
@@ -346,7 +350,7 @@ public final class MiniaudioVoice {
         JZAudioConfig cfg = JZAudioConfig.getInstance();
 
         boolean useDsp = !bypassAcousticDsp && !relative && attenuationEnabled
-                && busRack != null && !nodeGraph.equals(MemorySegment.NULL);
+                && !nodeGraph.equals(MemorySegment.NULL);
 
         // Evaluate immediate first-frame occlusion before sound starts so walls muffle frame 0 cleanly
         evaluateTargets(cfg, true);
@@ -358,39 +362,51 @@ public final class MiniaudioVoice {
         MemorySegment dryTarget = (busRack != null) ? busRack.getDryOutputTarget() : endpoint;
         MemorySegment attachTarget = dryTarget;
         if (useDsp) {
-            try (Arena tmp = TbbArena.ofConfined()) {
-                MemorySegment lpfCfg = Miniaudio.ma_lpf_node_config_init(tmp, outCh, outSr, curLpfCutoffHz, 2);
+            try (Arena tmp = Arena.ofConfined()) {
+                double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, outSr * 0.45));
+                MemorySegment lpfCfg = Miniaudio.ma_lpf_node_config_init(tmp, outCh, outSr, safeCutoff, 2);
                 MemorySegment lpf = a.allocate(ma_lpf_node.layout());
                 int lpfRc = Miniaudio.ma_lpf_node_init(nodeGraph, lpfCfg, MemorySegment.NULL, lpf);
 
-                MemorySegment splCfg = Miniaudio.ma_splitter_node_config_init(tmp, outCh);
-                ma_splitter_node_config.outputBusCount(splCfg, 3);
-                MemorySegment spl = a.allocate(ma_splitter_node.layout());
-                int splRc = Miniaudio.ma_splitter_node_init(nodeGraph, splCfg, MemorySegment.NULL, spl);
+                if (busRack != null) {
+                    MemorySegment splCfg = Miniaudio.ma_splitter_node_config_init(tmp, outCh);
+                    ma_splitter_node_config.outputBusCount(splCfg, 3);
+                    MemorySegment spl = a.allocate(ma_splitter_node.layout());
+                    int splRc = Miniaudio.ma_splitter_node_init(nodeGraph, splCfg, MemorySegment.NULL, spl);
 
-                if (lpfRc == Miniaudio.MA_SUCCESS() && splRc == Miniaudio.MA_SUCCESS()) {
-                    Miniaudio.ma_node_attach_output_bus(lpf, 0, spl, 0);
-                    Miniaudio.ma_node_attach_output_bus(spl, 0, dryTarget, 0);
-                    Miniaudio.ma_node_attach_output_bus(spl, 1, busRack.getEarlyInputNode(), 0);
-                    Miniaudio.ma_node_attach_output_bus(spl, 2, busRack.getReverbInputNode(), 0);
+                    if (lpfRc == Miniaudio.MA_SUCCESS() && splRc == Miniaudio.MA_SUCCESS()) {
+                        Miniaudio.ma_node_attach_output_bus(lpf, 0, spl, 0);
+                        Miniaudio.ma_node_attach_output_bus(spl, 0, dryTarget, 0);
+                        Miniaudio.ma_node_attach_output_bus(spl, 1, busRack.getEarlyInputNode(), 0);
+                        Miniaudio.ma_node_attach_output_bus(spl, 2, busRack.getReverbInputNode(), 0);
 
-                    Miniaudio.ma_node_set_output_bus_volume(spl, 0, curDirectGain);
-                    Miniaudio.ma_node_set_output_bus_volume(spl, 1, curEarlySend);
-                    Miniaudio.ma_node_set_output_bus_volume(spl, 2, curReverbSend);
+                        Miniaudio.ma_node_set_output_bus_volume(spl, 0, curDirectGain);
+                        Miniaudio.ma_node_set_output_bus_volume(spl, 1, curEarlySend);
+                        Miniaudio.ma_node_set_output_bus_volume(spl, 2, curReverbSend);
 
+                        this.lpfNodeSeg = lpf;
+                        this.splitterNodeSeg = spl;
+                        this.hasDspChain = true;
+                        this.appliedLpfCutoffHz = curLpfCutoffHz;
+                        attachTarget = lpf;
+                    } else {
+                        if (lpfRc == Miniaudio.MA_SUCCESS()) Miniaudio.ma_lpf_node_uninit(lpf, MemorySegment.NULL);
+                        if (splRc == Miniaudio.MA_SUCCESS()) Miniaudio.ma_splitter_node_uninit(spl, MemorySegment.NULL);
+                    }
+                } else if (lpfRc == Miniaudio.MA_SUCCESS()) {
+                    // Dry-only fallback if acoustic bus rack is unavailable: preserve direct occlusion LPF + attenuation
+                    Miniaudio.ma_node_attach_output_bus(lpf, 0, dryTarget, 0);
+                    Miniaudio.ma_node_set_output_bus_volume(lpf, 0, curDirectGain);
                     this.lpfNodeSeg = lpf;
-                    this.splitterNodeSeg = spl;
+                    this.splitterNodeSeg = null;
                     this.hasDspChain = true;
                     this.appliedLpfCutoffHz = curLpfCutoffHz;
                     attachTarget = lpf;
-                } else {
-                    if (lpfRc == Miniaudio.MA_SUCCESS()) Miniaudio.ma_lpf_node_uninit(lpf, MemorySegment.NULL);
-                    if (splRc == Miniaudio.MA_SUCCESS()) Miniaudio.ma_splitter_node_uninit(spl, MemorySegment.NULL);
                 }
             }
         }
 
-        try (Arena tmp = TbbArena.ofConfined()) {
+        try (Arena tmp = Arena.ofConfined()) {
             MemorySegment sCfg = Miniaudio.ma_sound_config_init_2(tmp, pEngine);
             ma_sound_config.pDataSource(sCfg, dataSourceSeg);
             ma_sound_config.channelsOut(sCfg, outCh);
@@ -487,7 +503,7 @@ public final class MiniaudioVoice {
                 hasPrevPos = true;
             }
 
-            if (!hasDspChain || lpfNodeSeg == null || splitterNodeSeg == null) {
+            if (!hasDspChain || lpfNodeSeg == null) {
                 return;
             }
 
@@ -505,16 +521,24 @@ public final class MiniaudioVoice {
             curEarlySend += (targetEarlySend - curEarlySend) * alpha;
             curReverbSend += (targetReverbSend - curReverbSend) * alpha;
 
-            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 0, curDirectGain);
-            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 1, curEarlySend);
-            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 2, curReverbSend);
+            if (splitterNodeSeg != null) {
+                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 0, curDirectGain);
+                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 1, curEarlySend);
+                Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 2, curReverbSend);
+            } else {
+                Miniaudio.ma_node_set_output_bus_volume(lpfNodeSeg, 0, curDirectGain);
+            }
 
             if (Math.abs(curLpfCutoffHz - appliedLpfCutoffHz) / Math.max(200.0f, appliedLpfCutoffHz) > 0.05f) {
-                try (Arena tmp = TbbArena.ofConfined()) {
-                    MemorySegment lpfCfg = Miniaudio.ma_lpf_node_config_init(
-                            tmp, engine.getChannels(), engine.getSampleRate(), curLpfCutoffHz, 2);
-                    Miniaudio.ma_lpf_node_reinit(lpfCfg, lpfNodeSeg);
-                    appliedLpfCutoffHz = curLpfCutoffHz;
+                try (Arena tmp = Arena.ofConfined()) {
+                    int sr = engine.getSampleRate();
+                    double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, sr * 0.45));
+                    MemorySegment lpfCfg = Miniaudio.ma_lpf_config_init(
+                            tmp, Miniaudio.ma_format_f32(), engine.getChannels(), sr, safeCutoff, 2);
+                    int rc = Miniaudio.ma_lpf_node_reinit(lpfCfg, lpfNodeSeg);
+                    if (rc == Miniaudio.MA_SUCCESS()) {
+                        appliedLpfCutoffHz = curLpfCutoffHz;
+                    }
                 }
             }
         }

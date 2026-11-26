@@ -22,9 +22,9 @@ import java.util.Properties;
  *       {@code ma_lpf_node} / {@code ma_delay_node} / {@code ma_reverb_node} ({@code verblib}) DSP processing
  *       even when Embree CPU ART is turned off.</li>
  *   <li><b>Embree 4 CPU Acoustic Ray Tracing (ART):</b>
- *       Strictly CPU-based Embree 4 + oneTBB ray tracing classified directly by Minecraft's
- *       {@code SoundType} block material &amp; {@code FluidState} categories, dynamically driving per-voice
- *       occlusion filtering, multi-bounce early reflections, and Sabine/Eyring room reverb.</li>
+ *       Strictly CPU-based Intel Embree 4 ray tracing (using Embree's own built-in native TBB dependency)
+ *       classified directly by Minecraft's {@code SoundType} block material &amp; {@code FluidState} categories,
+ *       dynamically driving per-voice occlusion filtering, multi-bounce early reflections, and Sabine/Eyring room reverb.</li>
  * </ol>
  */
 public final class JZAudioConfig {
@@ -141,7 +141,40 @@ public final class JZAudioConfig {
         return d;
     }
 
+    public synchronized void resetToDefaults() {
+        deviceName = "";
+        speakerLayout = 0;
+        sampleRateIndex = 0;
+        monoExpansionMode = 1;
+
+        maSpatializationEnabled = true;
+        maAttenuationModel = 2;
+        maRolloff = 1.0f;
+        maDopplerFactor = 0.35f;
+        maBuiltInDspEnabled = false;
+        maManualLpfCutoffHz = 20000.0f;
+        maManualDelayWet = 0.0f;
+        maManualDelayTimeMs = 28.0f;
+        maManualReverbWet = 0.18f;
+        maManualReverbRoomSize = 0.45f;
+        maManualReverbDamping = 0.40f;
+
+        embreeArtEnabled = true;
+        artRayQuality = 1;
+        artMaxBounces = 2;
+        artMaxRange = 40.0f;
+        artMaterialMode = 0;
+        artOcclusionEnabled = true;
+        artOcclusionStrength = 1.0f;
+        artEarlyReflectionsEnabled = true;
+        artEarlyReflectionScale = 1.0f;
+        artReverbEnabled = true;
+        artReverbWetScale = 1.0f;
+        artAirAndFluidDamping = true;
+    }
+
     public synchronized void load() {
+        resetToDefaults();
         if (!Files.isRegularFile(CONFIG_PATH)) {
             return;
         }

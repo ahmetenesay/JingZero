@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.audio.miniaudio;
 
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.types.ma_pcm_rb;
 
@@ -34,7 +33,7 @@ public final class MiniaudioStreamRing implements AutoCloseable {
         this.sampleRate = Math.max(8000, Math.round(format.getSampleRate()));
         this.capacityFrames = Math.max(sampleRate * Math.max(2, capacitySeconds), sampleRate * 4);
 
-        this.arena = TbbArena.ofShared();
+        this.arena = Arena.ofShared();
         try {
             this.rbSegment = arena.allocate(ma_pcm_rb.layout());
             this.tmpFramesPtr = arena.allocate(ValueLayout.JAVA_INT);
@@ -114,7 +113,7 @@ public final class MiniaudioStreamRing implements AutoCloseable {
 
         // Convert incoming chunk into native LE s16 off-heap staging segment once, then wrap-copy into ring
         long stagingBytes = (long) totalFrames * channels * 2L;
-        try (Arena stageArena = TbbArena.ofConfined()) {
+        try (Arena stageArena = Arena.ofConfined()) {
             MemorySegment staging = stageArena.allocate(stagingBytes, 16L);
             MiniaudioSoundBuffer.convertPcmToNativeS16(rawChunk.slice(), format, staging, totalFrames, channels);
 

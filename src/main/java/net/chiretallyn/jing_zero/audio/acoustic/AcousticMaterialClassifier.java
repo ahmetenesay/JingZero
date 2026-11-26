@@ -44,7 +44,9 @@ public final class AcousticMaterialClassifier {
         if (!fluid.isEmpty() && state.getCollisionShape(level, pos).isEmpty()) {
             return classifyFluid(fluid);
         }
-        SoundType st = state.getSoundType();
+        SoundType st = (level instanceof net.minecraft.world.level.LevelReader lr && pos != null)
+                ? state.getSoundType(lr, pos, null)
+                : state.getSoundType();
         return classifySoundType(st);
     }
 

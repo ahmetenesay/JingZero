@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.audio.miniaudio;
 
-import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.miniaudio.device.ma_context;
@@ -58,7 +57,7 @@ public final class MiniaudioDeviceManager {
         List<DeviceEntry> result = new ArrayList<>();
         String defaultName = "";
 
-        try (Arena arena = TbbArena.ofConfined()) {
+        try (Arena arena = Arena.ofConfined()) {
             MemorySegment ctxCfg = Miniaudio.ma_context_config_init(arena);
             MemorySegment ctx = arena.allocate(ma_context.layout());
             int rc = Miniaudio.ma_context_init(MemorySegment.NULL, 0, ctxCfg, ctx);
