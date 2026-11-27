@@ -85,6 +85,8 @@ public final class VulkanBlasBatchManager {
     private VulkanVramCleaner.VulkanBufferCarrier sharedScratchCarrier = null;
     private long sharedScratchCap = 0L;
     private long sharedScratchDeviceAddr = 0L;
+    private long minScratchAlignment = 256L;
+    private long pendingDmaTimelineValue = 0L;
 
     // Telemetry counters
     private volatile long totalBatchedBuilds = 0L;
@@ -92,6 +94,35 @@ public final class VulkanBlasBatchManager {
     private volatile long totalCompactionBytesSaved = 0L;
 
     private VulkanBlasBatchManager() {}
+
+    private static long queryMinScratchAlignment(VulkanContext ctx, Arena arena) {
+        try {
+            var phys = ctx.getPhysicalDeviceInfo();
+            if (phys == null || phys.device() == null || phys.device().equals(MemorySegment.NULL)) {
+                return 256L;
+            }
+            MemorySegment asProps = VkPhysicalDeviceAccelerationStructurePropertiesKHR.allocate(arena);
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR.sType(asProps,
+                    Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR());
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR.pNext(asProps, MemorySegment.NULL);
+
+            MemorySegment props2 = VkPhysicalDeviceProperties2.allocate(arena);
+            VkPhysicalDeviceProperties2.sType(props2, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2());
+            VkPhysicalDeviceProperties2.pNext(props2, asProps);
+
+            Vulkan.vkGetPhysicalDeviceProperties2(phys.device(), props2);
+            long queried = Integer.toUnsignedLong(
+                    VkPhysicalDeviceAccelerationStructurePropertiesKHR.minAccelerationStructureScratchOffsetAlignment(asProps));
+            // Round up to power of two >= 256
+            long aligned = Math.max(256L, queried);
+            if ((aligned & (aligned - 1L)) != 0L) {
+                aligned = Long.highestOneBit(aligned) << 1;
+            }
+            return aligned;
+        } catch (Throwable ignored) {
+            return 256L;
+        }
+    }
 
     public synchronized void enqueueBuild(PendingBlasBuild job) {
         if (job == null || job.owner() == null) return;
@@ -110,12 +141,19 @@ public final class VulkanBlasBatchManager {
     public long getTotalCompactionsCompleted() { return totalCompactionsCompleted; }
     public long getTotalCompactionBytesSaved() { return totalCompactionBytesSaved; }
 
+    public synchronized void trackPendingDmaTimeline(long timelineValue) {
+        if (timelineValue > this.pendingDmaTimelineValue) {
+            this.pendingDmaTimelineValue = timelineValue;
+        }
+    }
+
     private void ensureResources(VulkanContext ctx, long requiredScratchBytes, Arena arena) {
         MemorySegment dev = ctx.getDevice();
         if (dev == null || dev.equals(MemorySegment.NULL)) return;
         if (!this.device.equals(dev)) {
             destroy();
             this.device = dev;
+            this.minScratchAlignment = queryMinScratchAlignment(ctx, arena);
         }
         if (compactionQueryPool.equals(MemorySegment.NULL)) {
             MemorySegment qInfo = VkQueryPoolCreateInfo.allocate(arena);
@@ -130,7 +168,9 @@ public final class VulkanBlasBatchManager {
                 this.compactionQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
             }
         }
-        long targetScratch = Math.max(MIN_SCRATCH_POOL_BYTES, requiredScratchBytes);
+        // Reserve extra alignment headroom so base address can be aligned to minScratchAlignment
+        long align = Math.max(256L, this.minScratchAlignment);
+        long targetScratch = Math.max(MIN_SCRATCH_POOL_BYTES, requiredScratchBytes + align);
         if (sharedScratchCarrier == null || sharedScratchCap < targetScratch) {
             if (sharedScratchCarrier != null) {
                 var old = sharedScratchCarrier;
@@ -178,10 +218,12 @@ public final class VulkanBlasBatchManager {
         long totalScratchNeeded = 0L;
         long totalUploadedBytes = 0L;
 
+        long scratchAlign = Math.max(256L, this.minScratchAlignment);
+        long alignMask = scratchAlign - 1L;
         while (!buildQueue.isEmpty() && batch.size() < maxBuilds) {
             PendingBlasBuild job = buildQueue.pollFirst();
             if (job == null || job.owner().isDestroyed()) continue;
-            long alignedScratch = (Math.max(256L, job.scratchSizeBytes()) + 255L) & ~255L;
+            long alignedScratch = (Math.max(scratchAlign, job.scratchSizeBytes()) + alignMask) & ~alignMask;
             totalScratchNeeded += alignedScratch;
             totalUploadedBytes += job.totalUploadedBytes();
             batch.add(job);
@@ -191,9 +233,32 @@ public final class VulkanBlasBatchManager {
         int compactedCount = 0;
 
         if (!batch.isEmpty()) {
+            // Wait ONCE per frame for any pending async DMA vertex/index buffer uploads before BLAS builds read them
+            if (pendingDmaTimelineValue > 0L) {
+                var dma = ctx.getDmaEngine();
+                if (dma != null && dma.isInitialized()) {
+                    dma.waitTimeline(pendingDmaTimelineValue);
+                }
+                pendingDmaTimelineValue = 0L;
+            }
             ensureResources(ctx, totalScratchNeeded, arena);
+            scratchAlign = Math.max(256L, this.minScratchAlignment);
+            alignMask = scratchAlign - 1L;
             MemorySegment pfnBuild = ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR");
             if (!pfnBuild.equals(MemorySegment.NULL) && sharedScratchDeviceAddr != 0L) {
+                // Ensure any prior transfer writes to vertex/index buffers are visible to AS build stage
+                MemorySegment preBar = VkMemoryBarrier.allocate(arena);
+                VkMemoryBarrier.sType(preBar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
+                VkMemoryBarrier.pNext(preBar, MemorySegment.NULL);
+                VkMemoryBarrier.srcAccessMask(preBar, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT());
+                VkMemoryBarrier.dstAccessMask(preBar,
+                        Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR() | Vulkan.VK_ACCESS_SHADER_READ_BIT());
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
+                        0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */,
+                        0, 1, preBar.address(), 0, 0L, 0, 0L);
+
+                long alignedScratchBase = (sharedScratchDeviceAddr + alignMask) & ~alignMask;
                 int n = batch.size();
                 MemorySegment triArray = VkAccelerationStructureGeometryTrianglesDataKHR.allocateArray(n, arena);
                 MemorySegment geomArray = VkAccelerationStructureGeometryKHR.allocateArray(n, arena);
@@ -238,9 +303,9 @@ public final class VulkanBlasBatchManager {
                     VkAccelerationStructureBuildGeometryInfoKHR.pGeometries(info, geom);
                     VkDeviceOrHostAddressKHR.deviceAddress(
                             VkAccelerationStructureBuildGeometryInfoKHR.scratchData(info),
-                            sharedScratchDeviceAddr + scratchCursor);
+                            alignedScratchBase + scratchCursor);
 
-                    long alignedScratch = (Math.max(256L, job.scratchSizeBytes()) + 255L) & ~255L;
+                    long alignedScratch = (Math.max(scratchAlign, job.scratchSizeBytes()) + alignMask) & ~alignMask;
                     scratchCursor += alignedScratch;
 
                     MemorySegment range = VkAccelerationStructureBuildRangeInfoKHR.asSlice(rangeArray, i);
@@ -259,8 +324,10 @@ public final class VulkanBlasBatchManager {
                 MemorySegment bar = VkMemoryBarrier.allocate(arena);
                 VkMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
                 VkMemoryBarrier.pNext(bar, MemorySegment.NULL);
-                VkMemoryBarrier.srcAccessMask(bar, 0x00200000 /* AS_WRITE */);
-                VkMemoryBarrier.dstAccessMask(bar, 0x00400000 | 0x00200000 /* AS_READ | AS_WRITE */);
+                VkMemoryBarrier.srcAccessMask(bar, Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR());
+                VkMemoryBarrier.dstAccessMask(bar,
+                        Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR()
+                                | Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR());
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                         0x02000000 /* AS_BUILD */,
                         0x02000000 | Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
@@ -373,11 +440,16 @@ public final class VulkanBlasBatchManager {
                 }
 
                 if (anyCompacted) {
+                    // Invalidate TLAS refit so compacted BLAS handles trigger a full TLAS BUILD rather than illegal UPDATE
+                    VulkanTLAS activeTlas = ctx.getOrCreateFrameTlas();
+                    if (activeTlas != null) {
+                        activeTlas.notifyBlasCompacted();
+                    }
                     MemorySegment bar = VkMemoryBarrier.allocate(arena);
                     VkMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
                     VkMemoryBarrier.pNext(bar, MemorySegment.NULL);
-                    VkMemoryBarrier.srcAccessMask(bar, 0x00200000 /* AS_WRITE */);
-                    VkMemoryBarrier.dstAccessMask(bar, 0x00400000 /* AS_READ */);
+                    VkMemoryBarrier.srcAccessMask(bar, Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR());
+                    VkMemoryBarrier.dstAccessMask(bar, Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR());
                     VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                             0x02000000 /* AS_BUILD */,
                             0x02000000 | Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),

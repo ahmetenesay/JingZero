@@ -63,8 +63,9 @@ public final class VulkanTextureManager {
     private MemorySegment mappedStaging = MemorySegment.NULL;
     private long stagingCapacity = 16L * 1024L * 1024L; // 16 MB initial capacity (used for one-shot zero-clear)
 
-    // Double-buffered persistent upload staging ring for ZERO-STALL batched frame-command-buffer uploads
-    private static final int UPLOAD_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    // Triple-buffered persistent upload staging ring (MAX_FRAMES_IN_FLIGHT + 1) so pre-beginFrame CPU writes
+    // never race with in-flight GPU transfer reads
+    private static final int UPLOAD_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT + 1;
     private static final long INITIAL_SLOT_STAGING_BYTES = 32L * 1024L * 1024L;
     private final MemorySegment[] uploadStagingBuffers = new MemorySegment[UPLOAD_SLOTS];
     private final MemorySegment[] uploadStagingMemories = new MemorySegment[UPLOAD_SLOTS];
@@ -224,7 +225,7 @@ public final class VulkanTextureManager {
     }
 
     private void allocateStagingBuffer(long size) {
-        destroyStagingBuffer();
+        destroyLegacyStagingBuffer();
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
@@ -332,7 +333,7 @@ public final class VulkanTextureManager {
         return regionScratchArray;
     }
 
-    private void destroyStagingBuffer() {
+    private void destroyLegacyStagingBuffer() {
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             if (!mappedStaging.equals(MemorySegment.NULL)) {
@@ -345,6 +346,12 @@ public final class VulkanTextureManager {
                 stagingBuffer = MemorySegment.NULL;
                 stagingMemory = MemorySegment.NULL;
             }
+        }
+    }
+
+    private void destroyStagingBuffer() {
+        destroyLegacyStagingBuffer();
+        if (!device.equals(MemorySegment.NULL)) {
             for (int s = 0; s < UPLOAD_SLOTS; s++) {
                 destroyUploadStagingSlot(s);
             }
@@ -366,7 +373,7 @@ public final class VulkanTextureManager {
             try (Arena cmdArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 transitionImageLayout(cmd, entry.image(),
                         0 /* UNDEFINED */, 7 /* TRANSFER_DST_OPTIMAL */,
-                        0, 2 /* TRANSFER_WRITE_BIT */,
+                        0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                         1 /* TOP_OF_PIPE */, 4096 /* TRANSFER_BIT */, cmdArena);
 
                 MemorySegment region = VkBufferImageCopy.allocate(cmdArena);
@@ -390,12 +397,13 @@ public final class VulkanTextureManager {
                 VkExtent3D.height(extent, 1);
                 VkExtent3D.depth(extent, 1);
 
-                Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, entry.image(), 7 /* TRANSFER_DST_OPTIMAL */, 1, region);
+                VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), stagingBuffer.address(), entry.image().address(),
+                        7 /* TRANSFER_DST_OPTIMAL */, 1, region.address());
 
                 transitionImageLayout(cmd, entry.image(),
                         7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                        2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
-                        4096 /* TRANSFER_BIT */, 16 /* FRAGMENT_SHADER_BIT */, cmdArena);
+                        Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                        4096 /* TRANSFER_BIT */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), cmdArena);
             }
         });
 
@@ -471,44 +479,39 @@ public final class VulkanTextureManager {
             }
             TextureEntry newEntry = allocateTextureEntry(textureId, width, height, arena);
 
-            // Zero-initialize entire image so unpopulated atlas cells (e.g. FontTexture pages) are transparent
-            long clearBytes = (long) width * (long) height * 4L;
-            if (clearBytes > stagingCapacity) {
-                allocateStagingBuffer(Math.max(clearBytes, stagingCapacity * 2));
-            }
-            mappedStaging.asSlice(0L, clearBytes).fill((byte) 0);
-
+            // Zero-initialize entire image directly on GPU via vkCmdClearColorImage (zero staging buffer churn!)
             executeSingleTimeCommands(cmd -> {
                 try (Arena cmdArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                     transitionImageLayout(cmd, newEntry.image(),
                             0 /* UNDEFINED */, 7 /* TRANSFER_DST_OPTIMAL */,
-                            0, 2 /* TRANSFER_WRITE_BIT */,
+                            0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                             1 /* TOP_OF_PIPE */, 4096 /* TRANSFER_BIT */, cmdArena);
 
-                    MemorySegment region = VkBufferImageCopy.allocate(cmdArena);
-                    VkBufferImageCopy.bufferOffset(region, 0L);
-                    VkBufferImageCopy.bufferRowLength(region, 0);
-                    VkBufferImageCopy.bufferImageHeight(region, 0);
-                    MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
-                    VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
-                    VkImageSubresourceLayers.mipLevel(subres, 0);
-                    VkImageSubresourceLayers.baseArrayLayer(subres, 0);
-                    VkImageSubresourceLayers.layerCount(subres, 1);
-                    MemorySegment offset = VkBufferImageCopy.imageOffset(region);
-                    VkOffset3D.x(offset, 0);
-                    VkOffset3D.y(offset, 0);
-                    VkOffset3D.z(offset, 0);
-                    MemorySegment extent = VkBufferImageCopy.imageExtent(region);
-                    VkExtent3D.width(extent, width);
-                    VkExtent3D.height(extent, height);
-                    VkExtent3D.depth(extent, 1);
+                    MemorySegment clearColor = VkClearColorValue.allocate(cmdArena);
+                    VkClearColorValue.float32(clearColor, 0, 0.0f);
+                    VkClearColorValue.float32(clearColor, 1, 0.0f);
+                    VkClearColorValue.float32(clearColor, 2, 0.0f);
+                    VkClearColorValue.float32(clearColor, 3, 0.0f);
 
-                    Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, newEntry.image(), 7 /* TRANSFER_DST_OPTIMAL */, 1, region);
+                    MemorySegment clearRange = VkImageSubresourceRange.allocate(cmdArena);
+                    VkImageSubresourceRange.aspectMask(clearRange, 1 /* COLOR */);
+                    VkImageSubresourceRange.baseMipLevel(clearRange, 0);
+                    VkImageSubresourceRange.levelCount(clearRange, 1);
+                    VkImageSubresourceRange.baseArrayLayer(clearRange, 0);
+                    VkImageSubresourceRange.layerCount(clearRange, 1);
 
+                    VulkanFastCmd.cmdClearColorImage(cmd.address(), newEntry.image().address(),
+                            7 /* TRANSFER_DST_OPTIMAL */, clearColor.address(), 1, clearRange.address());
+
+                    int shaderReadStages = Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+                    if (VulkanContext.getInstance().isHardwareRayTracingSupported()) {
+                        shaderReadStages |= Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR();
+                    }
                     transitionImageLayout(cmd, newEntry.image(),
                             7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                            2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
-                            4096 /* TRANSFER_BIT */, 16 /* FRAGMENT_SHADER_BIT */, cmdArena);
+                            Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            4096 /* TRANSFER_BIT */, shaderReadStages, cmdArena);
                 }
             });
 
@@ -665,16 +668,22 @@ public final class VulkanTextureManager {
         VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
         MemorySegment barriers = scheduler.borrowImageBarrierArray(uniqueCount);
 
+        int shaderReadStages = Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+        if (VulkanContext.getInstance().isHardwareRayTracingSupported()) {
+            shaderReadStages |= Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR();
+        }
+
         // 2. ONE batched pre-barrier: SHADER_READ_ONLY_OPTIMAL -> TRANSFER_DST_OPTIMAL for all unique images
         for (int u = 0; u < uniqueCount; u++) {
             VulkanBatchCallScheduler.writeImageBarrier(
                     barriers, u, uniqueImages[u],
                     5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
-                    32 /* SHADER_READ_BIT */, 2 /* TRANSFER_WRITE_BIT */,
+                    Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                     1 /* COLOR */, 0, 1, 0, 1);
         }
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                shaderReadStages,
                 4096 /* VK_PIPELINE_STAGE_TRANSFER_BIT */,
                 0, 0, 0L, 0, 0L, uniqueCount, barriers.address());
         scheduler.recordBarrierBatch(uniqueCount);
@@ -718,12 +727,12 @@ public final class VulkanTextureManager {
             VulkanBatchCallScheduler.writeImageBarrier(
                     barriers, u, uniqueImages[u],
                     7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                    2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
+                    Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
                     1 /* COLOR */, 0, 1, 0, 1);
         }
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 4096 /* VK_PIPELINE_STAGE_TRANSFER_BIT */,
-                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                shaderReadStages,
                 0, 0, 0L, 0, 0L, uniqueCount, barriers.address());
         scheduler.recordBarrierBatch(uniqueCount);
         scheduler.recordTextureBatch(count, totalBytes, copyCalls + 2);
@@ -852,7 +861,7 @@ public final class VulkanTextureManager {
         VkWriteDescriptorSet.descriptorType(w1, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
         VkWriteDescriptorSet.pImageInfo(w1, i1);
 
-        Vulkan.vkUpdateDescriptorSets(device, 2, writes, 0, MemorySegment.NULL);
+        VulkanFastCmd.updateDescriptorSets(device.address(), 2, writes.address(), 0, 0L);
         VulkanPbrMaterialManager.getInstance().updateBindlessTexture(id, imageView, defaultSampler);
 
         return new TextureEntry(id, width, height, image, memory, imageView, descriptorSet);
@@ -1175,7 +1184,7 @@ public final class VulkanTextureManager {
                 VkWriteDescriptorSet.pBufferInfo(w, MemorySegment.NULL);
                 VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
             }
-            Vulkan.vkUpdateDescriptorSets(device, 2, writes, 0, MemorySegment.NULL);
+            VulkanFastCmd.updateDescriptorSets(device.address(), 2, writes.address(), 0, 0L);
             return targetSet;
         }
     }

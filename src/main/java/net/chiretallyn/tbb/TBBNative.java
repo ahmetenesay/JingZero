@@ -39510,5 +39510,550 @@ public class TBBNative extends TBBNative$shared {
     public static int SIG_ATOMIC_MAX() {
         return SIG_ATOMIC_MAX;
     }
+
+    // =========================================================================
+    // Extended libtbb_java_bridge + tbbbind_2_5_embedded Native Bindings
+    // (Deferred Task Handles, Concurrent LRU Cache, NUMA Interleaved Alloc, Runtime Info)
+    // =========================================================================
+
+    /**
+     * {@snippet lang = c:
+     * typedef void *tbb_task_handle_t
+     *}
+     */
+    public static final AddressLayout tbb_task_handle_t = TBBNative.C_POINTER;
+
+    /**
+     * {@snippet lang = c:
+     * typedef void *tbb_concurrent_lru_cache_handle_t
+     *}
+     */
+    public static final AddressLayout tbb_concurrent_lru_cache_handle_t = TBBNative.C_POINTER;
+
+    /**
+     * {@snippet lang = c:
+     * typedef void *tbb_concurrent_lru_item_handle_t
+     *}
+     */
+    public static final AddressLayout tbb_concurrent_lru_item_handle_t = TBBNative.C_POINTER;
+
+    public static FunctionDescriptor TBB_runtime_version$descriptor() {
+        return TBB_runtime_version.DESC;
+    }
+
+    public static MethodHandle TBB_runtime_version$handle() {
+        return TBB_runtime_version.HANDLE;
+    }
+
+    public static MemorySegment TBB_runtime_version$address() {
+        return TBB_runtime_version.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * const char *TBB_runtime_version(void)
+     *}
+     */
+    public static MemorySegment TBB_runtime_version() {
+        var mh$ = TBB_runtime_version.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("TBB_runtime_version");
+            }
+            return (MemorySegment) mh$.invokeExact();
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor TBB_runtime_interface_version$descriptor() {
+        return TBB_runtime_interface_version.DESC;
+    }
+
+    public static MethodHandle TBB_runtime_interface_version$handle() {
+        return TBB_runtime_interface_version.HANDLE;
+    }
+
+    public static MemorySegment TBB_runtime_interface_version$address() {
+        return TBB_runtime_interface_version.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * int TBB_runtime_interface_version(void)
+     *}
+     */
+    public static int TBB_runtime_interface_version() {
+        var mh$ = TBB_runtime_interface_version.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("TBB_runtime_interface_version");
+            }
+            return (int) mh$.invokeExact();
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_task_group_defer$descriptor() {
+        return tbb_task_group_defer.DESC;
+    }
+
+    public static MethodHandle tbb_task_group_defer$handle() {
+        return tbb_task_group_defer.HANDLE;
+    }
+
+    // --- Deferred Task Handles (tbb::task_group::defer / run(task_handle)) ---
+
+    public static MemorySegment tbb_task_group_defer$address() {
+        return tbb_task_group_defer.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * tbb_task_handle_t tbb_task_group_defer(tbb_task_group_handle_t tg, tbb_action_fn_t fn, void *user_data)
+     *}
+     */
+    public static MemorySegment tbb_task_group_defer(MemorySegment tg, MemorySegment fn, MemorySegment user_data) {
+        var mh$ = tbb_task_group_defer.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_task_group_defer", tg, fn, user_data);
+            }
+            return (MemorySegment) mh$.invokeExact(tg, fn, user_data);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_task_group_run_handle$descriptor() {
+        return tbb_task_group_run_handle.DESC;
+    }
+
+    public static MethodHandle tbb_task_group_run_handle$handle() {
+        return tbb_task_group_run_handle.HANDLE;
+    }
+
+    public static MemorySegment tbb_task_group_run_handle$address() {
+        return tbb_task_group_run_handle.ADDR;
+    }
+
+    /**
+     * Consumes and destroys {@code task_handle} while spawning it in {@code tg}.
+     * Do NOT call {@link #tbb_task_handle_destroy(MemorySegment)} after invoking this method.
+     * {@snippet lang = c:
+     * void tbb_task_group_run_handle(tbb_task_group_handle_t tg, tbb_task_handle_t task_handle)
+     *}
+     */
+    public static void tbb_task_group_run_handle(MemorySegment tg, MemorySegment task_handle) {
+        var mh$ = tbb_task_group_run_handle.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_task_group_run_handle", tg, task_handle);
+            }
+            mh$.invokeExact(tg, task_handle);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_task_handle_destroy$descriptor() {
+        return tbb_task_handle_destroy.DESC;
+    }
+
+    public static MethodHandle tbb_task_handle_destroy$handle() {
+        return tbb_task_handle_destroy.HANDLE;
+    }
+
+    public static MemorySegment tbb_task_handle_destroy$address() {
+        return tbb_task_handle_destroy.ADDR;
+    }
+
+    /**
+     * Destroys an unconsumed deferred task handle created by {@link #tbb_task_group_defer}.
+     * {@snippet lang = c:
+     * void tbb_task_handle_destroy(tbb_task_handle_t task_handle)
+     *}
+     */
+    public static void tbb_task_handle_destroy(MemorySegment task_handle) {
+        var mh$ = tbb_task_handle_destroy.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_task_handle_destroy", task_handle);
+            }
+            mh$.invokeExact(task_handle);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_concurrent_lru_cache_create$descriptor() {
+        return tbb_concurrent_lru_cache_create.DESC;
+    }
+
+    public static MethodHandle tbb_concurrent_lru_cache_create$handle() {
+        return tbb_concurrent_lru_cache_create.HANDLE;
+    }
+
+    public static MemorySegment tbb_concurrent_lru_cache_create$address() {
+        return tbb_concurrent_lru_cache_create.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * tbb_concurrent_lru_cache_handle_t tbb_concurrent_lru_cache_create(
+     *     tbb_lru_value_fn_t value_fn, void *user_data, size_t number_of_lru_history_items)
+     *}
+     */
+    public static MemorySegment tbb_concurrent_lru_cache_create(
+            MemorySegment value_fn, MemorySegment user_data, long number_of_lru_history_items) {
+        var mh$ = tbb_concurrent_lru_cache_create.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_concurrent_lru_cache_create", value_fn, user_data, number_of_lru_history_items);
+            }
+            return (MemorySegment) mh$.invokeExact(value_fn, user_data, number_of_lru_history_items);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_concurrent_lru_cache_destroy$descriptor() {
+        return tbb_concurrent_lru_cache_destroy.DESC;
+    }
+
+    // --- Concurrent LRU Cache (tbb::concurrent_lru_cache<int64_t, void*>) ---
+
+    public static MethodHandle tbb_concurrent_lru_cache_destroy$handle() {
+        return tbb_concurrent_lru_cache_destroy.HANDLE;
+    }
+
+    public static MemorySegment tbb_concurrent_lru_cache_destroy$address() {
+        return tbb_concurrent_lru_cache_destroy.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void tbb_concurrent_lru_cache_destroy(tbb_concurrent_lru_cache_handle_t cache)
+     *}
+     */
+    public static void tbb_concurrent_lru_cache_destroy(MemorySegment cache) {
+        var mh$ = tbb_concurrent_lru_cache_destroy.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_concurrent_lru_cache_destroy", cache);
+            }
+            mh$.invokeExact(cache);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_concurrent_lru_cache_get$descriptor() {
+        return tbb_concurrent_lru_cache_get.DESC;
+    }
+
+    public static MethodHandle tbb_concurrent_lru_cache_get$handle() {
+        return tbb_concurrent_lru_cache_get.HANDLE;
+    }
+
+    public static MemorySegment tbb_concurrent_lru_cache_get$address() {
+        return tbb_concurrent_lru_cache_get.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * tbb_concurrent_lru_item_handle_t tbb_concurrent_lru_cache_get(tbb_concurrent_lru_cache_handle_t cache, int64_t key)
+     *}
+     */
+    public static MemorySegment tbb_concurrent_lru_cache_get(MemorySegment cache, long key) {
+        var mh$ = tbb_concurrent_lru_cache_get.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_concurrent_lru_cache_get", cache, key);
+            }
+            return (MemorySegment) mh$.invokeExact(cache, key);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_concurrent_lru_cache_handle_value$descriptor() {
+        return tbb_concurrent_lru_cache_handle_value.DESC;
+    }
+
+    public static MethodHandle tbb_concurrent_lru_cache_handle_value$handle() {
+        return tbb_concurrent_lru_cache_handle_value.HANDLE;
+    }
+
+    public static MemorySegment tbb_concurrent_lru_cache_handle_value$address() {
+        return tbb_concurrent_lru_cache_handle_value.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void *tbb_concurrent_lru_cache_handle_value(tbb_concurrent_lru_item_handle_t handle)
+     *}
+     */
+    public static MemorySegment tbb_concurrent_lru_cache_handle_value(MemorySegment handle) {
+        var mh$ = tbb_concurrent_lru_cache_handle_value.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_concurrent_lru_cache_handle_value", handle);
+            }
+            return (MemorySegment) mh$.invokeExact(handle);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_concurrent_lru_cache_handle_release$descriptor() {
+        return tbb_concurrent_lru_cache_handle_release.DESC;
+    }
+
+    public static MethodHandle tbb_concurrent_lru_cache_handle_release$handle() {
+        return tbb_concurrent_lru_cache_handle_release.HANDLE;
+    }
+
+    public static MemorySegment tbb_concurrent_lru_cache_handle_release$address() {
+        return tbb_concurrent_lru_cache_handle_release.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void tbb_concurrent_lru_cache_handle_release(tbb_concurrent_lru_item_handle_t handle)
+     *}
+     */
+    public static void tbb_concurrent_lru_cache_handle_release(MemorySegment handle) {
+        var mh$ = tbb_concurrent_lru_cache_handle_release.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_concurrent_lru_cache_handle_release", handle);
+            }
+            mh$.invokeExact(handle);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_numa_allocate_interleaved$descriptor() {
+        return tbb_numa_allocate_interleaved.DESC;
+    }
+
+    public static MethodHandle tbb_numa_allocate_interleaved$handle() {
+        return tbb_numa_allocate_interleaved.HANDLE;
+    }
+
+    public static MemorySegment tbb_numa_allocate_interleaved$address() {
+        return tbb_numa_allocate_interleaved.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void *tbb_numa_allocate_interleaved(size_t bytes, size_t alignment, const int *numa_nodes, size_t numa_nodes_count)
+     *}
+     */
+    public static MemorySegment tbb_numa_allocate_interleaved(
+            long bytes, long alignment, MemorySegment numa_nodes, long numa_nodes_count) {
+        var mh$ = tbb_numa_allocate_interleaved.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_numa_allocate_interleaved", bytes, alignment, numa_nodes, numa_nodes_count);
+            }
+            return (MemorySegment) mh$.invokeExact(bytes, alignment, numa_nodes, numa_nodes_count);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    public static FunctionDescriptor tbb_numa_deallocate_interleaved$descriptor() {
+        return tbb_numa_deallocate_interleaved.DESC;
+    }
+
+    public static MethodHandle tbb_numa_deallocate_interleaved$handle() {
+        return tbb_numa_deallocate_interleaved.HANDLE;
+    }
+
+    public static MemorySegment tbb_numa_deallocate_interleaved$address() {
+        return tbb_numa_deallocate_interleaved.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void tbb_numa_deallocate_interleaved(void *ptr, size_t bytes)
+     *}
+     */
+    public static void tbb_numa_deallocate_interleaved(MemorySegment ptr, long bytes) {
+        var mh$ = tbb_numa_deallocate_interleaved.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("tbb_numa_deallocate_interleaved", ptr, bytes);
+            }
+            mh$.invokeExact(ptr, bytes);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class TBB_runtime_version {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("TBB_runtime_version");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class TBB_runtime_interface_version {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_INT
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("TBB_runtime_interface_version");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    // --- NUMA Interleaved Memory Allocation (tbbbind_2_5_embedded) ---
+
+    private static class tbb_task_group_defer {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_task_group_defer");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_task_group_run_handle {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_task_group_run_handle");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_task_handle_destroy {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_task_handle_destroy");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_concurrent_lru_cache_create {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER,
+                TBBNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_concurrent_lru_cache_create");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_concurrent_lru_cache_destroy {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_concurrent_lru_cache_destroy");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_concurrent_lru_cache_get {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER,
+                TBBNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_concurrent_lru_cache_get");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_concurrent_lru_cache_handle_value {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER,
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_concurrent_lru_cache_handle_value");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_concurrent_lru_cache_handle_release {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                TBBNative.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_concurrent_lru_cache_handle_release");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_numa_allocate_interleaved {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                TBBNative.C_POINTER,
+                TBBNative.C_LONG_LONG,
+                TBBNative.C_LONG_LONG,
+                TBBNative.C_POINTER,
+                TBBNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_numa_allocate_interleaved");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class tbb_numa_deallocate_interleaved {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                TBBNative.C_POINTER,
+                TBBNative.C_LONG_LONG
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("tbb_numa_deallocate_interleaved");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
 }
 

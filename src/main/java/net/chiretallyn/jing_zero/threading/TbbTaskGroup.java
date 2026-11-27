@@ -108,6 +108,144 @@ public final class TbbTaskGroup implements AutoCloseable {
     }
 
     /**
+     * Creates a deferred {@code tbb::task_handle} bound to this task group without scheduling it yet.
+     * <p>
+     * Submit the returned handle later via {@link #run(DeferredTaskHandle)}, or discard it safely via
+     * {@link DeferredTaskHandle#close()} (which destroys the native handle and releases the Java action).
+     */
+    public DeferredTaskHandle defer(Runnable action) {
+        if (action == null) {
+            throw new NullPointerException("Deferred task action must not be null");
+        }
+        if (groupHandle == null || groupHandle.equals(MemorySegment.NULL) || closed.get()) {
+            return new DeferredTaskHandle(MemorySegment.NULL, 0L, action);
+        }
+
+        long id = TASK_ID_GEN.getAndIncrement();
+        TASK_REGISTRY.put(id, action);
+        try {
+            MemorySegment taskHandle = TBBNative.tbb_task_group_defer(
+                    groupHandle, ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
+            if (taskHandle == null || taskHandle.equals(MemorySegment.NULL)) {
+                TASK_REGISTRY.remove(id);
+                return new DeferredTaskHandle(MemorySegment.NULL, 0L, action);
+            }
+            return new DeferredTaskHandle(taskHandle, id, null);
+        } catch (Throwable t) {
+            TASK_REGISTRY.remove(id);
+            throw t;
+        }
+    }
+
+    /**
+     * Consumes and schedules a previously deferred {@link DeferredTaskHandle} into this task group.
+     * <p>
+     * Native {@code tbb_task_group_run_handle} transfers ownership and frees the underlying C++ handle,
+     * so calling {@link DeferredTaskHandle#close()} afterwards is a safe no-op with zero double-free risk.
+     */
+    public void run(DeferredTaskHandle handle) {
+        if (handle == null) return;
+        if (!handle.consumeForRun()) {
+            throw new IllegalStateException("DeferredTaskHandle has already been run or closed");
+        }
+        if (handle.fallbackAction != null) {
+            handle.fallbackAction.run();
+            return;
+        }
+        if (groupHandle == null || groupHandle.equals(MemorySegment.NULL) || closed.get()) {
+            // Group was closed after defer(): destroy native handle safely and run fallback if still registered
+            Runnable pending = TASK_REGISTRY.remove(handle.taskId);
+            if (handle.nativeHandle != null && !handle.nativeHandle.equals(MemorySegment.NULL)) {
+                TBBNative.tbb_task_handle_destroy(handle.nativeHandle);
+            }
+            if (pending != null) {
+                pending.run();
+            }
+            return;
+        }
+        TBBNative.tbb_task_group_run_handle(groupHandle, handle.nativeHandle);
+    }
+
+    /**
+     * Owned handle to a deferred {@code tbb::task_handle} created by {@link #defer(Runnable)}.
+     * <p>
+     * Either pass it to {@link TbbTaskGroup#run(DeferredTaskHandle)} (which transfers ownership and
+     * schedules execution) or {@link #close()} it to abandon and release native resources cleanly.
+     */
+    public static final class DeferredTaskHandle implements AutoCloseable {
+        private final MemorySegment nativeHandle;
+        private final long taskId;
+        private final Runnable fallbackAction;
+        private final AtomicBoolean consumedOrClosed = new AtomicBoolean(false);
+        private final Cleaner.Cleanable cleanable;
+
+        private DeferredTaskHandle(MemorySegment nativeHandle, long taskId, Runnable fallbackAction) {
+            this.nativeHandle = nativeHandle;
+            this.taskId = taskId;
+            this.fallbackAction = fallbackAction;
+            long addr = (nativeHandle != null && !nativeHandle.equals(MemorySegment.NULL)) ? nativeHandle.address() : 0L;
+            this.cleanable = (addr != 0L)
+                    ? VulkanVramCleaner.getCleaner().register(this, new TaskHandleCleanupAction(addr, taskId, consumedOrClosed))
+                    : null;
+        }
+
+        private boolean consumeForRun() {
+            if (consumedOrClosed.compareAndSet(false, true)) {
+                if (cleanable != null) {
+                    cleanable.clean();
+                }
+                return true;
+            }
+            return false;
+        }
+
+        public boolean isActive() {
+            return !consumedOrClosed.get();
+        }
+
+        public boolean isNativeBacked() {
+            return nativeHandle != null && !nativeHandle.equals(MemorySegment.NULL);
+        }
+
+        @Override
+        public void close() {
+            if (consumedOrClosed.compareAndSet(false, true)) {
+                if (cleanable != null) {
+                    cleanable.clean();
+                }
+                if (taskId != 0L) {
+                    TASK_REGISTRY.remove(taskId);
+                }
+                if (nativeHandle != null && !nativeHandle.equals(MemorySegment.NULL)) {
+                    try {
+                        TBBNative.tbb_task_handle_destroy(nativeHandle);
+                    } catch (Throwable t) {
+                        LOGGER.log(Level.FINE, "[TbbTaskGroup] Error destroying deferred task handle", t);
+                    }
+                }
+            }
+        }
+    }
+
+    private record TaskHandleCleanupAction(long handleAddr, long taskId,
+                                           AtomicBoolean consumedOrClosed) implements Runnable {
+        @Override
+        public void run() {
+            if (consumedOrClosed.compareAndSet(false, true)) {
+                if (taskId != 0L) {
+                    TASK_REGISTRY.remove(taskId);
+                }
+                if (handleAddr != 0L) {
+                    try {
+                        TBBNative.tbb_task_handle_destroy(MemorySegment.ofAddress(handleAddr));
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Runs the given task while participating in work stealing, and waits for all tasks in this
      * group to complete.
      */

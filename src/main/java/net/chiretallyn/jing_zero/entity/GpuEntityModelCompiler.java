@@ -92,13 +92,13 @@ public final class GpuEntityModelCompiler {
             Class<?> vertCls = Class.forName("net.minecraft.client.model.geom.ModelPart$Vertex");
             Class<?> vec3Cls = Class.forName("org.joml.Vector3f");
 
-            vhCubes    = lookup.findVarHandle(ModelPart.class, "cubes", List.class);
-            vhPolygons = lookup.findVarHandle(cubeCls, "polygons", polyCls.arrayType());
-            vhVertices = lookup.findVarHandle(polyCls, "vertices", vertCls.arrayType());
-            vhNormal   = lookup.findVarHandle(polyCls, "normal", vec3Cls);
-            vhPos      = lookup.findVarHandle(vertCls, "pos", vec3Cls);
-            vhU        = lookup.findVarHandle(vertCls, "u", float.class);
-            vhV        = lookup.findVarHandle(vertCls, "v", float.class);
+            vhCubes = findVarHandleWithFallback(lookup, ModelPart.class, List.class, "cubes", "f_104212_");
+            vhPolygons = findVarHandleWithFallback(lookup, cubeCls, polyCls.arrayType(), "polygons", "f_104341_");
+            vhVertices = findVarHandleWithFallback(lookup, polyCls, vertCls.arrayType(), "vertices", "f_104359_");
+            vhNormal = findVarHandleWithFallback(lookup, polyCls, vec3Cls, "normal", "f_104360_");
+            vhPos = findVarHandleWithFallback(lookup, vertCls, vec3Cls, "pos", "f_104371_");
+            vhU = findVarHandleWithFallback(lookup, vertCls, float.class, "u", "f_104372_");
+            vhV = findVarHandleWithFallback(lookup, vertCls, float.class, "v", "f_104373_");
         } catch (Throwable t) {
             LOGGER.warn("[GpuEntityModelCompiler] VarHandle resolution warning (fallback active): {}", t.getMessage());
         }
@@ -109,6 +109,16 @@ public final class GpuEntityModelCompiler {
         VH_VERTEX_POS       = vhPos;
         VH_VERTEX_U         = vhU;
         VH_VERTEX_V         = vhV;
+    }
+
+    private static VarHandle findVarHandleWithFallback(
+            MethodHandles.Lookup lookup, Class<?> owner, Class<?> type, String mojangName, String srgName)
+            throws NoSuchFieldException, IllegalAccessException {
+        try {
+            return lookup.findVarHandle(owner, mojangName, type);
+        } catch (NoSuchFieldException ignored) {
+            return lookup.findVarHandle(owner, srgName, type);
+        }
     }
 
     private final Map<ModelPart, BakedModelPart16> bakedPartsCache =
@@ -707,7 +717,7 @@ public final class GpuEntityModelCompiler {
         long baseOffset = (long) slot * INSTANCE_RECORD_BYTES;
 
         // Bytes 0..15: uint64_t vertexBufferBDA, uint64_t indexBufferBDA
-        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 0L, baked.getVertexBufferDeviceAddress());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset, baked.getVertexBufferDeviceAddress());
         instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 8L, baked.getIndexBufferDeviceAddress());
 
         // Strip and pack 3x3 normal rotation matrix rows into pure 16-bit FP16 [-1, +1] unit domain
@@ -1027,7 +1037,7 @@ public final class GpuEntityModelCompiler {
                 float sZ = sz[i], cZ = cz[i];
 
                 int base = i * 9;
-                outMat16[base + 0] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
+                outMat16[base] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
                 outMat16[base + 1] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * sX - sZ * cX, 0.0f, 1.0f);
                 outMat16[base + 2] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * cX + sZ * sX, 0.0f, 1.0f);
                 outMat16[base + 3] = Fp16ModelALU.stripAndPackUnitFp16(sZ * cY, 0.0f, 1.0f);
@@ -1044,7 +1054,7 @@ public final class GpuEntityModelCompiler {
                 float sZ = sz[i], cZ = cz[i];
 
                 int base = i * 9;
-                outMat16[base + 0] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
+                outMat16[base] = Fp16ModelALU.stripAndPackUnitFp16(cZ * cY, 0.0f, 1.0f);
                 outMat16[base + 1] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * sX - sZ * cX, 0.0f, 1.0f);
                 outMat16[base + 2] = Fp16ModelALU.stripAndPackUnitFp16(cZ * sY * cX + sZ * sX, 0.0f, 1.0f);
                 outMat16[base + 3] = Fp16ModelALU.stripAndPackUnitFp16(sZ * cY, 0.0f, 1.0f);

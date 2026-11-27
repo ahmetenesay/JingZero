@@ -52,8 +52,10 @@ public final class TbbAllocator {
     private static final MethodHandle MH_MSIZE_CRITICAL;
 
     private static final long CPU_CACHE_LINE_SIZE;
+    private static final long OS_PAGE_SIZE;
     private static final boolean AVAILABLE;
     private static final boolean CRITICAL_ACTIVE;
+    private static final boolean NUMA_INTERLEAVED_AVAILABLE;
 
     // Lock-free telemetry counters
     private static final LongAdder TOTAL_ALLOC_CALLS = new LongAdder();
@@ -89,6 +91,7 @@ public final class TbbAllocator {
         MethodHandle mhMsize = null;
         boolean avail = false;
         boolean crit = false;
+        boolean numaInterleavedAvail = false;
 
         if (lookup != null) {
             try {
@@ -179,6 +182,10 @@ public final class TbbAllocator {
                     }
                 } catch (Throwable ignored) {}
 
+                // 12. NUMA interleaved allocation (tbbbind_2_5_embedded)
+                numaInterleavedAvail = lookup.find("tbb_numa_allocate_interleaved").isPresent()
+                        && lookup.find("tbb_numa_deallocate_interleaved").isPresent();
+
                 avail = (mhMalloc != null && mhFree != null);
 
                 // Configure Intel oneTBB hardware slab modes:
@@ -217,8 +224,10 @@ public final class TbbAllocator {
         MH_CACHE_ALIGNED_FREE_CRITICAL = mhCacheFree;
         MH_MSIZE_CRITICAL = mhMsize;
         CPU_CACHE_LINE_SIZE = cacheLineSize;
+        OS_PAGE_SIZE = detectOsPageSize();
         AVAILABLE = avail;
         CRITICAL_ACTIVE = crit;
+        NUMA_INTERLEAVED_AVAILABLE = numaInterleavedAvail;
 
         // C11 aligned_alloc(size_t alignment, size_t size) ABI bridge stub for C callers (e.g., LibSTB)
         if (avail && mhAlignedMalloc != null) {
@@ -265,6 +274,15 @@ public final class TbbAllocator {
 
     public static boolean isCriticalActive() {
         return CRITICAL_ACTIVE;
+    }
+
+    /**
+     * Returns {@code true} if native oneTBB NUMA-interleaved allocation
+     * ({@code tbb_numa_allocate_interleaved} / {@code tbb_numa_deallocate_interleaved},
+     * backed by {@code tbbbind_2_5_embedded}) is available in {@code libtbb_java_bridge}.
+     */
+    public static boolean isNumaInterleavedAvailable() {
+        return NUMA_INTERLEAVED_AVAILABLE;
     }
 
     public static long getCacheLineSize() {
@@ -532,6 +550,15 @@ public final class TbbAllocator {
         }
     }
 
+    private static long detectOsPageSize() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        String arch = System.getProperty("os.arch", "").toLowerCase(java.util.Locale.ROOT);
+        if (os.contains("mac") && (arch.contains("aarch64") || arch.contains("arm64"))) {
+            return 16384L;
+        }
+        return 4096L;
+    }
+
     private static long normalizeAlignment(long alignment) {
         if (alignment <= 8L) {
             return 8L;
@@ -540,6 +567,20 @@ public final class TbbAllocator {
             return Long.highestOneBit(alignment - 1L) << 1;
         }
         return alignment;
+    }
+
+    /**
+     * Intel oneTBB {@code r1::allocate_interleaved} strictly requires {@code alignment % page_size == 0}
+     * (virtual memory page-interleaving granularity). Rounds any smaller or non-page-multiple alignment
+     * upward to a valid power-of-two multiple of {@link #OS_PAGE_SIZE}.
+     */
+    private static long normalizeNumaPageAlignment(long alignment) {
+        long minAlign = OS_PAGE_SIZE;
+        if (alignment <= minAlign) {
+            return minAlign;
+        }
+        long pow2 = normalizeAlignment(alignment);
+        return (pow2 % minAlign == 0L) ? pow2 : ((pow2 + minAlign - 1L) / minAlign) * minAlign;
     }
 
     // =========================================================================
@@ -609,5 +650,121 @@ public final class TbbAllocator {
             return 0L;
         }
         return msizeRaw(segment.address());
+    }
+
+    // =========================================================================
+    // NUMA-Interleaved Memory Allocation (tbbbind_2_5_embedded)
+    // =========================================================================
+
+    /**
+     * Allocates {@code byteSize} bytes interleaved across all system NUMA nodes via
+     * {@code tbb_numa_allocate_interleaved}. Must be freed via {@link #freeNumaInterleavedRaw(long, long)}.
+     */
+    public static long allocateNumaInterleavedRaw(long byteSize, long alignment) {
+        return allocateNumaInterleavedRaw(byteSize, alignment, null);
+    }
+
+    /**
+     * Allocates {@code byteSize} bytes interleaved across the specified {@code numaNodes}
+     * (or all NUMA nodes when {@code numaNodes == null || numaNodes.length == 0}).
+     * Must be freed via {@link #freeNumaInterleavedRaw(long, long)}.
+     */
+    public static long allocateNumaInterleavedRaw(long byteSize, long alignment, int[] numaNodes) {
+        if (byteSize <= 0L) return 0L;
+        long actualAlign = normalizeNumaPageAlignment(alignment);
+        if (!NUMA_INTERLEAVED_AVAILABLE) {
+            return alignedMallocRaw(byteSize, actualAlign);
+        }
+        try {
+            MemorySegment ptr;
+            if (numaNodes != null && numaNodes.length > 0) {
+                try (Arena local = TbbArena.ofConfined()) {
+                    MemorySegment nodesSeg = local.allocate((long) numaNodes.length * 4L, 4L);
+                    MemorySegment.copy(numaNodes, 0, nodesSeg, ValueLayout.JAVA_INT, 0L, numaNodes.length);
+                    ptr = TBBNative.tbb_numa_allocate_interleaved(byteSize, actualAlign, nodesSeg, numaNodes.length);
+                }
+            } else {
+                ptr = TBBNative.tbb_numa_allocate_interleaved(byteSize, actualAlign, MemorySegment.NULL, 0L);
+            }
+            if (ptr == null || ptr.equals(MemorySegment.NULL)) {
+                return 0L;
+            }
+            TOTAL_ALLOC_CALLS.increment();
+            TOTAL_REQUESTED_BYTES.add(byteSize);
+            return ptr.address();
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
+    /**
+     * Releases memory previously allocated by {@link #allocateNumaInterleavedRaw(long, long, int[])}.
+     */
+    public static void freeNumaInterleavedRaw(long ptr, long byteSize) {
+        if (ptr == 0L) return;
+        if (!NUMA_INTERLEAVED_AVAILABLE) {
+            alignedFreeRaw(ptr);
+            return;
+        }
+        try {
+            TOTAL_FREE_CALLS.increment();
+            TBBNative.tbb_numa_deallocate_interleaved(MemorySegment.ofAddress(ptr), Math.max(0L, byteSize));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Allocates an unmanaged NUMA-interleaved {@link MemorySegment} across all NUMA nodes.
+     * Release via {@link #freeNumaInterleaved(MemorySegment)}.
+     */
+    public static MemorySegment allocateNumaInterleaved(long byteSize, long alignment) {
+        return allocateNumaInterleaved(byteSize, alignment, null);
+    }
+
+    /**
+     * Allocates an unmanaged NUMA-interleaved {@link MemorySegment} across {@code numaNodes}.
+     * Release via {@link #freeNumaInterleaved(MemorySegment)}.
+     */
+    public static MemorySegment allocateNumaInterleaved(long byteSize, long alignment, int[] numaNodes) {
+        if (byteSize < 0L) {
+            throw new IllegalArgumentException("byteSize must be >= 0, got " + byteSize);
+        }
+        if (byteSize == 0L) {
+            return MemorySegment.NULL;
+        }
+        long ptr = allocateNumaInterleavedRaw(byteSize, alignment, numaNodes);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("tbb_numa_allocate_interleaved failed for " + byteSize + " bytes (align " + alignment + ")");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(byteSize);
+    }
+
+    /**
+     * Allocates a lifetime-scoped NUMA-interleaved {@link MemorySegment} automatically released
+     * when {@code scope} closes.
+     */
+    public static MemorySegment allocateNumaInterleaved(long byteSize, long alignment, int[] numaNodes, Arena scope) {
+        if (scope == null) {
+            return allocateNumaInterleaved(byteSize, alignment, numaNodes);
+        }
+        if (byteSize < 0L) {
+            throw new IllegalArgumentException("byteSize must be >= 0, got " + byteSize);
+        }
+        if (byteSize == 0L) {
+            return MemorySegment.NULL;
+        }
+        long ptr = allocateNumaInterleavedRaw(byteSize, alignment, numaNodes);
+        if (ptr == 0L) {
+            throw new OutOfMemoryError("tbb_numa_allocate_interleaved failed for " + byteSize + " bytes (align " + alignment + ")");
+        }
+        return MemorySegment.ofAddress(ptr).reinterpret(byteSize, scope, seg -> freeNumaInterleavedRaw(seg.address(), byteSize));
+    }
+
+    /**
+     * Releases an unmanaged {@link MemorySegment} allocated via {@link #allocateNumaInterleaved(long, long, int[])}.
+     */
+    public static void freeNumaInterleaved(MemorySegment segment) {
+        if (segment == null || segment.equals(MemorySegment.NULL)) return;
+        freeNumaInterleavedRaw(segment.address(), segment.byteSize());
     }
 }

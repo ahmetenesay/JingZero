@@ -93,6 +93,9 @@ public final class VulkanFastCmd {
     private static final FunctionDescriptor DESC_CMD_CLEAR_ATTACHMENTS = FunctionDescriptor.ofVoid(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_CLEAR_COLOR_IMAGE = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_COPY_BUFFER = FunctionDescriptor.ofVoid(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
@@ -148,6 +151,7 @@ public final class VulkanFastCmd {
     private static final MethodHandle LOADER_CMD_SET_VIEWPORT = bindCritical(Vulkan.vkCmdSetViewport$address(), DESC_CMD_SET_VIEWPORT);
     private static final MethodHandle LOADER_CMD_SET_SCISSOR = bindCritical(Vulkan.vkCmdSetScissor$address(), DESC_CMD_SET_SCISSOR);
     private static final MethodHandle LOADER_CMD_CLEAR_ATTACHMENTS = bindCritical(Vulkan.vkCmdClearAttachments$address(), DESC_CMD_CLEAR_ATTACHMENTS);
+    private static final MethodHandle LOADER_CMD_CLEAR_COLOR_IMAGE = bindCritical(Vulkan.vkCmdClearColorImage$address(), DESC_CMD_CLEAR_COLOR_IMAGE);
     private static final MethodHandle LOADER_CMD_COPY_BUFFER = bindCritical(Vulkan.vkCmdCopyBuffer$address(), DESC_CMD_COPY_BUFFER);
     private static final MethodHandle LOADER_CMD_COPY_IMAGE = bindCritical(Vulkan.vkCmdCopyImage$address(), DESC_CMD_COPY_IMAGE);
     private static final MethodHandle LOADER_CMD_COPY_BUFFER_TO_IMAGE = bindCritical(Vulkan.vkCmdCopyBufferToImage$address(), DESC_CMD_COPY_BUFFER_TO_IMAGE);
@@ -186,6 +190,7 @@ public final class VulkanFastCmd {
     private static final MutableCallSite CS_CMD_SET_VIEWPORT = new MutableCallSite(LOADER_CMD_SET_VIEWPORT);
     private static final MutableCallSite CS_CMD_SET_SCISSOR = new MutableCallSite(LOADER_CMD_SET_SCISSOR);
     private static final MutableCallSite CS_CMD_CLEAR_ATTACHMENTS = new MutableCallSite(LOADER_CMD_CLEAR_ATTACHMENTS);
+    private static final MutableCallSite CS_CMD_CLEAR_COLOR_IMAGE = new MutableCallSite(LOADER_CMD_CLEAR_COLOR_IMAGE);
     private static final MutableCallSite CS_CMD_COPY_BUFFER = new MutableCallSite(LOADER_CMD_COPY_BUFFER);
     private static final MutableCallSite CS_CMD_COPY_IMAGE = new MutableCallSite(LOADER_CMD_COPY_IMAGE);
     private static final MutableCallSite CS_CMD_COPY_BUFFER_TO_IMAGE = new MutableCallSite(LOADER_CMD_COPY_BUFFER_TO_IMAGE);
@@ -224,6 +229,7 @@ public final class VulkanFastCmd {
     private static final MethodHandle MH_CMD_SET_VIEWPORT = CS_CMD_SET_VIEWPORT.dynamicInvoker();
     private static final MethodHandle MH_CMD_SET_SCISSOR = CS_CMD_SET_SCISSOR.dynamicInvoker();
     private static final MethodHandle MH_CMD_CLEAR_ATTACHMENTS = CS_CMD_CLEAR_ATTACHMENTS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_CLEAR_COLOR_IMAGE = CS_CMD_CLEAR_COLOR_IMAGE.dynamicInvoker();
     private static final MethodHandle MH_CMD_COPY_BUFFER = CS_CMD_COPY_BUFFER.dynamicInvoker();
     private static final MethodHandle MH_CMD_COPY_IMAGE = CS_CMD_COPY_IMAGE.dynamicInvoker();
     private static final MethodHandle MH_CMD_COPY_BUFFER_TO_IMAGE = CS_CMD_COPY_BUFFER_TO_IMAGE.dynamicInvoker();
@@ -244,7 +250,7 @@ public final class VulkanFastCmd {
             CS_CMD_BIND_DESCRIPTOR_SETS, CS_CMD_PUSH_CONSTANTS, CS_CMD_BIND_VERTEX_BUFFERS,
             CS_CMD_BIND_INDEX_BUFFER, CS_CMD_DRAW, CS_CMD_DRAW_INDEXED, CS_CMD_DRAW_INDIRECT,
             CS_CMD_DRAW_INDEXED_INDIRECT, CS_CMD_SET_VIEWPORT, CS_CMD_SET_SCISSOR,
-            CS_CMD_CLEAR_ATTACHMENTS, CS_CMD_COPY_BUFFER, CS_CMD_COPY_IMAGE,
+            CS_CMD_CLEAR_ATTACHMENTS, CS_CMD_CLEAR_COLOR_IMAGE, CS_CMD_COPY_BUFFER, CS_CMD_COPY_IMAGE,
             CS_CMD_COPY_BUFFER_TO_IMAGE, CS_CMD_BLIT_IMAGE, CS_CMD_FILL_BUFFER,
             CS_CMD_UPDATE_BUFFER, CS_CMD_PIPELINE_BARRIER, CS_CMD_DISPATCH,
             CS_CMD_DISPATCH_INDIRECT, CS_CMD_RESET_QUERY_POOL, CS_CMD_WRITE_TIMESTAMP
@@ -311,6 +317,7 @@ public final class VulkanFastCmd {
         bound += bindSite(CS_CMD_SET_VIEWPORT, device, "vkCmdSetViewport", DESC_CMD_SET_VIEWPORT, arena);
         bound += bindSite(CS_CMD_SET_SCISSOR, device, "vkCmdSetScissor", DESC_CMD_SET_SCISSOR, arena);
         bound += bindSite(CS_CMD_CLEAR_ATTACHMENTS, device, "vkCmdClearAttachments", DESC_CMD_CLEAR_ATTACHMENTS, arena);
+        bound += bindSite(CS_CMD_CLEAR_COLOR_IMAGE, device, "vkCmdClearColorImage", DESC_CMD_CLEAR_COLOR_IMAGE, arena);
         bound += bindSite(CS_CMD_COPY_BUFFER, device, "vkCmdCopyBuffer", DESC_CMD_COPY_BUFFER, arena);
         bound += bindSite(CS_CMD_COPY_IMAGE, device, "vkCmdCopyImage", DESC_CMD_COPY_IMAGE, arena);
         bound += bindSite(CS_CMD_COPY_BUFFER_TO_IMAGE, device, "vkCmdCopyBufferToImage", DESC_CMD_COPY_BUFFER_TO_IMAGE, arena);
@@ -363,6 +370,7 @@ public final class VulkanFastCmd {
         CS_CMD_SET_VIEWPORT.setTarget(LOADER_CMD_SET_VIEWPORT);
         CS_CMD_SET_SCISSOR.setTarget(LOADER_CMD_SET_SCISSOR);
         CS_CMD_CLEAR_ATTACHMENTS.setTarget(LOADER_CMD_CLEAR_ATTACHMENTS);
+        CS_CMD_CLEAR_COLOR_IMAGE.setTarget(LOADER_CMD_CLEAR_COLOR_IMAGE);
         CS_CMD_COPY_BUFFER.setTarget(LOADER_CMD_COPY_BUFFER);
         CS_CMD_COPY_IMAGE.setTarget(LOADER_CMD_COPY_IMAGE);
         CS_CMD_COPY_BUFFER_TO_IMAGE.setTarget(LOADER_CMD_COPY_BUFFER_TO_IMAGE);
@@ -598,6 +606,14 @@ public final class VulkanFastCmd {
     public static void cmdClearAttachments(long cmd, int attachmentCount, long pAttachments, int rectCount, long pRects) {
         try {
             MH_CMD_CLEAR_ATTACHMENTS.invokeExact(cmd, attachmentCount, pAttachments, rectCount, pRects);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdClearColorImage(long cmd, long image, int imageLayout, long pColor, int rangeCount, long pRanges) {
+        try {
+            MH_CMD_CLEAR_COLOR_IMAGE.invokeExact(cmd, image, imageLayout, pColor, rangeCount, pRanges);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }

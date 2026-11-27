@@ -56,7 +56,7 @@ public final class DIBSSGpuPipeline {
     private final MemorySegment persistentBarrier;
     private final MemorySegment persistentSetPtr;
     // Double-buffered async compute state so live frames never stall on vkWaitForFences
-    private volatile boolean asyncFrameMode = true;
+    private final boolean asyncFrameMode = true;
     private volatile int lastAsyncSubmittedSlot = -1;
     private volatile int lastAsyncSubmittedCount = 0;
     private volatile boolean initialized = false;
@@ -78,8 +78,8 @@ public final class DIBSSGpuPipeline {
         this.persistentBarrier = VkMemoryBarrier.allocate(persistentScratchArena);
         VkMemoryBarrier.sType(this.persistentBarrier, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
         VkMemoryBarrier.pNext(this.persistentBarrier, MemorySegment.NULL);
-        VkMemoryBarrier.srcAccessMask(this.persistentBarrier, 0x1000 /* SHADER_WRITE */);
-        VkMemoryBarrier.dstAccessMask(this.persistentBarrier, 0x4000 /* HOST_READ */);
+        VkMemoryBarrier.srcAccessMask(this.persistentBarrier, Vulkan.VK_ACCESS_SHADER_WRITE_BIT());
+        VkMemoryBarrier.dstAccessMask(this.persistentBarrier, Vulkan.VK_ACCESS_HOST_READ_BIT());
         this.persistentSetPtr = persistentScratchArena.allocate(ValueLayout.JAVA_LONG);
     }
 

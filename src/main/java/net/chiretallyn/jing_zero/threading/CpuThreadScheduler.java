@@ -453,7 +453,10 @@ public final class CpuThreadScheduler {
             if (MH_SET_THREAD_SELECTED_CPU_SETS != null) {
                 int ignored = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, 0L, 0);
             }
-            if (MH_SET_THREAD_AFFINITY_MASK != null && CpuArchitecture.getAllCoresAffinityMask() != 0L) {
+            // Only restore legacy single-group affinity mask when CPU Sets or embedded tbbbind_2_5 are NOT active,
+            // so we never fight tbbbind_2_5_embedded's processor-group binding_handler::restore_affinity()!
+            if ((MH_SET_THREAD_SELECTED_CPU_SETS == null || !CpuArchitecture.isTbbBindActive())
+                    && MH_SET_THREAD_AFFINITY_MASK != null && CpuArchitecture.getAllCoresAffinityMask() != 0L) {
                 long ignored = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(
                         hThread, CpuArchitecture.getAllCoresAffinityMask());
             }
@@ -542,7 +545,8 @@ public final class CpuThreadScheduler {
          */
         RENDER_GRAPHICS,
         /**
-         * Miniaudio WASAPI/mixer, Embree 4 CPU ART, TBB AUDIO_ARENA: P-Core primary physical cores, HighQoS, Highest prio.
+         * Miniaudio WASAPI/mixer, Embree 4 CPU ART, TBB AUDIO_ARENA: soft P-Core primary preference, HighQoS,
+         * Normal prio (strictly below RENDER_GRAPHICS) so it spills freely to E-Cores under GPU feed pressure.
          */
         AUDIO_REALTIME,
         /**

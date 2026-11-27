@@ -39,14 +39,11 @@ public final class VulkanBatchCallScheduler {
     // Target frame budget (default 120 FPS = 8.33 ms; auto-scales gently around GPU/CPU load)
     private static final float DEFAULT_TARGET_FRAME_MS = 8.33f;
 
-    // Persistent TBBMalloc off-heap staging buffers (zero per-frame Arena allocation!)
-    private final Arena scratchArena = TbbArena.ofShared();
-    private MemorySegment barrierStaging;
-    private int barrierCapacity = 64;
-    private MemorySegment bufferCopyStaging;
-    private int bufferCopyCapacity = 256;
-    private MemorySegment descriptorWriteStaging;
-    private int descriptorWriteCapacity = 128;
+    private final ThreadLocal<ThreadScratch> threadScratch = ThreadLocal.withInitial(ThreadScratch::new);
+
+    public MemorySegment borrowImageBarrierArray(int requiredCount) {
+        return threadScratch.get().borrowBarriers(requiredCount);
+    }
 
     // Frame accumulators (reset at beginFrame, published at endFrame)
     private long frameStartNs = 0L;
@@ -67,8 +64,8 @@ public final class VulkanBatchCallScheduler {
     private volatile int maxBlasCompactionsPerFrame = 6;
     private volatile long maxTextureUploadBytesPerFrame = 16L * 1024L * 1024L;
     private volatile int maxTextureUploadsPerFrame = 64;
-    private volatile int indirectDrawMergeThreshold = 4;
-    private volatile int tlasMaxRefitsBeforeRebuild = 64;
+    private final int indirectDrawMergeThreshold = 4;
+    private final int tlasMaxRefitsBeforeRebuild = 64;
 
     // Smoothed telemetry metrics (EMA)
     private volatile float emaCpuRecordMs = 1.0f;
@@ -78,9 +75,6 @@ public final class VulkanBatchCallScheduler {
     private volatile long totalFramesScheduled = 0L;
 
     private VulkanBatchCallScheduler() {
-        this.barrierStaging = VkImageMemoryBarrier.allocateArray(barrierCapacity, scratchArena);
-        this.bufferCopyStaging = VkBufferCopy.allocateArray(bufferCopyCapacity, scratchArena);
-        this.descriptorWriteStaging = VkWriteDescriptorSet.allocateArray(descriptorWriteCapacity, scratchArena);
     }
 
     public void beginFrame() {
@@ -201,28 +195,54 @@ public final class VulkanBatchCallScheduler {
     // Persistent TBBMalloc Staging Arrays (Zero Per-Frame Arena Allocation)
     // =========================================================================
 
-    public synchronized MemorySegment borrowImageBarrierArray(int requiredCount) {
-        if (requiredCount > barrierCapacity) {
-            barrierCapacity = Math.max(requiredCount, barrierCapacity * 2);
-            barrierStaging = VkImageMemoryBarrier.allocateArray(barrierCapacity, scratchArena);
-        }
-        return barrierStaging;
+    public MemorySegment borrowBufferCopyArray(int requiredCount) {
+        return threadScratch.get().borrowBufferCopies(requiredCount);
     }
 
-    public synchronized MemorySegment borrowBufferCopyArray(int requiredCount) {
-        if (requiredCount > bufferCopyCapacity) {
-            bufferCopyCapacity = Math.max(requiredCount, bufferCopyCapacity * 2);
-            bufferCopyStaging = VkBufferCopy.allocateArray(bufferCopyCapacity, scratchArena);
-        }
-        return bufferCopyStaging;
+    public MemorySegment borrowDescriptorWriteArray(int requiredCount) {
+        return threadScratch.get().borrowDescriptorWrites(requiredCount);
     }
 
-    public synchronized MemorySegment borrowDescriptorWriteArray(int requiredCount) {
-        if (requiredCount > descriptorWriteCapacity) {
-            descriptorWriteCapacity = Math.max(requiredCount, descriptorWriteCapacity * 2);
-            descriptorWriteStaging = VkWriteDescriptorSet.allocateArray(descriptorWriteCapacity, scratchArena);
+    // Thread-local persistent TBBMalloc off-heap staging buffers so concurrent DMA workers and
+    // RenderThread NEVER stomp on the same VkBufferCopy / VkImageMemoryBarrier / VkWriteDescriptorSet scratch!
+    private static final class ThreadScratch {
+        final Arena arena = TbbArena.ofAuto();
+        MemorySegment barrierStaging;
+        int barrierCapacity = 64;
+        MemorySegment bufferCopyStaging;
+        int bufferCopyCapacity = 256;
+        MemorySegment descriptorWriteStaging;
+        int descriptorWriteCapacity = 128;
+
+        ThreadScratch() {
+            this.barrierStaging = VkImageMemoryBarrier.allocateArray(barrierCapacity, arena);
+            this.bufferCopyStaging = VkBufferCopy.allocateArray(bufferCopyCapacity, arena);
+            this.descriptorWriteStaging = VkWriteDescriptorSet.allocateArray(descriptorWriteCapacity, arena);
         }
-        return descriptorWriteStaging;
+
+        MemorySegment borrowBarriers(int requiredCount) {
+            if (requiredCount > barrierCapacity) {
+                barrierCapacity = Math.max(requiredCount, barrierCapacity * 2);
+                barrierStaging = VkImageMemoryBarrier.allocateArray(barrierCapacity, arena);
+            }
+            return barrierStaging;
+        }
+
+        MemorySegment borrowBufferCopies(int requiredCount) {
+            if (requiredCount > bufferCopyCapacity) {
+                bufferCopyCapacity = Math.max(requiredCount, bufferCopyCapacity * 2);
+                bufferCopyStaging = VkBufferCopy.allocateArray(bufferCopyCapacity, arena);
+            }
+            return bufferCopyStaging;
+        }
+
+        MemorySegment borrowDescriptorWrites(int requiredCount) {
+            if (requiredCount > descriptorWriteCapacity) {
+                descriptorWriteCapacity = Math.max(requiredCount, descriptorWriteCapacity * 2);
+                descriptorWriteStaging = VkWriteDescriptorSet.allocateArray(descriptorWriteCapacity, arena);
+            }
+            return descriptorWriteStaging;
+        }
     }
 
     /**

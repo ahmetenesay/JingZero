@@ -101,7 +101,7 @@ public final class TbbThreadingBridge {
         LOGGER.info(
                 "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Arch={} (P={}, E={}, LP-E={}) | " +
                 "L3={}MB (bLLC={}, X3D={}, Tiles={}) | SIMD={} (align={}B, lanes={}, APX={}) | " +
-                        "MaxParallelism={} | Arenas: [Render={}, Audio={}, Compute={}, IO={}, BG={}, LowPower={}]",
+                        "TbbBind={} (Ver={}, iface={}) | MaxParallelism={} | Arenas: [Render={}, Audio={}, Compute={}, IO={}, BG={}, LowPower={}]",
                 CpuArchitecture.getArchitectureType().name(),
                 CpuArchitecture.getPCoreCount(),
                 CpuArchitecture.getECoreCount(),
@@ -114,6 +114,9 @@ public final class TbbThreadingBridge {
                 CpuArchitecture.getPreferredSimdAlignment(),
                 CpuArchitecture.getPreferredVectorLanesFloat(),
                 CpuArchitecture.supportsApx(),
+                CpuArchitecture.isTbbBindActive() ? "ACTIVE" : "FALLBACK",
+                CpuArchitecture.getTbbRuntimeVersion(),
+                CpuArchitecture.getTbbRuntimeInterfaceVersion(),
                 maxParallel,
                 TbbTaskArena.RENDER_ARENA.getMaxConcurrency(),
                 TbbTaskArena.AUDIO_ARENA.getMaxConcurrency(),

@@ -45,36 +45,41 @@ import java.lang.reflect.Field;
 @Mixin(value = LevelRenderer.class, remap = false)
 public abstract class LevelRendererMixin {
 
-    @Shadow
-    private ObjectArrayList<?> renderChunksInFrustum;
-
-    @Shadow
-    private net.minecraft.client.renderer.ViewArea viewArea;
-
-    @Shadow
-    private double lastCameraX;
-
-    @Shadow
-    private double lastCameraY;
-
-    @Shadow
-    private double lastCameraZ;
-
-    private static final MethodHandle MH_CHUNK_GETTER;
-
     static {
         MethodHandle mh = null;
         try {
             Class<?> rciClass = Class.forName("net.minecraft.client.renderer.LevelRenderer$RenderChunkInfo");
-            Field f = rciClass.getDeclaredField("chunk");
-            f.setAccessible(true);
-            mh = MethodHandles.lookup().unreflectGetter(f);
+            Field f = null;
+            for (String candidate : new String[]{"chunk", "f_109839_"}) {
+                try {
+                    f = rciClass.getDeclaredField(candidate);
+                    break;
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+            if (f != null) {
+                f.setAccessible(true);
+                mh = MethodHandles.lookup().unreflectGetter(f);
+            }
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] RenderChunkInfo.chunk reflection getter unavailable: {}", t.getMessage());
         }
         MH_CHUNK_GETTER = mh;
     }
+
+    @Shadow(aliases = {"f_194297_", "renderChunksInFrustum"})
+    private ObjectArrayList<?> renderChunksInFrustum;
+    @Shadow(aliases = {"f_109469_", "viewArea"})
+    private net.minecraft.client.renderer.ViewArea viewArea;
+    @Shadow(aliases = {"f_109419_", "lastCameraX"})
+    private double lastCameraX;
+    @Shadow(aliases = {"f_109420_", "lastCameraY"})
+    private double lastCameraY;
+
+    private static final MethodHandle MH_CHUNK_GETTER;
+    @Shadow(aliases = {"f_109421_", "lastCameraZ"})
+    private double lastCameraZ;
 
     @Inject(
             method = {"renderLevel", "m_109599_"},
@@ -235,7 +240,7 @@ public abstract class LevelRendererMixin {
             culler.evaluateDualManifoldHybrid(aabbBounds, matFlags, visibility, count, null, camX, camY, camZ);
 
             // Filter out occluded chunk sections from renderChunksInFrustum (preserving uncompiled/dirty chunks)
-            ObjectArrayList<Object> list = (ObjectArrayList<Object>) (ObjectArrayList<?>) this.renderChunksInFrustum;
+            ObjectArrayList<Object> list = (ObjectArrayList<Object>) this.renderChunksInFrustum;
             int writeIdx = 0;
             for (int i = 0; i < count; i++) {
                 if (forceKeep[i] || visibility[i]) {

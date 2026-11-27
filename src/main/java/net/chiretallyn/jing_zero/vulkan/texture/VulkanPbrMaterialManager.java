@@ -1501,7 +1501,7 @@ public final class VulkanPbrMaterialManager {
                 writeCount++;
             }
             if (writeCount > 0) {
-                Vulkan.vkUpdateDescriptorSets(device, writeCount, writes, 0, MemorySegment.NULL);
+                VulkanFastCmd.updateDescriptorSets(device.address(), writeCount, writes.address(), 0, 0L);
             }
         }
     }
@@ -1855,7 +1855,7 @@ public final class VulkanPbrMaterialManager {
                 VkWriteDescriptorSet.pTexelBufferView(writeEm, MemorySegment.NULL);
             }
 
-            Vulkan.vkUpdateDescriptorSets(device, writeCount, writes, 0, MemorySegment.NULL);
+            VulkanFastCmd.updateDescriptorSets(device.address(), writeCount, writes.address(), 0, 0L);
             LOGGER.info("[VulkanPbrMaterialManager] Descriptor Set 1 bound to 5 PBR 2D-Array Image Views + EmissiveConfigSSBO.");
         }
     }
@@ -1887,7 +1887,7 @@ public final class VulkanPbrMaterialManager {
             VkWriteDescriptorSet.pImageInfo(write, imgInfo);
             VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
             VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
-            Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+            VulkanFastCmd.updateDescriptorSets(device.address(), 1, write.address(), 0, 0L);
         }
     }
 
@@ -1949,7 +1949,7 @@ public final class VulkanPbrMaterialManager {
         VkImageSubresourceRange.baseArrayLayer(subres, baseLayer);
         VkImageSubresourceRange.layerCount(subres, layerCount);
 
-        Vulkan.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, MemorySegment.NULL, 0, MemorySegment.NULL, 1, barrier);
+        VulkanFastCmd.cmdPipelineBarrier(cmd.address(), srcStage, dstStage, 0, 0, 0L, 0, 0L, 1, barrier.address());
     }
 
     private void uploadNeutralFallbackSlice0() {
@@ -2095,7 +2095,8 @@ public final class VulkanPbrMaterialManager {
                             VkExtent3D.depth(extent, 1);
                         }
 
-                        Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, image, 7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions);
+                        VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), stagingBuffer.address(), image.address(),
+                                7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions.address());
 
                         transitionImageLayout(cmd, image,
                                 7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,

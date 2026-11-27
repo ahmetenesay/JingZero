@@ -751,13 +751,29 @@ public final class DIBSS_Culler {
         int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
         float horizonSq = this.rHorizon * this.rHorizon;
 
+        // Precompute Arvo squared distances in SIMD via Java Vector API (GpuDataVectorAccelerator)
+        float[] minXArr = new float[n];
+        float[] minYArr = new float[n];
+        float[] minZArr = new float[n];
+        float[] maxXArr = new float[n];
+        float[] maxYArr = new float[n];
+        float[] maxZArr = new float[n];
+        float[] distSqArr = new float[n];
+        for (int i = 0; i < n; i++) {
+            int b = i * 6;
+            minXArr[i] = aabbBounds6[b];
+            minYArr[i] = aabbBounds6[b + 1];
+            minZArr[i] = aabbBounds6[b + 2];
+            maxXArr[i] = aabbBounds6[b + 3];
+            maxYArr[i] = aabbBounds6[b + 4];
+            maxZArr[i] = aabbBounds6[b + 5];
+        }
+        net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.batchComputeArvoDistSqSoA(
+                minXArr, minYArr, minZArr, maxXArr, maxYArr, maxZArr, distSqArr, n);
+
         java.util.function.LongConsumer worker = idx -> {
             int i = (int) idx;
-            int b = i * 6;
-            float minX = aabbBounds6[b],     minY = aabbBounds6[b + 1], minZ = aabbBounds6[b + 2];
-            float maxX = aabbBounds6[b + 3], maxY = aabbBounds6[b + 4], maxZ = aabbBounds6[b + 5];
-
-            float distSq = computeArvoDistSq(minX, minY, minZ, maxX, maxY, maxZ);
+            float distSq = distSqArr[i];
             if (distSq > horizonSq) {
                 outVisibility[i] = false;
                 return;
@@ -768,6 +784,8 @@ public final class DIBSS_Culler {
                 return;
             }
             // Regime 2: Far-Field Spherical Stieltjes Wavefront (M_far) across 8 bounding corners + center
+            float minX = minXArr[i], minY = minYArr[i], minZ = minZArr[i];
+            float maxX = maxXArr[i], maxY = maxYArr[i], maxZ = maxZArr[i];
             float cx = (minX + maxX) * 0.5f;
             float cy = (minY + maxY) * 0.5f;
             float cz = (minZ + maxZ) * 0.5f;
@@ -850,12 +868,9 @@ public final class DIBSS_Culler {
             double camX,
             double camY,
             double camZ) {
-        int gpuResult = DIBSSGpuPipeline.getInstance().evaluateDualManifoldGpu(
-                aabbBounds6, materialFlags, outVisibility, nodeCount,
-                this.rNear, this.rHorizon, frustumPlanes24, camX, camY, camZ);
-        if (gpuResult >= 0) {
-            return gpuResult;
-        }
+        // Never block the RenderThread with a synchronous one-shot GPU vkWaitForFences stall!
+        // Use the zero-stall Java Vector API + Intel oneTBB dual-manifold evaluator directly on CPU
+        // (while DIBSSGpuPipeline.recordOnFrameCommandBuffer handles async frame-timeline GPU compute).
         return evaluateDualManifoldBatch(aabbBounds6, materialFlags, outVisibility, nodeCount);
     }
 

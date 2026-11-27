@@ -244,19 +244,22 @@ public final class TbbTaskArena implements AutoCloseable {
 
     /**
      * Dedicated real-time Audio &amp; Embree 4 CPU Acoustic Ray Tracing Arena.
-     * Pinned strictly to primary physical P-Cores with HighQoS + {@code THREAD_PRIORITY_HIGHEST}
-     * so audio mixing and acoustic ray tracing NEVER pile onto saturated E-cores or starve!
+     * <p>
+     * Uses TBB priority {@code 0} (Normal, strictly below {@link #RENDER_ARENA}'s High={@code 2}) and
+     * intentionally leaves TBB's {@code tbbbind_2_5} {@code core_type = -1} (unconstrained) while the
+     * OS observer applies soft Windows {@code SetThreadSelectedCpuSets(P-Core Primary)} at OS priority
+     * {@code NORMAL (0)}. This allows audio/Embree to execute on idle P-cores without ever hard-locking
+     * P-cores or preempting GPU feeding, spilling cleanly onto E-cores under heavy render load.
      */
     private static TbbTaskArena createAudioArena() {
-        int pCore = CpuArchitecture.getPCoreTypeId();
         int pCount = Math.max(2, CpuArchitecture.getPCoreCount());
         int concurrency = Math.max(2, Math.min(4, pCount));
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
 
-        // Priority 0 = Normal (strictly below RENDER_ARENA's High=2 so audio/Embree never preempts GPU feeding
-        // on P-cores, and spills cleanly to E-cores via soft SetThreadSelectedCpuSets when P-cores are saturated)
-        return createExWithRole(numaPin, concurrency, pCore >= 0 ? pCore : -1, 1, 0, 0,
+        // coreType = -1 at tbbbind_2_5 level (no hard P-core lock!), Priority 0 = Normal (< RENDER_ARENA High=2),
+        // soft P-core preference + free E-core spill handled by CpuThreadScheduler.ThreadRole.AUDIO_REALTIME
+        return createExWithRole(numaPin, concurrency, -1, 1, 0, 0,
                 CpuThreadScheduler.ThreadRole.AUDIO_REALTIME);
     }
 

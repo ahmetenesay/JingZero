@@ -48,7 +48,9 @@ public final class VulkanTLAS {
     public static final int INSTANCE_FLAG_SOLID_OPAQUE   = 0x1 | 0x4; // TRIANGLE_FACING_CULL_DISABLE | FORCE_OPAQUE
     public static final int INSTANCE_FLAG_ALPHA_OR_TRANS = 0x1 | 0x8; // TRIANGLE_FACING_CULL_DISABLE | FORCE_NO_OPAQUE
 
-    private static final int TLAS_BUILD_FLAGS = 1 /* PREFER_FAST_TRACE */ | 4 /* ALLOW_UPDATE_BIT_KHR */;
+    private static final int TLAS_BUILD_FLAGS =
+            Vulkan.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR()
+                    | Vulkan.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR();
 
     private static final float[] IDENTITY_3X4 = new float[]{
             1.0f, 0.0f, 0.0f, 0.0f,
@@ -147,10 +149,11 @@ public final class VulkanTLAS {
     private final VulkanVramCleaner.VulkanBufferCarrier[] gpuScratchCarriers = new VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
     private final long[] gpuScratchCaps = new long[INSTANCE_SLOTS];
 
-    // Per-slot refit tracking state (open-world-safe periodic full rebuild + topology invalidation)
+    // Per-slot refit tracking state (open-world-safe periodic full rebuild + topology & live BLAS address invalidation)
     private final int[] slotBuiltInstanceCount = new int[INSTANCE_SLOTS];
     private final long[] slotBuiltStaticVersion = new long[INSTANCE_SLOTS];
     private final long[] slotBuiltDynamicTopologyHash = new long[INSTANCE_SLOTS];
+    private final long[] slotBuiltBlasAddressHash = new long[INSTANCE_SLOTS];
     private final int[] slotRefitsSinceFullRebuild = new int[INSTANCE_SLOTS];
 
     private volatile long totalTlasRefits = 0L;
@@ -255,6 +258,16 @@ public final class VulkanTLAS {
 
     public synchronized long getStaticTopologyVersion() {
         return staticTopologyVersion;
+    }
+
+    /**
+     * Called by {@link VulkanBlasBatchManager} whenever an async BLAS compaction swaps a static BLAS
+     * handle/deviceAddress during {@code endFrame}, invalidating TLAS in-place refit so the very next
+     * TLAS build runs a full {@code MODE_BUILD_KHR} instead of an illegal {@code MODE_UPDATE_KHR}.
+     */
+    public synchronized void notifyBlasCompacted() {
+        staticTopologyVersion++;
+        Arrays.fill(slotBuiltInstanceCount, -1);
     }
 
     // =========================================================================
@@ -399,16 +412,20 @@ public final class VulkanTLAS {
         }
     }
 
-    private void packCombinedIntoSoa(int count) {
+    private long packCombinedIntoSoa(int count) {
         ensureSoaCapacity(count);
+        long addrHash = 0x9E3779B97F4A7C15L;
         for (int i = 0; i < count; i++) {
             TlasInstanceEntry e = cachedCombinedInstances.get(i);
             System.arraycopy(e.transform3x4(), 0, soaTransforms12, i * 12, 12);
             soaMasks[i] = e.mask();
             soaSbtOffsets[i] = e.sbtRecordOffset();
             soaFlags[i] = e.instanceFlags();
-            soaBlasAddrs[i] = e.blas().getDeviceAddress();
+            long blasAddr = e.blas().getDeviceAddress();
+            soaBlasAddrs[i] = blasAddr;
+            addrHash = (addrHash * 6364136223846793005L) ^ blasAddr ^ ((long) i << 32);
         }
+        return addrHash;
     }
 
     /**
@@ -444,8 +461,9 @@ public final class VulkanTLAS {
         }
 
         // 2. Pack all 64-byte VkAccelerationStructureInstanceKHR structs via Vector API + TBB (zero map/unmap!)
+        long currentBlasAddrHash = 0L;
         if (instanceCount > 0) {
-            packCombinedIntoSoa(instanceCount);
+            currentBlasAddrHash = packCombinedIntoSoa(instanceCount);
             GpuDataVectorAccelerator.packTlasInstancesSoA(
                     soaTransforms12, soaMasks, soaSbtOffsets, soaFlags, soaBlasAddrs,
                     mappedInstanceCarriers[slot], instanceCount);
@@ -467,6 +485,7 @@ public final class VulkanTLAS {
 
         VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
         boolean canRefit = !accelerationStructures[slot].equals(MemorySegment.NULL)
+                && slotBuiltBlasAddressHash[slot] == currentBlasAddrHash
                 && shouldUseRefit(slot, instanceCount, staticTopologyVersion, dynamicTopologyHash,
                         scheduler.getTlasMaxRefitsBeforeRebuild());
 
@@ -574,17 +593,23 @@ public final class VulkanTLAS {
         MemorySegment barrier = VkMemoryBarrier.allocate(arena);
         VkMemoryBarrier.sType(barrier, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
         VkMemoryBarrier.pNext(barrier, MemorySegment.NULL);
-        VkMemoryBarrier.srcAccessMask(barrier, 0x00200000 /* VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR */);
-        VkMemoryBarrier.dstAccessMask(barrier, 0x00400000 | 0x20 /* AS_READ | SHADER_READ */);
+        VkMemoryBarrier.srcAccessMask(barrier, Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR());
+        VkMemoryBarrier.dstAccessMask(barrier,
+                Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR() | Vulkan.VK_ACCESS_SHADER_READ_BIT());
         VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
                 0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */,
                 Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
                 0, 1, barrier.address(), 0, 0L, 0, 0L);
 
+        // Keep active handle & deviceAddress synchronized with the current frame slot
+        this.accelerationStructure = accelerationStructures[slot];
+        this.deviceAddress = slotDeviceAddresses[slot];
+
         // Update slot refit/rebuild state & notify adaptive scheduler
         slotBuiltInstanceCount[slot] = instanceCount;
         slotBuiltStaticVersion[slot] = staticTopologyVersion;
         slotBuiltDynamicTopologyHash[slot] = dynamicTopologyHash;
+        slotBuiltBlasAddressHash[slot] = currentBlasAddrHash;
         if (canRefit) {
             slotRefitsSinceFullRebuild[slot]++;
             totalTlasRefits++;

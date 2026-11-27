@@ -384,7 +384,6 @@ public final class VulkanDmaEngine {
             MemorySegment regionArray = scheduler.borrowBufferCopyArray(sliceCount);
             boolean[] emitted = new boolean[sliceCount];
             long srcAddr = srcBuffer.address();
-            long totalBytes = 0L;
 
             for (int i = 0; i < sliceCount; i++) {
                 if (emitted[i]) continue;
@@ -395,6 +394,7 @@ public final class VulkanDmaEngine {
                 }
                 long dstAddr = base.dstBuffer().address();
                 int regionCount = 0;
+                long groupBytes = 0L;
                 for (int j = i; j < sliceCount; j++) {
                     if (emitted[j]) continue;
                     CopySlice s = slices.get(j);
@@ -408,12 +408,12 @@ public final class VulkanDmaEngine {
                         VkBufferCopy.srcOffset(r, srcOffsets[j]);
                         VkBufferCopy.dstOffset(r, s.dstOffset());
                         VkBufferCopy.size(r, s.sizeBytes());
-                        totalBytes += s.sizeBytes();
+                        groupBytes += s.sizeBytes();
                     }
                 }
                 if (regionCount > 0) {
                     VulkanFastCmd.cmdCopyBuffer(cmdAddr, srcAddr, dstAddr, regionCount, regionArray.address());
-                    scheduler.recordBatchCall(totalBytes);
+                    scheduler.recordBatchCall(groupBytes);
                 }
             }
         }
@@ -486,7 +486,17 @@ public final class VulkanDmaEngine {
      * never draining unrelated graphics or presentation queues.
      */
     public void waitTimeline(long targetValue) {
-        if (!timelineEnabled || timelineSemaphore.equals(MemorySegment.NULL) || targetValue <= 0L) {
+        if (targetValue <= 0L) {
+            return;
+        }
+        if (!timelineEnabled || timelineSemaphore.equals(MemorySegment.NULL)) {
+            synchronized (dmaLock) {
+                for (int i = 0; i < DMA_SLOT_COUNT; i++) {
+                    if (slots[i] != null && slots[i].signalValue > 0L && slots[i].signalValue <= targetValue) {
+                        waitSlotFinished(slots[i]);
+                    }
+                }
+            }
             return;
         }
         try (Arena arena = TbbArena.ofConfined()) {

@@ -179,7 +179,7 @@ public final class Vulkan2DRenderer {
                 transitionImageLayout(cmd, swapchainImage,
                         0 /* VK_IMAGE_LAYOUT_UNDEFINED */,
                         7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
-                        0, 2 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
+                        0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                         Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
                         Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
                         arena);
@@ -198,13 +198,14 @@ public final class Vulkan2DRenderer {
                 VkImageSubresourceRange.baseArrayLayer(range, 0);
                 VkImageSubresourceRange.layerCount(range, 1);
 
-                Vulkan.vkCmdClearColorImage(cmd, swapchainImage, 7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */, clearColor, 1, range);
+                VulkanFastCmd.cmdClearColorImage(cmd.address(), swapchainImage.address(),
+                        7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */, clearColor.address(), 1, range.address());
 
                 // 3. Barrier: Transition to PRESENT_SRC_KHR
                 transitionImageLayout(cmd, swapchainImage,
                         7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
                         1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */,
-                        2 /* VK_ACCESS_TRANSFER_WRITE_BIT */, 0,
+                        Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), 0,
                         Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
                         Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
                         arena);
@@ -217,7 +218,7 @@ public final class Vulkan2DRenderer {
             transitionImageLayout(cmd, swapchainImage,
                     0 /* VK_IMAGE_LAYOUT_UNDEFINED */,
                     7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
-                    0, 2 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
+                    0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                     Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
                     Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
                     arena);
@@ -244,14 +245,14 @@ public final class Vulkan2DRenderer {
             VkExtent3D.height(extent, Math.min(bufferHeight, targetHeight));
             VkExtent3D.depth(extent, 1);
 
-            Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, swapchainImage,
-                    7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */, 1, region);
+            VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), stagingBuffer.address(), swapchainImage.address(),
+                    7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */, 1, region.address());
 
             // 3. Barrier: Transition swapchain image to PRESENT_SRC_KHR (1000001002)
             transitionImageLayout(cmd, swapchainImage,
                     7 /* VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL */,
                     1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */,
-                    2 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
+                    Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
                     0,
                     Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
                     Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
@@ -285,7 +286,7 @@ public final class Vulkan2DRenderer {
         VkImageSubresourceRange.baseArrayLayer(subres, 0);
         VkImageSubresourceRange.layerCount(subres, 1);
 
-        Vulkan.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, MemorySegment.NULL, 0, MemorySegment.NULL, 1, barrier);
+        VulkanFastCmd.cmdPipelineBarrier(cmd.address(), srcStage, dstStage, 0, 0, 0L, 0, 0L, 1, barrier.address());
     }
 
     public synchronized void destroyBuffer() {

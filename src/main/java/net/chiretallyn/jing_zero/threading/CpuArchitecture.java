@@ -177,12 +177,16 @@ public final class CpuArchitecture {
     private static final Type ARCHITECTURE_TYPE;
     private static final CpuIsaCapabilities ISA_CAPABILITIES;
 
-    // oneTBB native topology handles (supports 3rd Core Type: LP-E Island!)
+    // oneTBB native topology handles (supports 3rd Core Type: LP-E Island & embedded tbbbind_2_5!)
     private static final int NUMA_NODES_COUNT;
+    private static final int[] NUMA_NODE_IDS;
     private static final int CORE_TYPES_COUNT;
     private static final int P_CORE_TYPE_ID;
     private static final int E_CORE_TYPE_ID;
     private static final int LPE_CORE_TYPE_ID;
+    private static final boolean TBB_BIND_ACTIVE;
+    private static final String TBB_RUNTIME_VERSION;
+    private static final int TBB_RUNTIME_INTERFACE_VERSION;
 
     static {
         TbbLoader.ensureLoaded();
@@ -231,16 +235,41 @@ public final class CpuArchitecture {
                 ? probeWindowsTopology()
                 : (HardwareMonitor.IS_LINUX ? probeLinuxTopology() : new NativeTopologyProbe());
 
-        // Native oneTBB topology probe (supports 1, 2, or 3 core types: P, E, LP-E)
+        // Native oneTBB topology probe (supports 1, 2, or 3 core types: P, E, LP-E via tbbbind_2_5_embedded)
         int numaCount = 1;
+        int[] numaIds = new int[]{0};
         int coreTypes = 1;
         int pCoreId = -1;
         int eCoreId = -1;
         int lpeCoreId = -1;
+        String tbbVer = "unknown";
+        int tbbIfaceVer = 0;
 
         if (TbbLoader.isLoaded()) {
             try {
+                try {
+                    MemorySegment verPtr = TBBNative.TBB_runtime_version();
+                    if (verPtr != null && !verPtr.equals(MemorySegment.NULL)) {
+                        tbbVer = verPtr.reinterpret(128L).getString(0L);
+                    }
+                    tbbIfaceVer = TBBNative.TBB_runtime_interface_version();
+                } catch (Throwable ignored) {
+                    try {
+                        MemorySegment verPtr = TBBNative.tbb_get_runtime_version();
+                        if (verPtr != null && !verPtr.equals(MemorySegment.NULL)) {
+                            tbbVer = verPtr.reinterpret(128L).getString(0L);
+                        }
+                        tbbIfaceVer = TBBNative.tbb_get_runtime_interface_version();
+                    } catch (Throwable ignored2) {
+                    }
+                }
+
                 numaCount = Math.max(1, TBBNative.tbb_info_numa_nodes_count());
+                numaIds = new int[numaCount];
+                for (int i = 0; i < numaCount; i++) {
+                    int nid = TBBNative.tbb_info_numa_node_id(i);
+                    numaIds[i] = (nid >= 0) ? nid : i;
+                }
                 coreTypes = Math.max(1, TBBNative.tbb_info_core_types_count());
 
                 // CRITICAL: Per Intel oneTBB spec, tbb::info::core_types() is sorted ASCENDING
@@ -276,10 +305,14 @@ public final class CpuArchitecture {
         }
 
         NUMA_NODES_COUNT = numaCount;
+        NUMA_NODE_IDS = numaIds;
         CORE_TYPES_COUNT = Math.max(coreTypes, osProbe.valid ? osProbe.distinctEfficiencyClasses : 1);
         P_CORE_TYPE_ID = pCoreId;
         E_CORE_TYPE_ID = eCoreId;
         LPE_CORE_TYPE_ID = lpeCoreId;
+        TBB_BIND_ACTIVE = TbbLoader.isLoaded() && (pCoreId >= 0) && (numaCount >= 1);
+        TBB_RUNTIME_VERSION = tbbVer;
+        TBB_RUNTIME_INTERFACE_VERSION = tbbIfaceVer;
 
         // Resolve L3 / bLLC / 3D V-Cache & Compute-Tile metrics
         int l3Clusters = Math.max(1, osProbe.l3ClusterCount);
@@ -403,7 +436,7 @@ public final class CpuArchitecture {
                 "[CpuArchitecture] Host Topology Online: '{}' | Class={} | Cores: Phys={} (P={}, E={}, LP-E={}), Logical={} | " +
                         "Masks: P=0x{} (Prim=0x{}, Sib=0x{}), E=0x{}, LPE=0x{} | CpuSets: P={} (Prim={}), E={}, LPE={} | " +
                 "Tiles={} | L3={}MB (clusters={}, maxSlice={}MB, bLLC={}, dualTileBllc={}, asymBllc={}, X3D={}) | " +
-                        "SIMD={} (align={}B, f32Lanes={}, APX={}) | NUMA={}, TbbCoreTypes={} (P={}, E={}, LPE={}) | SMT={}",
+                        "SIMD={} (align={}B, f32Lanes={}, APX={}) | NUMA={}, TbbCoreTypes={} (P={}, E={}, LPE={}), TbbBind={}, TbbVer={} (iface={}) | SMT={}",
                 CPU_NAME, ARCHITECTURE_TYPE.name(),
                 PHYSICAL_CORES, P_CORE_COUNT, E_CORE_COUNT, LPE_CORE_COUNT, LOGICAL_CORES,
                 Long.toHexString(P_CORE_AFFINITY_MASK), Long.toHexString(P_CORE_PRIMARY_MASK),
@@ -417,7 +450,8 @@ public final class CpuArchitecture {
                 ISA_CAPABILITIES.bestTier().displayName(),
                 ISA_CAPABILITIES.bestTier().alignmentBytes(), ISA_CAPABILITIES.bestTier().floatLanes(),
                 ISA_CAPABILITIES.supportsApx(),
-                NUMA_NODES_COUNT, CORE_TYPES_COUNT, P_CORE_TYPE_ID, E_CORE_TYPE_ID, LPE_CORE_TYPE_ID, HAS_SMT
+                NUMA_NODES_COUNT, CORE_TYPES_COUNT, P_CORE_TYPE_ID, E_CORE_TYPE_ID, LPE_CORE_TYPE_ID,
+                TBB_BIND_ACTIVE ? "ACTIVE" : "FALLBACK", TBB_RUNTIME_VERSION, TBB_RUNTIME_INTERFACE_VERSION, HAS_SMT
         );
     }
 
@@ -991,10 +1025,26 @@ public final class CpuArchitecture {
     }
 
     public static int getNumaNodesCount() { return NUMA_NODES_COUNT; }
+
+    public static int[] getNumaNodeIds() {
+        return NUMA_NODE_IDS.clone();
+    }
     public static int getCoreTypesCount() { return CORE_TYPES_COUNT; }
     public static int getPCoreTypeId() { return P_CORE_TYPE_ID; }
     public static int getECoreTypeId() { return E_CORE_TYPE_ID; }
     public static int getLpeCoreTypeId() { return LPE_CORE_TYPE_ID; }
+
+    public static boolean isTbbBindActive() {
+        return TBB_BIND_ACTIVE;
+    }
+
+    public static String getTbbRuntimeVersion() {
+        return TBB_RUNTIME_VERSION;
+    }
+
+    public static int getTbbRuntimeInterfaceVersion() {
+        return TBB_RUNTIME_INTERFACE_VERSION;
+    }
 
     /**
      * Computes optimal latency-critical Render Arena concurrency constrained to a single

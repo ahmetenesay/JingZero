@@ -41,16 +41,16 @@ import java.util.List;
 @Mixin(value = VertexBuffer.class, remap = false)
 public abstract class VertexBufferMixin implements AutoCloseable, net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess {
 
-    @Shadow
+    @Shadow(aliases = {"f_85917_", "format"})
     private VertexFormat format;
 
-    @Shadow
+    @Shadow(aliases = {"f_166863_", "indexCount"})
     private int indexCount;
 
-    @Shadow
+    @Shadow(aliases = {"f_166864_", "mode"})
     private VertexFormat.Mode mode;
 
-    @Shadow
+    @Shadow(aliases = {"f_166861_", "indexType"})
     private VertexFormat.IndexType indexType;
 
     @Unique
@@ -92,20 +92,13 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         return this.jingZero$bakedIndexCount;
     }
 
-    @Unique
-    private synchronized void jingZero$clearBuffers() {
-        if (jingZero$arena != null) {
-            try {
-                jingZero$arena.close();
-            } catch (Throwable ignored) {}
-            jingZero$arena = null;
-        }
-        jingZero$bakedVertices = MemorySegment.NULL;
-        jingZero$bakedIndices = MemorySegment.NULL;
-        jingZero$bakedLights = MemorySegment.NULL;
-        jingZero$bakedVertexCount = 0;
-        jingZero$bakedIndexCount = 0;
-        jingZero$chunkBlas = null;
+    /**
+     * @author JingZero
+     * @reason Suppress OpenGL VAO/VBO unbind in pure Vulkan mode
+     */
+    @Overwrite(aliases = {"m_85931_", "unbind"})
+    public static void unbind() {
+        // Pure Vulkan 1.4: Zero OpenGL state unbinding
     }
 
     /**
@@ -261,11 +254,33 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         }
     }
 
+    @Unique
+    private synchronized void jingZero$clearBuffers() {
+        if (jingZero$chunkBlas != null) {
+            try {
+                jingZero$chunkBlas.destroy();
+            } catch (Throwable ignored) {
+            }
+            jingZero$chunkBlas = null;
+        }
+        if (jingZero$arena != null) {
+            try {
+                jingZero$arena.close();
+            } catch (Throwable ignored) {}
+            jingZero$arena = null;
+        }
+        jingZero$bakedVertices = MemorySegment.NULL;
+        jingZero$bakedIndices = MemorySegment.NULL;
+        jingZero$bakedLights = MemorySegment.NULL;
+        jingZero$bakedVertexCount = 0;
+        jingZero$bakedIndexCount = 0;
+    }
+
     /**
      * @author JingZero
      * @reason Dispatch pre-baked chunk mesh to VulkanDrawBridge and register BLAS into active frame TLAS
      */
-    @Overwrite(aliases = {"m_231227_", "_drawWithShader"})
+    @Overwrite(aliases = {"m_166876_", "_drawWithShader"})
     private synchronized void _drawWithShader(Matrix4f modelView, Matrix4f projection, ShaderInstance shader) {
         if (this.jingZero$bakedVertexCount <= 0 || this.jingZero$bakedIndexCount <= 0 ||
                 this.jingZero$bakedVertices == null || this.jingZero$bakedIndices == null) {
@@ -327,7 +342,7 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
      * @author JingZero
      * @reason Dispatch drawing to _drawWithShader reading applied ShaderInstance ModelView/Projection uniforms
      */
-    @Overwrite(aliases = {"m_85925_", "draw"})
+    @Overwrite(aliases = {"m_166882_", "draw"})
     public synchronized void draw() {
         ShaderInstance shader = RenderSystem.getShader();
         Matrix4f modelView = RenderSystem.getModelViewMatrix();
@@ -355,18 +370,9 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
      * @author JingZero
      * @reason Suppress OpenGL VAO/VBO bind in pure Vulkan mode
      */
-    @Overwrite(aliases = {"m_85934_", "bind"})
+    @Overwrite(aliases = {"m_85921_", "bind"})
     public void bind() {
         // Pure Vulkan 1.4: Zero OpenGL state binding
-    }
-
-    /**
-     * @author JingZero
-     * @reason Suppress OpenGL VAO/VBO unbind in pure Vulkan mode
-     */
-    @Overwrite(aliases = {"m_85937_", "unbind"})
-    public static void unbind() {
-        // Pure Vulkan 1.4: Zero OpenGL state unbinding
     }
 
     /**
@@ -383,7 +389,7 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
      * @author JingZero
      * @reason Valid until explicitly closed; never report un-uploaded chunk buffers as invalid
      */
-    @Overwrite(aliases = {"m_85939_", "isInvalid"})
+    @Overwrite(aliases = {"m_231230_", "isInvalid"})
     public synchronized boolean isInvalid() {
         return this.jingZero$closed;
     }
