@@ -645,18 +645,21 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.isWater   = true;
             mat.waterTint = clamp(rawVertexTint, vec3(0.06), vec3(0.95));
             if (isWaterRealistic()) {
-                // Seamless animated multi-octave capillary micro-ripples
+                // Seamless animated multi-octave capillary micro-ripples + GPU Navier-Stokes wake advection
                 vec3 rippleTS = computeWaterMicroRippleNormalTS(worldPos, geomN, T, B, hitDist, camera.camPos.w);
                 tangentNormal = ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u)
-                        ? normalize(mix(tangentNormal, rippleTS, 0.75))
+                ? normalize(mix(tangentNormal, rippleTS, 0.78))
                         : rippleTS;
-                mat.roughness = (abs(geomN.y) > 0.72) ? 0.022 : 0.048;
+                float nsFoam = evaluateNavierStokesWaterFoam(worldPos, geomN, camera.camPos.w);
+                mat.roughness = mix((abs(geomN.y) > 0.72) ? 0.022 : 0.048, 0.42, nsFoam);
+                mat.edge = nsFoam; // Stash visual Navier-Stokes foam mask in unused water edge slot
+                mat.albedo = mix(mat.waterTint, vec3(0.88, 0.94, 0.98), nsFoam);
             } else {
                 // Blocky voxel water surface profile
                 mat.roughness = 0.14;
+                mat.edge = 0.0;
             }
-            mat.ao        = 1.0;
-            mat.edge      = 0.0;
+            mat.ao = 1.0;
             mat.metalness = 0.0;
         }
     }
@@ -1300,7 +1303,7 @@ void main() {
     // + microfacet GGX catchlights in local block/torchlight so metals & polished blocks gleam indoors.
     float nvStrength = getNightVisionStrength();
     float kD_local = max(0.04, 0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
-    float surfaceDiffuseScale = mat.isWater ? 0.12 : (isGlass ? smoothstep(0.55, 0.92, mat.alpha) * 0.6 : 1.0);
+    float surfaceDiffuseScale = mat.isWater ? mix(0.12, 0.85, clamp(mat.edge, 0.0, 1.0)) : (isGlass ? smoothstep(0.55, 0.92, mat.alpha) * 0.6 : 1.0);
     vec3 baseCaveFloor = mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), nvStrength);
     vec3 caveFloor = mat.albedo * kD_local * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
 
@@ -1334,6 +1337,17 @@ void main() {
     bool  isEmissiveBlock  = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u);
     if (isEmissiveBlock) {
         evaluateScannedEmissive(mat, emissive, emissiveMask, darkDamp, unifiedMeanColor, unifiedLightNorm);
+        if ((pbrFlags & PBR_FLAG_LAVA) != 0u && isWaterRealistic()) {
+            vec3 lavaCrustAlb;
+            float lavaRough;
+            vec3 lavaRad;
+            evaluateNavierStokesLavaSurface(worldPos, mat.albedo, getLiquidWaveStrength(), camera.camPos.w, lavaCrustAlb, lavaRough, lavaRad);
+            mat.albedo = lavaCrustAlb;
+            mat.roughness = lavaRough;
+            emissive = mix(emissive, lavaRad, 0.78);
+            unifiedMeanColor = mix(unifiedMeanColor, vec3(1.15, 0.36, 0.06), 0.50);
+            darkDamp = max(darkDamp, 0.35);
+        }
         // Vivid hot-focal contrast in The End (End rods, beacons, portals, crying obsidian, amethyst)
         if (endDim) {
             emissive *= vec3(1.15, 1.02, 1.28);

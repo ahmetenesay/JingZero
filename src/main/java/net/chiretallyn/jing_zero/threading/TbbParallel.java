@@ -7,12 +7,17 @@ import net.chiretallyn.tbb.callbacks.tbb_for_body_2d_fn_t;
 import net.chiretallyn.tbb.callbacks.tbb_for_body_3d_fn_t;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.logging.Level;
@@ -49,8 +54,28 @@ public final class TbbParallel {
         void accept(long xStart, long xEnd, long yStart, long yEnd, long zStart, long zEnd);
     }
 
-    private static final AtomicLong ID_GEN = new AtomicLong(1);
-    private static final ConcurrentHashMap<Long, Object> DISPATCH_REGISTRY = new ConcurrentHashMap<>(1024);
+    // Zero-boxing lock-free dispatch slot table (C2 hot path; overflow map only if >4096 concurrent parallel loops)
+    private static final int FAST_SLOT_COUNT = 4096;
+    private static final int FAST_SLOT_MASK = FAST_SLOT_COUNT - 1;
+    private static final AtomicReferenceArray<Object> FAST_DISPATCH_SLOTS = new AtomicReferenceArray<>(FAST_SLOT_COUNT);
+    private static final AtomicInteger FAST_SLOT_CURSOR = new AtomicInteger(0);
+    private static final AtomicLong OVERFLOW_ID_GEN = new AtomicLong(FAST_SLOT_COUNT + 1L);
+    private static final ConcurrentHashMap<Long, Object> OVERFLOW_REGISTRY = new ConcurrentHashMap<>(64);
+
+    // Pure-native C++ critical fast-path handles (Score 6/10: zero JVM upcalls, primitive long ptrs, no safepoint poll)
+    private static final Linker LINKER = Linker.nativeLinker();
+    private static final Linker.Option CRITICAL = Linker.Option.critical(false);
+    private static final MethodHandle MH_SORT_I32;
+    private static final MethodHandle MH_SORT_I32_DESC;
+    private static final MethodHandle MH_SORT_I64;
+    private static final MethodHandle MH_SORT_F32;
+    private static final MethodHandle MH_SORT_F64;
+    private static final MethodHandle MH_SUM_I64;
+    private static final MethodHandle MH_SUM_F64;
+    private static final MethodHandle MH_MIN_I64;
+    private static final MethodHandle MH_MAX_I64;
+    private static final MethodHandle MH_SCAN_I64;
+    private static final MethodHandle MH_SCAN_F64;
 
     // Static Panama Upcall Stubs (single allocation per JVM lifetime)
     private static final MemorySegment FOR_1D_STUB;
@@ -60,9 +85,25 @@ public final class TbbParallel {
     static {
         TbbLoader.ensureLoaded();
         if (TbbLoader.isLoaded()) {
+            FunctionDescriptor descVoidPtrLong = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+            FunctionDescriptor descLongPtrLong = FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+            FunctionDescriptor descDoublePtrLong = FunctionDescriptor.of(ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+            FunctionDescriptor descScanPtrPtrLong = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+
+            MH_SORT_I32 = bindCriticalOrNull(TBBNative.tbb_parallel_sort_int32$address(), descVoidPtrLong);
+            MH_SORT_I32_DESC = bindCriticalOrNull(TBBNative.tbb_parallel_sort_int32_desc$address(), descVoidPtrLong);
+            MH_SORT_I64 = bindCriticalOrNull(TBBNative.tbb_parallel_sort_int64$address(), descVoidPtrLong);
+            MH_SORT_F32 = bindCriticalOrNull(TBBNative.tbb_parallel_sort_float$address(), descVoidPtrLong);
+            MH_SORT_F64 = bindCriticalOrNull(TBBNative.tbb_parallel_sort_double$address(), descVoidPtrLong);
+            MH_SUM_I64 = bindCriticalOrNull(TBBNative.tbb_parallel_sum_int64$address(), descLongPtrLong);
+            MH_SUM_F64 = bindCriticalOrNull(TBBNative.tbb_parallel_sum_double$address(), descDoublePtrLong);
+            MH_MIN_I64 = bindCriticalOrNull(TBBNative.tbb_parallel_min_int64$address(), descLongPtrLong);
+            MH_MAX_I64 = bindCriticalOrNull(TBBNative.tbb_parallel_max_int64$address(), descLongPtrLong);
+            MH_SCAN_I64 = bindCriticalOrNull(TBBNative.tbb_parallel_inclusive_scan_sum_int64$address(), descScanPtrPtrLong);
+            MH_SCAN_F64 = bindCriticalOrNull(TBBNative.tbb_parallel_inclusive_scan_sum_double$address(), descScanPtrPtrLong);
+
             FOR_1D_STUB = tbb_for_body_1d_fn_t.allocate((start, end, userData) -> {
-                long id = userData.address();
-                Object callback = DISPATCH_REGISTRY.get(id);
+                Object callback = lookupDispatch(userData.address());
                 if (callback instanceof Range1DConsumer r1) {
                     try {
                         r1.accept(start, end);
@@ -73,8 +114,7 @@ public final class TbbParallel {
             }, Arena.global());
 
             FOR_2D_STUB = tbb_for_body_2d_fn_t.allocate((rStart, rEnd, cStart, cEnd, userData) -> {
-                long id = userData.address();
-                Object callback = DISPATCH_REGISTRY.get(id);
+                Object callback = lookupDispatch(userData.address());
                 if (callback instanceof Range2DConsumer r2) {
                     try {
                         r2.accept(rStart, rEnd, cStart, cEnd);
@@ -85,8 +125,7 @@ public final class TbbParallel {
             }, Arena.global());
 
             FOR_3D_STUB = tbb_for_body_3d_fn_t.allocate((xStart, xEnd, yStart, yEnd, zStart, zEnd, userData) -> {
-                long id = userData.address();
-                Object callback = DISPATCH_REGISTRY.get(id);
+                Object callback = lookupDispatch(userData.address());
                 if (callback instanceof Range3DConsumer r3) {
                     try {
                         r3.accept(xStart, xEnd, yStart, yEnd, zStart, zEnd);
@@ -96,9 +135,57 @@ public final class TbbParallel {
                 }
             }, Arena.global());
         } else {
+            MH_SORT_I32 = null;
+            MH_SORT_I32_DESC = null;
+            MH_SORT_I64 = null;
+            MH_SORT_F32 = null;
+            MH_SORT_F64 = null;
+            MH_SUM_I64 = null;
+            MH_SUM_F64 = null;
+            MH_MIN_I64 = null;
+            MH_MAX_I64 = null;
+            MH_SCAN_I64 = null;
+            MH_SCAN_F64 = null;
             FOR_1D_STUB = MemorySegment.NULL;
             FOR_2D_STUB = MemorySegment.NULL;
             FOR_3D_STUB = MemorySegment.NULL;
+        }
+    }
+
+    private static MethodHandle bindCriticalOrNull(MemorySegment addr, FunctionDescriptor desc) {
+        if (addr == null || addr.equals(MemorySegment.NULL) || addr.address() == 0L) return null;
+        try {
+            return LINKER.downcallHandle(addr, desc, CRITICAL);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static long registerDispatch(Object consumer) {
+        int base = FAST_SLOT_CURSOR.getAndIncrement();
+        for (int probe = 0; probe < 16; probe++) {
+            int idx = (base + probe) & FAST_SLOT_MASK;
+            if (FAST_DISPATCH_SLOTS.compareAndSet(idx, null, consumer)) {
+                return (long) idx + 1L;
+            }
+        }
+        long id = OVERFLOW_ID_GEN.getAndIncrement();
+        OVERFLOW_REGISTRY.put(id, consumer);
+        return id;
+    }
+
+    private static Object lookupDispatch(long id) {
+        if (id >= 1L && id <= FAST_SLOT_COUNT) {
+            return FAST_DISPATCH_SLOTS.get((int) (id - 1L));
+        }
+        return OVERFLOW_REGISTRY.get(id);
+    }
+
+    private static void releaseDispatch(long id, Object expected) {
+        if (id >= 1L && id <= FAST_SLOT_COUNT) {
+            FAST_DISPATCH_SLOTS.compareAndSet((int) (id - 1L), expected, null);
+        } else {
+            OVERFLOW_REGISTRY.remove(id);
         }
     }
 
@@ -118,12 +205,11 @@ public final class TbbParallel {
             return;
         }
 
-        long id = ID_GEN.getAndIncrement();
-        DISPATCH_REGISTRY.put(id, consumer);
+        long id = registerDispatch(consumer);
         try {
             TBBNative.tbb_parallel_for_1d(start, end, Math.max(1, step), FOR_1D_STUB, MemorySegment.ofAddress(id));
         } finally {
-            DISPATCH_REGISTRY.remove(id);
+            releaseDispatch(id, consumer);
         }
     }
 
@@ -168,12 +254,11 @@ public final class TbbParallel {
         long rGrain = Math.max(1, rows / (CpuArchitecture.getLogicalCores() * 2L));
         long cGrain = Math.max(1, cols / 4L);
 
-        long id = ID_GEN.getAndIncrement();
-        DISPATCH_REGISTRY.put(id, consumer);
+        long id = registerDispatch(consumer);
         try {
             TBBNative.tbb_parallel_for_2d(0, rows, rGrain, 0, cols, cGrain, FOR_2D_STUB, MemorySegment.ofAddress(id));
         } finally {
-            DISPATCH_REGISTRY.remove(id);
+            releaseDispatch(id, consumer);
         }
     }
 
@@ -188,12 +273,11 @@ public final class TbbParallel {
         long yGrain = Math.max(1, ySize / 2L);
         long zGrain = Math.max(1, zSize / 2L);
 
-        long id = ID_GEN.getAndIncrement();
-        DISPATCH_REGISTRY.put(id, consumer);
+        long id = registerDispatch(consumer);
         try {
             TBBNative.tbb_parallel_for_3d(0, xSize, xGrain, 0, ySize, yGrain, 0, zSize, zGrain, FOR_3D_STUB, MemorySegment.ofAddress(id));
         } finally {
-            DISPATCH_REGISTRY.remove(id);
+            releaseDispatch(id, consumer);
         }
     }
 
@@ -234,6 +318,13 @@ public final class TbbParallel {
     public static void sort(MemorySegment nativeSegment, long count, ValueLayout.OfInt layout) {
         if (count <= 1 || nativeSegment.equals(MemorySegment.NULL)) return;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SORT_I32 != null) {
+                try {
+                    MH_SORT_I32.invokeExact(nativeSegment.address(), count);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
             TBBNative.tbb_parallel_sort_int32(nativeSegment, count);
         }
     }
@@ -241,6 +332,13 @@ public final class TbbParallel {
     public static void sortDesc(MemorySegment nativeSegment, long count, ValueLayout.OfInt layout) {
         if (count <= 1 || nativeSegment.equals(MemorySegment.NULL)) return;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SORT_I32_DESC != null) {
+                try {
+                    MH_SORT_I32_DESC.invokeExact(nativeSegment.address(), count);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
             TBBNative.tbb_parallel_sort_int32_desc(nativeSegment, count);
         }
     }
@@ -256,7 +354,15 @@ public final class TbbParallel {
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment seg = arena.allocate(byteSize, 64);
             MemorySegment.copy(MemorySegment.ofArray(array), 0, seg, 0, byteSize);
-            TBBNative.tbb_parallel_sort_int32(seg, array.length);
+            if (MH_SORT_I32 != null) {
+                try {
+                    MH_SORT_I32.invokeExact(seg.address(), (long) array.length);
+                } catch (Throwable t) {
+                    TBBNative.tbb_parallel_sort_int32(seg, array.length);
+                }
+            } else {
+                TBBNative.tbb_parallel_sort_int32(seg, array.length);
+            }
             MemorySegment.copy(seg, 0, MemorySegment.ofArray(array), 0, byteSize);
         }
     }
@@ -272,7 +378,15 @@ public final class TbbParallel {
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment seg = arena.allocate(byteSize, 64);
             MemorySegment.copy(MemorySegment.ofArray(array), 0, seg, 0, byteSize);
-            TBBNative.tbb_parallel_sort_int64(seg, array.length);
+            if (MH_SORT_I64 != null) {
+                try {
+                    MH_SORT_I64.invokeExact(seg.address(), (long) array.length);
+                } catch (Throwable t) {
+                    TBBNative.tbb_parallel_sort_int64(seg, array.length);
+                }
+            } else {
+                TBBNative.tbb_parallel_sort_int64(seg, array.length);
+            }
             MemorySegment.copy(seg, 0, MemorySegment.ofArray(array), 0, byteSize);
         }
     }
@@ -288,7 +402,15 @@ public final class TbbParallel {
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment seg = arena.allocate(byteSize, 64);
             MemorySegment.copy(MemorySegment.ofArray(array), 0, seg, 0, byteSize);
-            TBBNative.tbb_parallel_sort_float(seg, array.length);
+            if (MH_SORT_F32 != null) {
+                try {
+                    MH_SORT_F32.invokeExact(seg.address(), (long) array.length);
+                } catch (Throwable t) {
+                    TBBNative.tbb_parallel_sort_float(seg, array.length);
+                }
+            } else {
+                TBBNative.tbb_parallel_sort_float(seg, array.length);
+            }
             MemorySegment.copy(seg, 0, MemorySegment.ofArray(array), 0, byteSize);
         }
     }
@@ -304,7 +426,15 @@ public final class TbbParallel {
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment seg = arena.allocate(byteSize, 64);
             MemorySegment.copy(MemorySegment.ofArray(array), 0, seg, 0, byteSize);
-            TBBNative.tbb_parallel_sort_double(seg, array.length);
+            if (MH_SORT_F64 != null) {
+                try {
+                    MH_SORT_F64.invokeExact(seg.address(), (long) array.length);
+                } catch (Throwable t) {
+                    TBBNative.tbb_parallel_sort_double(seg, array.length);
+                }
+            } else {
+                TBBNative.tbb_parallel_sort_double(seg, array.length);
+            }
             MemorySegment.copy(seg, 0, MemorySegment.ofArray(array), 0, byteSize);
         }
     }
@@ -316,6 +446,12 @@ public final class TbbParallel {
     public static long sum(MemorySegment nativeSegment, long count, ValueLayout.OfLong layout) {
         if (count <= 0 || nativeSegment.equals(MemorySegment.NULL)) return 0L;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SUM_I64 != null) {
+                try {
+                    return (long) MH_SUM_I64.invokeExact(nativeSegment.address(), count);
+                } catch (Throwable ignored) {
+                }
+            }
             return TBBNative.tbb_parallel_sum_int64(nativeSegment, count);
         }
         long total = 0;
@@ -328,6 +464,12 @@ public final class TbbParallel {
     public static double sum(MemorySegment nativeSegment, long count, ValueLayout.OfDouble layout) {
         if (count <= 0 || nativeSegment.equals(MemorySegment.NULL)) return 0.0;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SUM_F64 != null) {
+                try {
+                    return (double) MH_SUM_F64.invokeExact(nativeSegment.address(), count);
+                } catch (Throwable ignored) {
+                }
+            }
             return TBBNative.tbb_parallel_sum_double(nativeSegment, count);
         }
         double total = 0.0;
@@ -340,6 +482,12 @@ public final class TbbParallel {
     public static long min(MemorySegment nativeSegment, long count, ValueLayout.OfLong layout) {
         if (count <= 0 || nativeSegment.equals(MemorySegment.NULL)) return Long.MAX_VALUE;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_MIN_I64 != null) {
+                try {
+                    return (long) MH_MIN_I64.invokeExact(nativeSegment.address(), count);
+                } catch (Throwable ignored) {
+                }
+            }
             return TBBNative.tbb_parallel_min_int64(nativeSegment, count);
         }
         long m = Long.MAX_VALUE;
@@ -352,6 +500,12 @@ public final class TbbParallel {
     public static long max(MemorySegment nativeSegment, long count, ValueLayout.OfLong layout) {
         if (count <= 0 || nativeSegment.equals(MemorySegment.NULL)) return Long.MIN_VALUE;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_MAX_I64 != null) {
+                try {
+                    return (long) MH_MAX_I64.invokeExact(nativeSegment.address(), count);
+                } catch (Throwable ignored) {
+                }
+            }
             return TBBNative.tbb_parallel_max_int64(nativeSegment, count);
         }
         long m = Long.MIN_VALUE;
@@ -368,6 +522,14 @@ public final class TbbParallel {
     public static void scanInclusive(MemorySegment nativeSegment, long count, ValueLayout.OfLong layout) {
         if (count <= 1 || nativeSegment.equals(MemorySegment.NULL)) return;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SCAN_I64 != null) {
+                try {
+                    long addr = nativeSegment.address();
+                    MH_SCAN_I64.invokeExact(addr, addr, count);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
             TBBNative.tbb_parallel_inclusive_scan_sum_int64(nativeSegment, nativeSegment, count);
         }
     }
@@ -375,6 +537,14 @@ public final class TbbParallel {
     public static void scanInclusive(MemorySegment nativeSegment, long count, ValueLayout.OfDouble layout) {
         if (count <= 1 || nativeSegment.equals(MemorySegment.NULL)) return;
         if (TbbLoader.isLoaded() && nativeSegment.isNative()) {
+            if (MH_SCAN_F64 != null) {
+                try {
+                    long addr = nativeSegment.address();
+                    MH_SCAN_F64.invokeExact(addr, addr, count);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
             TBBNative.tbb_parallel_inclusive_scan_sum_double(nativeSegment, nativeSegment, count);
         }
     }

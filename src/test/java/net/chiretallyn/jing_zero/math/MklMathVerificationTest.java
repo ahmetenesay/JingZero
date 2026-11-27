@@ -1,7 +1,6 @@
 package net.chiretallyn.jing_zero.math;
 
 import net.chiretallyn.jing_zero.memory.JvmNativeTbbHook;
-import net.chiretallyn.jing_zero.ui.upqual2d.OmniCpuProcessor;
 import net.chiretallyn.jing_zero.ui.video.JZVideoPalette;
 import net.chiretallyn.mkl.MklLoader;
 
@@ -13,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Deep verification test suite for MklMath (AVX-512 BLAS, VML, Blaze3D decoupling),
- * JZVideoPalette, OmniCpuProcessor, and JvmNativeTbbHook pointer registry.
+ * JZVideoPalette, and JvmNativeTbbHook pointer registry.
  */
 public final class MklMathVerificationTest {
 
@@ -42,10 +41,8 @@ public final class MklMathVerificationTest {
         test("MklMath VML Batch Math (Sin, Cos, Sqrt, InvSqrt)", MklMathVerificationTest::testVmlBatchMath);
         test("MklMath Blaze3D PoseStack Decoupled Ops", MklMathVerificationTest::testPoseStackOps);
         test("MklMath Multithreaded Concurrency & Thread Isolation", MklMathVerificationTest::testThreadConcurrency);
-        test("JZVideoPalette 37 Colors & Alpha Blending", MklMathVerificationTest::testPaletteIntegrity);
-        test("Authoritative User 38-Color Palette", MklMathVerificationTest::testAuthoritativePalette);
-        test("OmniCpuProcessor ACES, Gamma & Luminance", MklMathVerificationTest::testOmniMath);
-        test("OmniCpuProcessor RCAS & FXAA Processing", MklMathVerificationTest::testOmniFilters);
+        test("JZVideoPalette 31 Colors & Alpha Blending", MklMathVerificationTest::testPaletteIntegrity);
+        test("Authoritative User 31-Color Palette", MklMathVerificationTest::testAuthoritativePalette);
         test("JvmNativeTbbHook Tagged Pointer Registry", MklMathVerificationTest::testTbbPointerRegistry);
 
         System.out.println("================================================================================");
@@ -516,27 +513,25 @@ public final class MklMathVerificationTest {
 
     private static void testPaletteIntegrity() {
         int[] barkTones = {
-            JZVideoPalette.BARK_900, JZVideoPalette.BARK_850, JZVideoPalette.BARK_800,
-            JZVideoPalette.BARK_750, JZVideoPalette.BARK_700, JZVideoPalette.BARK_650,
-            JZVideoPalette.BARK_600, JZVideoPalette.BARK_550, JZVideoPalette.BARK_500,
-            JZVideoPalette.BARK_450, JZVideoPalette.BARK_400, JZVideoPalette.BARK_350,
-            JZVideoPalette.BARK_300, JZVideoPalette.BARK_250, JZVideoPalette.BARK_200,
-            JZVideoPalette.BARK_150, JZVideoPalette.BARK_100, JZVideoPalette.BARK_50,
-            JZVideoPalette.BARK_25
+                JZVideoPalette.BARK_900, JZVideoPalette.BARK_800, JZVideoPalette.BARK_750,
+                JZVideoPalette.BARK_700, JZVideoPalette.BARK_550, JZVideoPalette.BARK_500,
+                JZVideoPalette.BARK_300, JZVideoPalette.BARK_250, JZVideoPalette.BARK_100
         };
-        assertTrue(barkTones.length == 19, "Acacia Bark group must contain exactly 19 tones");
+        assertTrue(barkTones.length == 9, "Acacia Bark group must contain exactly 9 tones");
 
         int[] blueTones = {
             JZVideoPalette.BLUE_950, JZVideoPalette.BLUE_900, JZVideoPalette.BLUE_850,
-            JZVideoPalette.BLUE_800, JZVideoPalette.BLUE_750, JZVideoPalette.BLUE_700,
-            JZVideoPalette.BLUE_650, JZVideoPalette.BLUE_600, JZVideoPalette.BLUE_550,
+                JZVideoPalette.BLUE_825, JZVideoPalette.BLUE_800, JZVideoPalette.BLUE_775,
+                JZVideoPalette.BLUE_750, JZVideoPalette.BLUE_725, JZVideoPalette.BLUE_700,
+                JZVideoPalette.BLUE_675, JZVideoPalette.BLUE_650, JZVideoPalette.BLUE_625,
+                JZVideoPalette.BLUE_600, JZVideoPalette.BLUE_550, JZVideoPalette.BLUE_525,
             JZVideoPalette.BLUE_500, JZVideoPalette.BLUE_450, JZVideoPalette.BLUE_400,
-            JZVideoPalette.BLUE_350, JZVideoPalette.BLUE_300, JZVideoPalette.BLUE_250,
-            JZVideoPalette.BLUE_200, JZVideoPalette.BLUE_150, JZVideoPalette.BLUE_100
+                JZVideoPalette.BLUE_350, JZVideoPalette.BLUE_250, JZVideoPalette.BLUE_200,
+                JZVideoPalette.BLUE_100
         };
-        assertTrue(blueTones.length == 18, "Dark Diamond Blue group must contain exactly 18 tones");
+        assertTrue(blueTones.length == 22, "Dark Diamond Blue group must contain exactly 22 tones");
 
-        assertTrue(barkTones.length + blueTones.length == 37, "Strict 37-color palette violated!");
+        assertTrue(barkTones.length + blueTones.length == 31, "Strict 31-color palette violated!");
 
         int col = JZVideoPalette.withAlpha(JZVideoPalette.BARK_900, 128);
         assertTrue((col >>> 24) == 128, "Alpha channel must be 128");
@@ -545,43 +540,12 @@ public final class MklMathVerificationTest {
 
     private static void testAuthoritativePalette() {
         int[] palette = JZVideoPalette.AUTHORITATIVE_PALETTE;
-        assertTrue(palette.length == 38, "Authoritative palette must contain exactly 38 colors (37 RGB + #3B3B3B)");
+        assertTrue(palette.length == 31, "Authoritative palette must contain exactly 31 colors (9 Bark + 22 Blue, zero Netherite)");
 
         assertTrue(JZVideoPalette.PALETTE_00000F == 0xFF00000F, "PALETTE_00000F match");
         assertTrue(JZVideoPalette.PALETTE_17458F == 0xFF17458F, "PALETTE_17458F match");
         assertTrue(JZVideoPalette.PALETTE_484336 == 0xFF484336, "PALETTE_484336 match");
         assertTrue(JZVideoPalette.PALETTE_8D8477 == 0xFF8D8477, "PALETTE_8D8477 match");
-        assertTrue(JZVideoPalette.PALETTE_3B3B3B == 0xFF3B3B3B, "PALETTE_3B3B3B match");
-    }
-
-    private static void testOmniMath() {
-        float t0 = OmniCpuProcessor.acesFilmic(0.0f);
-        assertApprox(0.0f, t0, 0.01f, "aces(0)");
-        float t1 = OmniCpuProcessor.acesFilmic(1.0f);
-        assertTrue(t1 > 0.7f && t1 <= 1.0f, "aces(1) in range");
-
-        float lin = 0.5f;
-        float srgb = OmniCpuProcessor.linearToSrgb(lin);
-        float roundtrip = OmniCpuProcessor.srgbToLinear(srgb);
-        assertApprox(lin, roundtrip, 1e-3f, "srgb <-> linear roundtrip");
-
-        float whiteLuma = OmniCpuProcessor.getLuminance(1.0f, 1.0f, 1.0f);
-        assertApprox(1.0f, whiteLuma, 1e-4f, "White luma");
-    }
-
-    private static void testOmniFilters() {
-        int w = 16;
-        int h = 16;
-        int[] pixels = new int[w * h];
-        for (int i = 0; i < pixels.length; i++) {
-            pixels[i] = 0xFF506070;
-        }
-
-        int[] sharpened = OmniCpuProcessor.applyRcasSharpen(pixels, w, h, 0.5f);
-        assertTrue(sharpened != null && sharpened.length == pixels.length, "RCAS output length must match");
-
-        int[] fxaa = OmniCpuProcessor.applyFxaa(pixels, w, h);
-        assertTrue(fxaa != null && fxaa.length == pixels.length, "FXAA output length must match");
     }
 
     private static void testTbbPointerRegistry() {

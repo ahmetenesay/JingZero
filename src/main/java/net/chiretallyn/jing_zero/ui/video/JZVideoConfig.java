@@ -1,9 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
 import net.chiretallyn.jing_zero.shader.ShaderSystem;
-import net.chiretallyn.jing_zero.ui.upqual2d.OmniConfig;
-import net.chiretallyn.jing_zero.ui.upqual2d.OmniFeature;
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager;
 import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
@@ -22,7 +19,7 @@ import java.util.Properties;
  * Backs all controls in {@link JZVideoSettingsScreen}, persists to
  * {@code config/jing_zero_video.properties}, and pushes live updates directly to
  * {@link ShaderSystem}, {@link VulkanContext}, {@link VulkanPbrMaterialManager},
- * {@link VulkanTextureManager}, and {@link SkiaOmniUpqualifier}.
+ * and {@link VulkanTextureManager}.
  */
 public final class JZVideoConfig {
 
@@ -78,8 +75,19 @@ public final class JZVideoConfig {
     public float endPulsarSize = 1.0f;         // 0.35 .. 2.50 (The End Pulsar Boyutu)
     public float endPulsarPulseSpeed = 1.0f;   // 0.0 .. 24.0 (Atım / Pulse Hızı)
     public int denoiserPasses = 1;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
-    public int cloudType = 0;               // 0=Gerçekçi, 1=Voxel, 2=Kapalı
-    public int liquidType = 0;              // 0=Gerçekçi Dalga, 1=Voxel
+    public int cloudType = 0;               // 0=Gerçekçi (Hacimsel WMO), 1=Voxel, 2=Kapalı
+    public int cloudGenus = 0;              // 0=Karışık Dinamik, 1=Cumulus, 2=Stratocumulus, 3=Altocumulus, 4=Cirrus, 5=Cumulonimbus
+    public float cloudAltitude = 220.0f;    // 140 .. 640 blok taban yüksekliği
+    public float cloudThickness = 76.0f;    // 28 .. 240 blok dikey kalınlık
+    public float cloudCoverage = 0.48f;     // 0.10 .. 0.90 gökyüzü örtünmesi
+    public float cloudDensity = 1.0f;       // 0.20 .. 2.50 optik yoğunluk
+    public float cloudClustering = 0.55f;   // 0.00 .. 1.00 makro kümelenme / kümeleşme
+    public float cloudScale = 1.0f;         // 0.40 .. 2.50 yatay bulut boyutu
+    public int liquidType = 0;              // 0=Gerçekçi Dalga (Navier-Stokes + Beer-Lambert), 1=Voxel
+    public float liquidWaveStrength = 1.0f;     // 0.00 .. 2.50 Navier-Stokes görsel dalga şiddeti
+    public float liquidCausticsStrength = 1.0f; // 0.00 .. 2.50 su altı kostik şiddeti
+    public float liquidFoamStrength = 0.85f;    // 0.00 .. 2.00 akıntı & wake köpüğü
+    public float liquidWaterClarity = 1.0f;     // 0.40 .. 2.50 Beer-Lambert su berraklığı
     public float bloomIntensity = 1.0f;     // 0.0 .. 1.5 (HDR parıltı şiddeti)
     public boolean vignetteEnabled = true;  // Vinyet Açık/Kapalı
     public float vignetteStrength = 0.04f;  // 0.01 .. 0.35
@@ -157,7 +165,18 @@ public final class JZVideoConfig {
                     0.0f, 24.0f, endPulsarPulseSpeed);
             denoiserPasses = clampInt(p.getProperty("denoiserPasses"), 0, 4, denoiserPasses);
             cloudType = clampInt(p.getProperty("cloudType"), 0, 2, cloudType);
+            cloudGenus = clampInt(p.getProperty("cloudGenus"), 0, 5, cloudGenus);
+            cloudAltitude = clampFloat(p.getProperty("cloudAltitude"), 140.0f, 640.0f, cloudAltitude);
+            cloudThickness = clampFloat(p.getProperty("cloudThickness"), 28.0f, 240.0f, cloudThickness);
+            cloudCoverage = clampFloat(p.getProperty("cloudCoverage"), 0.10f, 0.90f, cloudCoverage);
+            cloudDensity = clampFloat(p.getProperty("cloudDensity"), 0.20f, 2.50f, cloudDensity);
+            cloudClustering = clampFloat(p.getProperty("cloudClustering"), 0.0f, 1.0f, cloudClustering);
+            cloudScale = clampFloat(p.getProperty("cloudScale"), 0.40f, 2.50f, cloudScale);
             liquidType = clampInt(p.getProperty("liquidType"), 0, 1, liquidType);
+            liquidWaveStrength = clampFloat(p.getProperty("liquidWaveStrength"), 0.0f, 2.50f, liquidWaveStrength);
+            liquidCausticsStrength = clampFloat(p.getProperty("liquidCausticsStrength"), 0.0f, 2.50f, liquidCausticsStrength);
+            liquidFoamStrength = clampFloat(p.getProperty("liquidFoamStrength"), 0.0f, 2.00f, liquidFoamStrength);
+            liquidWaterClarity = clampFloat(p.getProperty("liquidWaterClarity"), 0.40f, 2.50f, liquidWaterClarity);
             bloomIntensity = clampFloat(p.getProperty("bloomIntensity"), 0.0f, 1.5f, bloomIntensity);
             vignetteEnabled = parseBool(p.getProperty("vignetteEnabled"), vignetteEnabled);
             vignetteStrength = clampFloat(p.getProperty("vignetteStrength"), 0.01f, 0.35f, vignetteStrength);
@@ -227,7 +246,18 @@ public final class JZVideoConfig {
         p.setProperty("endPulsarPulseSpeed", Float.toString(endPulsarPulseSpeed));
         p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
         p.setProperty("cloudType", Integer.toString(cloudType));
+        p.setProperty("cloudGenus", Integer.toString(cloudGenus));
+        p.setProperty("cloudAltitude", Float.toString(cloudAltitude));
+        p.setProperty("cloudThickness", Float.toString(cloudThickness));
+        p.setProperty("cloudCoverage", Float.toString(cloudCoverage));
+        p.setProperty("cloudDensity", Float.toString(cloudDensity));
+        p.setProperty("cloudClustering", Float.toString(cloudClustering));
+        p.setProperty("cloudScale", Float.toString(cloudScale));
         p.setProperty("liquidType", Integer.toString(liquidType));
+        p.setProperty("liquidWaveStrength", Float.toString(liquidWaveStrength));
+        p.setProperty("liquidCausticsStrength", Float.toString(liquidCausticsStrength));
+        p.setProperty("liquidFoamStrength", Float.toString(liquidFoamStrength));
+        p.setProperty("liquidWaterClarity", Float.toString(liquidWaterClarity));
         p.setProperty("bloomIntensity", Float.toString(bloomIntensity));
         p.setProperty("vignetteEnabled", Boolean.toString(vignetteEnabled));
         p.setProperty("vignetteStrength", Float.toString(vignetteStrength));
@@ -366,6 +396,20 @@ public final class JZVideoConfig {
                 endPulsarSize,
                 endPulsarPulseSpeed
         );
+        ss.applyCloudAndLiquidConfig(
+                cloudType,
+                cloudGenus,
+                cloudAltitude,
+                cloudThickness,
+                cloudCoverage,
+                cloudDensity,
+                cloudClustering,
+                cloudScale,
+                liquidWaveStrength,
+                liquidCausticsStrength,
+                liquidFoamStrength,
+                liquidWaterClarity
+        );
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)
         int aniso = getAnisotropyMultiplier();
@@ -377,31 +421,6 @@ public final class JZVideoConfig {
         } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
-
-        // Drive Skia 2D / OmniUpqualifier Configuration live
-        OmniConfig omni = SkiaOmniUpqualifier.getInstance().getConfig();
-        if (omni != null) {
-            int rgssSamples = switch (rgssMode) {
-                case 1 -> 2;
-                case 2 -> 4;
-                default -> 1;
-            };
-            omni.setFeatureEnabled(OmniFeature.AA, aaMode != 0 || rgssMode != 0);
-            omni.setFeatureEnabled(OmniFeature.TAA, taaOn);
-            omni.setFeatureEnabled(OmniFeature.FXAA, fxaaOn || hyperAaOn);
-            omni.setFeatureEnabled(OmniFeature.RGSS_SSAA, rgssMode != 0);
-            omni.setRgssSamples(rgssSamples);
-            omni.setFeatureEnabled(OmniFeature.AF, aniso > 1 && textureFilterMode > 0);
-            omni.setAnisotropyLevel((float) aniso);
-            omni.setFeatureEnabled(OmniFeature.BILINEAR_TRILINEAR, textureFilterMode > 0);
-            omni.setFeatureEnabled(OmniFeature.MIPMAPPING, textureFilterMode == 2);
-            omni.setFeatureEnabled(OmniFeature.SHARPENING, effectiveRcas > 0.01f);
-            omni.setRcasSharpness(effectiveRcas);
-            omni.setFeatureEnabled(OmniFeature.BLOOM, bloomIntensity > 0.01f);
-            omni.setBloomIntensity(bloomIntensity);
-            omni.setContrast(contrast);
-            omni.setHdrExposure(profileExposure);
-        }
     }
 
     private static int clampInt(String raw, int min, int max, int fallback) {

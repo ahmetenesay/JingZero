@@ -62,7 +62,7 @@ public final class MiniaudioSoundBuffer {
 
         // Normalize all inputs (8-bit unsigned/signed, 16-bit LE/BE, 32-bit float) to native s16 LE
         long dstBytes = frameCount * channels * 2L;
-        Arena arena = Arena.ofShared();
+        Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
         try {
             MemorySegment pcmSeg = arena.allocate(dstBytes, 16L);
             convertPcmToNativeS16(dup, format, pcmSeg, frameCount, channels);

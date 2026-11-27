@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.ui.CraftingTableLayoutAdapter;
+import net.chiretallyn.jing_zero.ui.SkiaImagePipeline;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.ImageButton;
@@ -11,6 +12,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.CraftingMenu;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -66,16 +68,17 @@ public abstract class CraftingScreenMixin extends AbstractContainerScreen<Crafti
         }
     }
 
-    @Inject(method = {"renderBg", "m_7286_"}, at = @At("HEAD"), cancellable = true)
-    private void onRenderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY, CallbackInfo ci) {
-        // Render complete 4K photorealistic workbench workstation edge-to-edge
-        guiGraphics.blit(
+    /**
+     * @author JingZero
+     * @reason Render 4K crafting_table.png 100% through native Skia (16x AF + Gaussian elevation shadow)
+     *         directly via VulkanDrawBridge in exact background Z-order (zero guiGraphics.blit leak).
+     */
+    @Overwrite(aliases = {"m_7286_", "renderBg"})
+    protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
+        guiGraphics.flush();
+        SkiaImagePipeline.getInstance().renderContainerBackground(
                 CraftingTableLayoutAdapter.CRAFTING_TABLE_LOCATION,
-                this.leftPos, this.topPos,
-                0.0f, 0.0f,
-                this.imageWidth, this.imageHeight,
-                this.imageWidth, this.imageHeight
-        );
-        ci.cancel();
+                this.leftPos, this.topPos, this.imageWidth, this.imageHeight,
+                guiGraphics.guiWidth(), guiGraphics.guiHeight(), true);
     }
 }

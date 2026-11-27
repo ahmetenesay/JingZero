@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * Pure GPU Skia Vector Dropdown Widget using strictly the 37-color Acacia Bark & Dark Diamond Blue palette.
+ * Pure GPU Skia Vector Dropdown Widget using strictly the 31-color Acacia Bark & Dark Diamond Blue palette.
  */
 public class CyberDropdownWidget extends AbstractWidget {
 
@@ -256,7 +256,7 @@ public class CyberDropdownWidget extends AbstractWidget {
         int valueColor = (open || hover) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
         int arrowColor = open ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000936, 130);
             int rowBorder = hover ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_000B2D;
@@ -307,7 +307,7 @@ public class CyberDropdownWidget extends AbstractWidget {
         boolean scrollable = options.size() > visibleCount;
         float contentRightPad = scrollable ? 6.0f : 0.0f;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             // Elevated popup card with soft Skia drop shadow
             skia.drawVectorCard(boxX, popupTop, boxW, popupH, 4.0f, JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_7B7368, 1.15f, true);

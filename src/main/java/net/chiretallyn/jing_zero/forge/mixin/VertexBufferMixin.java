@@ -137,7 +137,7 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             }
 
             jingZero$clearBuffers();
-            this.jingZero$arena = Arena.ofShared();
+            this.jingZero$arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
 
             VertexFormat fmt = drawState.format();
             this.format = fmt;
@@ -167,65 +167,29 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             ByteBuffer srcBuf = renderedBuffer.vertexBuffer();
             int bufCap = srcBuf.capacity();
 
-            // 1. Pack 36-byte vertices (pos:12, color:16, uv:8) + 4-byte per-vertex UV2 lightmap (blockLight | skyLight<<16)
+            // 1. Pack 36-byte vertices (pos:12, color:16, uv:8) + 4-byte per-vertex UV2 lightmap via Vector API + TBB
             this.jingZero$bakedVertexCount = vertexCount;
             this.jingZero$bakedVertices = this.jingZero$arena.allocate((long) vertexCount * 36L, 16L);
             this.jingZero$bakedLights = this.jingZero$arena.allocate((long) vertexCount * 4L, 16L);
 
-            for (int v = 0; v < vertexCount; v++) {
-                int srcBase = v * srcStride;
-                float x = (posOffset >= 0 && srcBase + posOffset + 12 <= bufCap) ? srcBuf.getFloat(srcBase + posOffset) : 0f;
-                float y = (posOffset >= 0 && srcBase + posOffset + 12 <= bufCap) ? srcBuf.getFloat(srcBase + posOffset + 4) : 0f;
-                float z = (posOffset >= 0 && srcBase + posOffset + 12 <= bufCap) ? srcBuf.getFloat(srcBase + posOffset + 8) : 0f;
-
-                float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;
-                if (colorOffset >= 0 && srcBase + colorOffset + 4 <= bufCap) {
-                    r = (srcBuf.get(srcBase + colorOffset) & 0xFF) / 255.0f;
-                    g = (srcBuf.get(srcBase + colorOffset + 1) & 0xFF) / 255.0f;
-                    b = (srcBuf.get(srcBase + colorOffset + 2) & 0xFF) / 255.0f;
-                    a = (srcBuf.get(srcBase + colorOffset + 3) & 0xFF) / 255.0f;
-                }
-
-                float u = (uvOffset >= 0 && srcBase + uvOffset + 8 <= bufCap) ? srcBuf.getFloat(srcBase + uvOffset) : 0f;
-                float vertV = (uvOffset >= 0 && srcBase + uvOffset + 8 <= bufCap) ? srcBuf.getFloat(srcBase + uvOffset + 4) : 0f;
-
-                int blockLight = 0;
-                int skyLight = 240;
-                if (uv2Offset >= 0 && srcBase + uv2Offset + 4 <= bufCap) {
-                    blockLight = srcBuf.getShort(srcBase + uv2Offset) & 0xFFFF;
-                    skyLight = srcBuf.getShort(srcBase + uv2Offset + 2) & 0xFFFF;
-                }
-                int packedLight = (blockLight & 0xFFFF) | ((skyLight & 0xFFFF) << 16);
-                this.jingZero$bakedLights.set(ValueLayout.JAVA_INT, (long) v * 4L, packedLight);
-
-                long dstBase = (long) v * 36L;
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase, x);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 4L, y);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 8L, z);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 12L, r);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 16L, g);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 20L, b);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 24L, a);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 28L, u);
-                this.jingZero$bakedVertices.set(ValueLayout.JAVA_FLOAT, dstBase + 32L, vertV);
+            int safeVertCount = (srcStride > 0) ? Math.min(vertexCount, bufCap / srcStride) : 0;
+            if (safeVertCount > 0) {
+                MemorySegment srcSeg = MemorySegment.ofBuffer(srcBuf);
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.unpackBlaze3dVertices36(
+                        srcSeg, 0L, srcStride, safeVertCount,
+                        posOffset, colorOffset, uvOffset, uv2Offset,
+                        this.jingZero$bakedVertices, 0L,
+                        this.jingZero$bakedLights, 0L);
             }
 
-            // 2. Pack 32-bit indices
+            // 2. Pack 32-bit indices via SIMD Vector API + TBB
             int finalIndexCount = 0;
             if (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS) {
                 int quadCount = vertexCount / 4;
                 finalIndexCount = quadCount * 6;
                 this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
-                for (int q = 0; q < quadCount; q++) {
-                    int b = q * 4;
-                    long idxBase = (long) q * 24L;
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase, b);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, b + 1);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, b + 2);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 12L, b + 2);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 16L, b + 3);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 20L, b);
-                }
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateQuadIndices(
+                        this.jingZero$bakedIndices, 0L, quadCount, 0);
             } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN && vertexCount >= 3) {
                 int triCount = vertexCount - 2;
                 finalIndexCount = triCount * 3;
@@ -256,23 +220,19 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 ByteBuffer idxBuf = renderedBuffer.indexBuffer();
                 finalIndexCount = idxCount;
                 this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                MemorySegment idxSeg = MemorySegment.ofBuffer(idxBuf);
                 if (drawState.indexType() == VertexFormat.IndexType.SHORT) {
-                    for (int i = 0; i < idxCount; i++) {
-                        int idx = idxBuf.getShort(i * 2) & 0xFFFF;
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, (long) i * 4L, idx);
-                    }
+                    net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesUint16ToInt32(
+                            idxSeg, 0L, this.jingZero$bakedIndices, 0L, idxCount, 0);
                 } else {
-                    for (int i = 0; i < idxCount; i++) {
-                        int idx = idxBuf.getInt(i * 4);
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, (long) i * 4L, idx);
-                    }
+                    net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesInt32(
+                            idxSeg, 0L, this.jingZero$bakedIndices, 0L, idxCount, 0);
                 }
             } else {
                 finalIndexCount = vertexCount;
                 this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
-                for (int i = 0; i < vertexCount; i++) {
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, (long) i * 4L, i);
-                }
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateSequentialIndices(
+                        this.jingZero$bakedIndices, 0L, vertexCount, 0);
             }
             this.jingZero$bakedIndexCount = finalIndexCount;
             this.indexCount = finalIndexCount;

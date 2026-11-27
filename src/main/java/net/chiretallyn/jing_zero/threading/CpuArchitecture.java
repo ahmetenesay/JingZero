@@ -394,7 +394,7 @@ public final class CpuArchitecture {
      */
     private static NativeTopologyProbe probeWindowsTopology() {
         NativeTopologyProbe res = new NativeTopologyProbe();
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             Linker linker = Linker.nativeLinker();
             SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
             MethodHandle getLpiEx = linker.downcallHandle(

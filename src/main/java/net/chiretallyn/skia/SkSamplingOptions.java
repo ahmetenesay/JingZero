@@ -19,7 +19,7 @@ import java.lang.foreign.ValueLayout;
  */
 public final class SkSamplingOptions {
 
-    private static final Arena GLOBAL_ARENA = Arena.global();
+    private static final Arena GLOBAL_ARENA = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
 
     // Struct size of SkSamplingOptions in Skia C++ is 24 bytes:
     // int maxAniso (4 bytes) | bool useCubic (1 byte) | padding (3 bytes) |

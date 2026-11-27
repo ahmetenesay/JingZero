@@ -367,33 +367,65 @@ public final class VulkanDmaEngine {
                                        long ringEnd,
                                        Arena arena) {
         MemorySegment cmd = slot.commandBuffer;
-        Vulkan.vkResetCommandBuffer(cmd, 0);
+        long cmdAddr = cmd.address();
+        VulkanFastCmd.resetCommandBuffer(cmdAddr, 0);
 
         MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
         VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
         VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
         VkCommandBufferBeginInfo.flags(beginInfo, 1 /* ONE_TIME_SUBMIT */);
         VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
-        Vulkan.vkBeginCommandBuffer(cmd, beginInfo);
+        VulkanFastCmd.beginCommandBuffer(cmdAddr, beginInfo.address());
 
-        for (int i = 0; i < slices.size(); i++) {
-            CopySlice s = slices.get(i);
-            if (s.sizeBytes() <= 0L) continue;
-            MemorySegment region = VkBufferCopy.allocate(arena);
-            VkBufferCopy.srcOffset(region, srcOffsets[i]);
-            VkBufferCopy.dstOffset(region, s.dstOffset());
-            VkBufferCopy.size(region, s.sizeBytes());
-            Vulkan.vkCmdCopyBuffer(cmd, srcBuffer, s.dstBuffer(), 1, region);
+        // Batch-coalesce CopySlices targeting the same dstBuffer into a single multi-region vkCmdCopyBuffer call
+        int sliceCount = slices.size();
+        if (sliceCount > 0) {
+            VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+            MemorySegment regionArray = scheduler.borrowBufferCopyArray(sliceCount);
+            boolean[] emitted = new boolean[sliceCount];
+            long srcAddr = srcBuffer.address();
+            long totalBytes = 0L;
+
+            for (int i = 0; i < sliceCount; i++) {
+                if (emitted[i]) continue;
+                CopySlice base = slices.get(i);
+                if (base.sizeBytes() <= 0L) {
+                    emitted[i] = true;
+                    continue;
+                }
+                long dstAddr = base.dstBuffer().address();
+                int regionCount = 0;
+                for (int j = i; j < sliceCount; j++) {
+                    if (emitted[j]) continue;
+                    CopySlice s = slices.get(j);
+                    if (s.sizeBytes() <= 0L) {
+                        emitted[j] = true;
+                        continue;
+                    }
+                    if (s.dstBuffer().address() == dstAddr) {
+                        emitted[j] = true;
+                        MemorySegment r = VkBufferCopy.asSlice(regionArray, regionCount++);
+                        VkBufferCopy.srcOffset(r, srcOffsets[j]);
+                        VkBufferCopy.dstOffset(r, s.dstOffset());
+                        VkBufferCopy.size(r, s.sizeBytes());
+                        totalBytes += s.sizeBytes();
+                    }
+                }
+                if (regionCount > 0) {
+                    VulkanFastCmd.cmdCopyBuffer(cmdAddr, srcAddr, dstAddr, regionCount, regionArray.address());
+                    scheduler.recordBatchCall(totalBytes);
+                }
+            }
         }
 
-        Vulkan.vkEndCommandBuffer(cmd);
+        VulkanFastCmd.endCommandBuffer(cmdAddr);
 
         long targetValue = ++nextTimelineValue;
         slot.signalValue = targetValue;
         slot.ringStart = ringStart;
         slot.ringEnd = ringEnd;
 
-        MemorySegment pCmd = arena.allocateFrom(ValueLayout.JAVA_LONG, cmd.address());
+        MemorySegment pCmd = arena.allocateFrom(ValueLayout.JAVA_LONG, cmdAddr);
         MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
         VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
         VkSubmitInfo.waitSemaphoreCount(submitInfo, 0);
@@ -421,7 +453,7 @@ public final class VulkanDmaEngine {
             VkSubmitInfo.signalSemaphoreCount(submitInfo, 0);
             VkSubmitInfo.pSignalSemaphores(submitInfo, MemorySegment.NULL);
             MemorySegment pFence = arena.allocateFrom(ValueLayout.JAVA_LONG, slot.fallbackFence.address());
-            Vulkan.vkResetFences(device, 1, pFence);
+            VulkanFastCmd.resetFences(device.address(), 1, pFence.address());
             submitFence = slot.fallbackFence;
         }
 
@@ -459,7 +491,7 @@ public final class VulkanDmaEngine {
         }
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
-            if (Vulkan.vkGetSemaphoreCounterValue(device, timelineSemaphore, pCounter) == Vulkan.VK_SUCCESS()
+            if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), timelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS()
                     && pCounter.get(ValueLayout.JAVA_LONG, 0) >= targetValue) {
                 return;
             }

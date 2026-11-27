@@ -16,6 +16,7 @@ import net.minecraft.client.gui.screens.inventory.CraftingScreen;
 import net.minecraft.client.gui.screens.inventory.SmithingScreen;
 import net.minecraft.world.inventory.Slot;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -36,6 +37,14 @@ public abstract class AbstractContainerScreenMixin {
 
     @Inject(method = {"render", "m_88315_"}, at = @At("HEAD"))
     private void onRender(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
+        // Custom 4K workstation screens bake their Skia Gaussian drop shadow directly behind
+        // their PNG inside SkiaImagePipeline.renderContainerBackground (exact background Z-order).
+        Object self = this;
+        if (self instanceof ContainerScreen || self instanceof CraftingScreen
+                || self instanceof AnvilScreen || self instanceof SmithingScreen
+                || self instanceof AbstractFurnaceScreen) {
+            return;
+        }
         SkiaGuiRenderer.renderPanelElevation(guiGraphics, this.leftPos, this.topPos, this.imageWidth, this.imageHeight);
     }
 
@@ -133,8 +142,12 @@ public abstract class AbstractContainerScreenMixin {
         }
     }
 
-    @Inject(method = "renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;IIII)V", at = @At("HEAD"), cancellable = true)
-    private static void onRenderSlotHighlight4(GuiGraphics guiGraphics, int x, int y, int blitOffset, int slotColor, CallbackInfo ci) {
+    /**
+     * @author JingZero
+     * @reason Direct Skia vector slot highlight overwrite with custom workstation slot sizing.
+     */
+    @Overwrite
+    public static void renderSlotHighlight(GuiGraphics guiGraphics, int x, int y, int blitOffset, int slotColor) {
         int w = 16;
         int h = 16;
         var screen = Minecraft.getInstance().screen;
@@ -161,11 +174,14 @@ public abstract class AbstractContainerScreenMixin {
             }
         }
         SkiaGuiRenderer.renderSlotHighlight(guiGraphics, x, y, w, h, blitOffset, slotColor);
-        ci.cancel();
     }
 
-    @Inject(method = {"renderSlotHighlight(Lnet/minecraft/client/gui/GuiGraphics;III)V", "m_280359_"}, at = @At("HEAD"), cancellable = true)
-    private static void onRenderSlotHighlight3(GuiGraphics guiGraphics, int x, int y, int blitOffset, CallbackInfo ci) {
-        onRenderSlotHighlight4(guiGraphics, x, y, blitOffset, -2130706433, ci);
+    /**
+     * @author JingZero
+     * @reason Direct Skia vector slot highlight overwrite (vanilla 3-int overload).
+     */
+    @Overwrite(aliases = {"m_280359_", "renderSlotHighlight"})
+    public static void renderSlotHighlight(GuiGraphics guiGraphics, int x, int y, int blitOffset) {
+        renderSlotHighlight(guiGraphics, x, y, blitOffset, -2130706433);
     }
 }

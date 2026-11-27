@@ -59,7 +59,7 @@ public final class TbbConcurrentMap<K, V> extends AbstractMap<K, V> implements C
 
         V oldVal = null;
         if (handle != null && !handle.equals(MemorySegment.NULL) && !closed.get()) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment kSeg = arena.allocateFrom(String.valueOf(kId));
                 MemorySegment outV = arena.allocate(ValueLayout.ADDRESS);
                 if (TBBNative.tbb_concurrent_hash_map_find(handle, kSeg, outV) != 0) {
@@ -84,7 +84,7 @@ public final class TbbConcurrentMap<K, V> extends AbstractMap<K, V> implements C
         if (kId == null) return null;
 
         if (handle != null && !handle.equals(MemorySegment.NULL) && !closed.get()) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment kSeg = arena.allocateFrom(String.valueOf(kId));
                 MemorySegment outV = arena.allocate(ValueLayout.ADDRESS);
                 if (TBBNative.tbb_concurrent_hash_map_find(handle, kSeg, outV) != 0) {
@@ -108,7 +108,7 @@ public final class TbbConcurrentMap<K, V> extends AbstractMap<K, V> implements C
 
         V old = null;
         if (handle != null && !handle.equals(MemorySegment.NULL) && !closed.get()) {
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment kSeg = arena.allocateFrom(String.valueOf(kId));
                 MemorySegment outV = arena.allocate(ValueLayout.ADDRESS);
                 if (TBBNative.tbb_concurrent_hash_map_find(handle, kSeg, outV) != 0) {

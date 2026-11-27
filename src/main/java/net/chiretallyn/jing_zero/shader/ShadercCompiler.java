@@ -222,7 +222,7 @@ public final class ShadercCompiler {
         synchronized (COMPILER_LOCK) {
             MemorySegment options = MemorySegment.NULL;
             MemorySegment result = MemorySegment.NULL;
-            try (Arena callArena = Arena.ofConfined()) {
+            try (Arena callArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 options = Shaderc.shaderc_compile_options_initialize();
                 if (options == null || options.equals(MemorySegment.NULL)) {
                     return null;
@@ -333,7 +333,7 @@ public final class ShadercCompiler {
             }
         }
 
-        Arena incArena = Arena.ofConfined();
+        Arena incArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined();
         MemorySegment res = shaderc_include_result.allocate(incArena);
         shaderc_include_result.user_data(res, MemorySegment.NULL);
 
@@ -401,12 +401,15 @@ public final class ShadercCompiler {
         if (spvPath == null) return null;
         if (!spvPath.endsWith(".spv")) return spvPath;
         String base = spvPath.substring(0, spvPath.length() - 4);
-        List<String> baseCandidates = new ArrayList<>(2);
+        List<String> baseCandidates = new ArrayList<>(3);
         baseCandidates.add(base);
         if (base.contains("/shaders/vulkan/compiled/")) {
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/main/"));
+            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/fluid/"));
         } else if (base.startsWith("shaders/vulkan/compiled/")) {
-            baseCandidates.add("shaders/vulkan/main/" + base.substring("shaders/vulkan/compiled/".length()));
+            String tail = base.substring("shaders/vulkan/compiled/".length());
+            baseCandidates.add("shaders/vulkan/main/" + tail);
+            baseCandidates.add("shaders/vulkan/fluid/" + tail);
         }
         String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".comp", ".vert", ".frag", ".glsl"};
         for (String baseCand : baseCandidates) {

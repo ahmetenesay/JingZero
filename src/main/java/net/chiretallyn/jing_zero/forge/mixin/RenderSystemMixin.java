@@ -2,7 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.Tesselator;
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.skia.SkiaSurface;
 import net.minecraft.resources.ResourceLocation;
@@ -72,15 +72,14 @@ public abstract class RenderSystemMixin {
 
         // 1. Upload Skia 2D vector UI / typography buffer into Vulkan overlay texture when dirty
         try {
-            SkiaOmniUpqualifier upqual = SkiaOmniUpqualifier.getInstance();
-            SkiaSurface root = upqual.getRootSurface();
-            if (root != null && upqual.consumeDirtyFrame()) {
+            Skia2DRenderer skiaUi = Skia2DRenderer.getInstance();
+            SkiaSurface root = skiaUi.getRootSurface();
+            if (root != null && skiaUi.consumeDirtyFrame()) {
                 MemorySegment pixels = root.getPixelBuffer();
                 VulkanContext ctx = VulkanContext.getInstance();
                 var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
                 if (pixels != null && !pixels.equals(MemorySegment.NULL)
                         && ctx.isInitialized() && texMgr.isInitialized()) {
-                    upqual.processRasterBuffer(pixels, root.getWidth(), root.getHeight());
                     texMgr.uploadSubImage(
                             net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
                             0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());

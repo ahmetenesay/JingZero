@@ -144,8 +144,10 @@ public final class GpuEntityModelCompiler {
         beginFrame(frameTlas, 0.0, 0.0, 0.0, null);
     }
 
+    private final Arena compilerArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+
     private GpuEntityModelCompiler() {
-        this.instanceGeometrySsbo = Arena.global().allocate(
+        this.instanceGeometrySsbo = compilerArena.allocate(
                 (long) MAX_FRAME_BONE_INSTANCES * INSTANCE_RECORD_BYTES, 16L);
     }
 
@@ -197,18 +199,11 @@ public final class GpuEntityModelCompiler {
 
         if (vertexCount <= 0 || indexCount <= 0) return null;
 
-        // 1. Compute tight local bounding center and halfExtent
-        float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
-        float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
-        for (int i = 0; i < vertexCount; i++) {
-            float x = posX[i], y = posY[i], z = posZ[i];
-            if (x < minX) minX = x;
-            if (y < minY) minY = y;
-            if (z < minZ) minZ = z;
-            if (x > maxX) maxX = x;
-            if (y > maxY) maxY = y;
-            if (z > maxZ) maxZ = z;
-        }
+        // 1. Compute tight local bounding center and halfExtent via Java Vector API SIMD
+        float[] bounds = new float[6];
+        net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.computeAabbBounds(posX, posY, posZ, vertexCount, bounds);
+        float minX = bounds[0], minY = bounds[1], minZ = bounds[2];
+        float maxX = bounds[3], maxY = bounds[4], maxZ = bounds[5];
 
         float centerX = (minX + maxX) * 0.5f;
         float centerY = (minY + maxY) * 0.5f;
@@ -258,18 +253,18 @@ public final class GpuEntityModelCompiler {
         //    Layout in common.glsl:
         //      posAndScale:  f16vec4(unitX, unitY, unitZ, uvU16)
         //      normalAndUv:  f16vec4(normX, normY, normZ, uvV16)
-        MemorySegment vertexBuf16 = Arena.global().allocate((long) vertexCount * 16L, 16L);
+        MemorySegment vertexBuf16 = compilerArena.allocate((long) vertexCount * 16L, 16L);
         Fp16ModelALU.packToNativeVulkanVertex16Buffer(
                 unitPosX16, unitPosY16, unitPosZ16, Float.floatToFloat16(halfExtent),
                 unitNormX16, unitNormY16, unitNormZ16,
                 uvU16, uvV16,
                 vertexBuf16, vertexCount);
 
-        MemorySegment indexBuf32 = Arena.global().allocate((long) indexCount * 4L, 4L);
+        MemorySegment indexBuf32 = compilerArena.allocate((long) indexCount * 4L, 4L);
         MemorySegment.copy(indices, 0, indexBuf32, ValueLayout.JAVA_INT, 0L, indexCount);
 
         // Build unit-space FP32 position buffer for Vulkan RT BLAS (VK_FORMAT_R32G32B32_SFLOAT, stride=12)
-        MemorySegment posFloat32 = Arena.global().allocate((long) vertexCount * 12L, 4L);
+        MemorySegment posFloat32 = compilerArena.allocate((long) vertexCount * 12L, 4L);
         for (int i = 0; i < vertexCount; i++) {
             long pOff = (long) i * 12L;
             posFloat32.set(ValueLayout.JAVA_FLOAT, pOff, Float.float16ToFloat(unitPosX16[i]));
@@ -494,17 +489,9 @@ public final class GpuEntityModelCompiler {
 
     private float[] toWorldSpaceMat4(float[] mat4) {
         float[] out = new float[16];
-        // Both LevelRenderer.renderLevel entities/block-entities and ItemInHandRenderer viewmodels
-        // carry camera view rotation (V_camRot) on PoseStack; multiply by frameInvViewMat (V_camRot^-1)
-        // in column-major order before adding camera world origin (frameCamX, frameCamY, frameCamZ).
-        float[] a = this.frameInvViewMat;
-        for (int c = 0; c < 4; c++) {
-            int cBase = c * 4;
-            float b0 = mat4[cBase], b1 = mat4[cBase + 1], b2 = mat4[cBase + 2], b3 = mat4[cBase + 3];
-            for (int r = 0; r < 4; r++) {
-                out[cBase + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3;
-            }
-        }
+        // Vectorized 4x4 column-major multiply: frameInvViewMat * mat4 + camera origin
+        net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.multiplyMat4ColumnMajor(
+                this.frameInvViewMat, 0, mat4, 0, out, 0);
         out[12] += (float) frameCamX;
         out[13] += (float) frameCamY;
         out[14] += (float) frameCamZ;

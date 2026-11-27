@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -95,10 +95,10 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
 
         int bg = expanded
                 ? (hover ? JZVideoPalette.PALETTE_00285F : JZVideoPalette.PALETTE_00214A)
-                : (hover ? JZVideoPalette.PALETTE_3C3232 : JZVideoPalette.PALETTE_2F2829);
+                : (hover ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_504B40);
         int border = expanded
                 ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_17458F)
-                : (hover ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_585349);
+                : (hover ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_655D53);
         int textCol = hover ? JZVideoPalette.PALETTE_8D8477
                 : (expanded ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
         int iconCol = expanded
@@ -108,7 +108,7 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
         float cx = x + NODE_OFFSET_X;
         float cy = y + h * 0.5f;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             skia.drawVectorCard(x, y, w, h, 4.5f, bg, border, hover ? 1.25f : 1.0f, false);
 
@@ -133,8 +133,8 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
             float badgeW = skia.measureTextWidth(badge) + 10.0f;
             float badgeX = x + w - badgeW - 6.0f;
             skia.drawVectorCard(badgeX, y + 3.0f, badgeW, h - 6.0f, 3.0f,
-                    expanded ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_241E1F,
-                    expanded ? JZVideoPalette.PALETTE_003D7D : JZVideoPalette.PALETTE_484336,
+                    expanded ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_484336,
+                    expanded ? JZVideoPalette.PALETTE_003D7D : JZVideoPalette.PALETTE_524C40,
                     0.8f, false);
             skia.drawCenteredText(badge, badgeX + badgeW * 0.5f, y + (h - 8.0f) * 0.5f,
                     JZVideoPalette.PALETTE_7A7164, false, true);

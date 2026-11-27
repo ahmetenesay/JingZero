@@ -1,0 +1,411 @@
+package net.chiretallyn.jing_zero.vulkan.rt;
+
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
+import net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator;
+import net.chiretallyn.vulkan.*;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemoryLayout;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * <h1>VulkanBlasBatchManager</h1>
+ * Non-Blocking Batched BLAS Build Queue &amp; Async Compaction Engine for Open-World Ray Tracing.
+ * <p>
+ * Eliminates the 1-FPS synchronous {@code submitOneShotCommand} GPU stalls previously caused by
+ * building each chunk or entity {@link VulkanBLAS} one-by-one with a fresh scratch allocation:
+ * <ul>
+ *   <li><b>Single Batched {@code vkCmdBuildAccelerationStructuresKHR}:</b> Pops up to
+ *       {@link VulkanBatchCallScheduler#getMaxBlasBuildsPerFrame()} pending BLAS descriptors per frame,
+ *       packs their scratch ranges into ONE persistent shared scratch buffer, and records ALL builds
+ *       in a SINGLE FFM downcall + ONE memory barrier right before TLAS &amp; Ray Tracing!</li>
+ *   <li><b>Async Static Terrain BLAS Compaction:</b> Records
+ *       {@code vkCmdWriteAccelerationStructuresPropertiesKHR} into a persistent query pool for
+ *       {@code STATIC_TERRAIN} BLASes; on a later frame after fence retirement, reads back compacted
+ *       sizes non-blockingly and compacts oversized BLASes via {@code vkCmdCopyAccelerationStructureKHR}
+ *       ({@code COMPACT}), shrinking VRAM footprint ~40-50% and accelerating ray traversal.</li>
+ * </ul>
+ */
+public final class VulkanBlasBatchManager {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-BlasBatch");
+    private static final VulkanBlasBatchManager INSTANCE = new VulkanBlasBatchManager();
+
+    public static VulkanBlasBatchManager getInstance() {
+        return INSTANCE;
+    }
+
+    private static final int COMPACTION_QUERY_POOL_SIZE = 256;
+    private static final int VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR = 1000150000;
+    private static final int VK_COPY_AS_MODE_COMPACT_KHR = 1;
+    private static final long MIN_SCRATCH_POOL_BYTES = 16L * 1024L * 1024L; // 16 MB shared scratch pool
+
+    public record PendingBlasBuild(
+            VulkanBLAS owner,
+            MemorySegment accelerationStructure,
+            long vertexDeviceAddr,
+            int vertexCount,
+            int vertexStride,
+            long indexDeviceAddr,
+            int triangleCount,
+            int buildFlags,
+            int buildMode,
+            long scratchSizeBytes,
+            long originalAsSizeBytes,
+            boolean eligibleForCompaction,
+            long totalUploadedBytes
+    ) {}
+
+    private record PendingCompactionQuery(
+            VulkanBLAS owner,
+            MemorySegment srcAs,
+            long originalAsSize,
+            int querySlot,
+            long submittedFrameId
+    ) {}
+
+    private final ArrayDeque<PendingBlasBuild> buildQueue = new ArrayDeque<>(128);
+    private final ArrayDeque<PendingCompactionQuery> compactionQueue = new ArrayDeque<>(128);
+    private final boolean[] querySlotInUse = new boolean[COMPACTION_QUERY_POOL_SIZE];
+    private int queryCursor = 0;
+
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment compactionQueryPool = MemorySegment.NULL;
+    private VulkanVramCleaner.VulkanBufferCarrier sharedScratchCarrier = null;
+    private long sharedScratchCap = 0L;
+    private long sharedScratchDeviceAddr = 0L;
+
+    // Telemetry counters
+    private volatile long totalBatchedBuilds = 0L;
+    private volatile long totalCompactionsCompleted = 0L;
+    private volatile long totalCompactionBytesSaved = 0L;
+
+    private VulkanBlasBatchManager() {}
+
+    public synchronized void enqueueBuild(PendingBlasBuild job) {
+        if (job == null || job.owner() == null) return;
+        buildQueue.addLast(job);
+    }
+
+    public synchronized int getPendingBuildCount() {
+        return buildQueue.size();
+    }
+
+    public synchronized int getPendingCompactionCount() {
+        return compactionQueue.size();
+    }
+
+    public long getTotalBatchedBuilds() { return totalBatchedBuilds; }
+    public long getTotalCompactionsCompleted() { return totalCompactionsCompleted; }
+    public long getTotalCompactionBytesSaved() { return totalCompactionBytesSaved; }
+
+    private void ensureResources(VulkanContext ctx, long requiredScratchBytes, Arena arena) {
+        MemorySegment dev = ctx.getDevice();
+        if (dev == null || dev.equals(MemorySegment.NULL)) return;
+        if (!this.device.equals(dev)) {
+            destroy();
+            this.device = dev;
+        }
+        if (compactionQueryPool.equals(MemorySegment.NULL)) {
+            MemorySegment qInfo = VkQueryPoolCreateInfo.allocate(arena);
+            VkQueryPoolCreateInfo.sType(qInfo, Vulkan.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO());
+            VkQueryPoolCreateInfo.pNext(qInfo, MemorySegment.NULL);
+            VkQueryPoolCreateInfo.flags(qInfo, 0);
+            VkQueryPoolCreateInfo.queryType(qInfo, VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR);
+            VkQueryPoolCreateInfo.queryCount(qInfo, COMPACTION_QUERY_POOL_SIZE);
+            VkQueryPoolCreateInfo.pipelineStatistics(qInfo, 0);
+            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkCreateQueryPool(device, qInfo, TbbVulkanCallbacks.callbacksSegment(), pPool) == Vulkan.VK_SUCCESS()) {
+                this.compactionQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+            }
+        }
+        long targetScratch = Math.max(MIN_SCRATCH_POOL_BYTES, requiredScratchBytes);
+        if (sharedScratchCarrier == null || sharedScratchCap < targetScratch) {
+            if (sharedScratchCarrier != null) {
+                var old = sharedScratchCarrier;
+                ctx.deferCleanup(old::close);
+            }
+            long allocSize = Math.max(targetScratch, sharedScratchCap * 2L);
+            this.sharedScratchCarrier = ctx.allocateBuffer(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */);
+            this.sharedScratchCap = allocSize;
+            this.sharedScratchDeviceAddr = ctx.getBufferDeviceAddress(sharedScratchCarrier.buffer());
+        }
+    }
+
+    private int allocateQuerySlot() {
+        for (int probe = 0; probe < COMPACTION_QUERY_POOL_SIZE; probe++) {
+            int idx = (queryCursor + probe) % COMPACTION_QUERY_POOL_SIZE;
+            if (!querySlotInUse[idx]) {
+                querySlotInUse[idx] = true;
+                queryCursor = (idx + 1) % COMPACTION_QUERY_POOL_SIZE;
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Records a budgeted batch of pending BLAS builds (ONE {@code vkCmdBuildAccelerationStructuresKHR} call!)
+     * and processes ready async BLAS compactions onto the active frame command buffer BEFORE TLAS &amp; RT.
+     */
+    public synchronized int recordBatchedBuildsAndCompactions(MemorySegment cmd, Arena arena) {
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled() || cmd == null || cmd.equals(MemorySegment.NULL)) {
+            return 0;
+        }
+        if (buildQueue.isEmpty() && compactionQueue.isEmpty()) {
+            return 0;
+        }
+
+        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+        long cmdAddr = cmd.address();
+        long currentFrameId = ctx.getSubmittedFrameCounter();
+
+        // 1. Pop up to adaptive budget of pending BLAS builds that fit in a single batched pass
+        int maxBuilds = scheduler.getMaxBlasBuildsPerFrame();
+        List<PendingBlasBuild> batch = new ArrayList<>(Math.min(maxBuilds, buildQueue.size()));
+        long totalScratchNeeded = 0L;
+        long totalUploadedBytes = 0L;
+
+        while (!buildQueue.isEmpty() && batch.size() < maxBuilds) {
+            PendingBlasBuild job = buildQueue.pollFirst();
+            if (job == null || job.owner().isDestroyed()) continue;
+            long alignedScratch = (Math.max(256L, job.scratchSizeBytes()) + 255L) & ~255L;
+            totalScratchNeeded += alignedScratch;
+            totalUploadedBytes += job.totalUploadedBytes();
+            batch.add(job);
+        }
+
+        int builtCount = 0;
+        int compactedCount = 0;
+
+        if (!batch.isEmpty()) {
+            ensureResources(ctx, totalScratchNeeded, arena);
+            MemorySegment pfnBuild = ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR");
+            if (!pfnBuild.equals(MemorySegment.NULL) && sharedScratchDeviceAddr != 0L) {
+                int n = batch.size();
+                MemorySegment triArray = VkAccelerationStructureGeometryTrianglesDataKHR.allocateArray(n, arena);
+                MemorySegment geomArray = VkAccelerationStructureGeometryKHR.allocateArray(n, arena);
+                MemorySegment buildInfoArray = VkAccelerationStructureBuildGeometryInfoKHR.allocateArray(n, arena);
+                MemorySegment rangeArray = VkAccelerationStructureBuildRangeInfoKHR.allocateArray(n, arena);
+                MemorySegment ppRanges = arena.allocate(MemoryLayout.sequenceLayout(n, ValueLayout.JAVA_LONG));
+
+                long scratchCursor = 0L;
+                for (int i = 0; i < n; i++) {
+                    PendingBlasBuild job = batch.get(i);
+                    MemorySegment tri = VkAccelerationStructureGeometryTrianglesDataKHR.asSlice(triArray, i);
+                    VkAccelerationStructureGeometryTrianglesDataKHR.sType(tri, 1000150005);
+                    VkAccelerationStructureGeometryTrianglesDataKHR.pNext(tri, MemorySegment.NULL);
+                    VkAccelerationStructureGeometryTrianglesDataKHR.vertexFormat(tri, 106 /* R32G32B32_SFLOAT */);
+                    VkAccelerationStructureGeometryTrianglesDataKHR.vertexStride(tri, job.vertexStride());
+                    VkAccelerationStructureGeometryTrianglesDataKHR.maxVertex(tri, Math.max(0, job.vertexCount() - 1));
+                    VkDeviceOrHostAddressConstKHR.deviceAddress(
+                            VkAccelerationStructureGeometryTrianglesDataKHR.vertexData(tri), job.vertexDeviceAddr());
+                    VkAccelerationStructureGeometryTrianglesDataKHR.indexType(tri, 1 /* UINT32 */);
+                    VkDeviceOrHostAddressConstKHR.deviceAddress(
+                            VkAccelerationStructureGeometryTrianglesDataKHR.indexData(tri), job.indexDeviceAddr());
+                    VkDeviceOrHostAddressConstKHR.deviceAddress(
+                            VkAccelerationStructureGeometryTrianglesDataKHR.transformData(tri), 0L);
+
+                    MemorySegment geom = VkAccelerationStructureGeometryKHR.asSlice(geomArray, i);
+                    VkAccelerationStructureGeometryKHR.sType(geom, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR());
+                    VkAccelerationStructureGeometryKHR.pNext(geom, MemorySegment.NULL);
+                    VkAccelerationStructureGeometryKHR.geometryType(geom, 0 /* TRIANGLES */);
+                    VkAccelerationStructureGeometryKHR.flags(geom, 0);
+                    VkAccelerationStructureGeometryDataKHR.triangles(VkAccelerationStructureGeometryKHR.geometry(geom), tri);
+
+                    MemorySegment info = VkAccelerationStructureBuildGeometryInfoKHR.asSlice(buildInfoArray, i);
+                    VkAccelerationStructureBuildGeometryInfoKHR.sType(info, 1000150000);
+                    VkAccelerationStructureBuildGeometryInfoKHR.pNext(info, MemorySegment.NULL);
+                    VkAccelerationStructureBuildGeometryInfoKHR.type(info, 1 /* BOTTOM_LEVEL */);
+                    VkAccelerationStructureBuildGeometryInfoKHR.flags(info, job.buildFlags());
+                    VkAccelerationStructureBuildGeometryInfoKHR.mode(info, job.buildMode());
+                    VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(info,
+                            job.buildMode() == 1 ? job.accelerationStructure() : MemorySegment.NULL);
+                    VkAccelerationStructureBuildGeometryInfoKHR.dstAccelerationStructure(info, job.accelerationStructure());
+                    VkAccelerationStructureBuildGeometryInfoKHR.geometryCount(info, 1);
+                    VkAccelerationStructureBuildGeometryInfoKHR.pGeometries(info, geom);
+                    VkDeviceOrHostAddressKHR.deviceAddress(
+                            VkAccelerationStructureBuildGeometryInfoKHR.scratchData(info),
+                            sharedScratchDeviceAddr + scratchCursor);
+
+                    long alignedScratch = (Math.max(256L, job.scratchSizeBytes()) + 255L) & ~255L;
+                    scratchCursor += alignedScratch;
+
+                    MemorySegment range = VkAccelerationStructureBuildRangeInfoKHR.asSlice(rangeArray, i);
+                    VkAccelerationStructureBuildRangeInfoKHR.primitiveCount(range, job.triangleCount());
+                    VkAccelerationStructureBuildRangeInfoKHR.primitiveOffset(range, 0);
+                    VkAccelerationStructureBuildRangeInfoKHR.firstVertex(range, 0);
+                    VkAccelerationStructureBuildRangeInfoKHR.transformOffset(range, 0);
+                    ppRanges.setAtIndex(ValueLayout.JAVA_LONG, i, range.address());
+                }
+
+                // ONE single batched vkCmdBuildAccelerationStructuresKHR FFM downcall for all N BLASes!
+                VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
+                        pfnBuild, cmdAddr, n, buildInfoArray.address(), ppRanges.address());
+
+                // ONE single memory barrier ensuring all built BLASes are visible to compaction query & TLAS
+                MemorySegment bar = VkMemoryBarrier.allocate(arena);
+                VkMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
+                VkMemoryBarrier.pNext(bar, MemorySegment.NULL);
+                VkMemoryBarrier.srcAccessMask(bar, 0x00200000 /* AS_WRITE */);
+                VkMemoryBarrier.dstAccessMask(bar, 0x00400000 | 0x00200000 /* AS_READ | AS_WRITE */);
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        0x02000000 /* AS_BUILD */,
+                        0x02000000 | Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                        0, 1, bar.address(), 0, 0L, 0, 0L);
+
+                // Queue static terrain BLASes for async compaction size query
+                MemorySegment pfnWriteProps = ctx.getDeviceProc("vkCmdWriteAccelerationStructuresPropertiesKHR");
+                boolean canQueryCompact = !compactionQueryPool.equals(MemorySegment.NULL)
+                        && !pfnWriteProps.equals(MemorySegment.NULL);
+
+                for (int i = 0; i < n; i++) {
+                    PendingBlasBuild job = batch.get(i);
+                    job.owner().markGpuBuildRecorded();
+                    builtCount++;
+                    if (canQueryCompact && job.eligibleForCompaction() && job.originalAsSizeBytes() >= 4096L) {
+                        int qSlot = allocateQuerySlot();
+                        if (qSlot >= 0) {
+                            VulkanFastCmd.cmdResetQueryPool(cmdAddr, compactionQueryPool.address(), qSlot, 1);
+                            MemorySegment pAsSingle = arena.allocateFrom(ValueLayout.JAVA_LONG, job.accelerationStructure().address());
+                            VulkanFastCmd.cmdWriteAccelerationStructuresPropertiesKHR(
+                                    pfnWriteProps, cmdAddr, 1, pAsSingle.address(),
+                                    VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR, compactionQueryPool.address(), qSlot);
+                            compactionQueue.addLast(new PendingCompactionQuery(
+                                    job.owner(), job.accelerationStructure(), job.originalAsSizeBytes(), qSlot, currentFrameId));
+                        }
+                    }
+                }
+                totalBatchedBuilds += builtCount;
+            }
+        }
+
+        // 2. Async BLAS Compaction Pass: compact static BLASes whose size query completed >= MAX_FRAMES_IN_FLIGHT ago
+        if (!compactionQueue.isEmpty() && !compactionQueryPool.equals(MemorySegment.NULL)) {
+            MemorySegment pfnCopyAs = ctx.getDeviceProc("vkCmdCopyAccelerationStructureKHR");
+            MemorySegment pfnCreateAs = ctx.getDeviceProc("vkCreateAccelerationStructureKHR");
+            MemorySegment pfnGetAddr = ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR");
+            if (!pfnCopyAs.equals(MemorySegment.NULL) && !pfnCreateAs.equals(MemorySegment.NULL) && !pfnGetAddr.equals(MemorySegment.NULL)) {
+                int maxCompacts = scheduler.getMaxBlasCompactionsPerFrame();
+                MemorySegment pResult = arena.allocate(ValueLayout.JAVA_LONG);
+                boolean anyCompacted = false;
+
+                while (!compactionQueue.isEmpty() && compactedCount < maxCompacts) {
+                    PendingCompactionQuery q = compactionQueue.peekFirst();
+                    // Wait until the frame that wrote this query has retired (at least MAX_FRAMES_IN_FLIGHT frames ago)
+                    if (currentFrameId - q.submittedFrameId() < VulkanContext.MAX_FRAMES_IN_FLIGHT) {
+                        break;
+                    }
+                    compactionQueue.pollFirst();
+                    int qSlot = q.querySlot();
+                    try {
+                        if (q.owner().isDestroyed() || !q.owner().getHandle().equals(q.srcAs())) {
+                            continue;
+                        }
+                        int qRes = VulkanFastCmd.getQueryPoolResults(
+                                device.address(), compactionQueryPool.address(), qSlot, 1,
+                                8L, pResult.address(), 8L, Vulkan.VK_QUERY_RESULT_64_BIT());
+                        if (qRes != Vulkan.VK_SUCCESS()) {
+                            continue;
+                        }
+                        long compactedSize = pResult.get(ValueLayout.JAVA_LONG, 0L);
+                        // Compact only when worthwhile (>15% VRAM savings)
+                        if (compactedSize > 0L && compactedSize < (long) (q.originalAsSize() * 0.85)) {
+                            VulkanVramCleaner.VulkanBufferCarrier compactCarrier = VulkanSlabAllocator.getInstance()
+                                    .allocateDeviceBuffer(ctx, device, compactedSize,
+                                            0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1, false);
+                            MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
+                            VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());
+                            VkAccelerationStructureCreateInfoKHR.pNext(asCreate, MemorySegment.NULL);
+                            VkAccelerationStructureCreateInfoKHR.createFlags(asCreate, 0);
+                            VkAccelerationStructureCreateInfoKHR.buffer(asCreate, compactCarrier.buffer());
+                            VkAccelerationStructureCreateInfoKHR.offset(asCreate, 0L);
+                            VkAccelerationStructureCreateInfoKHR.size(asCreate, compactedSize);
+                            VkAccelerationStructureCreateInfoKHR.type(asCreate, 1 /* BOTTOM_LEVEL */);
+                            VkAccelerationStructureCreateInfoKHR.deviceAddress(asCreate, 0L);
+
+                            MemorySegment pNewAs = arena.allocate(Vulkan.C_POINTER);
+                            int cRes = PFN_vkCreateAccelerationStructureKHR.invoke(pfnCreateAs, device, asCreate, MemorySegment.NULL, pNewAs);
+                            if (cRes != Vulkan.VK_SUCCESS()) {
+                                compactCarrier.close();
+                                continue;
+                            }
+                            MemorySegment compactAs = MemorySegment.ofAddress(pNewAs.get(ValueLayout.JAVA_LONG, 0L));
+
+                            MemorySegment copyInfo = VkCopyAccelerationStructureInfoKHR.allocate(arena);
+                            VkCopyAccelerationStructureInfoKHR.sType(copyInfo, Vulkan.VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR());
+                            VkCopyAccelerationStructureInfoKHR.pNext(copyInfo, MemorySegment.NULL);
+                            VkCopyAccelerationStructureInfoKHR.src(copyInfo, q.srcAs());
+                            VkCopyAccelerationStructureInfoKHR.dst(copyInfo, compactAs);
+                            VkCopyAccelerationStructureInfoKHR.mode(copyInfo, VK_COPY_AS_MODE_COMPACT_KHR);
+                            VulkanFastCmd.cmdCopyAccelerationStructureKHR(pfnCopyAs, cmdAddr, copyInfo.address());
+
+                            MemorySegment addrInfo = VkAccelerationStructureDeviceAddressInfoKHR.allocate(arena);
+                            VkAccelerationStructureDeviceAddressInfoKHR.sType(addrInfo, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR());
+                            VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
+                            VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, compactAs);
+                            long compactAddr = VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
+                                    pfnGetAddr, device.address(), addrInfo.address());
+
+                            q.owner().swapWithCompactedHandle(ctx, compactAs, compactCarrier, compactAddr);
+                            compactedCount++;
+                            totalCompactionsCompleted++;
+                            totalCompactionBytesSaved += (q.originalAsSize() - compactedSize);
+                            anyCompacted = true;
+                        }
+                    } catch (Throwable t) {
+                        LOGGER.debug("[BlasBatch] Async compaction skipped for slot {}: {}", qSlot, t.getMessage());
+                    } finally {
+                        querySlotInUse[qSlot] = false;
+                    }
+                }
+
+                if (anyCompacted) {
+                    MemorySegment bar = VkMemoryBarrier.allocate(arena);
+                    VkMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
+                    VkMemoryBarrier.pNext(bar, MemorySegment.NULL);
+                    VkMemoryBarrier.srcAccessMask(bar, 0x00200000 /* AS_WRITE */);
+                    VkMemoryBarrier.dstAccessMask(bar, 0x00400000 /* AS_READ */);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            0x02000000 /* AS_BUILD */,
+                            0x02000000 | Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                            0, 1, bar.address(), 0, 0L, 0, 0L);
+                }
+            }
+        }
+
+        if (builtCount > 0 || compactedCount > 0) {
+            scheduler.recordBlasBatch(builtCount, compactedCount, totalUploadedBytes);
+        }
+        return builtCount + compactedCount;
+    }
+
+    public synchronized void destroy() {
+        buildQueue.clear();
+        compactionQueue.clear();
+        java.util.Arrays.fill(querySlotInUse, false);
+        if (sharedScratchCarrier != null) {
+            sharedScratchCarrier.close();
+            sharedScratchCarrier = null;
+        }
+        sharedScratchCap = 0L;
+        sharedScratchDeviceAddr = 0L;
+        if (!device.equals(MemorySegment.NULL) && !compactionQueryPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyQueryPool(device, compactionQueryPool, TbbVulkanCallbacks.callbacksSegment());
+            compactionQueryPool = MemorySegment.NULL;
+        }
+        device = MemorySegment.NULL;
+    }
+}

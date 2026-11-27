@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.font;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.gui.Font;
 import net.minecraft.network.chat.FormattedText;
 import net.minecraft.util.FormattedCharSequence;
@@ -8,7 +8,7 @@ import net.minecraft.util.FormattedCharSequence;
 /**
  * <h1>SkiaTextRenderer</h1>
  * High-performance native bridge between Minecraft GUI text calls and
- * JingZero's root Skia Omni Upqualifier typography pipeline.
+ * JingZero's native Skia 2D typography pipeline ({@link Skia2DRenderer}).
  * <p>
  * Decoupled from F3 overlay lifecycle; 100% available and active from early init.
  * Pure Project Panama FFM & GPU Skia vector font engine (ZERO LWJGL, ZERO AWT).
@@ -44,7 +44,7 @@ public final class SkiaTextRenderer {
      */
     public static int drawFormattedString(String text, float x, float y, int color, boolean dropShadow) {
         if (text == null || text.isEmpty()) return 0;
-        return SkiaOmniUpqualifier.getInstance().drawFormattedText(text, x, y, color, dropShadow);
+        return Skia2DRenderer.getInstance().drawFormattedText(text, x, y, color, dropShadow);
     }
 
     /**
@@ -59,7 +59,7 @@ public final class SkiaTextRenderer {
      */
     public static int drawFormattedSequence(FormattedCharSequence sequence, float x, float y, int color, boolean dropShadow) {
         if (sequence == null) return 0;
-        return SkiaOmniUpqualifier.getInstance().drawFormattedSequence(sequence, x, y, color, dropShadow);
+        return Skia2DRenderer.getInstance().drawFormattedSequence(sequence, x, y, color, dropShadow);
     }
 
     /**
@@ -74,13 +74,13 @@ public final class SkiaTextRenderer {
      */
     public static void drawWordWrap(FormattedText text, Font mcFont, float x, float y, float lineWidth, int color) {
         if (text == null || mcFont == null) return;
-        SkiaOmniUpqualifier.getInstance().drawWordWrap(text, mcFont, x, y, lineWidth, color);
+        Skia2DRenderer.getInstance().drawWordWrap(text, mcFont, x, y, lineWidth, color);
     }
 
     /**
      * Measures width of a string in pixels via Skia.
      */
     public static float measureWidth(String text) {
-        return SkiaOmniUpqualifier.getInstance().measureTextWidth(text);
+        return Skia2DRenderer.getInstance().measureTextWidth(text);
     }
 }

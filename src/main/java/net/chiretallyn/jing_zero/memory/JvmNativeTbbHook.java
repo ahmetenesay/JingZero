@@ -23,6 +23,7 @@ import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.lang.invoke.MutableCallSite;
 import java.lang.invoke.VarHandle;
 import java.net.URI;
 import java.nio.ByteBuffer;
@@ -71,6 +72,11 @@ public final class JvmNativeTbbHook {
     private static final String LWJGL_JEMALLOC_ALLOCATOR_INTERNAL_NAME = "org/lwjgl/system/jemalloc/JEmallocAllocator";
     private static final String LWJGL_JEMALLOC_INTERNAL_NAME = "org/lwjgl/system/jemalloc/JEmalloc";
     private static final String LWJGL_JEMALLOC_PACKAGE_PREFIX = "org/lwjgl/system/jemalloc/";
+    private static final String LWJGL_STDLIB_ALLOCATOR_INTERNAL_NAME = "org/lwjgl/system/StdlibAllocator";
+    private static final String LWJGL_LIBC_STDLIB_INTERNAL_NAME = "org/lwjgl/system/libc/LibCStdlib";
+    private static final String LWJGL_RPMALLOC_ALLOCATOR_INTERNAL_NAME = "org/lwjgl/system/rpmalloc/RPmallocAllocator";
+    private static final String LWJGL_RPMALLOC_INTERNAL_NAME = "org/lwjgl/system/rpmalloc/RPmalloc";
+    private static final String LWJGL_RPMALLOC_PACKAGE_PREFIX = "org/lwjgl/system/rpmalloc/";
     private static final String LWJGL_LIB_STB_INTERNAL_NAME = "org/lwjgl/stb/LibSTB";
 
     /**
@@ -725,49 +731,53 @@ public final class JvmNativeTbbHook {
         MethodHandles.Lookup ourLookup = MethodHandles.lookup();
         MethodHandles.Lookup bridgeLookup = MethodHandles.privateLookupIn(bridgeClass, ourLookup);
 
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_ALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onAllocate",
-                        MethodType.methodType(long.class, Object.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_CALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onCalloc",
-                        MethodType.methodType(long.class, Object.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_CALLOC_RAW",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onCallocRaw",
-                        MethodType.methodType(long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_REALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onReallocate",
-                        MethodType.methodType(long.class, Object.class, long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_FREE",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onFree",
-                        MethodType.methodType(void.class, Object.class, long.class)));
-
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_MALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglMalloc",
-                        MethodType.methodType(long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_CALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglCalloc",
-                        MethodType.methodType(long.class, long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_REALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglRealloc",
-                        MethodType.methodType(long.class, long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_FREE",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglFree",
-                        MethodType.methodType(boolean.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_ALIGNED_ALLOC",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglAlignedAlloc",
-                        MethodType.methodType(long.class, long.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_ALIGNED_FREE",
-                ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglAlignedFree",
-                        MethodType.methodType(boolean.class, long.class)));
-        setBridgeHandle(bridgeLookup, bridgeClass, "MH_LWJGL_MSIZE",
-                ourLookup.findStatic(TbbAllocator.class, "msizeRaw",
-                        MethodType.methodType(long.class, long.class)));
+        MutableCallSite[] sites = new MutableCallSite[]{
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_ALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onAllocate",
+                                MethodType.methodType(long.class, Object.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_CALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onCalloc",
+                                MethodType.methodType(long.class, Object.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_CALLOC_RAW",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onCallocRaw",
+                                MethodType.methodType(long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_REALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onReallocate",
+                                MethodType.methodType(long.class, Object.class, long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_FREE",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onFree",
+                                MethodType.methodType(void.class, Object.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_MALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglMalloc",
+                                MethodType.methodType(long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_CALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglCalloc",
+                                MethodType.methodType(long.class, long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_REALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglRealloc",
+                                MethodType.methodType(long.class, long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_FREE",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglFree",
+                                MethodType.methodType(boolean.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_ALIGNED_ALLOC",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglAlignedAlloc",
+                                MethodType.methodType(long.class, long.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_ALIGNED_FREE",
+                        ourLookup.findStatic(JvmNativeTbbHook.class, "onLwjglAlignedFree",
+                                MethodType.methodType(boolean.class, long.class))),
+                setBridgeCallSite(bridgeLookup, bridgeClass, "CS_LWJGL_MSIZE",
+                        ourLookup.findStatic(TbbAllocator.class, "msizeRaw",
+                                MethodType.methodType(long.class, long.class)))
+        };
+        MutableCallSite.syncAll(sites);
     }
 
-    private static void setBridgeHandle(MethodHandles.Lookup bridgeLookup, Class<?> bridgeClass,
-                                        String fieldName, MethodHandle target) throws Throwable {
-        VarHandle vh = bridgeLookup.findStaticVarHandle(bridgeClass, fieldName, MethodHandle.class);
-        vh.setVolatile(target);
+    private static MutableCallSite setBridgeCallSite(MethodHandles.Lookup bridgeLookup, Class<?> bridgeClass,
+                                                     String fieldName, MethodHandle target) throws Throwable {
+        VarHandle vh = bridgeLookup.findStaticVarHandle(bridgeClass, fieldName, MutableCallSite.class);
+        MutableCallSite site = (MutableCallSite) vh.get();
+        site.setTarget(target);
+        return site;
     }
 
     private static void installAllocatorTransformer(Instrumentation inst) {
@@ -781,13 +791,22 @@ public final class JvmNativeTbbHook {
                     if (className.equals(LWJGL_MEMORY_UTIL_INTERNAL_NAME)) {
                         return transformLwjglMemoryUtilBytecode(classfileBuffer);
                     }
-                    if (className.equals(LWJGL_JEMALLOC_ALLOCATOR_INTERNAL_NAME)) {
+                    if (className.equals(LWJGL_JEMALLOC_ALLOCATOR_INTERNAL_NAME)
+                            || className.equals(LWJGL_STDLIB_ALLOCATOR_INTERNAL_NAME)
+                            || className.equals(LWJGL_RPMALLOC_ALLOCATOR_INTERNAL_NAME)) {
                         return transformLwjglJEmallocAllocatorBytecode(classfileBuffer, classBeingRedefined != null);
                     }
                     if (className.equals(LWJGL_JEMALLOC_INTERNAL_NAME)) {
                         return transformLwjglJEmallocBytecode(classfileBuffer, classBeingRedefined != null);
                     }
-                    if (className.startsWith(LWJGL_JEMALLOC_PACKAGE_PREFIX)) {
+                    if (className.equals(LWJGL_LIBC_STDLIB_INTERNAL_NAME)) {
+                        return transformLwjglLibCStdlibBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.equals(LWJGL_RPMALLOC_INTERNAL_NAME)) {
+                        return transformLwjglRPmallocBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.startsWith(LWJGL_JEMALLOC_PACKAGE_PREFIX)
+                            || className.startsWith(LWJGL_RPMALLOC_PACKAGE_PREFIX)) {
                         return transformLwjglGenericJEmallocClassBytecode(classfileBuffer);
                     }
                     if (className.equals(LWJGL_LIB_STB_INTERNAL_NAME)) {
@@ -809,7 +828,10 @@ public final class JvmNativeTbbHook {
             for (Class<?> cls : inst.getAllLoadedClasses()) {
                 String name = cls.getName();
                 if (name.startsWith("org.lwjgl.system.jemalloc.")
-                        || name.equals("org.lwjgl.system.MemoryUtil")) {
+                        || name.startsWith("org.lwjgl.system.rpmalloc.")
+                        || name.equals("org.lwjgl.system.MemoryUtil")
+                        || name.equals("org.lwjgl.system.StdlibAllocator")
+                        || name.equals("org.lwjgl.system.libc.LibCStdlib")) {
                     if (inst.isModifiableClass(cls)) {
                         toRetransform.add(cls);
                     }
@@ -937,6 +959,10 @@ public final class JvmNativeTbbHook {
 
     private static byte[] buildBridgeClassBytes() {
         ClassDesc cdMethodHandle = ClassDesc.of("java.lang.invoke.MethodHandle");
+        ClassDesc cdMutableCallSite = ClassDesc.of("java.lang.invoke.MutableCallSite");
+        ClassDesc cdMethodType = ClassDesc.of("java.lang.invoke.MethodType");
+        ClassDesc cdClassLoader = ClassDesc.of("java.lang.ClassLoader");
+
         MethodTypeDesc mtdObjLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_Object, ConstantDescs.CD_long);
         MethodTypeDesc mtdLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long);
         MethodTypeDesc mtdLongLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long);
@@ -944,20 +970,52 @@ public final class JvmNativeTbbHook {
         MethodTypeDesc mtdObjLongToVoid = MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_Object, ConstantDescs.CD_long);
         MethodTypeDesc mtdLongToBool = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_long);
 
-        int fieldFlags = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_VOLATILE;
+        // static final fields enable HotSpot C2 constant-folding and direct inlining of MutableCallSite dynamicInvokers
+        int finalStaticFlags = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL;
         int methodFlags = ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC;
+
+        String[][] slotSpecs = {
+                {"ALLOC", "(Ljava/lang/Object;J)J"},
+                {"CALLOC", "(Ljava/lang/Object;J)J"},
+                {"CALLOC_RAW", "(J)J"},
+                {"REALLOC", "(Ljava/lang/Object;JJ)J"},
+                {"FREE", "(Ljava/lang/Object;J)V"},
+                {"LWJGL_MALLOC", "(J)J"},
+                {"LWJGL_CALLOC", "(JJ)J"},
+                {"LWJGL_REALLOC", "(JJ)J"},
+                {"LWJGL_FREE", "(J)Z"},
+                {"LWJGL_ALIGNED_ALLOC", "(JJ)J"},
+                {"LWJGL_ALIGNED_FREE", "(J)Z"},
+                {"LWJGL_MSIZE", "(J)J"}
+        };
 
         return ClassFile.of().build(CD_BRIDGE, clb -> {
             clb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_SUPER);
 
-            for (String field : new String[]{
-                    "MH_ALLOC", "MH_CALLOC", "MH_CALLOC_RAW", "MH_REALLOC", "MH_FREE",
-                    "MH_LWJGL_MALLOC", "MH_LWJGL_CALLOC", "MH_LWJGL_REALLOC",
-                    "MH_LWJGL_FREE", "MH_LWJGL_ALIGNED_ALLOC", "MH_LWJGL_ALIGNED_FREE",
-                    "MH_LWJGL_MSIZE"
-            }) {
-                clb.withField(field, cdMethodHandle, fieldFlags);
+            for (String[] spec : slotSpecs) {
+                clb.withField("CS_" + spec[0], cdMutableCallSite, finalStaticFlags);
+                clb.withField("MH_" + spec[0], cdMethodHandle, finalStaticFlags);
             }
+
+            // Initialize static final MutableCallSites and their constant-foldable dynamicInvokers in <clinit>
+            clb.withMethodBody("<clinit>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_STATIC, cob -> {
+                MethodTypeDesc mtdFromDesc = MethodTypeDesc.of(cdMethodType, ConstantDescs.CD_String, cdClassLoader);
+                MethodTypeDesc mtdSiteInit = MethodTypeDesc.of(ConstantDescs.CD_void, cdMethodType);
+                MethodTypeDesc mtdDynInv = MethodTypeDesc.of(cdMethodHandle);
+                for (String[] spec : slotSpecs) {
+                    cob.new_(cdMutableCallSite);
+                    cob.dup();
+                    cob.ldc(spec[1]);
+                    cob.aconst_null();
+                    cob.invokestatic(cdMethodType, "fromMethodDescriptorString", mtdFromDesc);
+                    cob.invokespecial(cdMutableCallSite, "<init>", mtdSiteInit);
+                    cob.dup();
+                    cob.putstatic(CD_BRIDGE, "CS_" + spec[0], cdMutableCallSite);
+                    cob.invokevirtual(cdMutableCallSite, "dynamicInvoker", mtdDynInv);
+                    cob.putstatic(CD_BRIDGE, "MH_" + spec[0], cdMethodHandle);
+                }
+                cob.return_();
+            });
 
             clb.withMethodBody("allocate", mtdObjLongToLong, methodFlags, cob -> {
                 cob.getstatic(CD_BRIDGE, "MH_ALLOC", cdMethodHandle);
@@ -1598,6 +1656,218 @@ public final class JvmNativeTbbHook {
                 codeTransform
         );
 
+        return cf.transformClass(model, classTransform);
+    }
+
+    /**
+     * Transforms {@code org/lwjgl/system/libc/LibCStdlib} so direct libc malloc/calloc/realloc/free/aligned_alloc
+     * calls bypass OS libc heap and route directly to Intel oneTBB {@code tbbmalloc}.
+     */
+    private static byte[] transformLwjglLibCStdlibBytecode(byte[] originalBytes, boolean alreadyLoaded) {
+        ClassFile cf = ClassFile.of();
+        ClassModel model = cf.parse(originalBytes);
+
+        MethodTypeDesc mtdLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongToBool = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_long);
+
+        ClassTransform classTransform = (classBuilder, classElement) -> {
+            if (classElement instanceof java.lang.classfile.MethodModel mm) {
+                String mName = mm.methodName().stringValue();
+                String mDesc = mm.methodType().stringValue();
+                int cleanFlags = mm.flags().flagsMask() & ~ClassFile.ACC_NATIVE;
+                switch (mName) {
+                    case "nmalloc" -> {
+                        if (mDesc.equals("(J)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "ncalloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "nrealloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "naligned_alloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "nfree", "naligned_free" -> {
+                        if (mDesc.equals("(J)V")) {
+                            String bridgeMethod = mName.equals("nfree") ? "lwjglFree" : "lwjglAlignedFree";
+                            if (!alreadyLoaded && (mm.flags().flagsMask() & ClassFile.ACC_NATIVE) == 0) {
+                                classBuilder.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                                    private boolean injected = false;
+
+                                    @Override
+                                    public void accept(java.lang.classfile.CodeBuilder cob, java.lang.classfile.CodeElement coe) {
+                                        if (!injected) {
+                                            injected = true;
+                                            Label fallback = cob.newLabel();
+                                            cob.lload(0);
+                                            cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
+                                            cob.ifeq(fallback);
+                                            cob.return_();
+                                            cob.labelBinding(fallback);
+                                        }
+                                        cob.with(coe);
+                                    }
+                                }));
+                                return;
+                            } else if ((mm.flags().flagsMask() & ClassFile.ACC_NATIVE) != 0) {
+                                classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                    cob.lload(0);
+                                    cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
+                                    cob.pop();
+                                    cob.return_();
+                                });
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            classBuilder.with(classElement);
+        };
+        return cf.transformClass(model, classTransform);
+    }
+
+    /**
+     * Transforms {@code org/lwjgl/system/rpmalloc/RPmalloc} so all rpmalloc calls route directly to {@code tbbmalloc}.
+     */
+    private static byte[] transformLwjglRPmallocBytecode(byte[] originalBytes, boolean alreadyLoaded) {
+        ClassFile cf = ClassFile.of();
+        ClassModel model = cf.parse(originalBytes);
+
+        MethodTypeDesc mtdLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongToBool = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_long);
+
+        ClassTransform classTransform = (classBuilder, classElement) -> {
+            if (classElement instanceof java.lang.classfile.MethodModel mm) {
+                String mName = mm.methodName().stringValue();
+                int flags = mm.flags().flagsMask();
+                if (mName.equals("<clinit>") && !alreadyLoaded) {
+                    classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), flags, cob -> cob.return_());
+                    return;
+                }
+                int cleanFlags = flags & ~ClassFile.ACC_NATIVE;
+                switch (mName) {
+                    case "nrpmalloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    case "nrpcalloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    case "nrprealloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    case "nrpaligned_alloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    case "nrpfree" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglFree", mtdLongToBool);
+                            cob.pop();
+                            cob.return_();
+                        });
+                        return;
+                    }
+                    case "nrpmalloc_usable_size" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglMsize", mtdLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    default -> {
+                        if ((flags & ClassFile.ACC_NATIVE) != 0) {
+                            String retType = mm.methodTypeSymbol().returnType().descriptorString();
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                switch (retType) {
+                                    case "V" -> cob.return_();
+                                    case "J" -> {
+                                        cob.lconst_0();
+                                        cob.lreturn();
+                                    }
+                                    case "I", "Z", "B", "C", "S" -> {
+                                        cob.iconst_0();
+                                        cob.ireturn();
+                                    }
+                                    case "F" -> {
+                                        cob.fconst_0();
+                                        cob.freturn();
+                                    }
+                                    case "D" -> {
+                                        cob.dconst_0();
+                                        cob.dreturn();
+                                    }
+                                    default -> {
+                                        cob.aconst_null();
+                                        cob.areturn();
+                                    }
+                                }
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+            classBuilder.with(classElement);
+        };
         return cf.transformClass(model, classTransform);
     }
 

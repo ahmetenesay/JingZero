@@ -9,12 +9,14 @@ import java.lang.foreign.MemorySegment;
 /**
  * Bare-Metal texture backed by a Skia off-heap native raster buffer.
  * Pure Project Panama FFM implementation (ZERO LWJGL, ZERO Blaze3D, ZERO OpenGL).
- * Communicates directly with native Vulkan 2D DMA pipeline.
+ * Allocates an exact-size Vulkan Skia texture ID directly from {@link VulkanTextureManager}
+ * and uploads via the zero-stall batched DMA staging ring.
  */
 public class SkiaTexture extends AbstractTexture {
 
     private final int width;
     private final int height;
+    private volatile int vulkanTextureId = -1;
     private volatile boolean initialized = false;
 
     public SkiaTexture(int width, int height) {
@@ -30,13 +32,20 @@ public class SkiaTexture extends AbstractTexture {
         return height;
     }
 
+    public int getVulkanTextureId() {
+        if (vulkanTextureId <= 0) {
+            vulkanTextureId = VulkanTextureManager.getInstance().allocateSkiaImageTextureId();
+        }
+        return vulkanTextureId;
+    }
+
     @Override
     public void load(ResourceManager resourceManager) {
         // Procedural runtime texture backed by Bare-Metal Vulkan 1.4 & Panama FFM
     }
 
     /**
-     * Uploads the native off-heap Skia raster buffer directly to the Vulkan 2D staging pipeline.
+     * Uploads the native off-heap Skia raster buffer directly to the batched Vulkan 2D DMA pipeline.
      */
     public void updateAndUpload(MemorySegment pixelBuffer) {
         if (pixelBuffer == null || pixelBuffer.equals(MemorySegment.NULL) || width <= 0 || height <= 0) {
@@ -48,7 +57,7 @@ public class SkiaTexture extends AbstractTexture {
             if (!vkTex.isInitialized()) {
                 return;
             }
-            int texId = this.getId();
+            int texId = getVulkanTextureId();
             if (texId <= 0) {
                 return;
             }
@@ -67,6 +76,10 @@ public class SkiaTexture extends AbstractTexture {
     @Override
     public void close() {
         this.initialized = false;
+        if (this.vulkanTextureId > 0) {
+            VulkanTextureManager.getInstance().deleteTexture(this.vulkanTextureId);
+            this.vulkanTextureId = -1;
+        }
         if (this.id != -1) {
             VulkanTextureManager.getInstance().deleteTexture(this.id);
         }

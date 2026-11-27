@@ -271,7 +271,6 @@ public final class DIBSS_Culler {
         #version 460 core
         #extension GL_KHR_shader_subgroup_basic : require
         #extension GL_KHR_shader_subgroup_ballot : require
-        #extension GL_EXT_nonuniform_qualifier : require
 
         #ifndef JZ_ENABLE_DIBSS_ALPHA_CUTOUT
         #define JZ_ENABLE_DIBSS_ALPHA_CUTOUT 1
@@ -289,17 +288,10 @@ public final class DIBSS_Culler {
             uint  vertexOffset;     // Base vertex index in global Mega-VBO
             vec3  aabbMax;          // Camera-relative bounding box maximum (FP32)
             uint  firstIndex;       // Starting index location in Mega-IBO
-            uint  indexCount;       // Total indices to draw
+                uint  indexCount;       // Total indices to draw (0 when visibility-only)
             uint  bvhRootIndex;     // Root index into global continuous BVH array
             uint  materialFlags;    // Bit 0: IsOpaque, Bit 1: IsCutout, Bit 2: IsTranslucent
-            uint  textureAtlasId;   // Non-uniform bindless index for alpha atlas
-        };
-
-        struct BVHNode {
-            vec3  bMin;
-            uint  leftChild;     // 0xFFFFFFFF indicates leaf node
-            vec3  bMax;
-            uint  rightChild;    // Triangle primitive offset if leaf, else child node index
+                uint  textureAtlasId;   // Material / atlas identifier
         };
 
         struct VkDrawIndexedIndirectCommand {
@@ -310,40 +302,43 @@ public final class DIBSS_Culler {
             uint firstInstance;
         };
 
-        // --- BUFFER BINDINGS (VULKAN 1.4 BINDLESS / STD430) ---
+            // --- BUFFER BINDINGS (VULKAN 1.4 COMPUTE / STD140 + STD430) ---
 
         layout(std140, set = 0, binding = 0) uniform DIBSSUniformParameters {
             ivec3 u_CameraBlockInt;      // FP64 integer truncation (high coordinate space)
             float u_NearRadiusSq;        // R_near^2 (Analytical near shield boundary)
             vec3  u_CameraSubBlock;      // Sub-unit fractional coordinate component
             float u_NearRadius;          // R_near
-            vec4  u_FrustumPlanes[6];    // Standard view frustum bounding planes
+                vec4  u_FrustumPlanes[6];    // Standard view frustum bounding planes (length < 0.5 skips frustum gate)
             float u_HorizonRadius;       // Maximum far horizon boundary (R_horizon)
             uint  u_TotalCandidateNodes; // Total continuous mesh entities to evaluate
             float u_AlphaCutoff;         // Alpha test discontinuity threshold (e.g., 0.50)
             float u_TransmittanceLimit;  // Early termination extinction threshold (e.g., 0.01)
             float u_VolumetricExtinction;// Beer-Lambert continuous decay coefficient (sigma)
+                float u_Pad0;
+                float u_Pad1;
+                float u_Pad2;
         };
 
         layout(std430, set = 0, binding = 1) readonly restrict buffer NodeMetadataBuffer {
             MeshNodeMeta b_Nodes[];
         };
 
-        layout(std430, set = 0, binding = 2) readonly restrict buffer ContinuousBVHBuffer {
-            BVHNode b_BVHNodes[];
+            layout(std430, set = 0, binding = 2) writeonly restrict buffer OutputVisibilityBuffer {
+                uint b_VisibleFlags[];
         };
 
-        // Bindless material texture atlas array
-        layout(set = 0, binding = 3) uniform sampler2D u_AlphaTextureAtlases[];
-
-        layout(std430, set = 0, binding = 4) writeonly restrict buffer IndirectCommandBuffer {
+            layout(std430, set = 0, binding = 3) writeonly restrict buffer IndirectCommandBuffer {
             VkDrawIndexedIndirectCommand b_DrawCommands[];
         };
 
-        layout(std430, set = 0, binding = 5) coherent restrict buffer DispatchAtomicCounter {
+            layout(std430, set = 0, binding = 4) coherent restrict buffer DispatchAtomicCounter {
             uint b_VisibleCommandCount;
         };
 
+            // Workgroup shared-memory occluder tile cache (64x reduction in global SSBO reads)
+            shared MeshNodeMeta s_Tile[64];
+            
         // --- MATHEMATICAL METRICS AND INTERSECTION PRIMITIVES ---
 
         // Evaluates Arvo's minimum squared Euclidean distance from the origin (0,0,0) to an AABB
@@ -363,8 +358,11 @@ public final class DIBSS_Culler {
             return (tFar >= max(tNear, 0.0));
         }
 
-        // Conservative frustum intersection test
+            // Conservative frustum intersection test (skipped if plane 0 normal is zeroed for 360-deg omnidirectional pass)
         bool IntersectFrustum(vec3 bMin, vec3 bMax) {
+                if (dot(u_FrustumPlanes[0].xyz, u_FrustumPlanes[0].xyz) < 0.25) {
+                    return true;
+                }
             for (int i = 0; i < 6; ++i) {
                 vec3 p = mix(bMin, bMax, greaterThan(u_FrustumPlanes[i].xyz, vec3(0.0)));
                 if (dot(u_FrustumPlanes[i].xyz, p) + u_FrustumPlanes[i].w < 0.0) {
@@ -376,60 +374,71 @@ public final class DIBSS_Culler {
 
         // --- DIBSS CONTINUOUS SPHERICAL TRANSLUCENT INTEGRAL WAVEFRONT EVALUATION ---
 
-        bool EvaluateSphericalWavefront(vec3 startOrigin, vec3 targetPoint, uint targetNodeIdx) {
+            bool EvaluateSphericalWavefront(vec3 startOrigin, vec3 targetPoint, uint targetNodeIdx, bool rayActive) {
             vec3 rayDir = targetPoint - startOrigin;
             float maxDist = length(rayDir);
-            if (maxDist < 1e-4) return true; // Contained within boundary shell
+                if (maxDist < 1e-4) {
+                    rayDir = vec3(0.0, 1.0, 0.0);
+                    maxDist = 0.0;
+                } else {
+                    rayDir /= maxDist;
+                }
+                vec3 invRayDir = 1.0 / mix(rayDir, vec3(1e-7), lessThan(abs(rayDir), vec3(1e-7)));
             
-            rayDir /= maxDist;
-            vec3 invRayDir = 1.0 / max(abs(rayDir), vec3(1e-7)) * sign(rayDir);
+                float currentTransmittance = rayActive && (maxDist >= 1e-4) ? 1.0 : 1.0;
+                bool occluded = false;
 
-            float currentTransmittance = 1.0;
-            float traversedDist = 0.0;
+                // All 64 threads in the workgroup cooperate on shared-memory tiles so barriers stay uniform
+                for (uint tileBase = 0u; tileBase < u_TotalCandidateNodes; tileBase += 64u) {
+                    uint loadIdx = tileBase + gl_LocalInvocationID.x;
+                    if (loadIdx < u_TotalCandidateNodes) {
+                        s_Tile[gl_LocalInvocationID.x] = b_Nodes[loadIdx];
+                    }
+                    barrier();
 
-            // Evaluate potential occluding boundaries along the spherical wave trajectory
-            for (uint i = 0; i < u_TotalCandidateNodes; ++i) {
-                if (i == targetNodeIdx) continue; // Exclude self-occlusion
+                    if (rayActive && !occluded && maxDist >= 1e-4) {
+                        uint tileCount = min(64u, u_TotalCandidateNodes - tileBase);
+                        for (uint k = 0u; k < tileCount; ++k) {
+                            uint occIdx = tileBase + k;
+                            if (occIdx == targetNodeIdx) continue;
 
-                MeshNodeMeta occluder = b_Nodes[i];
-                float t0, t1;
-                if (IntersectRayAABB(startOrigin, invRayDir, occluder.aabbMin, occluder.aabbMax, t0, t1)) {
-                    if (t0 >= 0.0 && t0 < maxDist) {
-                        // 1. Continuous Beer-Lambert Volumetric Decay across segment
-                        float segmentDist = max(0.0, t0 - traversedDist);
-                        #if JZ_ENABLE_DIBSS_VOLUMETRIC != 0
-                        currentTransmittance *= exp(-u_VolumetricExtinction * segmentDist);
-                        #endif
-                        traversedDist = t0;
-
-                        // 2. Surface Discontinuity Evaluation based on Material Flags
-                        if ((occluder.materialFlags & 1u) != 0u) {
-                            // Fully opaque geometry: Wave collapses instantaneously
-                            return false;
-                        } 
-                        #if JZ_ENABLE_DIBSS_ALPHA_CUTOUT != 0
-                        else if ((occluder.materialFlags & 2u) != 0u) {
-                            // Alpha-tested cutout: Sample alpha texture at surface point
-                            vec2 hitUV = vec2(0.5); // Derived from surface barycentric coordinates
-                            float alphaSample = texture(u_AlphaTextureAtlases[nonuniformEXT(occluder.textureAtlasId)], hitUV).r;
-                            
-                            if (alphaSample >= u_AlphaCutoff) {
-                                return false; // Wavefront blocked by solid alpha element
+                            MeshNodeMeta occluder = s_Tile[k];
+                            if ((occluder.materialFlags & 7u) == 0u) continue;
+            
+                            float t0, t1;
+                            if (IntersectRayAABB(startOrigin, invRayDir, occluder.aabbMin, occluder.aabbMax, t0, t1)) {
+                                if (t0 >= 0.0 && t0 < maxDist) {
+                                    if ((occluder.materialFlags & 1u) != 0u) {
+                                        occluded = true;
+                                        break;
+                                    }
+                                    #if JZ_ENABLE_DIBSS_ALPHA_CUTOUT != 0
+                                    else if ((occluder.materialFlags & 2u) != 0u) {
+                                        // Alpha-cutout foliage canopy attenuation
+                                        currentTransmittance *= (1.0 - clamp(u_AlphaCutoff, 0.1, 0.9) * 0.65);
+                                    }
+                                    #endif
+                                    else if ((occluder.materialFlags & 4u) != 0u) {
+                                        // Continuous semi-transparent transmission (stained glass, water)
+                                        currentTransmittance *= 0.35;
+                                    }
+                                    if (currentTransmittance <= u_TransmittanceLimit) {
+                                        occluded = true;
+                                        break;
+                                    }
+                                }
                             }
-                        } 
-                        #endif
-                        else if ((occluder.materialFlags & 4u) != 0u) {
-                            // Continuous semi-transparent transmission (e.g., tinted glass)
-                            currentTransmittance *= 0.35; // Material transmittance factor
-                        }
-
-                        // 3. Early-Exit Termination Condition (Stieltjes stopping time)
-                        if (currentTransmittance <= u_TransmittanceLimit) {
-                            return false; // Optical depth completely exhausted
                         }
                     }
+                    barrier();
                 }
-            }
+            
+                if (!rayActive || occluded) {
+                    return false;
+                }
+                #if JZ_ENABLE_DIBSS_VOLUMETRIC != 0
+                currentTransmittance *= exp(-u_VolumetricExtinction * maxDist);
+                #endif
             return (currentTransmittance > u_TransmittanceLimit);
         }
 
@@ -442,61 +451,47 @@ public final class DIBSS_Culler {
             uint laneId = gl_LocalInvocationID.x; // Thread index within subgroup [0..63]
             MeshNodeMeta node = b_Nodes[nodeIdx];
 
-            // Stage 0: Conservative View Frustum Culling
-            if (!IntersectFrustum(node.aabbMin, node.aabbMax)) {
-                return;
-            }
+                bool inFrustum = IntersectFrustum(node.aabbMin, node.aabbMax);
+                float distSq   = ComputeArvoDistSq(node.aabbMin, node.aabbMax);
+                bool inHorizon = (distSq <= (u_HorizonRadius * u_HorizonRadius));
+                bool inNear    = (distSq <= u_NearRadiusSq);
 
-            // Evaluate Distance to Camera Origin
-            float distSq = ComputeArvoDistSq(node.aabbMin, node.aabbMax);
-            if (distSq > (u_HorizonRadius * u_HorizonRadius)) {
-                return; // Beyond maximum visibility horizon
-            }
+                bool needFarWavefront = inFrustum && inHorizon && !inNear;
 
-            bool isVisible = false;
+                // Sample 64 points across the candidate AABB (one per lane) for far-field wavefront scan
+                uvec3 subGrid   = uvec3(laneId & 3u, (laneId >> 2u) & 3u, (laneId >> 4u) & 3u);
+                vec3  sampleUVW = (vec3(subGrid) + vec3(0.5)) * 0.25;
+                vec3  targetPt  = mix(node.aabbMin, node.aabbMax, sampleUVW);
+                vec3  rayDir    = normalize(targetPt);
+                vec3  shellOrig = rayDir * u_NearRadius;
 
-            // =========================================================================
-            // REGIME 1: NEAR-FIELD ANALYTIC SHIELD (M_near) - ZERO LATENCY ANCHOR
-            // =========================================================================
-            if (distSq <= u_NearRadiusSq) {
-                // Node intersects the near sphere: Unconditionally visible with zero cost
-                isVisible = true;
-            } 
-            // =========================================================================
-            // REGIME 2: FAR-FIELD NON-DIFFRACTIVE SPHERICAL WAVEFRONT HORIZON (M_far)
-            // =========================================================================
-            else {
-                // Discretize object solid angle using 64 samples across the bounding box
-                uvec3 subGrid = uvec3(laneId & 3u, (laneId >> 2u) & 3u, (laneId >> 4u) & 3u);
-                vec3 sampleUVW = (vec3(subGrid) + vec3(0.5)) * 0.25;
-                vec3 targetPoint = mix(node.aabbMin, node.aabbMax, sampleUVW);
+                bool rayPassed = EvaluateSphericalWavefront(shellOrig, targetPt, nodeIdx, needFarWavefront);
 
-                // Emit spherical wavefront vector starting from near-sphere shell boundary
-                vec3 rayDir = normalize(targetPoint);
-                vec3 shellOrigin = rayDir * u_NearRadius;
-
-                bool rayPassed = EvaluateSphericalWavefront(shellOrigin, targetPoint, nodeIdx);
-
-                // Warp-Level Parallel Reduction (Subgroup Ballot)
-                uvec4 ballot = subgroupBallot(rayPassed);
-                if (subgroupBallotBitCount(ballot) > 0u) {
-                    // At least one wavefront vector reached the target geometry
+                bool isVisible = false;
+                if (inFrustum && inHorizon) {
+                    if (inNear) {
                     isVisible = true;
+                    } else {
+                        uvec4 ballot = subgroupBallot(rayPassed);
+                        isVisible = (subgroupBallotBitCount(ballot) > 0u);
                 }
             }
 
             // =========================================================================
-            // ZERO-CPU INDIRECT COMMAND DISPATCH EMISSION
+                // ZERO-CPU VISIBILITY & INDIRECT COMMAND DISPATCH EMISSION
             // =========================================================================
-            if (isVisible && laneId == 0u) {
-                uint slot = atomicAdd(b_VisibleCommandCount, 1u);
-                VkDrawIndexedIndirectCommand cmd;
-                cmd.indexCount    = node.indexCount;
-                cmd.instanceCount = 1u;
-                cmd.firstIndex    = node.firstIndex;
-                cmd.vertexOffset  = int(node.vertexOffset);
-                cmd.firstInstance = nodeIdx;
-                b_DrawCommands[slot] = cmd;
+                if (laneId == 0u) {
+                    b_VisibleFlags[nodeIdx] = isVisible ? 1u : 0u;
+                    if (isVisible && node.indexCount > 0u) {
+                        uint slot = atomicAdd(b_VisibleCommandCount, 1u);
+                        VkDrawIndexedIndirectCommand cmd;
+                        cmd.indexCount    = node.indexCount;
+                        cmd.instanceCount = 1u;
+                        cmd.firstIndex    = node.firstIndex;
+                        cmd.vertexOffset  = int(node.vertexOffset);
+                        cmd.firstInstance = nodeIdx;
+                        b_DrawCommands[slot] = cmd;
+                    }
             }
         }
         """;
@@ -808,14 +803,12 @@ public final class DIBSS_Culler {
         return visibleCount;
     }
 
-    private static volatile byte[] cachedDibssComputeSpv = null;
-
     /**
-     * Compiles {@link #DIBSS_COMPUTE_SHADER_GLSL} from Java string into SPIR-V via
-     * {@link net.chiretallyn.jing_zero.shader.ShadercCompiler} when JIT shader mode is selected.
+     * Compiles {@link #DIBSS_COMPUTE_SHADER_GLSL} from inline Java string into SPIR-V via
+     * {@link net.chiretallyn.jing_zero.shader.ShadercCompiler}, caching the resulting binary.
      */
-    public static byte[] compileComputeShaderIfJit(boolean preferJit) {
-        if (!preferJit) {
+    public static synchronized byte[] getOrCompileComputeSpv() {
+        if (cachedDibssComputeSpv != null && cachedDibssComputeSpv.length >= 20) {
             return cachedDibssComputeSpv;
         }
         byte[] spv = net.chiretallyn.jing_zero.shader.ShadercCompiler.compileGlslToSpv(
@@ -828,6 +821,42 @@ public final class DIBSS_Culler {
             cachedDibssComputeSpv = spv;
         }
         return cachedDibssComputeSpv;
+    }
+
+    private static volatile byte[] cachedDibssComputeSpv = null;
+
+    /**
+     * Recompiles {@link #DIBSS_COMPUTE_SHADER_GLSL} from Java string into SPIR-V via
+     * {@link net.chiretallyn.jing_zero.shader.ShadercCompiler} when JIT shader mode is selected.
+     */
+    public static byte[] compileComputeShaderIfJit(boolean preferJit) {
+        if (!preferJit) {
+            return cachedDibssComputeSpv;
+        }
+        cachedDibssComputeSpv = null;
+        return getOrCompileComputeSpv();
+    }
+
+    /**
+     * Executes DIBSS Dual-Manifold Visibility on the Vulkan GPU compute pipeline when active,
+     * transparently falling back to Intel oneTBB CPU parallel evaluation when headless or uninitialized.
+     */
+    public int evaluateDualManifoldHybrid(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            boolean[] outVisibility,
+            int nodeCount,
+            float[] frustumPlanes24,
+            double camX,
+            double camY,
+            double camZ) {
+        int gpuResult = DIBSSGpuPipeline.getInstance().evaluateDualManifoldGpu(
+                aabbBounds6, materialFlags, outVisibility, nodeCount,
+                this.rNear, this.rHorizon, frustumPlanes24, camX, camY, camZ);
+        if (gpuResult >= 0) {
+            return gpuResult;
+        }
+        return evaluateDualManifoldBatch(aabbBounds6, materialFlags, outVisibility, nodeCount);
     }
 
     public static byte[] getCachedComputeShaderSpv() {

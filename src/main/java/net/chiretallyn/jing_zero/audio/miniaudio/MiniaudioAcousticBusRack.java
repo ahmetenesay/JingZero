@@ -62,7 +62,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     public MiniaudioAcousticBusRack(MemorySegment nodeGraph, MemorySegment endpoint, int channels, int sampleRate) {
         this.channels = Math.max(1, channels);
         this.sampleRate = Math.max(8000, sampleRate);
-        this.arena = Arena.ofShared();
+        this.arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
 
         try {
             // 0. Build THX-style 80 Hz 4th-order LFE crossover guard for 5.1 (Z906) / 7.1 systems

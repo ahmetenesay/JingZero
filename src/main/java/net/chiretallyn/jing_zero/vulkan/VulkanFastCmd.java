@@ -7,15 +7,22 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MutableCallSite;
 
 /**
  * Bare-Metal Panama FFM Critical Fast-Path for Vulkan Command Buffer Recording,
- * Non-Blocking Queries, Mapping, and Hardware Ray Tracing Dispatch.
+ * Non-Blocking Queries, Descriptor Updates, Transfers, and Hardware Ray Tracing Dispatch.
  * <p>
- * Binds leaf / non-blocking native Vulkan entry points with {@link Linker.Option#critical(false)}
- * and primitive {@code long} pointers (Score >= 4/10 on JingZero FFM Safety Matrix).
- * Strictly excludes allocation/destruction callbacks ({@code vkCreate*}, {@code vkDestroy*},
- * {@code vkAllocateMemory}) and blocking synchronization ({@code vkWaitForFences}, {@code vkQueueSubmit}).
+ * <h3>C2 Optimization Architecture:</h3>
+ * <ul>
+ *   <li>Every device-level Vulkan downcall uses {@link Linker.Option#critical(false)} + primitive {@code long} pointers
+ *       (Score &ge; 4/10 on JingZero FFM Safety Matrix: zero JVM upcalls, zero safepoint polls, zero {@link MemorySegment} boxes).</li>
+ *   <li>Uses {@code static final MutableCallSite} + {@code static final MethodHandle} ({@code dynamicInvoker()})
+ *       synchronized via {@link MutableCallSite#syncAll} when {@link #bindDeviceProcs} promotes loader trampolines
+ *       directly to the GPU ICD driver addresses. HotSpot C2 fully constant-folds and inlines every call site!</li>
+ *   <li>Strictly excludes allocation/destruction callbacks ({@code vkCreate*}, {@code vkDestroy*},
+ *       {@code vkAllocateMemory}) and blocking synchronization ({@code vkWaitForFences}, {@code vkQueueSubmit}).</li>
+ * </ul>
  */
 public final class VulkanFastCmd {
 
@@ -37,6 +44,8 @@ public final class VulkanFastCmd {
     private static final FunctionDescriptor DESC_END_CMD = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_RESET_CMD = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
     private static final FunctionDescriptor DESC_RESET_FENCES = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_GET_FENCE_STATUS = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_GET_SEMAPHORE_COUNTER = FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_GET_QUERY_POOL_RESULTS = FunctionDescriptor.of(ValueLayout.JAVA_INT,
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
@@ -45,6 +54,10 @@ public final class VulkanFastCmd {
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_UNMAP_MEMORY = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_UPDATE_DESCRIPTOR_SETS = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
+
     private static final FunctionDescriptor DESC_CMD_BEGIN_RENDER_PASS = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
     private static final FunctionDescriptor DESC_CMD_END_RENDER_PASS = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_BIND_PIPELINE = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
@@ -59,9 +72,18 @@ public final class VulkanFastCmd {
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_BIND_INDEX_BUFFER = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DRAW = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
     private static final FunctionDescriptor DESC_CMD_DRAW_INDEXED = FunctionDescriptor.ofVoid(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DRAW_INDIRECT = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DRAW_INDEXED_INDIRECT = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
     private static final FunctionDescriptor DESC_CMD_SET_VIEWPORT = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_SET_SCISSOR = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_CLEAR_ATTACHMENTS = FunctionDescriptor.ofVoid(
@@ -73,24 +95,41 @@ public final class VulkanFastCmd {
     private static final FunctionDescriptor DESC_CMD_COPY_IMAGE = FunctionDescriptor.ofVoid(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_COPY_BUFFER_TO_IMAGE = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_BLIT_IMAGE = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_FILL_BUFFER = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_UPDATE_BUFFER = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_PIPELINE_BARRIER = FunctionDescriptor.ofVoid(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
             ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_DISPATCH = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DISPATCH_INDIRECT = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_CMD_RESET_QUERY_POOL = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
     private static final FunctionDescriptor DESC_CMD_WRITE_TIMESTAMP = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
 
-    // Loader defaults (overridden directly by vkGetDeviceProcAddr ICD dispatch on device creation)
+    // Loader defaults (promoted to direct GPU ICD driver pointers via MutableCallSite on device init)
     private static final MethodHandle LOADER_BEGIN_CMD = bindCritical(Vulkan.vkBeginCommandBuffer$address(), DESC_BEGIN_CMD);
     private static final MethodHandle LOADER_END_CMD = bindCritical(Vulkan.vkEndCommandBuffer$address(), DESC_END_CMD);
     private static final MethodHandle LOADER_RESET_CMD = bindCritical(Vulkan.vkResetCommandBuffer$address(), DESC_RESET_CMD);
     private static final MethodHandle LOADER_RESET_FENCES = bindCritical(Vulkan.vkResetFences$address(), DESC_RESET_FENCES);
+    private static final MethodHandle LOADER_GET_FENCE_STATUS = bindCritical(Vulkan.vkGetFenceStatus$address(), DESC_GET_FENCE_STATUS);
+    private static final MethodHandle LOADER_GET_SEMAPHORE_COUNTER = bindCritical(Vulkan.vkGetSemaphoreCounterValue$address(), DESC_GET_SEMAPHORE_COUNTER);
     private static final MethodHandle LOADER_GET_QUERY_POOL_RESULTS = bindCritical(Vulkan.vkGetQueryPoolResults$address(), DESC_GET_QUERY_POOL_RESULTS);
     private static final MethodHandle LOADER_GET_BUFFER_DEVICE_ADDRESS = bindCritical(Vulkan.vkGetBufferDeviceAddress$address(), DESC_GET_BUFFER_DEVICE_ADDRESS);
     private static final MethodHandle LOADER_MAP_MEMORY = bindCritical(Vulkan.vkMapMemory$address(), DESC_MAP_MEMORY);
     private static final MethodHandle LOADER_UNMAP_MEMORY = bindCritical(Vulkan.vkUnmapMemory$address(), DESC_UNMAP_MEMORY);
+    private static final MethodHandle LOADER_UPDATE_DESCRIPTOR_SETS = bindCritical(Vulkan.vkUpdateDescriptorSets$address(), DESC_UPDATE_DESCRIPTOR_SETS);
     private static final MethodHandle LOADER_CMD_BEGIN_RENDER_PASS = bindCritical(Vulkan.vkCmdBeginRenderPass$address(), DESC_CMD_BEGIN_RENDER_PASS);
     private static final MethodHandle LOADER_CMD_END_RENDER_PASS = bindCritical(Vulkan.vkCmdEndRenderPass$address(), DESC_CMD_END_RENDER_PASS);
     private static final MethodHandle LOADER_CMD_BIND_PIPELINE = bindCritical(Vulkan.vkCmdBindPipeline$address(), DESC_CMD_BIND_PIPELINE);
@@ -98,46 +137,118 @@ public final class VulkanFastCmd {
     private static final MethodHandle LOADER_CMD_PUSH_CONSTANTS = bindCritical(Vulkan.vkCmdPushConstants$address(), DESC_CMD_PUSH_CONSTANTS);
     private static final MethodHandle LOADER_CMD_BIND_VERTEX_BUFFERS = bindCritical(Vulkan.vkCmdBindVertexBuffers$address(), DESC_CMD_BIND_VERTEX_BUFFERS);
     private static final MethodHandle LOADER_CMD_BIND_INDEX_BUFFER = bindCritical(Vulkan.vkCmdBindIndexBuffer$address(), DESC_CMD_BIND_INDEX_BUFFER);
+    private static final MethodHandle LOADER_CMD_DRAW = bindCritical(Vulkan.vkCmdDraw$address(), DESC_CMD_DRAW);
     private static final MethodHandle LOADER_CMD_DRAW_INDEXED = bindCritical(Vulkan.vkCmdDrawIndexed$address(), DESC_CMD_DRAW_INDEXED);
+    private static final MethodHandle LOADER_CMD_DRAW_INDIRECT = bindCritical(Vulkan.vkCmdDrawIndirect$address(), DESC_CMD_DRAW_INDIRECT);
+    private static final MethodHandle LOADER_CMD_DRAW_INDEXED_INDIRECT = bindCritical(Vulkan.vkCmdDrawIndexedIndirect$address(), DESC_CMD_DRAW_INDEXED_INDIRECT);
     private static final MethodHandle LOADER_CMD_SET_VIEWPORT = bindCritical(Vulkan.vkCmdSetViewport$address(), DESC_CMD_SET_VIEWPORT);
     private static final MethodHandle LOADER_CMD_SET_SCISSOR = bindCritical(Vulkan.vkCmdSetScissor$address(), DESC_CMD_SET_SCISSOR);
     private static final MethodHandle LOADER_CMD_CLEAR_ATTACHMENTS = bindCritical(Vulkan.vkCmdClearAttachments$address(), DESC_CMD_CLEAR_ATTACHMENTS);
     private static final MethodHandle LOADER_CMD_COPY_BUFFER = bindCritical(Vulkan.vkCmdCopyBuffer$address(), DESC_CMD_COPY_BUFFER);
     private static final MethodHandle LOADER_CMD_COPY_IMAGE = bindCritical(Vulkan.vkCmdCopyImage$address(), DESC_CMD_COPY_IMAGE);
+    private static final MethodHandle LOADER_CMD_COPY_BUFFER_TO_IMAGE = bindCritical(Vulkan.vkCmdCopyBufferToImage$address(), DESC_CMD_COPY_BUFFER_TO_IMAGE);
+    private static final MethodHandle LOADER_CMD_BLIT_IMAGE = bindCritical(Vulkan.vkCmdBlitImage$address(), DESC_CMD_BLIT_IMAGE);
+    private static final MethodHandle LOADER_CMD_FILL_BUFFER = bindCritical(Vulkan.vkCmdFillBuffer$address(), DESC_CMD_FILL_BUFFER);
+    private static final MethodHandle LOADER_CMD_UPDATE_BUFFER = bindCritical(Vulkan.vkCmdUpdateBuffer$address(), DESC_CMD_UPDATE_BUFFER);
     private static final MethodHandle LOADER_CMD_PIPELINE_BARRIER = bindCritical(Vulkan.vkCmdPipelineBarrier$address(), DESC_CMD_PIPELINE_BARRIER);
     private static final MethodHandle LOADER_CMD_DISPATCH = bindCritical(Vulkan.vkCmdDispatch$address(), DESC_CMD_DISPATCH);
+    private static final MethodHandle LOADER_CMD_DISPATCH_INDIRECT = bindCritical(Vulkan.vkCmdDispatchIndirect$address(), DESC_CMD_DISPATCH_INDIRECT);
     private static final MethodHandle LOADER_CMD_RESET_QUERY_POOL = bindCritical(Vulkan.vkCmdResetQueryPool$address(), DESC_CMD_RESET_QUERY_POOL);
     private static final MethodHandle LOADER_CMD_WRITE_TIMESTAMP = bindCritical(Vulkan.vkCmdWriteTimestamp$address(), DESC_CMD_WRITE_TIMESTAMP);
 
-    // Active handles (start at loader defaults, promoted to direct ICD driver addresses via bindDeviceProcs)
-    private static volatile MethodHandle MH_BEGIN_CMD = LOADER_BEGIN_CMD;
-    private static volatile MethodHandle MH_END_CMD = LOADER_END_CMD;
-    private static volatile MethodHandle MH_RESET_CMD = LOADER_RESET_CMD;
-    private static volatile MethodHandle MH_RESET_FENCES = LOADER_RESET_FENCES;
-    private static volatile MethodHandle MH_GET_QUERY_POOL_RESULTS = LOADER_GET_QUERY_POOL_RESULTS;
-    private static volatile MethodHandle MH_GET_BUFFER_DEVICE_ADDRESS = LOADER_GET_BUFFER_DEVICE_ADDRESS;
-    private static volatile MethodHandle MH_MAP_MEMORY = LOADER_MAP_MEMORY;
-    private static volatile MethodHandle MH_UNMAP_MEMORY = LOADER_UNMAP_MEMORY;
-    private static volatile MethodHandle MH_CMD_BEGIN_RENDER_PASS = LOADER_CMD_BEGIN_RENDER_PASS;
-    private static volatile MethodHandle MH_CMD_END_RENDER_PASS = LOADER_CMD_END_RENDER_PASS;
-    private static volatile MethodHandle MH_CMD_BIND_PIPELINE = LOADER_CMD_BIND_PIPELINE;
-    private static volatile MethodHandle MH_CMD_BIND_DESCRIPTOR_SETS = LOADER_CMD_BIND_DESCRIPTOR_SETS;
-    private static volatile MethodHandle MH_CMD_PUSH_CONSTANTS = LOADER_CMD_PUSH_CONSTANTS;
-    private static volatile MethodHandle MH_CMD_BIND_VERTEX_BUFFERS = LOADER_CMD_BIND_VERTEX_BUFFERS;
-    private static volatile MethodHandle MH_CMD_BIND_INDEX_BUFFER = LOADER_CMD_BIND_INDEX_BUFFER;
-    private static volatile MethodHandle MH_CMD_DRAW_INDEXED = LOADER_CMD_DRAW_INDEXED;
-    private static volatile MethodHandle MH_CMD_SET_VIEWPORT = LOADER_CMD_SET_VIEWPORT;
-    private static volatile MethodHandle MH_CMD_SET_SCISSOR = LOADER_CMD_SET_SCISSOR;
-    private static volatile MethodHandle MH_CMD_CLEAR_ATTACHMENTS = LOADER_CMD_CLEAR_ATTACHMENTS;
-    private static volatile MethodHandle MH_CMD_COPY_BUFFER = LOADER_CMD_COPY_BUFFER;
-    private static volatile MethodHandle MH_CMD_COPY_IMAGE = LOADER_CMD_COPY_IMAGE;
-    private static volatile MethodHandle MH_CMD_PIPELINE_BARRIER = LOADER_CMD_PIPELINE_BARRIER;
-    private static volatile MethodHandle MH_CMD_DISPATCH = LOADER_CMD_DISPATCH;
-    private static volatile MethodHandle MH_CMD_RESET_QUERY_POOL = LOADER_CMD_RESET_QUERY_POOL;
-    private static volatile MethodHandle MH_CMD_WRITE_TIMESTAMP = LOADER_CMD_WRITE_TIMESTAMP;
+    // Static final MutableCallSites -> HotSpot C2 constant-folds dynamicInvoker() directly into machine calls!
+    private static final MutableCallSite CS_BEGIN_CMD = new MutableCallSite(LOADER_BEGIN_CMD);
+    private static final MutableCallSite CS_END_CMD = new MutableCallSite(LOADER_END_CMD);
+    private static final MutableCallSite CS_RESET_CMD = new MutableCallSite(LOADER_RESET_CMD);
+    private static final MutableCallSite CS_RESET_FENCES = new MutableCallSite(LOADER_RESET_FENCES);
+    private static final MutableCallSite CS_GET_FENCE_STATUS = new MutableCallSite(LOADER_GET_FENCE_STATUS);
+    private static final MutableCallSite CS_GET_SEMAPHORE_COUNTER = new MutableCallSite(LOADER_GET_SEMAPHORE_COUNTER);
+    private static final MutableCallSite CS_GET_QUERY_POOL_RESULTS = new MutableCallSite(LOADER_GET_QUERY_POOL_RESULTS);
+    private static final MutableCallSite CS_GET_BUFFER_DEVICE_ADDRESS = new MutableCallSite(LOADER_GET_BUFFER_DEVICE_ADDRESS);
+    private static final MutableCallSite CS_MAP_MEMORY = new MutableCallSite(LOADER_MAP_MEMORY);
+    private static final MutableCallSite CS_UNMAP_MEMORY = new MutableCallSite(LOADER_UNMAP_MEMORY);
+    private static final MutableCallSite CS_UPDATE_DESCRIPTOR_SETS = new MutableCallSite(LOADER_UPDATE_DESCRIPTOR_SETS);
+    private static final MutableCallSite CS_CMD_BEGIN_RENDER_PASS = new MutableCallSite(LOADER_CMD_BEGIN_RENDER_PASS);
+    private static final MutableCallSite CS_CMD_END_RENDER_PASS = new MutableCallSite(LOADER_CMD_END_RENDER_PASS);
+    private static final MutableCallSite CS_CMD_BIND_PIPELINE = new MutableCallSite(LOADER_CMD_BIND_PIPELINE);
+    private static final MutableCallSite CS_CMD_BIND_DESCRIPTOR_SETS = new MutableCallSite(LOADER_CMD_BIND_DESCRIPTOR_SETS);
+    private static final MutableCallSite CS_CMD_PUSH_CONSTANTS = new MutableCallSite(LOADER_CMD_PUSH_CONSTANTS);
+    private static final MutableCallSite CS_CMD_BIND_VERTEX_BUFFERS = new MutableCallSite(LOADER_CMD_BIND_VERTEX_BUFFERS);
+    private static final MutableCallSite CS_CMD_BIND_INDEX_BUFFER = new MutableCallSite(LOADER_CMD_BIND_INDEX_BUFFER);
+    private static final MutableCallSite CS_CMD_DRAW = new MutableCallSite(LOADER_CMD_DRAW);
+    private static final MutableCallSite CS_CMD_DRAW_INDEXED = new MutableCallSite(LOADER_CMD_DRAW_INDEXED);
+    private static final MutableCallSite CS_CMD_DRAW_INDIRECT = new MutableCallSite(LOADER_CMD_DRAW_INDIRECT);
+    private static final MutableCallSite CS_CMD_DRAW_INDEXED_INDIRECT = new MutableCallSite(LOADER_CMD_DRAW_INDEXED_INDIRECT);
+    private static final MutableCallSite CS_CMD_SET_VIEWPORT = new MutableCallSite(LOADER_CMD_SET_VIEWPORT);
+    private static final MutableCallSite CS_CMD_SET_SCISSOR = new MutableCallSite(LOADER_CMD_SET_SCISSOR);
+    private static final MutableCallSite CS_CMD_CLEAR_ATTACHMENTS = new MutableCallSite(LOADER_CMD_CLEAR_ATTACHMENTS);
+    private static final MutableCallSite CS_CMD_COPY_BUFFER = new MutableCallSite(LOADER_CMD_COPY_BUFFER);
+    private static final MutableCallSite CS_CMD_COPY_IMAGE = new MutableCallSite(LOADER_CMD_COPY_IMAGE);
+    private static final MutableCallSite CS_CMD_COPY_BUFFER_TO_IMAGE = new MutableCallSite(LOADER_CMD_COPY_BUFFER_TO_IMAGE);
+    private static final MutableCallSite CS_CMD_BLIT_IMAGE = new MutableCallSite(LOADER_CMD_BLIT_IMAGE);
+    private static final MutableCallSite CS_CMD_FILL_BUFFER = new MutableCallSite(LOADER_CMD_FILL_BUFFER);
+    private static final MutableCallSite CS_CMD_UPDATE_BUFFER = new MutableCallSite(LOADER_CMD_UPDATE_BUFFER);
+    private static final MutableCallSite CS_CMD_PIPELINE_BARRIER = new MutableCallSite(LOADER_CMD_PIPELINE_BARRIER);
+    private static final MutableCallSite CS_CMD_DISPATCH = new MutableCallSite(LOADER_CMD_DISPATCH);
+    private static final MutableCallSite CS_CMD_DISPATCH_INDIRECT = new MutableCallSite(LOADER_CMD_DISPATCH_INDIRECT);
+    private static final MutableCallSite CS_CMD_RESET_QUERY_POOL = new MutableCallSite(LOADER_CMD_RESET_QUERY_POOL);
+    private static final MutableCallSite CS_CMD_WRITE_TIMESTAMP = new MutableCallSite(LOADER_CMD_WRITE_TIMESTAMP);
+
+    // Constant-foldable static final dynamicInvokers
+    private static final MethodHandle MH_BEGIN_CMD = CS_BEGIN_CMD.dynamicInvoker();
+    private static final MethodHandle MH_END_CMD = CS_END_CMD.dynamicInvoker();
+    private static final MethodHandle MH_RESET_CMD = CS_RESET_CMD.dynamicInvoker();
+    private static final MethodHandle MH_RESET_FENCES = CS_RESET_FENCES.dynamicInvoker();
+    private static final MethodHandle MH_GET_FENCE_STATUS = CS_GET_FENCE_STATUS.dynamicInvoker();
+    private static final MethodHandle MH_GET_SEMAPHORE_COUNTER = CS_GET_SEMAPHORE_COUNTER.dynamicInvoker();
+    private static final MethodHandle MH_GET_QUERY_POOL_RESULTS = CS_GET_QUERY_POOL_RESULTS.dynamicInvoker();
+    private static final MethodHandle MH_GET_BUFFER_DEVICE_ADDRESS = CS_GET_BUFFER_DEVICE_ADDRESS.dynamicInvoker();
+    private static final MethodHandle MH_MAP_MEMORY = CS_MAP_MEMORY.dynamicInvoker();
+    private static final MethodHandle MH_UNMAP_MEMORY = CS_UNMAP_MEMORY.dynamicInvoker();
+    private static final MethodHandle MH_UPDATE_DESCRIPTOR_SETS = CS_UPDATE_DESCRIPTOR_SETS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BEGIN_RENDER_PASS = CS_CMD_BEGIN_RENDER_PASS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_END_RENDER_PASS = CS_CMD_END_RENDER_PASS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BIND_PIPELINE = CS_CMD_BIND_PIPELINE.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BIND_DESCRIPTOR_SETS = CS_CMD_BIND_DESCRIPTOR_SETS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_PUSH_CONSTANTS = CS_CMD_PUSH_CONSTANTS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BIND_VERTEX_BUFFERS = CS_CMD_BIND_VERTEX_BUFFERS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BIND_INDEX_BUFFER = CS_CMD_BIND_INDEX_BUFFER.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW = CS_CMD_DRAW.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_INDEXED = CS_CMD_DRAW_INDEXED.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_INDIRECT = CS_CMD_DRAW_INDIRECT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_INDEXED_INDIRECT = CS_CMD_DRAW_INDEXED_INDIRECT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_SET_VIEWPORT = CS_CMD_SET_VIEWPORT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_SET_SCISSOR = CS_CMD_SET_SCISSOR.dynamicInvoker();
+    private static final MethodHandle MH_CMD_CLEAR_ATTACHMENTS = CS_CMD_CLEAR_ATTACHMENTS.dynamicInvoker();
+    private static final MethodHandle MH_CMD_COPY_BUFFER = CS_CMD_COPY_BUFFER.dynamicInvoker();
+    private static final MethodHandle MH_CMD_COPY_IMAGE = CS_CMD_COPY_IMAGE.dynamicInvoker();
+    private static final MethodHandle MH_CMD_COPY_BUFFER_TO_IMAGE = CS_CMD_COPY_BUFFER_TO_IMAGE.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BLIT_IMAGE = CS_CMD_BLIT_IMAGE.dynamicInvoker();
+    private static final MethodHandle MH_CMD_FILL_BUFFER = CS_CMD_FILL_BUFFER.dynamicInvoker();
+    private static final MethodHandle MH_CMD_UPDATE_BUFFER = CS_CMD_UPDATE_BUFFER.dynamicInvoker();
+    private static final MethodHandle MH_CMD_PIPELINE_BARRIER = CS_CMD_PIPELINE_BARRIER.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DISPATCH = CS_CMD_DISPATCH.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DISPATCH_INDIRECT = CS_CMD_DISPATCH_INDIRECT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_RESET_QUERY_POOL = CS_CMD_RESET_QUERY_POOL.dynamicInvoker();
+    private static final MethodHandle MH_CMD_WRITE_TIMESTAMP = CS_CMD_WRITE_TIMESTAMP.dynamicInvoker();
+
+    private static final MutableCallSite[] ALL_SITES = {
+            CS_BEGIN_CMD, CS_END_CMD, CS_RESET_CMD, CS_RESET_FENCES, CS_GET_FENCE_STATUS,
+            CS_GET_SEMAPHORE_COUNTER, CS_GET_QUERY_POOL_RESULTS, CS_GET_BUFFER_DEVICE_ADDRESS,
+            CS_MAP_MEMORY, CS_UNMAP_MEMORY, CS_UPDATE_DESCRIPTOR_SETS,
+            CS_CMD_BEGIN_RENDER_PASS, CS_CMD_END_RENDER_PASS, CS_CMD_BIND_PIPELINE,
+            CS_CMD_BIND_DESCRIPTOR_SETS, CS_CMD_PUSH_CONSTANTS, CS_CMD_BIND_VERTEX_BUFFERS,
+            CS_CMD_BIND_INDEX_BUFFER, CS_CMD_DRAW, CS_CMD_DRAW_INDEXED, CS_CMD_DRAW_INDIRECT,
+            CS_CMD_DRAW_INDEXED_INDIRECT, CS_CMD_SET_VIEWPORT, CS_CMD_SET_SCISSOR,
+            CS_CMD_CLEAR_ATTACHMENTS, CS_CMD_COPY_BUFFER, CS_CMD_COPY_IMAGE,
+            CS_CMD_COPY_BUFFER_TO_IMAGE, CS_CMD_BLIT_IMAGE, CS_CMD_FILL_BUFFER,
+            CS_CMD_UPDATE_BUFFER, CS_CMD_PIPELINE_BARRIER, CS_CMD_DISPATCH,
+            CS_CMD_DISPATCH_INDIRECT, CS_CMD_RESET_QUERY_POOL, CS_CMD_WRITE_TIMESTAMP
+    };
+
     private static volatile int directIcdBoundCount = 0;
 
-    // Unbound critical handles for device-proc KHR extensions (Score 8/10)
+    // Unbound critical handles for device-proc KHR Ray Tracing extensions (Score 8/10)
     private static final MethodHandle MH_CMD_TRACE_RAYS_KHR = bindDynamicCritical(
             FunctionDescriptor.ofVoid(
                     ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
@@ -148,74 +259,127 @@ public final class VulkanFastCmd {
             FunctionDescriptor.ofVoid(
                     ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
 
+    private static final MethodHandle MH_CMD_COPY_AS_KHR = bindDynamicCritical(
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle MH_CMD_WRITE_AS_PROPS_KHR = bindDynamicCritical(
+            FunctionDescriptor.ofVoid(
+                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+                    ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
+
+    private static final MethodHandle MH_GET_AS_BUILD_SIZES_KHR = bindDynamicCritical(
+            FunctionDescriptor.ofVoid(
+                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+
+    private static final MethodHandle MH_GET_AS_DEVICE_ADDR_KHR = bindDynamicCritical(
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+
     /**
-     * Binds hot device-level Vulkan commands straight to the GPU ICD via {@code vkGetDeviceProcAddr},
-     * bypassing loader trampoline jumps without external native binaries like Volk.
+     * Binds all 36 hot device-level Vulkan commands straight to the GPU ICD via {@code vkGetDeviceProcAddr}
+     * and publishes them atomically through {@link MutableCallSite#syncAll} for HotSpot C2 constant-folding.
      */
     public static int bindDeviceProcs(MemorySegment device, java.lang.foreign.Arena arena) {
         if (device == null || device.equals(MemorySegment.NULL)) return 0;
         int bound = 0;
-        MethodHandle h;
-        if ((h = resolveIcd(device, "vkBeginCommandBuffer", DESC_BEGIN_CMD, arena)) != null) { MH_BEGIN_CMD = h; bound++; }
-        if ((h = resolveIcd(device, "vkEndCommandBuffer", DESC_END_CMD, arena)) != null) { MH_END_CMD = h; bound++; }
-        if ((h = resolveIcd(device, "vkResetCommandBuffer", DESC_RESET_CMD, arena)) != null) { MH_RESET_CMD = h; bound++; }
-        if ((h = resolveIcd(device, "vkResetFences", DESC_RESET_FENCES, arena)) != null) { MH_RESET_FENCES = h; bound++; }
-        if ((h = resolveIcd(device, "vkGetQueryPoolResults", DESC_GET_QUERY_POOL_RESULTS, arena)) != null) { MH_GET_QUERY_POOL_RESULTS = h; bound++; }
-        if ((h = resolveIcd(device, "vkGetBufferDeviceAddress", DESC_GET_BUFFER_DEVICE_ADDRESS, arena)) != null) { MH_GET_BUFFER_DEVICE_ADDRESS = h; bound++; }
-        if ((h = resolveIcd(device, "vkMapMemory", DESC_MAP_MEMORY, arena)) != null) { MH_MAP_MEMORY = h; bound++; }
-        if ((h = resolveIcd(device, "vkUnmapMemory", DESC_UNMAP_MEMORY, arena)) != null) { MH_UNMAP_MEMORY = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdBeginRenderPass", DESC_CMD_BEGIN_RENDER_PASS, arena)) != null) { MH_CMD_BEGIN_RENDER_PASS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdEndRenderPass", DESC_CMD_END_RENDER_PASS, arena)) != null) { MH_CMD_END_RENDER_PASS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdBindPipeline", DESC_CMD_BIND_PIPELINE, arena)) != null) { MH_CMD_BIND_PIPELINE = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdBindDescriptorSets", DESC_CMD_BIND_DESCRIPTOR_SETS, arena)) != null) { MH_CMD_BIND_DESCRIPTOR_SETS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdPushConstants", DESC_CMD_PUSH_CONSTANTS, arena)) != null) { MH_CMD_PUSH_CONSTANTS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdBindVertexBuffers", DESC_CMD_BIND_VERTEX_BUFFERS, arena)) != null) { MH_CMD_BIND_VERTEX_BUFFERS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdBindIndexBuffer", DESC_CMD_BIND_INDEX_BUFFER, arena)) != null) { MH_CMD_BIND_INDEX_BUFFER = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdDrawIndexed", DESC_CMD_DRAW_INDEXED, arena)) != null) { MH_CMD_DRAW_INDEXED = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdSetViewport", DESC_CMD_SET_VIEWPORT, arena)) != null) { MH_CMD_SET_VIEWPORT = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdSetScissor", DESC_CMD_SET_SCISSOR, arena)) != null) { MH_CMD_SET_SCISSOR = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdClearAttachments", DESC_CMD_CLEAR_ATTACHMENTS, arena)) != null) { MH_CMD_CLEAR_ATTACHMENTS = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdCopyBuffer", DESC_CMD_COPY_BUFFER, arena)) != null) { MH_CMD_COPY_BUFFER = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdCopyImage", DESC_CMD_COPY_IMAGE, arena)) != null) { MH_CMD_COPY_IMAGE = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdPipelineBarrier", DESC_CMD_PIPELINE_BARRIER, arena)) != null) { MH_CMD_PIPELINE_BARRIER = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdDispatch", DESC_CMD_DISPATCH, arena)) != null) { MH_CMD_DISPATCH = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdResetQueryPool", DESC_CMD_RESET_QUERY_POOL, arena)) != null) { MH_CMD_RESET_QUERY_POOL = h; bound++; }
-        if ((h = resolveIcd(device, "vkCmdWriteTimestamp", DESC_CMD_WRITE_TIMESTAMP, arena)) != null) { MH_CMD_WRITE_TIMESTAMP = h; bound++; }
+        bound += bindSite(CS_BEGIN_CMD, device, "vkBeginCommandBuffer", DESC_BEGIN_CMD, arena);
+        bound += bindSite(CS_END_CMD, device, "vkEndCommandBuffer", DESC_END_CMD, arena);
+        bound += bindSite(CS_RESET_CMD, device, "vkResetCommandBuffer", DESC_RESET_CMD, arena);
+        bound += bindSite(CS_RESET_FENCES, device, "vkResetFences", DESC_RESET_FENCES, arena);
+        bound += bindSite(CS_GET_FENCE_STATUS, device, "vkGetFenceStatus", DESC_GET_FENCE_STATUS, arena);
+        bound += bindSite(CS_GET_SEMAPHORE_COUNTER, device, "vkGetSemaphoreCounterValue", DESC_GET_SEMAPHORE_COUNTER, arena);
+        bound += bindSite(CS_GET_QUERY_POOL_RESULTS, device, "vkGetQueryPoolResults", DESC_GET_QUERY_POOL_RESULTS, arena);
+        bound += bindSite(CS_GET_BUFFER_DEVICE_ADDRESS, device, "vkGetBufferDeviceAddress", DESC_GET_BUFFER_DEVICE_ADDRESS, arena);
+        bound += bindSite(CS_MAP_MEMORY, device, "vkMapMemory", DESC_MAP_MEMORY, arena);
+        bound += bindSite(CS_UNMAP_MEMORY, device, "vkUnmapMemory", DESC_UNMAP_MEMORY, arena);
+        bound += bindSite(CS_UPDATE_DESCRIPTOR_SETS, device, "vkUpdateDescriptorSets", DESC_UPDATE_DESCRIPTOR_SETS, arena);
+        bound += bindSite(CS_CMD_BEGIN_RENDER_PASS, device, "vkCmdBeginRenderPass", DESC_CMD_BEGIN_RENDER_PASS, arena);
+        bound += bindSite(CS_CMD_END_RENDER_PASS, device, "vkCmdEndRenderPass", DESC_CMD_END_RENDER_PASS, arena);
+        bound += bindSite(CS_CMD_BIND_PIPELINE, device, "vkCmdBindPipeline", DESC_CMD_BIND_PIPELINE, arena);
+        bound += bindSite(CS_CMD_BIND_DESCRIPTOR_SETS, device, "vkCmdBindDescriptorSets", DESC_CMD_BIND_DESCRIPTOR_SETS, arena);
+        bound += bindSite(CS_CMD_PUSH_CONSTANTS, device, "vkCmdPushConstants", DESC_CMD_PUSH_CONSTANTS, arena);
+        bound += bindSite(CS_CMD_BIND_VERTEX_BUFFERS, device, "vkCmdBindVertexBuffers", DESC_CMD_BIND_VERTEX_BUFFERS, arena);
+        bound += bindSite(CS_CMD_BIND_INDEX_BUFFER, device, "vkCmdBindIndexBuffer", DESC_CMD_BIND_INDEX_BUFFER, arena);
+        bound += bindSite(CS_CMD_DRAW, device, "vkCmdDraw", DESC_CMD_DRAW, arena);
+        bound += bindSite(CS_CMD_DRAW_INDEXED, device, "vkCmdDrawIndexed", DESC_CMD_DRAW_INDEXED, arena);
+        bound += bindSite(CS_CMD_DRAW_INDIRECT, device, "vkCmdDrawIndirect", DESC_CMD_DRAW_INDIRECT, arena);
+        bound += bindSite(CS_CMD_DRAW_INDEXED_INDIRECT, device, "vkCmdDrawIndexedIndirect", DESC_CMD_DRAW_INDEXED_INDIRECT, arena);
+        bound += bindSite(CS_CMD_SET_VIEWPORT, device, "vkCmdSetViewport", DESC_CMD_SET_VIEWPORT, arena);
+        bound += bindSite(CS_CMD_SET_SCISSOR, device, "vkCmdSetScissor", DESC_CMD_SET_SCISSOR, arena);
+        bound += bindSite(CS_CMD_CLEAR_ATTACHMENTS, device, "vkCmdClearAttachments", DESC_CMD_CLEAR_ATTACHMENTS, arena);
+        bound += bindSite(CS_CMD_COPY_BUFFER, device, "vkCmdCopyBuffer", DESC_CMD_COPY_BUFFER, arena);
+        bound += bindSite(CS_CMD_COPY_IMAGE, device, "vkCmdCopyImage", DESC_CMD_COPY_IMAGE, arena);
+        bound += bindSite(CS_CMD_COPY_BUFFER_TO_IMAGE, device, "vkCmdCopyBufferToImage", DESC_CMD_COPY_BUFFER_TO_IMAGE, arena);
+        bound += bindSite(CS_CMD_BLIT_IMAGE, device, "vkCmdBlitImage", DESC_CMD_BLIT_IMAGE, arena);
+        bound += bindSite(CS_CMD_FILL_BUFFER, device, "vkCmdFillBuffer", DESC_CMD_FILL_BUFFER, arena);
+        bound += bindSite(CS_CMD_UPDATE_BUFFER, device, "vkCmdUpdateBuffer", DESC_CMD_UPDATE_BUFFER, arena);
+        bound += bindSite(CS_CMD_PIPELINE_BARRIER, device, "vkCmdPipelineBarrier", DESC_CMD_PIPELINE_BARRIER, arena);
+        bound += bindSite(CS_CMD_DISPATCH, device, "vkCmdDispatch", DESC_CMD_DISPATCH, arena);
+        bound += bindSite(CS_CMD_DISPATCH_INDIRECT, device, "vkCmdDispatchIndirect", DESC_CMD_DISPATCH_INDIRECT, arena);
+        bound += bindSite(CS_CMD_RESET_QUERY_POOL, device, "vkCmdResetQueryPool", DESC_CMD_RESET_QUERY_POOL, arena);
+        bound += bindSite(CS_CMD_WRITE_TIMESTAMP, device, "vkCmdWriteTimestamp", DESC_CMD_WRITE_TIMESTAMP, arena);
+        MutableCallSite.syncAll(ALL_SITES);
         directIcdBoundCount = bound;
         return bound;
     }
 
+    private static int bindSite(MutableCallSite site, MemorySegment device, String name,
+                                FunctionDescriptor desc, java.lang.foreign.Arena arena) {
+        MethodHandle h = resolveIcd(device, name, desc, arena);
+        if (h != null) {
+            site.setTarget(h);
+            return 1;
+        }
+        return 0;
+    }
+
     public static void resetDeviceProcs() {
-        MH_BEGIN_CMD = LOADER_BEGIN_CMD;
-        MH_END_CMD = LOADER_END_CMD;
-        MH_RESET_CMD = LOADER_RESET_CMD;
-        MH_RESET_FENCES = LOADER_RESET_FENCES;
-        MH_GET_QUERY_POOL_RESULTS = LOADER_GET_QUERY_POOL_RESULTS;
-        MH_GET_BUFFER_DEVICE_ADDRESS = LOADER_GET_BUFFER_DEVICE_ADDRESS;
-        MH_MAP_MEMORY = LOADER_MAP_MEMORY;
-        MH_UNMAP_MEMORY = LOADER_UNMAP_MEMORY;
-        MH_CMD_BEGIN_RENDER_PASS = LOADER_CMD_BEGIN_RENDER_PASS;
-        MH_CMD_END_RENDER_PASS = LOADER_CMD_END_RENDER_PASS;
-        MH_CMD_BIND_PIPELINE = LOADER_CMD_BIND_PIPELINE;
-        MH_CMD_BIND_DESCRIPTOR_SETS = LOADER_CMD_BIND_DESCRIPTOR_SETS;
-        MH_CMD_PUSH_CONSTANTS = LOADER_CMD_PUSH_CONSTANTS;
-        MH_CMD_BIND_VERTEX_BUFFERS = LOADER_CMD_BIND_VERTEX_BUFFERS;
-        MH_CMD_BIND_INDEX_BUFFER = LOADER_CMD_BIND_INDEX_BUFFER;
-        MH_CMD_DRAW_INDEXED = LOADER_CMD_DRAW_INDEXED;
-        MH_CMD_SET_VIEWPORT = LOADER_CMD_SET_VIEWPORT;
-        MH_CMD_SET_SCISSOR = LOADER_CMD_SET_SCISSOR;
-        MH_CMD_CLEAR_ATTACHMENTS = LOADER_CMD_CLEAR_ATTACHMENTS;
-        MH_CMD_COPY_BUFFER = LOADER_CMD_COPY_BUFFER;
-        MH_CMD_COPY_IMAGE = LOADER_CMD_COPY_IMAGE;
-        MH_CMD_PIPELINE_BARRIER = LOADER_CMD_PIPELINE_BARRIER;
-        MH_CMD_DISPATCH = LOADER_CMD_DISPATCH;
-        MH_CMD_RESET_QUERY_POOL = LOADER_CMD_RESET_QUERY_POOL;
-        MH_CMD_WRITE_TIMESTAMP = LOADER_CMD_WRITE_TIMESTAMP;
+        CS_BEGIN_CMD.setTarget(LOADER_BEGIN_CMD);
+        CS_END_CMD.setTarget(LOADER_END_CMD);
+        CS_RESET_CMD.setTarget(LOADER_RESET_CMD);
+        CS_RESET_FENCES.setTarget(LOADER_RESET_FENCES);
+        CS_GET_FENCE_STATUS.setTarget(LOADER_GET_FENCE_STATUS);
+        CS_GET_SEMAPHORE_COUNTER.setTarget(LOADER_GET_SEMAPHORE_COUNTER);
+        CS_GET_QUERY_POOL_RESULTS.setTarget(LOADER_GET_QUERY_POOL_RESULTS);
+        CS_GET_BUFFER_DEVICE_ADDRESS.setTarget(LOADER_GET_BUFFER_DEVICE_ADDRESS);
+        CS_MAP_MEMORY.setTarget(LOADER_MAP_MEMORY);
+        CS_UNMAP_MEMORY.setTarget(LOADER_UNMAP_MEMORY);
+        CS_UPDATE_DESCRIPTOR_SETS.setTarget(LOADER_UPDATE_DESCRIPTOR_SETS);
+        CS_CMD_BEGIN_RENDER_PASS.setTarget(LOADER_CMD_BEGIN_RENDER_PASS);
+        CS_CMD_END_RENDER_PASS.setTarget(LOADER_CMD_END_RENDER_PASS);
+        CS_CMD_BIND_PIPELINE.setTarget(LOADER_CMD_BIND_PIPELINE);
+        CS_CMD_BIND_DESCRIPTOR_SETS.setTarget(LOADER_CMD_BIND_DESCRIPTOR_SETS);
+        CS_CMD_PUSH_CONSTANTS.setTarget(LOADER_CMD_PUSH_CONSTANTS);
+        CS_CMD_BIND_VERTEX_BUFFERS.setTarget(LOADER_CMD_BIND_VERTEX_BUFFERS);
+        CS_CMD_BIND_INDEX_BUFFER.setTarget(LOADER_CMD_BIND_INDEX_BUFFER);
+        CS_CMD_DRAW.setTarget(LOADER_CMD_DRAW);
+        CS_CMD_DRAW_INDEXED.setTarget(LOADER_CMD_DRAW_INDEXED);
+        CS_CMD_DRAW_INDIRECT.setTarget(LOADER_CMD_DRAW_INDIRECT);
+        CS_CMD_DRAW_INDEXED_INDIRECT.setTarget(LOADER_CMD_DRAW_INDEXED_INDIRECT);
+        CS_CMD_SET_VIEWPORT.setTarget(LOADER_CMD_SET_VIEWPORT);
+        CS_CMD_SET_SCISSOR.setTarget(LOADER_CMD_SET_SCISSOR);
+        CS_CMD_CLEAR_ATTACHMENTS.setTarget(LOADER_CMD_CLEAR_ATTACHMENTS);
+        CS_CMD_COPY_BUFFER.setTarget(LOADER_CMD_COPY_BUFFER);
+        CS_CMD_COPY_IMAGE.setTarget(LOADER_CMD_COPY_IMAGE);
+        CS_CMD_COPY_BUFFER_TO_IMAGE.setTarget(LOADER_CMD_COPY_BUFFER_TO_IMAGE);
+        CS_CMD_BLIT_IMAGE.setTarget(LOADER_CMD_BLIT_IMAGE);
+        CS_CMD_FILL_BUFFER.setTarget(LOADER_CMD_FILL_BUFFER);
+        CS_CMD_UPDATE_BUFFER.setTarget(LOADER_CMD_UPDATE_BUFFER);
+        CS_CMD_PIPELINE_BARRIER.setTarget(LOADER_CMD_PIPELINE_BARRIER);
+        CS_CMD_DISPATCH.setTarget(LOADER_CMD_DISPATCH);
+        CS_CMD_DISPATCH_INDIRECT.setTarget(LOADER_CMD_DISPATCH_INDIRECT);
+        CS_CMD_RESET_QUERY_POOL.setTarget(LOADER_CMD_RESET_QUERY_POOL);
+        CS_CMD_WRITE_TIMESTAMP.setTarget(LOADER_CMD_WRITE_TIMESTAMP);
+        MutableCallSite.syncAll(ALL_SITES);
         directIcdBoundCount = 0;
     }
 
     public static int getDirectIcdBoundCount() {
         return directIcdBoundCount;
+    }
+
+    public static int getTotalFastCallSiteCount() {
+        return ALL_SITES.length;
     }
 
     private static MethodHandle resolveIcd(MemorySegment device, String name, FunctionDescriptor desc, java.lang.foreign.Arena arena) {
@@ -262,6 +426,22 @@ public final class VulkanFastCmd {
         }
     }
 
+    public static int getFenceStatus(long device, long fence) {
+        try {
+            return (int) MH_GET_FENCE_STATUS.invokeExact(device, fence);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static int getSemaphoreCounterValue(long device, long semaphore, long pValue) {
+        try {
+            return (int) MH_GET_SEMAPHORE_COUNTER.invokeExact(device, semaphore, pValue);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
     public static int getQueryPoolResults(long device, long queryPool, int firstQuery, int queryCount,
                                           long dataSize, long pData, long stride, int flags) {
         try {
@@ -291,6 +471,14 @@ public final class VulkanFastCmd {
     public static void unmapMemory(long device, long memory) {
         try {
             MH_UNMAP_MEMORY.invokeExact(device, memory);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void updateDescriptorSets(long device, int writeCount, long pWrites, int copyCount, long pCopies) {
+        try {
+            MH_UPDATE_DESCRIPTOR_SETS.invokeExact(device, writeCount, pWrites, copyCount, pCopies);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
@@ -354,10 +542,34 @@ public final class VulkanFastCmd {
         }
     }
 
+    public static void cmdDraw(long cmd, int vertexCount, int instanceCount, int firstVertex, int firstInstance) {
+        try {
+            MH_CMD_DRAW.invokeExact(cmd, vertexCount, instanceCount, firstVertex, firstInstance);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
     public static void cmdDrawIndexed(long cmd, int indexCount, int instanceCount,
                                       int firstIndex, int vertexOffset, int firstInstance) {
         try {
             MH_CMD_DRAW_INDEXED.invokeExact(cmd, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDrawIndirect(long cmd, long buffer, long offset, int drawCount, int stride) {
+        try {
+            MH_CMD_DRAW_INDIRECT.invokeExact(cmd, buffer, offset, drawCount, stride);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDrawIndexedIndirect(long cmd, long buffer, long offset, int drawCount, int stride) {
+        try {
+            MH_CMD_DRAW_INDEXED_INDIRECT.invokeExact(cmd, buffer, offset, drawCount, stride);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
@@ -404,6 +616,40 @@ public final class VulkanFastCmd {
         }
     }
 
+    public static void cmdCopyBufferToImage(long cmd, long srcBuffer, long dstImage, int dstImageLayout,
+                                            int regionCount, long pRegions) {
+        try {
+            MH_CMD_COPY_BUFFER_TO_IMAGE.invokeExact(cmd, srcBuffer, dstImage, dstImageLayout, regionCount, pRegions);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdBlitImage(long cmd, long srcImage, int srcLayout, long dstImage, int dstLayout,
+                                    int regionCount, long pRegions, int filter) {
+        try {
+            MH_CMD_BLIT_IMAGE.invokeExact(cmd, srcImage, srcLayout, dstImage, dstLayout, regionCount, pRegions, filter);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdFillBuffer(long cmd, long dstBuffer, long dstOffset, long size, int data) {
+        try {
+            MH_CMD_FILL_BUFFER.invokeExact(cmd, dstBuffer, dstOffset, size, data);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdUpdateBuffer(long cmd, long dstBuffer, long dstOffset, long dataSize, long pData) {
+        try {
+            MH_CMD_UPDATE_BUFFER.invokeExact(cmd, dstBuffer, dstOffset, dataSize, pData);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
     public static void cmdPipelineBarrier(long cmd, int srcStage, int dstStage, int depFlags,
                                           int memBarrierCount, long pMemBarriers,
                                           int bufBarrierCount, long pBufBarriers,
@@ -422,6 +668,14 @@ public final class VulkanFastCmd {
     public static void cmdDispatch(long cmd, int groupX, int groupY, int groupZ) {
         try {
             MH_CMD_DISPATCH.invokeExact(cmd, groupX, groupY, groupZ);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDispatchIndirect(long cmd, long buffer, long offset) {
+        try {
+            MH_CMD_DISPATCH_INDIRECT.invokeExact(cmd, buffer, offset);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
@@ -458,6 +712,44 @@ public final class VulkanFastCmd {
                                                          int infoCount, long pInfos, long ppBuildRangeInfos) {
         try {
             MH_CMD_BUILD_AS_KHR.invokeExact(pfnBuildAs, cmd, infoCount, pInfos, ppBuildRangeInfos);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdCopyAccelerationStructureKHR(MemorySegment pfnCopyAs, long cmd, long pCopyInfo) {
+        try {
+            MH_CMD_COPY_AS_KHR.invokeExact(pfnCopyAs, cmd, pCopyInfo);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdWriteAccelerationStructuresPropertiesKHR(
+            MemorySegment pfnWriteProps, long cmd, int asCount, long pAccelerationStructures,
+            int queryType, long queryPool, int firstQuery) {
+        try {
+            MH_CMD_WRITE_AS_PROPS_KHR.invokeExact(
+                    pfnWriteProps, cmd, asCount, pAccelerationStructures, queryType, queryPool, firstQuery);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void getAccelerationStructureBuildSizesKHR(
+            MemorySegment pfnGetBuildSizes, long device, int buildType,
+            long pBuildInfo, long pMaxPrimitiveCounts, long pSizeInfo) {
+        try {
+            MH_GET_AS_BUILD_SIZES_KHR.invokeExact(
+                    pfnGetBuildSizes, device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static long getAccelerationStructureDeviceAddressKHR(MemorySegment pfnGetAddr, long device, long pInfo) {
+        try {
+            return (long) MH_GET_AS_DEVICE_ADDR_KHR.invokeExact(pfnGetAddr, device, pInfo);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }

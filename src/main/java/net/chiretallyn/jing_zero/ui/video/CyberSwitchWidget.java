@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -10,7 +10,7 @@ import net.minecraft.network.chat.Component;
 import java.util.function.Consumer;
 
 /**
- * Pure GPU Skia Vector Switch Widget using strictly the 37-color Acacia Bark & Dark Diamond Blue palette.
+ * Pure GPU Skia Vector Switch Widget using strictly the 31-color Acacia Bark & Dark Diamond Blue palette.
  */
 public class CyberSwitchWidget extends AbstractWidget {
 
@@ -87,7 +87,7 @@ public class CyberSwitchWidget extends AbstractWidget {
 
         int trackBg = state
                 ? (hover ? JZVideoPalette.PALETTE_071953 : JZVideoPalette.PALETTE_001352)
-                : (hover ? JZVideoPalette.PALETTE_484336 : JZVideoPalette.PALETTE_2F2829);
+                : (hover ? JZVideoPalette.PALETTE_524C40 : JZVideoPalette.PALETTE_484336);
         int trackBorder = state
                 ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_003D7D)
                 : (hover ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_585349);
@@ -104,7 +104,7 @@ public class CyberSwitchWidget extends AbstractWidget {
         int textDrawColor = state ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
         float switchTextX = state ? (trackX + 6.0f) : (trackX + trackW - 19.0f);
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             // Row card backdrop (alternating contrast & clear hover strip)
             int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140);

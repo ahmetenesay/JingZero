@@ -1,13 +1,12 @@
 package net.chiretallyn.jing_zero.ui;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.RenderType;
 
 /**
  * High-performance vector GUI rendering pipeline powered by JingZero's Skia architecture.
- * Uses native {@link SkiaOmniUpqualifier} vector primitives (anti-aliased rounded rectangles,
- * soft elevation shadows, crisp strokes) composited directly via Vulkan, with a minimal
+ * Uses native {@link Skia2DRenderer} vector primitives (anti-aliased rounded rectangles,
+ * soft Gaussian elevation shadows, crisp strokes) composited directly via Vulkan, with a minimal
  * {@link GuiGraphics} fallback before Skia surface init.
  */
 public final class SkiaGuiRenderer {
@@ -23,7 +22,7 @@ public final class SkiaGuiRenderer {
      * Renders a soft, multi-stage ambient drop shadow behind container panels via GPU Skia vectors.
      */
     public static void renderPanelElevation(GuiGraphics guiGraphics, int x, int y, int width, int height) {
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             skia.drawVectorCard(x, y, width, height, 6.0f, 0x00000000, 0x40000000, 1.0f, true);
             return;
@@ -45,7 +44,7 @@ public final class SkiaGuiRenderer {
         int topFill = (slotColor != -2130706433 && slotColor != 0) ? slotColor : INNER_GRADIENT_TOP;
         int botFill = (slotColor != -2130706433 && slotColor != 0) ? ((slotColor & 0x00FFFFFF) | 0x25000000) : INNER_GRADIENT_BOTTOM;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             skia.drawVectorCard(x - 1.0f, y - 1.0f, width + 2.0f, height + 2.0f, 3.0f, glowColor, 0, 0f, false);
             skia.drawVectorVerticalFade(x + 1.0f, y + 1.0f, Math.max(0f, width - 2.0f), Math.max(0f, height - 2.0f), topFill, botFill, 6);

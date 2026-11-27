@@ -4,8 +4,9 @@ import java.lang.foreign.MemorySegment;
 
 /**
  * Lightweight Panama FFM wrapper around native SkCanvas.
- * Fully GPU-accelerated with support for 16x Anisotropic filtering,
- * Trilinear/Bicubic resampling, text blobs, and geometric transforms.
+ * 100% routed through {@link SkiaFastCanvas} C2-critical downcalls with zero per-call
+ * {@code SkRect_MakeLTRB} native heap allocations, supporting 16x Anisotropic filtering,
+ * Trilinear/Bicubic resampling, cached text blobs, and geometric transforms.
  */
 public class SkiaCanvas {
 
@@ -23,6 +24,10 @@ public class SkiaCanvas {
 
     public MemorySegment getHandle() {
         return handle;
+    }
+
+    public long handleAddr() {
+        return handleAddr;
     }
 
     public void clear(int argb) {
@@ -63,14 +68,25 @@ public class SkiaCanvas {
         }
     }
 
+    public void drawTextBlobRaw(long blobAddr, float x, float y, MemorySegment paint) {
+        if (blobAddr != 0L && paint != null && !paint.equals(MemorySegment.NULL)) {
+            SkiaFastCanvas.drawTextBlob(handleAddr, blobAddr, x, y, paint.address());
+        }
+    }
+
     /**
      * Draws an SkImage with hardware sampling options (16x AF / Trilinear / Bicubic).
      */
     public void drawImage(MemorySegment image, float x, float y, SkSamplingOptions sampling, MemorySegment paint) {
         if (image == null || image.equals(MemorySegment.NULL)) return;
-        MemorySegment samplingHandle = (sampling != null) ? sampling.handle() : SkSamplingOptions.upqualDefault().handle();
-        MemorySegment paintHandle = (paint != null) ? paint : MemorySegment.NULL;
-        Skia.SkCanvas_drawImage_2(handle, image, x, y, samplingHandle, paintHandle);
+        drawImageRaw(image.address(), x, y, sampling, paint);
+    }
+
+    public void drawImageRaw(long imageAddr, float x, float y, SkSamplingOptions sampling, MemorySegment paint) {
+        if (imageAddr == 0L) return;
+        long samplingAddr = (sampling != null) ? sampling.handle().address() : SkSamplingOptions.upqualDefault().handle().address();
+        long paintAddr = (paint != null && !paint.equals(MemorySegment.NULL)) ? paint.address() : 0L;
+        SkiaFastCanvas.drawImage2(handleAddr, imageAddr, x, y, samplingAddr, paintAddr);
     }
 
     /**
@@ -80,11 +96,18 @@ public class SkiaCanvas {
                               float dstL, float dstT, float dstR, float dstB,
                               SkSamplingOptions sampling, MemorySegment paint) {
         if (image == null || image.equals(MemorySegment.NULL)) return;
-        MemorySegment srcRect = Skia.SkRect_MakeLTRB(srcL, srcT, srcR, srcB);
-        MemorySegment dstRect = Skia.SkRect_MakeLTRB(dstL, dstT, dstR, dstB);
-        MemorySegment samplingHandle = (sampling != null) ? sampling.handle() : SkSamplingOptions.upqualDefault().handle();
-        MemorySegment paintHandle = (paint != null) ? paint : MemorySegment.NULL;
-        Skia.SkCanvas_drawImageRect(handle, image, srcRect, dstRect, samplingHandle, paintHandle, 0 /* kStrict */);
+        drawImageRectRaw(image.address(), srcL, srcT, srcR, srcB, dstL, dstT, dstR, dstB, sampling, paint);
+    }
+
+    public void drawImageRectRaw(long imageAddr, float srcL, float srcT, float srcR, float srcB,
+                                 float dstL, float dstT, float dstR, float dstB,
+                                 SkSamplingOptions sampling, MemorySegment paint) {
+        if (imageAddr == 0L) return;
+        long samplingAddr = (sampling != null) ? sampling.handle().address() : SkSamplingOptions.upqualDefault().handle().address();
+        long paintAddr = (paint != null && !paint.equals(MemorySegment.NULL)) ? paint.address() : 0L;
+        SkiaFastCanvas.drawImageRect(handleAddr, imageAddr,
+                srcL, srcT, srcR, srcB, dstL, dstT, dstR, dstB,
+                samplingAddr, paintAddr, 0 /* kStrict */);
     }
 
     /**
@@ -93,10 +116,15 @@ public class SkiaCanvas {
     public void drawImageRect(MemorySegment image, float dstL, float dstT, float dstR, float dstB,
                               SkSamplingOptions sampling, MemorySegment paint) {
         if (image == null || image.equals(MemorySegment.NULL)) return;
-        MemorySegment dstRect = Skia.SkRect_MakeLTRB(dstL, dstT, dstR, dstB);
-        MemorySegment samplingHandle = (sampling != null) ? sampling.handle() : SkSamplingOptions.upqualDefault().handle();
-        MemorySegment paintHandle = (paint != null) ? paint : MemorySegment.NULL;
-        Skia.SkCanvas_drawImageRect_2(handle, image, dstRect, samplingHandle, paintHandle);
+        drawImageRectRaw(image.address(), dstL, dstT, dstR, dstB, sampling, paint);
+    }
+
+    public void drawImageRectRaw(long imageAddr, float dstL, float dstT, float dstR, float dstB,
+                                 SkSamplingOptions sampling, MemorySegment paint) {
+        if (imageAddr == 0L) return;
+        long samplingAddr = (sampling != null) ? sampling.handle().address() : SkSamplingOptions.upqualDefault().handle().address();
+        long paintAddr = (paint != null && !paint.equals(MemorySegment.NULL)) ? paint.address() : 0L;
+        SkiaFastCanvas.drawImageRect2(handleAddr, imageAddr, dstL, dstT, dstR, dstB, samplingAddr, paintAddr);
     }
 
     /**
@@ -104,12 +132,12 @@ public class SkiaCanvas {
      */
     public void drawSurface(SkiaSurface srcSurface, float x, float y, SkSamplingOptions sampling, MemorySegment paint) {
         if (srcSurface == null) return;
-        MemorySegment img = Skia.SkSurface_makeImageSnapshot(srcSurface.getSurfaceHandle());
-        if (img == null || img.equals(MemorySegment.NULL)) return;
+        long imgAddr = SkiaFastCanvas.surfaceMakeImageSnapshot(srcSurface.getSurfaceHandle().address());
+        if (imgAddr == 0L) return;
         try {
-            drawImage(img, x, y, sampling, paint);
+            drawImageRaw(imgAddr, x, y, sampling, paint);
         } finally {
-            Skia.SkRefCntBase_unref(img);
+            SkiaFastCanvas.refCntUnref(imgAddr);
         }
     }
 
@@ -120,12 +148,12 @@ public class SkiaCanvas {
                                 float dstL, float dstT, float dstR, float dstB,
                                 SkSamplingOptions sampling, MemorySegment paint) {
         if (srcSurface == null) return;
-        MemorySegment img = Skia.SkSurface_makeImageSnapshot(srcSurface.getSurfaceHandle());
-        if (img == null || img.equals(MemorySegment.NULL)) return;
+        long imgAddr = SkiaFastCanvas.surfaceMakeImageSnapshot(srcSurface.getSurfaceHandle().address());
+        if (imgAddr == 0L) return;
         try {
-            drawImageRect(img, srcL, srcT, srcR, srcB, dstL, dstT, dstR, dstB, sampling, paint);
+            drawImageRectRaw(imgAddr, srcL, srcT, srcR, srcB, dstL, dstT, dstR, dstB, sampling, paint);
         } finally {
-            Skia.SkRefCntBase_unref(img);
+            SkiaFastCanvas.refCntUnref(imgAddr);
         }
     }
 
@@ -142,12 +170,12 @@ public class SkiaCanvas {
     }
 
     public void rotate(float degrees, float px, float py) {
-        Skia.SkCanvas_rotate_2(handle, degrees, px, py);
+        SkiaFastCanvas.rotate2(handleAddr, degrees, px, py);
     }
 
     public void concat(MemorySegment matrix) {
         if (matrix != null && !matrix.equals(MemorySegment.NULL)) {
-            Skia.SkCanvas_concat(handle, matrix);
+            SkiaFastCanvas.concat(handleAddr, matrix.address());
         }
     }
 }

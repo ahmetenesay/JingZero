@@ -57,7 +57,7 @@ public final class MiniaudioDeviceManager {
         List<DeviceEntry> result = new ArrayList<>();
         String defaultName = "";
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment ctxCfg = Miniaudio.ma_context_config_init(arena);
             MemorySegment ctx = arena.allocate(ma_context.layout());
             int rc = Miniaudio.ma_context_init(MemorySegment.NULL, 0, ctxCfg, ctx);

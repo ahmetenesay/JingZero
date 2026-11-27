@@ -64,6 +64,7 @@
         "ContainerScreenMixin",
         "WindowMixin",
         "FaviconTextureMixin",
+        "GuiGraphicsMixin",
         "GuiMixin",
         "ScreenMixin",
         "LoadingOverlayMixin",

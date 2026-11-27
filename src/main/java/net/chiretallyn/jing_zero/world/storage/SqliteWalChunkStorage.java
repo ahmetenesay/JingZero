@@ -580,7 +580,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         if (!ZstdLoader.isAvailable()) {
             throw new ZstdCompressionException("Zstd native library is not available for compression");
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             long bound = Zstd.ZSTD_compressBound(raw.length);
             MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
             if (raw.length > 0) {
@@ -608,7 +608,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         if (!ZstdLoader.isAvailable()) {
             throw new ZstdDecompressionException("Zstd native library is not available for decompression");
         }
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
             MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
             MemorySegment dstSeg = arena.allocate(expectedRawLen);

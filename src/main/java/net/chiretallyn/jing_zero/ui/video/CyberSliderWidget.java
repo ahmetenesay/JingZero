@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui.video;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -10,7 +10,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
- * Pure GPU Skia Vector Slidebar Widget using strictly the 37-color Acacia Bark & Dark Diamond Blue palette.
+ * Pure GPU Skia Vector Slidebar Widget using strictly the 31-color Acacia Bark & Dark Diamond Blue palette.
  */
 public class CyberSliderWidget extends AbstractSliderButton {
 
@@ -107,12 +107,12 @@ public class CyberSliderWidget extends AbstractSliderButton {
         float thumbH = Math.max(4.0f, h - 3.0f);
         int thumbFill = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_003D7D;
         int thumbBorder = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
-        int trackBg = activeHover ? JZVideoPalette.PALETTE_3C3232 : JZVideoPalette.PALETTE_2F2829;
+        int trackBg = activeHover ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_504B40;
         int activeFill = activeHover ? JZVideoPalette.PALETTE_00337C : JZVideoPalette.PALETTE_00285F;
         int activeRim = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_133A72;
         int textColor = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             // 1. Track Background (Acacia Wood Bark inactive right side + subtle inner shade)
             skia.drawVectorRoundRect(x, y, w, h, 4.0f, trackBg);

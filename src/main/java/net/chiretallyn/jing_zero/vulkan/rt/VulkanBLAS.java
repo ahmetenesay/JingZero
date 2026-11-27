@@ -22,21 +22,50 @@ public final class VulkanBLAS {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-BLAS");
 
+    public enum BuildProfile {
+        /** Static world terrain chunks: high ray-traversal quality + eligible for async VRAM compaction. */
+        STATIC_TERRAIN(1 /* PREFER_FAST_TRACE */ | 2 /* ALLOW_COMPACTION */, true),
+        /** Dynamic entities/items/block-entities: fast build + in-place refit support (ALLOW_UPDATE). */
+        DYNAMIC_ENTITY(4 /* PREFER_FAST_BUILD */ | 8 /* ALLOW_UPDATE */, false);
+
+        final int vkFlags;
+        final boolean compactable;
+
+        BuildProfile(int vkFlags, boolean compactable) {
+            this.vkFlags = vkFlags;
+            this.compactable = compactable;
+        }
+    }
+
     private final MemorySegment device;
     private MemorySegment accelerationStructure = MemorySegment.NULL;
     private MemorySegment buffer = MemorySegment.NULL;
     private MemorySegment memory = MemorySegment.NULL;
-    private long deviceAddress = 0L;
+    private volatile long deviceAddress = 0L;
     private long packedVertexBufferAddress = 0L;
     private long indexBufferAddress = 0L;
+    private long vertexBufferAddress = 0L;
+    private int builtVertexCount = 0;
+    private int builtVertexStride = 0;
+    private int builtTriangleCount = 0;
+    private long updateScratchBytes = 0L;
+    private BuildProfile buildProfile = BuildProfile.STATIC_TERRAIN;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuVertexCarrier = null;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuIndexCarrier = null;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuPacked16Carrier = null;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuAsCarrier = null;
-    private boolean built = false;
+    private volatile boolean built = false;
+    private volatile boolean pendingGpuBuild = false;
+    private volatile boolean destroyed = false;
+    private volatile int blasGeneration = 0;
 
     public VulkanBLAS(MemorySegment device) {
+        this(device, BuildProfile.STATIC_TERRAIN);
+    }
+
+    public VulkanBLAS(MemorySegment device, BuildProfile profile) {
         this.device = device;
+        this.buildProfile = (profile != null) ? profile : BuildProfile.STATIC_TERRAIN;
     }
 
     /**
@@ -271,6 +300,9 @@ public final class VulkanBLAS {
                         device.address(), gpuPacked16Carrier.memory().address(), 0L, packed32Bytes, 0, pDst.address());
                 mappedP = MemorySegment.ofAddress(pDst.get(ValueLayout.JAVA_LONG, 0)).reinterpret(packed32Bytes);
             }
+            // Vector API + TBB parallel normalization of all vertex normals before FP16 packing
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.normalizeNormalsBatch(nx, ny, nz, vertexCount);
+
             for (int v = 0; v < vertexCount; v++) {
                 long srcOff = (long) v * vertexStride;
                 long dstOff = (long) v * 32L;
@@ -297,17 +329,13 @@ public final class VulkanBLAS {
 
                 float u = remappedU[v];
                 float vv = remappedV[v];
-                float l = (float) Math.sqrt(nx[v] * nx[v] + ny[v] * ny[v] + nz[v] * nz[v]);
-                float vnx = l > 1e-6f ? nx[v] / l : 0f;
-                float vny = l > 1e-6f ? ny[v] / l : 1f;
-                float vnz = l > 1e-6f ? nz[v] / l : 0f;
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff, Float.floatToFloat16(px));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 2L, Float.floatToFloat16(py));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 4L, Float.floatToFloat16(pz));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 6L, Float.floatToFloat16((float) vertFaceSlice[v]));
-                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 8L, Float.floatToFloat16(vnx));
-                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 10L, Float.floatToFloat16(vny));
-                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 12L, Float.floatToFloat16(vnz));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 8L, Float.floatToFloat16(nx[v]));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 10L, Float.floatToFloat16(ny[v]));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 12L, Float.floatToFloat16(nz[v]));
                 mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 14L, Float.floatToFloat16((float) vertSharedPhys[v]));
                 mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 16L, u);
                 mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 20L, vv);
@@ -327,10 +355,12 @@ public final class VulkanBLAS {
 
             long vGpuAddr = ctx.getBufferDeviceAddress(gpuVertexCarrier.buffer());
             long iGpuAddr = ctx.getBufferDeviceAddress(gpuIndexCarrier.buffer());
+            this.vertexBufferAddress = vGpuAddr;
             this.packedVertexBufferAddress = ctx.getBufferDeviceAddress(gpuPacked16Carrier.buffer());
             this.indexBufferAddress = iGpuAddr;
 
-            buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, vertexStride, iGpuAddr, triangleCount, arena);
+            buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, vertexStride, iGpuAddr, triangleCount,
+                    BuildProfile.STATIC_TERRAIN, totalMeshBytes, arena);
         } catch (Throwable t) {
             LOGGER.error("[BLAS] Failed building hardware BLAS:", t);
         }
@@ -338,26 +368,31 @@ public final class VulkanBLAS {
 
     private void buildRealHardwareBlas(net.chiretallyn.jing_zero.vulkan.VulkanContext ctx,
                                        long vGpuAddr, int vertexCount, int vertexStride,
-                                       long iGpuAddr, int triangleCount, Arena arena) {
+                                       long iGpuAddr, int triangleCount,
+                                       BuildProfile profile, long totalUploadedBytes, Arena arena) {
+        this.buildProfile = profile;
+        this.builtVertexCount = vertexCount;
+        this.builtVertexStride = vertexStride;
+        this.builtTriangleCount = triangleCount;
+
         MemorySegment trianglesData = VkAccelerationStructureGeometryTrianglesDataKHR.allocate(arena);
         VkAccelerationStructureGeometryTrianglesDataKHR.sType(trianglesData, 1000150005);
         VkAccelerationStructureGeometryTrianglesDataKHR.pNext(trianglesData, MemorySegment.NULL);
         VkAccelerationStructureGeometryTrianglesDataKHR.vertexFormat(trianglesData, 106 /* VK_FORMAT_R32G32B32_SFLOAT */);
         VkAccelerationStructureGeometryTrianglesDataKHR.vertexStride(trianglesData, vertexStride);
         VkAccelerationStructureGeometryTrianglesDataKHR.maxVertex(trianglesData, Math.max(0, vertexCount - 1));
-        MemorySegment vDev = VkAccelerationStructureGeometryTrianglesDataKHR.vertexData(trianglesData);
-        VkDeviceOrHostAddressConstKHR.deviceAddress(vDev, vGpuAddr);
+        VkDeviceOrHostAddressConstKHR.deviceAddress(
+                VkAccelerationStructureGeometryTrianglesDataKHR.vertexData(trianglesData), vGpuAddr);
         VkAccelerationStructureGeometryTrianglesDataKHR.indexType(trianglesData, 1 /* VK_INDEX_TYPE_UINT32 */);
-        MemorySegment iDev = VkAccelerationStructureGeometryTrianglesDataKHR.indexData(trianglesData);
-        VkDeviceOrHostAddressConstKHR.deviceAddress(iDev, iGpuAddr);
-        MemorySegment tDev = VkAccelerationStructureGeometryTrianglesDataKHR.transformData(trianglesData);
-        VkDeviceOrHostAddressConstKHR.deviceAddress(tDev, 0L);
+        VkDeviceOrHostAddressConstKHR.deviceAddress(
+                VkAccelerationStructureGeometryTrianglesDataKHR.indexData(trianglesData), iGpuAddr);
+        VkDeviceOrHostAddressConstKHR.deviceAddress(
+                VkAccelerationStructureGeometryTrianglesDataKHR.transformData(trianglesData), 0L);
 
         MemorySegment geometry = VkAccelerationStructureGeometryKHR.allocate(arena);
         VkAccelerationStructureGeometryKHR.sType(geometry, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR());
         VkAccelerationStructureGeometryKHR.pNext(geometry, MemorySegment.NULL);
         VkAccelerationStructureGeometryKHR.geometryType(geometry, 0 /* TRIANGLES */);
-        // Leave geometry flags 0 so per-instance VulkanTLAS flags select FORCE_OPAQUE (solid) vs FORCE_NO_OPAQUE (cutout/translucent rahit)
         VkAccelerationStructureGeometryKHR.flags(geometry, 0);
         VkAccelerationStructureGeometryDataKHR.triangles(VkAccelerationStructureGeometryKHR.geometry(geometry), trianglesData);
 
@@ -365,7 +400,7 @@ public final class VulkanBLAS {
         VkAccelerationStructureBuildGeometryInfoKHR.sType(buildInfo, 1000150000);
         VkAccelerationStructureBuildGeometryInfoKHR.pNext(buildInfo, MemorySegment.NULL);
         VkAccelerationStructureBuildGeometryInfoKHR.type(buildInfo, 1 /* BOTTOM_LEVEL */);
-        VkAccelerationStructureBuildGeometryInfoKHR.flags(buildInfo, 1 /* PREFER_FAST_TRACE */);
+        VkAccelerationStructureBuildGeometryInfoKHR.flags(buildInfo, profile.vkFlags);
         VkAccelerationStructureBuildGeometryInfoKHR.mode(buildInfo, 0 /* BUILD */);
         VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(buildInfo, MemorySegment.NULL);
         VkAccelerationStructureBuildGeometryInfoKHR.dstAccelerationStructure(buildInfo, MemorySegment.NULL);
@@ -376,60 +411,137 @@ public final class VulkanBLAS {
         MemorySegment sizeInfo = VkAccelerationStructureBuildSizesInfoKHR.allocate(arena);
         VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020 /* VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR */);
         VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
-        PFN_vkGetAccelerationStructureBuildSizesKHR.invoke(
+        net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
                 ctx.getDeviceProc("vkGetAccelerationStructureBuildSizesKHR"),
-                device, 1 /* DEVICE */, buildInfo, pMaxPrim, sizeInfo);
+                device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxPrim.address(), sizeInfo.address());
 
         long asSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
         long scratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
+        this.updateScratchBytes = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.updateScratchSize(sizeInfo));
 
         var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
-        this.gpuAsCarrier = slab.allocateDeviceBuffer(ctx, device, asSize, 0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */, false);
-        try (var scratchCarrier = slab.allocateDeviceBuffer(ctx, device, scratchSize, 0x20 | 0x00020000 /* STORAGE | DEVICE_ADDR */, 1, false)) {
-            MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
-            VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());
-            VkAccelerationStructureCreateInfoKHR.pNext(asCreate, MemorySegment.NULL);
-            VkAccelerationStructureCreateInfoKHR.createFlags(asCreate, 0);
-            VkAccelerationStructureCreateInfoKHR.buffer(asCreate, gpuAsCarrier.buffer());
-            VkAccelerationStructureCreateInfoKHR.offset(asCreate, 0L);
-            VkAccelerationStructureCreateInfoKHR.size(asCreate, asSize);
-            VkAccelerationStructureCreateInfoKHR.type(asCreate, 1 /* BOTTOM_LEVEL */);
-            VkAccelerationStructureCreateInfoKHR.deviceAddress(asCreate, 0L);
+        this.gpuAsCarrier = slab.allocateDeviceBuffer(ctx, device, asSize,
+                0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */, false);
 
-            MemorySegment pAs = arena.allocate(Vulkan.C_POINTER);
-            int res = PFN_vkCreateAccelerationStructureKHR.invoke(
-                    ctx.getDeviceProc("vkCreateAccelerationStructureKHR"),
-                    device, asCreate, MemorySegment.NULL, pAs);
-            if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("vkCreateAccelerationStructureKHR (BLAS) failed: " + res);
-            }
-            this.accelerationStructure = MemorySegment.ofAddress(pAs.get(ValueLayout.JAVA_LONG, 0));
+        MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
+        VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());
+        VkAccelerationStructureCreateInfoKHR.pNext(asCreate, MemorySegment.NULL);
+        VkAccelerationStructureCreateInfoKHR.createFlags(asCreate, 0);
+        VkAccelerationStructureCreateInfoKHR.buffer(asCreate, gpuAsCarrier.buffer());
+        VkAccelerationStructureCreateInfoKHR.offset(asCreate, 0L);
+        VkAccelerationStructureCreateInfoKHR.size(asCreate, asSize);
+        VkAccelerationStructureCreateInfoKHR.type(asCreate, 1 /* BOTTOM_LEVEL */);
+        VkAccelerationStructureCreateInfoKHR.deviceAddress(asCreate, 0L);
 
-            VkAccelerationStructureBuildGeometryInfoKHR.dstAccelerationStructure(buildInfo, this.accelerationStructure);
-            VkDeviceOrHostAddressKHR.deviceAddress(VkAccelerationStructureBuildGeometryInfoKHR.scratchData(buildInfo),
-                    ctx.getBufferDeviceAddress(scratchCarrier.buffer()));
-
-            MemorySegment rangeInfo = VkAccelerationStructureBuildRangeInfoKHR.allocate(arena);
-            VkAccelerationStructureBuildRangeInfoKHR.primitiveCount(rangeInfo, triangleCount);
-            VkAccelerationStructureBuildRangeInfoKHR.primitiveOffset(rangeInfo, 0);
-            VkAccelerationStructureBuildRangeInfoKHR.firstVertex(rangeInfo, 0);
-            VkAccelerationStructureBuildRangeInfoKHR.transformOffset(rangeInfo, 0);
-            MemorySegment ppRanges = arena.allocateFrom(ValueLayout.JAVA_LONG, rangeInfo.address());
-
-            MemorySegment pfnBuild = ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR");
-            ctx.submitOneShotCommand((cmd, cmdArena) ->
-                    net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
-                            pfnBuild, cmd.address(), 1, buildInfo.address(), ppRanges.address()));
+        MemorySegment pAs = arena.allocate(Vulkan.C_POINTER);
+        int res = PFN_vkCreateAccelerationStructureKHR.invoke(
+                ctx.getDeviceProc("vkCreateAccelerationStructureKHR"),
+                device, asCreate, MemorySegment.NULL, pAs);
+        if (res != Vulkan.VK_SUCCESS()) {
+            throw new IllegalStateException("vkCreateAccelerationStructureKHR (BLAS) failed: " + res);
         }
+        this.accelerationStructure = MemorySegment.ofAddress(pAs.get(ValueLayout.JAVA_LONG, 0));
 
         MemorySegment addrInfo = VkAccelerationStructureDeviceAddressInfoKHR.allocate(arena);
         VkAccelerationStructureDeviceAddressInfoKHR.sType(addrInfo, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR());
         VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
         VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, this.accelerationStructure);
-        this.deviceAddress = PFN_vkGetAccelerationStructureDeviceAddressKHR.invoke(
-                ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"), device, addrInfo);
-        this.built = true;
+        this.deviceAddress = net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
+                ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"),
+                device.address(), addrInfo.address());
+
+        // ZERO-STALL BATCHED BUILD: enqueue into VulkanBlasBatchManager so up to N BLASes build in ONE
+        // vkCmdBuildAccelerationStructuresKHR on the frame command buffer using ONE shared scratch pool!
+        this.pendingGpuBuild = true;
+        VulkanBlasBatchManager.getInstance().enqueueBuild(new VulkanBlasBatchManager.PendingBlasBuild(
+                this,
+                this.accelerationStructure,
+                vGpuAddr,
+                vertexCount,
+                vertexStride,
+                iGpuAddr,
+                triangleCount,
+                profile.vkFlags,
+                0 /* VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR */,
+                scratchSize,
+                asSize,
+                profile.compactable,
+                totalUploadedBytes
+        ));
     }
+
+    /**
+     * Requests a fast in-place BLAS refit ({@code VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR})
+     * for dynamic entity/item meshes whose vertex positions moved while topology remained unchanged.
+     */
+    public synchronized boolean enqueueDynamicRefit() {
+        if (!built || destroyed || buildProfile != BuildProfile.DYNAMIC_ENTITY
+                || accelerationStructure.equals(MemorySegment.NULL)
+                || vertexBufferAddress == 0L || indexBufferAddress == 0L) {
+            return false;
+        }
+        VulkanBlasBatchManager.getInstance().enqueueBuild(new VulkanBlasBatchManager.PendingBlasBuild(
+                this,
+                this.accelerationStructure,
+                this.vertexBufferAddress,
+                this.builtVertexCount,
+                this.builtVertexStride,
+                this.indexBufferAddress,
+                this.builtTriangleCount,
+                buildProfile.vkFlags,
+                1 /* VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR */,
+                Math.max(256L, updateScratchBytes),
+                0L,
+                false,
+                0L
+        ));
+        return true;
+    }
+
+    synchronized void markGpuBuildRecorded() {
+        if (!destroyed) {
+            this.pendingGpuBuild = false;
+            this.built = true;
+            this.blasGeneration++;
+        }
+    }
+
+    synchronized void swapWithCompactedHandle(
+            net.chiretallyn.jing_zero.vulkan.VulkanContext ctx,
+            MemorySegment compactAs,
+            VulkanVramCleaner.VulkanBufferCarrier compactCarrier,
+            long compactDeviceAddr) {
+        if (destroyed) {
+            MemorySegment pfnDestroy = ctx.getDeviceProc("vkDestroyAccelerationStructureKHR");
+            if (!pfnDestroy.equals(MemorySegment.NULL)) {
+                PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, device, compactAs, MemorySegment.NULL);
+            }
+            compactCarrier.close();
+            return;
+        }
+        MemorySegment oldAs = this.accelerationStructure;
+        VulkanVramCleaner.VulkanBufferCarrier oldCarrier = this.gpuAsCarrier;
+        this.accelerationStructure = compactAs;
+        this.gpuAsCarrier = compactCarrier;
+        this.deviceAddress = compactDeviceAddr;
+        this.blasGeneration++;
+
+        MemorySegment pfnDestroy = ctx.getDeviceProc("vkDestroyAccelerationStructureKHR");
+        final MemorySegment dev = this.device;
+        ctx.deferCleanup(() -> {
+            if (!oldAs.equals(MemorySegment.NULL) && !pfnDestroy.equals(MemorySegment.NULL)) {
+                PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, dev, oldAs, MemorySegment.NULL);
+            }
+            if (oldCarrier != null) {
+                oldCarrier.close();
+            }
+        });
+    }
+
+    public int getGeneration() { return blasGeneration; }
+    public boolean isPendingGpuBuild() { return pendingGpuBuild; }
+    public boolean isDestroyed() { return destroyed; }
+    public BuildProfile getBuildProfile() { return buildProfile; }
 
     public long getPackedVertexBufferAddress() { return packedVertexBufferAddress; }
     public long getIndexBufferAddress() { return indexBufferAddress; }
@@ -516,10 +628,12 @@ public final class VulkanBLAS {
 
             long vGpuAddr = ctx.getBufferDeviceAddress(gpuVertexCarrier.buffer());
             long iGpuAddr = ctx.getBufferDeviceAddress(gpuIndexCarrier.buffer());
+            this.vertexBufferAddress = vGpuAddr;
             this.packedVertexBufferAddress = ctx.getBufferDeviceAddress(gpuPacked16Carrier.buffer());
             this.indexBufferAddress = iGpuAddr;
 
-            buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, 12, iGpuAddr, triangleCount, arena);
+            buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, 12, iGpuAddr, triangleCount,
+                    BuildProfile.DYNAMIC_ENTITY, totalMeshBytes, arena);
         } catch (Throwable t) {
             LOGGER.error("[BLAS] Failed building entity hardware BLAS:", t);
         }
@@ -540,7 +654,7 @@ public final class VulkanBLAS {
             return;
         }
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             LOGGER.debug("[BLAS] Building Bottom-Level Acceleration Structure: Vertices={}, Triangles={}, Stride={}",
                     vertexCount, triangleCount, vertexStride);
 
@@ -741,23 +855,28 @@ public final class VulkanBLAS {
     }
 
     public synchronized void destroy() {
-        if (!built) {
+        this.destroyed = true;
+        this.pendingGpuBuild = false;
+        if (!built && accelerationStructure.equals(MemorySegment.NULL)) {
             closeCarriersAndReleaseRebar(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine(), reservedRebarBytes);
             return;
         }
         if (!accelerationStructure.equals(MemorySegment.NULL)) {
+            MemorySegment oldAs = accelerationStructure;
+            accelerationStructure = MemorySegment.NULL;
             MemorySegment pfnDestroy = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDeviceProc("vkDestroyAccelerationStructureKHR");
             if (!pfnDestroy.equals(MemorySegment.NULL)) {
-                PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, device, accelerationStructure, MemorySegment.NULL);
+                final MemorySegment dev = this.device;
+                net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().deferCleanup(() ->
+                        PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, dev, oldAs, MemorySegment.NULL));
             }
-            accelerationStructure = MemorySegment.NULL;
         }
         closeCarriersAndReleaseRebar(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine(), reservedRebarBytes);
         if (gpuAsCarrier != null) {
-            gpuAsCarrier.close();
+            var oldAsBuf = gpuAsCarrier;
             gpuAsCarrier = null;
+            net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().deferCleanup(oldAsBuf::close);
         }
         built = false;
-        LOGGER.info("[BLAS] BLAS released.");
     }
 }

@@ -6,11 +6,17 @@ import net.chiretallyn.tbb.TbbLoader;
 import net.chiretallyn.tbb.callbacks.tbb_action_fn_t;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
 import java.lang.ref.Cleaner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -33,17 +39,39 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private static final Logger LOGGER = Logger.getLogger(TbbTaskArena.class.getName());
 
+    // Zero-boxing lock-free task dispatch ring + overflow map (eliminates Long autoboxing on hot arena submissions)
+    private static final int FAST_TASK_SLOTS = 4096;
+    private static final int FAST_TASK_MASK = FAST_TASK_SLOTS - 1;
+    private static final AtomicReferenceArray<Runnable> FAST_TASKS = new AtomicReferenceArray<>(FAST_TASK_SLOTS);
+    private static final AtomicInteger FAST_TASK_CURSOR = new AtomicInteger(0);
+    private static final AtomicLong OVERFLOW_TASK_ID_GEN = new AtomicLong(FAST_TASK_SLOTS + 1L);
+    private static final ConcurrentHashMap<Long, Runnable> OVERFLOW_TASKS = new ConcurrentHashMap<>(128);
+
+    // Leaf non-upcall C2 critical fast-path handles (Score 6/10)
+    private static final Linker LINKER = Linker.nativeLinker();
+    private static final Linker.Option CRITICAL = Linker.Option.critical(false);
+    private static final MethodHandle MH_ARENA_IS_ACTIVE;
+    private static final MethodHandle MH_ARENA_CURRENT_THREAD_INDEX;
+    private static final MethodHandle MH_ARENA_MAX_CONCURRENCY;
+
     // Single permanent, zero-allocation C upcall stub shared across all arenas
     private static final MemorySegment ACTION_UPCALL_STUB;
-    private static final AtomicLong TASK_ID_GEN = new AtomicLong(1);
-    private static final ConcurrentHashMap<Long, Runnable> TASK_REGISTRY = new ConcurrentHashMap<>(1024);
 
     static {
         TbbLoader.ensureLoaded();
         if (TbbLoader.isLoaded()) {
+            MH_ARENA_IS_ACTIVE = bindCriticalOrNull(
+                    TBBNative.tbb_task_arena_is_active$address(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+            MH_ARENA_CURRENT_THREAD_INDEX = bindCriticalOrNull(
+                    TBBNative.tbb_task_arena_current_thread_index$address(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT));
+            MH_ARENA_MAX_CONCURRENCY = bindCriticalOrNull(
+                    TBBNative.tbb_task_arena_max_concurrency$address(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG));
+
             ACTION_UPCALL_STUB = tbb_action_fn_t.allocate(userData -> {
-                long taskId = userData.address();
-                Runnable task = TASK_REGISTRY.remove(taskId);
+                Runnable task = claimTask(userData.address());
                 if (task != null) {
                     try {
                         task.run();
@@ -53,7 +81,47 @@ public final class TbbTaskArena implements AutoCloseable {
                 }
             }, Arena.global());
         } else {
+            MH_ARENA_IS_ACTIVE = null;
+            MH_ARENA_CURRENT_THREAD_INDEX = null;
+            MH_ARENA_MAX_CONCURRENCY = null;
             ACTION_UPCALL_STUB = MemorySegment.NULL;
+        }
+    }
+
+    private static MethodHandle bindCriticalOrNull(MemorySegment addr, FunctionDescriptor desc) {
+        if (addr == null || addr.equals(MemorySegment.NULL) || addr.address() == 0L) return null;
+        try {
+            return LINKER.downcallHandle(addr, desc, CRITICAL);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static long registerTask(Runnable action) {
+        int base = FAST_TASK_CURSOR.getAndIncrement();
+        for (int probe = 0; probe < 16; probe++) {
+            int idx = (base + probe) & FAST_TASK_MASK;
+            if (FAST_TASKS.compareAndSet(idx, null, action)) {
+                return (long) idx + 1L;
+            }
+        }
+        long id = OVERFLOW_TASK_ID_GEN.getAndIncrement();
+        OVERFLOW_TASKS.put(id, action);
+        return id;
+    }
+
+    private static Runnable claimTask(long id) {
+        if (id >= 1L && id <= FAST_TASK_SLOTS) {
+            return FAST_TASKS.getAndSet((int) (id - 1L), null);
+        }
+        return OVERFLOW_TASKS.remove(id);
+    }
+
+    private static void cancelTaskIfUnclaimed(long id, Runnable expected) {
+        if (id >= 1L && id <= FAST_TASK_SLOTS) {
+            FAST_TASKS.compareAndSet((int) (id - 1L), expected, null);
+        } else {
+            OVERFLOW_TASKS.remove(id, expected);
         }
     }
 
@@ -195,16 +263,15 @@ public final class TbbTaskArena implements AutoCloseable {
         return maxConcurrency;
     }
 
-    public boolean isActive() {
-        if (handle == null || handle.equals(MemorySegment.NULL) || closed.get()) {
-            return false;
-        }
-        return TBBNative.tbb_task_arena_is_active(handle) != 0;
-    }
-
     public static int currentThreadIndex() {
         if (!TbbLoader.isLoaded()) {
             return 0;
+        }
+        if (MH_ARENA_CURRENT_THREAD_INDEX != null) {
+            try {
+                return (int) MH_ARENA_CURRENT_THREAD_INDEX.invokeExact();
+            } catch (Throwable ignored) {
+            }
         }
         try {
             return TBBNative.tbb_task_arena_current_thread_index();
@@ -214,22 +281,35 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     /**
-     * Executes the given task synchronously inside this task arena.
+     * Isolates execution of the given task, preventing the calling thread from participating in work
+     * stealing of outer tasks.
      */
-    public void execute(Runnable action) {
+    public static void isolate(Runnable action) {
         if (action == null) return;
-        if (handle == null || handle.equals(MemorySegment.NULL) || closed.get()) {
+        if (!TbbLoader.isLoaded()) {
             action.run();
             return;
         }
 
-        long id = TASK_ID_GEN.getAndIncrement();
-        TASK_REGISTRY.put(id, action);
+        long id = registerTask(action);
         try {
-            TBBNative.tbb_task_arena_execute(handle, ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
+            TBBNative.tbb_this_task_arena_isolate(ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
         } finally {
-            TASK_REGISTRY.remove(id);
+            cancelTaskIfUnclaimed(id, action);
         }
+    }
+
+    public boolean isActive() {
+        if (handle == null || handle.equals(MemorySegment.NULL) || closed.get()) {
+            return false;
+        }
+        if (MH_ARENA_IS_ACTIVE != null) {
+            try {
+                return ((int) MH_ARENA_IS_ACTIVE.invokeExact(handle.address())) != 0;
+            } catch (Throwable ignored) {
+            }
+        }
+        return TBBNative.tbb_task_arena_is_active(handle) != 0;
     }
 
     /**
@@ -263,6 +343,24 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     /**
+     * Executes the given task synchronously inside this task arena.
+     */
+    public void execute(Runnable action) {
+        if (action == null) return;
+        if (handle == null || handle.equals(MemorySegment.NULL) || closed.get()) {
+            action.run();
+            return;
+        }
+
+        long id = registerTask(action);
+        try {
+            TBBNative.tbb_task_arena_execute(handle, ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
+        } finally {
+            cancelTaskIfUnclaimed(id, action);
+        }
+    }
+
+    /**
      * Enqueues the given task asynchronously for execution by worker threads within this task arena.
      */
     public void enqueue(Runnable action) {
@@ -272,33 +370,12 @@ public final class TbbTaskArena implements AutoCloseable {
             return;
         }
 
-        long id = TASK_ID_GEN.getAndIncrement();
-        TASK_REGISTRY.put(id, action);
+        long id = registerTask(action);
         try {
             TBBNative.tbb_task_arena_enqueue(handle, ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
         } catch (Throwable t) {
-            TASK_REGISTRY.remove(id);
+            cancelTaskIfUnclaimed(id, action);
             throw t;
-        }
-    }
-
-    /**
-     * Isolates execution of the given task, preventing the calling thread from participating in work
-     * stealing of outer tasks.
-     */
-    public static void isolate(Runnable action) {
-        if (action == null) return;
-        if (!TbbLoader.isLoaded()) {
-            action.run();
-            return;
-        }
-
-        long id = TASK_ID_GEN.getAndIncrement();
-        TASK_REGISTRY.put(id, action);
-        try {
-            TBBNative.tbb_this_task_arena_isolate(ACTION_UPCALL_STUB, MemorySegment.ofAddress(id));
-        } finally {
-            TASK_REGISTRY.remove(id);
         }
     }
 

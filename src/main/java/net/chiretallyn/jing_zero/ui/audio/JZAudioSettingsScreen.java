@@ -6,7 +6,7 @@ import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager;
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.ui.video.CyberCollapsibleGroupWidget;
 import net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget;
 import net.chiretallyn.jing_zero.ui.video.CyberSliderWidget;
@@ -800,7 +800,7 @@ public class JZAudioSettingsScreen extends Screen {
         }
     }
 
-    private void renderTreeConnectorsSkia(SkiaOmniUpqualifier skia) {
+    private void renderTreeConnectorsSkia(Skia2DRenderer skia) {
         int viewTop = 44;
         int viewBot = this.height - 10;
         int trunkColor = JZVideoPalette.PALETTE_003D7D;
@@ -897,7 +897,7 @@ public class JZAudioSettingsScreen extends Screen {
                 ? MiniaudioAudioEngine.describeLayout(audioEngine.getChannels())
                 : "Hazırlanıyor";
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
             skia.drawVectorRect(rightLeft, 0, rightWidth, this.height, JZVideoPalette.PALETTE_000E3C);
             skia.drawVectorRect(rightLeft, 0, rightWidth, 38, JZVideoPalette.PALETTE_001D45);
@@ -919,8 +919,8 @@ public class JZAudioSettingsScreen extends Screen {
             skia.drawVectorLine(rightLeft + 24.0f, 35.5f, this.width - 24.0f, 35.5f, JZVideoPalette.PALETTE_00337C, 1.0f);
             skia.drawVectorLine(rightLeft + 24.0f, 37.0f, this.width - 24.0f, 37.0f, JZVideoPalette.PALETTE_000B45, 1.0f);
 
-            skia.drawVectorRect(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
-            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_2F2829);
+            skia.drawVectorRect(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_000020);
+            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_000722);
             skia.drawVectorLine(leftWidth - 1.5f, 0, leftWidth - 1.5f, this.height, JZVideoPalette.PALETTE_003464, 1.5f);
             skia.drawVectorLine(leftWidth - 0.5f, 0, leftWidth - 0.5f, this.height, JZVideoPalette.PALETTE_696259, 1.0f);
 
@@ -958,7 +958,7 @@ public class JZAudioSettingsScreen extends Screen {
                         Math.max(12.0f, boxW - blurInsetX * 2.0f),
                         Math.max(12.0f, cardH - blurInsetY * 2.0f),
                         6.0f,
-                        JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_3B393B, 215),
+                        JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 215),
                         7.5f);
 
                 float contentTop = cardTop + Math.max(4.0f, (cardH - contentH) * 0.5f);
@@ -989,8 +989,8 @@ public class JZAudioSettingsScreen extends Screen {
 
         guiGraphics.fill(rightLeft, 0, this.width, this.height, JZVideoPalette.PALETTE_000E3C);
         guiGraphics.fill(rightLeft, 0, this.width, 38, JZVideoPalette.PALETTE_001D45);
-        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
-        guiGraphics.fill(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_2F2829);
+        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_000020);
+        guiGraphics.fill(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_000722);
         guiGraphics.fill(leftWidth - 1, 0, leftWidth, this.height, JZVideoPalette.PALETTE_696259);
         if (this.font != null) {
             guiGraphics.drawCenteredString(this.font, "Ses & Akustik", leftWidth / 2, 15, JZVideoPalette.PALETTE_8D8477);
@@ -1006,9 +1006,9 @@ public class JZAudioSettingsScreen extends Screen {
                 int by = 44 + (i * 23);
                 boolean active = (i == activeCategory);
                 guiGraphics.fill(btnPad, by, btnPad + bw, by + 20,
-                        active ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_3C3232);
+                        active ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_00002A);
                 guiGraphics.renderOutline(btnPad, by, bw, 20,
-                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_5A575A);
+                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_524C40);
                 String catText = CATEGORIES[i];
                 if (this.font.width(catText) > bw - 8) {
                     catText = this.font.plainSubstrByWidth(catText, Math.max(8, bw - 14)) + "...";
@@ -1030,7 +1030,7 @@ public class JZAudioSettingsScreen extends Screen {
             int btnY1 = this.height - (btnH * 2) - 14;
             int btnY2 = this.height - btnH - 8;
             int[][] bounds = {{btnPad, btnY1}, {btnPad * 2 + btnW, btnY1}, {btnPad, btnY2}, {btnPad * 2 + btnW, btnY2}};
-            int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_3B3B3B};
+            int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_504B40};
             for (int b = 0; b < ACTION_LABELS.length; b++) {
                 int bx = bounds[b][0];
                 int by = bounds[b][1];
@@ -1045,7 +1045,7 @@ public class JZAudioSettingsScreen extends Screen {
         }
     }
 
-    private void renderLeftPanelButtonsSkia(SkiaOmniUpqualifier skia, int leftWidth, int mouseX, int mouseY) {
+    private void renderLeftPanelButtonsSkia(Skia2DRenderer skia, int leftWidth, int mouseX, int mouseY) {
         int btnPad = 8;
         int catStartY = 44;
         int catH = 20;
@@ -1058,9 +1058,9 @@ public class JZAudioSettingsScreen extends Screen {
             boolean hovered = mouseX >= btnPad && mouseX <= btnPad + bw && mouseY >= by && mouseY <= by + catH;
 
             int fillCol = active ? JZVideoPalette.PALETTE_001D45
-                    : (hovered ? JZVideoPalette.PALETTE_434043 : JZVideoPalette.PALETTE_3C3232);
+                    : (hovered ? JZVideoPalette.PALETTE_000936 : JZVideoPalette.PALETTE_00002A);
             int borderCol = active ? JZVideoPalette.PALETTE_8D8477
-                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_5A575A);
+                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_524C40);
             int textCol = active ? JZVideoPalette.PALETTE_8D8477
                     : (hovered ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
 
@@ -1085,9 +1085,9 @@ public class JZAudioSettingsScreen extends Screen {
                 {btnPad * 2 + btnW, btnY2}
         };
 
-        int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_3B3B3B};
-        int[] hoverFills = {JZVideoPalette.PALETTE_071953, JZVideoPalette.PALETTE_00337C, JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_504B40};
-        int[] baseBorders = {JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_5A575A};
+        int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_504B40};
+        int[] hoverFills = {JZVideoPalette.PALETTE_071953, JZVideoPalette.PALETTE_00337C, JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_524C40};
+        int[] baseBorders = {JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_655D53};
 
         for (int b = 0; b < ACTION_LABELS.length; b++) {
             int bx = bounds[b][0];
@@ -1104,12 +1104,12 @@ public class JZAudioSettingsScreen extends Screen {
         }
     }
 
-    private void renderScrollbarSkia(SkiaOmniUpqualifier skia) {
+    private void renderScrollbarSkia(Skia2DRenderer skia) {
         float trackX = this.width - 12.0f;
         float trackTop = 48.0f;
         float trackH = Math.max(24.0f, this.height - 62.0f);
         skia.drawVectorCard(trackX, trackTop, 5.0f, trackH, 2.5f,
-                JZVideoPalette.PALETTE_000E3C, JZVideoPalette.PALETTE_3B393B, 0.8f, false);
+                JZVideoPalette.PALETTE_000E3C, JZVideoPalette.PALETTE_000B2D, 0.8f, false);
 
         float ratio = trackH / (trackH + maxScroll);
         float thumbH = Math.max(18.0f, trackH * ratio);
@@ -1171,7 +1171,7 @@ public class JZAudioSettingsScreen extends Screen {
 
         @Override
         protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-            // Visuals rendered exclusively via SkiaOmniUpqualifier vector cards
+            // Visuals rendered exclusively via Skia2DRenderer vector cards
         }
     }
 }

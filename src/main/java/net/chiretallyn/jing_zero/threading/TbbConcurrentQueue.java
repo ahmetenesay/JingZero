@@ -70,7 +70,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
             return fallbackQueue.poll();
         }
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment outItem = arena.allocate(ValueLayout.ADDRESS);
             if (TBBNative.tbb_concurrent_queue_try_pop(handle, outItem) != 0) {
                 VarHandle.acquireFence();
@@ -187,7 +187,7 @@ public final class TbbConcurrentQueue<E> extends AbstractQueue<E> implements Aut
 
         public E tryPop() {
             if (handle == null || handle.equals(MemorySegment.NULL) || closed.get()) return null;
-            try (Arena arena = Arena.ofConfined()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment outItem = arena.allocate(ValueLayout.ADDRESS);
                 if (TBBNative.tbb_concurrent_bounded_queue_try_pop(handle, outItem) != 0) {
                     VarHandle.acquireFence();

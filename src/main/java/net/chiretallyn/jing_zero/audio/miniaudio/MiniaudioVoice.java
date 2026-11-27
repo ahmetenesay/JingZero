@@ -303,7 +303,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = Arena.ofShared();
+                Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
                 this.voiceArena = a;
 
                 MemorySegment ab = a.allocate(ma_audio_buffer.layout());
@@ -348,7 +348,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = Arena.ofShared();
+                Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
                 this.voiceArena = a;
                 initSoundAndDspLocked(a, ring.getDataSourceSegment());
             } finally {
@@ -379,7 +379,7 @@ public final class MiniaudioVoice {
         MemorySegment dryTarget = (busRack != null) ? busRack.getDryOutputTarget() : endpoint;
         MemorySegment attachTarget = dryTarget;
         if (useDsp) {
-            try (Arena tmp = Arena.ofConfined()) {
+            try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, outSr * 0.45));
                 MemorySegment lpfCfg = Miniaudio.ma_lpf_node_config_init(tmp, outCh, outSr, safeCutoff, 2);
                 MemorySegment lpf = a.allocate(ma_lpf_node.layout());
@@ -423,7 +423,7 @@ public final class MiniaudioVoice {
             }
         }
 
-        try (Arena tmp = Arena.ofConfined()) {
+        try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment sCfg = Miniaudio.ma_sound_config_init_2(tmp, pEngine);
             ma_sound_config.pDataSource(sCfg, dataSourceSeg);
             ma_sound_config.channelsOut(sCfg, outCh);
@@ -552,7 +552,7 @@ public final class MiniaudioVoice {
         }
 
         if (lpfNodeSeg != null && Math.abs(curLpfCutoffHz - appliedLpfCutoffHz) / Math.max(200.0f, appliedLpfCutoffHz) > 0.05f) {
-            try (Arena tmp = Arena.ofConfined()) {
+            try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 int sr = engine.getSampleRate();
                 double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, sr * 0.45));
                 MemorySegment lpfCfg = Miniaudio.ma_lpf_config_init(

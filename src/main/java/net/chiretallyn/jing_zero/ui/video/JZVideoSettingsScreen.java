@@ -1,7 +1,7 @@
 package net.chiretallyn.jing_zero.ui.video;
 
 import net.chiretallyn.embree.EmbreeLoader;
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.oidn.OidnLoader;
 import net.chiretallyn.vkl.VklLoader;
@@ -23,8 +23,8 @@ import java.util.function.Consumer;
  * JingZero Pure GPU Skia Video Settings Screen.
  * <p>
  * Renders 100% of its panels, expandable/collapsible YouTube-style tree groups, rounded vector controls,
- * Zstd level marker sliders, soft elevation shadows, separators, description box gradients, and LCD subpixel
- * typography directly via {@link SkiaOmniUpqualifier} ({@code SkiaCanvas}), wired live to {@link JZVideoConfig}.
+ * Zstd level marker sliders, soft Gaussian elevation shadows, separators, description box gradients, and LCD subpixel
+ * typography directly via {@link Skia2DRenderer} ({@code SkiaCanvas}), wired live to {@link JZVideoConfig}.
  */
 public class JZVideoSettingsScreen extends Screen {
 
@@ -777,24 +777,163 @@ public class JZVideoSettingsScreen extends Screen {
                     ));
 
             addTreeGroup("cat2_atmo_post", "Atmosfer, Sıvılar & Optik Son İşlem", false,
-                    "Bulutlar, su dalga optiği, HDR bloom parıltısı ve vinyet karartması.",
+                    "Gerçek hayat WMO bulut türleri (Cumulus/Stratus/Cirrus/Anvil), Navier-Stokes görsel sıvı optiği ve HDR son işlem.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Bulut Tipi",
-                                    List.of("Gerçekçi", "Voxel", "Kapalı"),
+                                    List.of("Gerçekçi (Hacimsel WMO)", "Voxel (3B Blok)", "Kapalı"),
                                     cfg.cloudType,
                                     idx -> { cfg.cloudType = idx; cfg.applyToEngine(); },
-                                    "Gökyüzü ve atmosferik sis yoğunluk profilini ayarlar.",
+                                    "Gökyüzü bulut render kipini seçer: gerçekçi Perlin-Worley hacimsel, 3B Voxel veya kapalı.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Türü (WMO Cinsi)",
+                                    List.of(
+                                            "Karışık Dinamik (Çok Katmanlı)",
+                                            "Cumulus (Kümülüs)",
+                                            "Stratocumulus / Stratus",
+                                            "Altocumulus (Orta Hücreli)",
+                                            "Cirrus / Cirrostratus (Yüksek Tüy)",
+                                            "Cumulonimbus (Örs / Fırtına)"
+                                    ),
+                                    cfg.cloudGenus,
+                                    idx -> {
+                                        cfg.cloudGenus = idx;
+                                        cfg.applyToEngine();
+                                    },
+                                    "WMO gerçek hayat bulut morfolojisini (alçak tabaka, kümülüs, yüksek buz kristali cirrus veya örs fırtına) seçer.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut İrtifası",
+                                    (cfg.cloudAltitude - 140.0) / 500.0,
+                                    v -> ((int) Math.round(140.0 + v * 500.0)) + " Blok",
+                                    v -> {
+                                        cfg.cloudAltitude = (float) Math.round(140.0 + v * 500.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Bulut katmanının dünya üzerindeki taban yüksekliğini ayarlar (140 - 640 blok).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Kalınlığı",
+                                    (cfg.cloudThickness - 28.0) / 212.0,
+                                    v -> ((int) Math.round(28.0 + v * 212.0)) + " Blok",
+                                    v -> {
+                                        cfg.cloudThickness = (float) Math.round(28.0 + v * 212.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Bulutların dikey gelişim kalınlığını belirler (ince Stratus/Cirrus'tan dev Cumulonimbus'a).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Yoğunluğu",
+                                    (cfg.cloudDensity - 0.20) / 2.30,
+                                    v -> "%" + ((int) Math.round((0.20 + v * 2.30) * 100.0)),
+                                    v -> {
+                                        cfg.cloudDensity = (float) (0.20 + v * 2.30);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Bulutların Beer-Lambert ışık soğurma ve gümüş-kenar saçılma yoğunluğunu ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Örtünmesi",
+                                    (cfg.cloudCoverage - 0.10) / 0.80,
+                                    v -> "%" + ((int) Math.round((0.10 + v * 0.80) * 100.0)),
+                                    v -> {
+                                        cfg.cloudCoverage = (float) (0.10 + v * 0.80);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Gökyüzünün ne kadarının bulutla kaplı olacağını belirler (az bulutludan kapalı fırtınaya).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Kümelenmesi",
+                                    cfg.cloudClustering,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.cloudClustering = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Bulutların tekdüze dağılım yerine büyük hava kütleleri halinde öbeklenmesini kontrol eder.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Bulut Boyutu (Ölçek)",
+                                    (cfg.cloudScale - 0.40) / 2.10,
+                                    v -> String.format("%.2fx", 0.40 + v * 2.10),
+                                    v -> {
+                                        cfg.cloudScale = (float) (0.40 + v * 2.10);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Bireysel bulut hücrelerinin ve kümelerinin yatay fiziksel ölçeğini büyütür/küçültür.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Sıvı Tipi",
-                                    List.of("Gerçekçi Dalga (Beer-Lambert)", "Voxel Klasik"),
+                                    List.of("Gerçekçi Dalga (Navier-Stokes)", "Voxel Klasik"),
                                     cfg.liquidType,
                                     idx -> { cfg.liquidType = idx; cfg.applyToEngine(); },
-                                    "Su kırılması, çoklu oktav dalga mikro-dalgaları, kostikler ve Fresnel yansıma modelini seçer.",
+                                    "Vanilla sıvı fiziğini bozmadan GPU Navier-Stokes görsel akışı, su dalgaları, kostikler ve lav kabuk konveksiyonunu seçer.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Navier-Stokes Dalga Şiddeti",
+                                    cfg.liquidWaveStrength / 2.50,
+                                    v -> "%" + ((int) Math.round((v * 2.50) * 100.0)),
+                                    v -> {
+                                        cfg.liquidWaveStrength = (float) (v * 2.50);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Görsel Navier-Stokes girdap dalgaları, oyuncu izi (wake) ve akıntı eğimini ölçekler (vanilla blok yayılımını değiştirmez).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Su Altı Kostik Şiddeti",
+                                    cfg.liquidCausticsStrength / 2.50,
+                                    v -> "%" + ((int) Math.round((v * 2.50) * 100.0)),
+                                    v -> {
+                                        cfg.liquidCausticsStrength = (float) (v * 2.50);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Güneş ışığının su yüzeyinden kırılarak tabana yansıttığı optik Voronoi kostik parlaklığını ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Akıntı & Wake Köpüğü",
+                                    cfg.liquidFoamStrength / 2.00,
+                                    v -> "%" + ((int) Math.round((v * 2.00) * 100.0)),
+                                    v -> {
+                                        cfg.liquidFoamStrength = (float) (v * 2.00);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Yüksek girdaplı bölgelerde, şelale düşüşlerinde ve oyuncu suda yürürken oluşan görsel köpük şiddetini ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Su Berraklığı (Beer-Lambert)",
+                                    (cfg.liquidWaterClarity - 0.40) / 2.10,
+                                    v -> String.format("%.2fx", 0.40 + v * 2.10),
+                                    v -> {
+                                        cfg.liquidWaterClarity = (float) (0.40 + v * 2.10);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Suyun derinlikle ışığı soğurma mesafesini ayarlar (düşük = derin okyanus, yüksek = tropik berrak).",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1069,7 +1208,7 @@ public class JZVideoSettingsScreen extends Screen {
      * descending cleanly from the expanded circle node of each {@link CyberCollapsibleGroupWidget}
      * to every visible child setting row.
      */
-    private void renderTreeConnectorsSkia(SkiaOmniUpqualifier skia) {
+    private void renderTreeConnectorsSkia(Skia2DRenderer skia) {
         int viewTop = 44;
         int viewBot = this.height - 10;
         int trunkColor = JZVideoPalette.PALETTE_003D7D;
@@ -1120,17 +1259,20 @@ public class JZVideoSettingsScreen extends Screen {
         int rightLeft = leftWidth;
         int rightWidth = this.width - leftWidth;
 
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            // 1. RIGHT PANEL BACKGROUND (Rich Dark Diamond Blue — replaced overly-black #00000F with #000E3C / #001352!)
+            // 1. RIGHT PANEL BACKGROUND (Full Dark Diamond Blue depth layering: #000020 / #000722 / #00002A / #000E3C / #001352)
             skia.drawVectorRect(rightLeft, 0, rightWidth, this.height, JZVideoPalette.PALETTE_000E3C);
-            skia.drawVectorRect(rightLeft, 0, rightWidth, 38, JZVideoPalette.PALETTE_001D45);
+            skia.drawVectorRect(rightLeft, 0, rightWidth, 4, JZVideoPalette.PALETTE_000020);
+            skia.drawVectorRect(rightLeft, 4, rightWidth, 34, JZVideoPalette.PALETTE_001D45);
+            skia.drawVectorCard(rightLeft + 11.0f, 40.0f, rightWidth - 22.0f, this.height - 46.0f, 7.0f,
+                    JZVideoPalette.PALETTE_000722, JZVideoPalette.PALETTE_00002A, 1.0f, false);
             skia.drawVectorCard(rightLeft + 14.0f, 42.0f, rightWidth - 28.0f, this.height - 50.0f, 6.0f,
                     JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_655D53, 1.25f, false);
             skia.drawVectorRoundRectOutline(rightLeft + 15.25f, 43.25f, rightWidth - 30.5f, this.height - 52.5f, 5.0f,
                     JZVideoPalette.PALETTE_003464, 0.90f);
 
-            // High-Contrast Header & Dual-Tone Divider
+            // High-Contrast Header & Multi-Tone Diamond Blue Divider
             String cfgHeader = "Yapılandırma Alanı";
             float cfgCatX = rightLeft + 24.0f + skia.measureTextWidth(cfgHeader) + 8.0f;
             skia.drawText(cfgHeader, rightLeft + 24.0f, 15.0f, JZVideoPalette.PALETTE_8D8477, true, true);
@@ -1142,9 +1284,11 @@ public class JZVideoSettingsScreen extends Screen {
             skia.drawVectorLine(rightLeft + 24.0f, 37.0f, this.width - 24.0f, 37.0f,
                     JZVideoPalette.PALETTE_000B45, 1.0f);
 
-            // 2. LEFT PANEL BACKGROUND (Full Acacia Wood Bark + Multi-Tone Borders)
-            skia.drawVectorRect(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
-            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_2F2829);
+            // 2. LEFT PANEL BACKGROUND (Pure Acacia Wood Bark #484336 / #504B40 / #524C40 / #696259 + Diamond Blue Trim)
+            skia.drawVectorRect(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_484336);
+            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_504B40);
+            skia.drawVectorRect(0, this.height - 46, leftWidth, 46, JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00002A, 95));
+            skia.drawVectorLine(leftWidth - 2.5f, 0, leftWidth - 2.5f, this.height, JZVideoPalette.PALETTE_000020, 1.0f);
             skia.drawVectorLine(leftWidth - 1.5f, 0, leftWidth - 1.5f, this.height, JZVideoPalette.PALETTE_003464, 1.5f);
             skia.drawVectorLine(leftWidth - 0.5f, 0, leftWidth - 0.5f, this.height, JZVideoPalette.PALETTE_696259, 1.0f);
 
@@ -1161,7 +1305,7 @@ public class JZVideoSettingsScreen extends Screen {
             float botSepY = (this.height - 50.0f) - 8.0f;
             skia.drawVectorLine(sepPad, midSepY, leftWidth - sepPad, midSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
 
-            // 3. VERTICALLY CENTERED SETTING INFO CARD WITH TRUE GAUSSIAN BLUR BACKDROP
+            // 3. VERTICALLY CENTERED SETTING INFO CARD WITH TRUE SKIA GAUSSIAN BLUR BACKDROP
             float zoneTop = midSepY + 8.0f;
             float zoneBot = botSepY - 8.0f;
             float zoneH = zoneBot - zoneTop;
@@ -1185,8 +1329,16 @@ public class JZVideoSettingsScreen extends Screen {
                         Math.max(12.0f, boxW - blurInsetX * 2.0f),
                         Math.max(12.0f, cardH - blurInsetY * 2.0f),
                         6.0f,
-                        JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_3B393B, 215),
+                        JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 220),
                         7.5f);
+                skia.drawVectorRoundRectOutline(
+                        sepPad + blurInsetX,
+                        cardTop + blurInsetY,
+                        Math.max(12.0f, boxW - blurInsetX * 2.0f),
+                        Math.max(12.0f, cardH - blurInsetY * 2.0f),
+                        6.0f,
+                        JZVideoPalette.PALETTE_524C40,
+                        0.9f);
 
                 float contentTop = cardTop + Math.max(4.0f, (cardH - contentH) * 0.5f);
                 skia.drawVectorCard(sepPad + 7.0f, contentTop, 64.0f, 13.0f, 3.0f,
@@ -1224,14 +1376,14 @@ public class JZVideoSettingsScreen extends Screen {
 
         // Fallback path before Skia root surface init
         guiGraphics.fill(rightLeft, 0, this.width, this.height, JZVideoPalette.PALETTE_000E3C);
-        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_241E1F);
+        guiGraphics.fill(0, 0, leftWidth, this.height, JZVideoPalette.PALETTE_484336);
         super.render(guiGraphics, mouseX, mouseY, partialTick);
         for (CyberDropdownWidget drop : openDropdowns) {
             drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
         }
     }
 
-    private void renderLeftPanelButtonsSkia(SkiaOmniUpqualifier skia, int leftWidth, int mouseX, int mouseY) {
+    private void renderLeftPanelButtonsSkia(Skia2DRenderer skia, int leftWidth, int mouseX, int mouseY) {
         int btnPad = 8;
         int catStartY = 44;
         int catH = 20;
@@ -1244,9 +1396,9 @@ public class JZVideoSettingsScreen extends Screen {
             boolean hovered = mouseX >= btnPad && mouseX <= btnPad + bw && mouseY >= by && mouseY <= by + catH;
 
             int fillCol = active ? JZVideoPalette.PALETTE_001D45
-                    : (hovered ? JZVideoPalette.PALETTE_434043 : JZVideoPalette.PALETTE_3C3232);
+                    : (hovered ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_504B40);
             int borderCol = active ? JZVideoPalette.PALETTE_8D8477
-                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_5A575A);
+                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_655D53);
             int textCol = active ? JZVideoPalette.PALETTE_8D8477
                     : (hovered ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
 
@@ -1271,9 +1423,9 @@ public class JZVideoSettingsScreen extends Screen {
                 { btnPad * 2 + btnW, btnY2 }
         };
 
-        int[] baseFills = { JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_3B3B3B };
+        int[] baseFills = {JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_524C40, JZVideoPalette.PALETTE_484336};
         int[] hoverFills = { JZVideoPalette.PALETTE_071953, JZVideoPalette.PALETTE_00337C, JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_504B40 };
-        int[] baseBorders = { JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_5A575A };
+        int[] baseBorders = {JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_655D53};
 
         for (int b = 0; b < ACTION_LABELS.length; b++) {
             int bx = bounds[b][0];
@@ -1290,12 +1442,12 @@ public class JZVideoSettingsScreen extends Screen {
         }
     }
 
-    private void renderScrollbarSkia(SkiaOmniUpqualifier skia) {
+    private void renderScrollbarSkia(Skia2DRenderer skia) {
         float trackX = this.width - 12.0f;
         float trackTop = 48.0f;
         float trackH = Math.max(24.0f, this.height - 62.0f);
         skia.drawVectorCard(trackX, trackTop, 5.0f, trackH, 2.5f,
-                JZVideoPalette.PALETTE_000E3C, JZVideoPalette.PALETTE_3B393B, 0.8f, false);
+                JZVideoPalette.PALETTE_000936, JZVideoPalette.PALETTE_585349, 0.8f, false);
 
         float ratio = trackH / (trackH + maxScroll);
         float thumbH = Math.max(18.0f, trackH * ratio);
@@ -1337,7 +1489,7 @@ public class JZVideoSettingsScreen extends Screen {
 
         @Override
         protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-            // Visuals rendered exclusively via SkiaOmniUpqualifier vector cards
+            // Visuals rendered exclusively via Skia2DRenderer vector cards
         }
     }
 }

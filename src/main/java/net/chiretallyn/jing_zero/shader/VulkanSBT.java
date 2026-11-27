@@ -47,7 +47,7 @@ public final class VulkanSBT {
     private final MemorySegment hitRegion;
     private final MemorySegment callableRegion;
 
-    private final Arena sbtArena = Arena.ofConfined();
+    private final Arena sbtArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
 
     /**
      * Constructs a VulkanSBT builder with hardware-queried Ray Tracing pipeline properties.

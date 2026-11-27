@@ -19,9 +19,30 @@ public abstract class UtilMixin {
 
     /**
      * @author JingZero
+     * @reason Route Util.makeExecutor directly to Intel oneTBB work-stealing Task Arenas (eliminates ForkJoinPool creation)
+     */
+    @Overwrite(aliases = {"m_137477_", "makeExecutor"})
+    private static ExecutorService makeExecutor(String name) {
+        if ("Bootstrap".equalsIgnoreCase(name)) {
+            return TbbThreadingBridge.getBackgroundExecutor();
+        }
+        return TbbThreadingBridge.getComputeExecutor();
+    }
+
+    /**
+     * @author JingZero
+     * @reason Route Util.makeIoExecutor directly to Intel oneTBB IO Task Arena (eliminates cached ThreadPoolExecutor)
+     */
+    @Overwrite(aliases = {"m_137586_", "makeIoExecutor"})
+    private static ExecutorService makeIoExecutor() {
+        return TbbThreadingBridge.getIoExecutor();
+    }
+
+    /**
+     * @author JingZero
      * @reason Route Minecraft background execution directly to Intel oneTBB Background Task Arena
      */
-    @Overwrite(aliases = {"m_13745_", "backgroundExecutor"})
+    @Overwrite(aliases = {"m_183991_", "m_13745_", "backgroundExecutor"})
     public static ExecutorService backgroundExecutor() {
         return TbbThreadingBridge.getBackgroundExecutor();
     }
@@ -30,7 +51,7 @@ public abstract class UtilMixin {
      * @author JingZero
      * @reason Route Minecraft IO pool directly to Intel oneTBB IO Task Arena
      */
-    @Overwrite(aliases = {"m_13758_", "ioPool"})
+    @Overwrite(aliases = {"m_183992_", "m_13758_", "ioPool"})
     public static ExecutorService ioPool() {
         return TbbThreadingBridge.getIoExecutor();
     }

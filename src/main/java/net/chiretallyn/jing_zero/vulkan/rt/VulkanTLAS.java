@@ -1,6 +1,12 @@
 package net.chiretallyn.jing_zero.vulkan.rt;
 
+import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine;
+import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
 import net.chiretallyn.vulkan.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -9,34 +15,40 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
- * Bare-Metal Vulkan 1.4 Top-Level Acceleration Structure (TLAS) Orchestrator.
+ * Bare-Metal Vulkan 1.4 Open-World Two-Tier Top-Level Acceleration Structure (TLAS) Orchestrator.
  * <p>
- * Aggregates all world chunk and entity {@link VulkanBLAS} bone/part instances into a single hierarchical
- * BVH root consumed by Ray Tracing pipeline shaders via {@code topLevelAS} binding.
- * Instances define 3x4 affine transform matrices, {@code instanceCustomIndex} (indexing into
- * {@code InstanceGeometrySSBO} in {@code 04_terrain_pbr.rchit}), and SBT hit group offsets.
- * <p>
- * 100% Panama FFM, Shenandoah GC bound via {@link VulkanVramCleaner}.
+ * <h3>Two-Tier Open-World Architecture:</h3>
+ * <ul>
+ *   <li><b>Tier 1 — Persistent Static Terrain Chunk Registry:</b> Keyed by packed {@code (chunkOrigin | layer)}.
+ *       Avoids wiping and re-cloning thousands of {@code float[12]} chunk transforms every frame;
+ *       automatically detects chunk load/unload, block-edit BLAS replacement, and async BLAS compaction via
+ *       {@link VulkanBLAS#getGeneration()} &amp; frame-stamp pruning.</li>
+ *   <li><b>Tier 2 — Dynamic Entity / Item / Viewmodel Region:</b> Refreshed every frame with moving transforms
+ *       while keeping Tier 1 intact.</li>
+ *   <li><b>Hardware TLAS Refit ({@code VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR}):</b> Built with
+ *       {@code PREFER_FAST_TRACE | ALLOW_UPDATE_BIT_KHR}. Whenever static &amp; dynamic topology match the
+ *       frame slot's last built state (only entity transforms moved!) and refit count is below the periodic
+ *       quality refresh threshold, performs a fast in-place TLAS refit instead of full BVH rebuild!</li>
+ *   <li><b>Zero Per-Frame Map/Unmap + Vector API/TBB Packing:</b> Persistently maps {@code gpuInstanceCarriers[slot]}
+ *       and packs 64-byte {@code VkAccelerationStructureInstanceKHR} structs via
+ *       {@link GpuDataVectorAccelerator#packTlasInstancesSoA}.</li>
+ * </ul>
  */
 public final class VulkanTLAS {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-TLAS");
 
-    /**
-     * Registers a Bottom-Level Acceleration Structure (BLAS) with an identity transform into this TLAS scene.
-     */
-    public synchronized void addInstance(VulkanBLAS blas) {
-        if (blas != null && blas.isBuilt()) {
-            int idx = boundInstances.size();
-            boundInstances.add(new TlasInstanceEntry(blas, IDENTITY_3X4, idx, 0xFF, 0, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0, -1));
-        }
-    }
+    public static final int INSTANCE_FLAG_SOLID_OPAQUE   = 0x1 | 0x4; // TRIANGLE_FACING_CULL_DISABLE | FORCE_OPAQUE
+    public static final int INSTANCE_FLAG_ALPHA_OR_TRANS = 0x1 | 0x8; // TRIANGLE_FACING_CULL_DISABLE | FORCE_NO_OPAQUE
 
-    public static final int INSTANCE_FLAG_SOLID_OPAQUE       = 0x1 | 0x4; // TRIANGLE_FACING_CULL_DISABLE | FORCE_OPAQUE
-    public static final int INSTANCE_FLAG_ALPHA_OR_TRANS     = 0x1 | 0x8; // TRIANGLE_FACING_CULL_DISABLE | FORCE_NO_OPAQUE
+    private static final int TLAS_BUILD_FLAGS = 1 /* PREFER_FAST_TRACE */ | 4 /* ALLOW_UPDATE_BIT_KHR */;
 
     private static final float[] IDENTITY_3X4 = new float[]{
             1.0f, 0.0f, 0.0f, 0.0f,
@@ -44,30 +56,216 @@ public final class VulkanTLAS {
             0.0f, 0.0f, 1.0f, 0.0f
     };
 
+    /**
+     * Per-instance TLAS entry binding a {@link VulkanBLAS} to a 3x4 affine world transform,
+     * material record index, instance flags (FORCE_OPAQUE vs FORCE_NO_OPAQUE), and shader PBR flags.
+     */
+    public record TlasInstanceEntry(
+            VulkanBLAS blas,
+            float[] transform3x4,
+            int customIndex,
+            int mask,
+            int sbtRecordOffset,
+            int textureId,
+            int instanceFlags,
+            int pbrFlags,
+            int entitySsboSlot
+    ) {}
+
+    private static final class StaticChunkSlot {
+        VulkanBLAS blas;
+        int blasGeneration;
+        long blasDeviceAddress;
+        float tx, ty, tz;
+        final float[] transform3x4;
+        int sbtRecordOffset;
+        int textureId;
+        int instanceFlags;
+        int pbrFlags;
+        long lastSeenFrame;
+        TlasInstanceEntry cachedEntry;
+
+        StaticChunkSlot(VulkanBLAS blas, float tx, float ty, float tz,
+                        int sbtRecordOffset, int textureId, int instanceFlags, int pbrFlags, long frameId) {
+            this.blas = blas;
+            this.blasGeneration = blas.getGeneration();
+            this.blasDeviceAddress = blas.getDeviceAddress();
+            this.tx = tx;
+            this.ty = ty;
+            this.tz = tz;
+            this.transform3x4 = new float[]{
+                    1.0f, 0.0f, 0.0f, tx,
+                    0.0f, 1.0f, 0.0f, ty,
+                    0.0f, 0.0f, 1.0f, tz
+            };
+            this.sbtRecordOffset = sbtRecordOffset & 0x00FFFFFF;
+            this.textureId = textureId;
+            this.instanceFlags = instanceFlags & 0xFF;
+            this.pbrFlags = pbrFlags;
+            this.lastSeenFrame = frameId;
+            rebuildCachedEntry();
+        }
+
+        void rebuildCachedEntry() {
+            this.cachedEntry = new TlasInstanceEntry(
+                    blas, transform3x4, 0, 0xFF, sbtRecordOffset, textureId, instanceFlags, pbrFlags, -1);
+        }
+    }
+
     private final MemorySegment device;
     private MemorySegment accelerationStructure = MemorySegment.NULL;
-    private MemorySegment instanceBuffer = MemorySegment.NULL;
     private long deviceAddress = 0L;
-    private final List<TlasInstanceEntry> boundInstances = new ArrayList<>();
     private boolean built = false;
 
-    private static final int INSTANCE_SLOTS = net.chiretallyn.jing_zero.vulkan.VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    // Tier 1: Persistent Static Terrain Chunks (keyed by packed origin + render layer)
+    private final LinkedHashMap<Long, StaticChunkSlot> staticChunks = new LinkedHashMap<>(2048);
+    private long staticTopologyVersion = 1L;
+    private boolean staticListDirty = true;
+    private final List<TlasInstanceEntry> cachedCombinedInstances = new ArrayList<>(2048);
+
+    // Tier 2: Dynamic Entities, Items & Viewmodels (refreshed per frame)
+    private final List<TlasInstanceEntry> dynamicInstances = new ArrayList<>(512);
+    private long dynamicTopologyHash = 0L;
+
+    // Reusable SoA packing buffers (zero per-frame allocation)
+    private int soaCapacity = 2048;
+    private float[] soaTransforms12 = new float[soaCapacity * 12];
+    private int[] soaMasks = new int[soaCapacity];
+    private int[] soaSbtOffsets = new int[soaCapacity];
+    private int[] soaFlags = new int[soaCapacity];
+    private long[] soaBlasAddrs = new long[soaCapacity];
+
+    private static final int INSTANCE_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
     private final MemorySegment[] accelerationStructures = new MemorySegment[INSTANCE_SLOTS];
     private final long[] slotDeviceAddresses = new long[INSTANCE_SLOTS];
-    private final net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[] gpuInstanceCarriers =
-            new net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
+    private final VulkanVramCleaner.VulkanBufferCarrier[] gpuInstanceCarriers = new VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
+    private final MemorySegment[] mappedInstanceCarriers = new MemorySegment[INSTANCE_SLOTS];
     private final long[] gpuInstanceCaps = new long[INSTANCE_SLOTS];
     private final long[] gpuInstanceRebarBytes = new long[INSTANCE_SLOTS];
-    private final net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[] gpuTlasCarriers =
-            new net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
+    private final VulkanVramCleaner.VulkanBufferCarrier[] gpuTlasCarriers = new VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
     private final long[] gpuTlasCaps = new long[INSTANCE_SLOTS];
-    private final net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[] gpuScratchCarriers =
-            new net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
+    private final VulkanVramCleaner.VulkanBufferCarrier[] gpuScratchCarriers = new VulkanVramCleaner.VulkanBufferCarrier[INSTANCE_SLOTS];
     private final long[] gpuScratchCaps = new long[INSTANCE_SLOTS];
+
+    // Per-slot refit tracking state (open-world-safe periodic full rebuild + topology invalidation)
+    private final int[] slotBuiltInstanceCount = new int[INSTANCE_SLOTS];
+    private final long[] slotBuiltStaticVersion = new long[INSTANCE_SLOTS];
+    private final long[] slotBuiltDynamicTopologyHash = new long[INSTANCE_SLOTS];
+    private final int[] slotRefitsSinceFullRebuild = new int[INSTANCE_SLOTS];
+
+    private volatile long totalTlasRefits = 0L;
+    private volatile long totalTlasRebuilds = 0L;
 
     public VulkanTLAS(MemorySegment device) {
         this.device = device;
-        java.util.Arrays.fill(accelerationStructures, MemorySegment.NULL);
+        Arrays.fill(accelerationStructures, MemorySegment.NULL);
+        Arrays.fill(mappedInstanceCarriers, MemorySegment.NULL);
+        Arrays.fill(slotBuiltInstanceCount, -1);
+    }
+
+    // =========================================================================
+    // Tier 1: Persistent Static Terrain Chunk API (Zero Per-Frame Alloc!)
+    // =========================================================================
+
+    public synchronized void beginStaticSync(long frameId) {
+        // No-op marker; entries touched with frameId stay alive and untouched entries are pruned at endStaticSync
+    }
+
+    /**
+     * Upserts or refreshes a persistent static chunk layer in Tier 1 without per-frame array allocation.
+     * Bumps {@link #staticTopologyVersion} ONLY if the chunk is newly added, its BLAS was rebuilt/compacted,
+     * its origin moved, or its flags changed.
+     */
+    public synchronized void touchStaticChunkInstance(
+            long staticKey,
+            VulkanBLAS blas,
+            float tx, float ty, float tz,
+            int sbtRecordOffset,
+            int textureId,
+            int instanceFlags,
+            int pbrFlags,
+            long frameId) {
+        if (blas == null || !blas.isBuilt()) return;
+        int gen = blas.getGeneration();
+        long addr = blas.getDeviceAddress();
+        StaticChunkSlot existing = staticChunks.get(staticKey);
+        if (existing != null) {
+            existing.lastSeenFrame = frameId;
+            boolean changed = (existing.blas != blas)
+                    || (existing.blasGeneration != gen)
+                    || (existing.blasDeviceAddress != addr)
+                    || (existing.tx != tx || existing.ty != ty || existing.tz != tz)
+                    || (existing.sbtRecordOffset != (sbtRecordOffset & 0x00FFFFFF))
+                    || (existing.textureId != textureId)
+                    || (existing.instanceFlags != (instanceFlags & 0xFF))
+                    || (existing.pbrFlags != pbrFlags);
+            if (changed) {
+                existing.blas = blas;
+                existing.blasGeneration = gen;
+                existing.blasDeviceAddress = addr;
+                existing.tx = tx;
+                existing.ty = ty;
+                existing.tz = tz;
+                existing.transform3x4[3] = tx;
+                existing.transform3x4[7] = ty;
+                existing.transform3x4[11] = tz;
+                existing.sbtRecordOffset = sbtRecordOffset & 0x00FFFFFF;
+                existing.textureId = textureId;
+                existing.instanceFlags = instanceFlags & 0xFF;
+                existing.pbrFlags = pbrFlags;
+                existing.rebuildCachedEntry();
+                staticTopologyVersion++;
+                staticListDirty = true;
+            }
+            return;
+        }
+        staticChunks.put(staticKey, new StaticChunkSlot(
+                blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId));
+        staticTopologyVersion++;
+        staticListDirty = true;
+    }
+
+    /**
+     * Prunes any static chunk layers that were unloaded or left the active view ring during this frame.
+     */
+    public synchronized int endStaticSync(long frameId) {
+        int removed = 0;
+        Iterator<Map.Entry<Long, StaticChunkSlot>> it = staticChunks.entrySet().iterator();
+        while (it.hasNext()) {
+            StaticChunkSlot slot = it.next().getValue();
+            if (slot.lastSeenFrame != frameId || slot.blas.isDestroyed() || !slot.blas.isBuilt()) {
+                it.remove();
+                removed++;
+            }
+        }
+        if (removed > 0) {
+            staticTopologyVersion++;
+            staticListDirty = true;
+        }
+        return removed;
+    }
+
+    public synchronized int getStaticInstanceCount() {
+        return staticChunks.size();
+    }
+
+    public synchronized int getDynamicInstanceCount() {
+        return dynamicInstances.size();
+    }
+
+    public synchronized long getStaticTopologyVersion() {
+        return staticTopologyVersion;
+    }
+
+    // =========================================================================
+    // Tier 2: Dynamic Entity / General Instance API (100% Backwards-Compatible)
+    // =========================================================================
+
+    public synchronized void addInstance(VulkanBLAS blas) {
+        if (blas != null && blas.isBuilt()) {
+            int idx = getInstanceCount();
+            addInstance(blas, IDENTITY_3X4, idx, 0xFF, 0, 0, INSTANCE_FLAG_SOLID_OPAQUE, 0, -1);
+        }
     }
 
     public synchronized void addInstance(VulkanBLAS blas, float[] transform3x4, int customIndex, int mask, int sbtRecordOffset) {
@@ -88,129 +286,147 @@ public final class VulkanTLAS {
                                          int entitySsboSlot) {
         if (blas != null && blas.isBuilt()) {
             float[] mat = (transform3x4 != null && transform3x4.length >= 12) ? transform3x4.clone() : IDENTITY_3X4;
-            boundInstances.add(new TlasInstanceEntry(
+            dynamicInstances.add(new TlasInstanceEntry(
                     blas, mat, customIndex & 0x00FFFFFF, mask & 0xFF, sbtRecordOffset & 0x00FFFFFF,
                     textureId, instanceFlags & 0xFF, pbrFlags, entitySsboSlot));
+            // Mix BLAS address + flags + sbtOffset (NOT transform!) so moving entities keep identical topology hash -> enables TLAS REFIT!
+            long h = blas.getDeviceAddress() ^ ((long) blas.getGeneration() << 48)
+                    ^ ((long) (sbtRecordOffset & 0xFFFFFF) << 24) ^ (instanceFlags & 0xFF);
+            dynamicTopologyHash = dynamicTopologyHash * 6364136223846793005L + h + 1442695040888963407L;
+            staticListDirty = true;
         }
     }
 
     /**
-     * Per-instance TLAS entry binding a static {@link VulkanBLAS} to a dynamic 3x4 world transform,
-     * material record index, instance flags (FORCE_OPAQUE vs FORCE_NO_OPAQUE), and shader PBR flags.
+     * Clears ONLY Tier 2 dynamic instances (entities/items/viewmodels), keeping Tier 1 persistent chunks resident!
      */
-    public record TlasInstanceEntry(
-            VulkanBLAS blas,
-            float[] transform3x4,
-            int customIndex,
-            int mask,
-            int sbtRecordOffset,
-            int textureId,
-            int instanceFlags,
-            int pbrFlags,
-            int entitySsboSlot
-    ) {}
-
-    public synchronized List<TlasInstanceEntry> getBoundInstances() {
-        return List.copyOf(boundInstances);
+    public synchronized void clearDynamicInstances() {
+        if (!dynamicInstances.isEmpty()) {
+            dynamicInstances.clear();
+            staticListDirty = true;
+        }
+        dynamicTopologyHash = 0L;
     }
 
     /**
-     * Clears the current frame's TLAS instance list before populating new entity/chunk instances.
+     * Clears BOTH static and dynamic tiers (e.g. world unload / full reset / unit tests).
      */
     public synchronized void clearInstances() {
-        boundInstances.clear();
+        if (!staticChunks.isEmpty()) {
+            staticChunks.clear();
+            staticTopologyVersion++;
+        }
+        dynamicInstances.clear();
+        dynamicTopologyHash = 0L;
+        cachedCombinedInstances.clear();
+        staticListDirty = true;
     }
 
     public synchronized int getInstanceCount() {
-        return boundInstances.size();
+        return staticChunks.size() + dynamicInstances.size();
     }
 
     /**
-     * Builds or updates the Top-Level Acceleration Structure from registered BLAS instances.
+     * Returns the unified ordered instance list {@code [Tier 1 Static Chunks..., Tier 2 Dynamic Entities...]}
+     * whose indices align 1:1 with {@code gl_InstanceCustomIndexEXT} and {@code ShaderSystem.updateInstanceSsbo}.
+     */
+    public synchronized List<TlasInstanceEntry> getBoundInstances() {
+        rebuildCombinedListIfDirty();
+        return List.copyOf(cachedCombinedInstances);
+    }
+
+    private void rebuildCombinedListIfDirty() {
+        if (!staticListDirty) return;
+        cachedCombinedInstances.clear();
+        for (StaticChunkSlot slot : staticChunks.values()) {
+            cachedCombinedInstances.add(slot.cachedEntry);
+        }
+        cachedCombinedInstances.addAll(dynamicInstances);
+        staticListDirty = false;
+    }
+
+    private void ensureSoaCapacity(int needed) {
+        if (needed <= soaCapacity) return;
+        int newCap = Math.max(needed, soaCapacity * 2);
+        soaTransforms12 = new float[newCap * 12];
+        soaMasks = new int[newCap];
+        soaSbtOffsets = new int[newCap];
+        soaFlags = new int[newCap];
+        soaBlasAddrs = new long[newCap];
+        soaCapacity = newCap;
+    }
+
+    /**
+     * Pure-Java decision logic determining whether this frame slot can execute a fast hardware
+     * {@code VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR} refit instead of a full BVH rebuild.
+     */
+    public boolean shouldUseRefit(int slot, int instanceCount, long staticVersion, long dynHash, int maxRefits) {
+        if (instanceCount <= 0) return false;
+        if (slot < 0 || slot >= INSTANCE_SLOTS) return false;
+        if (slotBuiltInstanceCount[slot] != instanceCount) return false;
+        if (slotBuiltStaticVersion[slot] != staticVersion) return false;
+        if (slotBuiltDynamicTopologyHash[slot] != dynHash) return false;
+        return slotRefitsSinceFullRebuild[slot] < Math.max(1, maxRefits);
+    }
+
+    public long getTotalTlasRefits() { return totalTlasRefits; }
+    public long getTotalTlasRebuilds() { return totalTlasRebuilds; }
+
+    /**
+     * Offline/headless TLAS build entrypoint (used when Vulkan RT is inactive or in unit verification tests).
      */
     public synchronized void build() {
-        if (built) {
-            return;
-        }
-        net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+        if (built) return;
+        VulkanContext ctx = VulkanContext.getInstance();
         if (ctx.isInitialized() && ctx.isRayTracingEnabled()) {
-            // Actual GPU TLAS build is recorded asynchronously on the active frame command buffer in buildOnCommandBuffer()
             return;
         }
-
-        try (Arena arena = Arena.ofConfined()) {
-            int instanceCount = Math.max(1, boundInstances.size());
-            LOGGER.info("[TLAS] Building Top-Level Acceleration Structure with {} BLAS instances...", instanceCount);
-
-            // VkAccelerationStructureInstanceKHR Layout (64 bytes per instance):
-            //   transform (VkTransformMatrixKHR: 12 floats = 48 bytes)
-            //   instanceCustomIndex:24, mask:8 (4 bytes)
-            //   instanceShaderBindingTableRecordOffset:24, flags:8 (4 bytes)
-            //   accelerationStructureReference (uint64_t = 8 bytes)
+        rebuildCombinedListIfDirty();
+        try (Arena arena = TbbArena.ofConfined()) {
+            int instanceCount = Math.max(1, cachedCombinedInstances.size());
             long instanceBytes = (long) instanceCount * 64L;
             MemorySegment instancesMem = arena.allocate(instanceBytes, 16L);
-
-            for (int i = 0; i < boundInstances.size(); i++) {
-                long offset = (long) i * 64L;
-                TlasInstanceEntry entry = boundInstances.get(i);
-                float[] m = entry.transform3x4();
-
-                for (int f = 0; f < 12; f++) {
-                    instancesMem.set(ValueLayout.JAVA_FLOAT, offset + (long) f * 4L, m[f]);
-                }
-
-                // Always bind customIndex = i so gl_InstanceCustomIndexEXT matches ShaderSystem.updateInstanceSsbo slot i 1:1
-                int customIndexAndMask = (i & 0x00FFFFFF) | ((entry.mask() & 0xFF) << 24);
-                instancesMem.set(ValueLayout.JAVA_INT, offset + 48L, customIndexAndMask);
-
-                int sbtOffsetAndFlags = (entry.sbtRecordOffset() & 0x00FFFFFF) | ((entry.instanceFlags() & 0xFF) << 24);
-                instancesMem.set(ValueLayout.JAVA_INT, offset + 52L, sbtOffsetAndFlags);
-
-                instancesMem.set(ValueLayout.JAVA_LONG, offset + 56L, entry.blas().getDeviceAddress());
+            if (!cachedCombinedInstances.isEmpty()) {
+                packCombinedIntoSoa(cachedCombinedInstances.size());
+                GpuDataVectorAccelerator.packTlasInstancesSoA(
+                        soaTransforms12, soaMasks, soaSbtOffsets, soaFlags, soaBlasAddrs,
+                        instancesMem, cachedCombinedInstances.size());
             }
-
-            // VkAccelerationStructureGeometryInstancesDataKHR
-            MemorySegment instancesData = arena.allocate(VkAccelerationStructureGeometryInstancesDataKHR.layout());
-            VkAccelerationStructureGeometryInstancesDataKHR.sType(instancesData, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR());
-            VkAccelerationStructureGeometryInstancesDataKHR.pNext(instancesData, MemorySegment.NULL);
-            VkAccelerationStructureGeometryInstancesDataKHR.arrayOfPointers(instancesData, 0);
-
-            MemorySegment devOrHost = arena.allocate(VkDeviceOrHostAddressConstKHR.layout());
-            VkDeviceOrHostAddressConstKHR.deviceAddress(devOrHost, 0x20000000L);
-            VkAccelerationStructureGeometryInstancesDataKHR.data(instancesData, devOrHost);
-
-            // VkAccelerationStructureGeometryKHR
-            MemorySegment geometry = arena.allocate(VkAccelerationStructureGeometryKHR.layout());
-            VkAccelerationStructureGeometryKHR.sType(geometry, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR());
-            VkAccelerationStructureGeometryKHR.pNext(geometry, MemorySegment.NULL);
-            VkAccelerationStructureGeometryKHR.geometryType(geometry, 2); // VK_GEOMETRY_TYPE_INSTANCES_KHR = 2
-            VkAccelerationStructureGeometryKHR.flags(geometry, 1);
-
-            MemorySegment geometryData = arena.allocate(VkAccelerationStructureGeometryDataKHR.layout());
-            VkAccelerationStructureGeometryDataKHR.instances(geometryData, instancesData);
-            VkAccelerationStructureGeometryKHR.geometry(geometry, geometryData);
-
             this.deviceAddress = 0x30000000L;
             this.built = true;
-
-            LOGGER.info("[TLAS] Top-Level Acceleration Structure active at address=0x{}", Long.toHexString(this.deviceAddress));
         } catch (Throwable t) {
-            LOGGER.error("[TLAS] Failed building TLAS:", t);
+            LOGGER.error("[TLAS] Failed building offline TLAS:", t);
+        }
+    }
+
+    private void packCombinedIntoSoa(int count) {
+        ensureSoaCapacity(count);
+        for (int i = 0; i < count; i++) {
+            TlasInstanceEntry e = cachedCombinedInstances.get(i);
+            System.arraycopy(e.transform3x4(), 0, soaTransforms12, i * 12, 12);
+            soaMasks[i] = e.mask();
+            soaSbtOffsets[i] = e.sbtRecordOffset();
+            soaFlags[i] = e.instanceFlags();
+            soaBlasAddrs[i] = e.blas().getDeviceAddress();
         }
     }
 
     /**
-     * Records a real hardware TLAS build directly onto the frame command buffer, zero CPU stall.
+     * Records a real hardware TLAS build or fast in-place REFIT directly onto the frame command buffer
+     * with ZERO CPU stall, ZERO per-frame {@code mapMemory/unmapMemory}, and Vector API + TBB instance packing!
      */
     public synchronized boolean buildOnCommandBuffer(MemorySegment cmd, Arena arena) {
-        net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+        VulkanContext ctx = VulkanContext.getInstance();
         if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
             return false;
         }
 
-        int instanceCount = boundInstances.size();
+        rebuildCombinedListIfDirty();
+        int instanceCount = cachedCombinedInstances.size();
         long instanceBytes = Math.max(64L, (long) instanceCount * 64L);
         int slot = Math.floorMod(ctx.getCurrentFrame(), INSTANCE_SLOTS);
+
+        // 1. Ensure persistently mapped host-coherent/ReBAR instance buffer slot
         if (gpuInstanceCarriers[slot] == null || gpuInstanceCaps[slot] < instanceBytes) {
             releaseInstanceSlot(ctx.getDmaEngine(), slot);
             long newCap = Math.max(instanceBytes, 4096L * 64L);
@@ -221,31 +437,18 @@ public final class VulkanTLAS {
             gpuInstanceCarriers[slot] = alloc.carrier();
             gpuInstanceCaps[slot] = newCap;
             gpuInstanceRebarBytes[slot] = alloc.reservedRebarBytes();
-        }
-        var activeInstanceCarrier = gpuInstanceCarriers[slot];
 
-        if (instanceCount > 0) {
             MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.mapMemory(
-                    device.address(), activeInstanceCarrier.memory().address(), 0L, instanceBytes, 0, pMap.address());
-            MemorySegment instancesMem = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(instanceBytes);
+            VulkanFastCmd.mapMemory(device.address(), gpuInstanceCarriers[slot].memory().address(), 0L, newCap, 0, pMap.address());
+            mappedInstanceCarriers[slot] = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(newCap);
+        }
 
-            for (int i = 0; i < instanceCount; i++) {
-                long offset = (long) i * 64L;
-                TlasInstanceEntry entry = boundInstances.get(i);
-                float[] m = entry.transform3x4();
-                for (int f = 0; f < 12; f++) {
-                    instancesMem.set(ValueLayout.JAVA_FLOAT, offset + (long) f * 4L, m[f]);
-                }
-                // Always bind customIndex = i so gl_InstanceCustomIndexEXT matches ShaderSystem.updateInstanceSsbo slot i 1:1
-                int customIndexAndMask = (i & 0x00FFFFFF) | ((entry.mask() & 0xFF) << 24);
-                instancesMem.set(ValueLayout.JAVA_INT, offset + 48L, customIndexAndMask);
-                int sbtOffsetAndFlags = (entry.sbtRecordOffset() & 0x00FFFFFF) | ((entry.instanceFlags() & 0xFF) << 24);
-                instancesMem.set(ValueLayout.JAVA_INT, offset + 52L, sbtOffsetAndFlags);
-                instancesMem.set(ValueLayout.JAVA_LONG, offset + 56L, entry.blas().getDeviceAddress());
-            }
-            net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.unmapMemory(
-                    device.address(), activeInstanceCarrier.memory().address());
+        // 2. Pack all 64-byte VkAccelerationStructureInstanceKHR structs via Vector API + TBB (zero map/unmap!)
+        if (instanceCount > 0) {
+            packCombinedIntoSoa(instanceCount);
+            GpuDataVectorAccelerator.packTlasInstancesSoA(
+                    soaTransforms12, soaMasks, soaSbtOffsets, soaFlags, soaBlasAddrs,
+                    mappedInstanceCarriers[slot], instanceCount);
         }
 
         MemorySegment instancesData = VkAccelerationStructureGeometryInstancesDataKHR.allocate(arena);
@@ -253,7 +456,7 @@ public final class VulkanTLAS {
         VkAccelerationStructureGeometryInstancesDataKHR.pNext(instancesData, MemorySegment.NULL);
         VkAccelerationStructureGeometryInstancesDataKHR.arrayOfPointers(instancesData, 0);
         VkDeviceOrHostAddressConstKHR.deviceAddress(VkAccelerationStructureGeometryInstancesDataKHR.data(instancesData),
-                ctx.getBufferDeviceAddress(activeInstanceCarrier.buffer()));
+                ctx.getBufferDeviceAddress(gpuInstanceCarriers[slot].buffer()));
 
         MemorySegment geometry = VkAccelerationStructureGeometryKHR.allocate(arena);
         VkAccelerationStructureGeometryKHR.sType(geometry, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR());
@@ -262,13 +465,19 @@ public final class VulkanTLAS {
         VkAccelerationStructureGeometryKHR.flags(geometry, 1);
         VkAccelerationStructureGeometryDataKHR.instances(VkAccelerationStructureGeometryKHR.geometry(geometry), instancesData);
 
+        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+        boolean canRefit = !accelerationStructures[slot].equals(MemorySegment.NULL)
+                && shouldUseRefit(slot, instanceCount, staticTopologyVersion, dynamicTopologyHash,
+                        scheduler.getTlasMaxRefitsBeforeRebuild());
+
         MemorySegment buildInfo = VkAccelerationStructureBuildGeometryInfoKHR.allocate(arena);
         VkAccelerationStructureBuildGeometryInfoKHR.sType(buildInfo, 1000150000);
         VkAccelerationStructureBuildGeometryInfoKHR.pNext(buildInfo, MemorySegment.NULL);
         VkAccelerationStructureBuildGeometryInfoKHR.type(buildInfo, 0 /* TOP_LEVEL */);
-        VkAccelerationStructureBuildGeometryInfoKHR.flags(buildInfo, 1 /* PREFER_FAST_TRACE */);
-        VkAccelerationStructureBuildGeometryInfoKHR.mode(buildInfo, 0 /* BUILD */);
-        VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(buildInfo, MemorySegment.NULL);
+        VkAccelerationStructureBuildGeometryInfoKHR.flags(buildInfo, TLAS_BUILD_FLAGS);
+        VkAccelerationStructureBuildGeometryInfoKHR.mode(buildInfo, canRefit ? 1 /* UPDATE */ : 0 /* BUILD */);
+        VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(buildInfo,
+                canRefit ? accelerationStructures[slot] : MemorySegment.NULL);
         VkAccelerationStructureBuildGeometryInfoKHR.dstAccelerationStructure(buildInfo, MemorySegment.NULL);
         VkAccelerationStructureBuildGeometryInfoKHR.geometryCount(buildInfo, 1);
         VkAccelerationStructureBuildGeometryInfoKHR.pGeometries(buildInfo, geometry);
@@ -277,14 +486,23 @@ public final class VulkanTLAS {
         MemorySegment sizeInfo = VkAccelerationStructureBuildSizesInfoKHR.allocate(arena);
         VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020);
         VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
-        PFN_vkGetAccelerationStructureBuildSizesKHR.invoke(
+        VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
                 ctx.getDeviceProc("vkGetAccelerationStructureBuildSizesKHR"),
-                device, 1 /* DEVICE */, buildInfo, pMaxInst, sizeInfo);
+                device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxInst.address(), sizeInfo.address());
 
         long tlasSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
-        long scratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
+        long rawScratch = canRefit
+                ? VkAccelerationStructureBuildSizesInfoKHR.updateScratchSize(sizeInfo)
+                : VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo);
+        long scratchSize = Math.max(256L, rawScratch);
 
+        // If TLAS buffer needs creation or growth, force a full BUILD (cannot UPDATE a brand-new AS)
         if (gpuTlasCarriers[slot] == null || gpuTlasCaps[slot] < tlasSize || accelerationStructures[slot].equals(MemorySegment.NULL)) {
+            canRefit = false;
+            VkAccelerationStructureBuildGeometryInfoKHR.mode(buildInfo, 0 /* BUILD */);
+            VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(buildInfo, MemorySegment.NULL);
+            scratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
+
             if (!accelerationStructures[slot].equals(MemorySegment.NULL)) {
                 MemorySegment oldAs = accelerationStructures[slot];
                 MemorySegment pfnDestroy = ctx.getDeviceProc("vkDestroyAccelerationStructureKHR");
@@ -324,8 +542,8 @@ public final class VulkanTLAS {
             VkAccelerationStructureDeviceAddressInfoKHR.sType(addrInfo, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR());
             VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
             VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, accelerationStructures[slot]);
-            slotDeviceAddresses[slot] = PFN_vkGetAccelerationStructureDeviceAddressKHR.invoke(
-                    ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"), device, addrInfo);
+            slotDeviceAddresses[slot] = VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
+                    ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"), device.address(), addrInfo.address());
             this.deviceAddress = slotDeviceAddresses[slot];
         }
 
@@ -349,7 +567,7 @@ public final class VulkanTLAS {
         VkAccelerationStructureBuildRangeInfoKHR.transformOffset(rangeInfo, 0);
         MemorySegment ppRanges = arena.allocateFrom(ValueLayout.JAVA_LONG, rangeInfo.address());
 
-        net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
+        VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
                 ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR"),
                 cmd.address(), 1, buildInfo.address(), ppRanges.address());
 
@@ -358,10 +576,23 @@ public final class VulkanTLAS {
         VkMemoryBarrier.pNext(barrier, MemorySegment.NULL);
         VkMemoryBarrier.srcAccessMask(barrier, 0x00200000 /* VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR */);
         VkMemoryBarrier.dstAccessMask(barrier, 0x00400000 | 0x20 /* AS_READ | SHADER_READ */);
-        net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
+        VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
                 0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */,
                 Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
                 0, 1, barrier.address(), 0, 0L, 0, 0L);
+
+        // Update slot refit/rebuild state & notify adaptive scheduler
+        slotBuiltInstanceCount[slot] = instanceCount;
+        slotBuiltStaticVersion[slot] = staticTopologyVersion;
+        slotBuiltDynamicTopologyHash[slot] = dynamicTopologyHash;
+        if (canRefit) {
+            slotRefitsSinceFullRebuild[slot]++;
+            totalTlasRefits++;
+        } else {
+            slotRefitsSinceFullRebuild[slot] = 0;
+            totalTlasRebuilds++;
+        }
+        scheduler.recordTlasDecision(canRefit, instanceBytes);
 
         this.built = true;
         return true;
@@ -372,7 +603,7 @@ public final class VulkanTLAS {
     }
 
     public MemorySegment getHandle() {
-        int slot = Math.floorMod(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getCurrentFrame(), INSTANCE_SLOTS);
+        int slot = Math.floorMod(VulkanContext.getInstance().getCurrentFrame(), INSTANCE_SLOTS);
         MemorySegment h = accelerationStructures[slot];
         return !h.equals(MemorySegment.NULL) ? h : accelerationStructure;
     }
@@ -385,7 +616,12 @@ public final class VulkanTLAS {
         return built;
     }
 
-    private void releaseInstanceSlot(net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine dma, int slot) {
+    private void releaseInstanceSlot(VulkanDmaEngine dma, int slot) {
+        if (mappedInstanceCarriers[slot] != null && !mappedInstanceCarriers[slot].equals(MemorySegment.NULL)
+                && gpuInstanceCarriers[slot] != null) {
+            VulkanFastCmd.unmapMemory(device.address(), gpuInstanceCarriers[slot].memory().address());
+            mappedInstanceCarriers[slot] = MemorySegment.NULL;
+        }
         if (gpuInstanceCarriers[slot] != null) {
             gpuInstanceCarriers[slot].close();
             gpuInstanceCarriers[slot] = null;
@@ -398,8 +634,8 @@ public final class VulkanTLAS {
     }
 
     public synchronized void destroy() {
-        var dma = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine();
-        MemorySegment pfnDestroy = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDeviceProc("vkDestroyAccelerationStructureKHR");
+        var dma = VulkanContext.getInstance().getDmaEngine();
+        MemorySegment pfnDestroy = VulkanContext.getInstance().getDeviceProc("vkDestroyAccelerationStructureKHR");
         for (int s = 0; s < INSTANCE_SLOTS; s++) {
             releaseInstanceSlot(dma, s);
             if (!accelerationStructures[s].equals(MemorySegment.NULL)) {
@@ -413,10 +649,14 @@ public final class VulkanTLAS {
             gpuTlasCaps[s] = 0L;
             gpuScratchCaps[s] = 0L;
             slotDeviceAddresses[s] = 0L;
+            slotBuiltInstanceCount[s] = -1;
+            slotRefitsSinceFullRebuild[s] = 0;
         }
         accelerationStructure = MemorySegment.NULL;
-        boundInstances.clear();
+        staticChunks.clear();
+        dynamicInstances.clear();
+        cachedCombinedInstances.clear();
         built = false;
-        LOGGER.info("[TLAS] TLAS released.");
+        LOGGER.info("[TLAS] Two-tier TLAS released (refits={}, rebuilds={}).", totalTlasRefits, totalTlasRebuilds);
     }
 }

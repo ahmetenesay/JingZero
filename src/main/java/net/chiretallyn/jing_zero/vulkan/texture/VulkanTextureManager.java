@@ -61,7 +61,32 @@ public final class VulkanTextureManager {
     private MemorySegment stagingBuffer = MemorySegment.NULL;
     private MemorySegment stagingMemory = MemorySegment.NULL;
     private MemorySegment mappedStaging = MemorySegment.NULL;
-    private long stagingCapacity = 16L * 1024L * 1024L; // 16 MB initial capacity
+    private long stagingCapacity = 16L * 1024L * 1024L; // 16 MB initial capacity (used for one-shot zero-clear)
+
+    // Double-buffered persistent upload staging ring for ZERO-STALL batched frame-command-buffer uploads
+    private static final int UPLOAD_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private static final long INITIAL_SLOT_STAGING_BYTES = 32L * 1024L * 1024L;
+    private final MemorySegment[] uploadStagingBuffers = new MemorySegment[UPLOAD_SLOTS];
+    private final MemorySegment[] uploadStagingMemories = new MemorySegment[UPLOAD_SLOTS];
+    private final MemorySegment[] uploadMappedStaging = new MemorySegment[UPLOAD_SLOTS];
+    private final long[] uploadStagingCaps = new long[UPLOAD_SLOTS];
+    private long activeStagingCursor = 0L;
+    private int activeUploadSlot = 0;
+
+    private record PendingSubImageCopy(
+            long imageAddr,
+            long bufferOffset,
+            int xOffset,
+            int yOffset,
+            int width,
+            int height,
+            long byteSize
+    ) {}
+
+    private final java.util.List<PendingSubImageCopy> pendingUploads = new java.util.ArrayList<>(64);
+    private final Arena batchScratchArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+    private MemorySegment regionScratchArray;
+    private int regionScratchCap = 128;
 
     private TextureEntry defaultWhiteTexture = null;
     private final Map<Integer, TextureEntry> textures = new ConcurrentHashMap<>();
@@ -79,7 +104,12 @@ public final class VulkanTextureManager {
 
     private boolean initialized = false;
 
-    private VulkanTextureManager() {}
+    private VulkanTextureManager() {
+        java.util.Arrays.fill(uploadStagingBuffers, MemorySegment.NULL);
+        java.util.Arrays.fill(uploadStagingMemories, MemorySegment.NULL);
+        java.util.Arrays.fill(uploadMappedStaging, MemorySegment.NULL);
+        this.regionScratchArray = VkBufferImageCopy.allocateArray(regionScratchCap, batchScratchArena);
+    }
 
     public synchronized void init(MemorySegment device, VulkanDeviceSelector.PhysicalDeviceInfo physicalDeviceInfo, MemorySegment graphicsQueue, MemorySegment ignoredPool) {
         if (initialized) return;
@@ -176,8 +206,14 @@ public final class VulkanTextureManager {
             this.defaultSampler = createDefaultSamplerSegment(arena, vkAlloc, samplerFilterMode, samplerAnisotropy, samplerMipLodBias);
             this.depthNearestSampler = createDepthNearestSamplerSegment(arena, vkAlloc);
 
-            // 5. Allocate Staging Buffer
+            // 5. Allocate Staging Buffers (one-shot clear staging + double-buffered batched frame upload ring)
             allocateStagingBuffer(stagingCapacity);
+            for (int s = 0; s < UPLOAD_SLOTS; s++) {
+                allocateUploadStagingSlot(s, INITIAL_SLOT_STAGING_BYTES);
+            }
+            this.activeUploadSlot = 0;
+            this.activeStagingCursor = 0L;
+            this.pendingUploads.clear();
 
             // 6. Create Default 1x1 White Texture (id = 0)
             createDefaultWhiteTexture(arena);
@@ -230,6 +266,72 @@ public final class VulkanTextureManager {
         }
     }
 
+    private void allocateUploadStagingSlot(int slot, long size) {
+        destroyUploadStagingSlot(slot);
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+
+            MemorySegment bufInfo = VkBufferCreateInfo.allocate(arena);
+            VkBufferCreateInfo.sType(bufInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
+            VkBufferCreateInfo.pNext(bufInfo, MemorySegment.NULL);
+            VkBufferCreateInfo.flags(bufInfo, 0);
+            VkBufferCreateInfo.size(bufInfo, size);
+            VkBufferCreateInfo.usage(bufInfo, 1 /* VK_BUFFER_USAGE_TRANSFER_SRC_BIT */);
+            VkBufferCreateInfo.sharingMode(bufInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
+
+            MemorySegment pBuf = arena.allocate(Vulkan.C_POINTER);
+            int res = Vulkan.vkCreateBuffer(device, bufInfo, vkAlloc, pBuf);
+            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkCreateBuffer upload slot failed: " + res);
+            uploadStagingBuffers[slot] = MemorySegment.ofAddress(pBuf.get(ValueLayout.JAVA_LONG, 0));
+
+            MemorySegment memReqs = VkMemoryRequirements.allocate(arena);
+            Vulkan.vkGetBufferMemoryRequirements(device, uploadStagingBuffers[slot], memReqs);
+            int memType = findMemoryType(VkMemoryRequirements.memoryTypeBits(memReqs), 2 | 4);
+
+            MemorySegment allocInfo = VkMemoryAllocateInfo.allocate(arena);
+            VkMemoryAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
+            VkMemoryAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+            VkMemoryAllocateInfo.allocationSize(allocInfo, VkMemoryRequirements.size(memReqs));
+            VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memType);
+
+            MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
+            res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
+            if (res != Vulkan.VK_SUCCESS()) throw new IllegalStateException("vkAllocateMemory upload slot failed: " + res);
+            uploadStagingMemories[slot] = MemorySegment.ofAddress(pMem.get(ValueLayout.JAVA_LONG, 0));
+
+            Vulkan.vkBindBufferMemory(device, uploadStagingBuffers[slot], uploadStagingMemories[slot], 0L);
+
+            MemorySegment pData = arena.allocate(Vulkan.C_POINTER);
+            VulkanFastCmd.mapMemory(device.address(), uploadStagingMemories[slot].address(), 0L, size, 0, pData.address());
+            uploadMappedStaging[slot] = MemorySegment.ofAddress(pData.get(ValueLayout.JAVA_LONG, 0)).reinterpret(size);
+            uploadStagingCaps[slot] = size;
+        }
+    }
+
+    private void destroyUploadStagingSlot(int slot) {
+        if (device.equals(MemorySegment.NULL)) return;
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+        if (!uploadMappedStaging[slot].equals(MemorySegment.NULL)) {
+            VulkanFastCmd.unmapMemory(device.address(), uploadStagingMemories[slot].address());
+            uploadMappedStaging[slot] = MemorySegment.NULL;
+        }
+        if (!uploadStagingBuffers[slot].equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyBuffer(device, uploadStagingBuffers[slot], vkAlloc);
+            Vulkan.vkFreeMemory(device, uploadStagingMemories[slot], vkAlloc);
+            uploadStagingBuffers[slot] = MemorySegment.NULL;
+            uploadStagingMemories[slot] = MemorySegment.NULL;
+            uploadStagingCaps[slot] = 0L;
+        }
+    }
+
+    private MemorySegment borrowBufferImageCopyArray(int required) {
+        if (required > regionScratchCap) {
+            regionScratchCap = Math.max(required, regionScratchCap * 2);
+            regionScratchArray = VkBufferImageCopy.allocateArray(regionScratchCap, batchScratchArena);
+        }
+        return regionScratchArray;
+    }
+
     private void destroyStagingBuffer() {
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
@@ -242,6 +344,9 @@ public final class VulkanTextureManager {
                 Vulkan.vkFreeMemory(device, stagingMemory, vkAlloc);
                 stagingBuffer = MemorySegment.NULL;
                 stagingMemory = MemorySegment.NULL;
+            }
+            for (int s = 0; s < UPLOAD_SLOTS; s++) {
+                destroyUploadStagingSlot(s);
             }
         }
     }
@@ -351,7 +456,7 @@ public final class VulkanTextureManager {
         if (!initialized || textureId <= 0 || width <= 0 || height <= 0) return;
 
         TextureEntry existing = textures.get(textureId);
-        boolean exactMatch = (textureId == SKIA_2D_OVERLAY_TEX_ID)
+        boolean exactMatch = isExactSizeSkiaTexture(textureId)
                 ? (existing != null && existing.width() == width && existing.height() == height)
                 : (existing != null && existing.width() >= width && existing.height() >= height);
         if (exactMatch) {
@@ -424,12 +529,13 @@ public final class VulkanTextureManager {
         int targetW = Math.max(width, xOffset + width);
         int targetH = Math.max(height, yOffset + height);
 
-        boolean needsPrepare = (textureId == SKIA_2D_OVERLAY_TEX_ID)
+        boolean exactSkia = isExactSizeSkiaTexture(textureId);
+        boolean needsPrepare = exactSkia
                 ? (entry == null || entry.width() != width || entry.height() != height)
                 : (entry == null || entry.width() < targetW || entry.height() < targetH);
         if (needsPrepare) {
-            int allocW = (textureId == SKIA_2D_OVERLAY_TEX_ID) ? targetW : Math.max(targetW, 256);
-            int allocH = (textureId == SKIA_2D_OVERLAY_TEX_ID) ? targetH : Math.max(targetH, 256);
+            int allocW = exactSkia ? targetW : Math.max(targetW, 256);
+            int allocH = exactSkia ? targetH : Math.max(targetH, 256);
             prepareTexture(textureId, allocW, allocH);
             entry = textures.get(textureId);
             if (entry == null) return;
@@ -452,66 +558,47 @@ public final class VulkanTextureManager {
 
         long dstBytesPerRow = (long) width * 4L;
         long requiredBytes = dstBytesPerRow * height;
+        long alignedCursor = (activeStagingCursor + 15L) & ~15L;
 
-        if (requiredBytes > stagingCapacity) {
-            allocateStagingBuffer(Math.max(requiredBytes, stagingCapacity * 2));
+        // If the current frame upload slot is full or batch limit reached, drain accumulated copies in ONE transfer pass
+        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+        boolean exceedsCap = (alignedCursor + requiredBytes > uploadStagingCaps[activeUploadSlot]);
+        boolean exceedsBatchCount = (pendingUploads.size() >= scheduler.getMaxTextureUploadsPerFrame());
+        if ((exceedsCap || exceedsBatchCount) && !pendingUploads.isEmpty()) {
+            flushPendingUploadsOneShot();
+            alignedCursor = 0L;
+        }
+        if (requiredBytes > uploadStagingCaps[activeUploadSlot]) {
+            long newCap = Math.max(requiredBytes, uploadStagingCaps[activeUploadSlot] * 2L);
+            // Defer old staging buffer safely so in-flight GPU frames never see freed memory
+            final MemorySegment oldBuf = uploadStagingBuffers[activeUploadSlot];
+            final MemorySegment oldMem = uploadStagingMemories[activeUploadSlot];
+            final MemorySegment oldMap = uploadMappedStaging[activeUploadSlot];
+            uploadStagingBuffers[activeUploadSlot] = MemorySegment.NULL;
+            uploadStagingMemories[activeUploadSlot] = MemorySegment.NULL;
+            uploadMappedStaging[activeUploadSlot] = MemorySegment.NULL;
+            uploadStagingCaps[activeUploadSlot] = 0L;
+            if (!oldBuf.equals(MemorySegment.NULL)) {
+                final MemorySegment dev = this.device;
+                VulkanContext.getInstance().deferCleanup(() -> {
+                    MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+                    if (!oldMap.equals(MemorySegment.NULL)) VulkanFastCmd.unmapMemory(dev.address(), oldMem.address());
+                    Vulkan.vkDestroyBuffer(dev, oldBuf, vkAlloc);
+                    Vulkan.vkFreeMemory(dev, oldMem, vkAlloc);
+                });
+            }
+            allocateUploadStagingSlot(activeUploadSlot, newCap);
+            alignedCursor = 0L;
         }
 
-        // DMA Copy / pixel format conversion into RGBA8 staging buffer
+        // Vector API + TBB accelerated pixel format conversion straight into persistent mapped staging ring
         try {
             long maxSrcBytes = (long) (skipY + height) * srcRowStride;
             MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(Math.max(maxSrcBytes, 1L));
-
-            if (srcComponents == 4 && glFormat != 32993 /* GL_BGRA */) {
-                for (int r = 0; r < height; r++) {
-                    long srcOffset = (long) (skipY + r) * srcRowStride + (long) skipX * 4L;
-                    long dstOffset = (long) r * dstBytesPerRow;
-                    MemorySegment.copy(srcSeg, srcOffset, mappedStaging, dstOffset, dstBytesPerRow);
-                }
-            } else {
-                for (int r = 0; r < height; r++) {
-                    long srcRowBase = (long) (skipY + r) * srcRowStride + (long) skipX * srcComponents;
-                    long dstRowBase = (long) r * dstBytesPerRow;
-                    for (int c = 0; c < width; c++) {
-                        long sOff = srcRowBase + (long) c * srcComponents;
-                        long dOff = dstRowBase + (long) c * 4L;
-                        if (srcComponents == 1) {
-                            // 1-channel Font / LUMINANCE / RED glyphs -> straight-alpha white (255, 255, 255, v)
-                            byte v = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, (byte) 0xFF);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, (byte) 0xFF);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, (byte) 0xFF);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, v);
-                        } else if (srcComponents == 2) {
-                            byte lum = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
-                            byte a = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, lum);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, lum);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, lum);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, a);
-                        } else if (srcComponents == 3) {
-                            byte b0 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
-                            byte b1 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
-                            byte b2 = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 2L);
-                            boolean isBgr = (glFormat == 32992);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, isBgr ? b2 : b0);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, b1);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, isBgr ? b0 : b2);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, (byte) 0xFF);
-                        } else {
-                            // GL_BGRA -> RGBA
-                            byte b = srcSeg.get(ValueLayout.JAVA_BYTE, sOff);
-                            byte g = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 1L);
-                            byte red = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 2L);
-                            byte a = srcSeg.get(ValueLayout.JAVA_BYTE, sOff + 3L);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff, red);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 1L, g);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 2L, b);
-                            mappedStaging.set(ValueLayout.JAVA_BYTE, dOff + 3L, a);
-                        }
-                    }
-                }
-            }
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.convertPixelsToRgba8(
+                    srcSeg, srcRowStride, skipX, skipY,
+                    uploadMappedStaging[activeUploadSlot], alignedCursor,
+                    width, height, srcComponents, glFormat);
         } finally {
             this.unpackRowLength = 0;
             this.unpackSkipPixels = 0;
@@ -519,46 +606,128 @@ public final class VulkanTextureManager {
             this.unpackAlignment = 4;
         }
 
-        final TextureEntry targetEntry = entry;
-        executeSingleTimeCommands(cmd -> {
-            try (Arena cmdArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-                // 1. Barrier: SHADER_READ_ONLY_OPTIMAL -> TRANSFER_DST_OPTIMAL
-                transitionImageLayout(cmd, targetEntry.image(),
-                        5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
-                        32 /* SHADER_READ_BIT */, 2 /* TRANSFER_WRITE_BIT */,
-                        16 /* FRAGMENT_SHADER_BIT */, 4096 /* TRANSFER_BIT */, cmdArena);
+        pendingUploads.add(new PendingSubImageCopy(
+                entry.image().address(), alignedCursor, xOffset, yOffset, width, height, requiredBytes));
+        activeStagingCursor = alignedCursor + requiredBytes;
+    }
 
-                // 2. Issue DMA Copy from Staging Buffer to VkImage
-                MemorySegment region = VkBufferImageCopy.allocate(cmdArena);
-                VkBufferImageCopy.bufferOffset(region, 0L);
-                VkBufferImageCopy.bufferRowLength(region, 0);
-                VkBufferImageCopy.bufferImageHeight(region, 0);
+    /**
+     * Records ALL pending texture sub-image uploads onto the active frame command buffer in ONE
+     * batched pass (1 pre-barrier + 1 {@code cmdCopyBufferToImage} per unique target image + 1 post-barrier)
+     * with ZERO CPU-GPU fence stalls! Invoked once per frame inside {@link VulkanContext#endFrame(int)}.
+     */
+    public synchronized int recordPendingUploads(MemorySegment cmd) {
+        if (!initialized || cmd == null || cmd.equals(MemorySegment.NULL) || pendingUploads.isEmpty()) {
+            return 0;
+        }
+        int count = recordBatchedUploadsInternal(cmd.address(), uploadStagingBuffers[activeUploadSlot].address());
+        pendingUploads.clear();
+        activeStagingCursor = 0L;
+        activeUploadSlot = (activeUploadSlot + 1) % UPLOAD_SLOTS;
+        return count;
+    }
 
-                MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
-                VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
-                VkImageSubresourceLayers.mipLevel(subres, 0);
-                VkImageSubresourceLayers.baseArrayLayer(subres, 0);
-                VkImageSubresourceLayers.layerCount(subres, 1);
+    /**
+     * Fallback flush used only when staging ring overflows during massive startup atlas loads.
+     */
+    private void flushPendingUploadsOneShot() {
+        if (pendingUploads.isEmpty()) return;
+        final long stagingAddr = uploadStagingBuffers[activeUploadSlot].address();
+        executeSingleTimeCommands(cmd -> recordBatchedUploadsInternal(cmd.address(), stagingAddr));
+        pendingUploads.clear();
+        activeStagingCursor = 0L;
+    }
 
-                MemorySegment offset = VkBufferImageCopy.imageOffset(region);
-                VkOffset3D.x(offset, xOffset);
-                VkOffset3D.y(offset, yOffset);
-                VkOffset3D.z(offset, 0);
+    private int recordBatchedUploadsInternal(long cmdAddr, long stagingBufAddr) {
+        int count = pendingUploads.size();
+        if (count == 0) return 0;
 
-                MemorySegment extent = VkBufferImageCopy.imageExtent(region);
-                VkExtent3D.width(extent, width);
-                VkExtent3D.height(extent, height);
-                VkExtent3D.depth(extent, 1);
-
-                Vulkan.vkCmdCopyBufferToImage(cmd, stagingBuffer, targetEntry.image(), 7 /* TRANSFER_DST_OPTIMAL */, 1, region);
-
-                // 3. Barrier: TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL
-                transitionImageLayout(cmd, targetEntry.image(),
-                        7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                        2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
-                        4096 /* TRANSFER_BIT */, 16 /* FRAGMENT_SHADER_BIT */, cmdArena);
+        // 1. Collect unique target VkImage handles so N animated sprites on 1 atlas need only 1 barrier!
+        long[] uniqueImages = new long[count];
+        int uniqueCount = 0;
+        long totalBytes = 0L;
+        for (int i = 0; i < count; i++) {
+            PendingSubImageCopy copy = pendingUploads.get(i);
+            totalBytes += copy.byteSize();
+            long img = copy.imageAddr();
+            boolean seen = false;
+            for (int u = 0; u < uniqueCount; u++) {
+                if (uniqueImages[u] == img) {
+                    seen = true;
+                    break;
+                }
             }
-        });
+            if (!seen) {
+                uniqueImages[uniqueCount++] = img;
+            }
+        }
+
+        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+        MemorySegment barriers = scheduler.borrowImageBarrierArray(uniqueCount);
+
+        // 2. ONE batched pre-barrier: SHADER_READ_ONLY_OPTIMAL -> TRANSFER_DST_OPTIMAL for all unique images
+        for (int u = 0; u < uniqueCount; u++) {
+            VulkanBatchCallScheduler.writeImageBarrier(
+                    barriers, u, uniqueImages[u],
+                    5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
+                    32 /* SHADER_READ_BIT */, 2 /* TRANSFER_WRITE_BIT */,
+                    1 /* COLOR */, 0, 1, 0, 1);
+        }
+        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                4096 /* VK_PIPELINE_STAGE_TRANSFER_BIT */,
+                0, 0, 0L, 0, 0L, uniqueCount, barriers.address());
+        scheduler.recordBarrierBatch(uniqueCount);
+
+        // 3. Group all PendingSubImageCopy regions per unique VkImage -> 1 cmdCopyBufferToImage FFM call per image!
+        MemorySegment regions = borrowBufferImageCopyArray(count);
+        int copyCalls = 0;
+        for (int u = 0; u < uniqueCount; u++) {
+            long targetImg = uniqueImages[u];
+            int regCount = 0;
+            for (int i = 0; i < count; i++) {
+                PendingSubImageCopy c = pendingUploads.get(i);
+                if (c.imageAddr() != targetImg) continue;
+                MemorySegment r = VkBufferImageCopy.asSlice(regions, regCount++);
+                VkBufferImageCopy.bufferOffset(r, c.bufferOffset());
+                VkBufferImageCopy.bufferRowLength(r, 0);
+                VkBufferImageCopy.bufferImageHeight(r, 0);
+                MemorySegment sub = VkBufferImageCopy.imageSubresource(r);
+                VkImageSubresourceLayers.aspectMask(sub, 1 /* COLOR */);
+                VkImageSubresourceLayers.mipLevel(sub, 0);
+                VkImageSubresourceLayers.baseArrayLayer(sub, 0);
+                VkImageSubresourceLayers.layerCount(sub, 1);
+                MemorySegment off = VkBufferImageCopy.imageOffset(r);
+                VkOffset3D.x(off, c.xOffset());
+                VkOffset3D.y(off, c.yOffset());
+                VkOffset3D.z(off, 0);
+                MemorySegment ext = VkBufferImageCopy.imageExtent(r);
+                VkExtent3D.width(ext, c.width());
+                VkExtent3D.height(ext, c.height());
+                VkExtent3D.depth(ext, 1);
+            }
+            if (regCount > 0) {
+                VulkanFastCmd.cmdCopyBufferToImage(cmdAddr, stagingBufAddr, targetImg,
+                        7 /* TRANSFER_DST_OPTIMAL */, regCount, regions.address());
+                copyCalls++;
+            }
+        }
+
+        // 4. ONE batched post-barrier: TRANSFER_DST_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL for all unique images
+        for (int u = 0; u < uniqueCount; u++) {
+            VulkanBatchCallScheduler.writeImageBarrier(
+                    barriers, u, uniqueImages[u],
+                    7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                    2 /* TRANSFER_WRITE_BIT */, 32 /* SHADER_READ_BIT */,
+                    1 /* COLOR */, 0, 1, 0, 1);
+        }
+        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                4096 /* VK_PIPELINE_STAGE_TRANSFER_BIT */,
+                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                0, 0, 0L, 0, 0L, uniqueCount, barriers.address());
+        scheduler.recordBarrierBatch(uniqueCount);
+        scheduler.recordTextureBatch(count, totalBytes, copyCalls + 2);
+        return count;
     }
 
     private TextureEntry allocateTextureEntry(int id, int width, int height, Arena arena) {
@@ -725,6 +894,24 @@ public final class VulkanTextureManager {
     public static final int MOON_CUSTOM_TEX_ID = 4094;
     public static final int SKIA_2D_OVERLAY_TEX_ID = 4093;
     public static final int KTX2_SLICE_TEX_BASE_ID = 100_000;
+    public static final int SKIA_IMAGE_TEX_BASE_ID = 200_000;
+    public static final int SKIA_IMAGE_TEX_MAX_ID = 299_999;
+    private final java.util.concurrent.atomic.AtomicInteger nextSkiaImageTexId =
+            new java.util.concurrent.atomic.AtomicInteger(SKIA_IMAGE_TEX_BASE_ID);
+
+    public int allocateSkiaImageTextureId() {
+        int id = nextSkiaImageTexId.getAndIncrement();
+        if (id >= SKIA_IMAGE_TEX_MAX_ID) {
+            nextSkiaImageTexId.set(SKIA_IMAGE_TEX_BASE_ID);
+            id = nextSkiaImageTexId.getAndIncrement();
+        }
+        return id;
+    }
+
+    public static boolean isExactSizeSkiaTexture(int textureId) {
+        return textureId == SKIA_2D_OVERLAY_TEX_ID
+                || (textureId >= SKIA_IMAGE_TEX_BASE_ID && textureId <= SKIA_IMAGE_TEX_MAX_ID);
+    }
     private volatile int blockAtlasTextureId = -1;
     private final Map<Integer, MemorySegment> ktx2SliceDescriptorSets = new ConcurrentHashMap<>();
     private volatile MemorySegment rtCompositeDescriptorSet = MemorySegment.NULL;
@@ -831,26 +1018,38 @@ public final class VulkanTextureManager {
         this.defaultSampler = nextSampler;
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            java.util.List<TextureEntry> valid = new java.util.ArrayList<>(textures.size());
             for (TextureEntry entry : textures.values()) {
-                if (entry == null || entry.descriptorSet().equals(MemorySegment.NULL)
-                        || entry.imageView().equals(MemorySegment.NULL)) {
-                    continue;
+                if (entry != null && !entry.descriptorSet().equals(MemorySegment.NULL)
+                        && !entry.imageView().equals(MemorySegment.NULL)) {
+                    valid.add(entry);
                 }
-                MemorySegment imgDesc = VkDescriptorImageInfo.allocate(arena);
-                VkDescriptorImageInfo.sampler(imgDesc, nextSampler);
-                VkDescriptorImageInfo.imageView(imgDesc, entry.imageView());
-                VkDescriptorImageInfo.imageLayout(imgDesc, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+            }
+            int writeCount = valid.size();
+            if (writeCount > 0) {
+                MemorySegment imgDescs = VkDescriptorImageInfo.allocateArray(writeCount, arena);
+                MemorySegment writes = VkWriteDescriptorSet.allocateArray(writeCount, arena);
+                for (int i = 0; i < writeCount; i++) {
+                    TextureEntry entry = valid.get(i);
+                    MemorySegment imgDesc = VkDescriptorImageInfo.asSlice(imgDescs, i);
+                    VkDescriptorImageInfo.sampler(imgDesc, nextSampler);
+                    VkDescriptorImageInfo.imageView(imgDesc, entry.imageView());
+                    VkDescriptorImageInfo.imageLayout(imgDesc, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
 
-                MemorySegment write = VkWriteDescriptorSet.allocate(arena);
-                VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-                VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(write, entry.descriptorSet());
-                VkWriteDescriptorSet.dstBinding(write, 0);
-                VkWriteDescriptorSet.dstArrayElement(write, 0);
-                VkWriteDescriptorSet.descriptorCount(write, 1);
-                VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-                VkWriteDescriptorSet.pImageInfo(write, imgDesc);
-                Vulkan.vkUpdateDescriptorSets(device, 1, write, 0, MemorySegment.NULL);
+                    MemorySegment write = VkWriteDescriptorSet.asSlice(writes, i);
+                    VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                    VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
+                    VkWriteDescriptorSet.dstSet(write, entry.descriptorSet());
+                    VkWriteDescriptorSet.dstBinding(write, 0);
+                    VkWriteDescriptorSet.dstArrayElement(write, 0);
+                    VkWriteDescriptorSet.descriptorCount(write, 1);
+                    VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                    VkWriteDescriptorSet.pImageInfo(write, imgDesc);
+                    VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
+                    VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
+                }
+                // ONE single batched vkUpdateDescriptorSets FFM call for all textures!
+                VulkanFastCmd.updateDescriptorSets(device.address(), writeCount, writes.address(), 0, 0L);
             }
         }
         replayBindlessTextures();
@@ -1027,7 +1226,8 @@ public final class VulkanTextureManager {
 
         synchronized (transferLock) {
             try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-                Vulkan.vkResetCommandBuffer(transferCommandBuffer, 0);
+                long cmdAddr = transferCommandBuffer.address();
+                VulkanFastCmd.resetCommandBuffer(cmdAddr, 0);
 
                 MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
                 VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
@@ -1035,9 +1235,9 @@ public final class VulkanTextureManager {
                 VkCommandBufferBeginInfo.flags(beginInfo, 1 /* VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT */);
                 VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
 
-                Vulkan.vkBeginCommandBuffer(transferCommandBuffer, beginInfo);
+                VulkanFastCmd.beginCommandBuffer(cmdAddr, beginInfo.address());
                 recorder.accept(transferCommandBuffer);
-                Vulkan.vkEndCommandBuffer(transferCommandBuffer);
+                VulkanFastCmd.endCommandBuffer(cmdAddr);
 
                 MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
                 VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
@@ -1045,7 +1245,7 @@ public final class VulkanTextureManager {
                 VkSubmitInfo.commandBufferCount(submitInfo, 1);
 
                 MemorySegment pCmd = arena.allocate(Vulkan.C_POINTER);
-                pCmd.set(ValueLayout.JAVA_LONG, 0, transferCommandBuffer.address());
+                pCmd.set(ValueLayout.JAVA_LONG, 0, cmdAddr);
                 VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
 
                 VulkanContext.getInstance().submitAndWaitFence(graphicsQueue, submitInfo, transferFence, arena);
@@ -1076,7 +1276,7 @@ public final class VulkanTextureManager {
         VkImageSubresourceRange.baseArrayLayer(subres, 0);
         VkImageSubresourceRange.layerCount(subres, 1);
 
-        Vulkan.vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, MemorySegment.NULL, 0, MemorySegment.NULL, 1, barrier);
+        VulkanFastCmd.cmdPipelineBarrier(cmd.address(), srcStage, dstStage, 0, 0, 0L, 0, 0L, 1, barrier.address());
     }
 
     private int findMemoryType(int typeFilter, int properties) {

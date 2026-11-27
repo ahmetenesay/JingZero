@@ -2,9 +2,10 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -14,8 +15,8 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Direct bare-metal memory management and Skia contrast enhancement for NativeImage.
- * Zero external library imports or references.
+ * Direct bare-metal TBBMalloc memory management and Skia contrast enhancement for NativeImage.
+ * Zero external library imports or references; uses strict {@code @Overwrite} for memory lifecycle methods.
  */
 @Mixin(value = NativeImage.class, remap = false)
 public abstract class NativeImageMixin {
@@ -23,22 +24,48 @@ public abstract class NativeImageMixin {
     @Shadow(aliases = {"f_84964_", "pixels"}) private long pixels;
     @Shadow(aliases = {"m_84982_", "getWidth"}) public abstract int getWidth();
     @Shadow(aliases = {"m_85084_", "getHeight"}) public abstract int getHeight();
-    @Shadow(aliases = {"f_84961_", "format"}) private NativeImage.Format format;
 
+    @Shadow(aliases = {"f_84960_", "format"})
+    @Final
+    private NativeImage.Format format;
 
+    /**
+     * @author JingZero
+     * @reason Free NativeImage off-heap pixels directly through Intel oneTBB tbbmalloc via @Overwrite
+     */
+    @Overwrite
+    public void close() {
+        long ptr = this.pixels;
+        if (ptr != 0L) {
+            this.pixels = 0L;
+            JZMemoryEngine.freeAddress(ptr);
+        }
+    }
 
-    @Inject(method = {"copyFrom", "m_85055_"}, at = @At("HEAD"), cancellable = true)
-    private void onCopyFrom(NativeImage other, CallbackInfo ci) {
-        ci.cancel();
+    /**
+     * @author JingZero
+     * @reason High-speed zero-overhead bare-metal copyFrom via @Overwrite
+     */
+    @Overwrite(aliases = {"m_85054_", "copyFrom"})
+    public void copyFrom(NativeImage other) {
         if (other == null) return;
+        if (other.format() != this.format) {
+            throw new UnsupportedOperationException("Image formats don't match.");
+        }
+        long otherPixels = ((NativeImageMixin) (Object) other).pixels;
+        if (this.pixels == 0L || otherPixels == 0L) return;
         int w = Math.min(this.getWidth(), other.getWidth());
         int h = Math.min(this.getHeight(), other.getHeight());
         int comp = (this.format != null) ? this.format.components() : 4;
         long bytesPerRow = (long) w * comp;
         long srcStride = (long) other.getWidth() * comp;
         long dstStride = (long) this.getWidth() * comp;
-        for (int y = 0; y < h; y++) {
-            JZMemoryEngine.copyMemory(((NativeImageMixin) (Object) other).pixels + y * srcStride, this.pixels + y * dstStride, bytesPerRow);
+        if (srcStride == dstStride && bytesPerRow == dstStride) {
+            JZMemoryEngine.copyMemory(otherPixels, this.pixels, bytesPerRow * h);
+        } else {
+            for (int y = 0; y < h; y++) {
+                JZMemoryEngine.copyMemory(otherPixels + y * srcStride, this.pixels + y * dstStride, bytesPerRow);
+            }
         }
     }
 

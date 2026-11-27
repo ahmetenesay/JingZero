@@ -1,18 +1,20 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.ui.FurnaceLayoutAdapter;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.chiretallyn.jing_zero.ui.SkiaImagePipeline;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ImageButton;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.AbstractFurnaceScreen;
 import net.minecraft.client.gui.screens.inventory.BlastFurnaceScreen;
-import net.minecraft.client.gui.screens.inventory.FurnaceScreen;
 import net.minecraft.client.gui.screens.inventory.SmokerScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -64,38 +66,46 @@ public abstract class AbstractFurnaceScreenMixin<T extends AbstractFurnaceMenu> 
         }
     }
 
-    @Inject(method = {"renderBg", "m_7286_"}, at = @At("HEAD"), cancellable = true)
-    private void onRenderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY, CallbackInfo ci) {
-        // 1. Render complete 4K photorealistic furnace/smoker/blast furnace edge-to-edge
-        guiGraphics.blit(
+    /**
+     * @author JingZero
+     * @reason Render 4K furnace/smoker/blast_furnace PNG 100% through native Skia (16x AF + Gaussian elevation shadow)
+     *         and animated Skia Gaussian-bloom flame &amp; cook progress beam (zero guiGraphics.blit/fill leaks).
+     */
+    @Overwrite(aliases = {"m_7286_", "renderBg"})
+    protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
+        guiGraphics.flush();
+        // 1. Render 4K furnace/smoker/blast furnace PNG in exact background Z-order via Skia -> VulkanDrawBridge
+        SkiaImagePipeline.getInstance().renderContainerBackground(
                 resolveFurnaceTexture(),
-                this.leftPos, this.topPos,
-                0.0f, 0.0f,
-                this.imageWidth, this.imageHeight,
-                this.imageWidth, this.imageHeight
-        );
+                this.leftPos, this.topPos, this.imageWidth, this.imageHeight,
+                guiGraphics.guiWidth(), guiGraphics.guiHeight(), true);
 
-        // 2. Burning Flame Animation (flame center at 102, 70)
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
+        if (!skia.isVectorUiReady()) return;
+
+        // 2. Burning Flame Animation (flame center at 102, 70) via Skia Gaussian bloom + rounded flame core
         if (this.menu.isLit()) {
             int litProgress = this.menu.getLitProgress(); // 0..13
-            int fx = this.leftPos + FurnaceLayoutAdapter.FLAME_X - 7;
-            int fy = this.topPos + FurnaceLayoutAdapter.FLAME_Y - 7 + (14 - litProgress);
-            int flameH = litProgress;
-            // Glowing flame core
-            guiGraphics.fill(fx - 1, fy - 1, fx + 15, fy + flameH + 1, 0x40FF6600); // Ambient bloom halo
-            guiGraphics.fill(fx, fy, fx + 14, fy + flameH, 0xAAFF8800); // Outer flame
-            guiGraphics.fill(fx + 2, fy + 2, fx + 12, fy + flameH, 0xDDFFDD33); // Hot core
+            if (litProgress > 0) {
+                float fx = this.leftPos + FurnaceLayoutAdapter.FLAME_X - 7.0f;
+                float fy = this.topPos + FurnaceLayoutAdapter.FLAME_Y - 7.0f + (14.0f - litProgress);
+                float flameH = litProgress;
+                skia.drawVectorGaussianBlurBox(fx - 2.0f, fy - 2.0f, 18.0f, flameH + 4.0f, 4.0f, 0x66FF6600, 3.5f);
+                skia.drawVectorRoundRect(fx, fy, 14.0f, flameH, 3.0f, 0xCCFF8800);
+                if (flameH > 3.0f) {
+                    skia.drawVectorRoundRect(fx + 2.0f, fy + 2.0f, 10.0f, flameH - 2.0f, 2.0f, 0xEEFFDD33);
+                }
+            }
         }
 
-        // 3. Cook Arrow Progress Animation (arrow center at 142, 70)
+        // 3. Cook Arrow Progress Animation (arrow center at 142, 70) via Skia Gaussian cyan energy beam
         int burnProgress = this.menu.getBurnProgress(); // 0..24
         if (burnProgress > 0) {
-            int ax = this.leftPos + FurnaceLayoutAdapter.ARROW_X - 12;
-            int ay = this.topPos + FurnaceLayoutAdapter.ARROW_Y - 8;
-            guiGraphics.fill(ax, ay + 4, ax + burnProgress, ay + 12, 0x9900E5FF); // Cyan energy beam
-            guiGraphics.fill(ax, ay + 6, ax + burnProgress, ay + 10, 0xDDFFFFFF); // Bright center core
+            float ax = this.leftPos + FurnaceLayoutAdapter.ARROW_X - 12.0f;
+            float ay = this.topPos + FurnaceLayoutAdapter.ARROW_Y - 8.0f;
+            skia.drawVectorGaussianBlurBox(ax - 1.0f, ay + 3.0f, burnProgress + 2.0f, 10.0f, 3.0f, 0x5500E5FF, 3.0f);
+            skia.drawVectorRoundRect(ax, ay + 4.0f, burnProgress, 8.0f, 2.5f, 0xBB00E5FF);
+            skia.drawVectorRoundRect(ax, ay + 6.0f, burnProgress, 4.0f, 1.5f, 0xEEFFFFFF);
         }
-
-        ci.cancel();
     }
 }

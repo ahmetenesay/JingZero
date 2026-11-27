@@ -157,7 +157,7 @@ public final class MiniaudioAudioEngine {
                 default -> Miniaudio.ma_mono_expansion_mode_average();
             };
 
-            Arena a = Arena.ofShared();
+            Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
             MemorySegment pEng = a.allocate(ma_engine.layout());
             boolean ok = false;
             boolean usedOffline = forceNoDevice;
@@ -514,7 +514,7 @@ public final class MiniaudioAudioEngine {
         if (!initialized || !offlineNoDevice || outF32 == null || frameCount <= 0) return 0L;
         if (!acquireNativeReadLock()) return 0L;
         try {
-            try (Arena tmp = Arena.ofConfined()) {
+            try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment pRead = tmp.allocate(ValueLayout.JAVA_LONG);
                 int rc = Miniaudio.ma_engine_read_pcm_frames(engineSeg, outF32, frameCount, pRead);
                 if (rc == Miniaudio.MA_SUCCESS()) {

@@ -153,10 +153,12 @@ vec3 evaluateVolumetricCelestialShafts(
 
         vec3 shadowTint;
         float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
-        occludedAccum += (1.0 - geomVis);
-        if (geomVis > 0.005) {
+        float cloudVis = evaluateCloudApertureShaft(samplePos, celDir, getCloudTimeSec());
+        float effVis = geomVis * cloudVis;
+        occludedAccum += (1.0 - effVis);
+        if (effVis > 0.005) {
             float nearFade = smoothstep(endDim ? 6.5 : 4.0, endDim ? 20.0 : 14.0, tSample);
-            vec3 stepLight = shaftBaseColor * shadowTint * (geomVis * phaseGain * nearFade);
+            vec3 stepLight = shaftBaseColor * shadowTint * (effVis * phaseGain * nearFade);
             inScatter += transmittance * stepLight * (sigmaS * dt);
         }
 
@@ -174,7 +176,8 @@ vec3 evaluateVolumetricCelestialShafts(
         float distGate = isSkyRay ? 1.0 : smoothstep(10.0, 28.0, maxMarchDist);
         contrastGate = smoothstep(0.08, 0.40, occludedFrac) * distGate;
     } else if (isSkyRay) {
-        contrastGate = mix(0.14, 1.0, smoothstep(0.0, 0.35, occludedFrac));
+        float viewCloudAtten = evaluateCloudDeckCrepuscularAtten(rayOrigin, rayDir, jitter);
+        contrastGate = mix(0.14, 1.0, smoothstep(0.0, 0.35, occludedFrac)) * viewCloudAtten;
     } else {
         // Prevent open outside air from washing out shadowed cave interiors near the player
         float caveGate = mix(smoothstep(0.02, 0.30, primarySkyLight), 1.0, smoothstep(14.0, 34.0, maxMarchDist));
@@ -458,7 +461,7 @@ void main() {
                     }
                     if (waterRefractActive) {
                         vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
-                        vec3 sigmaWater  = vec3(0.28, 0.095, 0.055) + biomeAbsorb;
+                        vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
                         sky *= exp(-sigmaWater * 24.0);
                         waterRefractActive = false;
                     }
@@ -466,7 +469,7 @@ void main() {
                 } else {
                     if (waterRefractActive) {
                         vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
-                        vec3 sigmaWater  = vec3(0.28, 0.095, 0.055) + biomeAbsorb;
+                        vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
                         sky *= exp(-sigmaWater * 24.0);
                         waterRefractActive = false;
                     }
@@ -508,11 +511,12 @@ void main() {
             if (waterRefractActive) {
                 float waterDepth = clamp(prd.hitT, 0.0, 64.0);
                 vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
-                vec3 sigmaWater  = vec3(0.28, 0.095, 0.055) + biomeAbsorb;
+                vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
                 vec3 beerTint    = exp(-sigmaWater * waterDepth);
 
                 float sunElev     = smoothstep(-0.04, 0.12, sunDirNorm.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
-                float causticGate = prd.sunVisibility * sunElev * smoothstep(0.05, 0.40, waterSurfaceSkyLight);
+                float causticStr = getLiquidCausticsStrength();
+                float causticGate = prd.sunVisibility * sunElev * smoothstep(0.05, 0.40, waterSurfaceSkyLight) * causticStr;
                 if (causticGate > 0.005) {
                     float caustic       = evaluateWaterCaustics(prd.worldPos, sunDirNorm, waterDepth, camera.camPos.w);
                     float nDotS         = max(0.0, dot(normalize(prd.normal), sunDirNorm));

@@ -109,7 +109,8 @@ public abstract class LevelRendererMixin {
                 net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setWorldRenderPhase(true);
                 net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
                 if (tlas != null) {
-                    tlas.clearInstances();
+                    // Keep Tier 1 persistent static terrain chunks resident; only clear Tier 2 dynamic entities/items!
+                    tlas.clearDynamicInstances();
                     Matrix4f invView = new Matrix4f(poseStack.last().pose()).invert();
                     float[] invViewMat = MklMath.extractMatrix4x4ColMajor(invView);
                     net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().beginFrame(
@@ -231,7 +232,7 @@ public abstract class LevelRendererMixin {
             }
 
             DIBSS_Culler culler = TerrainRenderEngine.getInstance().getDibssCuller();
-            culler.evaluateDualManifoldBatch(aabbBounds, matFlags, visibility, count);
+            culler.evaluateDualManifoldHybrid(aabbBounds, matFlags, visibility, count, null, camX, camY, camZ);
 
             // Filter out occluded chunk sections from renderChunksInFrustum (preserving uncompiled/dirty chunks)
             ObjectArrayList<Object> list = (ObjectArrayList<Object>) (ObjectArrayList<?>) this.renderChunksInFrustum;
@@ -307,18 +308,21 @@ public abstract class LevelRendererMixin {
 
             ChunkRenderDispatcher.RenderChunk[] allChunks = this.viewArea.chunks;
             final int maxInstances = net.chiretallyn.jing_zero.shader.ShaderSystem.MAX_SSBO_INSTANCES;
+            final long frameSyncId = VulkanContext.getInstance().getSubmittedFrameCounter() + 1L;
+            tlas.beginStaticSync(frameSyncId);
 
             // Two-ring pass: near 360-degree volume (<= 96 blocks, guaranteeing all cave roofs,
             // nearby trees & immediate shadow casters) first, then far horizon chunks (<= 288 blocks).
             double[] maxDistSqRings = {96.0 * 96.0, 288.0 * 288.0};
             double[] minDistSqRings = {0.0, 96.0 * 96.0};
+            int staticBudgetRemaining = Math.max(0, maxInstances - tlas.getDynamicInstanceCount());
 
-            for (int ring = 0; ring < 2 && tlas.getInstanceCount() < maxInstances; ring++) {
+            for (int ring = 0; ring < 2 && staticBudgetRemaining > 0; ring++) {
                 double minD2 = minDistSqRings[ring];
                 double maxD2 = maxDistSqRings[ring];
 
                 for (ChunkRenderDispatcher.RenderChunk chunk : allChunks) {
-                    if (tlas.getInstanceCount() >= maxInstances) break;
+                    if (staticBudgetRemaining <= 0) break;
                     if (chunk == null) continue;
                     ChunkRenderDispatcher.CompiledChunk compiled = chunk.getCompiledChunk();
                     if (compiled == null || compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED || compiled.hasNoRenderableLayers()) {
@@ -326,46 +330,46 @@ public abstract class LevelRendererMixin {
                     }
 
                     net.minecraft.core.BlockPos origin = chunk.getOrigin();
-                    double dx = (origin.getX() + 8.0) - cx;
-                    double dy = (origin.getY() + 8.0) - cy;
-                    double dz = (origin.getZ() + 8.0) - cz;
+                    int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
+                    double dx = (ox + 8.0) - cx;
+                    double dy = (oy + 8.0) - cy;
+                    double dz = (oz + 8.0) - cz;
                     double distSq = dx * dx + dy * dy + dz * dz;
                     if (distSq < minD2 || distSq >= maxD2) {
                         continue;
                     }
 
-                    float tx = (float) origin.getX();
-                    float ty = (float) origin.getY();
-                    float tz = (float) origin.getZ();
-                    float[] transform3x4 = new float[]{
-                            1.0f, 0.0f, 0.0f, tx,
-                            0.0f, 1.0f, 0.0f, ty,
-                            0.0f, 0.0f, 1.0f, tz
-                    };
+                    // Pack chunk section coordinates (20b X | 12b Y | 20b Z) leaving low 4 bits for render layer
+                    long chunkKeyBase = ((((long) (ox >> 4) & 0xFFFFFL) << 36)
+                            | (((long) (oy >> 4) & 0xFFFL) << 24)
+                            | (((long) (oz >> 4) & 0xFFFFFL) << 4));
 
                     for (int li = 0; li < layers.length; li++) {
-                        if (tlas.getInstanceCount() >= maxInstances) break;
+                        if (staticBudgetRemaining <= 0) break;
                         net.minecraft.client.renderer.RenderType rt = layers[li];
                         if (compiled.isEmpty(rt)) continue;
                         com.mojang.blaze3d.vertex.VertexBuffer vb = chunk.getBuffer(rt);
                         if (vb instanceof net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess acc) {
                             net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS blas = acc.jingZero$getChunkBlas();
                             if (blas != null && blas.isBuilt() && !blas.getHandle().equals(java.lang.foreign.MemorySegment.NULL)) {
-                                tlas.addInstance(
+                                tlas.touchStaticChunkInstance(
+                                        chunkKeyBase | (long) li,
                                         blas,
-                                        transform3x4,
-                                        tlas.getInstanceCount(),
-                                        0xFF,
+                                        (float) ox, (float) oy, (float) oz,
                                         sbtOffsets[li],
                                         blocksAtlasId,
                                         instFlags[li],
-                                        pbrFlags[li]
+                                        pbrFlags[li],
+                                        frameSyncId
                                 );
+                                staticBudgetRemaining--;
                             }
                         }
                     }
                 }
             }
+            // Automatically evicts chunks that unloaded or moved outside the 288-block open-world horizon
+            tlas.endStaticSync(frameSyncId);
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());

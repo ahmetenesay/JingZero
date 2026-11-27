@@ -166,9 +166,55 @@ public final class MklMath {
         }
     }
 
+    public static boolean isNativeAvailable() {
+        ensureLoaded();
+        return MklLoader.isLoaded();
+    }
+
+    /**
+     * General row-major single-precision matrix multiplication {@code C(m x n) = A(m x k) * B(k x n)}
+     * accelerated via Intel oneMKL {@code cblas_sgemm} (critical fast-path) backed by TBBMalloc staging.
+     */
+    public static void sgemm(float[] a, float[] b, float[] c, int m, int n, int k) {
+        if (a == null || b == null || c == null || m <= 0 || n <= 0 || k <= 0) return;
+        if (a.length < m * k || b.length < k * n || c.length < m * n) return;
+        if (isNativeAvailable()) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment segA = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * k);
+                MemorySegment segB = arena.allocate(ValueLayout.JAVA_FLOAT, (long) k * n);
+                MemorySegment segC = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * n);
+                MemorySegment.copy(a, 0, segA, ValueLayout.JAVA_FLOAT, 0L, m * k);
+                MemorySegment.copy(b, 0, segB, ValueLayout.JAVA_FLOAT, 0L, k * n);
+                if (MH_SGEMM_CRITICAL != null) {
+                    MH_SGEMM_CRITICAL.invokeExact(
+                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
+                } else {
+                    MKLNative.cblas_sgemm(
+                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
+                }
+                MemorySegment.copy(segC, ValueLayout.JAVA_FLOAT, 0L, c, 0, m * n);
+                return;
+            } catch (Throwable ignored) {}
+        }
+        // Exact scalar fallback
+        for (int i = 0; i < m; i++) {
+            int rowA = i * k;
+            int rowC = i * n;
+            for (int j = 0; j < n; j++) {
+                float sum = 0.0f;
+                for (int p = 0; p < k; p++) {
+                    sum += a[rowA + p] * b[p * n + j];
+                }
+                c[rowC + j] = sum;
+            }
+        }
+    }
+
     // Thread-confined zero-allocation memory scratchpad for scalar & batch VML/BLAS downcalls
     private static final class ThreadScratch {
-        final Arena arena = Arena.ofConfined();
+        final Arena arena = TbbArena.ofConfined();
         final MemorySegment matA = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
         final MemorySegment matB = arena.allocate(ValueLayout.JAVA_FLOAT, 16);
         final MemorySegment matC = arena.allocate(ValueLayout.JAVA_FLOAT, 16);

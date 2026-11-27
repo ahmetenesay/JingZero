@@ -125,7 +125,7 @@ public final class JingZeroVerificationSuite {
     private static void testGlfwAndGlErrorInterception() {
         System.out.println("\n--- Testing GLFW & OpenGL Error Interception ---");
 
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment errMsg = arena.allocateFrom("GLFW_FORMAT_UNAVAILABLE: requested format is not supported");
             NativeAPIEventHandler.handleGlfwError(0x00010006, errMsg.address());
             assertTrue(true, "handleGlfwError decoded native UTF-8 string via Panama FFM without throwing");

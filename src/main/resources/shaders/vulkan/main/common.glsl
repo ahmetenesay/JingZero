@@ -34,6 +34,7 @@ const vec3 LUMA_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 #define PBR_FLAG_SHARED_PHYSICS  512u   // Uses materialInfo.y[31:16] for Normal/AO/Edge/RHGSBM (wools/concretes/glass_panes)
 #define PBR_FLAG_ALPHA_CUTOUT    1024u  // Alpha-cutout block/foliage (oak_leaves, plants, rails: alpha < 0.5 -> ignoreIntersectionEXT)
 #define PBR_FLAG_TRANSLUCENT     2048u  // Continuous semi-transparent block (glass_panes, stained_glass, water, ice)
+#define PBR_FLAG_LAVA            4096u  // Molten lava surface for Navier-Stokes thermal convection & crust fissures
 
 #define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM)
 
@@ -170,6 +171,11 @@ struct CameraData {
     vec4 shaderParams1;// x = endBlackHoleSize (0.35..2.50), y = blackHoleOrbitPhaseRad, z = normalStrength, w = glassIor (1.50)
     uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge, bit10=end, bit11=nether, bit12=endBlackHole, bit13=bhPhase, bit14=endPulsar), w = floatBits(nightVisionStrength)
     vec4 shaderParams2;// x = endPulsarSize (0.35..2.50), y = pulsarOrbitPhaseRad, z = pulsarSpinPhaseRad, w = endPulsarCycleSpeed
+    vec4 cloudParams0; // x = altitude (140..640), y = thickness (28..240), z = coverage (0.10..0.90), w = density (0.20..2.50)
+    vec4 cloudParams1; // x = clustering (0..1), y = scale (0.40..2.50), z = cloudType (0=Volumetric, 1=Voxel, 2=Off), w = cloudGenus (0..5 WMO genera)
+    vec4 liquidParams0;// x = nsWaveStrength (0..2.5), y = causticsStrength (0..2.5), z = foamStrength (0..2.0), w = waterClarity (0.4..2.5)
+    vec4 fluidDomain;  // x = worldOriginX, y = worldOriginZ, z = domainSizeMeters (64.0), w = rainStrength (0..1)
+    vec4 cloudParams2; // x = dayTimeSec (monotonic 8-day wrap synced to DayTime), y = dayPhaseRad (0..2*PI), z = thunderStrength (0..1), w = reserved
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -232,6 +238,26 @@ float getEndPulsarOrbitPhase() { return camera.shaderParams2.y; }
 float getEndPulsarSpinPhase() { return camera.shaderParams2.z; }
 float getNightVisionStrength() { return clamp(uintBitsToFloat(camera.shaderFlags2.w), 0.0, 1.0); }
 
+float getCloudAltitude() { return clamp(camera.cloudParams0.x > 10.0 ? camera.cloudParams0.x : 220.0, 140.0, 640.0); }
+float getCloudThickness() { return clamp(camera.cloudParams0.y > 4.0 ? camera.cloudParams0.y : 76.0, 28.0, 240.0); }
+float getCloudCoverage() { return clamp(camera.cloudParams0.z > 0.01 ? camera.cloudParams0.z : 0.48, 0.10, 0.90); }
+float getCloudDensity() { return clamp(camera.cloudParams0.w > 0.01 ? camera.cloudParams0.w : 1.0, 0.20, 2.50); }
+float getCloudClustering() { return clamp(camera.cloudParams1.x, 0.0, 1.0); }
+float getCloudScale() { return clamp(camera.cloudParams1.y > 0.05 ? camera.cloudParams1.y : 1.0, 0.40, 2.50); }
+int getCloudType() { return int(clamp(floor(camera.cloudParams1.z + 0.5), 0.0, 2.0)); } // 0=Realistic, 1=Voxel, 2=Off
+int getCloudGenus() { return int(clamp(floor(camera.cloudParams1.w + 0.5), 0.0, 5.0)); } // 0=Mixed, 1=Cumulus, 2=Stratocumulus, 3=Altocumulus, 4=Cirrus, 5=Cumulonimbus
+
+float getLiquidWaveStrength() { return clamp(camera.liquidParams0.x, 0.0, 2.5); }
+float getLiquidCausticsStrength() { return clamp(camera.liquidParams0.y, 0.0, 2.5); }
+float getLiquidFoamStrength() { return clamp(camera.liquidParams0.z, 0.0, 2.0); }
+float getLiquidWaterClarity() { return clamp(camera.liquidParams0.w > 0.05 ? camera.liquidParams0.w : 1.0, 0.40, 2.50); }
+vec2 getFluidDomainOrigin() { return camera.fluidDomain.xy; }
+float getFluidDomainSize() { return max(camera.fluidDomain.z, 16.0); }
+float getFluidRainStrength() { return clamp(camera.fluidDomain.w, 0.0, 1.0); }
+float getCloudTimeSec() { return camera.cloudParams2.x; }
+float getDayPhaseRad() { return camera.cloudParams2.y; }
+float getCloudThunderStrength() { return clamp(camera.cloudParams2.z, 0.0, 1.0); }
+
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;
 layout(binding = 3, set = 0, rgba16f) uniform image2D imgNormalDepth;
@@ -252,6 +278,8 @@ layout(binding = 9, set = 0) uniform sampler2D moonSampler;
 layout (binding = 10, set = 0) uniform sampler2D skyboxEndSampler;
 // 32-bit float HWRT Z-Buffer in Vulkan [0, 1] NDC depth (Set 0, Binding 11)
 layout (binding = 11, set = 0, r32f) uniform image2D imgHwrtDepth;
+// GPU Compute Visual Navier-Stokes Fluid Velocity/Height/Foam Field (Set 0, Binding 12)
+layout (binding = 12, set = 0) uniform sampler2D fluidSimSampler;
 
 // -----------------------------------------------------------------------------
 // Set 1: 5-Channel Auto-PBR Texture Array Suite (1K UASTC -> BC7 KTX2) + Bindless
@@ -1139,18 +1167,64 @@ float volValueNoise2D(vec2 p) {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// Projects 3D air samplePos along celDir (Sun or Moon) up to the overhead cloud deck (Y=192)
-// so parallel 3D shafts of sunlight & moonlight descend diagonally from the sky down to the earth!
+bool intersectCloudShell(vec3 origin, vec3 dir, float altMin, float altMax, out float tEnter, out float tExit);
+float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float timeSec, bool detailErosion, out float outHeightFrac);
+
+// Computes true 3D cloud-deck optical transmittance from samplePos along celDir (Sun or Moon)
+// using the exact WMO volumetric / voxel cloud field so godrays break realistically through cloud gaps!
 float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
-    float altGap  = max(0.0, 192.0 - samplePos.y);
-    float invY    = 1.0 / max(0.14, celDir.y);
-    vec2  cloudXZ = samplePos.xz + celDir.xz * (altGap * invY);
-    vec2  p       = cloudXZ * 0.017 + vec2(timeSec * 0.006, -timeSec * 0.004);
-    float n1      = volValueNoise2D(p);
-    float n2      = volValueNoise2D(p * 2.15 + vec2(17.3, 9.2));
-    float n3      = volValueNoise2D(p * 4.30 - vec2(4.1, 21.7));
-    float fbm     = n1 * 0.56 + n2 * 0.30 + n3 * 0.14;
-    return mix(0.20, 1.0, smoothstep(0.42, 0.68, fbm));
+    int cType = getCloudType();
+    if (cType == 2 || isEndDimension() || isNetherDimension() || celDir.y <= -0.04) {
+        return 1.0;
+    }
+    float altMin = getCloudAltitude();
+    float thick = (cType == 1) ? clamp(getCloudThickness() * 0.32, 8.0, 48.0) : getCloudThickness();
+    float altMax = altMin + thick;
+    float tEnter, tExit;
+    if (!intersectCloudShell(samplePos, celDir, altMin, altMax, tEnter, tExit)) {
+        return 1.0;
+    }
+    float slabLen = min(tExit - tEnter, 520.0);
+    if (slabLen <= 1.0) {
+        return 1.0;
+    }
+
+    float coverage = getCloudCoverage();
+    float densityScl = getCloudDensity();
+    float clustering = getCloudClustering();
+    float scale = getCloudScale();
+    int genus = getCloudGenus();
+
+    const int SHADOW_TAPS = 3;
+    float dt = slabLen / float(SHADOW_TAPS);
+    float opticalDepth = 0.0;
+    float unusedH;
+
+    if (cType == 1) {
+        float cellXZ = 14.0 * clamp(scale, 0.4, 2.5);
+        float cellY = max(6.0, thick * 0.5);
+        for (int i = 0; i < SHADOW_TAPS; i++) {
+            float t = tEnter + (float(i) + 0.5) * dt;
+            vec3 p = samplePos + celDir * t;
+            vec3 voxelCenter = vec3(
+            (floor(p.x / cellXZ) + 0.5) * cellXZ,
+            (floor((p.y - altMin) / cellY) + 0.5) * cellY + altMin,
+            (floor(p.z / cellXZ) + 0.5) * cellXZ
+            );
+            float d = sampleCloudDensity(voxelCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+            if (d > 0.14) {
+                opticalDepth += d * densityScl * 0.065 * dt;
+            }
+        }
+    } else {
+        for (int i = 0; i < SHADOW_TAPS; i++) {
+            float t = tEnter + (float(i) + 0.5) * dt;
+            vec3 p = samplePos + celDir * t;
+            float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+            opticalDepth += d * densityScl * 0.048 * dt;
+        }
+    }
+    return clamp(exp(-opticalDepth), 0.0, 1.0);
 }
 
 float evaluateHenyeyGreensteinPhase(float cosTheta, float g) {
@@ -1174,20 +1248,28 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec);
 vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     vec3 bhDir = getEndBlackHoleDir(timeSec);
     float bhScale = getEndBlackHoleSize();
-    float bhDist = 48.0 / bhScale; // Keeps observer safely outside R_sim even at 2.50x size
-    const float R_sim = 24.0;
-    const float R_sim2 = R_sim * R_sim;
+    float bhDist = 48.0 / bhScale;
+    const float rInner = 2.15;
+    const float rOuter = 16.5;
 
+    float cosA = dot(rayDir, bhDir);
+    vec3 perpDir = rayDir - bhDir * cosA;
+    float sinA = length(perpDir);
+    float theta = atan(sinA, cosA);
+
+    // Circular angular horizon bound guaranteed strictly < 66 deg even at 2.50x size
+    float diskOuterAng = atan(rOuter, bhDist);
+    float lensMaxAng = clamp(diskOuterAng * 1.48, 0.25, 1.15);
+    if (theta >= lensMaxAng) {
+        return isEndPulsarEnabled() ? evaluateEndPulsar(rayDir, baseSky, skyLod, timeSec) : baseSky;
+    }
+
+    const float R_sim = 26.0;
+    const float R_sim2 = R_sim * R_sim;
     vec3 centerRel = bhDir * bhDist;
     float proj = dot(centerRel, rayDir);
-    if (proj <= 0.0) {
-        return isEndPulsarEnabled() ? evaluateEndPulsar(rayDir, baseSky, skyLod, timeSec) : baseSky;
-    }
     vec3 perpVec = centerRel - rayDir * proj;
     float b2 = dot(perpVec, perpVec);
-    if (b2 >= R_sim2) {
-        return isEndPulsarEnabled() ? evaluateEndPulsar(rayDir, baseSky, skyLod, timeSec) : baseSky;
-    }
 
     vec3 bhTangent, orbitPole, diskN, diskU, diskV;
     getEndBlackHoleFrame(bhDir, bhTangent, orbitPole, diskN, diskU, diskV);
@@ -1208,9 +1290,6 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
     float blurAtten = 1.0 / (1.0 + skyLod * 0.28);
     float detailAtten = clamp(1.0 / (1.0 + skyLod * 1.45), 0.0, 1.0) * smoothstep(0.28, 0.85, bhScale);
 
-    const float rInner = 2.15;
-    const float rOuter = 16.5;
-
     // Linearized #8000FF thermal spine + #0055FF/#4D79FF Doppler blueshift limb + crisp core crests
     const vec3 colDeepGroove = vec3(0.0250, 0.0000, 0.1850); // Dark absorption lane (#2A0078)
     const vec3 colOuterIndigo = vec3(0.0437, 0.0000, 0.3185); // #3B0099 outer tapering gas
@@ -1222,7 +1301,7 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
     const vec3 colBlueLow = vec3(0.0000, 0.0908, 1.0000); // #0055FF Doppler blueshift
     const vec3 colBlueHigh = vec3(0.1200, 0.2900, 1.0000); // #4D79FF bright approaching wing
 
-    for (int i = 0; i < 80; ++i) {
+    for (int i = 0; i < 120; ++i) {
         float r2 = dot(pos, pos);
         float r = sqrt(r2);
         minR = min(minR, r);
@@ -1230,17 +1309,18 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
             captured = true;
             break;
         }
-        if (i > 4 && r > 25.0 && dot(pos, dir) > 0.0) {
+        if (i > 4 && r > 26.5 && dot(pos, dir) > 0.0) {
             break;
         }
 
-        // Tighten step near equatorial plane & photon sphere so lensed rings stay razor-crisp (zero blurry stepping)
+        // Smooth step near equatorial plane & photon sphere; fast progression in far field so rays always exit
         float hAbs = abs(dot(pos, diskN));
-        float dtCap = (hAbs < 1.1 || r < 7.5) ? 0.30 : 0.56;
+        float dtCap = (hAbs < 0.85 || r < 5.5) ? 0.28 : mix(0.45, 1.10, smoothstep(5.5, 18.0, r));
         float dt = clamp(r * 0.088, 0.026, dtCap);
 
-        // Exact Schwarzschild spatial light-bending acceleration: a = -1.5 * h^2 * r_vec / r^5
-        vec3 acc = pos * (-1.5 * h2 / (r2 * r2 * r + 1e-4));
+        // Schwarzschild spatial light-bending acceleration tapered cleanly before R_sim to prevent outer rim kinks
+        float gravTaper = 1.0 - smoothstep(16.0, 25.0, r);
+        vec3 acc = pos * (-1.5 * h2 * gravTaper / (r2 * r2 * r + 1e-4));
         vec3 newPos = pos + dir * dt + acc * (0.5 * dt * dt);
         vec3 newDir = normalize(dir + acc * dt);
 
@@ -1343,9 +1423,9 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
         ringGlow = mix(vec3(0.55, 0.22, 1.28), vec3(1.15, 0.92, 1.45), clamp(ringSharp * 0.62, 0.0, 1.0))
         * photonRing * transmittance;
 
-        float warpBlend = 1.0 - smoothstep(320.0, R_sim2, b2);
+        float warpBlend = 1.0 - smoothstep(lensMaxAng * 0.52, lensMaxAng * 0.94, theta);
         vec3 lensedDir = normalize(mix(rayDir, dir, warpBlend));
-        bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.92;
+        bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.90;
         if (isEndPulsarEnabled()) {
             bgColor = evaluateEndPulsar(lensedDir, bgColor, skyLod, timeSec);
         }
@@ -1612,12 +1692,42 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
 }
 
 // -----------------------------------------------------------------------------
-// Animated Multi-Octave Water Micro-Ripple & Caustics Helpers
+// GPU Navier-Stokes Visual Fluid Sampling + Multi-Octave Waves, Foam & Lava
 // -----------------------------------------------------------------------------
 
-// Seamless 4-octave directional capillary waves in tangent space (periodic over 1200s tick wrap)
+vec4 sampleFluidNavierStokes(vec2 worldXZ, out vec2 outGradH) {
+    vec2 origin = getFluidDomainOrigin();
+    float domSize = getFluidDomainSize();
+    vec2 uv = (worldXZ - origin) / domSize + vec2(0.5);
+    if (uv.x <= 0.02 || uv.x >= 0.98 || uv.y <= 0.02 || uv.y >= 0.98) {
+        outGradH = vec2(0.0);
+        return vec4(0.0);
+    }
+    vec2 edgeMask = smoothstep(0.02, 0.12, uv) * smoothstep(0.02, 0.12, 1.0 - uv);
+    float wMask = edgeMask.x * edgeMask.y;
+    vec2 texel = vec2(1.0 / 256.0);
+    vec4 center = textureLod(fluidSimSampler, uv, 0.0);
+    float hL = textureLod(fluidSimSampler, uv - vec2(texel.x, 0.0), 0.0).b;
+    float hR = textureLod(fluidSimSampler, uv + vec2(texel.x, 0.0), 0.0).b;
+    float hD = textureLod(fluidSimSampler, uv - vec2(0.0, texel.y), 0.0).b;
+    float hU = textureLod(fluidSimSampler, uv + vec2(0.0, texel.y), 0.0).b;
+    if (any(isnan(center)) || any(isinf(center))) {
+        outGradH = vec2(0.0);
+        return vec4(0.0);
+    }
+    outGradH = vec2(hR - hL, hU - hD) * (1.85 * wMask);
+    return vec4(center.rg * wMask, center.b * wMask, clamp(center.a * wMask, 0.0, 1.0));
+}
+
+// Seamless 4-octave directional capillary waves + GPU Navier-Stokes wake & velocity advection in tangent space
 vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec3 B, float hitDist, float timeSec) {
-    vec2 p = vec2(dot(worldPos, T), dot(worldPos, B));
+    vec2 gradH;
+    vec4 ns = sampleFluidNavierStokes(worldPos.xz, gradH);
+    float nsWaveAmp = getLiquidWaveStrength();
+
+    // Advect surface UVs smoothly by solved Navier-Stokes horizontal flow field (with zero server physics change)
+    vec2 flowWarp = vec2(dot(vec3(ns.x, 0.0, ns.y), T), dot(vec3(ns.x, 0.0, ns.y), B)) * (0.28 * nsWaveAmp);
+    vec2 p = vec2(dot(worldPos, T), dot(worldPos, B)) - flowWarp;
     if (abs(geomNormal.y) < 0.72) {
         // Vertical / sloped flowing water advection downward
         p.y -= timeSec * 1.35;
@@ -1634,9 +1744,9 @@ vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec
     const vec2 d2 = vec2( 0.929, -0.370);
     const vec2 d3 = vec2(-0.682, -0.731);
 
-    float distAtten  = 1.0 / (1.0 + hitDist * 0.018);
-    float oct2Atten  = 1.0 / (1.0 + hitDist * 0.040);
-    float oct3Atten  = 1.0 / (1.0 + hitDist * 0.085);
+    float distAtten = 1.0 / (1.0 + hitDist * 0.016);
+    float oct2Atten = 1.0 / (1.0 + hitDist * 0.038);
+    float oct3Atten = 1.0 / (1.0 + hitDist * 0.082);
 
     vec2 grad = vec2(0.0);
     grad += d0 * (0.048 * cos(dot(p, d0) *  2.35 - w0 * timeSec));
@@ -1644,8 +1754,60 @@ vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec
     grad += d2 * (0.060 * cos(dot(p, d2) *  7.90 - w2 * timeSec)) * oct2Atten;
     grad += d3 * (0.056 * cos(dot(p, d3) * 14.50 - w3 * timeSec)) * oct3Atten;
 
+    // Project GPU Navier-Stokes height gradient into tangent frame
+    vec2 nsGradTS = vec2(dot(vec3(gradH.x, 0.0, gradH.y), T), dot(vec3(gradH.x, 0.0, gradH.y), B));
+    grad = grad * clamp(nsWaveAmp, 0.15, 2.5) + nsGradTS * (0.65 * nsWaveAmp);
+
     grad *= distAtten;
     return normalize(vec3(-grad.x, -grad.y, 1.0));
+}
+
+float evaluateNavierStokesWaterFoam(vec3 worldPos, vec3 geomNormal, float timeSec) {
+    float foamStr = getLiquidFoamStrength();
+    if (foamStr <= 0.005) {
+        return 0.0;
+    }
+    vec2 gradH;
+    vec4 ns = sampleFluidNavierStokes(worldPos.xz, gradH);
+    float steep = clamp(length(gradH) * 2.2, 0.0, 1.0);
+    float crest = smoothstep(0.05, 0.35, ns.a + steep * 0.45);
+    float flowSlope = (abs(geomNormal.y) < 0.72) ? 0.55 : 0.0;
+
+    vec2 fp = worldPos.xz * 2.8 - ns.xy * 0.4 + vec2(timeSec * 0.18, -timeSec * 0.14);
+    float cellN = volValueNoise2D(fp) * 0.6 + volValueNoise2D(fp * 2.4 + vec2(5.1, 8.7)) * 0.4;
+    float bubbly = smoothstep(0.38, 0.76, cellN + crest * 0.35 + flowSlope * 0.35);
+    return clamp((crest + flowSlope * 0.65) * bubbly * foamStr * 0.68, 0.0, 0.85);
+}
+
+void evaluateNavierStokesLavaSurface(
+    vec3 worldPos,
+    vec3 baseAlbedo,
+    float waveStr,
+    float timeSec,
+out vec3 outCrustAlbedo,
+out float outLavaRoughness,
+out vec3 outLavaRadiance) {
+    vec2 gradH;
+    vec4 ns = sampleFluidNavierStokes(worldPos.xz, gradH);
+    vec2 p = worldPos.xz * 1.45 - ns.xy * (0.35 * max(0.25, waveStr)) + vec2(timeSec * 0.06, -timeSec * 0.04);
+    float conv0 = volValueNoise2D(p);
+    float conv1 = volValueNoise2D(p * 2.35 + vec2(conv0 * 1.4, -timeSec * 0.09));
+    float ridge = 1.0 - abs(conv1 * 2.0 - 1.0);
+    float heat = clamp(pow(ridge, 1.65) * 0.82 + abs(ns.z) * 0.25 + max(0.0, conv0 - 0.55) * 0.55, 0.0, 1.0);
+
+    // Basaltic cooling crust vs 1200K-1700K incandescent magma cracks
+    vec3 basaltCrust = clamp(baseAlbedo * 0.26, vec3(0.025, 0.012, 0.008), vec3(0.20, 0.08, 0.04));
+    vec3 deepRed = vec3(0.95, 0.14, 0.02);
+    vec3 brightAmber = vec3(2.85, 0.88, 0.12);
+    vec3 whiteCore = vec3(4.60, 2.55, 0.65);
+
+    vec3 magmaGlow = mix(deepRed, brightAmber, smoothstep(0.20, 0.65, heat));
+    magmaGlow = mix(magmaGlow, whiteCore, smoothstep(0.72, 0.98, heat));
+
+    float crackMask = smoothstep(0.28, 0.86, heat);
+    outCrustAlbedo = mix(basaltCrust, clamp(baseAlbedo * 1.25, vec3(0.2), vec3(1.0)), crackMask);
+    outLavaRoughness = mix(0.84, 0.24, crackMask);
+    outLavaRadiance = magmaGlow * (0.45 + 0.95 * crackMask);
 }
 
 vec2 waterHash22(vec2 p) {
@@ -1698,6 +1860,445 @@ float evaluateWaterCaustics(vec3 worldPos, vec3 sunDir, float waterDepth, float 
     float filB = exp(-13.0 * rB);
     float caustic = clamp(filA * 0.58 + filB * 0.52 + filA * filB * 0.65, 0.0, 1.0);
     return caustic * depthEnv;
+}
+
+// =============================================================================
+// REAL-LIFE WMO MULTI-GENUS VOLUMETRIC & 3D VOXEL CLOUDS (Nubis Perlin-Worley)
+// =============================================================================
+// Supports:
+//   cloudType  : 0 = Realistic Multi-Layer Volumetric, 1 = 3D Crisp Voxel, 2 = Off
+//   cloudGenus : 0 = Dynamic Mixed (All WMO levels), 1 = Cumulus, 2 = Stratocumulus/Stratus,
+//                3 = Altocumulus, 4 = Cirrus/Cirrostratus, 5 = Cumulonimbus (Anvil/Incus)
+//   Dynamic controls: altitude, thickness, coverage, density, clustering, scale
+
+float cloudHash31(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+vec3 cloudHash33(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+float cloudValueNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = cloudHash31(i + vec3(0.0, 0.0, 0.0));
+    float n100 = cloudHash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = cloudHash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = cloudHash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = cloudHash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = cloudHash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = cloudHash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = cloudHash31(i + vec3(1.0, 1.0, 1.0));
+    return mix(
+        mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+        u.z
+    );
+}
+
+// Fast 3D cellular inverted Worley noise -> billowing cauliflower domes
+float cloudWorley3D(vec3 p) {
+    vec3 n = floor(p);
+    vec3 f = fract(p);
+    float dMin = 4.0;
+    for (int z = -1; z <= 1; z++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                vec3 g = vec3(float(x), float(y), float(z));
+                vec3 rnd = cloudHash33(n + g);
+                vec3 r = g + rnd * 0.85 + 0.075 - f;
+                dMin = min(dMin, dot(r, r));
+            }
+        }
+    }
+    return clamp(1.0 - sqrt(dMin), 0.0, 1.0);
+}
+
+// Curvature shell intersection against a spherical planetary slab around camera Y=64
+bool intersectCloudShell(vec3 origin, vec3 dir, float altMin, float altMax, out float tEnter, out float tExit) {
+    const float R_EARTH = 637100.0;
+    vec3 planetCenter = vec3(origin.x, 64.0 - R_EARTH, origin.z);
+    vec3 oc = origin - planetCenter;
+    float b = dot(oc, dir);
+
+    float rIn = R_EARTH + (altMin - 64.0);
+    float rOut = R_EARTH + (altMax - 64.0);
+    float cIn = dot(oc, oc) - rIn * rIn;
+    float cOut = dot(oc, oc) - rOut * rOut;
+
+    float dOut = b * b - cOut;
+    if (dOut <= 0.0) {
+        tEnter = 0.0;
+        tExit = 0.0;
+        return false;
+    }
+    float sqrtOut = sqrt(dOut);
+    float tOutNear = -b - sqrtOut;
+    float tOutFar = -b + sqrtOut;
+    if (tOutFar <= 0.0) {
+        tEnter = 0.0;
+        tExit = 0.0;
+        return false;
+    }
+
+    float rCam = length(oc);
+    float dIn = b * b - cIn;
+    if (rCam < rIn) {
+        // Viewer below cloud deck
+        if (dIn < 0.0 || (-b + sqrt(dIn)) < 0.0) {
+            tEnter = 0.0;
+            tExit = 0.0;
+            return false;
+        }
+        tEnter = max(0.0, -b + sqrt(dIn));
+        tExit = min(4200.0, tOutFar);
+    } else if (rCam > rOut) {
+        // Viewer above cloud deck
+        tEnter = max(0.0, tOutNear);
+        float tInHit = (dIn >= 0.0 && (-b - sqrt(dIn)) > 0.0) ? (-b - sqrt(dIn)) : tOutFar;
+        tExit = min(4200.0, tInHit);
+    } else {
+        // Viewer inside cloud deck
+        tEnter = 0.0;
+        float tInHit = (dIn >= 0.0 && (-b - sqrt(dIn)) > 0.0) ? (-b - sqrt(dIn)) : 4200.0;
+        tExit = min(4200.0, min(tOutFar, tInHit));
+    }
+    return tExit > tEnter + 0.5;
+}
+
+float cloudHeightProfile(float h, int genus, out float anvilExpand) {
+    anvilExpand = 0.0;
+    if (genus == 1) {
+        // Cumulus: sharp flat convective base, puffy rounded cauliflower dome top
+        return smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.58, h);
+    }
+    if (genus == 2) {
+        // Stratocumulus / Stratus: lower flat sheet peaking in lower half
+        return smoothstep(0.0, 0.10, h) * smoothstep(0.72, 0.34, h);
+    }
+    if (genus == 3) {
+        // Altocumulus: mid-band thin puffed mackerel deck
+        return smoothstep(0.28, 0.42, h) * smoothstep(0.86, 0.62, h);
+    }
+    if (genus == 4) {
+        // Cirrus / Cirrostratus: thin high ice-crystal veil in upper band
+        return smoothstep(0.55, 0.72, h) * smoothstep(1.0, 0.84, h);
+    }
+    if (genus == 5) {
+        // Cumulonimbus (Anvil / Incus): massive vertical storm tower fanning out near tropopause top
+        float column = smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.88, h);
+        anvilExpand = smoothstep(0.72, 0.90, h) * smoothstep(1.0, 0.93, h) * 0.34;
+        return max(column, anvilExpand * 2.2);
+    }
+    return smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.62, h);
+}
+
+// Samples WMO cloud optical extinction at 3D world position p inside [altMin, altMax]
+float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float timeSec, bool detailErosion, out float outHeightFrac) {
+    const float R_EARTH = 637100.0;
+    vec3 planetCenter = vec3(camera.camPos.x, 64.0 - R_EARTH, camera.camPos.z);
+    float altAtP = length(p - planetCenter) - R_EARTH + 64.0;
+    float h = clamp((altAtP - altMin) / max(1.0, altMax - altMin), 0.0, 1.0);
+    outHeightFrac = h;
+
+    // Day-cycle synced wind velocity: shifts cleanly with Minecraft DayTime & solar diurnal thermal cycle
+    float dayPhase = getDayPhaseRad();
+    float thunder = getCloudThunderStrength();
+    vec2 windDir = normalize(vec2(0.91, -0.41) + vec2(sin(dayPhase), cos(dayPhase)) * 0.22);
+    float windSpeed = mix(2.35, 3.35, 0.5 - 0.5 * cos(dayPhase)) * (1.0 + thunder * 0.45);
+    vec2 windVec = windDir * (timeSec * windSpeed);
+    float invScale = 1.0 / max(0.35, scale);
+
+    // Synoptic weather clustering field (evolves slowly with time so superclusters split & reform)
+    vec2 clusterXZ = (p.xz + windVec * 0.48) * (0.0022 * invScale);
+    vec2 clusterMorph = vec2(-timeSec * 0.018, timeSec * 0.013);
+    float macro0 = volValueNoise2D(clusterXZ + clusterMorph);
+    float macro1 = volValueNoise2D(clusterXZ * 2.15 + vec2(9.3, 4.7) - clusterMorph * 1.45);
+    float weatherCluster = mix(0.55, macro0 * 0.68 + macro1 * 0.32, clustering);
+    float effCov = clamp(coverage + thunder * 0.22, 0.05, 0.96);
+    float localCoverage = clamp(effCov + (weatherCluster - 0.5) * mix(0.18, 0.72, clustering), 0.02, 0.98);
+
+    // Dynamic Mixed WMO mode picks genus seamlessly across weather zones & altitude
+    int effGenus = genus;
+    if (genus == 0) {
+        if (weatherCluster > 0.76) {
+            effGenus = 5; // Storm Cumulonimbus clusters
+        } else if (weatherCluster > 0.52) {
+            effGenus = 1; // Classic Cumulus fields
+        } else if (weatherCluster > 0.32) {
+            effGenus = 2; // Stratocumulus bands
+        } else {
+            effGenus = (h > 0.55) ? 4 : 3; // Altocumulus & high Cirrus wisps in drier zones
+        }
+    }
+
+    float anvilExpand;
+    float hGrad = cloudHeightProfile(h, effGenus, anvilExpand);
+    if (hGrad <= 0.001) {
+        return 0.0;
+    }
+
+    // Altitude-dependent wind shear tilts tops forward and shears Cumulonimbus anvils & Cirrus filaments
+    vec2 shear = windDir * (h * h * mix(22.0, 56.0, (effGenus == 4 || effGenus == 5) ? 1.0 : 0.35));
+    // Vertical buoyancy upwelling + multi-directional warp morphs cloud shapes continuously over the day cycle
+    float buoyY = timeSec * ((effGenus == 5 || effGenus == 1) ? 0.55 : 0.24);
+    vec3 q = (p + vec3(windVec.x + shear.x, -buoyY, windVec.y + shear.y)) * (0.0065 * invScale);
+
+    if (effGenus == 3) {
+        q.xz *= 1.45; // Tighter Altocumulus mackerel cells
+    } else if (effGenus == 4) {
+        // Fibrous Cirrus mares' tails stretching along jet stream
+        vec2 jet = vec2(q.x * 0.45 + q.z * 0.85, -q.x * 0.85 + q.z * 0.45);
+        q.xz = vec2(jet.x * 0.55, jet.y * 2.15);
+    }
+
+    // Dynamic 3D turbulent domain warp (morphing towers & splitting large patches)
+    vec3 warpQ = vec3(
+    cloudValueNoise3D(q * 0.72 + vec3(timeSec * 0.022, timeSec * 0.012, 0.0)) - 0.5,
+    (cloudValueNoise3D(q * 0.85 + vec3(7.1, timeSec * 0.019, 3.4)) - 0.5) * 0.65,
+    cloudValueNoise3D(q * 0.72 + vec3(0.0, -timeSec * 0.015, -timeSec * 0.020)) - 0.5
+    );
+    vec3 qMorphed = q + warpQ * 0.68;
+
+    // Schneider Nubis Perlin-Worley synthesis: Perlin flow modulated by inverted Worley domes
+    float perlinBase = cloudValueNoise3D(qMorphed) * 0.65 + cloudValueNoise3D(qMorphed * 2.07 + vec3(5.2, 1.3 + timeSec * 0.008, 9.7)) * 0.35;
+    float worleyLow = cloudWorley3D(qMorphed * 1.45 + vec3(-timeSec * 0.011, timeSec * 0.009, timeSec * 0.014));
+    // Splitting / fragmentation wave that cleaves aging cloud shelves into drifted sub-cells
+    float splitMask = cloudValueNoise3D(q * vec3(1.15, 0.75, 1.15) + vec3(-timeSec * 0.024, timeSec * 0.014, timeSec * 0.018));
+    float baseShape = clamp(mix(perlinBase, worleyLow, (effGenus == 4) ? 0.25 : 0.46) * 1.16 - max(0.0, 0.52 - splitMask) * 0.28, 0.0, 1.0);
+    baseShape *= hGrad;
+
+    float threshold = clamp(1.0 - (localCoverage + anvilExpand), 0.05, 0.92);
+    float rawCloud = smoothstep(threshold, min(0.99, threshold + 0.34), baseShape);
+    if (rawCloud <= 0.002) {
+        return 0.0;
+    }
+
+    if (detailErosion) {
+        // Turbulent counter-drifting edge erosion actively crumbles cloud fringes into ragged wisps
+        vec3 erodeFlow = vec3(timeSec * 0.026, timeSec * 0.016, -timeSec * 0.021);
+        float detailW = cloudWorley3D(qMorphed * 3.85 + erodeFlow);
+        float detailF = cloudValueNoise3D(qMorphed * 6.5 - erodeFlow * 1.35);
+        float erode = mix(detailW, detailF, (effGenus == 4) ? 0.68 : 0.34);
+        float rimCrumble = mix(0.26, 0.54, 1.0 - smoothstep(0.05, 0.48, rawCloud));
+        rawCloud = clamp(rawCloud - (1.0 - erode) * mix(rimCrumble, rimCrumble * 1.25, 1.0 - h), 0.0, 1.0);
+    }
+
+    // Thin wispy translucent ice attenuation for Cirrus
+    float iceScale = (effGenus == 4) ? 0.38 : 1.0;
+    return rawCloud * iceScale;
+}
+
+vec3 shadeCloudScatter(vec3 p, float hFrac, float stepDens, vec3 rayDir, vec3 sunDir, float twilight, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float densityScale, float timeSec) {
+    // 3-tap sun-shadow optical depth march for silver lining & self-shadowing
+    float sunOptical = 0.0;
+    float unusedH;
+    float shadowSteps[3] = float[3](18.0, 48.0, 110.0);
+    for (int si = 0; si < 3; si++) {
+        vec3 sp = p + sunDir * shadowSteps[si];
+        float sd = sampleCloudDensity(sp, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+        sunOptical += sd * densityScale * (si == 2 ? 0.045 : 0.025);
+    }
+
+    float cosTheta = dot(rayDir, sunDir);
+    float hgFwd = evaluateHenyeyGreensteinPhase(cosTheta, 0.76);
+    float hgBack = evaluateHenyeyGreensteinPhase(cosTheta, -0.26);
+    float phase = mix(hgBack, hgFwd, 0.74) * 3.4 + 0.16;
+
+    // Beer-Lambert + Schneider "Sugar Powder" multi-scattering inner glow
+    float beer = exp(-sunOptical * 1.65);
+    float powder = 1.0 - exp(-sunOptical * 2.2 + 0.12);
+    float directTrans = mix(beer, beer * powder * 2.0, 0.55);
+
+    vec3 noonSunCol = vec3(3.15, 2.98, 2.75);
+    vec3 sunsetSunCol = vec3(3.40, 1.05, 0.36);
+    vec3 sunCol = mix(noonSunCol, sunsetSunCol, clamp(twilight * 1.15, 0.0, 1.0)) * smoothstep(-0.08, 0.16, sunDir.y) * max(0.30, camera.sunDirection.w);
+
+    // Ambient sky dome illumination (darker rain base on Cumulonimbus, airy white-blue on tops)
+    float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
+    vec3 skyTopAmb = mix(vec3(0.05, 0.07, 0.14), vec3(0.72, 0.84, 1.05), dayVis);
+    vec3 skyBotAmb = mix(vec3(0.02, 0.03, 0.06), vec3(0.26, 0.32, 0.44), dayVis);
+    vec3 ambCol = mix(skyBotAmb, skyTopAmb, mix(0.25, 1.0, hFrac));
+    if (genus == 5 || (genus == 0 && coverage > 0.60)) {
+        ambCol *= mix(0.55, 1.0, hFrac); // Darker storm cloud underbellies
+    }
+
+    // Subtle moonlight bounce on clouds at night
+    vec3 moonDir = -sunDir;
+    float moonPhaseVis = smoothstep(-0.04, 0.18, moonDir.y);
+    vec3 moonLit = vec3(0.16, 0.24, 0.42) * moonPhaseVis * (0.45 + 0.55 * evaluateHenyeyGreensteinPhase(dot(rayDir, moonDir), 0.55)) * exp(-sunOptical * 0.75);
+
+    return sunCol * directTrans * phase + ambCol + moonLit;
+}
+
+vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+    float altMin = getCloudAltitude();
+    float thick = getCloudThickness();
+    float altMax = altMin + thick;
+    float coverage = getCloudCoverage();
+    float densityScl = getCloudDensity();
+    float clustering = getCloudClustering();
+    float scale = getCloudScale();
+    int genus = getCloudGenus();
+    float timeSec = getCloudTimeSec();
+
+    float tEnter, tExit;
+    if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
+        return skyBase;
+    }
+
+    int steps = isPrimaryRay ? 22 : (isSpecRefl ? 8 : 4);
+    float marchDist = min(tExit - tEnter, isPrimaryRay ? 1850.0 : 900.0);
+    if (marchDist <= 1.0) {
+        return skyBase;
+    }
+
+    float dt = marchDist / float(steps);
+    float t = tEnter + dt * ditherNoise;
+    vec3 accumLight = vec3(0.0);
+    float trans = 1.0;
+
+    for (int i = 0; i < steps; i++) {
+        vec3 p = origin + rayDir * t;
+        float hFrac;
+        float dens = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, isPrimaryRay, hFrac);
+        if (dens > 0.002) {
+            float sigma = dens * densityScl * 0.055;
+            vec3 stepLight = shadeCloudScatter(p, hFrac, dens, rayDir, sunDir, twilight, altMin, altMax, genus, coverage, clustering, scale, densityScl, timeSec);
+            float stepTrans = exp(-sigma * dt);
+            // Energy-conserving analytical step integral
+            vec3 integ = stepLight * (1.0 - stepTrans);
+            accumLight += trans * integ;
+            trans *= stepTrans;
+            if (trans < 0.015) {
+                trans = 0.0;
+                break;
+            }
+        }
+        t += dt;
+    }
+
+    if (trans > 0.998) {
+        return skyBase;
+    }
+
+    // Smooth atmospheric haze blending near grazing horizons
+    float distToCloud = tEnter + marchDist * 0.35;
+    float horizonFade = exp(-max(0.0, distToCloud - 420.0) * 0.00055);
+    vec3 cloudResult = mix(skyBase, accumLight + skyBase * trans, clamp(horizonFade, 0.08, 1.0));
+    return cloudResult;
+}
+
+vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight) {
+    float altMin = getCloudAltitude();
+    float thick = clamp(getCloudThickness() * 0.32, 8.0, 48.0);
+    float altMax = altMin + thick;
+    float coverage = getCloudCoverage();
+    float densityScl = getCloudDensity();
+    float clustering = getCloudClustering();
+    float scale = getCloudScale();
+    int genus = getCloudGenus();
+    float timeSec = getCloudTimeSec();
+
+    if (abs(rayDir.y) < 0.012 && origin.y < altMin) {
+        return skyBase;
+    }
+
+    // Raycast against crisp 3D quantized voxel grid slabs
+    float cellXZ = 14.0 * clamp(scale, 0.4, 2.5);
+    float cellY = max(6.0, thick * 0.5);
+    float tStart = (origin.y < altMin) ? ((altMin - origin.y) / max(0.015, rayDir.y))
+    : ((origin.y > altMax) ? ((altMax - origin.y) / min(-0.015, rayDir.y)) : 0.0);
+    float tEnd = (origin.y < altMin) ? ((altMax - origin.y) / max(0.015, rayDir.y))
+    : ((origin.y > altMax) ? ((altMin - origin.y) / min(-0.015, rayDir.y))
+    : (rayDir.y >= 0.0 ? (altMax - origin.y) / max(0.02, rayDir.y) : (altMin - origin.y) / min(-0.02, rayDir.y)));
+    if (tEnd <= tStart || tStart > 2600.0) {
+        return skyBase;
+    }
+    tStart = max(0.0, tStart);
+    tEnd = min(2600.0, tEnd);
+
+    int steps = 16;
+    float dt = (tEnd - tStart) / float(steps);
+    for (int i = 0; i < steps; i++) {
+        float t = tStart + (float(i) + 0.5) * dt;
+        vec3 p = origin + rayDir * t;
+        vec3 voxelCenter = vec3(
+        (floor(p.x / cellXZ) + 0.5) * cellXZ,
+        (floor((p.y - altMin) / cellY) + 0.5) * cellY + altMin,
+        (floor(p.z / cellXZ) + 0.5) * cellXZ
+        );
+        float hFrac;
+        float d = sampleCloudDensity(voxelCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, hFrac);
+        if (d > 0.14) {
+            // Crisp quantized voxel face shading
+            float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
+            float topBright = mix(0.68, 1.0, hFrac);
+            vec3 sunTint = mix(vec3(2.15, 2.08, 1.98), vec3(2.45, 0.92, 0.38), clamp(twilight * 1.15, 0.0, 1.0)) * max(0.25, camera.sunDirection.w) * dayVis;
+            vec3 ambTint = mix(vec3(0.08, 0.11, 0.20), vec3(0.58, 0.66, 0.80), dayVis);
+            vec3 voxelCol = (sunTint * (0.45 + 0.55 * topBright) + ambTint) * clamp(0.65 + 0.35 * d, 0.65, 1.15);
+            float alpha = clamp(d * densityScl * 0.92, 0.15, 0.94) * exp(-max(0.0, t - 350.0) * 0.00065);
+            return mix(skyBase, voxelCol, alpha);
+        }
+    }
+    return skyBase;
+}
+
+// Evaluates how much a sky ray passes through opaque clouds vs cloud apertures/fringes for crepuscular godrays
+float evaluateCloudDeckCrepuscularAtten(vec3 origin, vec3 rayDir, float jitter) {
+    int cType = getCloudType();
+    if (cType == 2 || isEndDimension() || isNetherDimension()) {
+        return 1.0;
+    }
+    float altMin = getCloudAltitude();
+    float thick = (cType == 1) ? clamp(getCloudThickness() * 0.32, 8.0, 48.0) : getCloudThickness();
+    float altMax = altMin + thick;
+    float tEnter, tExit;
+    if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
+        return 1.0;
+    }
+    float marchDist = min(tExit - tEnter, 950.0);
+    if (marchDist <= 1.0) {
+        return 1.0;
+    }
+
+    float coverage = getCloudCoverage();
+    float densityScl = getCloudDensity();
+    float clustering = getCloudClustering();
+    float scale = getCloudScale();
+    int genus = getCloudGenus();
+    float timeSec = getCloudTimeSec();
+
+    const int STEPS = 4;
+    float dt = marchDist / float(STEPS);
+    float tau = 0.0;
+    float unusedH;
+    for (int i = 0; i < STEPS; i++) {
+        float t = tEnter + (float(i) + jitter) * dt;
+        vec3 p = origin + rayDir * t;
+        float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+        tau += d * densityScl * 0.048 * dt;
+    }
+    float viewTrans = exp(-tau);
+    // Peak glow on translucent edges / openings; smoothly extinguished deep inside opaque cloud cores
+    return clamp(viewTrans * (1.0 + 0.55 * (1.0 - viewTrans) * viewTrans), 0.04, 1.15);
+}
+
+vec3 evaluateAtmosphereClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+    int cType = getCloudType();
+    if (cType == 2 || isEndDimension() || isNetherDimension()) {
+        return skyBase;
+    }
+    if (cType == 1) {
+        return evaluateVoxelClouds(origin, rayDir, sunDir, skyBase, twilight);
+    }
+    return evaluateVolumetricClouds(origin, rayDir, sunDir, skyBase, twilight, isPrimaryRay, isSpecRefl, ditherNoise);
 }
 
 #endif // JING_COMMON_HWRT_GLSL

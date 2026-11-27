@@ -140,7 +140,10 @@ void main() {
             vec3 flareTint = mix(vec3(1.00, 0.93, 0.78), vec3(1.30, 0.34, 0.09), clamp(twilightFactor * 1.15, 0.0, 1.0));
             skyWithSun += flareTint * corona;
         }
-        finalSky = compositeLunarDisc(skyWithSun, rayDir, sunDir) * prd.transmittanceTint;
+        vec3 preCloudSky = compositeLunarDisc(skyWithSun, rayDir, sunDir);
+        float cloudDither = fract(sin(dot(gl_LaunchIDEXT.xy, vec2(12.9898, 78.233)) + float(camera.screenDim.z & 63u) * 0.6180339) * 43758.5453);
+        vec3 cloudedSky = evaluateAtmosphereClouds(gl_WorldRayOriginEXT, rayDir, sunDir, preCloudSky, twilightFactor, (prd.bounceIndex == 0u), isSpecReflection, cloudDither);
+        finalSky = cloudedSky * prd.transmittanceTint;
     }
 
     prd.radiance = finalSky;

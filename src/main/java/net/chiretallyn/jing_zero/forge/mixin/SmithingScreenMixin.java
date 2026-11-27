@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.chiretallyn.jing_zero.ui.SkiaImagePipeline;
 import net.chiretallyn.jing_zero.ui.SmithingTableLayoutAdapter;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.inventory.CyclingSlotBackground;
@@ -12,6 +14,7 @@ import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.SmithingMenu;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -36,7 +39,7 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
         super(menu, inventory, title, menuResource);
     }
 
-    @Inject(method = {"subInit", "m_7856_"}, at = @At("RETURN"))
+    @Inject(method = {"subInit", "m_5653_"}, at = @At("RETURN"))
     private void onSubInit(CallbackInfo ci) {
         int size = SmithingTableLayoutAdapter.calculateWorkbenchSize(this.width, this.height);
         this.imageWidth = size;
@@ -50,15 +53,18 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
         SmithingTableLayoutAdapter.adaptSlots(this.menu, size);
     }
 
-    @Inject(method = {"renderBg", "m_7286_"}, at = @At("HEAD"), cancellable = true)
-    private void onRenderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY, CallbackInfo ci) {
-        guiGraphics.blit(
+    /**
+     * @author JingZero
+     * @reason Render 4K smithing.png 100% through native Skia (16x AF + Gaussian elevation shadow)
+     *         directly via VulkanDrawBridge in exact background Z-order (zero guiGraphics.blit leak).
+     */
+    @Overwrite(aliases = {"m_7286_", "renderBg"})
+    protected void renderBg(GuiGraphics guiGraphics, float partialTick, int mouseX, int mouseY) {
+        guiGraphics.flush();
+        SkiaImagePipeline.getInstance().renderContainerBackground(
                 SmithingTableLayoutAdapter.SMITHING_TABLE_LOCATION,
-                this.leftPos, this.topPos,
-                0.0f, 0.0f,
-                this.imageWidth, this.imageHeight,
-                this.imageWidth, this.imageHeight
-        );
+                this.leftPos, this.topPos, this.imageWidth, this.imageHeight,
+                guiGraphics.guiWidth(), guiGraphics.guiHeight(), true);
 
         if (this.templateIcon != null) {
             renderCyclingIcon(this.templateIcon, 0, guiGraphics, partialTick);
@@ -84,7 +90,7 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
             } catch (Throwable ignored) {}
         }
 
-        ci.cancel();
+        this.renderErrorIcon(guiGraphics, this.leftPos, this.topPos);
     }
 
     private void renderCyclingIcon(CyclingSlotBackground icon, int slotIndex, GuiGraphics guiGraphics, float partialTick) {
@@ -108,19 +114,22 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
         guiGraphics.pose().popPose();
     }
 
-    @Inject(method = {"renderErrorIcon", "m_280016_"}, at = @At("HEAD"), cancellable = true)
-    private void onRenderErrorIcon(GuiGraphics guiGraphics, int x, int y, CallbackInfo ci) {
+    /**
+     * @author JingZero
+     * @reason Render anti-aliased Skia vector error badge &amp; diagonal cross (zero guiGraphics.fill loop).
+     */
+    @Overwrite(aliases = {"m_266390_", "renderErrorIcon"})
+    protected void renderErrorIcon(GuiGraphics guiGraphics, int x, int y) {
         if (hasCustomRecipeError()) {
-            int cx = this.leftPos + 146;
-            int cy = this.topPos + 76;
-            int errColor = 0xFFFF3333;
-            guiGraphics.fill(cx - 5, cy - 5, cx + 6, cy + 6, 0x88000000);
-            for (int i = -4; i <= 4; i++) {
-                guiGraphics.fill(cx + i, cy + i, cx + i + 1, cy + i + 1, errColor);
-                guiGraphics.fill(cx + i, cy - i, cx + i + 1, cy - i + 1, errColor);
-            }
+            Skia2DRenderer skia = Skia2DRenderer.getInstance();
+            if (!skia.isVectorUiReady()) return;
+            float cx = this.leftPos + 146.0f;
+            float cy = this.topPos + 76.0f;
+            skia.drawVectorGaussianBlurBox(cx - 7.0f, cy - 7.0f, 14.0f, 14.0f, 4.0f, 0x66FF2222, 3.0f);
+            skia.drawVectorCard(cx - 6.0f, cy - 6.0f, 12.0f, 12.0f, 3.0f, 0xB8000000, 0xCCFF3333, 1.0f, false);
+            skia.drawVectorLine(cx - 3.5f, cy - 3.5f, cx + 3.5f, cy + 3.5f, 0xFFFF3333, 1.8f);
+            skia.drawVectorLine(cx - 3.5f, cy + 3.5f, cx + 3.5f, cy - 3.5f, 0xFFFF3333, 1.8f);
         }
-        ci.cancel();
     }
 
     private boolean hasCustomRecipeError() {

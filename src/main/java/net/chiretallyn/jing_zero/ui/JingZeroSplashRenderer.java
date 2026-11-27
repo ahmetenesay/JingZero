@@ -1,6 +1,6 @@
 package net.chiretallyn.jing_zero.ui;
 
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
 import net.chiretallyn.jing_zero.ui.video.JZVideoPalette;
 import net.chiretallyn.jing_zero.vulkan.VulkanCapabilityLadder;
@@ -12,7 +12,7 @@ import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
  * <p>
  * Replaces legacy OpenGL/DisplayWindow early splash draws during startup and
  * resource reloads with crisp Gaussian-feathered Skia vectors rendered into
- * {@link SkiaOmniUpqualifier} using the strict {@link JZVideoPalette}.
+ * {@link Skia2DRenderer} using the strict 31-color Acacia Bark &amp; Dark Diamond Blue {@link JZVideoPalette}.
  * Zero {@code org.lwjgl}, zero {@code org.joml}, zero {@code java.awt}.
  */
 public final class JingZeroSplashRenderer {
@@ -34,7 +34,7 @@ public final class JingZeroSplashRenderer {
         if (guiW <= 0 || guiH <= 0 || fadeAlpha <= 0.01f) {
             return false;
         }
-        SkiaOmniUpqualifier skia = SkiaOmniUpqualifier.getInstance();
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (!skia.isVectorUiReady() || !VulkanContext.getInstance().isInitialized()) {
             return false;
         }
@@ -47,8 +47,8 @@ public final class JingZeroSplashRenderer {
         }
         float displayProgress = Math.max(0.0f, Math.min(1.0f, Math.max(clampedTarget * 0.92f, smoothedProgress)));
 
-        // 1. Full-screen Acacia dark backdrop modulated cleanly by fade alpha
-        skia.drawVectorRect(0.0f, 0.0f, guiW, guiH, scaleAlpha(JZVideoPalette.PALETTE_241E1F, fadeAlpha));
+        // 1. Full-screen Acacia dark bark backdrop modulated cleanly by fade alpha
+        skia.drawVectorRect(0.0f, 0.0f, guiW, guiH, scaleAlpha(JZVideoPalette.PALETTE_484336, fadeAlpha));
 
         float cx = guiW * 0.5f;
         float cy = guiH * 0.5f;
@@ -75,7 +75,7 @@ public final class JingZeroSplashRenderer {
         float cardY = cy - 54.0f;
         skia.drawVectorCard(
                 cardX, cardY, cardW, cardH, 8.0f,
-                scaleAlpha(JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_3B393B, 232), fadeAlpha),
+                scaleAlpha(JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_504B40, 232), fadeAlpha),
                 scaleAlpha(JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_003D7C, 220), fadeAlpha),
                 1.2f, true);
 
@@ -112,7 +112,7 @@ public final class JingZeroSplashRenderer {
 
         skia.drawVectorCard(
                 barX, barY, barW, barH, 4.0f,
-                scaleAlpha(JZVideoPalette.PALETTE_3B393B, fadeAlpha),
+                scaleAlpha(JZVideoPalette.PALETTE_524C40, fadeAlpha),
                 scaleAlpha(JZVideoPalette.PALETTE_655D53, fadeAlpha), 1.0f, false);
 
         float innerW = Math.max(0.0f, (barW - 4.0f) * displayProgress);

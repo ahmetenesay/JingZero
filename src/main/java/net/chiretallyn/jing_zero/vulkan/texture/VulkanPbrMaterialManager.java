@@ -109,6 +109,7 @@ public final class VulkanPbrMaterialManager {
     public static final int PBR_FLAG_SHARED_PHYSICS = 512;
     public static final int PBR_FLAG_ALPHA_CUTOUT   = 1024;
     public static final int PBR_FLAG_TRANSLUCENT    = 2048;
+    public static final int PBR_FLAG_LAVA = 4096;
 
     public static final int PBR_FLAGS_FULL_5CH = PBR_FLAG_HAS_5CH_ARRAY
             | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
@@ -346,7 +347,7 @@ public final class VulkanPbrMaterialManager {
             pbrImagesAllocated[i] = false;
         }
         java.util.Arrays.fill(slice2dDiffuseViews, MemorySegment.NULL);
-        this.neutralFallbackSliceData = Arena.global().allocate(20L, 4L);
+        this.neutralFallbackSliceData = TbbArena.ofShared().allocate(20L, 4L);
         for (PbrChannelRole role : PbrChannelRole.values()) {
             long offset = (long) role.bindingIndex() * 4L;
             byte[] rgba = role.neutralPixelRGBA();
@@ -517,7 +518,7 @@ public final class VulkanPbrMaterialManager {
         materialRegistry.put("minecraft:glowstone", new PbrMaterialBinding(
                 "minecraft:glowstone", 0, PBR_FLAG_EMISSIVE, 0.25f, 0.0f));
         materialRegistry.put("minecraft:lava", new PbrMaterialBinding(
-                "minecraft:lava", 0, PBR_FLAG_EMISSIVE, 0.10f, 0.0f));
+                "minecraft:lava", 0, PBR_FLAG_EMISSIVE | PBR_FLAG_LAVA, 0.10f, 0.0f));
         materialRegistry.put("minecraft:torch", new PbrMaterialBinding(
                 "minecraft:torch", 0, PBR_FLAG_EMISSIVE, 0.20f, 0.0f));
         materialRegistry.put("minecraft:sea_lantern", new PbrMaterialBinding(
@@ -735,6 +736,9 @@ public final class VulkanPbrMaterialManager {
                 || isSliceEmissiveFromVram(westSlice)
                 || (!emissiveConfigInVram && mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT)))) {
             flags |= PBR_FLAG_EMISSIVE;
+        }
+        if (canonicalKey.contains("lava")) {
+            flags |= PBR_FLAG_EMISSIVE | PBR_FLAG_LAVA;
         }
 
         PbrMaterialBinding binding = new PbrMaterialBinding(
@@ -992,7 +996,9 @@ public final class VulkanPbrMaterialManager {
         }
 
         if (EXTINGUISH_ALL_VANILLA_BLOCK_TEXTURES) {
-            int flags = PBR_FLAG_HAS_5CH_ARRAY | (isEmissiveBlockName(clean) ? PBR_FLAG_EMISSIVE : 0);
+            int flags = PBR_FLAG_HAS_5CH_ARRAY
+                    | (isEmissiveBlockName(clean) ? PBR_FLAG_EMISSIVE : 0)
+                    | (clean.contains("lava") ? PBR_FLAG_LAVA : 0);
             PbrMaterialBinding neutralOnly = new PbrMaterialBinding(
                     "minecraft:" + clean, 0, flags, 0.30f, 0.0f);
             AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, neutralOnly, FaceOrientationSuffix.ALL, false);
@@ -1005,7 +1011,9 @@ public final class VulkanPbrMaterialManager {
         boolean vanillaEmissive = isEmissiveBlockName(clean);
         boolean vanillaTranslucent = clean.contains("glass") || clean.contains("water") || clean.contains("ice");
         if (vanillaEmissive || vanillaTranslucent) {
-            int vFlags = (vanillaEmissive ? PBR_FLAG_EMISSIVE : 0) | (vanillaTranslucent ? PBR_FLAG_TRANSLUCENT : 0);
+            int vFlags = (vanillaEmissive ? PBR_FLAG_EMISSIVE : 0)
+                    | (clean.contains("lava") ? PBR_FLAG_LAVA : 0)
+                    | (vanillaTranslucent ? PBR_FLAG_TRANSLUCENT : 0);
             PbrMaterialBinding specialVanilla = new PbrMaterialBinding(
                     "minecraft:" + clean, 0, vFlags, vanillaTranslucent ? 0.94f : 0.25f, 0.0f);
             AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(u0, u1, v0, v1, specialVanilla, FaceOrientationSuffix.ALL, false);

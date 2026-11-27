@@ -2,7 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.chiretallyn.jing_zero.font.FontRouter;
-import net.chiretallyn.jing_zero.ui.upqual2d.SkiaOmniUpqualifier;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.blockentity.SignRenderer;
@@ -18,7 +18,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * <h1>SignRendererMixin</h1>
  * Distance-adaptive 3D Level-of-Detail (LOD) hook for in-world signs.
  * Computes exact Euclidean distance from camera to the sign block and updates
- * {@link SkiaOmniUpqualifier} to dynamically apply 16x/8x Anisotropic or Trilinear filtering.
+ * {@link Skia2DRenderer} to dynamically apply 16x/8x Anisotropic or Trilinear filtering.
  */
 @Mixin(value = SignRenderer.class, remap = false)
 public class SignRendererMixin {
@@ -38,7 +38,7 @@ public class SignRendererMixin {
                 double dy = (pos.getY() + 0.5) - camPos.y;
                 double dz = (pos.getZ() + 0.5) - camPos.z;
                 double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                SkiaOmniUpqualifier.getInstance().setCurrentSignDistance(dist);
+                Skia2DRenderer.getInstance().setCurrentSignDistance(dist);
             }
         } catch (Throwable ignored) {}
     }
@@ -49,6 +49,6 @@ public class SignRendererMixin {
                                        int lineHeight, int maxWidth, boolean front, CallbackInfo ci) {
         FontRouter.IS_RENDERING_SIGN.set(false);
         FontRouter.popContext();
-        SkiaOmniUpqualifier.getInstance().setCurrentSignDistance(0.0);
+        Skia2DRenderer.getInstance().setCurrentSignDistance(0.0);
     }
 }

@@ -5,8 +5,8 @@ import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.skia.Skia;
 import net.chiretallyn.skia.SkiaCanvas;
+import net.chiretallyn.skia.SkiaFastCanvas;
 import net.chiretallyn.skia.SkiaSurface;
-import net.chiretallyn.skia.core.SkTextBlob_h;
 
 import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
 
@@ -80,11 +80,9 @@ public class TelemetryOverlay implements AutoCloseable {
     private final SkiaCanvas canvas;
     private final Arena overlayArena;
 
-    // Screen-space contrast sampling: cached pixel buffer from the previous frame.
-    // Written at the START of each renderOverlay() before canvas.clear(0),
-    // read during drawSpan() to determine contour color from the background luma.
-    private final Arena prevFrameArena;
-    private final java.lang.foreign.MemorySegment prevFrameBuffer; // width * height * 4 bytes (ARGB)
+    // Pre-baked Skia-rendered telemetry_frame.png at native physical resolution (computed ONCE on resize)
+    private final SkiaSurface prebakedFrameSurface;
+    private final SkiaTextBlobCache textBlobCache = new SkiaTextBlobCache(1024);
     private final Cleaner.Cleanable cleanable;
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
@@ -198,14 +196,13 @@ public class TelemetryOverlay implements AutoCloseable {
         this.surface = new SkiaSurface(width, height);
         this.canvas = surface.getCanvas();
 
-        // Screen-space previous-frame buffer (width × height × 4 bytes, initially zeroed)
-        this.prevFrameArena = TbbArena.ofShared();
-        this.prevFrameBuffer = prevFrameArena.allocate((long) width * height * 4);
-        long prevFrameBytes = (long) width * height * 4L;
-        VulkanVramCleaner.onOffHeapAllocated(prevFrameBytes);
+        // 1b. Pre-bake telemetry_frame.png ONCE through native Skia (16x Anisotropic sampling)
+        // Eliminates guiGraphics.blit() and prevents per-frame 5504x3072 downscale overhead.
+        this.prebakedFrameSurface = SkiaImagePipeline.getInstance().bakeScaledSurface(
+                F3Overlay.FRAME_TEXTURE_ID, width, height);
 
         this.cleanable = VulkanVramCleaner.getCleaner().register(this, new TelemetryCleanupAction(
-                surface, overlayArena, prevFrameArena, prevFrameBytes));
+                surface, prebakedFrameSurface, overlayArena, textBlobCache));
 
         // 2. Initialize fonts across the entire League Spartan family
         SkiaFontSystem.init();
@@ -268,7 +265,7 @@ public class TelemetryOverlay implements AutoCloseable {
         this.dockAccentPaint = createPaint(255, 0, 229, 255, true, 1.5f * uiScale);
         this.subtleTracePaint = createPaint(90, 80, 110, 140, true, 1.0f * uiScale);
         this.dynFillPaint = createPaint(255, 255, 255, 255, false, 0f);
-        Skia.SkPaint_setAntiAlias(this.dynFillPaint, false); // Prevents anti-alias wire-fence seams
+        SkiaFastCanvas.paintSetAntiAlias(this.dynFillPaint.address(), false); // Prevents anti-alias wire-fence seams
         this.dynStrokePaint = createPaint(255, 255, 255, 255, true, 1.5f * uiScale);
 
         // 35% saturation peak outline paints for the graphs - crisp & sharp
@@ -286,12 +283,13 @@ public class TelemetryOverlay implements AutoCloseable {
 
     private MemorySegment createPaint(int a, int r, int g, int b, boolean stroke, float strokeWidth) {
         MemorySegment paint = overlayArena.allocate(128);
-        Skia.SkPaint_reset(paint);
-        Skia.SkPaint_setARGB(paint, a, r, g, b);
-        Skia.SkPaint_setAntiAlias(paint, true);
+        long pAddr = paint.address();
+        SkiaFastCanvas.paintReset(pAddr);
+        SkiaFastCanvas.paintSetARGB(pAddr, a, r, g, b);
+        SkiaFastCanvas.paintSetAntiAlias(pAddr, true);
         if (stroke) {
-            Skia.SkPaint_setStroke(paint, true);
-            Skia.SkPaint_setStrokeWidth(paint, strokeWidth);
+            SkiaFastCanvas.paintSetStroke(pAddr, true);
+            SkiaFastCanvas.paintSetStrokeWidth(pAddr, strokeWidth);
         }
         return paint;
     }
@@ -340,17 +338,20 @@ public class TelemetryOverlay implements AutoCloseable {
     // RENDER MAIN ENTRY
     // -------------------------------------------------------------
     public void renderOverlay(TelemetryData data) {
-        // ── Screen-space contrast prep ────────────────────────────────────────
-        // Copy current (just-completed) pixels into prevFrameBuffer BEFORE clearing,
-        // so drawSpan() can sample background luma from the previous frame.
-        MemorySegment currentPixels = surface.getPixelBuffer();
-        MemorySegment.copy(currentPixels, 0L, prevFrameBuffer, 0L, (long) width * height * 4);
-        // ─────────────────────────────────────────────────────────────────────
-
-        // Clear transparent
-        canvas.clear(0);
+        // Seed surface directly from the pre-baked Skia telemetry_frame.png (<0.3 ms copy,
+        // zero per-frame 5K resample, zero guiGraphics.blit leak).
+        if (prebakedFrameSurface != null) {
+            MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), 0L,
+                    surface.getPixelBuffer(), 0L, (long) width * (long) height * 4L);
+        } else {
+            canvas.clear(0);
+        }
 
         drawF3MenuPanel(data);
+    }
+
+    public boolean hasPrebakedSkiaFrame() {
+        return prebakedFrameSurface != null;
     }
 
     // -------------------------------------------------------------
@@ -1567,46 +1568,34 @@ public class TelemetryOverlay implements AutoCloseable {
             }
         }
 
-        if (italic) {
-            Skia.SkFont_setSkewX(font, -0.22f);
-        }
-
-        float width = measureTextWidth(text, font);
-
-        // ── Crisp High-Contrast Outline ─────────────────────────────────────────
-        // Dark background dropshadow outline: uses crisp dark shadow (0xE6000000)
-        // to prevent white bloom/glitch artifacts over the game world and telemetry panels.
+        float skewX = italic ? -0.22f : 0.0f;
         int contourColor = 0xE6000000;
         float oDist = Math.max(1.0f, 1.2f * uiScale); // 1-2px contour radius
-        // ─────────────────────────────────────────────────────────────────────────
 
         setPaintColor(formatPaint, color);
 
-        try (Arena localArena = TbbArena.ofConfined()) {
-            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-            MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
-            MemorySegment blob = SkTextBlob_h.SkTextBlob_MakeFromText(textSeg, (long) utf8.length, font, 0);
-            if (blob != null && !blob.equals(MemorySegment.NULL)) {
+        float width = 0f;
+        try {
+            SkiaTextBlobCache.Entry entry = textBlobCache.getOrCreate(font, skewX, text);
+            width = entry.measuredWidth();
+            long blobAddr = entry.blobAddr();
+            if (blobAddr != 0L) {
                 if (shadow) {
                     setPaintColor(shadowPaint, contourColor);
                     // Draw 8-way 360-degree contour outline around the glyphs
-                    canvas.drawTextBlob(blob, x - oDist, y, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y, shadowPaint);
-                    canvas.drawTextBlob(blob, x, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x, y + oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x - oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x - oDist, y + oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y + oDist, shadowPaint);
                     setPaintColor(shadowPaint, 0xD9000000);
                 }
-                canvas.drawTextBlob(blob, x, y, formatPaint);
+                canvas.drawTextBlobRaw(blobAddr, x, y, formatPaint);
             }
         } catch (Throwable ignored) {}
-
-        if (italic) {
-            Skia.SkFont_setSkewX(font, 0.0f);
-        }
 
         float thickness = Math.max(1.0f, 1.2f * uiScale);
 
@@ -1634,78 +1623,11 @@ public class TelemetryOverlay implements AutoCloseable {
     private float measureTextWidth(String text, MemorySegment font) {
         if (text == null || text.isEmpty()) return 0f;
         text = net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeForSkia(text);
-        try (Arena localArena = TbbArena.ofConfined()) {
-            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-            MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
-            return Skia.SkFont_measureText(font, textSeg, (long) utf8.length, 0, MemorySegment.NULL);
+        try {
+            return textBlobCache.measureWidth(font, 0.0f, text);
         } catch (Throwable ignored) {
             return 0f;
         }
-    }
-
-    /**
-     * Samples the background luma from the PREVIOUS frame's pixel buffer
-     * at the bounding box of the text to be drawn.
-     *
-     * <p>Uses a 5×3 grid (15 points) spaced evenly over the estimated glyph
-     * bounding box.  Each sample reads ARGB from {@code prevFrameBuffer} and
-     * computes Rec.709 luma.  The returned value is the average over all
-     * samples that have non-zero alpha (i.e. were actually rendered last frame).
-     *
-     * @param x         Text draw X (baseline left, pixels).
-     * @param y         Text draw Y (baseline, pixels).
-     * @param textWidth Pixel width of the text span (from measureTextWidth).
-     * @param font      SkFont to approximate ascent/descent heights.
-     * @return Average background luma [0.0, 1.0], or {@code -1.0f} if the
-     *         previous frame buffer is not yet populated (first frame).
-     */
-    private float sampleBackgroundLuma(float x, float y, float textWidth, MemorySegment font) {
-        if (prevFrameBuffer == null || prevFrameBuffer.equals(MemorySegment.NULL)) return -1f;
-        if (width <= 0 || height <= 0) return -1f;
-
-        // Approximate glyph box: ascent ≈ -fontsize*0.8, descent ≈ fontsize*0.2
-        // We read a band from (y - ascent) to (y + descent).
-        float ascent  = 10f * uiScale;
-        float descent = 3f  * uiScale;
-        float boxTop    = y - ascent;
-        float boxBottom = y + descent;
-        float boxLeft   = x;
-        float boxRight  = x + textWidth;
-
-        // 5 columns × 3 rows = 15 sample points
-        final int COLS = 5;
-        final int ROWS = 3;
-        float totalLuma = 0f;
-        int   count     = 0;
-
-        for (int col = 0; col < COLS; col++) {
-            float px = boxLeft + (boxRight - boxLeft) * (col + 0.5f) / COLS;
-            for (int row = 0; row < ROWS; row++) {
-                float py = boxTop + (boxBottom - boxTop) * (row + 0.5f) / ROWS;
-                int ix = Math.round(px);
-                int iy = Math.round(py);
-                if (ix < 0 || iy < 0 || ix >= width || iy >= height) continue;
-
-                long byteOffset = ((long) iy * width + ix) * 4L;
-                // prevFrameBuffer stores pixels as BGRA (Skia N32 default on little-endian)
-                // Layout: B[0] G[1] R[2] A[3]  → read as little-endian int: 0xAARRGGBB? No.
-                // SkiaSurface uses kN32_SkColorType which is kBGRA_8888 on little-endian.
-                // So the int at offset is: B | G<<8 | R<<16 | A<<24.
-                // We extract R, G, B for luma:
-                int pixelInt = prevFrameBuffer.get(ValueLayout.JAVA_INT, byteOffset);
-                int alpha = (pixelInt >>> 24) & 0xFF;
-                if (alpha < 16) continue; // Ignore transparent / unrendered pixels
-
-                int r = (pixelInt >>> 16) & 0xFF;
-                int g = (pixelInt >>>  8) & 0xFF;
-                int b =  pixelInt         & 0xFF;
-                totalLuma += (r * 0.2126f + g * 0.7152f + b * 0.0722f) / 255f;
-                count++;
-            }
-        }
-
-        if (count == 0) return -1f; // No rendered pixels under text → fallback
-        return totalLuma / count;
     }
 
     private static int getColorIndex(char c) {
@@ -1767,32 +1689,31 @@ public class TelemetryOverlay implements AutoCloseable {
     }
 
     private static void setPaintColor(MemorySegment paint, int argb) {
-        Skia.SkPaint_setARGB(paint, (argb >>> 24) & 0xFF, (argb >>> 16) & 0xFF, (argb >>> 8) & 0xFF, argb & 0xFF);
+        SkiaFastCanvas.paintSetARGB(paint.address(), (argb >>> 24) & 0xFF, (argb >>> 16) & 0xFF, (argb >>> 8) & 0xFF, argb & 0xFF);
     }
 
     // -------------------------------------------------------------
-    // NATIVE TEXT HELPER
+    // NATIVE TEXT HELPER (Zero-Leak Cached SkTextBlob + C2 FastPath)
     // -------------------------------------------------------------
     private void drawText(String text, MemorySegment font, float x, float y, MemorySegment paint, boolean shadow) {
         if (text == null || text.isEmpty()) return;
         text = net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeForSkia(text);
-        try (Arena localArena = TbbArena.ofConfined()) {
-            byte[] utf8 = text.getBytes(StandardCharsets.UTF_8);
-            MemorySegment textSeg = localArena.allocateFrom(ValueLayout.JAVA_BYTE, utf8);
-            MemorySegment blob = SkTextBlob_h.SkTextBlob_MakeFromText(textSeg, (long) utf8.length, font, 0);
-            if (blob != null && !blob.equals(MemorySegment.NULL)) {
+        try {
+            SkiaTextBlobCache.Entry entry = textBlobCache.getOrCreate(font, 0.0f, text);
+            long blobAddr = entry.blobAddr();
+            if (blobAddr != 0L) {
                 if (shadow) {
                     float oDist = Math.max(1.0f, 1.2f * uiScale);
-                    canvas.drawTextBlob(blob, x - oDist, y, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y, shadowPaint);
-                    canvas.drawTextBlob(blob, x, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x, y + oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x - oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x - oDist, y + oDist, shadowPaint);
-                    canvas.drawTextBlob(blob, x + oDist, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y - oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y + oDist, shadowPaint);
+                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y + oDist, shadowPaint);
                 }
-                canvas.drawTextBlob(blob, x, y, paint);
+                canvas.drawTextBlobRaw(blobAddr, x, y, paint);
             }
         } catch (Throwable ignored) {}
     }
@@ -1823,22 +1744,24 @@ public class TelemetryOverlay implements AutoCloseable {
 
     private record TelemetryCleanupAction(
             SkiaSurface surface,
+            SkiaSurface prebakedFrameSurface,
             Arena overlayArena,
-            Arena prevFrameArena,
-            long prevFrameBytes
+            SkiaTextBlobCache textBlobCache
     ) implements Runnable {
         @Override
         public void run() {
+            try {
+                if (textBlobCache != null) textBlobCache.close();
+            } catch (Throwable ignored) {}
+            try {
+                if (prebakedFrameSurface != null) prebakedFrameSurface.close();
+            } catch (Throwable ignored) {}
             try {
                 if (surface != null) surface.close();
             } catch (Throwable ignored) {}
             try {
                 if (overlayArena != null) overlayArena.close();
             } catch (Throwable ignored) {}
-            try {
-                if (prevFrameArena != null) prevFrameArena.close();
-            } catch (Throwable ignored) {}
-            VulkanVramCleaner.onOffHeapFreed(prevFrameBytes);
         }
     }
 

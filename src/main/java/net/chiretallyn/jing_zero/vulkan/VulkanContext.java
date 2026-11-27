@@ -840,6 +840,7 @@ public final class VulkanContext {
             VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
             VulkanFastCmd.beginCommandBuffer(cmdAddr, beginInfo.address());
 
+            VulkanBatchCallScheduler.getInstance().beginFrame();
             boolean recordedTimestamps = false;
             int qBase = currentFrame * TIMESTAMPS_PER_FRAME;
             if (imageIndex < swapchain.getImages().size()) {
@@ -848,7 +849,13 @@ public final class VulkanContext {
                         VulkanFastCmd.cmdResetQueryPool(cmdAddr, timestampQueryPool.address(), qBase, TIMESTAMPS_PER_FRAME);
                         VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), timestampQueryPool.address(), qBase);
                     }
+                    // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
+                    // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions BEFORE TLAS & Ray Tracing
+                    net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().recordBatchedBuildsAndCompactions(cmd, arena);
+                    // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare
                     dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
+                    // 4. Coalesced Graphics DrawBridge + Skia 2D Composite
                     VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
                     if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
                         VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(), timestampQueryPool.address(), qBase + 1);
@@ -858,6 +865,7 @@ public final class VulkanContext {
                     LOGGER.error("[VulkanContext] Error flushing frame in frame {}: ", currentFrame, t);
                 }
             }
+            VulkanBatchCallScheduler.getInstance().endFrame();
 
             VulkanFastCmd.endCommandBuffer(cmdAddr);
 
@@ -946,6 +954,11 @@ public final class VulkanContext {
 
         // Drain all deferred actions after vkDeviceWaitIdle
         drainAllDeferredActions();
+        net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().destroy();
+        if (frameTlas != null) {
+            frameTlas.destroy();
+            frameTlas = null;
+        }
 
         MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
 
@@ -984,9 +997,11 @@ public final class VulkanContext {
         }
 
         VulkanDrawBridge.getInstance().destroyBuffers();
+        net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().destroy();
         ShaderSystem.getInstance().destroy(device);
         net.chiretallyn.jing_zero.shader.ShadercCompiler.shutdown();
         VulkanGraphicsPipeline.getInstance().destroy();
+        net.chiretallyn.jing_zero.ui.SkiaImagePipeline.getInstance().clearCaches();
         net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
         Vulkan2DRenderer.getInstance().destroyBuffer();
         dmaEngine.destroy();
@@ -1324,6 +1339,7 @@ public final class VulkanContext {
     public MemorySegment getTransferQueue() { return transferQueue; }
     public VulkanDmaEngine getDmaEngine() { return dmaEngine; }
     public int getCurrentFrame() { return currentFrame; }
+    public long getSubmittedFrameCounter() { return currentFrameIndex.get(); }
     public boolean isTimelineSemaphoreEnabled() { return timelineSemaphoreEnabled; }
     public MemorySegment getCommandPool() { return commandPool; }
     public VulkanSwapchain getSwapchain() { return swapchain; }

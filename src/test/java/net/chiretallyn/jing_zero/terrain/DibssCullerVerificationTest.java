@@ -172,6 +172,12 @@ public class DibssCullerVerificationTest {
         assertTrue(glsl.contains("b_VisibleCommandCount"), "Must contain atomic command counter");
         assertTrue(glsl.contains("u_VolumetricExtinction"), "Must contain Beer-Lambert continuous extinction");
         assertTrue(glsl.contains("subgroupBallot"), "Must execute warp-level subgroupBallot reduction");
+        assertTrue(glsl.contains("shared MeshNodeMeta s_Tile[64]"), "Must use shared-memory occluder tile cache");
+
+        byte[] spv = DIBSS_Culler.getOrCompileComputeSpv();
+        assertTrue(spv != null && spv.length >= 20, "Inline DIBSS compute shader must compile via libshaderc to SPIR-V");
+        int magic = (spv[0] & 0xFF) | ((spv[1] & 0xFF) << 8) | ((spv[2] & 0xFF) << 16) | ((spv[3] & 0xFF) << 24);
+        assertEquals(0x07230203, magic, "Compiled SPIR-V magic header must be 0x07230203");
     }
 
     // =========================================================================
