@@ -255,7 +255,7 @@ public final class DIBSSGpuPipeline {
                     VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
                 }
             }
-            Vulkan.vkUpdateDescriptorSets(device, 5 * FRAME_SLOTS, writes, 0, MemorySegment.NULL);
+            VulkanFastCmd.updateDescriptorSets(device.address(), 5 * FRAME_SLOTS, writes.address(), 0, 0L);
 
             // 5. Pipeline Layout & Compute Pipeline
             MemorySegment pSetL = arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSetLayout.address());

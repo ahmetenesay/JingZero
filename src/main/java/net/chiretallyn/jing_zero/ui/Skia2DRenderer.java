@@ -115,16 +115,16 @@ public final class Skia2DRenderer implements AutoCloseable {
                         sb.append(colorIndexToCode(colorIdx));
                     }
                 }
-                if (Boolean.TRUE.equals(style.isBold())) {
+                if (style.isBold()) {
                     sb.append('\u00A7').append('l');
                 }
-                if (Boolean.TRUE.equals(style.isItalic())) {
+                if (style.isItalic()) {
                     sb.append('\u00A7').append('o');
                 }
-                if (Boolean.TRUE.equals(style.isUnderlined())) {
+                if (style.isUnderlined()) {
                     sb.append('\u00A7').append('n');
                 }
-                if (Boolean.TRUE.equals(style.isStrikethrough())) {
+                if (style.isStrikethrough()) {
                     sb.append('\u00A7').append('m');
                 }
                 lastStyle[0] = style;
@@ -663,8 +663,7 @@ public final class Skia2DRenderer implements AutoCloseable {
     private float renderFormattedInternal(SkiaCanvas canvas, String text, float x, float y,
                                           MemorySegment baseFont, int defaultColor, boolean shadow) {
         if (text.indexOf('\u00A7') < 0 && text.indexOf('§') < 0) {
-            drawSpan(canvas, text, x, y, baseFont, defaultColor, false, false, false, false, shadow);
-            return measureTextWidth(text);
+            return drawSpan(canvas, text, x, y, baseFont, defaultColor, false, false, false, false, shadow);
         }
 
         int activeColor = defaultColor;
@@ -743,30 +742,28 @@ public final class Skia2DRenderer implements AutoCloseable {
         float spanWidth = 0f;
 
         try {
-            SkiaTextBlobCache.Entry entry = textBlobCache.getOrCreate(font, skewX, text);
-            float refWidth = entry.measuredWidth();
-            spanWidth = refWidth * FONT_SCALE;
-            long blobAddr = entry.blobAddr();
+            canvas.save();
+            canvas.translate(x, y);
+            canvas.scale(FONT_SCALE, FONT_SCALE);
 
-            if (blobAddr != 0L) {
-                canvas.save();
-                canvas.translate(x, y);
-                canvas.scale(FONT_SCALE, FONT_SCALE);
-
-                float shadowOffset = 1.0f / FONT_SCALE;
-
-                if (shadow) {
-                    int shadowColor = ((color & 0xFCFCFC) >> 2) | (color & 0xFF000000);
-                    if ((shadowColor >>> 24) == 0) {
-                        shadowColor |= 0xFF000000;
-                    }
-                    setPaintColor(shadowPaint, shadowColor);
-                    canvas.drawTextBlobRaw(blobAddr, shadowOffset, shadowOffset, shadowPaint);
+            float shadowOffset = 1.0f / FONT_SCALE;
+            MemorySegment activeShadowPaint = null;
+            if (shadow) {
+                int shadowColor = ((color & 0xFCFCFC) >> 2) | (color & 0xFF000000);
+                if ((shadowColor >>> 24) == 0) {
+                    shadowColor |= 0xFF000000;
                 }
+                setPaintColor(shadowPaint, shadowColor);
+                activeShadowPaint = shadowPaint;
+            }
+            setPaintColor(formatPaint, color);
 
-                setPaintColor(formatPaint, color);
-                canvas.drawTextBlobRaw(blobAddr, 0, 0, formatPaint);
+            float refWidth = textBlobCache.drawTextWithShadow(
+                    canvas, font, skewX, text, 0f, 0f,
+                    shadowOffset, shadowOffset, activeShadowPaint, formatPaint);
+            spanWidth = refWidth * FONT_SCALE;
 
+            if (refWidth > 0f) {
                 float thickness = 1.0f / FONT_SCALE;
 
                 if (strikethrough) {
@@ -786,9 +783,9 @@ public final class Skia2DRenderer implements AutoCloseable {
                     }
                     canvas.drawRect(0, underY, refWidth, underY + thickness, formatPaint);
                 }
-
-                canvas.restore();
             }
+
+            canvas.restore();
         } catch (Throwable ignored) {
         }
 

@@ -1,5 +1,6 @@
 package net.chiretallyn.vulkan.util;
 
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.vulkan.*;
 import static net.chiretallyn.vulkan.Vulkan.*;
 
@@ -73,7 +74,7 @@ public final class Ktx2Loader {
      * Parses a .ktx2 texture file from disk using off-heap memory mapping with zero CPU copying.
      */
     public static Ktx2Header parse(Path ktx2Path) throws IOException {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = TbbArena.ofConfined();
              FileChannel channel = FileChannel.open(ktx2Path, StandardOpenOption.READ)) {
             long size = channel.size();
             if (size < 80) {

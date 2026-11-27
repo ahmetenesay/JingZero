@@ -24,16 +24,42 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(value = AbstractContainerScreen.class, remap = false)
-public abstract class AbstractContainerScreenMixin {
+public abstract class AbstractContainerScreenMixin extends net.minecraft.client.gui.screens.Screen {
 
     @Shadow(aliases = {"f_97735_", "leftPos"}) protected int leftPos;
     @Shadow(aliases = {"f_97736_", "topPos"}) protected int topPos;
     @Shadow(aliases = {"f_97726_", "imageWidth"}) protected int imageWidth;
     @Shadow(aliases = {"f_97727_", "imageHeight"}) protected int imageHeight;
+    @Shadow(aliases = {"f_97729_", "titleLabelY"})
+    protected int titleLabelY;
+    @Shadow(aliases = {"f_97731_", "inventoryLabelY"})
+    protected int inventoryLabelY;
     @Shadow(aliases = {"f_97734_", "hoveredSlot"}) protected Slot hoveredSlot;
 
-    @Shadow(aliases = {"f_6774_", "isHovering"})
+    protected AbstractContainerScreenMixin(net.minecraft.network.chat.Component title) {
+        super(title);
+    }
+
+    @Shadow(aliases = {"m_6774_", "isHovering"})
     protected abstract boolean isHovering(int x, int y, int width, int height, double mouseX, double mouseY);
+
+    @Inject(method = {"init", "m_7856_"}, at = @At("RETURN"))
+    private void onContainerInit(CallbackInfo ci) {
+        // ContainerScreen does not override init() in Minecraft 1.20.1, so adapt 27/54-slot chests here!
+        if ((Object) this instanceof ContainerScreen cs) {
+            int rows = cs.getMenu().getRowCount();
+            if (rows == 6 || rows == 3) {
+                int size = ContainerLayoutAdapter.calculateWorkbenchSize(this.width, this.height);
+                this.imageWidth = size;
+                this.imageHeight = size;
+                this.leftPos = (this.width - size) / 2;
+                this.topPos = (this.height - size) / 2;
+                this.titleLabelY = -9999;
+                this.inventoryLabelY = -9999;
+                ContainerLayoutAdapter.adaptSlots(cs.getMenu(), size);
+            }
+        }
+    }
 
     @Inject(method = {"render", "m_88315_"}, at = @At("HEAD"))
     private void onRender(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {

@@ -1,6 +1,7 @@
 package net.chiretallyn.vulkan;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -74,7 +75,7 @@ public final class VulkanLoader {
                 MethodHandle mh = Linker.nativeLinker().downcallHandle(
                         setenvOpt.get(),
                         FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-                try (Arena arena = Arena.ofConfined()) {
+                try (Arena arena = TbbArena.ofConfined()) {
                     MemorySegment icdPath = arena.allocateFrom(icdJson.toAbsolutePath().toString());
                     int unused1 = (int) mh.invokeExact(arena.allocateFrom("VK_ICD_FILENAMES"), icdPath, 0);
                     int unused2 = (int) mh.invokeExact(arena.allocateFrom("VK_DRIVER_FILES"), icdPath, 0);

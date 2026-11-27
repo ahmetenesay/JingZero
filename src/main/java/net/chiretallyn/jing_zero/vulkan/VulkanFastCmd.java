@@ -7,6 +7,8 @@ import java.lang.foreign.Linker;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.invoke.MutableCallSite;
 
 /**
@@ -242,6 +244,54 @@ public final class VulkanFastCmd {
     private static final MethodHandle MH_CMD_RESET_QUERY_POOL = CS_CMD_RESET_QUERY_POOL.dynamicInvoker();
     private static final MethodHandle MH_CMD_WRITE_TIMESTAMP = CS_CMD_WRITE_TIMESTAMP.dynamicInvoker();
 
+    // KHR Ray Tracing extension descriptors (Score 8/10: pure GPU command-buffer recording & device queries)
+    private static final FunctionDescriptor DESC_CMD_TRACE_RAYS_KHR = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_BUILD_AS_KHR = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_COPY_AS_KHR = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_WRITE_AS_PROPS_KHR = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_GET_AS_BUILD_SIZES_KHR = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_GET_AS_DEVICE_ADDR_KHR = FunctionDescriptor.of(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final MethodHandle UNBOUND_CMD_TRACE_RAYS_KHR = unboundKhrProc("vkCmdTraceRaysKHR", DESC_CMD_TRACE_RAYS_KHR);
+    private static final MethodHandle UNBOUND_CMD_BUILD_AS_KHR = unboundKhrProc("vkCmdBuildAccelerationStructuresKHR", DESC_CMD_BUILD_AS_KHR);
+    private static final MethodHandle UNBOUND_CMD_COPY_AS_KHR = unboundKhrProc("vkCmdCopyAccelerationStructureKHR", DESC_CMD_COPY_AS_KHR);
+    private static final MethodHandle UNBOUND_CMD_WRITE_AS_PROPS_KHR = unboundKhrProc("vkCmdWriteAccelerationStructuresPropertiesKHR", DESC_CMD_WRITE_AS_PROPS_KHR);
+    private static final MethodHandle UNBOUND_GET_AS_BUILD_SIZES_KHR = unboundKhrProc("vkGetAccelerationStructureBuildSizesKHR", DESC_GET_AS_BUILD_SIZES_KHR);
+    private static final MethodHandle UNBOUND_GET_AS_DEVICE_ADDR_KHR = unboundKhrProc("vkGetAccelerationStructureDeviceAddressKHR", DESC_GET_AS_DEVICE_ADDR_KHR);
+    private static final MutableCallSite CS_CMD_TRACE_RAYS_KHR = new MutableCallSite(UNBOUND_CMD_TRACE_RAYS_KHR);
+    private static final MutableCallSite CS_CMD_BUILD_AS_KHR = new MutableCallSite(UNBOUND_CMD_BUILD_AS_KHR);
+    private static final MutableCallSite CS_CMD_COPY_AS_KHR = new MutableCallSite(UNBOUND_CMD_COPY_AS_KHR);
+    private static final MutableCallSite CS_CMD_WRITE_AS_PROPS_KHR = new MutableCallSite(UNBOUND_CMD_WRITE_AS_PROPS_KHR);
+    private static final MutableCallSite CS_GET_AS_BUILD_SIZES_KHR = new MutableCallSite(UNBOUND_GET_AS_BUILD_SIZES_KHR);
+    private static final MutableCallSite CS_GET_AS_DEVICE_ADDR_KHR = new MutableCallSite(UNBOUND_GET_AS_DEVICE_ADDR_KHR);
+    private static final MethodHandle MH_CMD_TRACE_RAYS_KHR = CS_CMD_TRACE_RAYS_KHR.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BUILD_AS_KHR = CS_CMD_BUILD_AS_KHR.dynamicInvoker();
+    private static final MethodHandle MH_CMD_COPY_AS_KHR = CS_CMD_COPY_AS_KHR.dynamicInvoker();
+    private static final MethodHandle MH_CMD_WRITE_AS_PROPS_KHR = CS_CMD_WRITE_AS_PROPS_KHR.dynamicInvoker();
+    private static final MethodHandle MH_GET_AS_BUILD_SIZES_KHR = CS_GET_AS_BUILD_SIZES_KHR.dynamicInvoker();
+    private static final MethodHandle MH_GET_AS_DEVICE_ADDR_KHR = CS_GET_AS_DEVICE_ADDR_KHR.dynamicInvoker();
+    // Dynamic fallback handles ONLY used if a caller passes an explicit pfn before bindDeviceProcs()
+    private static final MethodHandle DYN_CMD_TRACE_RAYS_KHR = bindDynamicCritical(DESC_CMD_TRACE_RAYS_KHR);
+    private static final MethodHandle DYN_CMD_BUILD_AS_KHR = bindDynamicCritical(DESC_CMD_BUILD_AS_KHR);
+    private static final MethodHandle DYN_CMD_COPY_AS_KHR = bindDynamicCritical(DESC_CMD_COPY_AS_KHR);
+    private static final MethodHandle DYN_CMD_WRITE_AS_PROPS_KHR = bindDynamicCritical(DESC_CMD_WRITE_AS_PROPS_KHR);
+    private static final MethodHandle DYN_GET_AS_BUILD_SIZES_KHR = bindDynamicCritical(DESC_GET_AS_BUILD_SIZES_KHR);
+    private static final MethodHandle DYN_GET_AS_DEVICE_ADDR_KHR = bindDynamicCritical(DESC_GET_AS_DEVICE_ADDR_KHR);
+    private static final int BIT_TRACE_RAYS = 1 << 0;
+    private static final int BIT_BUILD_AS = 1 << 1;
+    private static final int BIT_COPY_AS = 1 << 2;
+    private static final int BIT_WRITE_AS_PROPS = 1 << 3;
+    private static final int BIT_GET_AS_BUILD_SIZES = 1 << 4;
+    private static final int BIT_GET_AS_DEVICE_ADDR = 1 << 5;
     private static final MutableCallSite[] ALL_SITES = {
             CS_BEGIN_CMD, CS_END_CMD, CS_RESET_CMD, CS_RESET_FENCES, CS_GET_FENCE_STATUS,
             CS_GET_SEMAPHORE_COUNTER, CS_GET_QUERY_POOL_RESULTS, CS_GET_BUFFER_DEVICE_ADDRESS,
@@ -253,41 +303,26 @@ public final class VulkanFastCmd {
             CS_CMD_CLEAR_ATTACHMENTS, CS_CMD_CLEAR_COLOR_IMAGE, CS_CMD_COPY_BUFFER, CS_CMD_COPY_IMAGE,
             CS_CMD_COPY_BUFFER_TO_IMAGE, CS_CMD_BLIT_IMAGE, CS_CMD_FILL_BUFFER,
             CS_CMD_UPDATE_BUFFER, CS_CMD_PIPELINE_BARRIER, CS_CMD_DISPATCH,
-            CS_CMD_DISPATCH_INDIRECT, CS_CMD_RESET_QUERY_POOL, CS_CMD_WRITE_TIMESTAMP
+            CS_CMD_DISPATCH_INDIRECT, CS_CMD_RESET_QUERY_POOL, CS_CMD_WRITE_TIMESTAMP,
+            CS_CMD_TRACE_RAYS_KHR, CS_CMD_BUILD_AS_KHR, CS_CMD_COPY_AS_KHR,
+            CS_CMD_WRITE_AS_PROPS_KHR, CS_GET_AS_BUILD_SIZES_KHR, CS_GET_AS_DEVICE_ADDR_KHR
     };
+    private static volatile int khrBoundMask = 0;
 
     private static volatile int directIcdBoundCount = 0;
 
-    // Unbound critical handles for device-proc KHR Ray Tracing extensions (Score 8/10)
-    private static final MethodHandle MH_CMD_TRACE_RAYS_KHR = bindDynamicCritical(
-            FunctionDescriptor.ofVoid(
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
-                    ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-
-    private static final MethodHandle MH_CMD_BUILD_AS_KHR = bindDynamicCritical(
-            FunctionDescriptor.ofVoid(
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
-
-    private static final MethodHandle MH_CMD_COPY_AS_KHR = bindDynamicCritical(
-            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
-
-    private static final MethodHandle MH_CMD_WRITE_AS_PROPS_KHR = bindDynamicCritical(
-            FunctionDescriptor.ofVoid(
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
-                    ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT));
-
-    private static final MethodHandle MH_GET_AS_BUILD_SIZES_KHR = bindDynamicCritical(
-            FunctionDescriptor.ofVoid(
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG,
-                    ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
-
-    private static final MethodHandle MH_GET_AS_DEVICE_ADDR_KHR = bindDynamicCritical(
-            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+    private static MethodHandle unboundKhrProc(String name, FunctionDescriptor desc) {
+        MethodType targetType = desc.toMethodType();
+        MethodHandle thrower = MethodHandles.throwException(targetType.returnType(), IllegalStateException.class);
+        MethodHandle bound = MethodHandles.insertArguments(
+                thrower, 0, new IllegalStateException("Vulkan KHR RT device proc not bound: " + name));
+        return MethodHandles.dropArguments(bound, 0, targetType.parameterArray());
+    }
 
     /**
-     * Binds all 36 hot device-level Vulkan commands straight to the GPU ICD via {@code vkGetDeviceProcAddr}
-     * and publishes them atomically through {@link MutableCallSite#syncAll} for HotSpot C2 constant-folding.
+     * Binds all 43 hot device-level Vulkan commands (37 core + 6 KHR Ray Tracing / Acceleration Structure
+     * extension procs) straight to the GPU ICD via {@code vkGetDeviceProcAddr} and publishes them
+     * atomically through {@link MutableCallSite#syncAll} for HotSpot C2 constant-folding.
      */
     public static int bindDeviceProcs(MemorySegment device, java.lang.foreign.Arena arena) {
         if (device == null || device.equals(MemorySegment.NULL)) return 0;
@@ -329,7 +364,35 @@ public final class VulkanFastCmd {
         bound += bindSite(CS_CMD_DISPATCH_INDIRECT, device, "vkCmdDispatchIndirect", DESC_CMD_DISPATCH_INDIRECT, arena);
         bound += bindSite(CS_CMD_RESET_QUERY_POOL, device, "vkCmdResetQueryPool", DESC_CMD_RESET_QUERY_POOL, arena);
         bound += bindSite(CS_CMD_WRITE_TIMESTAMP, device, "vkCmdWriteTimestamp", DESC_CMD_WRITE_TIMESTAMP, arena);
+
+        int khrMask = 0;
+        if (bindSite(CS_CMD_TRACE_RAYS_KHR, device, "vkCmdTraceRaysKHR", DESC_CMD_TRACE_RAYS_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_TRACE_RAYS;
+        }
+        if (bindSite(CS_CMD_BUILD_AS_KHR, device, "vkCmdBuildAccelerationStructuresKHR", DESC_CMD_BUILD_AS_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_BUILD_AS;
+        }
+        if (bindSite(CS_CMD_COPY_AS_KHR, device, "vkCmdCopyAccelerationStructureKHR", DESC_CMD_COPY_AS_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_COPY_AS;
+        }
+        if (bindSite(CS_CMD_WRITE_AS_PROPS_KHR, device, "vkCmdWriteAccelerationStructuresPropertiesKHR", DESC_CMD_WRITE_AS_PROPS_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_WRITE_AS_PROPS;
+        }
+        if (bindSite(CS_GET_AS_BUILD_SIZES_KHR, device, "vkGetAccelerationStructureBuildSizesKHR", DESC_GET_AS_BUILD_SIZES_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_GET_AS_BUILD_SIZES;
+        }
+        if (bindSite(CS_GET_AS_DEVICE_ADDR_KHR, device, "vkGetAccelerationStructureDeviceAddressKHR", DESC_GET_AS_DEVICE_ADDR_KHR, arena) == 1) {
+            bound++;
+            khrMask |= BIT_GET_AS_DEVICE_ADDR;
+        }
+
         MutableCallSite.syncAll(ALL_SITES);
+        khrBoundMask = khrMask;
         directIcdBoundCount = bound;
         return bound;
     }
@@ -382,12 +445,29 @@ public final class VulkanFastCmd {
         CS_CMD_DISPATCH_INDIRECT.setTarget(LOADER_CMD_DISPATCH_INDIRECT);
         CS_CMD_RESET_QUERY_POOL.setTarget(LOADER_CMD_RESET_QUERY_POOL);
         CS_CMD_WRITE_TIMESTAMP.setTarget(LOADER_CMD_WRITE_TIMESTAMP);
+        CS_CMD_TRACE_RAYS_KHR.setTarget(UNBOUND_CMD_TRACE_RAYS_KHR);
+        CS_CMD_BUILD_AS_KHR.setTarget(UNBOUND_CMD_BUILD_AS_KHR);
+        CS_CMD_COPY_AS_KHR.setTarget(UNBOUND_CMD_COPY_AS_KHR);
+        CS_CMD_WRITE_AS_PROPS_KHR.setTarget(UNBOUND_CMD_WRITE_AS_PROPS_KHR);
+        CS_GET_AS_BUILD_SIZES_KHR.setTarget(UNBOUND_GET_AS_BUILD_SIZES_KHR);
+        CS_GET_AS_DEVICE_ADDR_KHR.setTarget(UNBOUND_GET_AS_DEVICE_ADDR_KHR);
         MutableCallSite.syncAll(ALL_SITES);
+        khrBoundMask = 0;
         directIcdBoundCount = 0;
     }
 
     public static int getDirectIcdBoundCount() {
         return directIcdBoundCount;
+    }
+
+    public static int getKhrRtBoundCount() {
+        return Integer.bitCount(khrBoundMask);
+    }
+
+    public static boolean isKhrRayTracingBound() {
+        int allKhr = BIT_TRACE_RAYS | BIT_BUILD_AS | BIT_COPY_AS
+                | BIT_WRITE_AS_PROPS | BIT_GET_AS_BUILD_SIZES | BIT_GET_AS_DEVICE_ADDR;
+        return (khrBoundMask & allKhr) == allKhr;
     }
 
     public static int getTotalFastCallSiteCount() {
@@ -717,30 +797,85 @@ public final class VulkanFastCmd {
         }
     }
 
-    public static void cmdTraceRaysKHR(MemorySegment pfnTraceRays, long cmd,
+    public static void cmdTraceRaysKHR(long cmd,
                                        long pRaygen, long pMiss, long pHit, long pCallable,
                                        int width, int height, int depth) {
         try {
             MH_CMD_TRACE_RAYS_KHR.invokeExact(
+                    cmd, pRaygen, pMiss, pHit, pCallable, width, height, depth);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdTraceRaysKHR(MemorySegment pfnTraceRays, long cmd,
+                                       long pRaygen, long pMiss, long pHit, long pCallable,
+                                       int width, int height, int depth) {
+        if ((khrBoundMask & BIT_TRACE_RAYS) != 0) {
+            cmdTraceRaysKHR(cmd, pRaygen, pMiss, pHit, pCallable, width, height, depth);
+            return;
+        }
+        try {
+            DYN_CMD_TRACE_RAYS_KHR.invokeExact(
                     pfnTraceRays, cmd, pRaygen, pMiss, pHit, pCallable, width, height, depth);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
     }
 
+    public static void cmdBuildAccelerationStructuresKHR(long cmd, int infoCount,
+                                                         long pInfos, long ppBuildRangeInfos) {
+        try {
+            MH_CMD_BUILD_AS_KHR.invokeExact(cmd, infoCount, pInfos, ppBuildRangeInfos);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
     public static void cmdBuildAccelerationStructuresKHR(MemorySegment pfnBuildAs, long cmd,
                                                          int infoCount, long pInfos, long ppBuildRangeInfos) {
+        if ((khrBoundMask & BIT_BUILD_AS) != 0) {
+            cmdBuildAccelerationStructuresKHR(cmd, infoCount, pInfos, ppBuildRangeInfos);
+            return;
+        }
         try {
-            MH_CMD_BUILD_AS_KHR.invokeExact(pfnBuildAs, cmd, infoCount, pInfos, ppBuildRangeInfos);
+            DYN_CMD_BUILD_AS_KHR.invokeExact(pfnBuildAs, cmd, infoCount, pInfos, ppBuildRangeInfos);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
     }
 
-    public static void cmdCopyAccelerationStructureKHR(MemorySegment pfnCopyAs, long cmd, long pCopyInfo) {
+    public static void cmdCopyAccelerationStructureKHR(long cmd, long pCopyInfo) {
         try {
-            MH_CMD_COPY_AS_KHR.invokeExact(pfnCopyAs, cmd, pCopyInfo);
+            MH_CMD_COPY_AS_KHR.invokeExact(cmd, pCopyInfo);
         } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdCopyAccelerationStructureKHR(MemorySegment pfnCopyAs, long cmd, long pCopyInfo) {
+        if ((khrBoundMask & BIT_COPY_AS) != 0) {
+            cmdCopyAccelerationStructureKHR(cmd, pCopyInfo);
+            return;
+        }
+        try {
+            DYN_CMD_COPY_AS_KHR.invokeExact(pfnCopyAs, cmd, pCopyInfo);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdWriteAccelerationStructuresPropertiesKHR(
+            long cmd, int asCount, long pAccelerationStructures,
+            int queryType, long queryPool, int firstQuery) {
+        try {
+            MH_CMD_WRITE_AS_PROPS_KHR.invokeExact(
+                    cmd, asCount, pAccelerationStructures, queryType, queryPool, firstQuery);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
             throw new RuntimeException(t);
         }
     }
@@ -748,8 +883,13 @@ public final class VulkanFastCmd {
     public static void cmdWriteAccelerationStructuresPropertiesKHR(
             MemorySegment pfnWriteProps, long cmd, int asCount, long pAccelerationStructures,
             int queryType, long queryPool, int firstQuery) {
+        if ((khrBoundMask & BIT_WRITE_AS_PROPS) != 0) {
+            cmdWriteAccelerationStructuresPropertiesKHR(
+                    cmd, asCount, pAccelerationStructures, queryType, queryPool, firstQuery);
+            return;
+        }
         try {
-            MH_CMD_WRITE_AS_PROPS_KHR.invokeExact(
+            DYN_CMD_WRITE_AS_PROPS_KHR.invokeExact(
                     pfnWriteProps, cmd, asCount, pAccelerationStructures, queryType, queryPool, firstQuery);
         } catch (Throwable t) {
             throw new RuntimeException(t);
@@ -757,19 +897,47 @@ public final class VulkanFastCmd {
     }
 
     public static void getAccelerationStructureBuildSizesKHR(
-            MemorySegment pfnGetBuildSizes, long device, int buildType,
-            long pBuildInfo, long pMaxPrimitiveCounts, long pSizeInfo) {
+            long device, int buildType, long pBuildInfo, long pMaxPrimitiveCounts, long pSizeInfo) {
         try {
             MH_GET_AS_BUILD_SIZES_KHR.invokeExact(
+                    device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void getAccelerationStructureBuildSizesKHR(
+            MemorySegment pfnGetBuildSizes, long device, int buildType,
+            long pBuildInfo, long pMaxPrimitiveCounts, long pSizeInfo) {
+        if ((khrBoundMask & BIT_GET_AS_BUILD_SIZES) != 0) {
+            getAccelerationStructureBuildSizesKHR(
+                    device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo);
+            return;
+        }
+        try {
+            DYN_GET_AS_BUILD_SIZES_KHR.invokeExact(
                     pfnGetBuildSizes, device, buildType, pBuildInfo, pMaxPrimitiveCounts, pSizeInfo);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }
     }
 
-    public static long getAccelerationStructureDeviceAddressKHR(MemorySegment pfnGetAddr, long device, long pInfo) {
+    public static long getAccelerationStructureDeviceAddressKHR(long device, long pInfo) {
         try {
-            return (long) MH_GET_AS_DEVICE_ADDR_KHR.invokeExact(pfnGetAddr, device, pInfo);
+            return (long) MH_GET_AS_DEVICE_ADDR_KHR.invokeExact(device, pInfo);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static long getAccelerationStructureDeviceAddressKHR(MemorySegment pfnGetAddr, long device, long pInfo) {
+        if ((khrBoundMask & BIT_GET_AS_DEVICE_ADDR) != 0) {
+            return getAccelerationStructureDeviceAddressKHR(device, pInfo);
+        }
+        try {
+            return (long) DYN_GET_AS_DEVICE_ADDR_KHR.invokeExact(pfnGetAddr, device, pInfo);
         } catch (Throwable t) {
             throw new RuntimeException(t);
         }

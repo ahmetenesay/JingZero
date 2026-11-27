@@ -506,7 +506,6 @@ public final class VulkanTLAS {
         VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020);
         VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
         VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
-                ctx.getDeviceProc("vkGetAccelerationStructureBuildSizesKHR"),
                 device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxInst.address(), sizeInfo.address());
 
         long tlasSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
@@ -562,7 +561,7 @@ public final class VulkanTLAS {
             VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
             VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, accelerationStructures[slot]);
             slotDeviceAddresses[slot] = VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
-                    ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"), device.address(), addrInfo.address());
+                    device.address(), addrInfo.address());
             this.deviceAddress = slotDeviceAddresses[slot];
         }
 
@@ -587,7 +586,6 @@ public final class VulkanTLAS {
         MemorySegment ppRanges = arena.allocateFrom(ValueLayout.JAVA_LONG, rangeInfo.address());
 
         VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
-                ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR"),
                 cmd.address(), 1, buildInfo.address(), ppRanges.address());
 
         MemorySegment barrier = VkMemoryBarrier.allocate(arena);

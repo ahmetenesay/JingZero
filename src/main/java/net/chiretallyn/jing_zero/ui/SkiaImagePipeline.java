@@ -55,12 +55,14 @@ public final class SkiaImagePipeline implements AutoCloseable {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-SkiaImage");
     private static final SkiaImagePipeline INSTANCE = new SkiaImagePipeline();
 
-    // Skia enum constants matching SkiaSurface (kRGBA_8888 = 4, kUnpremul = 3)
+    // Skia enum constants matching SkiaSurface (kRGBA_8888 = 4, kUnpremul = 3, kModulate = 13)
     public static final int SK_COLOR_TYPE_RGBA_8888 = 4;
     public static final int SK_ALPHA_TYPE_UNPREMUL = 3;
+    public static final int SK_BLEND_MODE_MODULATE = 13;
 
-    private static final int MAX_SOURCE_IMAGES = 4;
-    private static final int MAX_RENDERED_QUADS = 64;
+    private static final int MAX_SOURCE_IMAGES = 16;
+    private static final int MAX_RENDERED_QUADS = 256;
+    private static final int MAX_TILED_QUADS = 4096;
     private static final float CONTAINER_SHADOW_PAD_GUI = 8.0f;
 
     public static SkiaImagePipeline getInstance() {
@@ -68,17 +70,7 @@ public final class SkiaImagePipeline implements AutoCloseable {
     }
 
     public record DecodedSkImage(long imageAddr, int width, int height) {}
-
-    private record QuadCacheKey(
-            String resourceKey,
-            int physW,
-            int physH,
-            int u0Q,
-            int v0Q,
-            int u1Q,
-            int v1Q,
-            boolean dropShadow
-    ) {}
+    private MemorySegment tintPaint = MemorySegment.NULL;
 
     private record CachedQuadTexture(int vulkanTexId, int physW, int physH) {}
 
@@ -86,6 +78,12 @@ public final class SkiaImagePipeline implements AutoCloseable {
     private final LinkedHashMap<QuadCacheKey, CachedQuadTexture> renderedQuadCache;
     private final Arena paintArena = TbbArena.ofShared();
     private MemorySegment shadowPaint = MemorySegment.NULL;
+
+    private static int clampByte(float v) {
+        if (Float.isNaN(v) || v <= 0.0f) return 0;
+        if (v >= 1.0f) return 255;
+        return Math.round(v * 255.0f);
+    }
     private MemorySegment shadowBlurFilter = MemorySegment.NULL;
     private float cachedShadowSigma = Float.NaN;
 
@@ -127,18 +125,12 @@ public final class SkiaImagePipeline implements AutoCloseable {
         };
     }
 
-    /**
-     * Identifies whether a Minecraft {@link ResourceLocation} is a GUI / block-inventory / F3 PNG
-     * that must be routed through Skia's image pipeline instead of legacy Blaze3D quads.
-     */
-    public boolean isSkiaManagedGuiTexture(ResourceLocation loc) {
-        if (loc == null) return false;
-        String path = loc.getPath();
-        if (path == null || !path.endsWith(".png")) return false;
-        return path.startsWith("textures/gui/container/")
-                || path.startsWith("textures/gui_f3/")
-                || path.equals("textures/gui/recipe_book.png")
-                || path.equals("textures/gui/recipe_button.png");
+    public static int packTintArgb(float red, float green, float blue, float alpha) {
+        int a = clampByte(alpha);
+        int r = clampByte(red);
+        int g = clampByte(green);
+        int b = clampByte(blue);
+        return (a << 24) | (r << 16) | (g << 8) | b;
     }
 
     /**
@@ -155,10 +147,37 @@ public final class SkiaImagePipeline implements AutoCloseable {
     }
 
     /**
+     * Identifies whether a Minecraft {@link ResourceLocation} is a GUI / HUD / menu / block-inventory / F3 PNG
+     * that must be routed through Skia's image pipeline instead of legacy Blaze3D quads.
+     * Covers ALL {@code textures/gui/**} (containers, widgets, icons, bars, toasts, book, title,
+     * advancements, tabs, options_background, recipe_book, etc.) and {@code textures/gui_f3/**}.
+     */
+    public boolean isSkiaManagedGuiTexture(ResourceLocation loc) {
+        if (loc == null) return false;
+        String path = loc.getPath();
+        if (path == null || !path.endsWith(".png")) return false;
+        return path.startsWith("textures/gui/")
+                || path.startsWith("textures/gui_f3/");
+    }
+
+    /**
      * Pre-bakes raw PNG bytes onto a freshly created {@code targetW x targetH} {@link SkiaSurface}
      * through native Skia ({@code SkImages_RasterFromData} + 16x Anisotropic drawImageRect).
      */
     public SkiaSurface bakeScaledSurfaceFromBytes(byte[] pngBytes, int targetW, int targetH) {
+        return bakeTintedSubRegionFromBytes(pngBytes, targetW, targetH,
+                0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * Pre-bakes a UV sub-region (supporting tiling and color/alpha modulation via Skia
+     * {@code SkColorFilters_Blend_2(kModulate)} + paint alpha) from raw PNG bytes onto a freshly
+     * created {@code targetW x targetH} {@link SkiaSurface}. Caller owns and must close the surface.
+     */
+    public synchronized SkiaSurface bakeTintedSubRegionFromBytes(
+            byte[] pngBytes, int targetW, int targetH,
+            float u0, float v0, float u1, float v1,
+            float red, float green, float blue, float alpha) {
         if (pngBytes == null || pngBytes.length < 24 || targetW <= 0 || targetH <= 0) return null;
         SkiaLoader.load();
         if (!SkiaLoader.isLoaded()) return null;
@@ -170,15 +189,15 @@ public final class SkiaImagePipeline implements AutoCloseable {
         try {
             SkiaCanvas canvas = surface.getCanvas();
             canvas.clear(0x00000000);
-            canvas.drawImageRectRaw(
-                    decoded.imageAddr(),
-                    0.0f, 0.0f, (float) targetW, (float) targetH,
-                    SkSamplingOptions.menuTexture(),
-                    null);
+            int tintArgb = packTintArgb(red, green, blue, alpha);
+            if (!drawImageWithTintAndTiling(canvas, decoded, 0, targetW, targetH, u0, v0, u1, v1, tintArgb)) {
+                surface.close();
+                return null;
+            }
             return surface;
         } catch (Throwable t) {
             surface.close();
-            LOGGER.warn("[SkiaImagePipeline] bakeScaledSurface failed: {}", t.getMessage());
+            LOGGER.warn("[SkiaImagePipeline] bakeTintedSubRegionFromBytes failed: {}", t.getMessage());
             return null;
         } finally {
             SkiaFastCanvas.refCntUnref(decoded.imageAddr());
@@ -209,10 +228,10 @@ public final class SkiaImagePipeline implements AutoCloseable {
         int physTotalH = physPanelH + physPad * 2;
 
         QuadCacheKey key = new QuadCacheKey(
-                loc.toString(), physTotalW, physTotalH, 0, 0, 10000, 10000, dropShadow);
+                loc.toString(), physTotalW, physTotalH, 0, 0, 10000, 10000, 0xFFFFFFFF, dropShadow);
 
         CachedQuadTexture cached = getOrRenderQuadTexture(key, loc, physPanelW, physPanelH, physPad,
-                0.0f, 0.0f, 1.0f, 1.0f, dropShadow, guiScale);
+                0.0f, 0.0f, 1.0f, 1.0f, 0xFFFFFFFF, dropShadow, guiScale);
         if (cached == null || cached.vulkanTexId() <= 0) {
             return false;
         }
@@ -227,14 +246,30 @@ public final class SkiaImagePipeline implements AutoCloseable {
     }
 
     /**
-     * Renders a UV sub-region {@code [u0..u1] x [v0..v1]} of any Skia-managed GUI/container PNG
-     * through native Skia (16x Anisotropic sampling) into a cached Vulkan texture and emits it in
-     * exact Z-order via {@link VulkanDrawBridge#recordSkiaTexturedQuad}.
+     * Renders an untinted opaque UV sub-region {@code [u0..u1] x [v0..v1]} of any Skia-managed GUI PNG.
      */
     public boolean renderSubRegion(ResourceLocation loc, float x, float y, float w, float h,
                                    float u0, float v0, float u1, float v1,
                                    int guiWidth, int guiHeight) {
+        return renderSubRegion(loc, x, y, w, h, u0, v0, u1, v1, 1.0f, 1.0f, 1.0f, 1.0f, guiWidth, guiHeight);
+    }
+
+    /**
+     * Renders a UV sub-region {@code [u0..u1] x [v0..v1]} (including tiled UVs and RGBA color/alpha tinting)
+     * of any Skia-managed GUI/HUD/menu/container/F3 PNG through native Skia (16x Anisotropic sampling +
+     * {@code SkColorFilters_Blend_2(kModulate)} + paint alpha) into a cached Vulkan texture and emits it
+     * in exact Z-order via {@link VulkanDrawBridge#recordSkiaTexturedQuad}.
+     */
+    public boolean renderSubRegion(ResourceLocation loc, float x, float y, float w, float h,
+                                   float u0, float v0, float u1, float v1,
+                                   float red, float green, float blue, float alpha,
+                                   int guiWidth, int guiHeight) {
         if (loc == null || w <= 0f || h <= 0f || guiWidth <= 0 || guiHeight <= 0) return false;
+        int tintArgb = packTintArgb(red, green, blue, alpha);
+        if ((tintArgb >>> 24) == 0) {
+            // Fully transparent quad — nothing to emit, cleanly handled without Blaze3D fallback
+            return true;
+        }
         if (!SkiaLoader.isLoaded()) return false;
         VulkanContext ctx = VulkanContext.getInstance();
         VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
@@ -249,9 +284,9 @@ public final class SkiaImagePipeline implements AutoCloseable {
         int u1Q = Math.round(u1 * 10000.0f);
         int v1Q = Math.round(v1 * 10000.0f);
 
-        QuadCacheKey key = new QuadCacheKey(loc.toString(), physW, physH, u0Q, v0Q, u1Q, v1Q, false);
+        QuadCacheKey key = new QuadCacheKey(loc.toString(), physW, physH, u0Q, v0Q, u1Q, v1Q, tintArgb, false);
         CachedQuadTexture cached = getOrRenderQuadTexture(key, loc, physW, physH, 0,
-                u0, v0, u1, v1, false, guiScale);
+                u0, v0, u1, v1, tintArgb, false, guiScale);
         if (cached == null || cached.vulkanTexId() <= 0) {
             return false;
         }
@@ -266,7 +301,7 @@ public final class SkiaImagePipeline implements AutoCloseable {
             QuadCacheKey key, ResourceLocation loc,
             int physPanelW, int physPanelH, int physPad,
             float u0, float v0, float u1, float v1,
-            boolean dropShadow, float guiScale) {
+            int tintArgb, boolean dropShadow, float guiScale) {
 
         CachedQuadTexture existing = renderedQuadCache.get(key);
         VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
@@ -291,25 +326,9 @@ public final class SkiaImagePipeline implements AutoCloseable {
                 drawShadowOnCanvas(canvas, physPad, physPad, physPanelW, physPanelH, guiScale);
             }
 
-            boolean fullUv = (Math.abs(u0) < 1e-4f && Math.abs(v0) < 1e-4f
-                    && Math.abs(u1 - 1.0f) < 1e-4f && Math.abs(v1 - 1.0f) < 1e-4f);
-            if (fullUv) {
-                canvas.drawImageRectRaw(
-                        srcImg.imageAddr(),
-                        (float) physPad, (float) physPad,
-                        (float) (physPad + physPanelW), (float) (physPad + physPanelH),
-                        SkSamplingOptions.menuTexture(), null);
-            } else {
-                float srcL = u0 * srcImg.width();
-                float srcT = v0 * srcImg.height();
-                float srcR = u1 * srcImg.width();
-                float srcB = v1 * srcImg.height();
-                canvas.drawImageRectRaw(
-                        srcImg.imageAddr(),
-                        srcL, srcT, srcR, srcB,
-                        (float) physPad, (float) physPad,
-                        (float) (physPad + physPanelW), (float) (physPad + physPanelH),
-                        SkSamplingOptions.menuTexture(), null);
+            if (!drawImageWithTintAndTiling(canvas, srcImg, physPad, physPanelW, physPanelH,
+                    u0, v0, u1, v1, tintArgb)) {
+                return null;
             }
 
             int texId = texMgr.allocateSkiaImageTextureId();
@@ -322,6 +341,170 @@ public final class SkiaImagePipeline implements AutoCloseable {
         } catch (Throwable t) {
             LOGGER.warn("[SkiaImagePipeline] Failed rendering Skia quad for {}: {}", loc, t.getMessage());
             return null;
+        }
+    }
+
+    private boolean drawImageWithTintAndTiling(
+            SkiaCanvas canvas, DecodedSkImage srcImg,
+            int physPad, int physPanelW, int physPanelH,
+            float u0, float v0, float u1, float v1, int tintArgb) {
+
+        int aByte = (tintArgb >>> 24) & 0xFF;
+        int rByte = (tintArgb >>> 16) & 0xFF;
+        int gByte = (tintArgb >>> 8) & 0xFF;
+        int bByte = tintArgb & 0xFF;
+        boolean hasAlphaMod = (aByte != 255);
+        boolean hasRgbMod = (rByte != 255 || gByte != 255 || bByte != 255);
+
+        MemorySegment activePaint = null;
+        long colorFilterAddr = 0L;
+        if (hasAlphaMod || hasRgbMod) {
+            if (tintPaint.equals(MemorySegment.NULL)) {
+                tintPaint = paintArena.allocate(128L, 16L);
+                SkiaFastCanvas.paintReset(tintPaint.address());
+                SkiaFastCanvas.paintSetAntiAlias(tintPaint.address(), true);
+            }
+            long tpAddr = tintPaint.address();
+            // Set alpha via C2-critical SkPaint_setARGB (RGB=255 so only paint alpha scales output)
+            SkiaFastCanvas.paintSetARGB(tpAddr, aByte, 255, 255, 255);
+            if (hasRgbMod) {
+                int opaqueRgb = 0xFF000000 | (rByte << 16) | (gByte << 8) | bByte;
+                MemorySegment cf = Skia.SkColorFilters_Blend_2(opaqueRgb, SK_BLEND_MODE_MODULATE);
+                if (cf != null && !cf.equals(MemorySegment.NULL)) {
+                    colorFilterAddr = cf.address();
+                    SkiaFastCanvas.paintSetColorFilter(tpAddr, colorFilterAddr);
+                }
+            } else {
+                SkiaFastCanvas.paintSetColorFilter(tpAddr, 0L);
+            }
+            activePaint = tintPaint;
+        }
+
+        try {
+            boolean flipX = u1 < u0;
+            boolean flipY = v1 < v0;
+            float effU0 = flipX ? u1 : u0;
+            float effU1 = flipX ? u0 : u1;
+            float effV0 = flipY ? v1 : v0;
+            float effV1 = flipY ? v0 : v1;
+            float spanU = effU1 - effU0;
+            float spanV = effV1 - effV0;
+            if (spanU <= 1e-6f || spanV <= 1e-6f) {
+                return false;
+            }
+
+            if (flipX || flipY) {
+                canvas.save();
+                float cx = physPad + physPanelW * 0.5f;
+                float cy = physPad + physPanelH * 0.5f;
+                canvas.translate(cx, cy);
+                canvas.scale(flipX ? -1.0f : 1.0f, flipY ? -1.0f : 1.0f);
+                canvas.translate(-cx, -cy);
+            }
+
+            try {
+                boolean inUnitRange = effU0 >= -1e-4f && effV0 >= -1e-4f
+                        && effU1 <= 1.0001f && effV1 <= 1.0001f;
+                if (inUnitRange) {
+                    boolean fullUv = (Math.abs(effU0) < 1e-4f && Math.abs(effV0) < 1e-4f
+                            && Math.abs(effU1 - 1.0f) < 1e-4f && Math.abs(effV1 - 1.0f) < 1e-4f);
+                    if (fullUv) {
+                        canvas.drawImageRectRaw(
+                                srcImg.imageAddr(),
+                                (float) physPad, (float) physPad,
+                                (float) (physPad + physPanelW), (float) (physPad + physPanelH),
+                                SkSamplingOptions.menuTexture(), activePaint);
+                    } else {
+                        float srcL = Math.max(0.0f, effU0) * srcImg.width();
+                        float srcT = Math.max(0.0f, effV0) * srcImg.height();
+                        float srcR = Math.min(1.0f, effU1) * srcImg.width();
+                        float srcB = Math.min(1.0f, effV1) * srcImg.height();
+                        canvas.drawImageRectRaw(
+                                srcImg.imageAddr(),
+                                srcL, srcT, srcR, srcB,
+                                (float) physPad, (float) physPad,
+                                (float) (physPad + physPanelW), (float) (physPad + physPanelH),
+                                SkSamplingOptions.menuTexture(), activePaint);
+                    }
+                } else {
+                    // Tiled GUI textures (e.g. options_background.png repeated across Settings screens)
+                    int txMin = (int) Math.floor(effU0);
+                    int txMax = (int) Math.ceil(effU1);
+                    int tyMin = (int) Math.floor(effV0);
+                    int tyMax = (int) Math.ceil(effV1);
+                    long tileCount = (long) (txMax - txMin) * (long) (tyMax - tyMin);
+                    if (tileCount <= 0L || tileCount > MAX_TILED_QUADS) {
+                        return false;
+                    }
+                    float scaleX = (float) physPanelW / spanU;
+                    float scaleY = (float) physPanelH / spanV;
+                    for (int ty = tyMin; ty < tyMax; ty++) {
+                        float tv0 = Math.max(effV0, (float) ty);
+                        float tv1 = Math.min(effV1, (float) (ty + 1));
+                        if (tv1 <= tv0) continue;
+                        float srcT = (tv0 - ty) * srcImg.height();
+                        float srcB = (tv1 - ty) * srcImg.height();
+                        float dstT = physPad + (tv0 - effV0) * scaleY;
+                        float dstB = physPad + (tv1 - effV0) * scaleY;
+                        for (int tx = txMin; tx < txMax; tx++) {
+                            float tu0 = Math.max(effU0, (float) tx);
+                            float tu1 = Math.min(effU1, (float) (tx + 1));
+                            if (tu1 <= tu0) continue;
+                            float srcL = (tu0 - tx) * srcImg.width();
+                            float srcR = (tu1 - tx) * srcImg.width();
+                            float dstL = physPad + (tu0 - effU0) * scaleX;
+                            float dstR = physPad + (tu1 - effU0) * scaleX;
+                            canvas.drawImageRectRaw(
+                                    srcImg.imageAddr(),
+                                    srcL, srcT, srcR, srcB,
+                                    dstL, dstT, dstR, dstB,
+                                    SkSamplingOptions.menuTexture(), activePaint);
+                        }
+                    }
+                }
+            } finally {
+                if (flipX || flipY) {
+                    canvas.restore();
+                }
+            }
+            return true;
+        } finally {
+            if (colorFilterAddr != 0L) {
+                SkiaFastCanvas.paintSetColorFilter(tintPaint.address(), 0L);
+                SkiaFastCanvas.refCntUnref(colorFilterAddr);
+            }
+        }
+    }
+
+    private DecodedSkImage wrapRgbaSegmentAsSkImage(MemorySegment rgbaPixels, int width, int height) {
+        long rowBytes = (long) width * 4L;
+        long totalBytes = rowBytes * (long) height;
+        MemorySegment skData = Skia.SkData_MakeWithCopy(rgbaPixels, totalBytes);
+        if (skData == null || skData.equals(MemorySegment.NULL)) {
+            return null;
+        }
+        // Build 24-byte SkImageInfo POD struct on confined TbbArena (zero C++ SkImageInfo_Make heap leak!):
+        //   [0..7]  sk_sp<SkColorSpace> fColorSpace = nullptr
+        //   [8..11] SkColorType         fColorType  = kRGBA_8888 (4)
+        //   [12..15] SkAlphaType        fAlphaType  = kUnpremul  (3)
+        //   [16..19] int32_t            fWidth      = width
+        //   [20..23] int32_t            fHeight     = height
+        try (Arena infoArena = TbbArena.ofConfined()) {
+            MemorySegment info = infoArena.allocate(24L, 8L);
+            info.set(ValueLayout.JAVA_LONG, 0L, 0L);
+            info.set(ValueLayout.JAVA_INT, 8L, SK_COLOR_TYPE_RGBA_8888);
+            info.set(ValueLayout.JAVA_INT, 12L, SK_ALPHA_TYPE_UNPREMUL);
+            info.set(ValueLayout.JAVA_INT, 16L, width);
+            info.set(ValueLayout.JAVA_INT, 20L, height);
+
+            MemorySegment skImg = Skia.SkImages_RasterFromData(info, skData, rowBytes);
+            if (skImg == null || skImg.equals(MemorySegment.NULL)) {
+                return null;
+            }
+            // SkImages_RasterFromData called sk_ref_sp(skData) (fRefCnt 1->2); transfer sole ownership to skImg
+            // via SkNVRefCnt-safe offset-0 atomic decrement (NEVER call SkRefCntBase_unref on SkData!).
+            SkiaFastCanvas.releaseAdoptedSkDataRef(skData.address());
+            return new DecodedSkImage(skImg.address(), width, height);
         }
     }
 
@@ -348,7 +531,7 @@ public final class SkiaImagePipeline implements AutoCloseable {
             SkiaFastCanvas.paintSetMaskFilter(pAddr, filterAddr);
         }
         float r = 6.0f * guiScale;
-        canvas.drawRoundRect(x - 1.5f * guiScale, y + 1.0f * guiScale,
+        canvas.drawRoundRect(x - 1.5f * guiScale, y + guiScale,
                 x + w + 1.5f * guiScale, y + h + 3.0f * guiScale, r, r, shadowPaint);
         if (filterAddr != 0L) {
             SkiaFastCanvas.paintSetMaskFilter(pAddr, 0L);
@@ -448,24 +631,22 @@ public final class SkiaImagePipeline implements AutoCloseable {
         }
     }
 
-    private DecodedSkImage wrapRgbaSegmentAsSkImage(MemorySegment rgbaPixels, int width, int height) {
-        long rowBytes = (long) width * 4L;
-        long totalBytes = rowBytes * (long) height;
-        MemorySegment skData = Skia.SkData_MakeWithCopy(rgbaPixels, totalBytes);
-        if (skData == null || skData.equals(MemorySegment.NULL)) {
-            return null;
-        }
-        try {
-            MemorySegment info = SkImageInfo_h.SkImageInfo_Make(width, height,
-                    SK_COLOR_TYPE_RGBA_8888, SK_ALPHA_TYPE_UNPREMUL);
-            MemorySegment skImg = Skia.SkImages_RasterFromData(info, skData, rowBytes);
-            if (skImg == null || skImg.equals(MemorySegment.NULL)) {
-                return null;
+    @Override
+    public synchronized void close() {
+        clearCaches();
+        if (!shadowBlurFilter.equals(MemorySegment.NULL)) {
+            if (!shadowPaint.equals(MemorySegment.NULL)) {
+                SkiaFastCanvas.paintSetMaskFilter(shadowPaint.address(), 0L);
             }
-            return new DecodedSkImage(skImg.address(), width, height);
-        } finally {
-            SkiaFastCanvas.refCntUnref(skData.address());
+            SkiaFastCanvas.refCntUnref(shadowBlurFilter.address());
+            shadowBlurFilter = MemorySegment.NULL;
+            cachedShadowSigma = Float.NaN;
         }
+        if (!shadowPaint.equals(MemorySegment.NULL)) {
+            SkiaFastCanvas.paintReset(shadowPaint.address());
+            shadowPaint = MemorySegment.NULL;
+        }
+        paintArena.close();
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -780,17 +961,15 @@ public final class SkiaImagePipeline implements AutoCloseable {
         renderedQuadCache.clear();
     }
 
-    @Override
-    public synchronized void close() {
-        clearCaches();
-        if (!shadowBlurFilter.equals(MemorySegment.NULL)) {
-            if (!shadowPaint.equals(MemorySegment.NULL)) {
-                SkiaFastCanvas.paintSetMaskFilter(shadowPaint.address(), 0L);
-            }
-            SkiaFastCanvas.refCntUnref(shadowBlurFilter.address());
-            shadowBlurFilter = MemorySegment.NULL;
-            cachedShadowSigma = Float.NaN;
-        }
-        paintArena.close();
-    }
+    private record QuadCacheKey(
+            String resourceKey,
+            int physW,
+            int physH,
+            int u0Q,
+            int v0Q,
+            int u1Q,
+            int v1Q,
+            int tintArgb,
+            boolean dropShadow
+    ) {}
 }

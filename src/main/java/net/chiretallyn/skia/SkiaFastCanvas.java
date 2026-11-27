@@ -552,12 +552,48 @@ public final class SkiaFastCanvas {
         }
     }
 
+    private static final java.lang.invoke.VarHandle VH_ATOMIC_INT = ValueLayout.JAVA_INT.varHandle();
+
+    /**
+     * Decrements the reference count of a virtual {@code SkRefCntBase} subclass ONLY
+     * ({@code SkImage}, {@code SkSurface}, {@code SkMaskFilter}, {@code SkShader}, {@code SkTypeface}).
+     * <p>
+     * <b>ABI WARNING:</b> NEVER pass non-virtual {@code SkNVRefCnt<T>} objects ({@code SkData}, {@code SkTextBlob})
+     * here — they have no vptr, so {@code SkRefCntBase_unref} decrements offset +8 (corrupting
+     * {@code SkData::fReleaseProc} or {@code SkTextBlob::fBounds.fTop}!). Use {@link #releaseAdoptedSkDataRef(long)}
+     * for adopted {@code SkData} ownership transfer instead.
+     */
     public static void refCntUnref(long refCntPtr) {
         if (refCntPtr == 0L) return;
         try {
             MH_REFCNT_UNREF.invokeExact(refCntPtr);
         } catch (Throwable th) {
             throw new RuntimeException(th);
+        }
+    }
+
+    /**
+     * Safely transfers our initial {@code SkNVRefCnt<SkData>} reference after a Skia C++ factory
+     * ({@code SkImages_RasterFromData}, {@code SkFontMgr_makeFromData}) has already called {@code sk_ref_sp}
+     * (raising {@code fRefCnt} at offset +0 from 1 to &ge;2).
+     * <p>
+     * Atomically decrements {@code SkData::fRefCnt} (offset +0) ONLY while {@code refCnt > 1}, leaving
+     * {@code SkData::fReleaseProc} (offset +8) untouched so Skia's own C++ {@code SkData::unref()}
+     * cleanly deletes the object when the owning {@code SkImage}/{@code SkTypeface} is destroyed.
+     *
+     * @return {@code true} if the extra reference was cleanly released
+     */
+    public static boolean releaseAdoptedSkDataRef(long skDataPtr) {
+        if (skDataPtr == 0L) return false;
+        MemorySegment header = MemorySegment.ofAddress(skDataPtr).reinterpret(16L);
+        while (true) {
+            int cur = (int) VH_ATOMIC_INT.getVolatile(header, 0L);
+            if (cur <= 1) {
+                return false;
+            }
+            if (VH_ATOMIC_INT.compareAndSet(header, 0L, cur, cur - 1)) {
+                return true;
+            }
         }
     }
 

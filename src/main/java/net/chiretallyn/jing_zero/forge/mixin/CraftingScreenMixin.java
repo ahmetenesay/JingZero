@@ -53,7 +53,7 @@ public abstract class CraftingScreenMixin extends AbstractContainerScreen<Crafti
         repositionRecipeButton();
     }
 
-    @Inject(method = "lambda$init$0", at = @At("RETURN"))
+    @Inject(method = {"lambda$init$0", "m_289592_"}, at = @At("RETURN"))
     private void onRecipeButtonClicked(Button button, CallbackInfo ci) {
         repositionRecipeButton();
     }

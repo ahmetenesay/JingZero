@@ -12,35 +12,16 @@ import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = ContainerScreen.class, remap = false)
 public abstract class ContainerScreenMixin extends AbstractContainerScreen<ChestMenu> {
 
-    @Shadow(aliases = {"f_98402_", "containerRows"})
+    @Shadow(aliases = {"f_98406_", "containerRows"})
     @Final
     private int containerRows;
 
     public ContainerScreenMixin(ChestMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-    }
-
-    @Inject(method = {"init", "m_7856_"}, at = @At("RETURN"), require = 0)
-    private void onInit(CallbackInfo ci) {
-        if (this.containerRows == 6 || this.containerRows == 3) {
-            int size = ContainerLayoutAdapter.calculateWorkbenchSize(this.width, this.height);
-            this.imageWidth = size;
-            this.imageHeight = size;
-            this.leftPos = (this.width - size) / 2;
-            this.topPos = (this.height - size) / 2;
-
-            this.titleLabelY = -9999;
-            this.inventoryLabelY = -9999;
-
-            ContainerLayoutAdapter.adaptSlots(this.menu, size);
-        }
     }
 
     /**

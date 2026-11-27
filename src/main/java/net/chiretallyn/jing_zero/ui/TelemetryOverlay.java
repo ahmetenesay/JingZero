@@ -237,7 +237,7 @@ public class TelemetryOverlay implements AutoCloseable {
         this.borderPaint = createPaint(255, 255, 255, 255, true, 1.2f * uiScale); // Pure 255 white #ffffff
 
         this.subBgPaint = createPaint(230, 10, 13, 18, false, 0f);
-        this.subBorderPaint = createPaint(255, 128, 128, 128, true, 1.0f * uiScale); // 50% brightness white #808080 for inner panels
+        this.subBorderPaint = createPaint(255, 128, 128, 128, true, uiScale); // 50% brightness white #808080 for inner panels
 
         // CPU: Cyan
         this.cpuBoxBgPaint = createPaint(128, 0, 25, 25, false, 0f);
@@ -263,7 +263,7 @@ public class TelemetryOverlay implements AutoCloseable {
         this.dockBgPaint = createPaint(232, 8, 11, 15, false, 0f);
         this.dockBorderPaint = createPaint(255, 255, 255, 255, true, 1.2f * uiScale); // Pure 255 white #ffffff
         this.dockAccentPaint = createPaint(255, 0, 229, 255, true, 1.5f * uiScale);
-        this.subtleTracePaint = createPaint(90, 80, 110, 140, true, 1.0f * uiScale);
+        this.subtleTracePaint = createPaint(90, 80, 110, 140, true, uiScale);
         this.dynFillPaint = createPaint(255, 255, 255, 255, false, 0f);
         SkiaFastCanvas.paintSetAntiAlias(this.dynFillPaint.address(), false); // Prevents anti-alias wire-fence seams
         this.dynStrokePaint = createPaint(255, 255, 255, 255, true, 1.5f * uiScale);
@@ -974,9 +974,9 @@ public class TelemetryOverlay implements AutoCloseable {
 
         // Safe plot area: flush to panel interior so wave perfectly fits inside rounded panel
         float innerR = 4.0f * uiScale;
-        float padX = 1.0f * uiScale;
+        float padX = uiScale;
         float padTop = 1.5f * uiScale;
-        float padBot = 1.0f * uiScale;
+        float padBot = uiScale;
 
         float plotX = x + padX;
         float plotW = w - (2.0f * padX);
@@ -1363,7 +1363,7 @@ public class TelemetryOverlay implements AutoCloseable {
         // Two lines: top = Used% (yellow) | Free% (green) side by side centered
         //            bottom = MB values below
         float aboveTrackY1 = oT - 8.5f * uiScale;  // upper line baseline (% values)
-        float aboveTrackY2 = oT - 1.0f * uiScale;  // lower line baseline (MB values)
+        float aboveTrackY2 = oT - uiScale;  // lower line baseline (MB values)
 
         // Left half: Used %
         String pctStr = String.format("%.0f%%", heapPct);
@@ -1576,24 +1576,13 @@ public class TelemetryOverlay implements AutoCloseable {
 
         float width = 0f;
         try {
-            SkiaTextBlobCache.Entry entry = textBlobCache.getOrCreate(font, skewX, text);
-            width = entry.measuredWidth();
-            long blobAddr = entry.blobAddr();
-            if (blobAddr != 0L) {
-                if (shadow) {
-                    setPaintColor(shadowPaint, contourColor);
-                    // Draw 8-way 360-degree contour outline around the glyphs
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x, y + oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y + oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y + oDist, shadowPaint);
-                    setPaintColor(shadowPaint, 0xD9000000);
-                }
-                canvas.drawTextBlobRaw(blobAddr, x, y, formatPaint);
+            if (shadow) {
+                setPaintColor(shadowPaint, contourColor);
+                width = textBlobCache.drawTextWithContour(
+                        canvas, font, skewX, text, x, y, oDist, shadowPaint, formatPaint);
+                setPaintColor(shadowPaint, 0xD9000000);
+            } else {
+                width = textBlobCache.drawText(canvas, font, skewX, text, x, y, formatPaint);
             }
         } catch (Throwable ignored) {}
 
@@ -1610,7 +1599,7 @@ public class TelemetryOverlay implements AutoCloseable {
         if (underline) {
             // Underline sits just below the baseline — tight enough not to bleed into next line.
             // y is the text baseline. Typical descent = ~2-3px; keep underline within descent gap.
-            float underY = y + (1.0f * uiScale);
+            float underY = y + (uiScale);
             if (shadow) {
                 canvas.drawRect(x + 1.0f, underY + 1.0f, x + width + 1.0f, underY + thickness + 1.0f, shadowPaint);
             }
@@ -1699,21 +1688,11 @@ public class TelemetryOverlay implements AutoCloseable {
         if (text == null || text.isEmpty()) return;
         text = net.chiretallyn.jing_zero.font.AdvancedTextShaper.shapeForSkia(text);
         try {
-            SkiaTextBlobCache.Entry entry = textBlobCache.getOrCreate(font, 0.0f, text);
-            long blobAddr = entry.blobAddr();
-            if (blobAddr != 0L) {
-                if (shadow) {
-                    float oDist = Math.max(1.0f, 1.2f * uiScale);
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x, y + oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y - oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x - oDist, y + oDist, shadowPaint);
-                    canvas.drawTextBlobRaw(blobAddr, x + oDist, y + oDist, shadowPaint);
-                }
-                canvas.drawTextBlobRaw(blobAddr, x, y, paint);
+            if (shadow) {
+                float oDist = Math.max(1.0f, 1.2f * uiScale);
+                textBlobCache.drawTextWithContour(canvas, font, 0.0f, text, x, y, oDist, shadowPaint, paint);
+            } else {
+                textBlobCache.drawText(canvas, font, 0.0f, text, x, y, paint);
             }
         } catch (Throwable ignored) {}
     }

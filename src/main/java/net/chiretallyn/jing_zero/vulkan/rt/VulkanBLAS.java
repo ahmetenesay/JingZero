@@ -492,7 +492,6 @@ public final class VulkanBLAS {
         VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020 /* VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR */);
         VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
         net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
-                ctx.getDeviceProc("vkGetAccelerationStructureBuildSizesKHR"),
                 device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxPrim.address(), sizeInfo.address());
 
         long asSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
@@ -527,7 +526,6 @@ public final class VulkanBLAS {
         VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
         VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, this.accelerationStructure);
         this.deviceAddress = net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
-                ctx.getDeviceProc("vkGetAccelerationStructureDeviceAddressKHR"),
                 device.address(), addrInfo.address());
 
         // ZERO-STALL BATCHED BUILD: enqueue into VulkanBlasBatchManager so up to N BLASes build in ONE

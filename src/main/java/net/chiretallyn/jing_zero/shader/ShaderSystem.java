@@ -707,7 +707,8 @@ public final class ShaderSystem {
                             VkExtent3D.height(iExt, mipHeights[m]);
                             VkExtent3D.depth(iExt, 1);
                         }
-                        Vulkan.vkCmdCopyBufferToImage(cmd, staging.buffer(), image, 7 /* TRANSFER_DST_OPTIMAL */, levels, regions);
+                        VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), staging.buffer().address(), image.address(),
+                                7 /* TRANSFER_DST_OPTIMAL */, levels, regions.address());
                         transitionImage(cmd, image, 7, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20, 0x1000, 0x00200000 /* RT */ | 0x80 /* FRAG */, levels, cmdArena);
                     });
                 }
@@ -1501,9 +1502,8 @@ public final class ShaderSystem {
         pc.set(ValueLayout.JAVA_FLOAT, 28, cfgExposure);       // exposure
         VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
 
-        // 6. Trace Primary Rays
+        // 6. Trace Primary Rays (C2 constant-folded MutableCallSite via VulkanFastCmd.bindDeviceProcs)
         VulkanFastCmd.cmdTraceRaysKHR(
-                pfnTraceRays,
                 cmdAddr,
                 activeSBT.getRaygenRegion().address(),
                 activeSBT.getMissRegion().address(),

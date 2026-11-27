@@ -24,13 +24,24 @@ import java.util.function.Consumer;
 @Mixin(value = LoadingOverlay.class, remap = false)
 public abstract class LoadingOverlayMixin {
 
-    @Shadow @Final private Minecraft minecraft;
-    @Shadow @Final private ReloadInstance reload;
-    @Shadow @Final private Consumer<Optional<Throwable>> onFinish;
-    @Shadow @Final private boolean fadeIn;
-    @Shadow private float currentProgress;
-    @Shadow private long fadeOutStart;
-    @Shadow private long fadeInStart;
+    @Shadow(aliases = {"f_96163_", "minecraft"})
+    @Final
+    private Minecraft minecraft;
+    @Shadow(aliases = {"f_96164_", "reload"})
+    @Final
+    private ReloadInstance reload;
+    @Shadow(aliases = {"f_96165_", "onFinish"})
+    @Final
+    private Consumer<Optional<Throwable>> onFinish;
+    @Shadow(aliases = {"f_96166_", "fadeIn"})
+    @Final
+    private boolean fadeIn;
+    @Shadow(aliases = {"f_96167_", "currentProgress"})
+    private float currentProgress;
+    @Shadow(aliases = {"f_96168_", "fadeOutStart"})
+    private long fadeOutStart;
+    @Shadow(aliases = {"f_96169_", "fadeInStart"})
+    private long fadeInStart;
 
     @Inject(method = {"render", "m_88315_"}, at = @At("HEAD"), cancellable = true)
     private void onRenderVanillaSplash(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {

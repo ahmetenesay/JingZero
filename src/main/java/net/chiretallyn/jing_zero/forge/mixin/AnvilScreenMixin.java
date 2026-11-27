@@ -21,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = AnvilScreen.class, remap = false)
 public abstract class AnvilScreenMixin extends ItemCombinerScreen<AnvilMenu> {
 
-    @Shadow(aliases = {"f_97885_", "name"})
+    @Shadow(aliases = {"f_97871_", "name"})
     private EditBox name;
 
     public AnvilScreenMixin(AnvilMenu menu, Inventory inventory, Component title, ResourceLocation menuResource) {

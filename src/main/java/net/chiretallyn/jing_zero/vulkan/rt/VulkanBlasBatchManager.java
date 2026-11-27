@@ -316,9 +316,9 @@ public final class VulkanBlasBatchManager {
                     ppRanges.setAtIndex(ValueLayout.JAVA_LONG, i, range.address());
                 }
 
-                // ONE single batched vkCmdBuildAccelerationStructuresKHR FFM downcall for all N BLASes!
+                // ONE single batched vkCmdBuildAccelerationStructuresKHR C2 MutableCallSite downcall for all N BLASes!
                 VulkanFastCmd.cmdBuildAccelerationStructuresKHR(
-                        pfnBuild, cmdAddr, n, buildInfoArray.address(), ppRanges.address());
+                        cmdAddr, n, buildInfoArray.address(), ppRanges.address());
 
                 // ONE single memory barrier ensuring all built BLASes are visible to compaction query & TLAS
                 MemorySegment bar = VkMemoryBarrier.allocate(arena);
@@ -348,7 +348,7 @@ public final class VulkanBlasBatchManager {
                             VulkanFastCmd.cmdResetQueryPool(cmdAddr, compactionQueryPool.address(), qSlot, 1);
                             MemorySegment pAsSingle = arena.allocateFrom(ValueLayout.JAVA_LONG, job.accelerationStructure().address());
                             VulkanFastCmd.cmdWriteAccelerationStructuresPropertiesKHR(
-                                    pfnWriteProps, cmdAddr, 1, pAsSingle.address(),
+                                    cmdAddr, 1, pAsSingle.address(),
                                     VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR, compactionQueryPool.address(), qSlot);
                             compactionQueue.addLast(new PendingCompactionQuery(
                                     job.owner(), job.accelerationStructure(), job.originalAsSizeBytes(), qSlot, currentFrameId));
@@ -417,14 +417,14 @@ public final class VulkanBlasBatchManager {
                             VkCopyAccelerationStructureInfoKHR.src(copyInfo, q.srcAs());
                             VkCopyAccelerationStructureInfoKHR.dst(copyInfo, compactAs);
                             VkCopyAccelerationStructureInfoKHR.mode(copyInfo, VK_COPY_AS_MODE_COMPACT_KHR);
-                            VulkanFastCmd.cmdCopyAccelerationStructureKHR(pfnCopyAs, cmdAddr, copyInfo.address());
+                            VulkanFastCmd.cmdCopyAccelerationStructureKHR(cmdAddr, copyInfo.address());
 
                             MemorySegment addrInfo = VkAccelerationStructureDeviceAddressInfoKHR.allocate(arena);
                             VkAccelerationStructureDeviceAddressInfoKHR.sType(addrInfo, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR());
                             VkAccelerationStructureDeviceAddressInfoKHR.pNext(addrInfo, MemorySegment.NULL);
                             VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, compactAs);
                             long compactAddr = VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
-                                    pfnGetAddr, device.address(), addrInfo.address());
+                                    device.address(), addrInfo.address());
 
                             q.owner().swapWithCompactedHandle(ctx, compactAs, compactCarrier, compactAddr);
                             compactedCount++;

@@ -1,6 +1,7 @@
 package net.chiretallyn.oidn.exceptions;
 
 import net.chiretallyn.jing_zero.exceptions.JingZeroException;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.oidn.OIDNNative;
 import net.chiretallyn.oidn.OidnLoader;
 import java.lang.foreign.Arena;
@@ -23,7 +24,7 @@ public class OidnException extends JingZeroException {
 
     public static void checkDevice(MemorySegment oidnDevice, String operation) {
         if (!OidnLoader.isLoaded() || oidnDevice == null || oidnDevice.equals(MemorySegment.NULL)) return;
-        try (Arena arena = Arena.ofConfined()) {
+        try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment outMsgPtr = arena.allocate(ValueLayout.ADDRESS);
             int code = OIDNNative.oidnGetDeviceError(oidnDevice, outMsgPtr);
             if (code == OIDNNative.OIDN_ERROR_NONE()) return;

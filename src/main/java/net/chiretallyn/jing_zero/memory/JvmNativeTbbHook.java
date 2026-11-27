@@ -190,107 +190,24 @@ public final class JvmNativeTbbHook {
         FN_TRACKED_ALIGNED_FREE = fnAlignedFree;
     }
 
-    private static final class PointerStripe {
-        private long[] keys;
-        private int mask;
-        private int size;
-        private int resizeThreshold;
-
-        PointerStripe(int initialCapacity) {
-            int cap = Integer.highestOneBit(initialCapacity - 1) << 1;
-            if (cap < 64) cap = 64;
-            this.keys = new long[cap];
-            this.mask = cap - 1;
-            this.resizeThreshold = (cap * 3) >>> 2;
-        }
-
-        synchronized void add(long ptr, int kind) {
-            long base = ptr & ADDR_MASK;
-            if (base == 0L) return;
-            long tagged = base | (kind & KIND_MASK);
-            if (size >= resizeThreshold) {
-                rehash(keys.length << 1);
-            }
-            long[] tab = keys;
-            int m = mask;
-            int idx = mixHash(base) & m;
-            int firstTombstone = -1;
-            while (true) {
-                long cur = tab[idx];
-                if (cur == 0L) {
-                    tab[firstTombstone != -1 ? firstTombstone : idx] = tagged;
-                    size++;
-                    return;
-                }
-                if (cur == -1L) {
-                    if (firstTombstone == -1) {
-                        firstTombstone = idx;
-                    }
-                } else if ((cur & ADDR_MASK) == base) {
-                    tab[idx] = tagged;
-                    return;
-                }
-                idx = (idx + 1) & m;
-            }
-        }
-
-        synchronized int removeAndGetKind(long ptr) {
-            long base = ptr & ADDR_MASK;
-            if (base == 0L) return -1;
-            long[] tab = keys;
-            int m = mask;
-            int idx = mixHash(base) & m;
-            while (true) {
-                long cur = tab[idx];
-                if (cur == 0L) {
-                    return -1;
-                }
-                if (cur != -1L && (cur & ADDR_MASK) == base) {
-                    tab[idx] = -1L;
-                    size--;
-                    return (int) (cur & KIND_MASK);
-                }
-                idx = (idx + 1) & m;
-            }
-        }
-
-        synchronized boolean contains(long ptr) {
-            long base = ptr & ADDR_MASK;
-            if (base == 0L) return false;
-            long[] tab = keys;
-            int m = mask;
-            int idx = mixHash(base) & m;
-            while (true) {
-                long cur = tab[idx];
-                if (cur == 0L) {
-                    return false;
-                }
-                if (cur != -1L && (cur & ADDR_MASK) == base) {
-                    return true;
-                }
-                idx = (idx + 1) & m;
-            }
-        }
-
-        private void rehash(int newCap) {
-            long[] oldTab = keys;
-            long[] newTab = new long[newCap];
-            int newMask = newCap - 1;
-            int count = 0;
-            for (long k : oldTab) {
-                if (k != 0L && k != -1L) {
-                    int idx = mixHash(k & ADDR_MASK) & newMask;
-                    while (newTab[idx] != 0L) {
-                        idx = (idx + 1) & newMask;
-                    }
-                    newTab[idx] = k;
-                    count++;
+    public static void invokeOrigFallbackFree(long ptr) {
+        if (ptr == 0L) return;
+        try {
+            MethodHandle mh = mhOrigLibcFree;
+            if (mh == null) {
+                // Call OS C-runtime free() directly via Panama defaultLookup() — NEVER call back into
+                // bytecode-rewritten LWJGL LibCStdlib.nfree / JEmalloc.nje_free (which would infinitely recurse!)
+                Linker linker = Linker.nativeLinker();
+                MemorySegment freeAddr = linker.defaultLookup().find("free").orElse(MemorySegment.NULL);
+                if (!freeAddr.equals(MemorySegment.NULL)) {
+                    mh = linker.downcallHandle(freeAddr, FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+                    mhOrigLibcFree = mh;
                 }
             }
-            this.keys = newTab;
-            this.mask = newMask;
-            this.size = count;
-            this.resizeThreshold = (newCap * 3) >>> 2;
+            if (mh != null) {
+                mh.invokeExact(ptr);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -549,27 +466,6 @@ public final class JvmNativeTbbHook {
         }
     }
 
-    public static void invokeOrigFallbackFree(long ptr) {
-        if (ptr == 0L) return;
-        try {
-            MethodHandle mh = mhOrigLibcFree;
-            if (mh == null) {
-                try {
-                    Class<?> libcClass = Class.forName("org.lwjgl.system.libc.LibCStdlib");
-                    mh = MethodHandles.publicLookup().findStatic(libcClass, "nfree",
-                            MethodType.methodType(void.class, long.class));
-                } catch (Throwable t) {
-                    Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
-                    mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_free",
-                            MethodType.methodType(void.class, long.class));
-                }
-                mhOrigLibcFree = mh;
-            }
-            mh.invokeExact(ptr);
-        } catch (Throwable ignored) {
-        }
-    }
-
     public static long invokeOrigFallbackRealloc(long ptr, long size) {
         if (ptr == 0L) {
             return allocateTracked(size);
@@ -577,25 +473,100 @@ public final class JvmNativeTbbHook {
         try {
             MethodHandle mh = mhOrigLibcRealloc;
             if (mh == null) {
-                try {
-                    Class<?> libcClass = Class.forName("org.lwjgl.system.libc.LibCStdlib");
-                    mh = MethodHandles.publicLookup().findStatic(libcClass, "nrealloc",
-                            MethodType.methodType(long.class, long.class, long.class));
-                } catch (Throwable t) {
-                    Class<?> jemallocClass = Class.forName("org.lwjgl.system.jemalloc.JEmalloc");
-                    mh = MethodHandles.publicLookup().findStatic(jemallocClass, "nje_realloc",
-                            MethodType.methodType(long.class, long.class, long.class));
+                // Call OS C-runtime realloc() directly via Panama defaultLookup() — zero LWJGL recursion
+                Linker linker = Linker.nativeLinker();
+                MemorySegment reallocAddr = linker.defaultLookup().find("realloc").orElse(MemorySegment.NULL);
+                if (!reallocAddr.equals(MemorySegment.NULL)) {
+                    mh = linker.downcallHandle(reallocAddr,
+                            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+                    mhOrigLibcRealloc = mh;
                 }
-                mhOrigLibcRealloc = mh;
             }
-            long res = (long) mh.invokeExact(ptr, size);
-            if (res != 0L) {
-                return res;
+            if (mh != null) {
+                long res = (long) mh.invokeExact(ptr, size);
+                if (res != 0L) {
+                    return res;
+                }
             }
         } catch (Throwable ignored) {
         }
         // Fallback: If original CRT realloc returned 0 or failed, allocate fresh tracked buffer
         return allocateTracked(size);
+    }
+
+    private static void installAllocatorTransformer(Instrumentation inst) {
+        ClassFileTransformer transformer = new ClassFileTransformer() {
+            @Override
+            public byte[] transform(Module module, ClassLoader loader, String className,
+                                    Class<?> classBeingRedefined, ProtectionDomain protectionDomain,
+                                    byte[] classfileBuffer) {
+                if (className == null) return null;
+                try {
+                    if (className.equals(LWJGL_MEMORY_UTIL_INTERNAL_NAME)) {
+                        return transformLwjglMemoryUtilBytecode(classfileBuffer);
+                    }
+                    if (className.equals(LWJGL_JEMALLOC_ALLOCATOR_INTERNAL_NAME)
+                            || className.equals(LWJGL_STDLIB_ALLOCATOR_INTERNAL_NAME)
+                            || className.equals(LWJGL_RPMALLOC_ALLOCATOR_INTERNAL_NAME)) {
+                        return transformLwjglJEmallocAllocatorBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.equals(LWJGL_JEMALLOC_INTERNAL_NAME)) {
+                        return transformLwjglJEmallocBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.equals(LWJGL_LIBC_STDLIB_INTERNAL_NAME)) {
+                        return transformLwjglLibCStdlibBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.equals(LWJGL_RPMALLOC_INTERNAL_NAME)) {
+                        return transformLwjglRPmallocBytecode(classfileBuffer, classBeingRedefined != null);
+                    }
+                    if (className.startsWith(LWJGL_JEMALLOC_PACKAGE_PREFIX)
+                            || className.startsWith(LWJGL_RPMALLOC_PACKAGE_PREFIX)) {
+                        return transformLwjglGenericJEmallocClassBytecode(classfileBuffer);
+                    }
+                    if (className.equals(LWJGL_LIB_STB_INTERNAL_NAME)) {
+                        return transformLwjglLibStbBytecode(classfileBuffer);
+                    }
+                    return null;
+                } catch (Throwable t) {
+                    LOGGER.log(Level.FINE, "[JvmNativeTbbHook] Failed transforming " + className, t);
+                    return null;
+                }
+            }
+        };
+
+        inst.addTransformer(transformer, true);
+
+        if (inst.isRetransformClassesSupported()) {
+            List<Class<?>> toRetransform = new ArrayList<>();
+            Class<?> loadedLibStb = null;
+            for (Class<?> cls : inst.getAllLoadedClasses()) {
+                String name = cls.getName();
+                if (name.startsWith("org.lwjgl.system.jemalloc.")
+                        || name.startsWith("org.lwjgl.system.rpmalloc.")
+                        || name.equals("org.lwjgl.system.MemoryUtil")
+                        || name.equals("org.lwjgl.system.StdlibAllocator")
+                        || name.equals("org.lwjgl.system.libc.LibCStdlib")) {
+                    if (inst.isModifiableClass(cls)) {
+                        toRetransform.add(cls);
+                    }
+                } else if (name.equals("org.lwjgl.stb.LibSTB")) {
+                    loadedLibStb = cls;
+                }
+            }
+            if (!toRetransform.isEmpty()) {
+                // Retransform one class at a time so one native-only pre-loaded class never aborts the entire batch
+                for (Class<?> cls : toRetransform) {
+                    try {
+                        inst.retransformClasses(cls);
+                    } catch (Throwable t) {
+                        LOGGER.log(Level.FINE, "[JvmNativeTbbHook] Retransform skipped for " + cls.getName(), t);
+                    }
+                }
+            }
+            if (loadedLibStb != null) {
+                rebindLoadedLibStb(loadedLibStb, inst);
+            }
+        }
     }
 
     public static void invokeOrigJemallocFree(long ptr) {
@@ -780,76 +751,116 @@ public final class JvmNativeTbbHook {
         return site;
     }
 
-    private static void installAllocatorTransformer(Instrumentation inst) {
-        ClassFileTransformer transformer = new ClassFileTransformer() {
-            @Override
-            public byte[] transform(Module module, ClassLoader loader, String className,
-                                    Class<?> classBeingRedefined, ProtectionDomain protectionDomain,
-                                    byte[] classfileBuffer) {
-                if (className == null) return null;
-                try {
-                    if (className.equals(LWJGL_MEMORY_UTIL_INTERNAL_NAME)) {
-                        return transformLwjglMemoryUtilBytecode(classfileBuffer);
+    /**
+     * Transforms {@code org/lwjgl/system/jemalloc/JEmalloc} so that all native entrypoints
+     * route to {@code tbbmalloc}, and suppresses loading {@code jemalloc.dll} in {@code <clinit>}.
+     */
+    private static byte[] transformLwjglJEmallocBytecode(byte[] originalBytes, boolean alreadyLoaded) {
+        ClassFile cf = ClassFile.of();
+        ClassModel model = cf.parse(originalBytes);
+
+        MethodTypeDesc mtdLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long);
+        MethodTypeDesc mtdLongToBool = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_long);
+
+        ClassTransform classTransform = (classBuilder, classElement) -> {
+            if (classElement instanceof java.lang.classfile.MethodModel mm) {
+                String mName = mm.methodName().stringValue();
+                int flags = mm.flags().flagsMask();
+                if (mName.equals("<clinit>")) {
+                    if (!alreadyLoaded) {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), flags, cob -> cob.return_());
+                        return;
                     }
-                    if (className.equals(LWJGL_JEMALLOC_ALLOCATOR_INTERNAL_NAME)
-                            || className.equals(LWJGL_STDLIB_ALLOCATOR_INTERNAL_NAME)
-                            || className.equals(LWJGL_RPMALLOC_ALLOCATOR_INTERNAL_NAME)) {
-                        return transformLwjglJEmallocAllocatorBytecode(classfileBuffer, classBeingRedefined != null);
+                }
+                if (alreadyLoaded && (flags & ClassFile.ACC_NATIVE) != 0) {
+                    // JVMTI forbids stripping ACC_NATIVE during retransformClasses on already-loaded classes
+                    classBuilder.with(classElement);
+                    return;
+                }
+                int cleanFlags = flags & ~ClassFile.ACC_NATIVE;
+                switch (mName) {
+                    case "nje_malloc", "nje_mallocx" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
                     }
-                    if (className.equals(LWJGL_JEMALLOC_INTERNAL_NAME)) {
-                        return transformLwjglJEmallocBytecode(classfileBuffer, classBeingRedefined != null);
+                    case "nje_calloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
                     }
-                    if (className.equals(LWJGL_LIBC_STDLIB_INTERNAL_NAME)) {
-                        return transformLwjglLibCStdlibBytecode(classfileBuffer, classBeingRedefined != null);
+                    case "nje_realloc", "nje_rallocx" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
                     }
-                    if (className.equals(LWJGL_RPMALLOC_INTERNAL_NAME)) {
-                        return transformLwjglRPmallocBytecode(classfileBuffer, classBeingRedefined != null);
+                    case "nje_free", "nje_dallocx", "nje_sdallocx" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglFree", mtdLongToBool);
+                            cob.pop();
+                            cob.return_();
+                        });
+                        return;
                     }
-                    if (className.startsWith(LWJGL_JEMALLOC_PACKAGE_PREFIX)
-                            || className.startsWith(LWJGL_RPMALLOC_PACKAGE_PREFIX)) {
-                        return transformLwjglGenericJEmallocClassBytecode(classfileBuffer);
+                    case "nje_aligned_alloc" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lload(2);
+                            cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
                     }
-                    if (className.equals(LWJGL_LIB_STB_INTERNAL_NAME)) {
-                        return transformLwjglLibStbBytecode(classfileBuffer);
+                    case "nje_sallocx", "nje_malloc_usable_size" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.invokestatic(CD_BRIDGE, "lwjglMsize", mtdLongToLong);
+                            cob.lreturn();
+                        });
+                        return;
                     }
-                    return null;
-                } catch (Throwable t) {
-                    LOGGER.log(Level.FINE, "[JvmNativeTbbHook] Failed transforming " + className, t);
-                    return null;
+                    case "nje_nallocx" -> {
+                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                            cob.lload(0);
+                            cob.lreturn();
+                        });
+                        return;
+                    }
+                    default -> {
+                        if ((flags & ClassFile.ACC_NATIVE) != 0) {
+                            String retType = mm.methodTypeSymbol().returnType().descriptorString();
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                switch (retType) {
+                                    case "V" -> cob.return_();
+                                    case "J" -> { cob.lconst_0(); cob.lreturn(); }
+                                    case "I", "Z", "B", "C", "S" -> { cob.iconst_0(); cob.ireturn(); }
+                                    case "F" -> { cob.fconst_0(); cob.freturn(); }
+                                    case "D" -> { cob.dconst_0(); cob.dreturn(); }
+                                    default -> { cob.aconst_null(); cob.areturn(); }
+                                }
+                            });
+                            return;
+                        }
+                    }
                 }
             }
+            classBuilder.with(classElement);
         };
 
-        inst.addTransformer(transformer, true);
-
-        if (inst.isRetransformClassesSupported()) {
-            List<Class<?>> toRetransform = new ArrayList<>();
-            Class<?> loadedLibStb = null;
-            for (Class<?> cls : inst.getAllLoadedClasses()) {
-                String name = cls.getName();
-                if (name.startsWith("org.lwjgl.system.jemalloc.")
-                        || name.startsWith("org.lwjgl.system.rpmalloc.")
-                        || name.equals("org.lwjgl.system.MemoryUtil")
-                        || name.equals("org.lwjgl.system.StdlibAllocator")
-                        || name.equals("org.lwjgl.system.libc.LibCStdlib")) {
-                    if (inst.isModifiableClass(cls)) {
-                        toRetransform.add(cls);
-                    }
-                } else if (name.equals("org.lwjgl.stb.LibSTB")) {
-                    loadedLibStb = cls;
-                }
-            }
-            if (!toRetransform.isEmpty()) {
-                try {
-                    inst.retransformClasses(toRetransform.toArray(Class<?>[]::new));
-                } catch (Throwable t) {
-                    LOGGER.log(Level.FINE, "[JvmNativeTbbHook] Retransform of pre-loaded allocator classes failed", t);
-                }
-            }
-            if (loadedLibStb != null) {
-                rebindLoadedLibStb(loadedLibStb, inst);
-            }
-        }
+        return cf.transformClass(model, classTransform);
     }
 
     private static void rebindLoadedLibStb(Class<?> libStbClass, Instrumentation inst) {
@@ -1459,10 +1470,10 @@ public final class JvmNativeTbbHook {
     }
 
     /**
-     * Transforms {@code org/lwjgl/system/jemalloc/JEmalloc} so that all native entrypoints
-     * route to {@code tbbmalloc}, and suppresses loading {@code jemalloc.dll} in {@code <clinit>}.
+     * Transforms {@code org/lwjgl/system/libc/LibCStdlib} so direct libc malloc/calloc/realloc/free/aligned_alloc
+     * calls bypass OS libc heap and route directly to Intel oneTBB {@code tbbmalloc}.
      */
-    private static byte[] transformLwjglJEmallocBytecode(byte[] originalBytes, boolean alreadyLoaded) {
+    private static byte[] transformLwjglLibCStdlibBytecode(byte[] originalBytes, boolean alreadyLoaded) {
         ClassFile cf = ClassFile.of();
         ClassModel model = cf.parse(originalBytes);
 
@@ -1473,95 +1484,95 @@ public final class JvmNativeTbbHook {
         ClassTransform classTransform = (classBuilder, classElement) -> {
             if (classElement instanceof java.lang.classfile.MethodModel mm) {
                 String mName = mm.methodName().stringValue();
-                int flags = mm.flags().flagsMask();
-                if (mName.equals("<clinit>")) {
-                    if (!alreadyLoaded) {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), flags, cob -> cob.return_());
-                        return;
-                    }
+                String mDesc = mm.methodType().stringValue();
+                int rawFlags = mm.flags().flagsMask();
+                if (alreadyLoaded && (rawFlags & ClassFile.ACC_NATIVE) != 0) {
+                    // JVMTI forbids stripping ACC_NATIVE during retransformClasses on already-loaded classes
+                    classBuilder.with(classElement);
+                    return;
                 }
-                int cleanFlags = flags & ~ClassFile.ACC_NATIVE;
+                int cleanFlags = rawFlags & ~ClassFile.ACC_NATIVE;
                 switch (mName) {
-                    case "nje_malloc", "nje_mallocx" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    case "nje_calloc" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.lload(2);
-                            cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    case "nje_realloc", "nje_rallocx" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.lload(2);
-                            cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    case "nje_free", "nje_dallocx", "nje_sdallocx" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.invokestatic(CD_BRIDGE, "lwjglFree", mtdLongToBool);
-                            cob.pop();
-                            cob.return_();
-                        });
-                        return;
-                    }
-                    case "nje_aligned_alloc" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.lload(2);
-                            cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    case "nje_sallocx", "nje_malloc_usable_size" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.invokestatic(CD_BRIDGE, "lwjglMsize", mtdLongToLong);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    case "nje_nallocx" -> {
-                        classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                            cob.lload(0);
-                            cob.lreturn();
-                        });
-                        return;
-                    }
-                    default -> {
-                        if ((flags & ClassFile.ACC_NATIVE) != 0) {
-                            String retType = mm.methodTypeSymbol().returnType().descriptorString();
+                    case "nmalloc" -> {
+                        if (mDesc.equals("(J)J")) {
                             classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                switch (retType) {
-                                    case "V" -> cob.return_();
-                                    case "J" -> { cob.lconst_0(); cob.lreturn(); }
-                                    case "I", "Z", "B", "C", "S" -> { cob.iconst_0(); cob.ireturn(); }
-                                    case "F" -> { cob.fconst_0(); cob.freturn(); }
-                                    case "D" -> { cob.dconst_0(); cob.dreturn(); }
-                                    default -> { cob.aconst_null(); cob.areturn(); }
-                                }
+                                cob.lload(0);
+                                cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
+                                cob.lreturn();
                             });
                             return;
+                        }
+                    }
+                    case "ncalloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "nrealloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "naligned_alloc" -> {
+                        if (mDesc.equals("(JJ)J")) {
+                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                cob.lload(0);
+                                cob.lload(2);
+                                cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
+                                cob.lreturn();
+                            });
+                            return;
+                        }
+                    }
+                    case "nfree", "naligned_free" -> {
+                        if (mDesc.equals("(J)V")) {
+                            String bridgeMethod = mName.equals("nfree") ? "lwjglFree" : "lwjglAlignedFree";
+                            if (!alreadyLoaded && (mm.flags().flagsMask() & ClassFile.ACC_NATIVE) == 0) {
+                                classBuilder.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
+                                    private boolean injected = false;
+
+                                    @Override
+                                    public void accept(java.lang.classfile.CodeBuilder cob, java.lang.classfile.CodeElement coe) {
+                                        if (!injected) {
+                                            injected = true;
+                                            Label fallback = cob.newLabel();
+                                            cob.lload(0);
+                                            cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
+                                            cob.ifeq(fallback);
+                                            cob.return_();
+                                            cob.labelBinding(fallback);
+                                        }
+                                        cob.with(coe);
+                                    }
+                                }));
+                                return;
+                            } else if ((mm.flags().flagsMask() & ClassFile.ACC_NATIVE) != 0) {
+                                classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
+                                    cob.lload(0);
+                                    cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
+                                    cob.pop();
+                                    cob.return_();
+                                });
+                                return;
+                            }
                         }
                     }
                 }
             }
             classBuilder.with(classElement);
         };
-
         return cf.transformClass(model, classTransform);
     }
 
@@ -1660,107 +1671,6 @@ public final class JvmNativeTbbHook {
     }
 
     /**
-     * Transforms {@code org/lwjgl/system/libc/LibCStdlib} so direct libc malloc/calloc/realloc/free/aligned_alloc
-     * calls bypass OS libc heap and route directly to Intel oneTBB {@code tbbmalloc}.
-     */
-    private static byte[] transformLwjglLibCStdlibBytecode(byte[] originalBytes, boolean alreadyLoaded) {
-        ClassFile cf = ClassFile.of();
-        ClassModel model = cf.parse(originalBytes);
-
-        MethodTypeDesc mtdLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long);
-        MethodTypeDesc mtdLongLongToLong = MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long);
-        MethodTypeDesc mtdLongToBool = MethodTypeDesc.of(ConstantDescs.CD_boolean, ConstantDescs.CD_long);
-
-        ClassTransform classTransform = (classBuilder, classElement) -> {
-            if (classElement instanceof java.lang.classfile.MethodModel mm) {
-                String mName = mm.methodName().stringValue();
-                String mDesc = mm.methodType().stringValue();
-                int cleanFlags = mm.flags().flagsMask() & ~ClassFile.ACC_NATIVE;
-                switch (mName) {
-                    case "nmalloc" -> {
-                        if (mDesc.equals("(J)J")) {
-                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                cob.lload(0);
-                                cob.invokestatic(CD_BRIDGE, "lwjglMalloc", mtdLongToLong);
-                                cob.lreturn();
-                            });
-                            return;
-                        }
-                    }
-                    case "ncalloc" -> {
-                        if (mDesc.equals("(JJ)J")) {
-                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                cob.lload(0);
-                                cob.lload(2);
-                                cob.invokestatic(CD_BRIDGE, "lwjglCalloc", mtdLongLongToLong);
-                                cob.lreturn();
-                            });
-                            return;
-                        }
-                    }
-                    case "nrealloc" -> {
-                        if (mDesc.equals("(JJ)J")) {
-                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                cob.lload(0);
-                                cob.lload(2);
-                                cob.invokestatic(CD_BRIDGE, "lwjglRealloc", mtdLongLongToLong);
-                                cob.lreturn();
-                            });
-                            return;
-                        }
-                    }
-                    case "naligned_alloc" -> {
-                        if (mDesc.equals("(JJ)J")) {
-                            classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                cob.lload(0);
-                                cob.lload(2);
-                                cob.invokestatic(CD_BRIDGE, "lwjglAlignedAlloc", mtdLongLongToLong);
-                                cob.lreturn();
-                            });
-                            return;
-                        }
-                    }
-                    case "nfree", "naligned_free" -> {
-                        if (mDesc.equals("(J)V")) {
-                            String bridgeMethod = mName.equals("nfree") ? "lwjglFree" : "lwjglAlignedFree";
-                            if (!alreadyLoaded && (mm.flags().flagsMask() & ClassFile.ACC_NATIVE) == 0) {
-                                classBuilder.transformMethod(mm, MethodTransform.transformingCode(new CodeTransform() {
-                                    private boolean injected = false;
-
-                                    @Override
-                                    public void accept(java.lang.classfile.CodeBuilder cob, java.lang.classfile.CodeElement coe) {
-                                        if (!injected) {
-                                            injected = true;
-                                            Label fallback = cob.newLabel();
-                                            cob.lload(0);
-                                            cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
-                                            cob.ifeq(fallback);
-                                            cob.return_();
-                                            cob.labelBinding(fallback);
-                                        }
-                                        cob.with(coe);
-                                    }
-                                }));
-                                return;
-                            } else if ((mm.flags().flagsMask() & ClassFile.ACC_NATIVE) != 0) {
-                                classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), cleanFlags, cob -> {
-                                    cob.lload(0);
-                                    cob.invokestatic(CD_BRIDGE, bridgeMethod, mtdLongToBool);
-                                    cob.pop();
-                                    cob.return_();
-                                });
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-            classBuilder.with(classElement);
-        };
-        return cf.transformClass(model, classTransform);
-    }
-
-    /**
      * Transforms {@code org/lwjgl/system/rpmalloc/RPmalloc} so all rpmalloc calls route directly to {@code tbbmalloc}.
      */
     private static byte[] transformLwjglRPmallocBytecode(byte[] originalBytes, boolean alreadyLoaded) {
@@ -1777,6 +1687,11 @@ public final class JvmNativeTbbHook {
                 int flags = mm.flags().flagsMask();
                 if (mName.equals("<clinit>") && !alreadyLoaded) {
                     classBuilder.withMethodBody(mName, mm.methodTypeSymbol(), flags, cob -> cob.return_());
+                    return;
+                }
+                if (alreadyLoaded && (flags & ClassFile.ACC_NATIVE) != 0) {
+                    // JVMTI forbids stripping ACC_NATIVE during retransformClasses on already-loaded classes
+                    classBuilder.with(classElement);
                     return;
                 }
                 int cleanFlags = flags & ~ClassFile.ACC_NATIVE;
@@ -1869,6 +1784,124 @@ public final class JvmNativeTbbHook {
             classBuilder.with(classElement);
         };
         return cf.transformClass(model, classTransform);
+    }
+
+    private static final class PointerStripe {
+        private long[] keys;
+        private int mask;
+        private int size;
+        private int tombstones;
+        private int resizeThreshold;
+
+        PointerStripe(int initialCapacity) {
+            int cap = Integer.highestOneBit(initialCapacity - 1) << 1;
+            if (cap < 64) cap = 64;
+            this.keys = new long[cap];
+            this.mask = cap - 1;
+            this.tombstones = 0;
+            this.resizeThreshold = (cap * 3) >>> 2;
+        }
+
+        synchronized void add(long ptr, int kind) {
+            long base = ptr & ADDR_MASK;
+            if (base == 0L) return;
+            long tagged = base | (kind & KIND_MASK);
+            // Rehash/compact when live entries + tombstones reach load threshold so table NEVER fills with -1L tombstones!
+            if (size + tombstones >= resizeThreshold) {
+                int nextCap = (size >= (resizeThreshold >>> 1)) ? (keys.length << 1) : keys.length;
+                rehash(nextCap);
+            }
+            long[] tab = keys;
+            int m = mask;
+            int idx = mixHash(base) & m;
+            int firstTombstone = -1;
+            while (true) {
+                long cur = tab[idx];
+                if (cur == 0L) {
+                    if (firstTombstone != -1) {
+                        tab[firstTombstone] = tagged;
+                        tombstones--;
+                    } else {
+                        tab[idx] = tagged;
+                    }
+                    size++;
+                    return;
+                }
+                if (cur == -1L) {
+                    if (firstTombstone == -1) {
+                        firstTombstone = idx;
+                    }
+                } else if ((cur & ADDR_MASK) == base) {
+                    tab[idx] = tagged;
+                    return;
+                }
+                idx = (idx + 1) & m;
+            }
+        }
+
+        synchronized int removeAndGetKind(long ptr) {
+            long base = ptr & ADDR_MASK;
+            if (base == 0L) return -1;
+            long[] tab = keys;
+            int m = mask;
+            int idx = mixHash(base) & m;
+            while (true) {
+                long cur = tab[idx];
+                if (cur == 0L) {
+                    return -1;
+                }
+                if (cur != -1L && (cur & ADDR_MASK) == base) {
+                    tab[idx] = -1L;
+                    size--;
+                    tombstones++;
+                    if (tombstones > (tab.length >>> 1)) {
+                        rehash(tab.length);
+                    }
+                    return (int) (cur & KIND_MASK);
+                }
+                idx = (idx + 1) & m;
+            }
+        }
+
+        synchronized boolean contains(long ptr) {
+            long base = ptr & ADDR_MASK;
+            if (base == 0L) return false;
+            long[] tab = keys;
+            int m = mask;
+            int idx = mixHash(base) & m;
+            while (true) {
+                long cur = tab[idx];
+                if (cur == 0L) {
+                    return false;
+                }
+                if (cur != -1L && (cur & ADDR_MASK) == base) {
+                    return true;
+                }
+                idx = (idx + 1) & m;
+            }
+        }
+
+        private void rehash(int newCap) {
+            long[] oldTab = keys;
+            long[] newTab = new long[newCap];
+            int newMask = newCap - 1;
+            int count = 0;
+            for (long k : oldTab) {
+                if (k != 0L && k != -1L) {
+                    int idx = mixHash(k & ADDR_MASK) & newMask;
+                    while (newTab[idx] != 0L) {
+                        idx = (idx + 1) & newMask;
+                    }
+                    newTab[idx] = k;
+                    count++;
+                }
+            }
+            this.keys = newTab;
+            this.mask = newMask;
+            this.size = count;
+            this.tombstones = 0;
+            this.resizeThreshold = (newCap * 3) >>> 2;
+        }
     }
 
     private JvmNativeTbbHook() {}

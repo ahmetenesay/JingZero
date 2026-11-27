@@ -71,7 +71,7 @@ public final class PerformanceOptimizationVerificationTest {
                 PerformanceOptimizationVerificationTest::testMatrixAndArvo);
 
         // Pillars 1 & 4: Vulkan C2 MutableCallSite + Batch Call Scheduler
-        runTest("VulkanFastCmd: 36 MutableCallSite C2 fast-path bindings & fallback state",
+        runTest("VulkanFastCmd: 43 MutableCallSite C2 bindings (37 core + 6 KHR RT) & unbound guard",
                 PerformanceOptimizationVerificationTest::testVulkanFastCmdCallSites);
         runTest("VulkanBatchCallScheduler: closed-loop throttling/expansion & persistent TBB scratch",
                 PerformanceOptimizationVerificationTest::testBatchCallScheduler);
@@ -95,6 +95,28 @@ public final class PerformanceOptimizationVerificationTest {
                 PerformanceOptimizationVerificationTest::testSkiaSyntheticPngDecodeAndColorChannels);
         runTest("SkiaImagePipeline: real telemetry_frame.png (5504x3072) & anvil.png (4096x4096) pre-bake",
                 PerformanceOptimizationVerificationTest::testRealF3AndContainerPngSkiaRender);
+
+        // Audit Regression Tests (proving all critical bugs uncovered during review are fixed)
+        runTest("Regression: JvmNativeTbbHook PointerStripe tombstone stress & non-recursive OS fallback free",
+                PerformanceOptimizationVerificationTest::testJvmNativeTbbHookTombstoneAndFallbackFree);
+        runTest("Regression: VulkanBLAS BuildProfile exact Vulkan spec flags & VulkanTLAS compaction invalidation",
+                PerformanceOptimizationVerificationTest::testVulkanBlasFlagsAndTlasCompactionInvalidation);
+        runTest("Regression: VulkanBatchCallScheduler thread-local scratch isolation across concurrent threads",
+                PerformanceOptimizationVerificationTest::testBatchCallSchedulerConcurrentScratchIsolation);
+        runTest("Regression: TbbTaskArena external P-Core caller role preserved across BACKGROUND_ARENA.execute",
+                PerformanceOptimizationVerificationTest::testTbbTaskArenaCallerRolePreservation);
+        runTest("Regression: Skia SkNVRefCnt ABI integrity (SkData fReleaseProc & SkTextBlob fBounds untouched)",
+                PerformanceOptimizationVerificationTest::testSkiaNvRefCntAbiIntegrity);
+        runTest("Regression: DIBSS_Culler Vector API Arvo hybrid evaluation (zero GPU fence stall)",
+                PerformanceOptimizationVerificationTest::testDibssHybridVectorApiZeroStall);
+        runTest("Round-2 Regression: Skia GUI PNG full coverage, RGB/Alpha tinting (kModulate) & UV tiling",
+                PerformanceOptimizationVerificationTest::testRound2SkiaGuiCoverageAndTintingAndTiling);
+        runTest("Round-2 Regression: SkiaTextBlobCache zero unbounded native growth on 2500 dynamic F3 strings",
+                PerformanceOptimizationVerificationTest::testRound2DynamicF3TextZeroUnboundedGrowth);
+        runTest("Round-2 Regression: Mixin hygiene (0 forbidden annotations) & GuiGraphics/Font Skia Overwrites",
+                PerformanceOptimizationVerificationTest::testRound2MixinHygieneAndGuiGraphicsTypography);
+        runTest("Round-2 Regression: TbbArena.ofConfined() + FileChannel.map in Ktx2Loader/SpvLoader/NvmeDirectStreamer",
+                PerformanceOptimizationVerificationTest::testRound2TbbArenaFileChannelMapLoaders);
 
         System.out.println("================================================================================");
         System.out.printf("  PERFORMANCE SUITE RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -440,8 +462,20 @@ public final class PerformanceOptimizationVerificationTest {
     // ─────────────────────────────────────────────────────────────────────────
 
     private static void testVulkanFastCmdCallSites() {
-        assertEquals(36, VulkanFastCmd.getTotalFastCallSiteCount(), "VulkanFastCmd must expose 36 MutableCallSite bindings");
+        assertEquals(43, VulkanFastCmd.getTotalFastCallSiteCount(),
+                "VulkanFastCmd must expose 43 MutableCallSite bindings (37 core + 6 KHR RT)");
         assertEquals(0, VulkanFastCmd.getDirectIcdBoundCount(), "Before vkCreateDevice, ICD direct count should be 0");
+        assertEquals(0, VulkanFastCmd.getKhrRtBoundCount(), "Before vkCreateDevice, KHR RT bound count should be 0");
+        assertTrue(!VulkanFastCmd.isKhrRayTracingBound(), "Before vkCreateDevice, KHR RT must report unbound");
+
+        // Invoking unbound KHR RT MutableCallSite must throw IllegalStateException cleanly (zero SIGSEGV!)
+        boolean threw = false;
+        try {
+            VulkanFastCmd.cmdTraceRaysKHR(0L, 0L, 0L, 0L, 0L, 1, 1, 1);
+        } catch (IllegalStateException expected) {
+            threw = true;
+        }
+        assertTrue(threw, "Unbound KHR RT MutableCallSite must throw IllegalStateException");
     }
 
     private static void testBatchCallScheduler() {
@@ -886,5 +920,470 @@ public final class PerformanceOptimizationVerificationTest {
         out.write((v >>> 16) & 0xFF);
         out.write((v >>> 8) & 0xFF);
         out.write(v & 0xFF);
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Audit Regression Tests
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private static void testJvmNativeTbbHookTombstoneAndFallbackFree() {
+        // 1. Single-stripe tombstone stress test: 2,000 rapid register/remove cycles targeting ONE stripe (stride 1024)
+        // with low live count (16 active at a time). Previously filled all 64 slots with -1L tombstones -> infinite loop!
+        for (int i = 0; i < 2000; i++) {
+            long fakePtr = 0x1000000L + ((long) i << 10);
+            JvmNativeTbbHook.registerTbbPointer(fakePtr, 0);
+            assertTrue(JvmNativeTbbHook.isTbbPointer(fakePtr), "Registered pointer must be tracked");
+            if (i >= 16) {
+                long oldPtr = 0x1000000L + ((long) (i - 16) << 10);
+                int kind = JvmNativeTbbHook.unregisterTbbPointer(oldPtr);
+                assertEquals(0, kind, "Unregistered pointer must return original kind");
+                assertTrue(!JvmNativeTbbHook.isTbbPointer(oldPtr), "Unregistered pointer must no longer be tracked");
+            }
+        }
+        // Clean up final 16 synthetic test entries
+        for (int i = 2000 - 16; i < 2000; i++) {
+            JvmNativeTbbHook.unregisterTbbPointer(0x1000000L + ((long) i << 10));
+        }
+
+        // 2. Non-recursive OS libc fallback free/realloc via Panama defaultLookup()
+        try {
+            java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+            MemorySegment mallocAddr = linker.defaultLookup().find("malloc").orElseThrow();
+            java.lang.invoke.MethodHandle osMalloc = linker.downcallHandle(
+                    mallocAddr,
+                    java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
+            long foreignPtr = (long) osMalloc.invokeExact(128L);
+            assertTrue(foreignPtr != 0L, "OS libc malloc must return non-zero pointer");
+            assertTrue(!JvmNativeTbbHook.isTbbPointer(foreignPtr), "Foreign OS pointer must not be tracked as TBB");
+            long reallocPtr = JvmNativeTbbHook.invokeOrigFallbackRealloc(foreignPtr, 256L);
+            assertTrue(reallocPtr != 0L, "Direct OS libc fallback realloc must succeed without LWJGL recursion");
+            // Free foreign pointer via onCNativeFree -> invokeOrigFallbackFree (zero StackOverflowError!)
+            JvmNativeTbbHook.onCNativeFree(reallocPtr);
+        } catch (Throwable t) {
+            throw new RuntimeException("Foreign OS libc fallback free/realloc failed", t);
+        }
+    }
+
+    private static void testVulkanBlasFlagsAndTlasCompactionInvalidation() {
+        // Exact Vulkan spec bitmasks:
+        // ALLOW_UPDATE=1, ALLOW_COMPACTION=2, PREFER_FAST_TRACE=4, PREFER_FAST_BUILD=8
+        int staticFlags = VulkanBLAS.BuildProfile.STATIC_TERRAIN.getVkFlags();
+        int dynFlags = VulkanBLAS.BuildProfile.DYNAMIC_ENTITY.getVkFlags();
+
+        assertEquals(4 | 2, staticFlags,
+                "STATIC_TERRAIN must be PREFER_FAST_TRACE(4) | ALLOW_COMPACTION(2)");
+        assertEquals(8 | 1, dynFlags,
+                "DYNAMIC_ENTITY must be PREFER_FAST_BUILD(8) | ALLOW_UPDATE(1)");
+        assertEquals(0, dynFlags & 4,
+                "DYNAMIC_ENTITY must NEVER combine mutually exclusive PREFER_FAST_TRACE(4) and PREFER_FAST_BUILD(8)");
+        assertTrue((dynFlags & 1) != 0,
+                "DYNAMIC_ENTITY must set ALLOW_UPDATE(1) to allow MODE_UPDATE_KHR refits");
+
+        // TLAS compaction invalidation must bump staticTopologyVersion and prevent stale refit
+        VulkanTLAS tlas = new VulkanTLAS(MemorySegment.NULL);
+        long vBefore = tlas.getStaticTopologyVersion();
+        tlas.notifyBlasCompacted();
+        long vAfter = tlas.getStaticTopologyVersion();
+        assertTrue(vAfter > vBefore, "notifyBlasCompacted must bump staticTopologyVersion");
+        assertTrue(!tlas.shouldUseRefit(0, 1, vAfter, 0L, 64),
+                "notifyBlasCompacted must invalidate per-slot refit until full BUILD runs");
+    }
+
+    private static void testBatchCallSchedulerConcurrentScratchIsolation() {
+        VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+        long[] barrierAddrs = new long[2];
+        long[] copyAddrs = new long[2];
+        Throwable[] errors = new Throwable[2];
+
+        java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(2);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        Thread[] threads = new Thread[2];
+        for (int t = 0; t < 2; t++) {
+            final int id = t;
+            threads[t] = new Thread(() -> {
+                try {
+                    ready.countDown();
+                    go.await();
+                    MemorySegment b = sched.borrowImageBarrierArray(64);
+                    MemorySegment c = sched.borrowBufferCopyArray(64);
+                    barrierAddrs[id] = b.address();
+                    copyAddrs[id] = c.address();
+                } catch (Throwable ex) {
+                    errors[id] = ex;
+                }
+            }, "BatchScratch-Worker-" + id);
+            threads[t].start();
+        }
+        try {
+            ready.await();
+            go.countDown();
+            threads[0].join(5000);
+            threads[1].join(5000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(e);
+        }
+        assertTrue(errors[0] == null && errors[1] == null, "Concurrent scratch borrow must not throw");
+        assertTrue(barrierAddrs[0] != 0L && barrierAddrs[1] != 0L && barrierAddrs[0] != barrierAddrs[1],
+                "Concurrent threads must receive distinct barrier scratch segments");
+        assertTrue(copyAddrs[0] != 0L && copyAddrs[1] != 0L && copyAddrs[0] != copyAddrs[1],
+                "Concurrent threads must receive distinct buffer copy scratch segments");
+    }
+
+    private static void testTbbTaskArenaCallerRolePreservation() {
+        CpuArchitecture.Type arch = CpuArchitecture.getArchitectureType();
+        try {
+            if (arch.isHybrid() && CpuArchitecture.getPCoreCount() > 0 && CpuArchitecture.getECoreCount() > 0
+                    && CpuThreadScheduler.applyRoleStrictToCurrentThread(CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS)) {
+                AtomicInteger executed = new AtomicInteger(0);
+                // External P-Core thread invoking BACKGROUND_ARENA.execute must NOT be hijacked to E-Cores!
+                TbbTaskArena.BACKGROUND_ARENA.execute(executed::incrementAndGet);
+                assertEquals(1, executed.get(), "BACKGROUND_ARENA.execute must run task");
+                Thread.yield();
+                int cpuAfter = CpuThreadScheduler.getCurrentProcessorNumber();
+                if (cpuAfter >= 0 && cpuAfter < 64) {
+                    assertTrue(CpuArchitecture.isPCoreLogicalId(cpuAfter),
+                            "External P-Core caller must stay on P-Core after BACKGROUND_ARENA.execute, got CPU #" + cpuAfter);
+                }
+            }
+        } finally {
+            CpuThreadScheduler.resetCurrentThreadToNeutral();
+        }
+    }
+
+    private static void testSkiaNvRefCntAbiIntegrity() {
+        SkiaLoader.load();
+        assertTrue(SkiaLoader.isLoaded(), "Skia must be loaded");
+
+        // 1. Verify SkData (SkNVRefCnt) ownership transfer leaves fReleaseProc (offset +8) uncorrupted
+        try (Arena a = TbbArena.ofConfined()) {
+            MemorySegment info = a.allocate(24L, 8L);
+            info.set(ValueLayout.JAVA_LONG, 0L, 0L);
+            info.set(ValueLayout.JAVA_INT, 8L, 4 /* kRGBA_8888 */);
+            info.set(ValueLayout.JAVA_INT, 12L, 3 /* kUnpremul */);
+            info.set(ValueLayout.JAVA_INT, 16L, 4);
+            info.set(ValueLayout.JAVA_INT, 20L, 4);
+
+            MemorySegment rgba = a.allocate(64L, 16L);
+            for (int iter = 0; iter < 64; iter++) {
+                MemorySegment skData = net.chiretallyn.skia.Skia.SkData_MakeWithCopy(rgba, 64L);
+                MemorySegment skImg = net.chiretallyn.skia.Skia.SkImages_RasterFromData(info, skData, 16L);
+                assertTrue(skImg != null && !skImg.equals(MemorySegment.NULL), "SkImages_RasterFromData must succeed");
+
+                MemorySegment header = skData.reinterpret(16L);
+                assertEquals(2, header.get(ValueLayout.JAVA_INT, 0L), "SkData fRefCnt must be 2 after RasterFromData");
+                assertEquals(0L, header.get(ValueLayout.JAVA_LONG, 8L), "SkData fReleaseProc must be NULL before release");
+                assertTrue(SkiaFastCanvas.releaseAdoptedSkDataRef(skData.address()), "Adopted ref transfer must succeed");
+                assertEquals(1, header.get(ValueLayout.JAVA_INT, 0L), "SkData fRefCnt must be 1 after transfer");
+                assertEquals(0L, header.get(ValueLayout.JAVA_LONG, 8L),
+                        "SkData fReleaseProc (offset +8) must remain NULL (never corrupted to 0xFFFFFFFF!)");
+
+                // Unref SkImage -> Skia C++ destructor drops SkData ref 1->0 and frees it cleanly
+                SkiaFastCanvas.refCntUnref(skImg.address());
+            }
+        }
+
+        // 2. Verify SkTextBlobCache eviction does NOT corrupt SkTextBlob::fBounds.fTop (offset +8)
+        SkiaFontSystem.init();
+        MemorySegment tf = SkiaFontSystem.getTypeface("League Spartan", 400, false);
+        try (Arena a = TbbArena.ofConfined(); SkiaTextBlobCache tiny = new SkiaTextBlobCache(16)) {
+            MemorySegment font = a.allocate(64L, 16L);
+            if (tf != null && !tf.equals(MemorySegment.NULL)) {
+                net.chiretallyn.skia.Skia.SkFont_setTypeface(font, tf);
+            }
+            net.chiretallyn.skia.Skia.SkFont_setSize(font, 20.0f);
+            SkiaTextBlobCache.Entry first = tiny.getOrCreate(font, 0.0f, "ABI-Check-First");
+            assertTrue(first.blobAddr() != 0L, "First SkTextBlob must be created");
+            MemorySegment blobView = MemorySegment.ofAddress(first.blobAddr()).reinterpret(24L);
+            int boundsTopBefore = blobView.get(ValueLayout.JAVA_INT, 8L);
+            for (int i = 0; i < 32; i++) {
+                tiny.getOrCreate(font, 0.0f, "ABI-Evict-" + i);
+            }
+            int boundsTopAfter = blobView.get(ValueLayout.JAVA_INT, 8L);
+            assertEquals(boundsTopBefore, boundsTopAfter,
+                    "SkTextBlob::fBounds.fTop (offset +8) must NEVER be corrupted by SkRefCntBase_unref on eviction");
+        }
+    }
+
+    private static void testDibssHybridVectorApiZeroStall() {
+        net.chiretallyn.jing_zero.terrain.DIBSS_Culler culler =
+                new net.chiretallyn.jing_zero.terrain.DIBSS_Culler(32.0f, 512.0f);
+        float[] aabbs = {
+                10.0f, -5.0f, -5.0f, 20.0f, 5.0f, 5.0f,       // Near shield -> visible
+                50.0f, -50.0f, -50.0f, 55.0f, 50.0f, 50.0f,   // Opaque wall -> visible
+                80.0f, -2.0f, -2.0f, 85.0f, 2.0f, 2.0f,       // Behind opaque wall -> culled
+                600.0f, -5.0f, -5.0f, 610.0f, 5.0f, 5.0f      // Beyond horizon 512 -> culled
+        };
+        int[] flags = {
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE
+        };
+        boolean[] vis = new boolean[4];
+        int visible = culler.evaluateDualManifoldHybrid(aabbs, flags, vis, 4, new float[24], 0.0, 64.0, 0.0);
+        assertEquals(2, visible, "Hybrid Vector-API DIBSS must return exactly 2 visible nodes");
+        assertTrue(vis[0] && vis[1] && !vis[2] && !vis[3], "Exact near/opaque/occluded/horizon visibility");
+    }
+
+    private static void testRound2SkiaGuiCoverageAndTintingAndTiling() {
+        SkiaImagePipeline pipe = SkiaImagePipeline.getInstance();
+
+        // 1. Full GUI / HUD / Menu / Inventory / F3 PNG classification coverage
+        String[] managedPaths = {
+                "textures/gui/widgets.png",
+                "textures/gui/icons.png",
+                "textures/gui/bars.png",
+                "textures/gui/toasts.png",
+                "textures/gui/book.png",
+                "textures/gui/options_background.png",
+                "textures/gui/title/minecraft.png",
+                "textures/gui/advancements/window.png",
+                "textures/gui/tabs/tabs.png",
+                "textures/gui/container/anvil.png",
+                "textures/gui/container/inventory.png",
+                "textures/gui/recipe_book.png",
+                "textures/gui_f3/telemetry_frame.png"
+        };
+        for (String p : managedPaths) {
+            assertTrue(pipe.isSkiaManagedGuiTexture(ResourceLocation.fromNamespaceAndPath("minecraft", p)),
+                    "GUI PNG must be Skia-managed: " + p);
+        }
+        assertTrue(!pipe.isSkiaManagedGuiTexture(ResourceLocation.fromNamespaceAndPath("minecraft", "textures/block/stone.png")),
+                "Block texture must NOT be Skia GUI");
+        assertTrue(!pipe.isSkiaManagedGuiTexture(ResourceLocation.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png")),
+                "Runtime atlas must NOT be Skia GUI");
+
+        // 2. Real native Skia RGB + Alpha modulation (SkColorFilters_Blend_2(kModulate) + paint alpha)
+        // Build solid white 4x4 PNG and modulate with R=0.5, G=0.25, B=1.0, A=0.5
+        byte[] whitePng = buildSolidRgbaPng(4, 4, 255, 255, 255, 255);
+        for (int iter = 0; iter < 64; iter++) {
+            try (SkiaSurface tinted = pipe.bakeTintedSubRegionFromBytes(
+                    whitePng, 8, 8, 0f, 0f, 1f, 1f, 0.5f, 0.25f, 1.0f, 0.5f)) {
+                assertTrue(tinted != null, "Tinted Skia surface must bake cleanly on iter " + iter);
+                if (iter == 0) {
+                    int px = tinted.getPixelBuffer().get(ValueLayout.JAVA_INT, ((4L * 8L) + 4L) * 4L);
+                    int r = px & 0xFF;
+                    int g = (px >>> 8) & 0xFF;
+                    int b = (px >>> 16) & 0xFF;
+                    int a = (px >>> 24) & 0xFF;
+                    // Unpremul Skia surface: expected ~(128, 64, 255, 128) — NO double-alpha and NO R/B swap!
+                    assertTrue(Math.abs(r - 128) <= 6, "Tinted R expected ~128, got " + r);
+                    assertTrue(Math.abs(g - 64) <= 6, "Tinted G expected ~64, got " + g);
+                    assertTrue(Math.abs(b - 255) <= 6, "Tinted B expected ~255, got " + b);
+                    assertTrue(Math.abs(a - 128) <= 6, "Tinted A expected ~128 (no double-alpha!), got " + a);
+                }
+            }
+        }
+
+        // 3. Tiled UV rendering (u0=0..u1=2.0, v0=0..v1=2.0) on Red|Blue split PNG
+        // Must repeat [Red|Blue | Red|Blue] horizontally instead of clamping!
+        byte[] splitPng = buildTestRgbaPng(4, 4);
+        try (SkiaSurface tiled = pipe.bakeTintedSubRegionFromBytes(
+                splitPng, 16, 16, 0f, 0f, 2f, 2f, 1f, 1f, 1f, 1f)) {
+            assertTrue(tiled != null, "Tiled Skia surface must bake cleanly");
+            MemorySegment px = tiled.getPixelBuffer();
+            // x=2 -> tile 0 left half (RED), x=6 -> tile 0 right half (BLUE), x=10 -> tile 1 left half (RED), x=14 -> tile 1 right half (BLUE)
+            int pRed0 = px.get(ValueLayout.JAVA_INT, ((4L * 16L) + 2L) * 4L);
+            int pBlue0 = px.get(ValueLayout.JAVA_INT, ((4L * 16L) + 6L) * 4L);
+            int pRed1 = px.get(ValueLayout.JAVA_INT, ((12L * 16L) + 10L) * 4L);
+            int pBlue1 = px.get(ValueLayout.JAVA_INT, ((12L * 16L) + 14L) * 4L);
+            assertTrue((pRed0 & 0xFF) > 220 && ((pRed0 >>> 16) & 0xFF) < 30, "Tile(0,0) left must be RED");
+            assertTrue(((pBlue0 >>> 16) & 0xFF) > 220 && (pBlue0 & 0xFF) < 30, "Tile(0,0) right must be BLUE");
+            assertTrue((pRed1 & 0xFF) > 220 && ((pRed1 >>> 16) & 0xFF) < 30, "Tile(1,1) left must be RED (repeated!)");
+            assertTrue(((pBlue1 >>> 16) & 0xFF) > 220 && (pBlue1 & 0xFF) < 30, "Tile(1,1) right must be BLUE (repeated!)");
+        }
+    }
+
+    private static byte[] buildSolidRgbaPng(int w, int h, int r, int g, int b, int a) {
+        try {
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            for (int y = 0; y < h; y++) {
+                raw.write(0);
+                for (int x = 0; x < w; x++) {
+                    raw.write(r);
+                    raw.write(g);
+                    raw.write(b);
+                    raw.write(a);
+                }
+            }
+            byte[] rawBytes = raw.toByteArray();
+            Deflater def = new Deflater();
+            def.setInput(rawBytes);
+            def.finish();
+            ByteArrayOutputStream comp = new ByteArrayOutputStream();
+            byte[] buf = new byte[512];
+            while (!def.finished()) {
+                int n = def.deflate(buf);
+                comp.write(buf, 0, n);
+            }
+            def.end();
+
+            ByteArrayOutputStream png = new ByteArrayOutputStream();
+            png.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+            ByteArrayOutputStream ihdr = new ByteArrayOutputStream();
+            writeIntBE(ihdr, w);
+            writeIntBE(ihdr, h);
+            ihdr.write(8);
+            ihdr.write(6);
+            ihdr.write(0);
+            ihdr.write(0);
+            ihdr.write(0);
+            writePngChunk(png, "IHDR", ihdr.toByteArray());
+            writePngChunk(png, "IDAT", comp.toByteArray());
+            writePngChunk(png, "IEND", new byte[0]);
+            return png.toByteArray();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void testRound2DynamicF3TextZeroUnboundedGrowth() {
+        SkiaLoader.load();
+        SkiaFontSystem.init();
+        MemorySegment tf = SkiaFontSystem.getTypeface("League Spartan", 400, false);
+        assertTrue(tf != null && !tf.equals(MemorySegment.NULL), "League Spartan typeface required");
+
+        try (SkiaSurface surface = new SkiaSurface(512, 128);
+             Arena a = TbbArena.ofConfined();
+             SkiaTextBlobCache f3Cache = new SkiaTextBlobCache(64)) {
+            MemorySegment font = a.allocate(64L, 16L);
+            net.chiretallyn.skia.Skia.SkFont_setTypeface(font, tf);
+            net.chiretallyn.skia.Skia.SkFont_setSize(font, 18.0f);
+
+            MemorySegment fillPaint = a.allocate(128L, 16L);
+            MemorySegment shadowPaint = a.allocate(128L, 16L);
+            SkiaFastCanvas.paintReset(fillPaint.address());
+            SkiaFastCanvas.paintSetARGB(fillPaint.address(), 255, 255, 255, 255);
+            SkiaFastCanvas.paintReset(shadowPaint.address());
+            SkiaFastCanvas.paintSetARGB(shadowPaint.address(), 220, 0, 0, 0);
+
+            SkiaCanvas canvas = surface.getCanvas();
+            canvas.clear(0x00000000);
+
+            // Simulate 500 frames x 5 dynamic F3 lines = 2,500 unique numeric telemetry strings
+            for (int f = 0; f < 500; f++) {
+                if (f == 499) canvas.clear(0x00000000);
+                f3Cache.drawTextWithContour(canvas, font, 0f,
+                        String.format("%d FPS (%.2f ms)", 60 + f, 1000.0 / (60 + f)),
+                        10f, 24f, 1.0f, shadowPaint, fillPaint);
+                f3Cache.drawTextWithContour(canvas, font, 0f,
+                        String.format("XYZ: %.3f / %.3f / %.3f", f * 1.125, 64.0 + f * 0.01, -f * 0.75),
+                        10f, 48f, 1.0f, shadowPaint, fillPaint);
+                f3Cache.drawTextWithShadow(canvas, font, 0f,
+                        String.format("VRAM: %.1f / 16.0 GB | CPU: %d%%", 2.1 + (f % 50) * 0.1, f % 100),
+                        10f, 72f, 1f, 1f, shadowPaint, fillPaint);
+                f3Cache.drawTextWithShadow(canvas, font, 0f,
+                        String.format("Heap: %d/8192 MB (%d%%)", 1024 + f * 3, (1024 + f * 3) * 100 / 8192),
+                        10f, 96f, 1f, 1f, shadowPaint, fillPaint);
+                f3Cache.drawText(canvas, font, 0f,
+                        String.format("Uptime: %dm %ds", f / 60, f % 60),
+                        10f, 118f, fillPaint);
+            }
+
+            int litPixels = countNonTransparentPixels(surface.getPixelBuffer(), 512 * 128);
+            assertTrue(litPixels > 500, "Dynamic F3 glyph-atlas rendering must produce visible pixels, got " + litPixels);
+            assertEquals(2500L, f3Cache.getGlyphRenderCalls(), "All 2500 dynamic numeric F3 strings must use Glyph Atlas");
+            assertEquals(0L, f3Cache.getEvictions(), "Dynamic F3 path must trigger ZERO cache evictions");
+            assertTrue(f3Cache.getNativeBlobsAllocated() <= 128L,
+                    "2500 dynamic F3 strings must stay strictly bounded in native SkTextBlobs (<=128), got "
+                            + f3Cache.getNativeBlobsAllocated());
+            assertTrue(f3Cache.getGlyphAtlasSize() <= 128,
+                    "Glyph atlas size must stay bounded to active alphabet, got " + f3Cache.getGlyphAtlasSize());
+        }
+    }
+
+    private static void testRound2MixinHygieneAndGuiGraphicsTypography() {
+        try {
+            java.nio.file.Path mixinDir = java.nio.file.Path.of("src/main/java/net/chiretallyn/jing_zero/forge/mixin");
+            java.util.regex.Pattern forbidden = java.util.regex.Pattern.compile(
+                    "@(?:org\\.spongepowered\\.asm\\.mixin\\.injection\\.|com\\.llamalad7\\.mixinextras\\.injector\\.(?:wrapoperation|wrapmethod|v2)\\.)?(Redirect|ModifyVariable|ModifyArg|ModifyArgs|ModifyConstant|WrapOperation|WrapWithCondition|WrapMethod)\\b");
+
+            try (var stream = Files.list(mixinDir)) {
+                var files = stream.filter(p -> p.toString().endsWith(".java")).toList();
+                assertTrue(files.size() >= 10, "Mixin directory must contain mixin sources");
+                for (var p : files) {
+                    String src = Files.readString(p);
+                    var m = forbidden.matcher(src);
+                    assertTrue(!m.find(), "Forbidden Mixin annotation found in " + p.getFileName() + ": " + (m.find(0) ? m.group() : ""));
+                }
+            }
+
+            String guiMixin = Files.readString(mixinDir.resolve("GuiGraphicsMixin.java"));
+            assertTrue(guiMixin.contains("public int drawString(Font font, @Nullable String text, float x, float y, int color, boolean dropShadow)"),
+                    "GuiGraphicsMixin must @Overwrite String float drawString");
+            assertTrue(guiMixin.contains("public int drawString(Font font, FormattedCharSequence text, float x, float y, int color, boolean dropShadow)"),
+                    "GuiGraphicsMixin must @Overwrite FormattedCharSequence float drawString");
+            assertTrue(guiMixin.contains("m_280554_") && guiMixin.contains("public void drawWordWrap(Font font, FormattedText text, int x, int y, int lineWidth, int color)"),
+                    "GuiGraphicsMixin must @Overwrite drawWordWrap with verified 1.20.1 SRG alias m_280554_");
+            assertTrue(guiMixin.contains("m_280444_") && guiMixin.contains("m_280479_"),
+                    "GuiGraphicsMixin must preserve both 10-arg and 14-arg innerBlit Overwrites");
+
+            String fontMixin = Files.readString(mixinDir.resolve("FontMixin.java"));
+            assertTrue(fontMixin.contains("m_253238_") && fontMixin.contains("@Overwrite"),
+                    "FontMixin must @Overwrite renderChar with verified 1.20.1 SRG alias m_253238_");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void testRound2TbbArenaFileChannelMapLoaders() {
+        try {
+            // 1. SpvLoader.readMetadata(Path) via TbbArena.ofConfined() + FileChannel.map
+            java.nio.file.Path spvTmp = Files.createTempFile("jz_test_", ".spv");
+            try {
+                byte[] spvHdr = new byte[20];
+                java.nio.ByteBuffer.wrap(spvHdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .putInt(0x07230203).putInt((1 << 16) | (6 << 8)).putInt(13).putInt(42).putInt(0);
+                Files.write(spvTmp, spvHdr);
+                var meta = net.chiretallyn.vulkan.util.SpvLoader.readMetadata(spvTmp);
+                assertEquals(0x07230203, meta.magic(), "SpvLoader magic via TbbArena");
+                assertEquals(1, meta.versionMajor(), "SpvLoader versionMajor");
+                assertEquals(6, meta.versionMinor(), "SpvLoader versionMinor");
+            } finally {
+                Files.deleteIfExists(spvTmp);
+            }
+
+            // 2. Ktx2Loader.parse(Path) via TbbArena.ofConfined() + FileChannel.map
+            java.nio.file.Path ktxTmp = Files.createTempFile("jz_test_", ".ktx2");
+            try {
+                byte[] ktxHdr = new byte[104]; // 80B header + 1 level (24B)
+                System.arraycopy(net.chiretallyn.vulkan.util.Ktx2Loader.KTX2_IDENTIFIER, 0, ktxHdr, 0, 12);
+                java.nio.ByteBuffer bb = java.nio.ByteBuffer.wrap(ktxHdr).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                bb.putInt(12, 37 /* VK_FORMAT_R8G8B8A8_UNORM */);
+                bb.putInt(16, 1);
+                bb.putInt(20, 64);
+                bb.putInt(24, 64);
+                bb.putInt(28, 0);
+                bb.putInt(32, 0);
+                bb.putInt(36, 1);
+                bb.putInt(40, 1);
+                bb.putLong(80, 104L);
+                bb.putLong(88, 16384L);
+                bb.putLong(96, 16384L);
+                Files.write(ktxTmp, ktxHdr);
+                var hdr = net.chiretallyn.vulkan.util.Ktx2Loader.parse(ktxTmp);
+                assertEquals(64, hdr.pixelWidth(), "Ktx2Loader pixelWidth via TbbArena");
+                assertEquals(64, hdr.pixelHeight(), "Ktx2Loader pixelHeight via TbbArena");
+            } finally {
+                Files.deleteIfExists(ktxTmp);
+            }
+
+            // 3. NvmeDirectStreamer.streamFileToGpuMemory via TbbArena.ofConfined() + FileChannel.map
+            java.nio.file.Path nvmeTmp = Files.createTempFile("jz_test_", ".bin");
+            try (Arena dstArena = TbbArena.ofConfined()) {
+                byte[] payload = "JingZero-TbbArena-NVMe-DMA".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                Files.write(nvmeTmp, payload);
+                MemorySegment dst = dstArena.allocate(payload.length, 16L);
+                var res = net.chiretallyn.vulkan.util.NvmeDirectStreamer.streamFileToGpuMemory(nvmeTmp, dst, 0L, -1L);
+                assertEquals(payload.length, res.bytesStreamed(), "NvmeDirectStreamer bytes streamed");
+                byte[] readBack = dst.toArray(ValueLayout.JAVA_BYTE);
+                assertTrue(java.util.Arrays.equals(payload, readBack), "NvmeDirectStreamer exact payload copy");
+            } finally {
+                Files.deleteIfExists(nvmeTmp);
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 }

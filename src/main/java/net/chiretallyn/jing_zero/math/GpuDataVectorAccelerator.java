@@ -36,6 +36,8 @@ public final class GpuDataVectorAccelerator {
     public static final int INT_LANES = INT_SPECIES.length();
 
     private static final ByteOrder NATIVE_ORDER = ByteOrder.nativeOrder();
+    private static final IntVector V_RAMP;
+    private static final IntVector V_LANE_STEP = IntVector.broadcast(INT_SPECIES, INT_LANES);
     // Precomputed exact 0..255 -> [0.0f, 1.0f] LUT (eliminates per-channel int->float + divide)
     private static final float[] U8_TO_F32 = new float[256];
     // Adaptive TBB parallelization thresholds (updated dynamically by VulkanBatchCallScheduler)
@@ -45,6 +47,9 @@ public final class GpuDataVectorAccelerator {
     private static volatile int tbbInstanceThreshold = 512;
 
     static {
+        int[] ramp = new int[INT_LANES];
+        for (int k = 0; k < INT_LANES; k++) ramp[k] = k;
+        V_RAMP = IntVector.fromArray(INT_SPECIES, ramp, 0);
         for (int i = 0; i < 256; i++) {
             U8_TO_F32[i] = i * (1.0f / 255.0f);
         }
@@ -208,16 +213,12 @@ public final class GpuDataVectorAccelerator {
                                                  int indexCount, int baseVertex) {
         if (indexCount <= 0 || dst == null) return;
         int lanes = INT_LANES;
-        int[] ramp = new int[lanes];
-        for (int k = 0; k < lanes; k++) ramp[k] = k;
-        IntVector vRamp = IntVector.fromArray(INT_SPECIES, ramp, 0);
-        IntVector vStep = IntVector.broadcast(INT_SPECIES, lanes);
-        IntVector vCur = vRamp.add(baseVertex);
+        IntVector vCur = V_RAMP.add(baseVertex);
         int i = 0;
         int bound = indexCount - lanes;
         for (; i <= bound; i += lanes) {
             vCur.intoMemorySegment(dst, dstByteOffset + (long) i * 4L, NATIVE_ORDER);
-            vCur = vCur.add(vStep);
+            vCur = vCur.add(V_LANE_STEP);
         }
         for (; i < indexCount; i++) {
             dst.set(ValueLayout.JAVA_INT_UNALIGNED, dstByteOffset + (long) i * 4L, baseVertex + i);

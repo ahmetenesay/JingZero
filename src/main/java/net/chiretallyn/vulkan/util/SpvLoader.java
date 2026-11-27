@@ -1,5 +1,6 @@
 package net.chiretallyn.vulkan.util;
 
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.vulkan.VkShaderModuleCreateInfo;
 import net.chiretallyn.vulkan.Vulkan;
 import static net.chiretallyn.vulkan.Vulkan.*;
@@ -37,7 +38,7 @@ public final class SpvLoader {
      * Reads and parses metadata from a SPIR-V binary file without allocating heap buffers.
      */
     public static SpvMetadata readMetadata(Path spvPath) throws IOException {
-        try (Arena arena = Arena.ofConfined();
+        try (Arena arena = TbbArena.ofConfined();
              FileChannel channel = FileChannel.open(spvPath, StandardOpenOption.READ)) {
             long size = channel.size();
             if (size < 20) {
@@ -68,7 +69,7 @@ public final class SpvLoader {
      * @return Raw handle of the created VkShaderModule (as MemorySegment)
      */
     public static MemorySegment createShaderModule(MemorySegment device, Path spvPath) throws IOException {
-        try (Arena localArena = Arena.ofConfined();
+        try (Arena localArena = TbbArena.ofConfined();
              FileChannel channel = FileChannel.open(spvPath, StandardOpenOption.READ)) {
             
             long fileSize = channel.size();
@@ -105,7 +106,7 @@ public final class SpvLoader {
             throw new IllegalArgumentException("SPIR-V byte array length must be multiple of 4: " + spvBytes.length);
         }
 
-        try (Arena tempArena = Arena.ofConfined()) {
+        try (Arena tempArena = TbbArena.ofConfined()) {
             MemorySegment spvSegment = tempArena.allocate(spvBytes.length, 4);
             spvSegment.copyFrom(MemorySegment.ofArray(spvBytes));
 

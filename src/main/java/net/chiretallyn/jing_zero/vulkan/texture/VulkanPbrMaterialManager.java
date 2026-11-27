@@ -5,6 +5,7 @@ import net.chiretallyn.jing_zero.annotations.RenderThreadOnly;
 import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
 import net.chiretallyn.jing_zero.core.annotations.ZeroCopy;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
 import net.chiretallyn.ktx.annotations.Bc7Compressed;
 import net.chiretallyn.ktx.annotations.KtxFormat;
 import net.chiretallyn.ktx.annotations.MipMapped;

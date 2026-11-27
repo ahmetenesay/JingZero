@@ -5,6 +5,7 @@ import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
@@ -16,15 +17,25 @@ import java.nio.IntBuffer;
 @Mixin(value = Uniform.class, remap = false)
 public abstract class UniformMixin {
 
-    @Shadow private IntBuffer intValues;
-    @Shadow private FloatBuffer floatValues;
+    @Shadow(aliases = {"f_85588_", "intValues"})
+    private IntBuffer intValues;
+
+    @Shadow(aliases = {"f_85589_", "floatValues"})
+    private FloatBuffer floatValues;
+
+    @Unique
+    private boolean jingZero$closed = false;
 
     /**
      * @author JingZero
-     * @reason Direct TBBMalloc deallocation for Uniform off-heap buffers via @Overwrite
+     * @reason Direct TBBMalloc deallocation for Uniform off-heap buffers via @Overwrite (idempotent against double-close)
      */
     @Overwrite
     public void close() {
+        if (this.jingZero$closed) {
+            return;
+        }
+        this.jingZero$closed = true;
         if (this.intValues != null) {
             JZMemoryEngine.freeDirectByteBuffer(this.intValues);
         }

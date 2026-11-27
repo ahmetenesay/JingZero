@@ -23,16 +23,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = SmithingScreen.class, remap = false)
 public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMenu> {
 
-    @Shadow(aliases = {"f_265977_", "templateIcon"})
+    @Shadow(aliases = {"f_265945_", "templateIcon"})
     private CyclingSlotBackground templateIcon;
 
-    @Shadow(aliases = {"f_265882_", "baseIcon"})
+    @Shadow(aliases = {"f_265973_", "baseIcon"})
     private CyclingSlotBackground baseIcon;
 
-    @Shadow(aliases = {"f_265985_", "additionalIcon"})
+    @Shadow(aliases = {"f_265920_", "additionalIcon"})
     private CyclingSlotBackground additionalIcon;
 
-    @Shadow(aliases = {"f_266070_", "armorStandPreview"})
+    @Shadow(aliases = {"f_266031_", "armorStandPreview"})
     private ArmorStand armorStandPreview;
 
     public SmithingScreenMixin(SmithingMenu menu, Inventory inventory, Component title, ResourceLocation menuResource) {
@@ -77,17 +77,9 @@ public abstract class SmithingScreenMixin extends ItemCombinerScreen<SmithingMen
         }
 
         if (this.armorStandPreview != null) {
-            try {
-                java.lang.reflect.Field angleField = SmithingScreen.class.getDeclaredField("ARMOR_STAND_ANGLE");
-                angleField.setAccessible(true);
-                Object angle = angleField.get(null);
-                for (java.lang.reflect.Method m : InventoryScreen.class.getMethods()) {
-                    if (m.getName().equals("renderEntityInInventory") && m.getParameterCount() == 7) {
-                        m.invoke(null, guiGraphics, this.leftPos + 146, this.topPos + 72, 18, angle, null, this.armorStandPreview);
-                        break;
-                    }
-                }
-            } catch (Throwable ignored) {}
+            InventoryScreen.renderEntityInInventory(
+                    guiGraphics, this.leftPos + 146, this.topPos + 72, 18,
+                    SmithingScreen.ARMOR_STAND_ANGLE, null, this.armorStandPreview);
         }
 
         this.renderErrorIcon(guiGraphics, this.leftPos, this.topPos);

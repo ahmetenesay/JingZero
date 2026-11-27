@@ -1,5 +1,6 @@
 package net.chiretallyn.vulkan.util;
 
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.vulkan.*;
 import static net.chiretallyn.vulkan.Vulkan.*;
 
@@ -49,7 +50,7 @@ public final class NvmeDirectStreamer {
 
         long startNs = System.nanoTime();
 
-        try (Arena fileArena = Arena.ofConfined();
+        try (Arena fileArena = TbbArena.ofConfined();
              FileChannel fileChannel = FileChannel.open(filePath, StandardOpenOption.READ)) {
 
             long fileSize = fileChannel.size();

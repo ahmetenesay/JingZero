@@ -157,7 +157,13 @@ public final class TbbTaskArena implements AutoCloseable {
             try {
                 obs = new TbbObserver(
                         handle,
-                        isWorker -> CpuThreadScheduler.applyRoleToCurrentThread(role),
+                        isWorker -> {
+                            // Only re-pin/re-prioritize TBB worker threads; never hijack an external caller
+                            // (e.g. P-Core RenderThread) onto E-Cores + EcoQoS when it invokes execute()!
+                            if (isWorker) {
+                                CpuThreadScheduler.applyRoleToCurrentThread(role);
+                            }
+                        },
                         isWorker -> {
                             if (isWorker) {
                                 CpuThreadScheduler.resetCurrentThreadToNeutral();
