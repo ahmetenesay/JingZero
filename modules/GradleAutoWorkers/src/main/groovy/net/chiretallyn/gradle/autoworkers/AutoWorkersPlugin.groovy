@@ -68,15 +68,12 @@ class AutoWorkersPlugin implements Plugin<Project> {
         }
         println "[GradleAutoWorkers] =========================================="
 
-        // Gradle reads org.gradle.workers.max at startup from gradle.properties.
-        // Since gradle.properties no longer contains this property, we set it as a system property
-        // at runtime. This allows Gradle to use the detected worker count without modifying files.
-        System.setProperty('org.gradle.workers.max', String.valueOf(workerCount))
-        println "[GradleAutoWorkers] Set org.gradle.workers.max=${workerCount} at runtime"
+        // Reserve 2 cores on >= 8 core machines so Windows DWM, Audio, and OS never lock up during builds/tests!
+        def safeWorkerCount = (workerCount >= 8) ? (workerCount - 2) : Math.max(1, workerCount - 1)
+        System.setProperty('org.gradle.workers.max', String.valueOf(safeWorkerCount))
+        println "[GradleAutoWorkers] Set org.gradle.workers.max=${safeWorkerCount} at runtime (reserved OS/Audio headroom from ${workerCount} physical cores)"
 
-        // Set high process priority so build doesn't slow down when IDE is in background
-        setHighPriority()
-
+        // Keep process at Normal priority (NEVER High priority — High priority starves Windows DWM/Audio and freezes the desktop!)
         // Apply hybrid-aware task distribution
         if (isHybrid && pCores > 0 && eCores > 0) {
             applyHybridTaskDistribution(project, pCores, eCores)
@@ -149,11 +146,10 @@ class AutoWorkersPlugin implements Plugin<Project> {
      * so it runs on P-cores. Test execution is parallelizable and benefits from E-core count.
      */
     private void applyHybridTaskDistribution(Project project, int pCores, int eCores) {
-        // 4. Test Execution → E-cores (Orta CPU, paralel fork — E-core count avantajı)
-        // maxParallelForks: Her test task kendi içinde eCores kadar paralel JVM fork kullanır
-        // This is the ONLY Gradle built-in task that supports a parallelism property
+        // Cap parallel test forks conservatively so native audio/graphics tests never saturate E-cores or freeze OS
+        def safeTestForks = Math.max(1, Math.min(pCores, Math.max(2, eCores / 2 as int)))
         project.tasks.withType(Test).configureEach { task ->
-            task.maxParallelForks = eCores
+            task.maxParallelForks = safeTestForks
         }
 
         // 1. JavaCompile → P-cores (Ağır CPU, AST parse, type checking)

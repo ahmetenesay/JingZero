@@ -42,6 +42,7 @@ public final class TbbThreadingBridge {
     private static ListeningExecutorService guavaIoExecutor;
     private static ListeningExecutorService guavaComputeExecutor;
     private static ListeningExecutorService guavaRenderExecutor;
+    private static ListeningExecutorService guavaAudioExecutor;
     private static ListeningExecutorService guavaLowPowerExecutor;
 
     private TbbThreadingBridge() {}
@@ -53,6 +54,8 @@ public final class TbbThreadingBridge {
         if (initialized) return;
 
         TbbLoader.ensureLoaded();
+        // Disable Windows 11 Process EcoQoS so JVM/Vulkan/Audio/TBB are NEVER trapped on E-cores!
+        CpuThreadScheduler.disableProcessPowerThrottling();
 
         // 0. Initialize JVMTI native TBB agent (if available)
         // TBB automatically detects CPU topology — no manual core count needed.
@@ -65,9 +68,10 @@ public final class TbbThreadingBridge {
             nativeInitialized = false;
         }
 
-        // 1. Establish global thread bounds matching host CPU logical core count
+        // 1. Establish global thread bounds reserving 1 core on >=6 core systems so OS/DWM/Audio never lock up
         int logicalCores = CpuArchitecture.getLogicalCores();
-        globalControl = TbbGlobalControl.setMaxParallelism(logicalCores);
+        int maxParallel = (logicalCores >= 6) ? (logicalCores - 1) : logicalCores;
+        globalControl = TbbGlobalControl.setMaxParallelism(maxParallel);
 
         // 2. Install TaskSchedulerObserver to track thread entry/exit
         try {
@@ -89,6 +93,7 @@ public final class TbbThreadingBridge {
         guavaIoExecutor = MoreExecutors.listeningDecorator(TbbExecutor.IO);
         guavaComputeExecutor = MoreExecutors.listeningDecorator(TbbExecutor.COMPUTE);
         guavaRenderExecutor = MoreExecutors.listeningDecorator(TbbExecutor.RENDER);
+        guavaAudioExecutor = MoreExecutors.listeningDecorator(TbbExecutor.AUDIO);
         guavaLowPowerExecutor = MoreExecutors.listeningDecorator(TbbExecutor.LOW_POWER);
 
         initialized = true;
@@ -96,7 +101,7 @@ public final class TbbThreadingBridge {
         LOGGER.info(
                 "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Arch={} (P={}, E={}, LP-E={}) | " +
                 "L3={}MB (bLLC={}, X3D={}, Tiles={}) | SIMD={} (align={}B, lanes={}, APX={}) | " +
-                "MaxParallelism={} | Arenas: [Render={}, Compute={}, IO={}, BG={}, LowPower={}]",
+                        "MaxParallelism={} | Arenas: [Render={}, Audio={}, Compute={}, IO={}, BG={}, LowPower={}]",
                 CpuArchitecture.getArchitectureType().name(),
                 CpuArchitecture.getPCoreCount(),
                 CpuArchitecture.getECoreCount(),
@@ -109,8 +114,9 @@ public final class TbbThreadingBridge {
                 CpuArchitecture.getPreferredSimdAlignment(),
                 CpuArchitecture.getPreferredVectorLanesFloat(),
                 CpuArchitecture.supportsApx(),
-                logicalCores,
+                maxParallel,
                 TbbTaskArena.RENDER_ARENA.getMaxConcurrency(),
+                TbbTaskArena.AUDIO_ARENA.getMaxConcurrency(),
                 TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency(),
                 TbbTaskArena.IO_ARENA.getMaxConcurrency(),
                 TbbTaskArena.BACKGROUND_ARENA.getMaxConcurrency(),
@@ -167,6 +173,11 @@ public final class TbbThreadingBridge {
         return TbbExecutor.RENDER;
     }
 
+    public static ExecutorService getAudioExecutor() {
+        if (!initialized) init();
+        return TbbExecutor.AUDIO;
+    }
+
     public static ExecutorService getLowPowerExecutor() {
         if (!initialized) init();
         return TbbExecutor.LOW_POWER;
@@ -190,6 +201,11 @@ public final class TbbThreadingBridge {
     public static ListeningExecutorService getGuavaRenderExecutor() {
         if (!initialized) init();
         return guavaRenderExecutor;
+    }
+
+    public static ListeningExecutorService getGuavaAudioExecutor() {
+        if (!initialized) init();
+        return guavaAudioExecutor;
     }
 
     public static ListeningExecutorService getGuavaLowPowerExecutor() {

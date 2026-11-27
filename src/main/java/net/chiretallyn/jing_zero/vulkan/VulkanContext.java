@@ -113,6 +113,10 @@ public final class VulkanContext {
         this.windowHeight = Math.max(1, height);
 
         try {
+            // 0. Promote process out of Windows 11 EcoQoS and pin RenderThread to primary P-Cores (HighQoS)
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.disableProcessPowerThrottling();
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForRender();
+
             // 1. Ensure Vulkan Loader is bound
             VulkanLoader.ensureLoaded();
 

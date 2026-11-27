@@ -77,6 +77,11 @@ public final class GpuDataVectorAccelerator {
         return tbbInstanceThreshold;
     }
 
+    private static MemorySegment shareForSyncParallel(MemorySegment seg) {
+        if (seg == null || seg.equals(MemorySegment.NULL) || !seg.isNative()) return seg;
+        return MemorySegment.ofAddress(seg.address()).reinterpret(seg.byteSize());
+    }
+
     // =========================================================================
     // 1. SIMD + TBB Index Rebasing & Quad Index Generation
     // =========================================================================
@@ -93,9 +98,11 @@ public final class GpuDataVectorAccelerator {
             MemorySegment.copy(src, srcByteOffset, dst, dstByteOffset, (long) indexCount * 4L);
             return;
         }
-        if (indexCount >= tbbIndexThreshold) {
+        if (indexCount >= tbbIndexThreshold && src.isNative() && dst.isNative()) {
+            MemorySegment rSrc = shareForSyncParallel(src);
+            MemorySegment rDst = shareForSyncParallel(dst);
             TbbParallel.parallelForSimdAligned(0, indexCount, (s, e) ->
-                    rebaseIndicesInt32Range(src, srcByteOffset, dst, dstByteOffset, (int) s, (int) e, baseVertex));
+                    rebaseIndicesInt32Range(rSrc, srcByteOffset, rDst, dstByteOffset, (int) s, (int) e, baseVertex));
         } else {
             rebaseIndicesInt32Range(src, srcByteOffset, dst, dstByteOffset, 0, indexCount, baseVertex);
         }
@@ -127,9 +134,11 @@ public final class GpuDataVectorAccelerator {
                                                   MemorySegment dst, long dstByteOffset,
                                                   int indexCount, int baseVertex) {
         if (indexCount <= 0 || src == null || dst == null) return;
-        if (indexCount >= tbbIndexThreshold) {
+        if (indexCount >= tbbIndexThreshold && src.isNative() && dst.isNative()) {
+            MemorySegment rSrc = shareForSyncParallel(src);
+            MemorySegment rDst = shareForSyncParallel(dst);
             TbbParallel.parallelForSimdAligned(0, indexCount, (s, e) ->
-                    rebaseUint16Range(src, srcByteOffset, dst, dstByteOffset, (int) s, (int) e, baseVertex));
+                    rebaseUint16Range(rSrc, srcByteOffset, rDst, dstByteOffset, (int) s, (int) e, baseVertex));
         } else {
             rebaseUint16Range(src, srcByteOffset, dst, dstByteOffset, 0, indexCount, baseVertex);
         }
@@ -168,9 +177,10 @@ public final class GpuDataVectorAccelerator {
                                            int quadCount, int baseVertex) {
         if (quadCount <= 0 || dstIndices == null) return;
         int totalIndices = quadCount * 6;
-        if (totalIndices >= tbbIndexThreshold) {
+        if (totalIndices >= tbbIndexThreshold && dstIndices.isNative()) {
+            MemorySegment rDst = shareForSyncParallel(dstIndices);
             TbbParallel.parallelForSimdAligned(0, quadCount, (s, e) ->
-                    generateQuadIndicesRange(dstIndices, dstByteOffset, (int) s, (int) e, baseVertex));
+                    generateQuadIndicesRange(rDst, dstByteOffset, (int) s, (int) e, baseVertex));
         } else {
             generateQuadIndicesRange(dstIndices, dstByteOffset, 0, quadCount, baseVertex);
         }
@@ -229,12 +239,16 @@ public final class GpuDataVectorAccelerator {
             MemorySegment dstVerts, long dstVertsByteOffset,
             MemorySegment dstLights, long dstLightsByteOffset) {
         if (vertexCount <= 0 || src == null || dstVerts == null) return;
-        if (vertexCount >= tbbVertexThreshold) {
+        boolean lightsShareable = (dstLights == null || dstLights.equals(MemorySegment.NULL) || dstLights.isNative());
+        if (vertexCount >= tbbVertexThreshold && src.isNative() && dstVerts.isNative() && lightsShareable) {
+            MemorySegment rSrc = shareForSyncParallel(src);
+            MemorySegment rDstV = shareForSyncParallel(dstVerts);
+            MemorySegment rDstL = shareForSyncParallel(dstLights);
             TbbParallel.parallelForSimdAligned(0, vertexCount, (s, e) ->
                     unpackBlaze3dVertices36Range(
-                            src, srcBaseOffset, srcStride, (int) s, (int) e,
+                            rSrc, srcBaseOffset, srcStride, (int) s, (int) e,
                             posOffset, colorOffset, uvOffset, uv2Offset,
-                            dstVerts, dstVertsByteOffset, dstLights, dstLightsByteOffset));
+                            rDstV, dstVertsByteOffset, rDstL, dstLightsByteOffset));
         } else {
             unpackBlaze3dVertices36Range(
                     src, srcBaseOffset, srcStride, 0, vertexCount,
@@ -333,9 +347,11 @@ public final class GpuDataVectorAccelerator {
         }
 
         long pixelCount = (long) width * height;
-        if (pixelCount >= tbbPixelThreshold && height >= 8) {
+        if (pixelCount >= tbbPixelThreshold && height >= 8 && srcSeg.isNative() && dstRgba.isNative()) {
+            MemorySegment rSrc = shareForSyncParallel(srcSeg);
+            MemorySegment rDst = shareForSyncParallel(dstRgba);
             TbbParallel.parallelForBlocked(0, height, Math.max(4, height / 16), (rStart, rEnd) ->
-                    convertRowsToRgba8(srcSeg, srcRowStride, skipX, skipY, dstRgba, dstByteOffset,
+                    convertRowsToRgba8(rSrc, srcRowStride, skipX, skipY, rDst, dstByteOffset,
                             width, (int) rStart, (int) rEnd, srcComponents, glFormat));
         } else {
             convertRowsToRgba8(srcSeg, srcRowStride, skipX, skipY, dstRgba, dstByteOffset,
@@ -447,9 +463,10 @@ public final class GpuDataVectorAccelerator {
             float[] transforms12, int[] masks, int[] sbtOffsets, int[] flags, long[] blasAddrs,
             MemorySegment dstMapped, int count) {
         if (count <= 0 || dstMapped == null) return;
-        if (count >= tbbInstanceThreshold) {
+        if (count >= tbbInstanceThreshold && dstMapped.isNative()) {
+            MemorySegment rDst = shareForSyncParallel(dstMapped);
             TbbParallel.parallelForBlocked(0, count, Math.max(64, count / 16), (s, e) ->
-                    packTlasInstancesRange(transforms12, masks, sbtOffsets, flags, blasAddrs, dstMapped, (int) s, (int) e));
+                    packTlasInstancesRange(transforms12, masks, sbtOffsets, flags, blasAddrs, rDst, (int) s, (int) e));
         } else {
             packTlasInstancesRange(transforms12, masks, sbtOffsets, flags, blasAddrs, dstMapped, 0, count);
         }
@@ -503,7 +520,7 @@ public final class GpuDataVectorAccelerator {
             FloatVector vx = FloatVector.fromArray(FLOAT_SPECIES, nx, i);
             FloatVector vy = FloatVector.fromArray(FLOAT_SPECIES, ny, i);
             FloatVector vz = FloatVector.fromArray(FLOAT_SPECIES, nz, i);
-            FloatVector lenSq = vx.mul(vx).fma(vy, vy).fma(vz, vz);
+            FloatVector lenSq = vx.fma(vx, vy.fma(vy, vz.mul(vz)));
             var validMask = lenSq.compare(VectorOperators.GT, vEps);
             FloatVector safeLen = lenSq.blend(vOne, validMask.not()).sqrt();
             FloatVector invLen = vOne.div(safeLen);
@@ -600,10 +617,10 @@ public final class GpuDataVectorAccelerator {
 
         for (int col = 0; col < 4; col++) {
             int bo = bOff + (col << 2);
-            FloatVector r = c0.mul(b[bo])
-                    .fma(c1, FloatVector.broadcast(sp4, b[bo + 1]))
-                    .fma(c2, FloatVector.broadcast(sp4, b[bo + 2]))
-                    .fma(c3, FloatVector.broadcast(sp4, b[bo + 3]));
+            FloatVector r = c0.fma(FloatVector.broadcast(sp4, b[bo]),
+                    c1.fma(FloatVector.broadcast(sp4, b[bo + 1]),
+                            c2.fma(FloatVector.broadcast(sp4, b[bo + 2]),
+                                    c3.mul(b[bo + 3]))));
             r.intoArray(out, outOff + (col << 2));
         }
     }
@@ -722,7 +739,7 @@ public final class GpuDataVectorAccelerator {
                     .max(FloatVector.fromArray(FLOAT_SPECIES, maxY, i).neg());
             FloatVector dz = vZero.max(FloatVector.fromArray(FLOAT_SPECIES, minZ, i))
                     .max(FloatVector.fromArray(FLOAT_SPECIES, maxZ, i).neg());
-            dx.mul(dx).fma(dy, dy).fma(dz, dz).intoArray(outDistSq, i);
+            dx.fma(dx, dy.fma(dy, dz.mul(dz))).intoArray(outDistSq, i);
         }
         for (; i < end; i++) {
             float dx = Math.max(0.0f, Math.max(minX[i], -maxX[i]));

@@ -1,0 +1,561 @@
+package net.chiretallyn.jing_zero.threading;
+
+import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * <h1>CpuThreadScheduler</h1>
+ * Bare-Metal Panama FFM OS Thread Scheduler &amp; Hybrid/Homogeneous/SMT Affinity Engine.
+ * <p>
+ * Eliminates the Windows 11 Hybrid CPU E-Core pileup &amp; system lockup where Windows Thread Director
+ * and EcoQoS dump background/console JVM processes, Graphics/Vulkan, Audio/Miniaudio, and Embree ART
+ * threads onto saturated E-cores while leaving P-cores idle.
+ * <p>
+ * Supports all 6 CPU architectures transparently:
+ * <ul>
+ *   <li><b>Hybrid Non-SMT</b> (e.g., Intel Arrow Lake Core Ultra 5 245K/265K/285K):
+ *       Render &amp; Audio pinned to P-Cores (HighQoS); Compute across P+E (HighQoS); Background/I/O on E-Cores (EcoQoS).</li>
+ *   <li><b>Hybrid SMT</b> (Intel 12th/13th/14th Gen Alder/Raptor Lake):
+ *       Render &amp; Audio pinned strictly to <i>primary physical P-core threads</i> (zero HT sibling contention!);
+ *       Compute across all P+E logical threads; Background/I/O on E-Cores (EcoQoS).</li>
+ *   <li><b>Tri-Hybrid SMT / Non-SMT</b> (Intel Nova Lake / Arrow Lake-H / Meteor Lake):
+ *       Render &amp; Audio on primary P-cores (bLLC tile); Compute on P+E tiles (excluding LP-E stragglers);
+ *       Background on Compute E-cores; I/O &amp; Telemetry on LP-E SoC Island (EcoQoS).</li>
+ *   <li><b>Homogeneous SMT</b> (AMD Ryzen 5000/7000/9000, X3D, Intel 10th/11th Gen):
+ *       On Dual-CCD X3D, Render &amp; Audio on V-Cache CCD primary physical cores, Background/I/O on non-X3D CCD;
+ *       on Single-CCD, Render &amp; Audio on primary physical cores (1 thread/core), Compute on all logical cores,
+ *       Background/I/O on upper cores (BelowNormal).</li>
+ *   <li><b>Homogeneous Non-SMT</b> (Intel 9700K/9600K, ARM homogeneous):
+ *       Render &amp; Audio on primary cores (HighQoS, AboveNormal/Highest), Background/I/O on upper cores (BelowNormal).</li>
+ * </ul>
+ */
+public final class CpuThreadScheduler {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-CpuSched");
+    // Windows kernel32 constants (verified against Windows SDK 10.0.26100.0)
+    private static final int PROCESS_POWER_THROTTLING = 4;
+    private static final int THREAD_POWER_THROTTLING = 3;
+    private static final int POWER_THROTTLING_CURRENT_VERSION = 1;
+    private static final int POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+    private static final int THREAD_PRIORITY_BELOW_NORMAL = -1;
+    private static final int THREAD_PRIORITY_NORMAL = 0;
+    private static final int THREAD_PRIORITY_ABOVE_NORMAL = 1;
+    private static final int THREAD_PRIORITY_HIGHEST = 2;
+    private static final boolean IS_WINDOWS = HardwareMonitor.IS_WINDOWS;
+    private static final boolean IS_LINUX = HardwareMonitor.IS_LINUX;
+    private static final MethodHandle MH_GET_CURRENT_PROCESS;
+    private static final MethodHandle MH_GET_CURRENT_THREAD;
+    private static final MethodHandle MH_SET_PROCESS_INFO;
+    private static final MethodHandle MH_SET_THREAD_INFO;
+    private static final MethodHandle MH_SET_THREAD_SELECTED_CPU_SETS;
+    private static final MethodHandle MH_SET_THREAD_AFFINITY_MASK;
+    private static final MethodHandle MH_SET_THREAD_PRIORITY;
+    private static final MethodHandle MH_GET_CURRENT_PROCESSOR_NUMBER;
+    // Linux libc handles
+    private static final MethodHandle MH_LINUX_SCHED_SETAFFINITY;
+    private static final MethodHandle MH_LINUX_SCHED_GETCPU;
+    // Persistent TBB-allocated native arrays for zero-alloc per-thread CPU Set & QoS structs
+    private static final Arena SCHED_ARENA = TbbArena.ofShared();
+    private static final MemorySegment HIGH_QOS_STATE;
+    private static final MemorySegment ECO_QOS_STATE;
+    private static final MemorySegment CPU_SETS_RENDER;
+    private static final int CPU_SETS_RENDER_LEN;
+    private static final MemorySegment CPU_SETS_AUDIO;
+    private static final int CPU_SETS_AUDIO_LEN;
+    private static final MemorySegment CPU_SETS_COMPUTE;
+    private static final int CPU_SETS_COMPUTE_LEN;
+    private static final MemorySegment CPU_SETS_BACKGROUND;
+    private static final int CPU_SETS_BACKGROUND_LEN;
+    private static final MemorySegment CPU_SETS_IO;
+    private static final int CPU_SETS_IO_LEN;
+    private static final long MASK_RENDER;
+    private static final long MASK_AUDIO;
+    private static final long MASK_COMPUTE;
+    private static final long MASK_BACKGROUND;
+    private static final long MASK_IO;
+    private static final AtomicBoolean PROCESS_QOS_CONFIGURED = new AtomicBoolean(false);
+
+    static {
+        Linker linker = Linker.nativeLinker();
+        Linker.Option critical = Linker.Option.critical(false);
+
+        MethodHandle getProc = null, getThr = null, setProcInfo = null, setThrInfo = null;
+        MethodHandle setCpuSets = null, setAffMask = null, setPrio = null, getCurCpu = null;
+        MethodHandle linuxSetAff = null, linuxGetCpu = null;
+
+        if (IS_WINDOWS) {
+            try {
+                SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
+                getProc = k32.find("GetCurrentProcess").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
+                getThr = k32.find("GetCurrentThread").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
+                setProcInfo = k32.find("SetProcessInformation").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setThrInfo = k32.find("SetThreadInformation").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setCpuSets = k32.find("SetThreadSelectedCpuSets").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setAffMask = k32.find("SetThreadAffinityMask").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
+                setPrio = k32.find("SetThreadPriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                getCurCpu = k32.find("GetCurrentProcessorNumber").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
+            } catch (Throwable t) {
+                LOGGER.debug("[CpuThreadScheduler] Windows kernel32 bind fallback: {}", t.getMessage());
+            }
+        } else if (IS_LINUX) {
+            try {
+                SymbolLookup libc = linker.defaultLookup();
+                linuxSetAff = libc.find("sched_setaffinity").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
+                linuxGetCpu = libc.find("sched_getcpu").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
+            } catch (Throwable t) {
+                LOGGER.debug("[CpuThreadScheduler] Linux libc bind fallback: {}", t.getMessage());
+            }
+        }
+
+        MH_GET_CURRENT_PROCESS = getProc;
+        MH_GET_CURRENT_THREAD = getThr;
+        MH_SET_PROCESS_INFO = setProcInfo;
+        MH_SET_THREAD_INFO = setThrInfo;
+        MH_SET_THREAD_SELECTED_CPU_SETS = setCpuSets;
+        MH_SET_THREAD_AFFINITY_MASK = setAffMask;
+        MH_SET_THREAD_PRIORITY = setPrio;
+        MH_GET_CURRENT_PROCESSOR_NUMBER = getCurCpu;
+        MH_LINUX_SCHED_SETAFFINITY = linuxSetAff;
+        MH_LINUX_SCHED_GETCPU = linuxGetCpu;
+
+        // Pre-build PowerThrottling structs (12 bytes each: DWORD Version, DWORD ControlMask, DWORD StateMask)
+        HIGH_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, 0); // StateMask = 0 => Disable EcoQoS (HighQoS -> P-Cores!)
+
+        ECO_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, POWER_THROTTLING_EXECUTION_SPEED); // StateMask = 1 => EcoQoS (E/LP-E!)
+
+        // Compute architecture-tuned affinity masks & Windows CPU Set arrays across ALL 6 CPU types!
+        CpuArchitecture.Type arch = CpuArchitecture.getArchitectureType();
+        boolean dualVcache = CpuArchitecture.isDualCcdX3d() || CpuArchitecture.isAsymmetricBllc();
+
+        MASK_RENDER = resolveMaskForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
+        MASK_AUDIO = resolveMaskForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
+        MASK_COMPUTE = resolveMaskForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
+        MASK_BACKGROUND = resolveMaskForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
+        MASK_IO = resolveMaskForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
+
+        int[] renderSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
+        int[] audioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
+        int[] computeSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
+        int[] bgSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
+        int[] ioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
+
+        CPU_SETS_RENDER = copyIntArrayToNative(renderSets);
+        CPU_SETS_RENDER_LEN = renderSets.length;
+        CPU_SETS_AUDIO = copyIntArrayToNative(audioSets);
+        CPU_SETS_AUDIO_LEN = audioSets.length;
+        CPU_SETS_COMPUTE = copyIntArrayToNative(computeSets);
+        CPU_SETS_COMPUTE_LEN = computeSets.length;
+        CPU_SETS_BACKGROUND = copyIntArrayToNative(bgSets);
+        CPU_SETS_BACKGROUND_LEN = bgSets.length;
+        CPU_SETS_IO = copyIntArrayToNative(ioSets);
+        CPU_SETS_IO_LEN = ioSets.length;
+    }
+
+    private CpuThreadScheduler() {
+    }
+
+    private static MemorySegment copyIntArrayToNative(int[] arr) {
+        if (arr == null || arr.length == 0) return MemorySegment.NULL;
+        MemorySegment seg = SCHED_ARENA.allocate((long) arr.length * 4L, 16L);
+        MemorySegment.copy(arr, 0, seg, ValueLayout.JAVA_INT, 0L, arr.length);
+        return seg;
+    }
+
+    private static long resolveMaskForRole(CpuArchitecture.Type arch, boolean dualVcache, ThreadRole role) {
+        long pPrim = CpuArchitecture.getPCorePrimaryMask();
+        long pAll = CpuArchitecture.getPCoreAffinityMask();
+        long eAll = CpuArchitecture.getECoreAffinityMask();
+        long lpeAll = CpuArchitecture.getLpeCoreAffinityMask();
+        long compute = CpuArchitecture.getComputeTileAffinityMask();
+        long all = CpuArchitecture.getAllCoresAffinityMask();
+
+        return switch (role) {
+            case RENDER_GRAPHICS, AUDIO_REALTIME -> {
+                if (dualVcache && CpuArchitecture.getBllcPrimaryMask() != 0L) {
+                    yield CpuArchitecture.getBllcPrimaryMask();
+                }
+                if (arch.isHybrid()) {
+                    // Hybrid SMT -> primary physical P-cores (zero HT contention); Hybrid Non-SMT -> all P-cores
+                    yield (pPrim != 0L) ? pPrim : pAll;
+                }
+                if (arch.hasSmt()) {
+                    // Homogeneous SMT -> primary physical cores (1 thread per physical core)
+                    yield (pPrim != 0L) ? pPrim : all;
+                }
+                // Homogeneous Non-SMT -> all physical cores
+                yield all;
+            }
+            case COMPUTE_PARALLEL -> {
+                // Tri-Hybrid: exclude LP-E island stragglers; all others: full compute tile
+                yield (compute != 0L) ? compute : all;
+            }
+            case BACKGROUND_WORKER -> {
+                if (arch.isHybrid() && eAll != 0L) {
+                    yield eAll;
+                }
+                if (dualVcache && CpuArchitecture.getNonBllcAffinityMask() != 0L) {
+                    yield CpuArchitecture.getNonBllcAffinityMask();
+                }
+                yield upperHalfMask(all);
+            }
+            case IO_LOW_POWER -> {
+                if (arch.isTriHybrid() && lpeAll != 0L) {
+                    yield lpeAll;
+                }
+                if (arch.isHybrid() && eAll != 0L) {
+                    yield eAll;
+                }
+                if (dualVcache && CpuArchitecture.getNonBllcAffinityMask() != 0L) {
+                    yield CpuArchitecture.getNonBllcAffinityMask();
+                }
+                yield upperHalfMask(all);
+            }
+        };
+    }
+
+    private static int[] resolveCpuSetsForRole(CpuArchitecture.Type arch, boolean dualVcache, ThreadRole role) {
+        int[] pPrim = CpuArchitecture.getPCorePrimaryCpuSetIds();
+        int[] pAll = CpuArchitecture.getPCoreCpuSetIds();
+        int[] eAll = CpuArchitecture.getECoreCpuSetIds();
+        int[] lpeAll = CpuArchitecture.getLpeCoreCpuSetIds();
+        int[] compute = CpuArchitecture.getComputeTileCpuSetIds();
+        int[] all = CpuArchitecture.getAllCpuSetIds();
+
+        return switch (role) {
+            case RENDER_GRAPHICS, AUDIO_REALTIME -> {
+                if (dualVcache && CpuArchitecture.getBllcPrimaryCpuSetIds().length > 0) {
+                    yield CpuArchitecture.getBllcPrimaryCpuSetIds();
+                }
+                if (arch.isHybrid()) {
+                    yield (pPrim.length > 0) ? pPrim : pAll;
+                }
+                if (arch.hasSmt()) {
+                    yield (pPrim.length > 0) ? pPrim : all;
+                }
+                yield all;
+            }
+            case COMPUTE_PARALLEL -> (compute.length > 0) ? compute : all;
+            case BACKGROUND_WORKER -> {
+                if (arch.isHybrid() && eAll.length > 0) yield eAll;
+                if (dualVcache && CpuArchitecture.getNonBllcCpuSetIds().length > 0) {
+                    yield CpuArchitecture.getNonBllcCpuSetIds();
+                }
+                yield upperHalfArray(all);
+            }
+            case IO_LOW_POWER -> {
+                if (arch.isTriHybrid() && lpeAll.length > 0) yield lpeAll;
+                if (arch.isHybrid() && eAll.length > 0) yield eAll;
+                if (dualVcache && CpuArchitecture.getNonBllcCpuSetIds().length > 0) {
+                    yield CpuArchitecture.getNonBllcCpuSetIds();
+                }
+                yield upperHalfArray(all);
+            }
+        };
+    }
+
+    private static long upperHalfMask(long mask) {
+        int bits = Long.bitCount(mask);
+        if (bits <= 2) return mask;
+        int skip = bits / 2;
+        long out = 0L;
+        int seen = 0;
+        long tmp = mask;
+        while (tmp != 0L) {
+            long bit = Long.lowestOneBit(tmp);
+            if (seen >= skip) out |= bit;
+            seen++;
+            tmp ^= bit;
+        }
+        return (out != 0L) ? out : mask;
+    }
+
+    private static int[] upperHalfArray(int[] arr) {
+        if (arr == null || arr.length <= 2) return (arr != null) ? arr : new int[0];
+        int start = arr.length / 2;
+        int[] out = new int[arr.length - start];
+        System.arraycopy(arr, start, out, 0, out.length);
+        return out;
+    }
+
+    /**
+     * Disables Windows 11 Process-Level Power Throttling (EcoQoS) so the JVM process is NEVER
+     * automatically downgraded onto E-cores when running in console, Gradle, or unfocused window mode.
+     * Safe &amp; idempotent on all platforms.
+     */
+    public static boolean disableProcessPowerThrottling() {
+        if (!IS_WINDOWS || MH_GET_CURRENT_PROCESS == null || MH_SET_PROCESS_INFO == null) {
+            return false;
+        }
+        try {
+            long hProc = (long) MH_GET_CURRENT_PROCESS.invokeExact();
+            int ok = (int) MH_SET_PROCESS_INFO.invokeExact(
+                    hProc, PROCESS_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
+            if (PROCESS_QOS_CONFIGURED.compareAndSet(false, true)) {
+                LOGGER.info("[CpuThreadScheduler] Process-level Windows EcoQoS disabled (result={}, Arch={}, P-Mask=0x{}, E-Mask=0x{}).",
+                        ok, CpuArchitecture.getArchitectureType().name(),
+                        Long.toHexString(MASK_RENDER), Long.toHexString(MASK_BACKGROUND));
+            }
+            return ok != 0;
+        } catch (Throwable t) {
+            LOGGER.debug("[CpuThreadScheduler] SetProcessInformation fallback: {}", t.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Applies full hardware QoS, CPU Set preference (soft affinity), and OS thread priority
+     * for {@code role} to the calling OS thread (works for both Java threads and native TBB worker threads!).
+     */
+    public static boolean applyRoleToCurrentThread(ThreadRole role) {
+        if (role == null) return false;
+        disableProcessPowerThrottling();
+
+        if (IS_WINDOWS) {
+            return applyRoleWindows(role, false);
+        }
+        if (IS_LINUX) {
+            return applyRoleLinux(role);
+        }
+        return false;
+    }
+
+    /**
+     * Applies strict hardware core mask + QoS to the calling OS thread (used for real-time audio/render
+     * or hardware verification where immediate core-type residency must be guaranteed).
+     */
+    public static boolean applyRoleStrictToCurrentThread(ThreadRole role) {
+        if (role == null) return false;
+        disableProcessPowerThrottling();
+
+        if (IS_WINDOWS) {
+            return applyRoleWindows(role, true);
+        }
+        if (IS_LINUX) {
+            return applyRoleLinux(role);
+        }
+        return false;
+    }
+
+    private static boolean applyRoleWindows(ThreadRole role, boolean strictAffinity) {
+        if (MH_GET_CURRENT_THREAD == null) return false;
+        try {
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            boolean anyApplied = false;
+
+            // 1. Thread Power Throttling (HighQoS for Render/Audio/Compute, EcoQoS for Background/IO)
+            if (MH_SET_THREAD_INFO != null) {
+                boolean eco = (role == ThreadRole.BACKGROUND_WORKER || role == ThreadRole.IO_LOW_POWER);
+                long qosAddr = eco ? ECO_QOS_STATE.address() : HIGH_QOS_STATE.address();
+                int ok = (int) MH_SET_THREAD_INFO.invokeExact(hThread, THREAD_POWER_THROTTLING, qosAddr, 12);
+                anyApplied |= (ok != 0);
+            }
+
+            // 2. CPU Set preference (Windows 10/11 Thread Director soft pinning, supports >64 cores)
+            MemorySegment setsSeg = getCpuSetSegment(role);
+            int setsLen = getCpuSetLength(role);
+            if (!strictAffinity && MH_SET_THREAD_SELECTED_CPU_SETS != null
+                    && setsSeg != null && !setsSeg.equals(MemorySegment.NULL) && setsLen > 0) {
+                int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, setsSeg.address(), setsLen);
+                anyApplied |= (ok != 0);
+            } else if (MH_SET_THREAD_AFFINITY_MASK != null) {
+                long mask = getAffinityMaskForRole(role);
+                if (mask != 0L) {
+                    long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, mask);
+                    anyApplied |= (prev != 0L);
+                }
+            }
+
+            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) so
+            //    audio/Embree ART can use idle P-cores via soft CPU Sets and spill freely to E-cores
+            //    under GPU-feed pressure without EVER preempting Render/Vulkan or starving Windows DWM!
+            if (MH_SET_THREAD_PRIORITY != null) {
+                int prio = switch (role) {
+                    case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
+                    case AUDIO_REALTIME, COMPUTE_PARALLEL -> THREAD_PRIORITY_NORMAL;
+                    case BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
+                };
+                int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);
+                anyApplied |= (ok != 0);
+            }
+            return anyApplied;
+        } catch (Throwable t) {
+            LOGGER.debug("[CpuThreadScheduler] applyRoleWindows({}) failed: {}", role, t.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean applyRoleLinux(ThreadRole role) {
+        if (MH_LINUX_SCHED_SETAFFINITY == null) return false;
+        long mask = getAffinityMaskForRole(role);
+        if (mask == 0L) return false;
+        try (Arena local = TbbArena.ofConfined()) {
+            MemorySegment cpuSet = local.allocate(128L, 8L);
+            cpuSet.set(ValueLayout.JAVA_LONG, 0L, mask);
+            int rc = (int) MH_LINUX_SCHED_SETAFFINITY.invokeExact(0, 128L, cpuSet.address());
+            return rc == 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Restores the calling OS thread to neutral HighQoS / unrestricted CPU sets / Normal priority.
+     * Called on TBB arena exit so worker threads migrating across arenas NEVER carry stale E-core EcoQoS
+     * into P-core Render or Audio arenas!
+     */
+    public static void resetCurrentThreadToNeutral() {
+        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null) return;
+        try {
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            if (MH_SET_THREAD_INFO != null) {
+                int ignored = (int) MH_SET_THREAD_INFO.invokeExact(
+                        hThread, THREAD_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
+            }
+            if (MH_SET_THREAD_SELECTED_CPU_SETS != null) {
+                int ignored = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, 0L, 0);
+            }
+            if (MH_SET_THREAD_AFFINITY_MASK != null && CpuArchitecture.getAllCoresAffinityMask() != 0L) {
+                long ignored = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(
+                        hThread, CpuArchitecture.getAllCoresAffinityMask());
+            }
+            if (MH_SET_THREAD_PRIORITY != null) {
+                int ignored = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, THREAD_PRIORITY_NORMAL);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean pinCurrentThreadForRender() {
+        return applyRoleToCurrentThread(ThreadRole.RENDER_GRAPHICS);
+    }
+
+    public static boolean pinCurrentThreadForAudio() {
+        return applyRoleToCurrentThread(ThreadRole.AUDIO_REALTIME);
+    }
+
+    public static boolean pinCurrentThreadForCompute() {
+        return applyRoleToCurrentThread(ThreadRole.COMPUTE_PARALLEL);
+    }
+
+    public static boolean pinCurrentThreadForBackground() {
+        return applyRoleToCurrentThread(ThreadRole.BACKGROUND_WORKER);
+    }
+
+    public static boolean pinCurrentThreadForIo() {
+        return applyRoleToCurrentThread(ThreadRole.IO_LOW_POWER);
+    }
+
+    /**
+     * Returns the current OS logical processor ID executing this thread via bare-metal
+     * {@code kernel32!GetCurrentProcessorNumber} (Windows) or {@code sched_getcpu} (Linux),
+     * or {@code -1} if unavailable.
+     */
+    public static int getCurrentProcessorNumber() {
+        try {
+            if (IS_WINDOWS && MH_GET_CURRENT_PROCESSOR_NUMBER != null) {
+                return (int) MH_GET_CURRENT_PROCESSOR_NUMBER.invokeExact();
+            }
+            if (IS_LINUX && MH_LINUX_SCHED_GETCPU != null) {
+                return (int) MH_LINUX_SCHED_GETCPU.invokeExact();
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
+    }
+
+    public static long getAffinityMaskForRole(ThreadRole role) {
+        return switch (role) {
+            case RENDER_GRAPHICS -> MASK_RENDER;
+            case AUDIO_REALTIME -> MASK_AUDIO;
+            case COMPUTE_PARALLEL -> MASK_COMPUTE;
+            case BACKGROUND_WORKER -> MASK_BACKGROUND;
+            case IO_LOW_POWER -> MASK_IO;
+        };
+    }
+
+    public static int getCpuSetCountForRole(ThreadRole role) {
+        return getCpuSetLength(role);
+    }
+
+    private static MemorySegment getCpuSetSegment(ThreadRole role) {
+        return switch (role) {
+            case RENDER_GRAPHICS -> CPU_SETS_RENDER;
+            case AUDIO_REALTIME -> CPU_SETS_AUDIO;
+            case COMPUTE_PARALLEL -> CPU_SETS_COMPUTE;
+            case BACKGROUND_WORKER -> CPU_SETS_BACKGROUND;
+            case IO_LOW_POWER -> CPU_SETS_IO;
+        };
+    }
+
+    private static int getCpuSetLength(ThreadRole role) {
+        return switch (role) {
+            case RENDER_GRAPHICS -> CPU_SETS_RENDER_LEN;
+            case AUDIO_REALTIME -> CPU_SETS_AUDIO_LEN;
+            case COMPUTE_PARALLEL -> CPU_SETS_COMPUTE_LEN;
+            case BACKGROUND_WORKER -> CPU_SETS_BACKGROUND_LEN;
+            case IO_LOW_POWER -> CPU_SETS_IO_LEN;
+        };
+    }
+
+    public enum ThreadRole {
+        /**
+         * Main RenderThread, Vulkan submission, Skia UI, TBB RENDER_ARENA: P-Core primary physical cores, HighQoS.
+         */
+        RENDER_GRAPHICS,
+        /**
+         * Miniaudio WASAPI/mixer, Embree 4 CPU ART, TBB AUDIO_ARENA: P-Core primary physical cores, HighQoS, Highest prio.
+         */
+        AUDIO_REALTIME,
+        /**
+         * Chunk meshing, worldgen, SIMD/Vector API, TBB COMPUTE_ARENA: P+E Compute tiles (no LP-E), HighQoS, Normal prio.
+         */
+        COMPUTE_PARALLEL,
+        /**
+         * Async background prep, TBB BACKGROUND_ARENA: E-Cores / non-X3D CCD / upper cores, EcoQoS, BelowNormal prio.
+         */
+        BACKGROUND_WORKER,
+        /**
+         * Disk/SQLite WAL/Telemetry, TBB IO_ARENA &amp; LOW_POWER_ISLAND_ARENA: LP-E Island or E-Cores, EcoQoS, BelowNormal.
+         */
+        IO_LOW_POWER
+    }
+}

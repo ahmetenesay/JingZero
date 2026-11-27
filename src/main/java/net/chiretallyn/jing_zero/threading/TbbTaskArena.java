@@ -125,8 +125,9 @@ public final class TbbTaskArena implements AutoCloseable {
         }
     }
 
-    // Pre-configured hardware-aware system arenas (including Intel Nova Lake 3rd Core Type LP-E Island + bLLC isolation)
+    // Pre-configured hardware-aware system arenas (with OS-level Windows/Linux CPU Set + QoS observers!)
     public static final TbbTaskArena RENDER_ARENA = createRenderArena();
+    public static final TbbTaskArena AUDIO_ARENA = createAudioArena();
     public static final TbbTaskArena COMPUTE_ARENA = createComputeArena();
     public static final TbbTaskArena IO_ARENA = createIoArena();
     public static final TbbTaskArena BACKGROUND_ARENA = createBackgroundArena();
@@ -134,14 +135,55 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private final MemorySegment handle;
     private final int maxConcurrency;
+    private final CpuThreadScheduler.ThreadRole assignedRole;
+    @SuppressWarnings("unused") // Strongly retained so GC never unregisters arena worker QoS/CPU-set observer
+    private final TbbObserver roleObserver;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Cleaner.Cleanable cleanable;
 
     private TbbTaskArena(MemorySegment handle, int maxConcurrency) {
+        this(handle, maxConcurrency, null);
+    }
+
+    private TbbTaskArena(MemorySegment handle, int maxConcurrency, CpuThreadScheduler.ThreadRole role) {
         this.handle = handle;
         this.maxConcurrency = maxConcurrency;
+        this.assignedRole = role;
         long addr = (handle != null && !handle.equals(MemorySegment.NULL)) ? handle.address() : 0L;
         this.cleanable = (addr != 0L) ? VulkanVramCleaner.getCleaner().register(this, new ArenaCleanupAction(addr)) : null;
+
+        TbbObserver obs = null;
+        if (role != null && addr != 0L && TbbLoader.isLoaded()) {
+            try {
+                obs = new TbbObserver(
+                        handle,
+                        isWorker -> CpuThreadScheduler.applyRoleToCurrentThread(role),
+                        isWorker -> {
+                            if (isWorker) {
+                                CpuThreadScheduler.resetCurrentThreadToNeutral();
+                            }
+                        }
+                );
+                obs.observe(true);
+            } catch (Throwable t) {
+                LOGGER.log(Level.FINE, "[TbbTaskArena] Arena role observer fallback for " + role, t);
+            }
+        }
+        this.roleObserver = obs;
+    }
+
+    /**
+     * Creates an advanced hardware-configured Task Arena.
+     *
+     * @param numaId NUMA node index (-1 for automatic)
+     * @param maxConcurrency max concurrency (-1 for default)
+     * @param coreType core type ID from {@link CpuArchitecture#getPCoreTypeId()} or {@link CpuArchitecture#getECoreTypeId()} (-1 for any)
+     * @param maxThreadsPerCore 1 for non-SMT (or Arrow Lake Lion Cove/Skymont), 2 for SMT (-1 for default)
+     * @param reservedSlots master thread reservation slots
+     * @param priority 0 = normal, 1 = low, 2 = high
+     */
+    public static TbbTaskArena createEx(int numaId, int maxConcurrency, int coreType, int maxThreadsPerCore, int reservedSlots, int priority) {
+        return createExWithRole(numaId, maxConcurrency, coreType, maxThreadsPerCore, reservedSlots, priority, null);
     }
 
     public static TbbTaskArena create() {
@@ -166,19 +208,12 @@ public final class TbbTaskArena implements AutoCloseable {
         }
     }
 
-    /**
-     * Creates an advanced hardware-configured Task Arena.
-     *
-     * @param numaId NUMA node index (-1 for automatic)
-     * @param maxConcurrency max concurrency (-1 for default)
-     * @param coreType core type ID from {@link CpuArchitecture#getPCoreTypeId()} or {@link CpuArchitecture#getECoreTypeId()} (-1 for any)
-     * @param maxThreadsPerCore 1 for non-SMT (or Arrow Lake Lion Cove/Skymont), 2 for SMT (-1 for default)
-     * @param reservedSlots master thread reservation slots
-     * @param priority 0 = normal, 1 = low, 2 = high
-     */
-    public static TbbTaskArena createEx(int numaId, int maxConcurrency, int coreType, int maxThreadsPerCore, int reservedSlots, int priority) {
+    public static TbbTaskArena createExWithRole(int numaId, int maxConcurrency, int coreType, int maxThreadsPerCore,
+                                                int reservedSlots, int priority, CpuThreadScheduler.ThreadRole role) {
+        CpuThreadScheduler.disableProcessPowerThrottling();
         if (!TbbLoader.isLoaded()) {
-            return new TbbTaskArena(MemorySegment.NULL, maxConcurrency > 0 ? maxConcurrency : Runtime.getRuntime().availableProcessors());
+            return new TbbTaskArena(MemorySegment.NULL,
+                    maxConcurrency > 0 ? maxConcurrency : Runtime.getRuntime().availableProcessors(), role);
         }
         try {
             MemorySegment h = TBBNative.tbb_task_arena_create_ex(numaId, maxConcurrency, coreType, maxThreadsPerCore, reservedSlots, priority);
@@ -187,7 +222,7 @@ public final class TbbTaskArena implements AutoCloseable {
             }
             TBBNative.tbb_task_arena_initialize(h);
             int concurrency = TBBNative.tbb_task_arena_max_concurrency(h);
-            return new TbbTaskArena(h, concurrency);
+            return new TbbTaskArena(h, concurrency, role);
         } catch (Throwable t) {
             LOGGER.log(Level.WARNING, "[TbbTaskArena] Failed creating arena with constraints", t);
             return create(maxConcurrency);
@@ -195,55 +230,73 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     private static TbbTaskArena createRenderArena() {
-        CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int pCore = CpuArchitecture.getPCoreTypeId();
-        int threadsPerCore = type.hasSmt() ? 2 : 1;
-        // On Nova Lake bLLC (144MB / 288MB dual-tile) and AMD Dual-CCD X3D, constrain Render Arena
-        // to a single compute tile's P-cores (<= 8) to eliminate cross-tile fabric misses!
+        // STRICTLY 1 thread per physical P-core (eliminates SMT/HT sibling contention on Hybrid SMT & Homogeneous SMT!)
+        int threadsPerCore = 1;
         int concurrency = CpuArchitecture.getOptimalRenderTileConcurrency();
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
 
-        // Priority 2 = High for game loop, TLAS build & HWRT render pacing
-        return createEx(numaPin, concurrency, pCore >= 0 ? pCore : -1, threadsPerCore, 1, 2);
+        // Priority 2 = High, P-Core primary physical threads + HighQoS OS observer (NEVER E-cores!)
+        return createExWithRole(numaPin, concurrency, pCore >= 0 ? pCore : -1, threadsPerCore, 1, 2,
+                CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS);
+    }
+
+    /**
+     * Dedicated real-time Audio &amp; Embree 4 CPU Acoustic Ray Tracing Arena.
+     * Pinned strictly to primary physical P-Cores with HighQoS + {@code THREAD_PRIORITY_HIGHEST}
+     * so audio mixing and acoustic ray tracing NEVER pile onto saturated E-cores or starve!
+     */
+    private static TbbTaskArena createAudioArena() {
+        int pCore = CpuArchitecture.getPCoreTypeId();
+        int pCount = Math.max(2, CpuArchitecture.getPCoreCount());
+        int concurrency = Math.max(2, Math.min(4, pCount));
+        int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
+                ? 0 : -1;
+
+        // Priority 0 = Normal (strictly below RENDER_ARENA's High=2 so audio/Embree never preempts GPU feeding
+        // on P-cores, and spills cleanly to E-cores via soft SetThreadSelectedCpuSets when P-cores are saturated)
+        return createExWithRole(numaPin, concurrency, pCore >= 0 ? pCore : -1, 1, 0, 0,
+                CpuThreadScheduler.ThreadRole.AUDIO_REALTIME);
     }
 
     private static TbbTaskArena createComputeArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int threadsPerCore = type.hasSmt() ? 2 : 1;
-        // On 3-tier Nova Lake (Coyote Cove P + Arctic Wolf E + LP-E SoC Island), exclude LP-E island cores
-        // from heavy AVX10.2 / meshing / Embree compute barriers to prevent straggler tail-latency.
-        int concurrency = CpuArchitecture.getOptimalComputeTileConcurrency();
+        // Reserve 1 core on >= 8 logical core systems so 100% compute bursts never freeze OS/DWM/Audio!
+        int baseCompute = CpuArchitecture.getOptimalComputeTileConcurrency();
+        int concurrency = (baseCompute >= 8) ? (baseCompute - 1) : baseCompute;
 
-        // Priority 0 = Normal, spans P + E compute-tile cores
-        return createEx(-1, concurrency, -1, threadsPerCore, 0, 0);
+        // Priority 0 = Normal, spans P + E compute-tile cores with HighQoS (never throttled to E-cores only!)
+        return createExWithRole(-1, concurrency, -1, threadsPerCore, 0, 0,
+                CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL);
     }
 
     private static TbbTaskArena createIoArena() {
-        // Offload disk/network I/O onto Nova Lake's LP-E SoC Island (if present) to keep 144MB bLLC cache lines warm
         int preferredCore = CpuArchitecture.hasLpeIsland()
                 ? CpuArchitecture.getLpeCoreTypeId()
                 : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.hasLpeIsland()
                 ? Math.max(2, Math.min(4, CpuArchitecture.getLpeCoreCount()))
                 : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
-        return createEx(-1, concurrency, preferredCore >= 0 ? preferredCore : -1, 1, 0, 0);
+        return createExWithRole(-1, concurrency, preferredCore >= 0 ? preferredCore : -1, 1, 0, 0,
+                CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
     }
 
     private static TbbTaskArena createBackgroundArena() {
         int eCore = CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.getECoreCount() > 0
-                ? Math.max(2, CpuArchitecture.getECoreCount())
+                ? Math.max(2, Math.min(6, CpuArchitecture.getECoreCount()))
                 : Math.max(2, CpuArchitecture.getLogicalCores() / 2);
 
-        // Priority 1 = Low, preferentially scheduled onto Compute-Tile E-Cores (Arctic Wolf / Skymont)
-        return createEx(-1, concurrency, eCore >= 0 ? eCore : -1, 1, 0, 1);
+        // Priority 1 = Low, scheduled strictly onto Compute-Tile E-Cores / non-X3D CCD with EcoQoS
+        return createExWithRole(-1, concurrency, eCore >= 0 ? eCore : -1, 1, 0, 1,
+                CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER);
     }
 
     /**
      * Dedicated 3rd-Core-Type Arena targeting Intel Nova Lake / Arrow Lake-H / Meteor Lake
-     * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (typically 4 Arctic Wolf LP-E cores on the SoC die).
-     * Isolates telemetry, audio streaming, file watchers, and housekeeping so compute tiles &amp; bLLC stay unpolluted.
+     * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (or E-Cores on 2-tier Hybrid).
      */
     private static TbbTaskArena createLowPowerIslandArena() {
         int lpeCore = CpuArchitecture.hasLpeIsland()
@@ -252,7 +305,12 @@ public final class TbbTaskArena implements AutoCloseable {
         int concurrency = CpuArchitecture.getLpeCoreCount() > 0
                 ? Math.max(1, CpuArchitecture.getLpeCoreCount())
                 : Math.max(1, Math.min(4, CpuArchitecture.getLogicalCores() / 4));
-        return createEx(-1, concurrency, lpeCore >= 0 ? lpeCore : -1, 1, 0, 1);
+        return createExWithRole(-1, concurrency, lpeCore >= 0 ? lpeCore : -1, 1, 0, 1,
+                CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
+    }
+
+    public CpuThreadScheduler.ThreadRole getAssignedRole() {
+        return assignedRole;
     }
 
     public MemorySegment handle() {

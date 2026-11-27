@@ -132,6 +132,9 @@ public final class MiniaudioAudioEngine {
     private boolean initializeInternal(@Nullable String requestedDeviceName, boolean forceNoDevice) {
         nativeLock.writeLock().lock();
         try {
+            // Promote process out of Windows 11 EcoQoS and pin audio init thread to P-Cores
+            // so WASAPI/Miniaudio mixer threads never get stranded on saturated E-cores!
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.disableProcessPowerThrottling();
             shutdownLocked();
 
             if (!MiniaudioLoader.isAvailable()) {

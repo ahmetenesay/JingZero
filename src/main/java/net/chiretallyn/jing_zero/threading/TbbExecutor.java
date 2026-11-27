@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class TbbExecutor extends AbstractExecutorService {
 
     public static final TbbExecutor RENDER = new TbbExecutor(TbbTaskArena.RENDER_ARENA, "Tbb-Render");
+    public static final TbbExecutor AUDIO = new TbbExecutor(TbbTaskArena.AUDIO_ARENA, "Tbb-Audio");
     public static final TbbExecutor COMPUTE = new TbbExecutor(TbbTaskArena.COMPUTE_ARENA, "Tbb-Compute");
     public static final TbbExecutor IO = new TbbExecutor(TbbTaskArena.IO_ARENA, "Tbb-IO");
     public static final TbbExecutor BACKGROUND = new TbbExecutor(TbbTaskArena.BACKGROUND_ARENA, "Tbb-Background");

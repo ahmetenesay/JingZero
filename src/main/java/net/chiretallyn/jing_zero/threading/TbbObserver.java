@@ -31,6 +31,15 @@ public final class TbbObserver implements AutoCloseable {
     private final Cleaner.Cleanable cleanable;
 
     public TbbObserver(Consumer<Boolean> onEntry, Consumer<Boolean> onExit) {
+        this(MemorySegment.NULL, onEntry, onExit);
+    }
+
+    /**
+     * Creates a TBB Task Scheduler Observer bound either globally ({@code MemorySegment.NULL})
+     * or specifically to {@code arenaHandle} so every native worker thread entering/exiting
+     * that arena applies hardware CPU Set / QoS affinity.
+     */
+    public TbbObserver(MemorySegment arenaHandle, Consumer<Boolean> onEntry, Consumer<Boolean> onExit) {
         TbbLoader.ensureLoaded();
         if (!TbbLoader.isLoaded()) {
             this.observerHandle = MemorySegment.NULL;
@@ -70,9 +79,10 @@ public final class TbbObserver implements AutoCloseable {
         this.entryStubRef = entryStub;
         this.exitStubRef = exitStub;
 
+        MemorySegment targetArena = (arenaHandle != null) ? arenaHandle : MemorySegment.NULL;
         MemorySegment h = MemorySegment.NULL;
         try {
-            h = TBBNative.tbb_observer_create(MemorySegment.NULL, entryStub, exitStub, MemorySegment.NULL);
+            h = TBBNative.tbb_observer_create(targetArena, entryStub, exitStub, MemorySegment.NULL);
         } catch (Throwable t) {
             LOGGER.log(Level.WARNING, "[TbbObserver] Failed creating scheduler observer", t);
         }

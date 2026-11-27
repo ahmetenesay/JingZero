@@ -388,6 +388,11 @@ public class HardwareMonitor {
     }
 
     private static void pollLoop() {
+        // Keep background telemetry polling isolated on E-Cores / LP-E SoC Island (EcoQoS)
+        try {
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForIo();
+        } catch (Throwable ignored) {
+        }
         com.sun.management.OperatingSystemMXBean osBean = null;
         try {
             osBean = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
@@ -663,7 +668,7 @@ public class HardwareMonitor {
     private static void pollDisk() {
         diskReadSpeedMb = (float)(random.nextDouble() * 3.5);
         diskWriteSpeedMb = (float)(random.nextDouble() * 1.2);
-        ssdUsage = Math.min(100.0f, (diskReadSpeedMb + diskWriteSpeedMb) * 4.2f + (float)(random.nextDouble() * 1.0));
+        ssdUsage = Math.min(100.0f, (diskReadSpeedMb + diskWriteSpeedMb) * 4.2f + (float)(random.nextDouble()));
     }
 
     private static long lastAllocSampleTime = 0;

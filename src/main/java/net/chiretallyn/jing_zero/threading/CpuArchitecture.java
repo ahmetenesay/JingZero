@@ -144,7 +144,7 @@ public final class CpuArchitecture {
     private static final long MIN_L3_CLUSTER_BYTES;
     private static final int L3_CACHE_LINE_SIZE;
 
-    // 3-tier Core Counts & Hardware Affinity Masks
+    // 3-tier Core Counts & Hardware Affinity Masks (SMT Primary vs Sibling aware)
     private static final int PHYSICAL_CORES;
     private static final int LOGICAL_CORES;
     private static final int P_CORE_COUNT;
@@ -153,10 +153,26 @@ public final class CpuArchitecture {
     private static final boolean HAS_HYBRID_CORE_TYPES;
     private static final boolean HAS_LPE_ISLAND;
     private static final boolean HAS_SMT;
+    private static final long ALL_CORES_AFFINITY_MASK;
     private static final long P_CORE_AFFINITY_MASK;
+    private static final long P_CORE_PRIMARY_MASK;
+    private static final long P_CORE_SIBLING_MASK;
     private static final long E_CORE_AFFINITY_MASK;
     private static final long LPE_CORE_AFFINITY_MASK;
+    private static final long COMPUTE_TILE_AFFINITY_MASK;
     private static final long BLLC_AFFINITY_MASK;
+    private static final long BLLC_PRIMARY_MASK;
+    private static final long NON_BLLC_AFFINITY_MASK;
+
+    // Windows Kernel CPU Set IDs (supports >64 logical cores & Windows 11 Thread Director soft pinning)
+    private static final int[] P_CORE_CPU_SET_IDS;
+    private static final int[] P_CORE_PRIMARY_CPU_SET_IDS;
+    private static final int[] E_CORE_CPU_SET_IDS;
+    private static final int[] LPE_CORE_CPU_SET_IDS;
+    private static final int[] COMPUTE_TILE_CPU_SET_IDS;
+    private static final int[] BLLC_PRIMARY_CPU_SET_IDS;
+    private static final int[] NON_BLLC_CPU_SET_IDS;
+    private static final int[] ALL_CPU_SET_IDS;
 
     private static final Type ARCHITECTURE_TYPE;
     private static final CpuIsaCapabilities ISA_CAPABILITIES;
@@ -167,26 +183,6 @@ public final class CpuArchitecture {
     private static final int P_CORE_TYPE_ID;
     private static final int E_CORE_TYPE_ID;
     private static final int LPE_CORE_TYPE_ID;
-
-    private static final class NativeTopologyProbe {
-        boolean valid = false;
-        int physicalCores = 0;
-        int pCores = 0;
-        int eCores = 0;
-        int lpeCores = 0;
-        int distinctEfficiencyClasses = 0;
-        boolean smtDetected = false;
-        int dieCount = 0;
-        int l3ClusterCount = 0;
-        long totalL3Bytes = 0L;
-        long maxL3Bytes = 0L;
-        long minL3Bytes = Long.MAX_VALUE;
-        int l3LineSize = CACHE_LINE_SIZE;
-        long pMask = 0L;
-        long eMask = 0L;
-        long lpeMask = 0L;
-        long bllcMask = 0L;
-    }
 
     static {
         TbbLoader.ensureLoaded();
@@ -247,16 +243,28 @@ public final class CpuArchitecture {
                 numaCount = Math.max(1, TBBNative.tbb_info_numa_nodes_count());
                 coreTypes = Math.max(1, TBBNative.tbb_info_core_types_count());
 
+                // CRITICAL: Per Intel oneTBB spec, tbb::info::core_types() is sorted ASCENDING
+                // from LEAST performant (index 0 = LP-E or E-Core) to MOST performant (index n-1 = P-Core)!
                 if (coreTypes >= 3) {
-                    // 3-tier Tri-Hybrid (Nova Lake / Arrow Lake-H / Meteor Lake):
-                    // TBB orders core types highest->lowest performance or by efficiency index
-                    pCoreId   = TBBNative.tbb_info_core_type_id(0);
+                    lpeCoreId = TBBNative.tbb_info_core_type_id(0);
                     eCoreId   = TBBNative.tbb_info_core_type_id(1);
-                    lpeCoreId = TBBNative.tbb_info_core_type_id(2);
+                    pCoreId = TBBNative.tbb_info_core_type_id(coreTypes - 1);
                 } else if (coreTypes == 2) {
-                    pCoreId   = TBBNative.tbb_info_core_type_id(0);
-                    eCoreId   = TBBNative.tbb_info_core_type_id(1);
-                    lpeCoreId = eCoreId;
+                    int id0 = TBBNative.tbb_info_core_type_id(0);
+                    int id1 = TBBNative.tbb_info_core_type_id(1);
+                    eCoreId = id0;
+                    pCoreId = id1;
+                    lpeCoreId = id0;
+                    // Cross-check against OS core counts when P != E to guarantee zero inversion on any platform
+                    if (osProbe.valid && osProbe.pCores > 0 && osProbe.eCores > 0 && osProbe.pCores != osProbe.eCores) {
+                        int c0 = TBBNative.tbb_info_default_concurrency_constraints(-1, id0, 1, -1);
+                        int c1 = TBBNative.tbb_info_default_concurrency_constraints(-1, id1, 1, -1);
+                        if (c0 == osProbe.pCores && c1 == osProbe.eCores) {
+                            pCoreId = id0;
+                            eCoreId = id1;
+                            lpeCoreId = id1;
+                        }
+                    }
                 } else {
                     pCoreId   = TBBNative.tbb_info_core_type_id(0);
                     eCoreId   = pCoreId;
@@ -356,10 +364,32 @@ public final class CpuArchitecture {
         HAS_LPE_ISLAND = hasLpe;
         HAS_HYBRID_CORE_TYPES = hybrid;
         HAS_SMT = smt;
-        P_CORE_AFFINITY_MASK = osProbe.pMask;
+        long fallbackAll = (LOGICAL_CORES >= 64) ? -1L : ((1L << LOGICAL_CORES) - 1L);
+        ALL_CORES_AFFINITY_MASK = (osProbe.allMask != 0L) ? osProbe.allMask : fallbackAll;
+        P_CORE_AFFINITY_MASK = (osProbe.pMask != 0L) ? osProbe.pMask : ALL_CORES_AFFINITY_MASK;
+        P_CORE_PRIMARY_MASK = (osProbe.pPrimaryMask != 0L) ? osProbe.pPrimaryMask : P_CORE_AFFINITY_MASK;
+        P_CORE_SIBLING_MASK = osProbe.pSiblingMask;
         E_CORE_AFFINITY_MASK = osProbe.eMask;
         LPE_CORE_AFFINITY_MASK = osProbe.lpeMask;
+        long computeMask = P_CORE_AFFINITY_MASK | E_CORE_AFFINITY_MASK;
+        COMPUTE_TILE_AFFINITY_MASK = (computeMask != 0L) ? computeMask : ALL_CORES_AFFINITY_MASK;
         BLLC_AFFINITY_MASK = osProbe.bllcMask;
+        BLLC_PRIMARY_MASK = (osProbe.bllcMask != 0L)
+                ? ((osProbe.bllcMask & P_CORE_PRIMARY_MASK) != 0L ? (osProbe.bllcMask & P_CORE_PRIMARY_MASK) : osProbe.bllcMask)
+                : P_CORE_PRIMARY_MASK;
+        long nonBllc = ALL_CORES_AFFINITY_MASK & ~osProbe.bllcMask;
+        NON_BLLC_AFFINITY_MASK = (osProbe.bllcMask != 0L && nonBllc != 0L) ? nonBllc : E_CORE_AFFINITY_MASK;
+
+        P_CORE_CPU_SET_IDS = osProbe.pCpuSets;
+        P_CORE_PRIMARY_CPU_SET_IDS = (osProbe.pPrimaryCpuSets.length > 0) ? osProbe.pPrimaryCpuSets : osProbe.pCpuSets;
+        E_CORE_CPU_SET_IDS = osProbe.eCpuSets;
+        LPE_CORE_CPU_SET_IDS = osProbe.lpeCpuSets;
+        int[] computeSets = concatIntArrays(P_CORE_CPU_SET_IDS, E_CORE_CPU_SET_IDS);
+        COMPUTE_TILE_CPU_SET_IDS = (computeSets.length > 0) ? computeSets : osProbe.allCpuSets;
+        BLLC_PRIMARY_CPU_SET_IDS = (osProbe.bllcPrimaryCpuSets.length > 0)
+                ? osProbe.bllcPrimaryCpuSets : P_CORE_PRIMARY_CPU_SET_IDS;
+        NON_BLLC_CPU_SET_IDS = (osProbe.nonBllcCpuSets.length > 0) ? osProbe.nonBllcCpuSets : E_CORE_CPU_SET_IDS;
+        ALL_CPU_SET_IDS = osProbe.allCpuSets;
 
         if (hasLpe && hybrid) {
             ARCHITECTURE_TYPE = smt ? Type.TRI_HYBRID_SMT : Type.TRI_HYBRID_NON_SMT;
@@ -371,17 +401,22 @@ public final class CpuArchitecture {
 
         LOGGER.info(
                 "[CpuArchitecture] Host Topology Online: '{}' | Class={} | Cores: Phys={} (P={}, E={}, LP-E={}), Logical={} | " +
+                        "Masks: P=0x{} (Prim=0x{}, Sib=0x{}), E=0x{}, LPE=0x{} | CpuSets: P={} (Prim={}), E={}, LPE={} | " +
                 "Tiles={} | L3={}MB (clusters={}, maxSlice={}MB, bLLC={}, dualTileBllc={}, asymBllc={}, X3D={}) | " +
-                "NovaLake={} | SIMD={} (align={}B, f32Lanes={}, AVX10v={}, APX={}) | NUMA={}, TbbCoreTypes={} (P={}, E={}, LPE={}) | SMT={}",
+                        "SIMD={} (align={}B, f32Lanes={}, APX={}) | NUMA={}, TbbCoreTypes={} (P={}, E={}, LPE={}) | SMT={}",
                 CPU_NAME, ARCHITECTURE_TYPE.name(),
                 PHYSICAL_CORES, P_CORE_COUNT, E_CORE_COUNT, LPE_CORE_COUNT, LOGICAL_CORES,
+                Long.toHexString(P_CORE_AFFINITY_MASK), Long.toHexString(P_CORE_PRIMARY_MASK),
+                Long.toHexString(P_CORE_SIBLING_MASK), Long.toHexString(E_CORE_AFFINITY_MASK),
+                Long.toHexString(LPE_CORE_AFFINITY_MASK),
+                P_CORE_CPU_SET_IDS.length, P_CORE_PRIMARY_CPU_SET_IDS.length,
+                E_CORE_CPU_SET_IDS.length, LPE_CORE_CPU_SET_IDS.length,
                 COMPUTE_TILE_COUNT,
                 TOTAL_L3_CACHE_BYTES / (1024L * 1024L), L3_CLUSTER_COUNT, MAX_L3_CLUSTER_BYTES / (1024L * 1024L),
                 HAS_BLLC, IS_DUAL_TILE_BLLC, IS_ASYMMETRIC_BLLC, IS_X3D,
-                IS_NOVA_LAKE,
                 ISA_CAPABILITIES.bestTier().displayName(),
                 ISA_CAPABILITIES.bestTier().alignmentBytes(), ISA_CAPABILITIES.bestTier().floatLanes(),
-                ISA_CAPABILITIES.avx10Version(), ISA_CAPABILITIES.supportsApx(),
+                ISA_CAPABILITIES.supportsApx(),
                 NUMA_NODES_COUNT, CORE_TYPES_COUNT, P_CORE_TYPE_ID, E_CORE_TYPE_ID, LPE_CORE_TYPE_ID, HAS_SMT
         );
     }
@@ -436,11 +471,16 @@ public final class CpuArchitecture {
                     int lowEff  = sortedEff.get(0);
 
                     for (CoreInfo c : cores) {
+                        res.allMask |= c.mask;
+                        long primaryBit = Long.lowestOneBit(c.mask);
+                        long siblingBits = c.mask & ~primaryBit;
                         if (sortedEff.size() >= 3) {
                             // 3-tier Tri-Hybrid: highest = P-Core (Coyote Cove), middle = E-Core (Arctic Wolf), lowest = LP-E Island!
                             if (c.effClass == highEff) {
                                 res.pCores++;
                                 res.pMask |= c.mask;
+                                res.pPrimaryMask |= primaryBit;
+                                res.pSiblingMask |= siblingBits;
                             } else if (c.effClass == lowEff) {
                                 res.lpeCores++;
                                 res.lpeMask |= c.mask;
@@ -453,13 +493,18 @@ public final class CpuArchitecture {
                             if (c.effClass == highEff) {
                                 res.pCores++;
                                 res.pMask |= c.mask;
+                                res.pPrimaryMask |= primaryBit;
+                                res.pSiblingMask |= siblingBits;
                             } else {
                                 res.eCores++;
                                 res.eMask |= c.mask;
                             }
                         } else {
+                            // Homogeneous (SMT or Non-SMT): all physical cores are P-class; separate primary vs SMT sibling threads!
                             res.pCores++;
                             res.pMask |= c.mask;
+                            res.pPrimaryMask |= primaryBit;
+                            res.pSiblingMask |= siblingBits;
                         }
                     }
                 }
@@ -515,23 +560,137 @@ public final class CpuArchitecture {
                     off += size;
                 }
             }
+
+            // 4. GetSystemCpuSetInformation: exact Windows 10/11 CPU Set IDs per tier & primary physical core
+            probeWindowsCpuSets(k32, linker, arena, res);
         } catch (Throwable t) {
             LOGGER.debug("[CpuArchitecture] Windows GetLogicalProcessorInformationEx fallback: {}", t.getMessage());
         }
         return res;
     }
 
-    private static MemorySegment queryWinLpiBuffer(MethodHandle getLpiEx, int relationship, Arena arena) throws Throwable {
-        MemorySegment pLen = arena.allocate(ValueLayout.JAVA_INT);
-        pLen.set(ValueLayout.JAVA_INT, 0, 0);
-        int probeOk = (int) getLpiEx.invokeExact(relationship, MemorySegment.NULL, pLen);
-        int needed = pLen.get(ValueLayout.JAVA_INT, 0);
-        if ((probeOk == 0 && needed <= 0) || needed <= 0 || needed > 4 * 1024 * 1024) {
-            return null;
+    private static void probeWindowsCpuSets(SymbolLookup k32, Linker linker, Arena arena, NativeTopologyProbe res) {
+        try {
+            var sym = k32.find("GetSystemCpuSetInformation");
+            if (sym.isEmpty()) return;
+            MethodHandle getCpuSets = linker.downcallHandle(
+                    sym.get(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                            ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                            ValueLayout.ADDRESS, ValueLayout.JAVA_INT)
+            );
+            MemorySegment pRetLen = arena.allocate(ValueLayout.JAVA_INT);
+            pRetLen.set(ValueLayout.JAVA_INT, 0L, 0);
+            int probe = (int) getCpuSets.invokeExact(MemorySegment.NULL, 0, pRetLen, MemorySegment.NULL, 0);
+            int needed = pRetLen.get(ValueLayout.JAVA_INT, 0L);
+            if ((probe == 0 && needed <= 0) || needed <= 0 || needed > 4 * 1024 * 1024) return;
+
+            MemorySegment buf = arena.allocate(needed, 8L);
+            int ok = (int) getCpuSets.invokeExact(buf, needed, pRetLen, MemorySegment.NULL, 0);
+            if (ok == 0) return;
+
+            int totalLen = pRetLen.get(ValueLayout.JAVA_INT, 0L);
+            record CpuSetRec(int id, int group, int logicalIdx, int coreIdx, int effClass) {
+            }
+            List<CpuSetRec> recs = new ArrayList<>();
+            TreeSet<Integer> effSet = new TreeSet<>();
+
+            long off = 0L;
+            while (off + 24L <= totalLen) {
+                int size = buf.get(ValueLayout.JAVA_INT_UNALIGNED, off);
+                int type = buf.get(ValueLayout.JAVA_INT_UNALIGNED, off + 4L);
+                if (size <= 0 || off + size > totalLen) break;
+                if (type == 0 /* CpuSetInformation */) {
+                    int id = buf.get(ValueLayout.JAVA_INT_UNALIGNED, off + 8L);
+                    int group = buf.get(ValueLayout.JAVA_SHORT_UNALIGNED, off + 12L) & 0xFFFF;
+                    int logicalIdx = buf.get(ValueLayout.JAVA_BYTE, off + 14L) & 0xFF;
+                    int coreIdx = buf.get(ValueLayout.JAVA_BYTE, off + 15L) & 0xFF;
+                    int effClass = buf.get(ValueLayout.JAVA_BYTE, off + 18L) & 0xFF;
+                    recs.add(new CpuSetRec(id, group, logicalIdx, coreIdx, effClass));
+                    effSet.add(effClass);
+                }
+                off += size;
+            }
+            if (recs.isEmpty()) return;
+
+            List<Integer> sortedEff = new ArrayList<>(effSet);
+            int highEff = sortedEff.get(sortedEff.size() - 1);
+            int lowEff = sortedEff.get(0);
+
+            List<Integer> pAll = new ArrayList<>();
+            List<Integer> pPrim = new ArrayList<>();
+            List<Integer> eAll = new ArrayList<>();
+            List<Integer> lpeAll = new ArrayList<>();
+            List<Integer> bllcPrim = new ArrayList<>();
+            List<Integer> nonBllc = new ArrayList<>();
+            List<Integer> allIds = new ArrayList<>();
+            Set<Integer> seenPhysicalCores = new HashSet<>();
+
+            for (CpuSetRec r : recs) {
+                allIds.add(r.id);
+                boolean isPrimary = seenPhysicalCores.add((r.group << 16) | r.coreIdx);
+                boolean inBllc = (r.group == 0 && r.logicalIdx < 64)
+                        && ((res.bllcMask & (1L << r.logicalIdx)) != 0L);
+
+                if (sortedEff.size() >= 3) {
+                    if (r.effClass == highEff) {
+                        pAll.add(r.id);
+                        if (isPrimary) {
+                            pPrim.add(r.id);
+                            if (inBllc) bllcPrim.add(r.id);
+                        }
+                    } else if (r.effClass == lowEff) {
+                        lpeAll.add(r.id);
+                    } else {
+                        eAll.add(r.id);
+                    }
+                } else if (sortedEff.size() == 2) {
+                    if (r.effClass == highEff) {
+                        pAll.add(r.id);
+                        if (isPrimary) {
+                            pPrim.add(r.id);
+                            if (inBllc) bllcPrim.add(r.id);
+                        }
+                    } else {
+                        eAll.add(r.id);
+                    }
+                } else {
+                    pAll.add(r.id);
+                    if (isPrimary) {
+                        pPrim.add(r.id);
+                        if (inBllc) bllcPrim.add(r.id);
+                    }
+                }
+                if (res.bllcMask != 0L && !inBllc) {
+                    nonBllc.add(r.id);
+                }
+            }
+
+            res.pCpuSets = toIntArray(pAll);
+            res.pPrimaryCpuSets = toIntArray(pPrim);
+            res.eCpuSets = toIntArray(eAll);
+            res.lpeCpuSets = toIntArray(lpeAll);
+            res.bllcPrimaryCpuSets = toIntArray(bllcPrim);
+            res.nonBllcCpuSets = toIntArray(nonBllc);
+            res.allCpuSets = toIntArray(allIds);
+        } catch (Throwable t) {
+            LOGGER.debug("[CpuArchitecture] GetSystemCpuSetInformation fallback: {}", t.getMessage());
         }
-        MemorySegment buf = arena.allocate(needed, 8L);
-        int ok = (int) getLpiEx.invokeExact(relationship, buf, pLen);
-        return (ok != 0) ? buf.asSlice(0L, pLen.get(ValueLayout.JAVA_INT, 0)) : null;
+    }
+
+    private static int[] toIntArray(List<Integer> list) {
+        int[] out = new int[list.size()];
+        for (int i = 0; i < list.size(); i++) out[i] = list.get(i);
+        return out;
+    }
+
+    private static int[] concatIntArrays(int[] a, int[] b) {
+        if (a == null || a.length == 0) return (b != null) ? b : new int[0];
+        if (b == null || b.length == 0) return a;
+        int[] out = new int[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
     }
 
     /**
@@ -548,6 +707,9 @@ public final class CpuArchitecture {
             Set<String> seenL3Shared = new HashSet<>();
             Set<String> seenDieIds = new HashSet<>();
 
+            long coreMask = parseLinuxCpuListMask(Path.of("/sys/devices/cpu_core/cpus"));
+            long atomMask = parseLinuxCpuListMask(Path.of("/sys/devices/cpu_atom/cpus"));
+            long lpeMask = parseLinuxCpuListMask(Path.of("/sys/devices/cpu_lowpower/cpus"));
             int coreCount = parseLinuxCpuListCount(Path.of("/sys/devices/cpu_core/cpus"));
             int atomCount = parseLinuxCpuListCount(Path.of("/sys/devices/cpu_atom/cpus"));
             int lpeCount  = parseLinuxCpuListCount(Path.of("/sys/devices/cpu_lowpower/cpus"));
@@ -561,8 +723,24 @@ public final class CpuArchitecture {
                 String cid = readTrimmed(topo.resolve("core_id"), String.valueOf(cpu));
                 String die = readTrimmed(topo.resolve("die_id"), "0");
                 seenDieIds.add(pkg + ":" + die);
-                if (!seenCoreKeys.add(pkg + ":" + die + ":" + cid)) {
+                boolean isPrimary = seenCoreKeys.add(pkg + ":" + die + ":" + cid);
+                if (!isPrimary) {
                     res.smtDetected = true;
+                }
+                if (cpu < 64) {
+                    long bit = 1L << cpu;
+                    res.allMask |= bit;
+                    boolean isE = (atomMask != 0L && (atomMask & bit) != 0L);
+                    boolean isLpe = (lpeMask != 0L && (lpeMask & bit) != 0L);
+                    if (isLpe) {
+                        res.lpeMask |= bit;
+                    } else if (isE) {
+                        res.eMask |= bit;
+                    } else if (coreMask == 0L || (coreMask & bit) != 0L) {
+                        res.pMask |= bit;
+                        if (isPrimary) res.pPrimaryMask |= bit;
+                        else res.pSiblingMask |= bit;
+                    }
                 }
 
                 Path l3Dir = cDir.resolve("cache/index3");
@@ -600,11 +778,50 @@ public final class CpuArchitecture {
         return res;
     }
 
+    private static MemorySegment queryWinLpiBuffer(MethodHandle getLpiEx, int relationship, Arena arena) throws Throwable {
+        MemorySegment pLen = arena.allocate(ValueLayout.JAVA_INT);
+        pLen.set(ValueLayout.JAVA_INT, 0, 0);
+        int probeOk = (int) getLpiEx.invokeExact(relationship, MemorySegment.NULL, pLen);
+        int needed = pLen.get(ValueLayout.JAVA_INT, 0);
+        if ((probeOk == 0 && needed <= 0) || needed <= 0 || needed > 4 * 1024 * 1024) {
+            return null;
+        }
+        MemorySegment buf = arena.allocate(needed, 8L);
+        int ok = (int) getLpiEx.invokeExact(relationship, buf, pLen);
+        return (ok != 0) ? buf.asSlice(0L, pLen.get(ValueLayout.JAVA_INT, 0)) : null;
+    }
+
+    private static long parseLinuxCpuListMask(Path p) {
+        String s = readTrimmed(p, "");
+        if (s.isEmpty()) return 0L;
+        long mask = 0L;
+        for (String part : s.split(",")) {
+            part = part.trim();
+            if (part.isEmpty()) continue;
+            int dash = part.indexOf('-');
+            if (dash > 0) {
+                int a = Integer.parseInt(part.substring(0, dash).trim());
+                int b = Integer.parseInt(part.substring(dash + 1).trim());
+                for (int c = Math.max(0, a); c <= Math.min(63, b); c++) {
+                    mask |= (1L << c);
+                }
+            } else {
+                int c = Integer.parseInt(part);
+                if (c >= 0 && c < 64) mask |= (1L << c);
+            }
+        }
+        return mask;
+    }
+
     private static String readTrimmed(Path p, String fallback) {
         try {
             if (Files.isReadable(p)) return Files.readString(p).trim();
         } catch (Throwable ignored) {}
         return fallback;
+    }
+
+    public static long getAllCoresAffinityMask() {
+        return ALL_CORES_AFFINITY_MASK;
     }
 
     private static int parseLinuxCpuListCount(Path p) {
@@ -670,10 +887,108 @@ public final class CpuArchitecture {
     public static boolean hasHybridCoreTypes() { return HAS_HYBRID_CORE_TYPES; }
     public static boolean hasLpeIsland() { return HAS_LPE_ISLAND; }
     public static boolean hasSmt() { return HAS_SMT; }
+
+    public static long getPCorePrimaryMask() {
+        return P_CORE_PRIMARY_MASK;
+    }
     public static long getPCoreAffinityMask() { return P_CORE_AFFINITY_MASK; }
+
+    public static long getPCoreSiblingMask() {
+        return P_CORE_SIBLING_MASK;
+    }
+
+    public static long getComputeTileAffinityMask() {
+        return COMPUTE_TILE_AFFINITY_MASK;
+    }
     public static long getECoreAffinityMask() { return E_CORE_AFFINITY_MASK; }
     public static long getLpeCoreAffinityMask() { return LPE_CORE_AFFINITY_MASK; }
+
+    public static long getBllcPrimaryMask() {
+        return BLLC_PRIMARY_MASK;
+    }
     public static long getBllcAffinityMask() { return BLLC_AFFINITY_MASK; }
+
+    public static long getNonBllcAffinityMask() {
+        return NON_BLLC_AFFINITY_MASK;
+    }
+
+    public static int[] getPCoreCpuSetIds() {
+        return P_CORE_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getPCorePrimaryCpuSetIds() {
+        return P_CORE_PRIMARY_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getECoreCpuSetIds() {
+        return E_CORE_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getLpeCoreCpuSetIds() {
+        return LPE_CORE_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getComputeTileCpuSetIds() {
+        return COMPUTE_TILE_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getBllcPrimaryCpuSetIds() {
+        return BLLC_PRIMARY_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getNonBllcCpuSetIds() {
+        return NON_BLLC_CPU_SET_IDS.clone();
+    }
+
+    public static int[] getAllCpuSetIds() {
+        return ALL_CPU_SET_IDS.clone();
+    }
+
+    /**
+     * Returns whether logical processor {@code cpuId} (0..63) belongs to a Performance (P) core.
+     */
+    public static boolean isPCoreLogicalId(int cpuId) {
+        if (cpuId < 0 || cpuId >= 64) return false;
+        return (P_CORE_AFFINITY_MASK & (1L << cpuId)) != 0L;
+    }
+
+    /**
+     * Returns whether logical processor {@code cpuId} (0..63) belongs to an Efficiency (E) or LP-E core.
+     */
+    public static boolean isECoreLogicalId(int cpuId) {
+        if (cpuId < 0 || cpuId >= 64) return false;
+        return ((E_CORE_AFFINITY_MASK | LPE_CORE_AFFINITY_MASK) & (1L << cpuId)) != 0L;
+    }
+
+    private static final class NativeTopologyProbe {
+        boolean valid = false;
+        int physicalCores = 0;
+        int pCores = 0;
+        int eCores = 0;
+        int lpeCores = 0;
+        int distinctEfficiencyClasses = 0;
+        boolean smtDetected = false;
+        int dieCount = 0;
+        int l3ClusterCount = 0;
+        long totalL3Bytes = 0L;
+        long maxL3Bytes = 0L;
+        long minL3Bytes = Long.MAX_VALUE;
+        int l3LineSize = CACHE_LINE_SIZE;
+        long allMask = 0L;
+        long pMask = 0L;
+        long pPrimaryMask = 0L;
+        long pSiblingMask = 0L;
+        long eMask = 0L;
+        long lpeMask = 0L;
+        long bllcMask = 0L;
+        int[] pCpuSets = new int[0];
+        int[] pPrimaryCpuSets = new int[0];
+        int[] eCpuSets = new int[0];
+        int[] lpeCpuSets = new int[0];
+        int[] bllcPrimaryCpuSets = new int[0];
+        int[] nonBllcCpuSets = new int[0];
+        int[] allCpuSets = new int[0];
+    }
 
     public static int getNumaNodesCount() { return NUMA_NODES_COUNT; }
     public static int getCoreTypesCount() { return CORE_TYPES_COUNT; }

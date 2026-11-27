@@ -26,6 +26,10 @@ import java.lang.invoke.MutableCallSite;
  */
 public final class VulkanFastCmd {
 
+    static {
+        net.chiretallyn.vulkan.VulkanLoader.ensureLoaded();
+    }
+
     private static final Linker LINKER = Linker.nativeLinker();
     private static final Linker.Option CRITICAL = Linker.Option.critical(false);
 

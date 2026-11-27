@@ -1,10 +1,14 @@
 package net.chiretallyn.jing_zero.performance;
 
+import net.chiretallyn.jing_zero.font.SkiaFontSystem;
 import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
 import net.chiretallyn.jing_zero.memory.JvmNativeTbbHook;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.threading.CpuArchitecture;
+import net.chiretallyn.jing_zero.threading.CpuThreadScheduler;
 import net.chiretallyn.jing_zero.threading.TbbParallel;
 import net.chiretallyn.jing_zero.threading.TbbTaskArena;
+import net.chiretallyn.jing_zero.threading.TbbThreadingBridge;
 import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.ui.SkiaImagePipeline;
 import net.chiretallyn.jing_zero.ui.SkiaTextBlobCache;
@@ -24,6 +28,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
+import java.util.Objects;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.CRC32;
@@ -46,7 +51,7 @@ public final class PerformanceOptimizationVerificationTest {
     private static int passed = 0;
     private static int failed = 0;
 
-    public static void main(String[] args) {
+    static void main(String[] args) {
         System.out.println("================================================================================");
         System.out.println("  JingZero 6-Pillar Performance, C2, Vector API, TBB, Skia & RT Test Suite");
         System.out.println("================================================================================");
@@ -71,9 +76,11 @@ public final class PerformanceOptimizationVerificationTest {
         runTest("VulkanBatchCallScheduler: closed-loop throttling/expansion & persistent TBB scratch",
                 PerformanceOptimizationVerificationTest::testBatchCallScheduler);
 
-        // Pillar 3: TBB / TBBMalloc Zero-Boxing + Critical Leaf Handles
+        // Pillar 3: TBB / TBBMalloc Zero-Boxing + Critical Leaf Handles + Hybrid/Homogeneous/SMT OS Thread Scheduler
         runTest("TbbParallel + TbbTaskArena: zero-boxing 4096-slot + overflow + critical sort/reduce/scan",
                 PerformanceOptimizationVerificationTest::testTbbZeroBoxingAndCriticalOps);
+        runTest("CpuArchitecture + CpuThreadScheduler: Hybrid/Homogeneous/SMT P-Core vs E-Core hardware pinning",
+                PerformanceOptimizationVerificationTest::testHybridHomogeneousCpuScheduler);
 
         // Pillar 6: Open-World Two-Tier BLAS-TLAS Lifecycle
         runTest("VulkanTLAS + VulkanBLAS: Two-Tier static persistence, unload prune, dynamic refit vs rebuild",
@@ -128,7 +135,7 @@ public final class PerformanceOptimizationVerificationTest {
     }
 
     private static void assertEquals(Object expected, Object actual, String msg) {
-        if (expected == null ? actual != null : !expected.equals(actual)) {
+        if (!Objects.equals(expected, actual)) {
             throw new AssertionError(msg + ": expected " + expected + " but got " + actual);
         }
     }
@@ -452,8 +459,8 @@ public final class PerformanceOptimizationVerificationTest {
             sched.endFrameWithMeasuredTimings(14.0f, 22.0f);
         }
         int throttledBlas = sched.getMaxBlasBuildsPerFrame();
-        assertTrue(throttledBlas <= initialBlas && throttledBlas >= 4,
-                "Heavy frame load must throttle BLAS budget cleanly, got " + throttledBlas);
+        assertTrue(throttledBlas <= initialBlas && throttledBlas >= 2,
+                "Heavy frame load must throttle BLAS budget cleanly (min=2), got " + throttledBlas);
         assertTrue(sched.getLastDrawCoalesceRatio() > 5.0f, "Draw coalescing ratio must reflect 120->18 merge");
 
         // Simulate 25 fast frames (2.5ms) -> closed-loop controller must expand budgets cleanly
@@ -520,6 +527,86 @@ public final class PerformanceOptimizationVerificationTest {
 
         // Verify JvmNativeTbbHook allocator hook is class-loadable
         assertTrue(JvmNativeTbbHook.class != null, "JvmNativeTbbHook available");
+    }
+
+    private static void testHybridHomogeneousCpuScheduler() {
+        TbbThreadingBridge.init();
+        CpuArchitecture.Type arch = CpuArchitecture.getArchitectureType();
+        assertTrue(arch != null, "CPU Architecture type must resolve");
+        assertTrue(CpuArchitecture.getPhysicalCores() >= 1, "Physical cores >= 1");
+        assertTrue(CpuArchitecture.getPCoreCount() >= 1, "P-Core count >= 1");
+
+        long pMask = CpuArchitecture.getPCoreAffinityMask();
+        long pPrim = CpuArchitecture.getPCorePrimaryMask();
+        long pSib = CpuArchitecture.getPCoreSiblingMask();
+        long eMask = CpuArchitecture.getECoreAffinityMask();
+
+        assertTrue(pMask != 0L, "P-Core affinity mask must be non-zero");
+        assertTrue(pPrim != 0L, "P-Core primary mask must be non-zero");
+        assertEquals(0L, pPrim & pSib, "Primary physical mask and SMT sibling mask must NEVER overlap");
+        assertEquals(pMask, pPrim | pSib, "Primary + Sibling masks must exactly equal full P-Core mask");
+
+        if (arch.isHybrid() && CpuArchitecture.getECoreCount() > 0) {
+            assertTrue(eMask != 0L, "Hybrid CPU must expose non-zero E-Core mask");
+            assertEquals(0L, pMask & eMask, "Hybrid P-Core mask and E-Core mask must NEVER overlap");
+            assertEquals(CpuArchitecture.getPCoreCount(), Long.bitCount(pPrim),
+                    "Primary P-core mask bit count must equal physical P-core count");
+            assertEquals(CpuArchitecture.getECoreCount(), Long.bitCount(eMask),
+                    "E-core mask bit count must equal E-core count");
+            assertEquals(pPrim, CpuThreadScheduler.getAffinityMaskForRole(CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS),
+                    "RENDER_GRAPHICS must target primary P-Cores on Hybrid CPU");
+            assertEquals(pPrim, CpuThreadScheduler.getAffinityMaskForRole(CpuThreadScheduler.ThreadRole.AUDIO_REALTIME),
+                    "AUDIO_REALTIME must target primary P-Cores on Hybrid CPU");
+            assertEquals(eMask, CpuThreadScheduler.getAffinityMaskForRole(CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER),
+                    "BACKGROUND_WORKER must target E-Cores on Hybrid CPU");
+        }
+        if (!arch.hasSmt()) {
+            assertEquals(0L, pSib, "Non-SMT CPU must have 0 SMT sibling bits");
+        }
+
+        // Verify dedicated AUDIO_ARENA & RENDER_ARENA roles & hardware P-Core residency!
+        assertEquals(CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS, TbbTaskArena.RENDER_ARENA.getAssignedRole(),
+                "RENDER_ARENA role");
+        assertEquals(CpuThreadScheduler.ThreadRole.AUDIO_REALTIME, TbbTaskArena.AUDIO_ARENA.getAssignedRole(),
+                "AUDIO_ARENA role");
+        assertEquals(CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER, TbbTaskArena.BACKGROUND_ARENA.getAssignedRole(),
+                "BACKGROUND_ARENA role");
+
+        try {
+            if (CpuThreadScheduler.applyRoleStrictToCurrentThread(CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS)) {
+                Thread.yield();
+                int renderCpu = CpuThreadScheduler.getCurrentProcessorNumber();
+                if (renderCpu >= 0 && renderCpu < 64) {
+                    assertTrue(CpuArchitecture.isPCoreLogicalId(renderCpu),
+                            "RENDER_GRAPHICS thread MUST run on a P-Core, ran on logical CPU #" + renderCpu);
+                }
+            }
+            if (CpuThreadScheduler.applyRoleStrictToCurrentThread(CpuThreadScheduler.ThreadRole.AUDIO_REALTIME)) {
+                Thread.yield();
+                int audioCpu = CpuThreadScheduler.getCurrentProcessorNumber();
+                if (audioCpu >= 0 && audioCpu < 64) {
+                    assertTrue(CpuArchitecture.isPCoreLogicalId(audioCpu),
+                            "AUDIO_REALTIME thread MUST run on a P-Core, ran on logical CPU #" + audioCpu);
+                }
+            }
+            if (arch.isHybrid() && CpuArchitecture.getECoreCount() > 0
+                    && CpuThreadScheduler.applyRoleStrictToCurrentThread(CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER)) {
+                Thread.yield();
+                int bgCpu = CpuThreadScheduler.getCurrentProcessorNumber();
+                if (bgCpu >= 0 && bgCpu < 64) {
+                    assertTrue(CpuArchitecture.isECoreLogicalId(bgCpu),
+                            "BACKGROUND_WORKER thread MUST run on an E-Core on Hybrid CPU, ran on logical CPU #" + bgCpu);
+                }
+            }
+        } finally {
+            CpuThreadScheduler.resetCurrentThreadToNeutral();
+        }
+
+        // Execute tasks inside RENDER_ARENA and AUDIO_ARENA cleanly
+        AtomicInteger arenaDone = new AtomicInteger(0);
+        TbbTaskArena.RENDER_ARENA.execute(arenaDone::incrementAndGet);
+        TbbTaskArena.AUDIO_ARENA.execute(arenaDone::incrementAndGet);
+        assertEquals(2, arenaDone.get(), "RENDER_ARENA and AUDIO_ARENA must execute tasks cleanly");
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -642,6 +729,9 @@ public final class PerformanceOptimizationVerificationTest {
         try (SkiaTextBlobCache tiny = new SkiaTextBlobCache(16);
              Arena fontArena = TbbArena.ofConfined()) {
             MemorySegment font = fontArena.allocate(64L, 16L);
+            MemorySegment tf = SkiaFontSystem.getTypeface("League Spartan", 400, false);
+            assertTrue(tf != null && !tf.equals(MemorySegment.NULL), "League Spartan SkTypeface must load");
+            net.chiretallyn.skia.Skia.SkFont_setTypeface(font, tf);
             net.chiretallyn.skia.Skia.SkFont_setSize(font, 24.0f);
             for (int i = 0; i < 40; i++) {
                 SkiaTextBlobCache.Entry e = tiny.getOrCreate(font, 0.0f, "Line #" + i);

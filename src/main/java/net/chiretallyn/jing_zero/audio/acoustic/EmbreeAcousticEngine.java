@@ -53,7 +53,7 @@ public final class EmbreeAcousticEngine {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-EmbreeART");
     private static final EmbreeAcousticEngine INSTANCE = new EmbreeAcousticEngine();
     private static final ExecutorService ART_WORKER =
-            net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getBackgroundExecutor();
+            net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getAudioExecutor();
     private static final int MAX_CACHED_SECTIONS = 256;
     private static final long MIN_TRACE_INTERVAL_NS = 55_000_000L; // ~18 Hz environment RT refresh
     private final ConcurrentHashMap<Long, SectionAcousticData> sectionCache = new ConcurrentHashMap<>(128);
