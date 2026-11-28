@@ -1250,6 +1250,8 @@ public final class PerformanceOptimizationVerificationTest {
             MemorySegment font = a.allocate(64L, 16L);
             net.chiretallyn.skia.Skia.SkFont_setTypeface(font, tf);
             net.chiretallyn.skia.Skia.SkFont_setSize(font, 18.0f);
+            net.chiretallyn.skia.Skia.SkFont_setScaleX(font, 1.0f);
+            net.chiretallyn.skia.Skia.SkFont_setEdging(font, 1);
 
             MemorySegment fillPaint = a.allocate(128L, 16L);
             MemorySegment shadowPaint = a.allocate(128L, 16L);
@@ -1304,7 +1306,9 @@ public final class PerformanceOptimizationVerificationTest {
                 assertTrue(files.size() >= 10, "Mixin directory must contain mixin sources");
                 for (var p : files) {
                     String src = Files.readString(p);
-                    var m = forbidden.matcher(src);
+                    // Strip block/Javadoc comments and line comments so prose mentions like "{@code @Redirect}" are ignored
+                    String codeOnly = src.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("//[^\\r\\n]*", " ");
+                    var m = forbidden.matcher(codeOnly);
                     assertTrue(!m.find(), "Forbidden Mixin annotation found in " + p.getFileName() + ": " + (m.find(0) ? m.group() : ""));
                 }
             }
