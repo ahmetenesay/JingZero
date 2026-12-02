@@ -1788,7 +1788,7 @@ public final class MklMath {
         if (mRowMajor == null || quadCount <= 0) return;
         int verts = quadCount * 4;
         // For tiny batches (< 4 quads = 16 verts), zero-alloc inline FMA beats FFM downcall overhead
-        if (verts < 16 || !nativeAvailable || cblasSgemmHandle == null || verts > GLYPH_BATCH_MAX_VERTS) {
+        if (verts < 16 || MH_SGEMM_CRITICAL == null || verts > GLYPH_BATCH_MAX_VERTS) {
             float m00 = mRowMajor[0], m01 = mRowMajor[1], m03 = mRowMajor[3];
             float m10 = mRowMajor[4], m11 = mRowMajor[5], m13 = mRowMajor[7];
             float m20 = mRowMajor[8], m21 = mRowMajor[9], m23 = mRowMajor[11];
@@ -1812,7 +1812,7 @@ public final class MklMath {
         try {
             MemorySegment.copy(mRowMajor, 0, sc.matSeg, ValueLayout.JAVA_FLOAT, 0, 16);
             MemorySegment.copy(p, 0, sc.inSeg, ValueLayout.JAVA_FLOAT, 0, verts * 4);
-            cblasSgemmHandle.invokeExact(
+            MH_SGEMM_CRITICAL.invokeExact(
                     101 /* CblasRowMajor */, 111 /* CblasNoTrans */, 111 /* CblasNoTrans */,
                     4, verts, 4,
                     1.0f, sc.matSeg, 4,

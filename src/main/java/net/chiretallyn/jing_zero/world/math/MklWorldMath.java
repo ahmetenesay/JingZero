@@ -657,7 +657,7 @@ public final class MklWorldMath {
                     MemorySegment.copy(b, 0, ws.d1, ValueLayout.JAVA_DOUBLE, 0, n);
                     MH_VD_ADD.invokeExact(n, ws.d0, ws.d1, ws.d2);
                     MemorySegment.copy(ws.d2, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
-                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    WorldEngineCoordinator.recordMklBlasOps(1);
                     return;
                 }
                 try (Arena arena = TbbArena.ofConfined()) {
@@ -669,7 +669,7 @@ public final class MklWorldMath {
                     MemorySegment.copy(b, 0, sb, ValueLayout.JAVA_DOUBLE, 0, n);
                     MH_VD_ADD.invokeExact(n, sa, sb, sc);
                     MemorySegment.copy(sc, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
-                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    WorldEngineCoordinator.recordMklBlasOps(1);
                     return;
                 }
             } catch (Throwable ignored) {
@@ -694,7 +694,7 @@ public final class MklWorldMath {
                     MemorySegment.copy(b, 0, ws.d1, ValueLayout.JAVA_DOUBLE, 0, n);
                     MH_VD_MUL.invokeExact(n, ws.d0, ws.d1, ws.d2);
                     MemorySegment.copy(ws.d2, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
-                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    WorldEngineCoordinator.recordMklBlasOps(1);
                     return;
                 }
                 try (Arena arena = TbbArena.ofConfined()) {
@@ -706,7 +706,7 @@ public final class MklWorldMath {
                     MemorySegment.copy(b, 0, sb, ValueLayout.JAVA_DOUBLE, 0, n);
                     MH_VD_MUL.invokeExact(n, sa, sb, sc);
                     MemorySegment.copy(sc, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
-                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    WorldEngineCoordinator.recordMklBlasOps(1);
                     return;
                 }
             } catch (Throwable ignored) {
@@ -1005,7 +1005,7 @@ public final class MklWorldMath {
                         int base10 = (baseX1 + cy) * nz1;
                         int base11 = (baseX1 + cy + 1) * nz1;
                         for (int cz = 0; cz < cellCountZ; cz++) {
-                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, 0L + cellIdx, coarseGrid[base00 + cz]);
+                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) cellIdx, coarseGrid[base00 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) numCells + cellIdx, coarseGrid[base10 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 2 * numCells + cellIdx, coarseGrid[base01 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 3 * numCells + cellIdx, coarseGrid[base11 + cz]);
