@@ -262,7 +262,8 @@ public final class VulkanVramCleaner {
         private final long bufferHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private final int closed = 0;
+        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_CLOSED VarHandle
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
@@ -330,7 +331,8 @@ public final class VulkanVramCleaner {
         private final long imageViewHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private final int closed = 0;
+        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_CLOSED VarHandle
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanImageCarrier(MemorySegment device, long imageHandle, long imageViewHandle, long memoryHandle, long sizeBytes) {
@@ -382,7 +384,8 @@ public final class VulkanVramCleaner {
         private final long address;
         private final long sizeBytes;
         private final MemorySegment segment;
-        private final int closed = 0;
+        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_CLOSED VarHandle
+        private volatile int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         OffHeapCarrier(long address, long sizeBytes) {
@@ -823,7 +826,8 @@ public final class VulkanVramCleaner {
             }
         }
 
-        private final long nativeAddress;
+        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_NATIVE_ADDRESS VarHandle
+        private volatile long nativeAddress;
         private final long sizeBytes;
 
         OffHeapCleanupAction(long nativeAddress, long sizeBytes) {

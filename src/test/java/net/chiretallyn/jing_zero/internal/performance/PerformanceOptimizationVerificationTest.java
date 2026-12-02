@@ -1108,7 +1108,10 @@ public final class PerformanceOptimizationVerificationTest {
             assertTrue(first.blobAddr() != 0L, "First SkTextBlob must be created");
             MemorySegment blobView = MemorySegment.ofAddress(first.blobAddr()).reinterpret(24L);
             int boundsTopBefore = blobView.get(ValueLayout.JAVA_INT, 8L);
-            boolean heldExtraRef = SkiaFastCanvas.hasNativeTextBlobUnref() && SkiaFastCanvas.textBlobRef(first.blobAddr());
+            boolean heldExtraRef = SkiaFastCanvas.hasNativeTextBlobUnref();
+            if (heldExtraRef) {
+                SkiaFastCanvas.textBlobRef(first.blobAddr());
+            }
             try {
                 if (heldExtraRef) {
                     assertEquals(2, blobView.get(ValueLayout.JAVA_INT, 0L),
@@ -1474,7 +1477,7 @@ public final class PerformanceOptimizationVerificationTest {
                 net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE
         };
         boolean[] vis = new boolean[6];
-        int visible = culler.evaluateDualManifoldBatch(aabbs, flags, vis, 6, 0.0, 0.0, 0.0);
+        int visible = culler.evaluateDualManifoldBatch(aabbs, flags, vis, 6);
         if (net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.isAvailable()) {
             assertEquals(net.chiretallyn.jing_zero.terrain.DIBSS_Culler.ExecutionBackend.EMBREE_BVH_FALLBACK,
                     culler.getLastExecutionBackend(),

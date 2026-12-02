@@ -211,7 +211,7 @@ public final class TbbThreadingTestSuite {
         // 2D Parallel For
         AtomicInteger cellsVisited = new AtomicInteger(0);
         TbbParallel.parallelFor2D(20, 30, (rStart, rEnd, cStart, cEnd) -> {
-            int cells = (rEnd - rStart) * (cEnd - cStart);
+            int cells = (int) ((rEnd - rStart) * (cEnd - cStart));
             cellsVisited.addAndGet(cells);
         });
         assertEquals(20 * 30, cellsVisited.get(), "2D parallel for cell count must match");
@@ -219,7 +219,7 @@ public final class TbbThreadingTestSuite {
         // 3D Parallel For
         AtomicInteger voxelsVisited = new AtomicInteger(0);
         TbbParallel.parallelFor3D(10, 10, 10, (x0, x1, y0, y1, z0, z1) -> {
-            int voxels = (x1 - x0) * (y1 - y0) * (z1 - z0);
+            int voxels = (int) ((x1 - x0) * (y1 - y0) * (z1 - z0));
             voxelsVisited.addAndGet(voxels);
         });
         assertEquals(1000, voxelsVisited.get(), "3D parallel for voxel count must match");

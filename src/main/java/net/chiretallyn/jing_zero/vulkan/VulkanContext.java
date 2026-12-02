@@ -448,6 +448,14 @@ public final class VulkanContext {
                 VkPhysicalDeviceFeatures2.pNext(features2Query, queryTail);
                 Vulkan.vkGetPhysicalDeviceFeatures2(physicalDeviceInfo.device(), features2Query);
 
+                MemorySegment supportedCore = VkPhysicalDeviceFeatures2.features(features2Query);
+                if (VkPhysicalDeviceFeatures.shaderInt64(supportedCore) != 0) {
+                    VkPhysicalDeviceFeatures.shaderInt64(deviceFeatures, Vulkan.VK_TRUE());
+                }
+                if (VkPhysicalDeviceFeatures.shaderInt16(supportedCore) != 0) {
+                    VkPhysicalDeviceFeatures.shaderInt16(deviceFeatures, Vulkan.VK_TRUE());
+                }
+
                 MemorySegment enableTail = MemorySegment.NULL;
                 if (hasRT) {
                     MemorySegment rtFeatures = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.allocate(arena);

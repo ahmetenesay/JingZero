@@ -2273,7 +2273,7 @@ public final class ShaderSystem {
                     MemorySegment codeSeg = tempArena.allocate(alignedSize);
                     MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, codeSeg, 0L, bytes.length);
                     MemorySegment createInfo = tempArena.allocate(VkShaderModuleCreateInfo.layout());
-                    VkShaderModuleCreateInfo.sType(createInfo, 15);
+                    VkShaderModuleCreateInfo.sType(createInfo, Vulkan.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO());
                     VkShaderModuleCreateInfo.pNext(createInfo, MemorySegment.NULL);
                     VkShaderModuleCreateInfo.flags(createInfo, 0);
                     VkShaderModuleCreateInfo.codeSize(createInfo, bytes.length);
