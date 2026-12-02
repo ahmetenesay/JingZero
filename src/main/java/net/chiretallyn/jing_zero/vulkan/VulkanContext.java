@@ -855,6 +855,8 @@ public final class VulkanContext {
                     }
                     // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
                     net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
+                    // 1.5. Async DIBSS Compute Shader visibility pass (primary GPU compute path, zero fence stall)
+                    net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().flushQueuedComputePass(cmd);
                     // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions BEFORE TLAS & Ray Tracing
                     net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().recordBatchedBuildsAndCompactions(cmd, arena);
                     // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare

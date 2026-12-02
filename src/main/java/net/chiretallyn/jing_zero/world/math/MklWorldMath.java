@@ -108,20 +108,93 @@ public final class MklWorldMath {
     private static final int SCRATCH_DOUBLES = 4096;
     private static final int SCRATCH_FLOATS = 4096;
 
-    private static final class WorldScratch {
-        final Arena arena = TbbArena.ofAuto();
-        final MemorySegment d0 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d1 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d2 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d3 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d4 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d5 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment d6 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
-        final MemorySegment f0 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
-        final MemorySegment f1 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
-        final MemorySegment f2 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
-        final MemorySegment f3 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
-        final MemorySegment f4 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
+    /**
+     * Multi-octave Perlin noise batch accumulation using MKL BLAS {@code cblas_daxpy} ({@code out += weight * octave})
+     * with zero-allocation ThreadLocal scratch reuse for chunks &le; {@value #SCRATCH_DOUBLES} points.
+     */
+    public static void evalPerlinOctavesBatch(
+            byte[][] perms, double[] xos, double[] yos, double[] zos,
+            double[] frequencies, double[] amplitudes, double valueFactor,
+            double[] xs, double[] ys, double[] zs,
+            double[] out, int count) {
+        if (perms == null || out == null || count <= 0) return;
+        int n = Math.min(count, out.length);
+        Arrays.fill(out, 0, n, 0.0D);
+
+        boolean useTls = n <= SCRATCH_DOUBLES;
+        WorldScratch ws = useTls ? SCRATCH.get() : null;
+        double[] sx = useTls ? ws.octSx : new double[n];
+        double[] sy = useTls ? ws.octSy : new double[n];
+        double[] sz = useTls ? ws.octSz : new double[n];
+        double[] octaveOut = useTls ? ws.octOut : new double[n];
+
+        boolean useNativeTls = NATIVE_AVAILABLE && MH_DAXPY != null && useTls;
+        Arena overflowArena = (NATIVE_AVAILABLE && MH_DAXPY != null && !useTls) ? TbbArena.ofConfined() : null;
+        try {
+            MemorySegment segOut;
+            MemorySegment segOct;
+            if (useNativeTls) {
+                // Dedicated d7/d8 buffers do not alias d0..d6 used inside evalImprovedNoiseChunkMkl
+                segOut = ws.d7;
+                segOct = ws.d8;
+                segOut.asSlice(0L, (long) n * Double.BYTES).fill((byte) 0);
+            } else if (overflowArena != null) {
+                segOut = overflowArena.allocate((long) n * Double.BYTES, 64);
+                segOct = overflowArena.allocate((long) n * Double.BYTES, 64);
+                segOut.fill((byte) 0);
+            } else {
+                segOut = null;
+                segOct = null;
+            }
+
+            for (int oct = 0; oct < perms.length; oct++) {
+                byte[] perm = perms[oct];
+                if (perm == null) continue;
+                double freq = frequencies[oct];
+                double amp = amplitudes[oct] * valueFactor;
+                if (amp == 0.0D) continue;
+
+                for (int i = 0; i < n; i++) {
+                    sx[i] = wrapNoiseCoord(xs[i] * freq);
+                    sy[i] = wrapNoiseCoord(ys[i] * freq);
+                    sz[i] = wrapNoiseCoord(zs[i] * freq);
+                }
+
+                evalImprovedNoiseBatch(perm, xos[oct], yos[oct], zos[oct], sx, sy, sz, 0.0D, 0.0D, octaveOut, n);
+
+                if (segOut != null && segOct != null) {
+                    MemorySegment.copy(octaveOut, 0, segOct, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_DAXPY.invokeExact(n, amp, segOct, 1, segOut, 1);
+                } else {
+                    for (int i = 0; i < n; i++) {
+                        out[i] += octaveOut[i] * amp;
+                    }
+                }
+            }
+
+            if (segOut != null) {
+                MemorySegment.copy(segOut, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
+            }
+        } catch (Throwable t) {
+            Arrays.fill(out, 0, n, 0.0D);
+            for (int oct = 0; oct < perms.length; oct++) {
+                byte[] perm = perms[oct];
+                if (perm == null) continue;
+                double freq = frequencies[oct];
+                double amp = amplitudes[oct] * valueFactor;
+                if (amp == 0.0D) continue;
+                for (int i = 0; i < n; i++) {
+                    out[i] += evalImprovedNoiseScalar(
+                            perm, xos[oct], yos[oct], zos[oct],
+                            wrapNoiseCoord(xs[i] * freq), wrapNoiseCoord(ys[i] * freq), wrapNoiseCoord(zs[i] * freq),
+                            0.0D, 0.0D) * amp;
+                }
+            }
+        } finally {
+            if (overflowArena != null) {
+                overflowArena.close();
+            }
+        }
     }
 
     private static final ThreadLocal<WorldScratch> SCRATCH = ThreadLocal.withInitial(WorldScratch::new);
@@ -571,70 +644,122 @@ public final class MklWorldMath {
     }
 
     /**
-     * Multi-octave Perlin noise batch accumulation using MKL BLAS {@code cblas_daxpy} ({@code out += weight * octave}).
+     * Vectorized FP64 element-wise addition {@code out[i] = a[i] + b[i]} using Intel oneMKL VML {@code vdAdd}.
      */
-    public static void evalPerlinOctavesBatch(
-            byte[][] perms, double[] xos, double[] yos, double[] zos,
-            double[] frequencies, double[] amplitudes, double valueFactor,
-            double[] xs, double[] ys, double[] zs,
-            double[] out, int count) {
-        if (perms == null || out == null || count <= 0) return;
-        int n = Math.min(count, out.length);
-        Arrays.fill(out, 0, n, 0.0D);
-
-        double[] sx = new double[n];
-        double[] sy = new double[n];
-        double[] sz = new double[n];
-        double[] octaveOut = new double[n];
-
-        try (Arena arena = (NATIVE_AVAILABLE && MH_DAXPY != null) ? TbbArena.ofConfined() : null) {
-            MemorySegment segOut = (arena != null) ? arena.allocate((long) n * Double.BYTES, 64) : null;
-            MemorySegment segOct = (arena != null) ? arena.allocate((long) n * Double.BYTES, 64) : null;
-
-            for (int oct = 0; oct < perms.length; oct++) {
-                byte[] perm = perms[oct];
-                if (perm == null) continue;
-                double freq = frequencies[oct];
-                double amp = amplitudes[oct] * valueFactor;
-                if (amp == 0.0D) continue;
-
-                for (int i = 0; i < n; i++) {
-                    sx[i] = wrapNoiseCoord(xs[i] * freq);
-                    sy[i] = wrapNoiseCoord(ys[i] * freq);
-                    sz[i] = wrapNoiseCoord(zs[i] * freq);
+    public static void vdAddBatch(double[] a, double[] b, double[] out, int count) {
+        if (a == null || b == null || out == null || count <= 0) return;
+        int n = Math.min(count, Math.min(out.length, Math.min(a.length, b.length)));
+        if (NATIVE_AVAILABLE && MH_VD_ADD != null && n >= 16) {
+            try {
+                if (n <= SCRATCH_DOUBLES) {
+                    WorldScratch ws = SCRATCH.get();
+                    MemorySegment.copy(a, 0, ws.d0, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MemorySegment.copy(b, 0, ws.d1, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_VD_ADD.invokeExact(n, ws.d0, ws.d1, ws.d2);
+                    MemorySegment.copy(ws.d2, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
+                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    return;
                 }
-
-                evalImprovedNoiseBatch(perm, xos[oct], yos[oct], zos[oct], sx, sy, sz, 0.0D, 0.0D, octaveOut, n);
-
-                if (segOut != null && segOct != null) {
-                    MemorySegment.copy(octaveOut, 0, segOct, ValueLayout.JAVA_DOUBLE, 0, n);
-                    MH_DAXPY.invokeExact(n, amp, segOct, 1, segOut, 1);
-                } else {
-                    for (int i = 0; i < n; i++) {
-                        out[i] += octaveOut[i] * amp;
-                    }
+                try (Arena arena = TbbArena.ofConfined()) {
+                    long bytes = (long) n * Double.BYTES;
+                    MemorySegment sa = arena.allocate(bytes, 64);
+                    MemorySegment sb = arena.allocate(bytes, 64);
+                    MemorySegment sc = arena.allocate(bytes, 64);
+                    MemorySegment.copy(a, 0, sa, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MemorySegment.copy(b, 0, sb, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_VD_ADD.invokeExact(n, sa, sb, sc);
+                    MemorySegment.copy(sc, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
+                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    return;
                 }
-            }
-
-            if (segOut != null) {
-                MemorySegment.copy(segOut, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
-            }
-        } catch (Throwable t) {
-            Arrays.fill(out, 0, n, 0.0D);
-            for (int oct = 0; oct < perms.length; oct++) {
-                byte[] perm = perms[oct];
-                if (perm == null) continue;
-                double freq = frequencies[oct];
-                double amp = amplitudes[oct] * valueFactor;
-                if (amp == 0.0D) continue;
-                for (int i = 0; i < n; i++) {
-                    out[i] += evalImprovedNoiseScalar(
-                            perm, xos[oct], yos[oct], zos[oct],
-                            wrapNoiseCoord(xs[i] * freq), wrapNoiseCoord(ys[i] * freq), wrapNoiseCoord(zs[i] * freq),
-                            0.0D, 0.0D) * amp;
-                }
+            } catch (Throwable ignored) {
             }
         }
+        for (int i = 0; i < n; i++) {
+            out[i] = a[i] + b[i];
+        }
+    }
+
+    /**
+     * Vectorized FP64 element-wise multiplication {@code out[i] = a[i] * b[i]} using Intel oneMKL VML {@code vdMul}.
+     */
+    public static void vdMulBatch(double[] a, double[] b, double[] out, int count) {
+        if (a == null || b == null || out == null || count <= 0) return;
+        int n = Math.min(count, Math.min(out.length, Math.min(a.length, b.length)));
+        if (NATIVE_AVAILABLE && MH_VD_MUL != null && n >= 16) {
+            try {
+                if (n <= SCRATCH_DOUBLES) {
+                    WorldScratch ws = SCRATCH.get();
+                    MemorySegment.copy(a, 0, ws.d0, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MemorySegment.copy(b, 0, ws.d1, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_VD_MUL.invokeExact(n, ws.d0, ws.d1, ws.d2);
+                    MemorySegment.copy(ws.d2, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
+                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    return;
+                }
+                try (Arena arena = TbbArena.ofConfined()) {
+                    long bytes = (long) n * Double.BYTES;
+                    MemorySegment sa = arena.allocate(bytes, 64);
+                    MemorySegment sb = arena.allocate(bytes, 64);
+                    MemorySegment sc = arena.allocate(bytes, 64);
+                    MemorySegment.copy(a, 0, sa, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MemorySegment.copy(b, 0, sb, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_VD_MUL.invokeExact(n, sa, sb, sc);
+                    MemorySegment.copy(sc, ValueLayout.JAVA_DOUBLE, 0, out, 0, n);
+                    WorldEngineCoordinator.recordMklBatchCalls(1);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            out[i] = a[i] * b[i];
+        }
+    }
+
+    /**
+     * Vectorized FP64 scale {@code buf[i] *= scale} using Intel oneMKL BLAS {@code cblas_dscal}.
+     */
+    public static void dscalBatch(double[] buf, double scale, int count) {
+        if (buf == null || count <= 0) return;
+        int n = Math.min(count, buf.length);
+        if (NATIVE_AVAILABLE && MH_DSCAL != null && n >= 16) {
+            try {
+                if (n <= SCRATCH_DOUBLES) {
+                    WorldScratch ws = SCRATCH.get();
+                    MemorySegment.copy(buf, 0, ws.d0, ValueLayout.JAVA_DOUBLE, 0, n);
+                    MH_DSCAL.invokeExact(n, scale, ws.d0, 1);
+                    MemorySegment.copy(ws.d0, ValueLayout.JAVA_DOUBLE, 0, buf, 0, n);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            buf[i] *= scale;
+        }
+    }
+
+    private static final class WorldScratch {
+        final Arena arena = TbbArena.ofAuto();
+        final MemorySegment d0 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d1 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d2 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d3 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d4 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d5 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d6 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d7 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final MemorySegment d8 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
+        final double[] octSx = new double[SCRATCH_DOUBLES];
+        final double[] octSy = new double[SCRATCH_DOUBLES];
+        final double[] octSz = new double[SCRATCH_DOUBLES];
+        final double[] octOut = new double[SCRATCH_DOUBLES];
+        final MemorySegment f0 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
+        final MemorySegment f1 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
+        final MemorySegment f2 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
+        final MemorySegment f3 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
+        final MemorySegment f4 = arena.allocate((long) SCRATCH_FLOATS * Float.BYTES, 64);
     }
 
     private static double wrapNoiseCoord(double v) {
@@ -880,8 +1005,8 @@ public final class MklWorldMath {
                         int base10 = (baseX1 + cy) * nz1;
                         int base11 = (baseX1 + cy + 1) * nz1;
                         for (int cz = 0; cz < cellCountZ; cz++) {
-                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 0 * numCells + cellIdx, coarseGrid[base00 + cz]);
-                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 1 * numCells + cellIdx, coarseGrid[base10 + cz]);
+                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, 0L + cellIdx, coarseGrid[base00 + cz]);
+                            corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) numCells + cellIdx, coarseGrid[base10 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 2 * numCells + cellIdx, coarseGrid[base01 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 3 * numCells + cellIdx, coarseGrid[base11 + cz]);
                             corners.setAtIndex(ValueLayout.JAVA_DOUBLE, (long) 4 * numCells + cellIdx, coarseGrid[base00 + cz + 1]);
@@ -979,7 +1104,7 @@ public final class MklWorldMath {
                         double dz = (double) lz / cellW;
                         double omz = 1.0D - dz;
                         long base = (long) row * 8L;
-                        basis.setAtIndex(ValueLayout.JAVA_DOUBLE, base + 0, omx * omy * omz);
+                        basis.setAtIndex(ValueLayout.JAVA_DOUBLE, base, omx * omy * omz);
                         basis.setAtIndex(ValueLayout.JAVA_DOUBLE, base + 1, dx * omy * omz);
                         basis.setAtIndex(ValueLayout.JAVA_DOUBLE, base + 2, omx * dy * omz);
                         basis.setAtIndex(ValueLayout.JAVA_DOUBLE, base + 3, dx * dy * omz);

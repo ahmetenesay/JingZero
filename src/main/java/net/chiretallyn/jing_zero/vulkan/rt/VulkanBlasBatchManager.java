@@ -464,6 +464,17 @@ public final class VulkanBlasBatchManager {
         return builtCount + compactedCount;
     }
 
+    /**
+     * Clears pending BLAS build &amp; compaction queues on dimension change or world unload
+     * without destroying the reusable shared scratch buffer or query pool.
+     */
+    public synchronized void clearPendingQueues() {
+        buildQueue.clear();
+        compactionQueue.clear();
+        java.util.Arrays.fill(querySlotInUse, false);
+        pendingDmaTimelineValue = 0L;
+    }
+
     public synchronized void destroy() {
         buildQueue.clear();
         compactionQueue.clear();

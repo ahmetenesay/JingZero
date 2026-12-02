@@ -240,6 +240,28 @@ public final class SkiaFastCanvas {
             Skia.SkRefCntBase_unref$address(),
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
 
+    // Non-virtual SkNVRefCnt<T> reference counting (SkData, SkTextBlob) — resolved from updated skia_java_bridge
+    private static final MethodHandle MH_SK_DATA_REF = bindOptional(
+            "SkData_ref", FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+    private static final MethodHandle MH_SK_DATA_UNREF = bindOptional(
+            "SkData_unref", FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+    private static final MethodHandle MH_TEXT_BLOB_REF = bindOptional(
+            "SkTextBlob_ref", FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+    private static final MethodHandle MH_TEXT_BLOB_UNREF = bindOptional(
+            "SkTextBlob_unref", FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+
+    private static MethodHandle bindOptional(String symbolName, FunctionDescriptor desc) {
+        try {
+            SkiaLoader.ensureLoaded();
+            var sym = SkiaLoader.getLookup().find(symbolName);
+            if (sym.isPresent()) {
+                return LINKER.downcallHandle(sym.get(), desc);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     private static final MethodHandle MH_SURFACE_MAKE_IMAGE_SNAPSHOT = bindCritical(
             Skia.SkSurface_makeImageSnapshot$address(),
             FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG));
@@ -572,19 +594,88 @@ public final class SkiaFastCanvas {
         }
     }
 
+    public static boolean hasNativeSkDataUnref() {
+        return MH_SK_DATA_UNREF != null;
+    }
+
+    public static boolean hasNativeTextBlobUnref() {
+        return MH_TEXT_BLOB_UNREF != null;
+    }
+
+    /**
+     * Increments the reference count of a non-virtual {@code SkNVRefCnt<SkData>} via native {@code SkData_ref}.
+     */
+    public static void skDataRef(long skDataPtr) {
+        if (skDataPtr == 0L || MH_SK_DATA_REF == null) return;
+        try {
+            MH_SK_DATA_REF.invokeExact(skDataPtr);
+        } catch (Throwable th) {
+            throw new RuntimeException(th);
+        }
+    }
+
+    /**
+     * Decrements the reference count of a non-virtual {@code SkNVRefCnt<SkData>} via native {@code SkData_unref},
+     * cleanly freeing the {@code SkData} when {@code fRefCnt} reaches 0 without touching {@code fReleaseProc} (+8).
+     * Falls back to {@link #releaseAdoptedSkDataRef(long)} only if an older binary lacks {@code SkData_unref}.
+     */
+    public static void skDataUnref(long skDataPtr) {
+        if (skDataPtr == 0L) return;
+        if (MH_SK_DATA_UNREF != null) {
+            try {
+                MH_SK_DATA_UNREF.invokeExact(skDataPtr);
+                return;
+            } catch (Throwable th) {
+                throw new RuntimeException(th);
+            }
+        }
+        releaseAdoptedSkDataRef(skDataPtr);
+    }
+
+    /**
+     * Increments the reference count of a non-virtual {@code SkNVRefCnt<SkTextBlob>} via native {@code SkTextBlob_ref}.
+     */
+    public static void textBlobRef(long blobPtr) {
+        if (blobPtr == 0L || MH_TEXT_BLOB_REF == null) return;
+        try {
+            MH_TEXT_BLOB_REF.invokeExact(blobPtr);
+        } catch (Throwable th) {
+            throw new RuntimeException(th);
+        }
+    }
+
+    /**
+     * Decrements the reference count of a non-virtual {@code SkNVRefCnt<SkTextBlob>} via native {@code SkTextBlob_unref},
+     * freeing the blob safely when {@code fRefCnt} drops to 0 without corrupting {@code fBounds.fTop} (+8).
+     *
+     * @return {@code true} if native {@code SkTextBlob_unref} was invoked
+     */
+    public static boolean textBlobUnref(long blobPtr) {
+        if (blobPtr == 0L || MH_TEXT_BLOB_UNREF == null) return false;
+        try {
+            MH_TEXT_BLOB_UNREF.invokeExact(blobPtr);
+            return true;
+        } catch (Throwable th) {
+            throw new RuntimeException(th);
+        }
+    }
+
     /**
      * Safely transfers our initial {@code SkNVRefCnt<SkData>} reference after a Skia C++ factory
      * ({@code SkImages_RasterFromData}, {@code SkFontMgr_makeFromData}) has already called {@code sk_ref_sp}
      * (raising {@code fRefCnt} at offset +0 from 1 to &ge;2).
      * <p>
-     * Atomically decrements {@code SkData::fRefCnt} (offset +0) ONLY while {@code refCnt > 1}, leaving
-     * {@code SkData::fReleaseProc} (offset +8) untouched so Skia's own C++ {@code SkData::unref()}
-     * cleanly deletes the object when the owning {@code SkImage}/{@code SkTypeface} is destroyed.
+     * Uses native {@code SkData_unref} whenever exported by {@code skia_java_bridge}; otherwise falls back
+     * to an atomic decrement of {@code SkData::fRefCnt} (offset +0) while {@code refCnt > 1}.
      *
      * @return {@code true} if the extra reference was cleanly released
      */
     public static boolean releaseAdoptedSkDataRef(long skDataPtr) {
         if (skDataPtr == 0L) return false;
+        if (MH_SK_DATA_UNREF != null) {
+            skDataUnref(skDataPtr);
+            return true;
+        }
         MemorySegment header = MemorySegment.ofAddress(skDataPtr).reinterpret(16L);
         while (true) {
             int cur = (int) VH_ATOMIC_INT.getVolatile(header, 0L);

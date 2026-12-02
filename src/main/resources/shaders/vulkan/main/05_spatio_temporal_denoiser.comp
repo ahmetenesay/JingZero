@@ -1,7 +1,13 @@
 #version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16: require
 #extension GL_GOOGLE_include_directive : enable
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+// Static FP32 vs Packed FP16 separation (zero runtime scheduler):
+//   - HDR radiance, depth, motion vectors, and auto-exposure log-luminance stay strictly FP32.
+//   - Bounded [0,1]/[-1,1] G-buffer normals (f16vec3), perceptual albedo+roughness (f16vec4),
+//     and geometric edge stopping run on packed FP16 ALUs to cut VGPR pressure & boost occupancy.
 
 // Ping-Pong Storage Images:
 // Pass 0 (stepSize == 0): inRadiance = raw HDR RT frame -> outDenoisedRadiance = imgDenoised
@@ -26,6 +32,10 @@ layout(push_constant) uniform DenoiserPush {
 
 float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+bool isValidNormal16(f16vec3 n) {
+    return dot(n, n) > float16_t(0.01);
 }
 
 bool isValidNormal(vec3 n) {
@@ -119,19 +129,20 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
             ivec2 nCoord = pixel + ivec2(nx, ny);
             if (nCoord.x < 0 || nCoord.x >= size.x || nCoord.y < 0 || nCoord.y >= size.y) continue;
 
-            vec4 nND   = imageLoad(inNormalDepth, nCoord);
-            bool nSky  = !isValidNormal(nND.xyz);
+            vec4 nND = imageLoad(inNormalDepth, nCoord);
+            f16vec3 nNorm16 = f16vec3(nND.xyz);
+            bool nSky = !isValidNormal16(nNorm16);
             if (nSky != centerIsSky) continue;
-            if (dot(centerNormal, nND.xyz) < 0.78) continue;
+            if (dot(f16vec3(centerNormal), nNorm16) < float16_t(0.78)) continue;
             if (abs(centerDepth - nND.w) > (0.35 + centerDepth * 0.06)) continue;
 
-            vec4 nAlbRough = imageLoad(inAlbedoRoughness, nCoord);
-            if (abs(nAlbRough.a - centerRough) > 0.28) continue;
+            f16vec4 nAlbRough16 = f16vec4(imageLoad(inAlbedoRoughness, nCoord));
+            if (abs(float(nAlbRough16.a) - centerRough) > 0.28) continue;
 
             vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
             if (any(isnan(sCol)) || any(isinf(sCol))) continue;
-            vec3 nLinAlb = nAlbRough.rgb * nAlbRough.rgb;
-            float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, nAlbRough.a), 0.0, 0.85);
+            vec3 nLinAlb = vec3(nAlbRough16.rgb * nAlbRough16.rgb);
+            float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85);
             vec3 nDemod    = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
             vec3 sIrr = sCol / nDemod;
 
@@ -160,18 +171,35 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     vec3 stdDev   = sqrt(variance);
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
-    // Clean SVGF 2.0 firefly rejection (eliminates 1-SPP GI fireflies while preserving crisp mirror & metallic reflections)
+    // Clean SVGF 2.0 firefly + thermal salt-and-pepper suppressor on demodulated irradiance:
+    // Suppresses both isolated bright speckles AND isolated dark/cold single-pixel thermal dips
+    // on diffuse/rough surfaces while keeping mirrors (rough < 0.10) & 1K KTX2 textures 100% razor sharp!
     bool  isMirror          = (centerRough < 0.10);
     float glossFireflyScale = isMirror ? 8.0 : mix(1.0, 3.2, smoothstep(0.32, 0.10, centerRough));
-    if (nCount >= 1.0 && lumCenter > 1e-4) {
+    if (nCount >= 1.0) {
         float nMean = nLumSum / nCount;
         float nVar  = max(0.0, nLum2Sum / nCount - nMean * nMean);
         float nStd  = sqrt(nVar);
-        float statCap     = (nMean + 2.4 * nStd + 0.45) * glossFireflyScale;
-        float neighborCap = min(nMaxLum * 1.50 + 0.35, max(1.45, nMean * 2.6 + 0.65)) * glossFireflyScale;
-        float fireflyCap  = max(statCap, neighborCap);
-        if (lumCenter > fireflyCap) {
-            centerIrr *= (fireflyCap / lumCenter);
+        if (lumCenter > 1e-4) {
+            float statCap = (nMean + 2.2 * nStd + 0.35) * glossFireflyScale;
+            float neighborCap = min(nMaxLum * 1.45 + 0.30, max(1.35, nMean * 2.4 + 0.55)) * glossFireflyScale;
+            float fireflyCap = max(statCap, neighborCap);
+            if (lumCenter > fireflyCap) {
+                centerIrr *= (fireflyCap / lumCenter);
+                lumCenter = fireflyCap;
+            }
+        }
+        // Isolated thermal/ISO salt-and-pepper pull-in for non-mirror diffuse/semi-rough irradiance
+        if (!isMirror && nCount >= 4.0) {
+            float diffBand = smoothstep(0.14, 0.42, centerRough);
+            vec3 nIrrMean = (m1 * wSum - centerIrr) / max(1.0, nCount);
+            float devRatio = abs(lumCenter - nMean) / max(nMean + 0.04, 0.04);
+            float thermalW = smoothstep(0.42, 1.25, devRatio) * diffBand * 0.55;
+            centerIrr = mix(centerIrr, clamp(centerIrr, cMin, cMax), thermalW);
+            // Softly lift isolated pitch-black cold speckle surrounded by uniformly lit neighbors
+            if (lumCenter < nMean * 0.32 && nStd < nMean * 0.45) {
+                centerIrr = mix(centerIrr, nIrrMean, diffBand * 0.42);
+            }
         }
     }
 
@@ -269,19 +297,19 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     }
     float centerVar   = max(0.0, centerSample.a);
 
-    vec4 centerND     = imageLoad(inNormalDepth, pixel);
-    vec3 centerNormal = centerND.xyz;
+    vec4 centerND = imageLoad(inNormalDepth, pixel);
+    f16vec3 centerNorm16 = f16vec3(centerND.xyz);
     float centerDepth = centerND.w;
 
-    if (!isValidNormal(centerNormal) || centerDepth >= 511.0) {
+    if (!isValidNormal16(centerNorm16) || centerDepth >= 511.0) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
         return;
     }
 
-    vec4  centerAlbRough = imageLoad(inAlbedoRoughness, pixel);
-    vec3  centerAlbEnc   = centerAlbRough.rgb;
-    vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
-    float centerRough    = centerAlbRough.a;
+    f16vec4 centerAlbRough16 = f16vec4(imageLoad(inAlbedoRoughness, pixel));
+    f16vec3 centerAlbEnc16 = centerAlbRough16.rgb;
+    vec3 centerAlbedo = vec3(centerAlbEnc16 * centerAlbEnc16);
+    float centerRough = float(centerAlbRough16.a);
     // Preserve razor-sharp mirror reflections (diamond, gold, copper, obsidian, water) without spatial A-Trous smearing
     if (centerRough < 0.10) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
@@ -303,14 +331,15 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float varSum    = centerVar * (h[2] * h[2]) * (h[2] * h[2]);
     float weightSum = (h[2] * h[2]);
 
-    float varDenom   = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + 0.020) * mix(0.22, 1.0, roughFactor);
+    float grainFloor = mix(0.022, 0.055, roughFactor);
+    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.24, 1.0, roughFactor);
     if (centerLum > 1.8) {
         varDenom = min(varDenom, 0.28);
     }
     float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.07 + centerDepth * 0.032));
     // Balanced normal stopping removes 1-SPP GI noise smoothly while keeping crisp normal-map & reflection edges
     float normPower  = mix(64.0, 22.0, roughFactor) / max(0.25, push.phiNormal * 2.8);
-    float albScale   = mix(0.022, 0.090, roughFactor);
+    float16_t invAlbScale16 = float16_t(1.0 / mix(0.022, 0.095, roughFactor));
 
     for (int dy = -2; dy <= 2; dy++) {
         for (int dx = -2; dx <= 2; dx++) {
@@ -319,13 +348,13 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             ivec2 sampleCoord = pixel + ivec2(dx, dy) * push.stepSize;
             if (sampleCoord.x < 0 || sampleCoord.x >= size.x || sampleCoord.y < 0 || sampleCoord.y >= size.y) continue;
 
-            vec4 nND   = imageLoad(inNormalDepth, sampleCoord);
-            vec3 nNorm = nND.xyz;
+            vec4 nND = imageLoad(inNormalDepth, sampleCoord);
+            f16vec3 nNorm16 = f16vec3(nND.xyz);
             float nDep = nND.w;
-            if (!isValidNormal(nNorm)) continue;
+            if (!isValidNormal16(nNorm16)) continue;
 
-            // Normal edge stopping (preserves normal map micro-relief & reflection contours)
-            float nDot = max(0.0, dot(centerNormal, nNorm));
+            // Packed FP16 normal edge stopping (preserves normal map micro-relief & reflection contours)
+            float nDot = float(max(float16_t(0.0), dot(centerNorm16, nNorm16)));
             float normalW = pow(nDot, normPower);
             if (normalW < 1e-4) continue;
 
@@ -335,12 +364,14 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             float depthW  = exp(-depDiff / (depthScale * planarRelax));
             if (depthW < 1e-4) continue;
 
-            vec4  nAlbRough = imageLoad(inAlbedoRoughness, sampleCoord);
-            vec3  albDiff   = nAlbRough.rgb - centerAlbEnc;
-            float albedoW   = exp(-dot(albDiff, albDiff) / albScale);
+            // Packed f16vec4 albedo+roughness edge stopping (single 4-wide FP16 diff!)
+            f16vec4 nAlbRough16 = f16vec4(imageLoad(inAlbedoRoughness, sampleCoord));
+            f16vec4 arDiff16 = nAlbRough16 - centerAlbRough16;
+            float albDist = float(dot(arDiff16.rgb, arDiff16.rgb) * invAlbScale16);
+            float albedoW = exp(-albDist);
             if (albedoW < 1e-4) continue;
 
-            float roughDiff = nAlbRough.a - centerRough;
+            float roughDiff = float(arDiff16.a);
             float roughW    = exp(-(roughDiff * roughDiff) / 0.015);
             if (roughW < 1e-4) continue;
 
@@ -350,8 +381,8 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             float nVar    = max(0.0, nSample.a);
             if (any(isnan(nColor)) || any(isinf(nColor))) continue;
 
-            vec3  nLinAlb    = nAlbRough.rgb * nAlbRough.rgb;
-            float nSpecDom   = clamp(1.0 - smoothstep(0.06, 0.36, nAlbRough.a), 0.0, 0.85);
+            vec3 nLinAlb = vec3(nAlbRough16.rgb * nAlbRough16.rgb);
+            float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85);
             vec3  nDemod     = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
             vec3  nIrr       = nColor / nDemod;
             float nLum       = luminance(nIrr);

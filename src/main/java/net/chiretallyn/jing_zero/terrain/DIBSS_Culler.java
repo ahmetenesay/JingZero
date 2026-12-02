@@ -496,9 +496,103 @@ public final class DIBSS_Culler {
         }
         """;
 
+    private volatile ExecutionBackend lastExecutionBackend = ExecutionBackend.EMBREE_BVH_FALLBACK;
+
     private float rNear;
     private float rHorizon;
     private float rNearSq;
+
+    public ExecutionBackend getLastExecutionBackend() {
+        return lastExecutionBackend;
+    }
+
+    /**
+     * Evaluates a single far-field spherical Stieltjes wavefront ray against an Intel Embree 4 BVH
+     * ({@link net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.SpatialAABBScene}) in
+     * $O(k \log N)$ time, replacing naive $O(N)$ linear occluder scans during CPU/Embree fallback.
+     * <p>
+     * Supports opaque instant collapse, alpha-cutout attenuation ({@code 0.45f}), continuous translucent
+     * attenuation ({@code 0.35f}), Beer-Lambert volumetric decay, and monotonic exit-slab advancement so
+     * a ray never self-occludes or re-intersects the same translucent box.
+     */
+    private boolean evaluateSphericalWavefrontRayEmbree(
+            net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.SpatialAABBScene occluderScene,
+            float[] occBounds6,
+            int[] occOrigNodeIdx,
+            int[] occFlags,
+            int targetNodeIdx,
+            float targetX, float targetY, float targetZ,
+            net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.RayHitResult hit) {
+
+        float targetDist = (float) Math.sqrt(targetX * targetX + targetY * targetY + targetZ * targetZ);
+        if (targetDist <= this.rNear + 1e-4f) {
+            return true;
+        }
+        float invTargetDist = 1.0f / targetDist;
+        float dirX = targetX * invTargetDist;
+        float dirY = targetY * invTargetDist;
+        float dirZ = targetZ * invTargetDist;
+
+        float startX = dirX * this.rNear;
+        float startY = dirY * this.rNear;
+        float startZ = dirZ * this.rNear;
+        float maxDist = targetDist - this.rNear;
+
+        float invDirX = 1.0f / (Math.abs(dirX) < 1e-7f ? (dirX < 0 ? -1e-7f : 1e-7f) : dirX);
+        float invDirY = 1.0f / (Math.abs(dirY) < 1e-7f ? (dirY < 0 ? -1e-7f : 1e-7f) : dirY);
+        float invDirZ = 1.0f / (Math.abs(dirZ) < 1e-7f ? (dirZ < 0 ? -1e-7f : 1e-7f) : dirZ);
+
+        float currentTransmittance = 1.0f;
+        float traversedDist = 0.0f;
+        float tCursor = 0.0f;
+        final int maxSteps = 32;
+
+        for (int step = 0; step < maxSteps && tCursor < maxDist; step++) {
+            occluderScene.raycast(startX, startY, startZ, dirX, dirY, dirZ, tCursor, maxDist, hit);
+            if (!hit.hit || hit.primIndex < 0 || hit.primIndex >= occOrigNodeIdx.length) {
+                break;
+            }
+            int occPrim = hit.primIndex;
+            int hitNodeIdx = occOrigNodeIdx[occPrim];
+            if (hitNodeIdx == targetNodeIdx) {
+                // Reached target AABB itself without blocking occluder
+                break;
+            }
+            float hitT = Math.max(tCursor, hit.t);
+            float segmentDist = Math.max(0.0f, hitT - traversedDist);
+            currentTransmittance *= (float) Math.exp(-DEFAULT_VOLUMETRIC_EXTINCTION * segmentDist);
+            traversedDist = hitT;
+
+            int flags = occFlags[occPrim];
+            if ((flags & MATERIAL_FLAG_OPAQUE) != 0) {
+                return false;
+            } else if ((flags & MATERIAL_FLAG_CUTOUT) != 0) {
+                currentTransmittance *= 0.45f;
+            } else if ((flags & MATERIAL_FLAG_TRANSLUCENT) != 0) {
+                currentTransmittance *= 0.35f;
+            }
+            if (currentTransmittance <= DEFAULT_TRANSMITTANCE_LIMIT) {
+                return false;
+            }
+
+            // Advance monotonically past this translucent/cutout AABB's far slab exit so we never re-hit it
+            int b = occPrim * 6;
+            float tx0 = (occBounds6[b] - startX) * invDirX;
+            float tx1 = (occBounds6[b + 3] - startX) * invDirX;
+            float ty0 = (occBounds6[b + 1] - startY) * invDirY;
+            float ty1 = (occBounds6[b + 4] - startY) * invDirY;
+            float tz0 = (occBounds6[b + 2] - startZ) * invDirZ;
+            float tz1 = (occBounds6[b + 5] - startZ) * invDirZ;
+            float tExit = Math.min(Math.min(Math.max(tx0, tx1), Math.max(ty0, ty1)), Math.max(tz0, tz1));
+            tCursor = Math.max(hitT + 1e-3f, tExit + 1e-3f);
+        }
+
+        float tailDist = Math.max(0.0f, maxDist - traversedDist);
+        if (tailDist > 0.0f) {
+            currentTransmittance *= (float) Math.exp(-DEFAULT_VOLUMETRIC_EXTINCTION * tailDist);
+        }
+        return currentTransmittance > DEFAULT_TRANSMITTANCE_LIMIT;
+    }
 
     /**
      * Constructs a BBDISS Culler coordinator with default spatial boundaries.
@@ -732,8 +826,135 @@ public final class DIBSS_Culler {
     }
 
     /**
+     * Executes DIBSS Dual-Manifold Visibility via <b>Intel Embree 4 BVH Fallback</b>
+     * ({@link net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.SpatialAABBScene})
+     * combined with SIMD Arvo distance precomputation and Intel oneTBB parallelism.
+     *
+     * @return Total number of visible nodes, or {@code -1} if Embree 4 is unavailable.
+     */
+    public int evaluateDualManifoldEmbreeFallback(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            boolean[] outVisibility,
+            int nodeCount) {
+        if (aabbBounds6 == null || outVisibility == null || nodeCount <= 0) return 0;
+        if (!net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.isAvailable()) {
+            return -1;
+        }
+        int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
+        float horizonSq = this.rHorizon * this.rHorizon;
+
+        float[] minXArr = new float[n];
+        float[] minYArr = new float[n];
+        float[] minZArr = new float[n];
+        float[] maxXArr = new float[n];
+        float[] maxYArr = new float[n];
+        float[] maxZArr = new float[n];
+        float[] distSqArr = new float[n];
+        int occCount = 0;
+        for (int i = 0; i < n; i++) {
+            int b = i * 6;
+            minXArr[i] = aabbBounds6[b];
+            minYArr[i] = aabbBounds6[b + 1];
+            minZArr[i] = aabbBounds6[b + 2];
+            maxXArr[i] = aabbBounds6[b + 3];
+            maxYArr[i] = aabbBounds6[b + 4];
+            maxZArr[i] = aabbBounds6[b + 5];
+            int f = (materialFlags != null && i < materialFlags.length) ? materialFlags[i] : MATERIAL_FLAG_OPAQUE;
+            if ((f & (MATERIAL_FLAG_OPAQUE | MATERIAL_FLAG_CUTOUT | MATERIAL_FLAG_TRANSLUCENT)) != 0) {
+                occCount++;
+            }
+        }
+        net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.batchComputeArvoDistSqSoA(
+                minXArr, minYArr, minZArr, maxXArr, maxYArr, maxZArr, distSqArr, n);
+
+        // Fast-exit when no active occluders exist: every node inside horizon is visible
+        if (occCount == 0) {
+            int vis = 0;
+            for (int i = 0; i < n; i++) {
+                boolean v = distSqArr[i] <= horizonSq;
+                outVisibility[i] = v;
+                if (v) vis++;
+            }
+            this.lastExecutionBackend = ExecutionBackend.EMBREE_BVH_FALLBACK;
+            return vis;
+        }
+
+        float[] occBounds6 = new float[occCount * 6];
+        int[] occOrigNodeIdx = new int[occCount];
+        int[] occFlags = new int[occCount];
+        int cur = 0;
+        for (int i = 0; i < n; i++) {
+            int f = (materialFlags != null && i < materialFlags.length) ? materialFlags[i] : MATERIAL_FLAG_OPAQUE;
+            if ((f & (MATERIAL_FLAG_OPAQUE | MATERIAL_FLAG_CUTOUT | MATERIAL_FLAG_TRANSLUCENT)) != 0) {
+                System.arraycopy(aabbBounds6, i * 6, occBounds6, cur * 6, 6);
+                occOrigNodeIdx[cur] = i;
+                occFlags[cur] = f;
+                cur++;
+            }
+        }
+
+        try (var scene = new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.SpatialAABBScene(occBounds6, occCount)) {
+            if (!scene.isNative()) {
+                return -1;
+            }
+            ThreadLocal<net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.RayHitResult> tlHit =
+                    ThreadLocal.withInitial(net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.RayHitResult::new);
+
+            java.util.function.LongConsumer worker = idx -> {
+                int i = (int) idx;
+                float distSq = distSqArr[i];
+                if (distSq > horizonSq) {
+                    outVisibility[i] = false;
+                    return;
+                }
+                if (distSq <= this.rNearSq) {
+                    outVisibility[i] = true;
+                    return;
+                }
+                var hit = tlHit.get();
+                float minX = minXArr[i], minY = minYArr[i], minZ = minZArr[i];
+                float maxX = maxXArr[i], maxY = maxYArr[i], maxZ = maxZArr[i];
+                float cx = (minX + maxX) * 0.5f;
+                float cy = (minY + maxY) * 0.5f;
+                float cz = (minZ + maxZ) * 0.5f;
+                if (evaluateSphericalWavefrontRayEmbree(scene, occBounds6, occOrigNodeIdx, occFlags, i, cx, cy, cz, hit)) {
+                    outVisibility[i] = true;
+                    return;
+                }
+                for (int corner = 0; corner < 8; corner++) {
+                    float px = ((corner & 1) == 0) ? minX : maxX;
+                    float py = ((corner & 2) == 0) ? minY : maxY;
+                    float pz = ((corner & 4) == 0) ? minZ : maxZ;
+                    if (evaluateSphericalWavefrontRayEmbree(scene, occBounds6, occOrigNodeIdx, occFlags, i, px, py, pz, hit)) {
+                        outVisibility[i] = true;
+                        return;
+                    }
+                }
+                outVisibility[i] = false;
+            };
+
+            if (n >= 32) {
+                net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, n, worker);
+            } else {
+                for (int i = 0; i < n; i++) {
+                    worker.accept(i);
+                }
+            }
+        }
+
+        int visibleCount = 0;
+        for (int i = 0; i < n; i++) {
+            if (outVisibility[i]) visibleCount++;
+        }
+        this.lastExecutionBackend = ExecutionBackend.EMBREE_BVH_FALLBACK;
+        return visibleCount;
+    }
+
+    /**
      * Executes the complete BBDISS / DIBSS Dual-Manifold Visibility scan across a batch of candidate
-     * camera-relative chunk/entity AABBs in parallel via Intel oneTBB ({@link net.chiretallyn.jing_zero.threading.TbbParallel}).
+     * camera-relative chunk/entity AABBs, prioritizing Intel Embree 4 BVH ({@link #evaluateDualManifoldEmbreeFallback})
+     * and falling back to pure Intel oneTBB CPU evaluation only if Embree 4 is unavailable.
      *
      * @param aabbBounds6   Flat array of camera-relative AABBs {@code [minX, minY, minZ, maxX, maxY, maxZ]}
      * @param materialFlags Per-node material flags ({@link #MATERIAL_FLAG_OPAQUE}, {@link #MATERIAL_FLAG_CUTOUT}, {@link #MATERIAL_FLAG_TRANSLUCENT})
@@ -748,6 +969,19 @@ public final class DIBSS_Culler {
             int nodeCount) {
 
         if (aabbBounds6 == null || outVisibility == null || nodeCount <= 0) return 0;
+        int embreeVis = evaluateDualManifoldEmbreeFallback(aabbBounds6, materialFlags, outVisibility, nodeCount);
+        if (embreeVis >= 0) {
+            return embreeVis;
+        }
+        return evaluateDualManifoldCpuTbb(aabbBounds6, materialFlags, outVisibility, nodeCount);
+    }
+
+    private int evaluateDualManifoldCpuTbb(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            boolean[] outVisibility,
+            int nodeCount) {
+
         int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
         float horizonSq = this.rHorizon * this.rHorizon;
 
@@ -818,7 +1052,47 @@ public final class DIBSS_Culler {
         for (int i = 0; i < n; i++) {
             if (outVisibility[i]) visibleCount++;
         }
+        this.lastExecutionBackend = ExecutionBackend.TBB_CPU_FALLBACK;
         return visibleCount;
+    }
+
+    /**
+     * Unified DIBSS Dual-Manifold Visibility entrypoint:
+     * <ol>
+     *   <li><b>Primary (Vulkan 1.4 Compute Shader):</b> When Vulkan is initialized, queues an async
+     *       zero-stall GPU compute pass onto {@link DIBSSGpuPipeline} (flushed on the active frame
+     *       command buffer) and consumes retired GPU compute visibility flags when available.</li>
+     *   <li><b>Fallback (Intel Embree 4 BVH):</b> When Vulkan is unavailable/headless or async GPU
+     *       visibility for the current candidate count has not yet retired, executes exact Stieltjes
+     *       spherical wavefront culling via {@link #evaluateDualManifoldEmbreeFallback}
+     *       ({@link net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator}), falling back
+     *       to pure oneTBB CPU only if Embree is unavailable.</li>
+     * </ol>
+     */
+    public int evaluateDualManifoldHybrid(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            boolean[] outVisibility,
+            int nodeCount,
+            float[] frustumPlanes24,
+            double camX,
+            double camY,
+            double camZ) {
+        if (aabbBounds6 == null || outVisibility == null || nodeCount <= 0) {
+            return 0;
+        }
+        int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
+        if (net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized()) {
+            DIBSSGpuPipeline gpu = DIBSSGpuPipeline.getInstance();
+            gpu.queueFrameComputePass(aabbBounds6, materialFlags, n, this.rNear, this.rHorizon,
+                    frustumPlanes24, camX, camY, camZ);
+            int gpuVisible = gpu.tryReadCompletedAsyncVisibility(outVisibility, n);
+            if (gpuVisible >= 0) {
+                this.lastExecutionBackend = ExecutionBackend.VULKAN_COMPUTE_SHADER;
+                return gpuVisible;
+            }
+        }
+        return evaluateDualManifoldBatch(aabbBounds6, materialFlags, outVisibility, n);
     }
 
     /**
@@ -856,22 +1130,12 @@ public final class DIBSS_Culler {
     }
 
     /**
-     * Executes DIBSS Dual-Manifold Visibility on the Vulkan GPU compute pipeline when active,
-     * transparently falling back to Intel oneTBB CPU parallel evaluation when headless or uninitialized.
+     * Active DIBSS execution backend (Primary: Vulkan Compute Shader, Fallback: Intel Embree 4 BVH).
      */
-    public int evaluateDualManifoldHybrid(
-            float[] aabbBounds6,
-            int[] materialFlags,
-            boolean[] outVisibility,
-            int nodeCount,
-            float[] frustumPlanes24,
-            double camX,
-            double camY,
-            double camZ) {
-        // Never block the RenderThread with a synchronous one-shot GPU vkWaitForFences stall!
-        // Use the zero-stall Java Vector API + Intel oneTBB dual-manifold evaluator directly on CPU
-        // (while DIBSSGpuPipeline.recordOnFrameCommandBuffer handles async frame-timeline GPU compute).
-        return evaluateDualManifoldBatch(aabbBounds6, materialFlags, outVisibility, nodeCount);
+    public enum ExecutionBackend {
+        VULKAN_COMPUTE_SHADER,
+        EMBREE_BVH_FALLBACK,
+        TBB_CPU_FALLBACK
     }
 
     public static byte[] getCachedComputeShaderSpv() {

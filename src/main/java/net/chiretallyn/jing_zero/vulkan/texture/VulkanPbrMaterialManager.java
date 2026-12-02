@@ -1694,10 +1694,14 @@ public final class VulkanPbrMaterialManager {
 
     /**
      * Verifies 100% VRAM residency policy: all 5 KTX2 PBR arrays are {@code DEVICE_LOCAL},
-     * and the transient host staging buffer has been released (0 bytes of KTX2 data resident in RAM).
+     * the transient host staging buffer has been released (0 bytes of KTX2 data resident in RAM),
+     * and when {@code EmissiveConfigSSBO} lives in VRAM/ReBAR, zero {@code .mcmeta} shadow entries
+     * are retained in CPU RAM.
      */
     public boolean verifyZeroKtx2RamFootprint() {
-        return stagingBuffer.equals(MemorySegment.NULL) && mappedStaging.equals(MemorySegment.NULL);
+        boolean zeroStaging = stagingBuffer.equals(MemorySegment.NULL) && mappedStaging.equals(MemorySegment.NULL);
+        boolean zeroMcmetaShadow = !emissiveConfigInVram || mcmetaEmissiveBlocks.isEmpty();
+        return zeroStaging && zeroMcmetaShadow;
     }
 
     /**
@@ -1991,6 +1995,23 @@ public final class VulkanPbrMaterialManager {
         if (device.equals(MemorySegment.NULL) || role == null || ktx2Bytes == null || ktx2Bytes.length < 80) {
             return false;
         }
+        try {
+            return uploadKtx2SliceInternal(faceKey, role, ktx2Bytes, null, false);
+        } finally {
+            synchronized (transferLock) {
+                releaseStagingBuffer();
+            }
+        }
+    }
+
+    private boolean uploadKtx2SliceFromPath(String faceKey, PbrChannelRole role, Path ktx2Path, boolean keepStaging) {
+        if (device.equals(MemorySegment.NULL) || role == null || ktx2Path == null) {
+            return false;
+        }
+        return uploadKtx2SliceInternal(faceKey, role, null, ktx2Path, keepStaging);
+    }
+
+    private boolean uploadKtx2SliceInternal(String faceKey, PbrChannelRole role, byte[] ktx2Bytes, Path ktx2Path, boolean keepStaging) {
         int slice = allocateSliceForFace(faceKey);
         if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
         int b = role.bindingIndex();
@@ -1998,8 +2019,9 @@ public final class VulkanPbrMaterialManager {
         if (image.equals(MemorySegment.NULL)) return false;
 
         try (Arena loadArena = TbbArena.ofConfined();
-             Ktx2TextureLoader.LoadedKtx2 decoded = Ktx2TextureLoader.load(
-                     ktx2Bytes, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)) {
+             Ktx2TextureLoader.LoadedKtx2 decoded = (ktx2Path != null)
+                     ? Ktx2TextureLoader.loadFromPath(ktx2Path, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)
+                     : Ktx2TextureLoader.load(ktx2Bytes, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)) {
             if (decoded == null) {
                 return false;
             }
@@ -2015,7 +2037,7 @@ public final class VulkanPbrMaterialManager {
             MemorySegment gpuData = decoded.dataPtr();
 
             // Pack the entire embedded mip chain into one contiguous DMA staging batch and upload atomically
-            // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel UASTC->BC7 worker threads)
+            // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel TBB UASTC->BC7 workers)
             synchronized (transferLock) {
                 ensureStagingBuffer();
                 if (mappedStaging.equals(MemorySegment.NULL)) {
@@ -2106,6 +2128,9 @@ public final class VulkanPbrMaterialManager {
                                 firstDstMip, mipSpan, slice, 1, trArena);
                     }
                 });
+                if (!keepStaging) {
+                    releaseStagingBuffer();
+                }
                 return true;
             }
         } catch (Throwable t) {
@@ -2150,37 +2175,37 @@ public final class VulkanPbrMaterialManager {
             LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning textures for upload from {}: {}", pbrDir, e.getMessage());
         }
         if (items.isEmpty()) {
-            releaseStagingBuffer();
+            synchronized (transferLock) {
+                releaseStagingBuffer();
+            }
             return 0;
         }
 
         AtomicInteger uploaded = new AtomicInteger(0);
         try {
-            // Warm up BasisU transcoder tables on main thread with the first item
-            try {
-                Ktx2UploadItem first = items.get(0);
-                if (uploadKtx2Slice(first.faceKey(), first.role(), Files.readAllBytes(first.file()))) {
-                    uploaded.incrementAndGet();
-                }
-            } catch (IOException e) {
-                LOGGER.warn("[VulkanPbrMaterialManager] Failed reading first KTX2 {}: {}", items.get(0).file(), e.getMessage());
+            // Warm up BasisU transcoder tables on main thread with the first item (zero-heap-copy mmap path)
+            Ktx2UploadItem first = items.get(0);
+            if (uploadKtx2SliceFromPath(first.faceKey(), first.role(), first.file(), true)) {
+                uploaded.incrementAndGet();
             }
 
-            if (items.size() > 1) {
-                items.subList(1, items.size()).parallelStream().forEach(item -> {
-                    try {
-                        byte[] bytes = Files.readAllBytes(item.file());
-                        if (uploadKtx2Slice(item.faceKey(), item.role(), bytes)) {
-                            uploaded.incrementAndGet();
-                        }
-                    } catch (IOException e) {
-                        LOGGER.warn("[VulkanPbrMaterialManager] Failed reading KTX2 {}: {}", item.file(), e.getMessage());
+            int remaining = items.size() - 1;
+            if (remaining > 0) {
+                net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(1, items.size(), idx -> {
+                    Ktx2UploadItem item = items.get((int) idx);
+                    if (uploadKtx2SliceFromPath(item.faceKey(), item.role(), item.file(), true)) {
+                        uploaded.incrementAndGet();
                     }
                 });
             }
         } finally {
             // Release transient 32MB host staging buffer unconditionally after VRAM DMA completion (100% VRAM / 0 B KTX2 RAM!)
-            releaseStagingBuffer();
+            synchronized (transferLock) {
+                releaseStagingBuffer();
+            }
+            if (emissiveConfigInVram) {
+                mcmetaEmissiveBlocks.clear();
+            }
         }
 
         int uploadedCount = uploaded.get();

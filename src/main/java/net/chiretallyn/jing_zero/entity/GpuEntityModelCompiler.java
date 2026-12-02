@@ -582,6 +582,27 @@ public final class GpuEntityModelCompiler {
         }
     }
 
+    /**
+     * Submits a dynamic moving block / BlockEntity model (moving pistons, falling sand/gravel,
+     * primed TNT, minecart display blocks) directly into Tier 2 dynamic {@link VulkanTLAS} using
+     * its baked FP16 {@link VulkanBLAS} and 5-channel PBR KTX2 binding.
+     */
+    public void submitBakedBlockStateToTlas(
+            net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.client.resources.model.BakedModel model,
+            PoseStack poseStack,
+            int combinedLight,
+            int combinedOverlay) {
+        if (state == null || state.isAir() || model == null || poseStack == null || !isWorldOrViewmodelActive()) {
+            return;
+        }
+        net.minecraft.world.item.Item item = state.getBlock().asItem();
+        net.minecraft.world.item.ItemStack stack = (item != null && item != net.minecraft.world.item.Items.AIR)
+                ? new net.minecraft.world.item.ItemStack(item)
+                : net.minecraft.world.item.ItemStack.EMPTY;
+        submitBakedItemModelToTlas(model, stack, poseStack, combinedLight, combinedOverlay);
+    }
+
     public BakedModelPart16 getOrBakeItemModel(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
         if (model == null) return null;
         BakedModelPart16 existing = bakedItemModelsCache.get(model);

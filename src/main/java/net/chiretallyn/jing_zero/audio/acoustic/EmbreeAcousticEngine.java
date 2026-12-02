@@ -179,6 +179,29 @@ public final class EmbreeAcousticEngine {
         sceneDirty = true;
     }
 
+    /**
+     * Invalidates all cached acoustic sections for chunk {@code (chunkX, chunkZ)} and adjacent
+     * face-culled neighbors when a chunk packet is replaced or unloaded on the client.
+     */
+    public void invalidateChunk(@Nullable Level level, int chunkX, int chunkZ) {
+        if (level == null || sectionCache.isEmpty()) return;
+        Level cur = activeLevelRef.get();
+        if (cur != null && cur != level) return;
+        int minSec = level.getMinSection();
+        int maxSec = level.getMaxSection();
+        boolean removedAny = false;
+        for (int sy = minSec; sy < maxSec; sy++) {
+            if (sectionCache.remove(SectionPos.asLong(chunkX, sy, chunkZ)) != null) removedAny = true;
+            if (sectionCache.remove(SectionPos.asLong(chunkX - 1, sy, chunkZ)) != null) removedAny = true;
+            if (sectionCache.remove(SectionPos.asLong(chunkX + 1, sy, chunkZ)) != null) removedAny = true;
+            if (sectionCache.remove(SectionPos.asLong(chunkX, sy, chunkZ - 1)) != null) removedAny = true;
+            if (sectionCache.remove(SectionPos.asLong(chunkX, sy, chunkZ + 1)) != null) removedAny = true;
+        }
+        if (removedAny) {
+            sceneDirty = true;
+        }
+    }
+
     public void onLevelClose(@Nullable Level level) {
         Level cur = activeLevelRef.get();
         if (cur == null || cur == level) {

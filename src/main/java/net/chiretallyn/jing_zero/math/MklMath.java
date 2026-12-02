@@ -1733,8 +1733,118 @@ public final class MklMath {
     }
 
     // =========================================================================
-    // BATCH QUAD TRANSFORMATIONS FOR CHUNKS & GUI QUADS
+    // BATCH QUAD & GLYPH TRANSFORMATIONS FOR CHUNKS, 3D SIGNS & GUI QUADS
     // =========================================================================
+
+    private static final int GLYPH_BATCH_MAX_VERTS = 1024; // 256 glyphs * 4 corners
+    private static final ThreadLocal<GlyphGemmScratch> TL_GLYPH_GEMM =
+            ThreadLocal.withInitial(GlyphGemmScratch::new);
+
+    /**
+     * Zero-allocation row-major 4x4 matrix extraction into caller-supplied {@code dst16}.
+     */
+    public static void extractMatrix4x4Into(Object matrixObj, float[] dst16) {
+        if (matrixObj instanceof org.joml.Matrix4f m) {
+            dst16[0] = m.m00();
+            dst16[1] = m.m10();
+            dst16[2] = m.m20();
+            dst16[3] = m.m30();
+            dst16[4] = m.m01();
+            dst16[5] = m.m11();
+            dst16[6] = m.m21();
+            dst16[7] = m.m31();
+            dst16[8] = m.m02();
+            dst16[9] = m.m12();
+            dst16[10] = m.m22();
+            dst16[11] = m.m32();
+            dst16[12] = m.m03();
+            dst16[13] = m.m13();
+            dst16[14] = m.m23();
+            dst16[15] = m.m33();
+            return;
+        }
+        float[] tmp = extractMatrix4x4(matrixObj);
+        System.arraycopy(tmp, 0, dst16, 0, 16);
+    }
+
+    /**
+     * Transforms {@code quadCount} glyph quads ({@code 4 * quadCount} 2D vertices with {@code z=0, w=1})
+     * simultaneously via a SINGLE Intel oneMKL {@code cblas_sgemm} matrix multiply {@code [4x4] * [4 x 4N]}
+     * on a zero-allocation ThreadLocal off-heap {@link TbbArena} scratch buffer.
+     *
+     * @param mRowMajor 16-float row-major 4x4 pose matrix
+     * @param inX       Input X coordinates (length >= quadCount * 4)
+     * @param inY       Input Y coordinates (length >= quadCount * 4)
+     * @param outX      Output transformed X coordinates (length >= quadCount * 4)
+     * @param outY      Output transformed Y coordinates (length >= quadCount * 4)
+     * @param outZ      Output transformed Z coordinates (length >= quadCount * 4)
+     * @param quadCount Number of quads (each quad = 4 vertices)
+     */
+    public static void transformGlyphQuadsBatchMkl(
+            float[] mRowMajor,
+            float[] inX, float[] inY,
+            float[] outX, float[] outY, float[] outZ,
+            int quadCount) {
+        if (mRowMajor == null || quadCount <= 0) return;
+        int verts = quadCount * 4;
+        // For tiny batches (< 4 quads = 16 verts), zero-alloc inline FMA beats FFM downcall overhead
+        if (verts < 16 || !nativeAvailable || cblasSgemmHandle == null || verts > GLYPH_BATCH_MAX_VERTS) {
+            float m00 = mRowMajor[0], m01 = mRowMajor[1], m03 = mRowMajor[3];
+            float m10 = mRowMajor[4], m11 = mRowMajor[5], m13 = mRowMajor[7];
+            float m20 = mRowMajor[8], m21 = mRowMajor[9], m23 = mRowMajor[11];
+            for (int i = 0; i < verts; i++) {
+                float x = inX[i];
+                float y = inY[i];
+                outX[i] = Math.fma(m00, x, Math.fma(m01, y, m03));
+                outY[i] = Math.fma(m10, x, Math.fma(m11, y, m13));
+                outZ[i] = Math.fma(m20, x, Math.fma(m21, y, m23));
+            }
+            return;
+        }
+        GlyphGemmScratch sc = TL_GLYPH_GEMM.get();
+        float[] p = sc.pBuf;
+        // Row-major [4 x verts]: row0=X, row1=Y, row2=0, row3=1
+        System.arraycopy(inX, 0, p, 0, verts);
+        System.arraycopy(inY, 0, p, verts, verts);
+        java.util.Arrays.fill(p, verts * 2, verts * 3, 0.0f);
+        java.util.Arrays.fill(p, verts * 3, verts * 4, 1.0f);
+
+        try {
+            MemorySegment.copy(mRowMajor, 0, sc.matSeg, ValueLayout.JAVA_FLOAT, 0, 16);
+            MemorySegment.copy(p, 0, sc.inSeg, ValueLayout.JAVA_FLOAT, 0, verts * 4);
+            cblasSgemmHandle.invokeExact(
+                    101 /* CblasRowMajor */, 111 /* CblasNoTrans */, 111 /* CblasNoTrans */,
+                    4, verts, 4,
+                    1.0f, sc.matSeg, 4,
+                    sc.inSeg, verts,
+                    0.0f, sc.outSeg, verts);
+            float[] c = sc.cBuf;
+            MemorySegment.copy(sc.outSeg, ValueLayout.JAVA_FLOAT, 0, c, 0, verts * 3);
+            System.arraycopy(c, 0, outX, 0, verts);
+            System.arraycopy(c, verts, outY, 0, verts);
+            System.arraycopy(c, verts * 2, outZ, 0, verts);
+        } catch (Throwable t) {
+            float m00 = mRowMajor[0], m01 = mRowMajor[1], m03 = mRowMajor[3];
+            float m10 = mRowMajor[4], m11 = mRowMajor[5], m13 = mRowMajor[7];
+            float m20 = mRowMajor[8], m21 = mRowMajor[9], m23 = mRowMajor[11];
+            for (int i = 0; i < verts; i++) {
+                float x = inX[i];
+                float y = inY[i];
+                outX[i] = Math.fma(m00, x, Math.fma(m01, y, m03));
+                outY[i] = Math.fma(m10, x, Math.fma(m11, y, m13));
+                outZ[i] = Math.fma(m20, x, Math.fma(m21, y, m23));
+            }
+        }
+    }
+
+    private static final class GlyphGemmScratch {
+        final Arena arena = TbbArena.ofAuto();
+        final MemorySegment matSeg = arena.allocate(16L * Float.BYTES, 64L);
+        final MemorySegment inSeg = arena.allocate(4L * GLYPH_BATCH_MAX_VERTS * Float.BYTES, 64L);
+        final MemorySegment outSeg = arena.allocate(4L * GLYPH_BATCH_MAX_VERTS * Float.BYTES, 64L);
+        final float[] pBuf = new float[4 * GLYPH_BATCH_MAX_VERTS];
+        final float[] cBuf = new float[4 * GLYPH_BATCH_MAX_VERTS];
+    }
 
     public static void transformQuadBatchMkl(
             float[] m,

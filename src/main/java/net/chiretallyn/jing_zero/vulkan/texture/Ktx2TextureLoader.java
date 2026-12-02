@@ -112,6 +112,31 @@ public final class Ktx2TextureLoader {
     private Ktx2TextureLoader() {}
 
     /**
+     * Loads a KTX2 payload directly from a {@link java.nio.file.Path} with zero intermediate Java
+     * {@code byte[]} heap copy whenever the path resides on the local filesystem ({@code FileChannel.map}
+     * backed by {@code TbbArena.ofConfined()}), falling back to stream read only for virtual JAR filesystems.
+     */
+    public static LoadedKtx2 loadFromPath(java.nio.file.Path ktx2Path, TextureCategory defaultCategory, boolean srgbColor, Arena arena) {
+        if (ktx2Path == null) return null;
+        try {
+            if (java.nio.file.FileSystems.getDefault().equals(ktx2Path.getFileSystem())) {
+                try (java.nio.channels.FileChannel ch = java.nio.channels.FileChannel.open(
+                        ktx2Path, java.nio.file.StandardOpenOption.READ)) {
+                    long size = ch.size();
+                    if (size < 80L) return null;
+                    MemorySegment mapped = ch.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, 0L, size, arena);
+                    return loadFromSegment(mapped, defaultCategory, srgbColor, arena);
+                }
+            }
+            byte[] bytes = java.nio.file.Files.readAllBytes(ktx2Path);
+            return load(bytes, defaultCategory, srgbColor, arena);
+        } catch (Throwable t) {
+            LOGGER.error("[Ktx2TextureLoader] Failed reading KTX2 from {}: {}", ktx2Path, t.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Loads a KTX2 byte payload through libktx, inspects {@code JZ_TEXTURE_ROLE} and {@code JZ_TARGET_FORMAT}
      * metadata, transcodes UASTC payloads to BC6H (Environment) or BC7 (Block/Entity/Item), and returns
      * GPU-ready compressed mipmap data.
@@ -120,12 +145,33 @@ public final class Ktx2TextureLoader {
         if (ktx2Bytes == null || ktx2Bytes.length < 80) {
             return null;
         }
+        MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length, 16L);
+        MemorySegment.copy(MemorySegment.ofArray(ktx2Bytes), 0L, nativeBytes, 0L, ktx2Bytes.length);
+        return loadFromSegment(nativeBytes, defaultCategory, srgbColor, arena);
+    }
+
+    /**
+     * Zero-heap-copy KTX2 loader operating directly on a native/mapped {@link MemorySegment}.
+     * Only the tiny header + KVD bytes (at most 4 KB) are inspected for metadata; all compressed BC7/BC6H
+     * mip levels stay off-heap and are uploaded straight to GPU {@code DEVICE_LOCAL} VRAM for hardware decode.
+     */
+    public static LoadedKtx2 loadFromSegment(MemorySegment nativeBytes, TextureCategory defaultCategory, boolean srgbColor, Arena arena) {
+        if (nativeBytes == null || nativeBytes.equals(MemorySegment.NULL) || nativeBytes.byteSize() < 80L) {
+            return null;
+        }
         KtxLoader.ensureLoaded();
 
-        // Parse JingZero metadata (JZ_TEXTURE_ROLE, JZ_TARGET_FORMAT) from KVD section
+        // Parse JingZero metadata (JZ_TEXTURE_ROLE, JZ_TARGET_FORMAT) from KVD section without copying mip payload to heap
         VulkanPbrMaterialManager.Ktx2TextureHeader meta;
         try {
-            meta = VulkanPbrMaterialManager.parseKtx2Header(ktx2Bytes);
+            long totalLen = nativeBytes.byteSize();
+            int kvdEnd = (int) Math.min(totalLen,
+                    Math.max(80L, Integer.toUnsignedLong(nativeBytes.get(ValueLayout.JAVA_INT, 56L))
+                            + Integer.toUnsignedLong(nativeBytes.get(ValueLayout.JAVA_INT, 60L))));
+            int headerSliceLen = (int) Math.min(totalLen, Math.max(80, Math.min(kvdEnd, 16384)));
+            byte[] headerOnly = new byte[headerSliceLen];
+            MemorySegment.copy(nativeBytes, ValueLayout.JAVA_BYTE, 0L, headerOnly, 0, headerSliceLen);
+            meta = VulkanPbrMaterialManager.parseKtx2Header(headerOnly);
         } catch (Throwable t) {
             LOGGER.error("[Ktx2TextureLoader] Invalid KTX2 header: {}", t.getMessage());
             return null;
@@ -144,13 +190,10 @@ public final class Ktx2TextureLoader {
                 ? "BC6H"
                 : (wantSrgb ? "BC7_SRGB" : "BC7_UNORM");
 
-        MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length, 16L);
-        MemorySegment.copy(MemorySegment.ofArray(ktx2Bytes), 0L, nativeBytes, 0L, ktx2Bytes.length);
-
         MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
         int createRes = KTX.ktxTexture2_CreateFromMemory(
                 nativeBytes,
-                ktx2Bytes.length,
+                nativeBytes.byteSize(),
                 1 /* KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT */,
                 pTex
         );

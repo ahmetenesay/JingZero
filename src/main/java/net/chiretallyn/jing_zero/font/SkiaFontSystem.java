@@ -135,13 +135,12 @@ public final class SkiaFontSystem {
             if (skData == null || skData.equals(MemorySegment.NULL)) {
                 return MemorySegment.NULL;
             }
-            MemorySegment tf = SkFontMgr_h.SkFontMgr_makeFromData(fontMgrHandle, skData, 0);
-            if (tf != null && !tf.equals(MemorySegment.NULL)) {
-                // SkFontMgr_makeFromData incremented SkData::fRefCnt (1->2); safely release our initial ref
-                // via SkNVRefCnt-safe offset-0 atomic decrement (NEVER call SkRefCntBase_unref on SkData!).
-                net.chiretallyn.skia.SkiaFastCanvas.releaseAdoptedSkDataRef(skData.address());
+            try {
+                return SkFontMgr_h.SkFontMgr_makeFromData(fontMgrHandle, skData, 0);
+            } finally {
+                // Release our initial SkData ref via native SkData_unref (never SkRefCntBase_unref)
+                net.chiretallyn.skia.SkiaFastCanvas.skDataUnref(skData.address());
             }
-            return tf;
         } catch (Throwable t) {
             JingZero.LOGGER.warn("[SkiaFontSystem] SkFontMgr_makeFromData failed for {}: {}", resPath, t.getMessage());
             return MemorySegment.NULL;

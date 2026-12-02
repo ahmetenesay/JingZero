@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * precompiled {@code .spv} binaries directly. When set to {@code 1} (JIT), {@link ShadercCompiler}
  * compiles in-memory Java GLSL strings (including {@link DIBSS_Culler#DIBSS_COMPUTE_SHADER_GLSL},
  * 3D HWRT shaders, and UI composite shaders) with compile-time {@code #define} macros for
- * AF (Anisotropic Filtering), SS (RGSS Super-Sampling), AA (TAA / FXAA / JZ-HyperAA), POM, and DIBSS.
+ * AF (Anisotropic Filtering), SS (RGSS Super-Sampling), AA (TAA / FXAA / Futuristic Multi-Complex AA (FMCAA)), POM, and DIBSS.
  */
 public final class JingZeroShaderSources {
 
@@ -99,7 +99,7 @@ public final class JingZeroShaderSources {
         int anisoTaps = cfg.getAnisotropyMultiplier();
         boolean taaEnabled = (cfg.aaMode == 1 || cfg.aaMode == 3 || cfg.aaMode == 4);
         boolean fxaaEnabled = (cfg.aaMode == 2 || cfg.aaMode == 3);
-        boolean hyperAaEnabled = (cfg.aaMode == 4);
+        boolean fmcaaEnabled = (cfg.aaMode == 4);
         boolean postAaEnabled = (cfg.aaMode >= 2);
         int rgssMode = Math.max(0, Math.min(2, cfg.rgssMode));
         boolean pomEnabled = cfg.pomEnabled;
@@ -110,7 +110,7 @@ public final class JingZeroShaderSources {
         macros.put("JZ_AF_ANISO_TAPS", Integer.toString(anisoTaps));
         macros.put("JZ_ENABLE_TAA", taaEnabled ? "1" : "0");
         macros.put("JZ_ENABLE_FXAA", fxaaEnabled ? "1" : "0");
-        macros.put("JZ_ENABLE_HYPER_AA", hyperAaEnabled ? "1" : "0");
+        macros.put("JZ_ENABLE_FMCAA", fmcaaEnabled ? "1" : "0");
         macros.put("JZ_ENABLE_POST_AA", postAaEnabled ? "1" : "0");
         macros.put("JZ_RGSS_MODE", Integer.toString(rgssMode));
         macros.put("JZ_ENABLE_POM", pomEnabled ? "1" : "0");

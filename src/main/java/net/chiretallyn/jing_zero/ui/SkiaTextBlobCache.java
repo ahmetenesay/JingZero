@@ -14,27 +14,26 @@ import java.util.Map;
 
 /**
  * <h1>SkiaTextBlobCache</h1>
- * ABI-Safe Hybrid Static-Blob + Bounded Glyph-Run Cache for native Skia {@code SkTextBlob} handles
+ * ABI-Safe Hybrid Static-Blob LRU + Bounded Glyph-Run Atlas Cache for native Skia {@code SkTextBlob} handles
  * and measured text widths.
  * <p>
- * <h3>Native ABI &amp; Memory-Growth Guarantee:</h3>
+ * <h3>Native ABI &amp; Zero-Leak Lifecycle Guarantee:</h3>
  * <ul>
- *   <li><b>{@code SkNVRefCnt<SkTextBlob>} ABI Constraint:</b> {@code SkTextBlob} inherits non-virtual
- *       {@code SkNVRefCnt<SkTextBlob>} ({@code fRefCnt} at offset {@code +0}, {@code fBounds} at {@code +4..+19}),
- *       and {@code skia_java_bridge.dll} does NOT export {@code SkTextBlob_unref}. Passing an {@code SkTextBlob}
- *       to virtual {@code SkRefCntBase_unref} would corrupt {@code fBounds.fTop} at offset {@code +8} and risk
- *       a crash, so individual {@code SkTextBlob} allocations live until process exit.</li>
- *   <li><b>Zero Unbounded F3 / Dynamic Telemetry Growth:</b> To prevent per-frame changing text
- *       (F3 FPS, XYZ coordinates, clocks, temperatures, RAM/GC counters, timers, or post-cap strings)
- *       from allocating unbounded native {@code SkTextBlob} instances, {@link #drawText},
- *       {@link #drawTextWithShadow}, and {@link #drawTextWithContour} automatically route volatile/numeric
- *       strings (and any static cache overflow) through a strictly bounded per-codepoint
- *       <b>Glyph Blob Atlas</b> ({@value #MAX_GLYPH_BLOBS} unique {@code (font, skewX, codePoint)} entries max).
- *       After warming up the ~80–120 characters of the active alphabet, rendering millions of unique changing
- *       F3 frames performs <b>ZERO</b> new native {@code SkTextBlob} allocations.</li>
+ *   <li><b>{@code SkNVRefCnt<SkTextBlob>} Native Unref:</b> {@code SkTextBlob} inherits non-virtual
+ *       {@code SkNVRefCnt<SkTextBlob>} ({@code fRefCnt} at offset {@code +0}, {@code fBounds} at {@code +4..+19}).
+ *       Evicted entries in {@code removeEldestEntry}, cleared entries in {@link #clear()}, and all entries in
+ *       {@link #close()} are deterministically released via native {@code SkTextBlob_unref}
+ *       ({@link SkiaFastCanvas#textBlobUnref(long)}), never virtual {@code SkRefCntBase_unref}, eliminating
+ *       both native heap leaks and {@code fBounds} ABI corruption.</li>
+ *   <li><b>Zero Per-Frame Dynamic F3 / Telemetry Churn:</b> Volatile/numeric per-frame strings
+ *       (F3 FPS, XYZ coordinates, clocks, temperatures, RAM/GC counters, timers) automatically render through
+ *       the bounded per-codepoint <b>Glyph Blob Atlas</b> ({@value #MAX_GLYPH_BLOBS} unique
+ *       {@code (font, skewX, codePoint)} entries max). After warming up ~80–120 active alphabet glyphs,
+ *       rendering millions of changing F3 frames performs <b>ZERO</b> new native {@code SkTextBlob}
+ *       allocations or evictions.</li>
  *   <li><b>Static UI Label Fast-Path:</b> Non-volatile labels (menus, buttons, titles, headings, shaped RTL runs)
  *       remain cached as single full-string {@code SkTextBlob}s (1 FFM downcall per draw) within a persistent
- *       ThreadLocal TBBMalloc UTF-8 scratch buffer (zero per-call confined arena churn).</li>
+ *       ThreadLocal TBBMalloc UTF-8 scratch buffer, cleanly unreffed via {@code SkTextBlob_unref} upon LRU eviction.</li>
  * </ul>
  */
 public final class SkiaTextBlobCache implements AutoCloseable {
@@ -47,6 +46,7 @@ public final class SkiaTextBlobCache implements AutoCloseable {
     private record Key(long fontAddr, int skewBits, String text) {}
     private final HashMap<GlyphKey, Entry> glyphAtlas = new HashMap<>(256);
     private long nativeBlobsAllocated = 0L;
+    private long nativeBlobsFreed = 0L;
 
     private static final ThreadLocal<ThreadUtf8Scratch> TL_UTF8 =
             ThreadLocal.withInitial(ThreadUtf8Scratch::new);
@@ -63,10 +63,12 @@ public final class SkiaTextBlobCache implements AutoCloseable {
             @Override
             protected boolean removeEldestEntry(Map.Entry<Key, Entry> eldest) {
                 if (size() > SkiaTextBlobCache.this.maxEntries) {
-                    // ABI NOTE: SkTextBlob is SkNVRefCnt (non-virtual, fRefCnt at +0, fBounds at +4..+19).
-                    // skia_java_bridge.dll does not export SkTextBlob_unref; never call SkRefCntBase_unref here.
-                    // Hot dynamic rendering paths (drawText/drawTextWithShadow/drawTextWithContour) bypass
-                    // full-string insertion once volatile or full, preventing unbounded native heap growth.
+                    Entry old = eldest.getValue();
+                    if (old != null && old.blobAddr() != 0L) {
+                        if (SkiaFastCanvas.textBlobUnref(old.blobAddr())) {
+                            nativeBlobsFreed++;
+                        }
+                    }
                     evictions++;
                     return true;
                 }
@@ -254,9 +256,9 @@ public final class SkiaTextBlobCache implements AutoCloseable {
 
     /**
      * Resolves a full-string {@code SkTextBlob} ONLY if it is already cached OR is a non-volatile static
-     * label that fits inside {@code maxEntries} without causing any eviction/orphan allocation.
-     * Returns {@code null} for volatile/dynamic strings or full-cache overflow so callers fall back
-     * to the bounded per-codepoint Glyph Blob Atlas.
+     * label (using bounded LRU eviction when native {@code SkTextBlob_unref} is available, or capping at
+     * {@code maxEntries} without orphan allocations if running on a fallback bridge without {@code SkTextBlob_unref}).
+     * Returns {@code null} for volatile/dynamic strings so callers render via the bounded Glyph Blob Atlas.
      */
     private synchronized Entry resolveStaticBlobIfEligible(MemorySegment font, float skewX, String shapedText) {
         long fontAddr = font.address();
@@ -268,7 +270,10 @@ public final class SkiaTextBlobCache implements AutoCloseable {
             hits++;
             return cached;
         }
-        if (isVolatileDynamicText(shapedText) || lru.size() >= maxEntries) {
+        if (isVolatileDynamicText(shapedText)) {
+            return null;
+        }
+        if (!SkiaFastCanvas.hasNativeTextBlobUnref() && lru.size() >= maxEntries) {
             return null;
         }
         misses++;
@@ -385,8 +390,11 @@ public final class SkiaTextBlobCache implements AutoCloseable {
     }
 
     public synchronized void clear() {
-        // See removeEldestEntry ABI note: SkTextBlob is SkNVRefCnt (non-virtual); never invoke SkRefCntBase_unref.
-        // Clearing static map does not clear glyphAtlas unless closing, keeping glyph blobs reusable across resets.
+        for (Entry e : lru.values()) {
+            if (e != null && e.blobAddr() != 0L && SkiaFastCanvas.textBlobUnref(e.blobAddr())) {
+                nativeBlobsFreed++;
+            }
+        }
         lru.clear();
     }
 
@@ -396,6 +404,10 @@ public final class SkiaTextBlobCache implements AutoCloseable {
 
     public synchronized long getNativeBlobsAllocated() {
         return nativeBlobsAllocated;
+    }
+
+    public synchronized long getNativeBlobsFreed() {
+        return nativeBlobsFreed;
     }
 
     public synchronized int size() {
@@ -408,7 +420,17 @@ public final class SkiaTextBlobCache implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        for (Entry e : lru.values()) {
+            if (e != null && e.blobAddr() != 0L && SkiaFastCanvas.textBlobUnref(e.blobAddr())) {
+                nativeBlobsFreed++;
+            }
+        }
         lru.clear();
+        for (Entry e : glyphAtlas.values()) {
+            if (e != null && e.blobAddr() != 0L && SkiaFastCanvas.textBlobUnref(e.blobAddr())) {
+                nativeBlobsFreed++;
+            }
+        }
         glyphAtlas.clear();
     }
 

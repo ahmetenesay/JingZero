@@ -10,4 +10,6 @@ public interface JingZeroVertexBufferAccess {
     VulkanBLAS jingZero$getChunkBlas();
     int jingZero$getBakedVertexCount();
     int jingZero$getBakedIndexCount();
+
+    void jingZero$releaseChunkBlas();
 }

@@ -1028,15 +1028,15 @@ public class JZVideoSettingsScreen extends Screen {
 
         } else if (activeCategory == 4) {
             addTreeGroup("cat4_aa_filtering", "Kenar Yumuşatma & Doku Süzme", true,
-                    "JZ-HyperAA, TAA, FXAA, RGSS süper örnekleme, 16x Anizotropik süzme ve RCAS keskinleştirme.",
+                    "Futuristic Multi-Complex AA (FMCAA), TAA, FXAA, RGSS süper örnekleme, 16x Anizotropik süzme ve RCAS keskinleştirme.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Anti-Aliasing (Kenar Yumuşatma)",
-                                    List.of("Kapalı", "TAA (Halton R2)", "FXAA (Kenar Yumuşatma)", "TAA + FXAA", "JZ-HyperAA (6-Katmanlı)"),
+                                    List.of("Kapalı", "TAA (Halton R2)", "FXAA (Kenar Yumuşatma)", "TAA + FXAA", "Futuristic Multi-Complex AA (FMCAA)"),
                                     cfg.aaMode,
                                     idx -> { cfg.aaMode = idx; cfg.applyToEngine(); },
-                                    "Kenar kırılmalarını giderir; JZ-HyperAA 6 katmanlı adaptif hibrit yumuşatma uygular.",
+                                    "Kenar kırılmalarını giderir; Futuristic Multi-Complex AA (FMCAA) 6 katmanlı adaptif hibrit yumuşatma uygular.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(

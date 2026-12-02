@@ -54,27 +54,27 @@ public final class JZVideoConfig {
     public boolean shadowsEnabled = true;   // Gerçek Zamanlı Gölgeler
     public int shadowSoftness = 1;          // 0=Keskin, 1=Yumuşak (0.5°), 2=Geniş (1.5°)
     public boolean pomEnabled = true;       // Parallax Occlusion Mapping (50%-merkezli POM)
-    public int pomQuality = 1;              // 0=Kapalı, 1=Hızlı (12+4), 2=Dengeli (18+5), 3=Ultra (28+6)
+    public int pomQuality = 2;              // 0=Kapalı, 1=Hızlı (12+4), 2=Dengeli (18+5), 3=Ultra (28+6)
     public float pomHeightDepth = 0.080f;   // 0.01 .. 0.18 (50% merkezli ±kabarma & çökme derinliği)
     public float materializeEdgePower = 0.45f; // 0.0 .. 1.5 (Materialize Edge map keskinlik/derinlik)
     public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
     public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
     public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
-    public int maxBounces = 1;              // 1 .. 4 (Varsayılan 1 = yüksek FPS + temiz GI)
-    public int samplesPerPixel = 1;         // 1 .. 4
-    public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (2 Adım), 2=Orta (4 Adım), 3=Yüksek (6 Adım)
+    public int maxBounces = 2;              // 1 .. 4 (RTX 5090 >=60 FPS: 2-sekme tam yol izlemeli GI)
+    public int samplesPerPixel = 1;         // 1 .. 4 (QMC Sobol+STBN + Antithetic GI + 3-geçiş SVGF)
+    public int volumetricShaftsQuality = 2; // 0=Kapalı, 1=Düşük (4 Adım), 2=Orta (6 Adım), 3=Yüksek (8 Adım)
     public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
     public boolean rtSkyIbl = false;        // RT Gökyüzü Önem Örneklemeli IBL (Kapalı = sıfır gürültü + yüksek FPS)
-    public int anisoGlareMode = 1;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol)
-    public int maxTransBounces = 4;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
-    public boolean antitheticGi = false;    // Ekstra Antithetic Emissive GI Işını
+    public int anisoGlareMode = 2;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol, sıfır titreme)
+    public int maxTransBounces = 6;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
+    public boolean antitheticGi = true;     // Çiftlenik Antithetic Emissive GI (yarı varyans, sıfır parazit)
     public boolean endBlackHoleEnabled = true; // The End Dönen Karadelik + Kütleçekimsel Merceklenme
     public float endBlackHoleSize = 1.0f;      // 0.35 .. 2.50 (The End Karadelik Boyutu)
     public float endBlackHoleCycleSpeed = 1.0f; // 0.0 .. 24.0 (Güneş/Ay Döngü Cycles Hızı)
     public boolean endPulsarEnabled = true;    // The End Sabit Konumlu Dönen Pulsar / Magnetar Radyasyon Hüzmesi
     public float endPulsarSize = 1.0f;         // 0.35 .. 2.50 (The End Pulsar Boyutu)
     public float endPulsarPulseSpeed = 1.0f;   // 0.0 .. 24.0 (Atım / Pulse Hızı)
-    public int denoiserPasses = 1;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı)
+    public int denoiserPasses = 3;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı — 3 geçiş = sıfır termal parazit)
     public int cloudType = 0;               // 0=Gerçekçi (Hacimsel WMO), 1=Voxel, 2=Kapalı
     public int cloudGenus = 0;              // 0=Karışık Dinamik, 1=Cumulus, 2=Stratocumulus, 3=Altocumulus, 4=Cirrus, 5=Cumulonimbus
     public float cloudAltitude = 220.0f;    // 140 .. 640 blok taban yüksekliği
@@ -99,7 +99,7 @@ public final class JZVideoConfig {
     public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Compute), 1=Kalite (Intel OIDN / Hazır)
 
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
-    public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=JZ-HyperAA (RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
+    public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
     public int rgssMode = 0;                // 0=Kapalı (1x), 1=RGSS 2x, 2=RGSS 4x
     public int anisotropyIndex = 4;         // 0=1x (Kapalı), 1=2x, 2=4x, 3=8x, 4=16x (Vulkan VkSampler + RT textureGrad)
     public int textureFilterMode = 2;       // 0=En Yakın, 1=Bilinear, 2=Trilinear
@@ -300,7 +300,7 @@ public final class JZVideoConfig {
 
         float profileExposure = switch (shaderType) {
             case 0 -> exposure * 0.90f; // Basic
-            case 1 -> exposure * 1.00f; // Klasik
+            case 1 -> exposure; // Klasik
             case 2 -> exposure * 1.10f; // Vibrant
             default -> exposure * 1.05f; // Gerçekçi
         };
@@ -331,8 +331,8 @@ public final class JZVideoConfig {
                 computeMathDevice
         );
 
-        boolean hyperAaOn = (aaMode == 4);
-        boolean taaOn = (aaMode == 1 || aaMode == 3 || hyperAaOn);
+        boolean fmcaaOn = (aaMode == 4);
+        boolean taaOn = (aaMode == 1 || aaMode == 3 || fmcaaOn);
         boolean fxaaOn = (aaMode == 2 || aaMode == 3);
         float effectiveVig = vignetteEnabled ? vignetteStrength : 0.0f;
         float effectiveRcas = highResTextureEnhance ? rcasSharpness : (rcasSharpness * 0.25f);
@@ -353,7 +353,7 @@ public final class JZVideoConfig {
         ss.applyFilterAndPostConfig(
                 taaOn,
                 fxaaOn,
-                hyperAaOn,
+                fmcaaOn,
                 rgssMode,
                 pomEnabled,
                 liquidType == 0,

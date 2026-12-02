@@ -102,7 +102,7 @@ public final class ShaderSystem {
     // Live AA / RGSS / Filtering / POM / Water / Post-Composite Settings
     private volatile boolean cfgTaaEnabled = true;
     private volatile boolean cfgFxaaEnabled = false;
-    private volatile boolean cfgHyperAaEnabled = true;
+    private volatile boolean cfgFmcaaEnabled = true;
     private volatile int cfgRgssMode = 0;            // 0=1x, 1=2x, 2=4x
     private volatile boolean cfgPomEnabled = true;
     private volatile boolean cfgWaterRealistic = true;
@@ -115,17 +115,17 @@ public final class ShaderSystem {
     private volatile float cfgBloomIntensity = 1.0f; // 0.0 .. 1.5
     private volatile float cfgContrast = 1.0f;       // 0.75 .. 1.35
 
-    // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure Controls (Zero-Stall UBO)
-    private volatile int cfgVolumetricSteps = 4;        // 0=Off, 4=Low, 6=Med, 8=High
-    private volatile int cfgPomQuality = 1;             // 0=Off, 1=Fast(12+4), 2=Balanced(18+5), 3=Ultra(28+6)
+    // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure Controls (Zero-Stall UBO, RTX 5090 >=60 FPS defaults)
+    private volatile int cfgVolumetricSteps = 6;        // 0=Off, 4=Low, 6=Med, 8=High
+    private volatile int cfgPomQuality = 2;             // 0=Off, 1=Fast(12+4), 2=Balanced(18+5), 3=Ultra(28+6)
     private volatile float cfgPomHeightDepth = 0.080f;  // 0.005 .. 0.18 (±4cm default 50%-centered protrusion & recession)
     private volatile int cfgBaseTextureMip = 0;         // 0=1024px, 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px
     private volatile boolean cfgRtSpecReflections = true;
-    private volatile boolean cfgRtSkyIbl = true;
-    private volatile int cfgAnisoGlareMode = 1;         // 0=Off, 1=1-Ray Temporal, 2=Full 4-Arm
+    private volatile boolean cfgRtSkyIbl = false;
+    private volatile int cfgAnisoGlareMode = 2;         // 0=Off, 1=1-Ray Temporal, 2=Full 4-Arm
     private volatile int cfgMaxTransBounces = 6;        // 1..7 transparent glass/water surfaces
-    private volatile boolean cfgAntitheticGi = false;
-    private volatile int cfgDenoiserPasses = 2;         // 0..4 A-Trous spatial passes (default 2 = ultra-fast & crisp)
+    private volatile boolean cfgAntitheticGi = true;
+    private volatile int cfgDenoiserPasses = 3;         // 0..4 A-Trous spatial passes (default 3 = noise-free & crisp)
     private volatile boolean cfgAutoExposureEnabled = true;
     private volatile float cfgAutoExposureKey = 0.24f;  // 0.08 .. 0.60 middle-gray EV key
     private volatile float cfgMaterializeEdgePower = 0.45f; // 0.0 .. 1.5 Materialize _EdgePower
@@ -341,7 +341,7 @@ public final class ShaderSystem {
     public void applyFilterAndPostConfig(
             boolean taaEnabled,
             boolean fxaaEnabled,
-            boolean hyperAaEnabled,
+            boolean fmcaaEnabled,
             int rgssMode,
             boolean pomEnabled,
             boolean waterRealistic,
@@ -355,7 +355,7 @@ public final class ShaderSystem {
             float contrast) {
         this.cfgTaaEnabled = taaEnabled;
         this.cfgFxaaEnabled = fxaaEnabled;
-        this.cfgHyperAaEnabled = hyperAaEnabled;
+        this.cfgFmcaaEnabled = fmcaaEnabled;
         this.cfgRgssMode = Math.max(0, Math.min(2, rgssMode));
         this.cfgPomEnabled = pomEnabled;
         this.cfgWaterRealistic = waterRealistic;
@@ -373,7 +373,10 @@ public final class ShaderSystem {
     public float getCompositeVignetteStrength() { return cfgVignetteStrength; }
     public float getCompositeBloomIntensity() { return cfgBloomIntensity; }
     public boolean isCompositeFxaaEnabled() { return cfgFxaaEnabled; }
-    public float getCompositeAaPostMode() { return cfgHyperAaEnabled ? 2.0f : (cfgFxaaEnabled ? 1.0f : 0.0f); }
+
+    public float getCompositeAaPostMode() {
+        return cfgFmcaaEnabled ? 2.0f : (cfgFxaaEnabled ? 1.0f : 0.0f);
+    }
     public float getCompositeContrast() { return cfgContrast; }
 
     public int getActiveRayTracingDevice() { return cfgRayTracingDevice; }
@@ -1928,7 +1931,7 @@ public final class ShaderSystem {
         flags |= (mipIdx << 14);
         int aoIdx = Math.max(0, Math.min(15, Math.round(cfgAoStrength * 10.0f)));
         flags |= (aoIdx << 18);
-        if (cfgHyperAaEnabled) flags |= (1 << 22);
+        if (cfgFmcaaEnabled) flags |= (1 << 22);
         bb.putInt(width).putInt(height).putInt(frameCounter++).putInt(flags);
 
         // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure UBO tail (bytes 272..319)

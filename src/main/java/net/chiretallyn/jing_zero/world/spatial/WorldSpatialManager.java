@@ -1,6 +1,5 @@
 package net.chiretallyn.jing_zero.world.spatial;
 
-import net.chiretallyn.jing_zero.world.WorldEngineCoordinator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
 import net.minecraft.util.Mth;
@@ -151,28 +150,16 @@ public final class WorldSpatialManager implements AutoCloseable {
         }
     }
 
-    private static final class PoiSnapshot {
-        static final PoiSnapshot EMPTY = new PoiSnapshot(null, new BlockPos[0], 0.0D, 0.0D, 0.0D);
-
-        final @Nullable EmbreeWorldAccelerator.SpatialAABBScene scene;
-        final BlockPos[] positions;
-        final double anchorX, anchorY, anchorZ;
-
-        PoiSnapshot(@Nullable EmbreeWorldAccelerator.SpatialAABBScene scene, BlockPos[] positions,
-                    double anchorX, double anchorY, double anchorZ) {
-            this.scene = scene;
-            this.positions = positions;
-            this.anchorX = anchorX;
-            this.anchorY = anchorY;
-            this.anchorZ = anchorZ;
-        }
+    private record PoiSnapshot(@Nullable EmbreeWorldAccelerator.SpatialAABBScene scene, BlockPos[] positions,
+                               double anchorX, double anchorY, double anchorZ) {
+            static final PoiSnapshot EMPTY = new PoiSnapshot(null, new BlockPos[0], 0.0D, 0.0D, 0.0D);
 
         void close() {
-            if (scene != null) {
-                scene.close();
+                if (scene != null) {
+                    scene.close();
+                }
             }
         }
-    }
 
     // =========================================================================
     // ENTITY BVH SYNCHRONIZATION & QUERIES (Embree 4 rtcPointQuery & rtcCollide)
@@ -418,6 +405,19 @@ public final class WorldSpatialManager implements AutoCloseable {
         SectionSceneEntry removed = sectionCache.remove(key);
         if (removed != null) {
             removed.close();
+        }
+    }
+
+    /**
+     * Invalidates all cached Embree 4 voxel sections belonging to chunk column {@code (chunkX, chunkZ)}
+     * (invoked on chunk packet reload, unload, or bulk section replacement).
+     */
+    public void invalidateChunk(int chunkX, int chunkZ) {
+        if (sectionCache.isEmpty()) return;
+        int minSec = level != null ? level.getMinSection() : -4;
+        int maxSec = level != null ? level.getMaxSection() : 20;
+        for (int sy = minSec; sy < maxSec; sy++) {
+            invalidateSection(chunkX, sy, chunkZ);
         }
     }
 

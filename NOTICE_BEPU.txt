@@ -1,0 +1,29 @@
+BEPUphysics v2 — Java 25 Port (JingZero)
+========================================
+
+This product includes software derived from BEPUphysics v2 (v2.5.0-beta.24),
+originally developed in C# by Bepu Entertainment LLC / Ross Nordby
+(https://github.com/bepu/bepuphysics2) and licensed under the Apache License,
+Version 2.0 (see LICENSE_BEPU.txt).
+
+Copyright (c) Bepu Entertainment LLC (Original C# BEPUphysics v2 implementation)
+Java 25 Port Copyright (c) JingZero Contributors
+
+Summary of Modifications from Upstream C# BEPUphysics v2:
+- Direct 1:1 port of BepuUtilities (66 C# files) and BepuPhysics (222 C# files)
+  into Java 25 packages under net.chiretallyn.bepu.utilities and
+  net.chiretallyn.bepu.physics.
+- All original type, method, field, constant, and parameter names and XML
+  documentation comments (converted 1:1 to Javadoc) are preserved.
+- Memory management adapted to Java 25 Panama Foreign Function & Memory (FFM)
+  MemorySegment backed by Intel oneTBB tbbmalloc (TbbAllocator, 128-byte aligned).
+- SIMD wide math and solver kernels adapted to Java 25 Vector API
+  (jdk.incubator.vector FloatVector / IntVector).
+- Default parallel scheduling connected to JingZero's Intel oneTBB engine
+  (TbbThreadingBridge / TbbTaskArena / TbbParallel), with 1:1 BEPU TaskScheduling
+  preserved for API fidelity and fallback.
+- Default batch linear algebra / integration acceleration connected to Intel
+  oneMKL (MklMath / MKLNative) with exact SIMD/scalar fallback.
+- Default raycast / sweep / broadphase / static mesh acceleration connected to
+  Intel Embree 4 (EmbreeWorldAccelerator / EmbreeNative) with 1:1 BEPU Tree BVH
+  preserved for synchronization and fallback.

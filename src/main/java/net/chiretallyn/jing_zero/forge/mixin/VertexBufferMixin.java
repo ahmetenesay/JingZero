@@ -92,6 +92,13 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         return this.jingZero$bakedIndexCount;
     }
 
+    @Override
+    public synchronized void jingZero$releaseChunkBlas() {
+        if (this.jingZero$chunkBlas != null || this.jingZero$arena != null) {
+            jingZero$clearBuffers();
+        }
+    }
+
     /**
      * @author JingZero
      * @reason Suppress OpenGL VAO/VBO unbind in pure Vulkan mode

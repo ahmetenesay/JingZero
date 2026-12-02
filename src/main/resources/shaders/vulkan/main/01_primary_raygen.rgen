@@ -211,32 +211,25 @@ float GoldenRatio1D(uint index) {
 }
 
 float SpatiotemporalBlueNoise(uvec2 pixelCoord, uint frameIndex) {
-    // Interleaved Gradient Noise + R2 quasirandom temporal offset
-    vec2 alpha = vec2(0.7548776662466927, 0.5698402909980532);
-    vec2 r2    = fract(alpha * float(frameIndex));
-    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-    float ign  = fract(magic.z * fract(magic.x * float(pixelCoord.x) + magic.y * float(pixelCoord.y)));
-    return fract(ign + r2.x + r2.y);
+    return spatioTemporalBlueNoise1D(pixelCoord, frameIndex);
 }
 
-vec2 OwenScrambledSobol(uint pixelIndex, uint sampleIndex, uint frameIndex) {
+vec2 OwenScrambledSobol(uvec2 pixelCoord, uint sampleIndex, uint frameIndex) {
+    // True 2D screen-space stratified Sobol sequence advancing across frames (zero row-stride banding!)
+    uint i = ((frameIndex * 4u + sampleIndex) & 255u) + 1u;
     vec2 u;
-    uint i = sampleIndex + 1u;
     u.x = fract(float(bitfieldReverse(i)) / 4294967296.0);
 
     uint v = 0u;
-    for (uint b = 0u; i != 0u; b++, i >>= 1u) {
-        if ((i & 1u) != 0u) {
+    uint tmp = i;
+    for (uint b = 0u; tmp != 0u; b++, tmp >>= 1u) {
+        if ((tmp & 1u) != 0u) {
             v ^= (1u << (31u - b));
         }
     }
     u.y = fract(float(v) / 4294967296.0);
 
-    uvec2 coord = uvec2(pixelIndex & 1023u, (pixelIndex >> 10u) & 1023u);
-    vec2 stbn = vec2(
-        SpatiotemporalBlueNoise(coord, frameIndex),
-        SpatiotemporalBlueNoise(coord, frameIndex + 13u)
-    );
+    vec2 stbn = spatioTemporalBlueNoise2D(pixelCoord, frameIndex, sampleIndex * 19u);
     return fract(u + stbn);
 }
 
@@ -312,12 +305,12 @@ void main() {
     const vec2  size  = vec2(gl_LaunchSizeEXT.xy);
     const uint  frameIdx = camera.screenDim.z;
 
-    bool hyperAa = isHyperAaEnabled();
+    bool fmcaa = isFmcaaEnabled();
     vec2 unjitteredCenter = vec2(pixel) + vec2(0.5);
     vec2 unjitteredUV     = unjitteredCenter / size;
     vec2 unjitteredD      = unjitteredUV * 2.0 - 1.0;
 
-    // FOVAA + RSSAA + SOSAA primary subpixel placement
+    // Futuristic Multi-Complex AA (FMCAA: FOVAA + RSSAA + SOSAA) primary subpixel placement
     float radialNorm   = clamp(length(unjitteredD) * 0.70710678, 0.0, 1.0);
     float foveaMask    = mix(1.0, 0.48, radialNorm * radialNorm);
     float tanHalfFov   = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
@@ -332,7 +325,7 @@ void main() {
             : vec2(0.0, 0.07 * parity);
 
     // Subtle subpixel jitter so 1K KTX2 textures remain razor-sharp and locked while stationary or moving
-    vec2 subJitter = hyperAa
+    vec2 subJitter = fmcaa
             ? clamp((HaltonJitter(frameIdx) * 0.14 + rssaaShift * 0.45 + sosaaShift * 0.45) * fovaaScale, vec2(-0.18), vec2(0.18))
             : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0));
     vec2 jitteredCenter = vec2(pixel) + vec2(0.5) + subJitter;
@@ -390,7 +383,7 @@ void main() {
             else if (rgssIdx == 2u) rgssOffset = vec2(-0.375, -0.125);
             else                    rgssOffset = vec2( 0.125, -0.375);
         }
-        vec2 activeSubOffset = (hyperAa && totalSamples == 1u && s == 1u)
+        vec2 activeSubOffset = (fmcaa && totalSamples == 1u && s == 1u)
                 ? clamp((-rssaaShift - sosaaShift * 0.65) * 1.15 * fovaaScale, vec2(-0.48), vec2(0.48))
                 : ((rgssMode > 0u) ? clamp(subJitter * 0.35 + rgssOffset, vec2(-0.49), vec2(0.49)) : (subJitter + rgssOffset));
         vec2 sUV     = (vec2(pixel) + vec2(0.5) + activeSubOffset) / size;
@@ -624,7 +617,7 @@ void main() {
                 bool tracedFrontRefl = false;
                 if (bounce == 0u && transDepth == 0u && (isWaterEnter || isWaterExit || isGlassEnter)) {
                     tracedFrontRefl = true;
-                    vec2  sobol0    = OwenScrambledSobol(pixelIdx, s, frameIdx);
+                    vec2  sobol0    = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
                     float reflRough = (isWaterEnter || isWaterExit)
                             ? clamp(hitSurfRough, 0.015, 0.06)
                             : clamp(hitSurfRough, 0.015, 0.08);
@@ -779,7 +772,7 @@ void main() {
                 vec3  surfT = normalize(orthoSurfT);
                 vec3  surfB = normalize(cross(shadingN, surfT));
 
-                vec2  specSobol = OwenScrambledSobol(pixelIdx ^ 0x517CC1B7u, s, frameIdx);
+                vec2  specSobol = OwenScrambledSobol(uvec2(pixel) + uvec2(53u, 97u), s, frameIdx);
                 vec3  specDir   = SampleGGXVNDF(shadingN, V, savedRough, specSobol.x, specSobol.y);
                 if (dot(specDir, geomN) <= 0.001) {
                     specDir = reflect(sDir, geomN);
@@ -933,14 +926,15 @@ void main() {
             }
 
             // Fresnel specular vs diffuse GI bounce split matching Materialize BRDF1_Unity_PBS
-            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.02) && (surfSmooth > 0.25 || prd.metallic > 0.15);
-            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.02, 0.92) : 0.0;
+            // 0.12 probability floor prevents 50x inverse-PDF grazing fireflies on rough dielectrics
+            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.04) && (surfSmooth > 0.28 || prd.metallic > 0.15);
+            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.12, 0.92) : 0.0;
 
             float uBranch;
             float u1;
             float u2;
             if (bounce == 0u) {
-                vec2 sobol = OwenScrambledSobol(pixelIdx, s, frameIdx);
+                vec2 sobol = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
                 uBranch = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 29u);
                 u1 = sobol.x;
                 u2 = sobol.y;
@@ -965,7 +959,8 @@ void main() {
                 float a2 = alpha * alpha;
                 float surfRed = 1.0 / (a2 + 1.0);
                 float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
-                sThroughput *= (F_vh * g1L * surfRed) / specChance;
+                vec3 specFactor = min((F_vh * g1L * surfRed) / specChance, vec3(3.5));
+                sThroughput *= specFactor;
                 sOrigin = prd.worldPos + geomN * 0.010;
             } else {
                 vec3 kD = allowStochasticSpec ? ((1.0 - F_nv) / max(1e-3, 1.0 - specChance)) : (1.0 - F_nv);
@@ -1041,7 +1036,7 @@ void main() {
 
         radianceAccum += sampleRad;
 
-        if (hyperAa && !isTaaEnabled() && totalSamples == 1u && s == 0u && primaryHitT < push.rayMaxDist) {
+        if (fmcaa && !isTaaEnabled() && totalSamples == 1u && s == 0u && primaryHitT < push.rayMaxDist) {
             vec4 hPrevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
             float hMotionPx = 0.0;
             if (abs(hPrevClip.w) > 1e-5) {

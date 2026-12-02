@@ -1,18 +1,26 @@
 package net.chiretallyn.jing_zero.memory;
 
+import com.sun.management.GarbageCollectionNotificationInfo;
 import net.chiretallyn.jing_zero.NativeAPIEventHandler;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.vulkan.Vulkan;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import javax.management.NotificationEmitter;
+import javax.management.NotificationListener;
+import javax.management.openmbean.CompositeData;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.lang.management.GarbageCollectorMXBean;
+import java.lang.management.ManagementFactory;
 import java.lang.ref.Cleaner;
 import java.nio.ByteBuffer;
+import java.util.Locale;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -53,14 +61,180 @@ public final class VulkanVramCleaner {
     // Adaptive Emergency Pressure Thresholds (Option 2 Fallback: >90% heap or >3.5 GB off-heap or >2.5 GB VRAM)
     private static final long VRAM_PRESSURE_THRESHOLD_BYTES = (long) (2.5 * 1024 * 1024 * 1024); // 2.5 GB
     private static final long OFFHEAP_PRESSURE_THRESHOLD_BYTES = (long) (3.5 * 1024 * 1024 * 1024); // 3.5 GB
-    private static volatile long lastGcSuggestionTime = 0L;
+    private static final long lastGcSuggestionTime = 0L;
     private static final VarHandle VH_LAST_GC_TIME;
+    // Active Shenandoah GC Cycle Notification Hook (GarbageCollectionNotificationInfo -> TBBMALLOC_CLEAN_ALL_BUFFERS + pending VRAM/Arena drain)
+    private static final ConcurrentLinkedQueue<Runnable> PENDING_GC_CYCLE_CLEANUPS = new ConcurrentLinkedQueue<>();
+    private static final AtomicLong GC_CYCLE_COUNT = new AtomicLong(0L);
+    private static final AtomicLong SHENANDOAH_GC_CYCLE_COUNT = new AtomicLong(0L);
+    private static final AtomicLong TBB_BUFFER_CLEAN_INVOCATIONS = new AtomicLong(0L);
+    private static final AtomicLong GC_CYCLE_CLEANUPS_EXECUTED = new AtomicLong(0L);
+    private static final AtomicLong LAST_TBB_CLEAN_NS = new AtomicLong(0L);
+    private static final long MIN_TBB_CLEAN_INTERVAL_NS = 250_000_000L; // 250 ms throttle for rapid young-gen cycles
+    private static volatile boolean gcNotificationListenerInstalled = false;
+    private static volatile boolean shenandoahGcDetected = false;
+
     static {
         try {
             VH_LAST_GC_TIME = MethodHandles.lookup().findStaticVarHandle(VulkanVramCleaner.class, "lastGcSuggestionTime", long.class);
         } catch (ReflectiveOperationException e) {
             throw new ExceptionInInitializerError(e);
         }
+        installGcCycleNotificationHook();
+    }
+
+    /**
+     * Attaches a {@link GarbageCollectionNotificationInfo} listener to all active JVM
+     * {@link GarbageCollectorMXBean} emitters (specifically tracking Generational Shenandoah GC cycles).
+     * <p>
+     * On each completed GC cycle, triggers {@code TBBMALLOC_CLEAN_ALL_BUFFERS} via
+     * {@link JZMemoryEngine#trimCaches(boolean)} and drains any pending off-heap {@link Arena} or
+     * deferred VRAM cleanup tasks without blocking GC or render threads.
+     */
+    private static void installGcCycleNotificationHook() {
+        try {
+            int attached = 0;
+            boolean hasShenandoah = false;
+            NotificationListener listener = (notification, handback) -> {
+                if (!GarbageCollectionNotificationInfo.GARBAGE_COLLECTION_NOTIFICATION.equals(notification.getType())) {
+                    return;
+                }
+                if (!(notification.getUserData() instanceof CompositeData cd)) {
+                    return;
+                }
+                try {
+                    GarbageCollectionNotificationInfo info = GarbageCollectionNotificationInfo.from(cd);
+                    onGarbageCollectionCycleCompleted(info.getGcName(), info.getGcAction());
+                } catch (Throwable t) {
+                    LOGGER.debug("[VulkanVramCleaner] GC notification handling skipped: {}", t.getMessage());
+                }
+            };
+            for (GarbageCollectorMXBean gcBean : ManagementFactory.getGarbageCollectorMXBeans()) {
+                String name = gcBean.getName();
+                if (name != null && name.toLowerCase(Locale.ROOT).contains("shenandoah")) {
+                    hasShenandoah = true;
+                }
+                if (gcBean instanceof NotificationEmitter emitter) {
+                    emitter.addNotificationListener(listener, null, null);
+                    attached++;
+                }
+            }
+            shenandoahGcDetected = hasShenandoah;
+            gcNotificationListenerInstalled = attached > 0;
+            if (gcNotificationListenerInstalled) {
+                LOGGER.info("[VulkanVramCleaner] Active GC cycle notification hook installed ({} MXBean emitter(s), Shenandoah={}).",
+                        attached, shenandoahGcDetected);
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanVramCleaner] Could not install GarbageCollectionNotificationInfo hook: {}", t.getMessage());
+        }
+    }
+
+    /**
+     * Executed upon each {@link GarbageCollectionNotificationInfo} cycle completion.
+     * Flushes pending GC-cycle VRAM/Arena cleanup tasks and invokes {@code TBBMALLOC_CLEAN_ALL_BUFFERS}
+     * ({@link TbbAllocator#cleanAllBuffers()}) on old/global/major cycles or when the trim interval elapses.
+     */
+    static void onGarbageCollectionCycleCompleted(String gcName, String gcAction) {
+        GC_CYCLE_COUNT.incrementAndGet();
+        String lowerName = gcName != null ? gcName.toLowerCase(Locale.ROOT) : "";
+        String lowerAction = gcAction != null ? gcAction.toLowerCase(Locale.ROOT) : "";
+        boolean isShenandoah = lowerName.contains("shenandoah");
+        if (isShenandoah) {
+            SHENANDOAH_GC_CYCLE_COUNT.incrementAndGet();
+        }
+
+        // 1. Drain any pending GC-cycle Arena / deferred VRAM cleanup hooks immediately
+        drainPendingGcCycleCleanups();
+
+        // 2. Invoke TBBMALLOC_CLEAN_ALL_BUFFERS on major/global/full cycles or at most every 250 ms
+        boolean isMajorOrFull = lowerAction.contains("major") || lowerAction.contains("full")
+                || lowerName.contains("global") || lowerName.contains("old") || lowerName.contains("cycles");
+        long nowNs = System.nanoTime();
+        long prevNs = LAST_TBB_CLEAN_NS.get();
+        if (isMajorOrFull || (nowNs - prevNs) >= MIN_TBB_CLEAN_INTERVAL_NS) {
+            if (LAST_TBB_CLEAN_NS.compareAndSet(prevNs, nowNs)) {
+                try {
+                    if (JZMemoryEngine.isInitialized() || TbbAllocator.isAvailable()) {
+                        TbbAllocator.cleanAllBuffers(); // TBBMALLOC_CLEAN_ALL_BUFFERS
+                        TBB_BUFFER_CLEAN_INVOCATIONS.incrementAndGet();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * Enqueues an off-heap {@link Arena} or deferred VRAM cleanup callback to be drained automatically
+     * on the next active Shenandoah / JVM GC cycle (and can also be drained explicitly via {@link #drainPendingGcCycleCleanups()}).
+     */
+    public static void enqueuePendingGcCycleCleanup(Runnable cleanupTask) {
+        if (cleanupTask != null) {
+            PENDING_GC_CYCLE_CLEANUPS.offer(cleanupTask);
+        }
+    }
+
+    /**
+     * Enqueues a shared/auto off-heap {@link Arena} for automatic closure on the next active GC cycle.
+     */
+    public static void enqueuePendingArenaCleanup(Arena arena) {
+        if (arena != null) {
+            enqueuePendingGcCycleCleanup(() -> {
+                try {
+                    arena.close();
+                } catch (Throwable ignored) {
+                }
+            });
+        }
+    }
+
+    /**
+     * Drains all queued GC-cycle cleanup callbacks safely.
+     *
+     * @return Number of pending cleanup callbacks executed.
+     */
+    public static int drainPendingGcCycleCleanups() {
+        int count = 0;
+        Runnable task;
+        while ((task = PENDING_GC_CYCLE_CLEANUPS.poll()) != null) {
+            try {
+                task.run();
+            } catch (Throwable t) {
+                LOGGER.debug("[VulkanVramCleaner] Pending GC-cycle cleanup error: {}", t.getMessage());
+            }
+            GC_CYCLE_CLEANUPS_EXECUTED.incrementAndGet();
+            count++;
+        }
+        return count;
+    }
+
+    public static boolean isShenandoahGcListenerInstalled() {
+        return gcNotificationListenerInstalled;
+    }
+
+    public static boolean isShenandoahGcActive() {
+        return shenandoahGcDetected;
+    }
+
+    public static long getGcCycleCount() {
+        return GC_CYCLE_COUNT.get();
+    }
+
+    public static long getShenandoahGcCycleCount() {
+        return SHENANDOAH_GC_CYCLE_COUNT.get();
+    }
+
+    public static long getTbbBufferCleanInvocations() {
+        return TBB_BUFFER_CLEAN_INVOCATIONS.get();
+    }
+
+    public static long getGcCycleCleanupsExecuted() {
+        return GC_CYCLE_CLEANUPS_EXECUTED.get();
+    }
+
+    public static int getPendingGcCycleCleanupCount() {
+        return PENDING_GC_CYCLE_CLEANUPS.size();
     }
 
     // Active off-heap Cleaner cleanup actions mapped by native address
@@ -88,7 +262,7 @@ public final class VulkanVramCleaner {
         private final long bufferHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private volatile int closed = 0;
+        private final int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
@@ -156,7 +330,7 @@ public final class VulkanVramCleaner {
         private final long imageViewHandle;
         private final long memoryHandle;
         private final long sizeBytes;
-        private volatile int closed = 0;
+        private final int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         VulkanImageCarrier(MemorySegment device, long imageHandle, long imageViewHandle, long memoryHandle, long sizeBytes) {
@@ -208,7 +382,7 @@ public final class VulkanVramCleaner {
         private final long address;
         private final long sizeBytes;
         private final MemorySegment segment;
-        private volatile int closed = 0;
+        private final int closed = 0;
         private volatile Cleaner.Cleanable cleanable;
 
         OffHeapCarrier(long address, long sizeBytes) {
@@ -649,7 +823,7 @@ public final class VulkanVramCleaner {
             }
         }
 
-        private volatile long nativeAddress;
+        private final long nativeAddress;
         private final long sizeBytes;
 
         OffHeapCleanupAction(long nativeAddress, long sizeBytes) {

@@ -152,6 +152,22 @@ public final class TerrainRenderEngine {
         }
     }
 
+    /**
+     * Clears and closes all tracked chunk meshes (e.g. on dimension change or world unload).
+     */
+    public void clearAllMeshes() {
+        for (ManagedChunkMesh mesh : activeMeshes.values()) {
+            if (mesh != null) {
+                try {
+                    mesh.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        activeMeshes.clear();
+        renderedVerticesCount.set(0L);
+    }
+
     public static long packChunkKey(int x, int y, int z) {
         return (((long) x & 0x3FFFFF) << 42) | (((long) z & 0x3FFFFF) << 20) | ((long) y & 0xFFFFF);
     }

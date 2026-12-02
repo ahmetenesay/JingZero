@@ -59,11 +59,24 @@ public final class DIBSSGpuPipeline {
     private final boolean asyncFrameMode = true;
     private volatile int lastAsyncSubmittedSlot = -1;
     private volatile int lastAsyncSubmittedCount = 0;
+    private volatile long lastAsyncSubmittedFrameId = -1L;
     private volatile boolean initialized = false;
     private volatile boolean initFailed = false;
     private int activeSlot = 0;
     private long lastVisibleCount = 0;
     private long lastIndirectCount = 0;
+
+    // Pending async frame compute dispatch queued from LevelRendererMixin.applyFrustum -> flushed on frame cmd buffer
+    private float[] queuedBounds6 = null;
+    private int[] queuedMatFlags = null;
+    private int queuedNodeCount = 0;
+    private float queuedRNear = DIBSS_Culler.DEFAULT_R_NEAR;
+    private float queuedRHorizon = DIBSS_Culler.DEFAULT_R_HORIZON;
+    private float[] queuedFrustum24 = null;
+    private double queuedCamX = 0.0;
+    private double queuedCamY = 0.0;
+    private double queuedCamZ = 0.0;
+    private boolean hasQueuedDispatch = false;
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment shaderModule = MemorySegment.NULL;
     private MemorySegment descriptorSetLayout = MemorySegment.NULL;
@@ -314,6 +327,106 @@ public final class DIBSSGpuPipeline {
      * @return Visible node count, or {@code -1} if GPU compute is unavailable (caller should fall back to TBB CPU).
      */
     /**
+     * Queues a non-blocking DIBSS GPU compute pass to be recorded on the active Vulkan frame command
+     * buffer during {@link VulkanContext#endFrame}, avoiding any mid-frame {@code vkWaitForFences} stall.
+     */
+    public synchronized boolean queueFrameComputePass(
+            float[] aabbBounds6,
+            int[] materialFlags,
+            int nodeCount,
+            float rNear,
+            float rHorizon,
+            float[] frustumPlanes24,
+            double camX,
+            double camY,
+            double camZ) {
+        if (aabbBounds6 == null || nodeCount <= 0 || nodeCount > MAX_CANDIDATE_NODES) {
+            return false;
+        }
+        if (!ensureInitialized()) {
+            return false;
+        }
+        int n = Math.min(nodeCount, aabbBounds6.length / 6);
+        int floatsNeeded = n * 6;
+        if (queuedBounds6 == null || queuedBounds6.length < floatsNeeded) {
+            queuedBounds6 = new float[floatsNeeded];
+        }
+        System.arraycopy(aabbBounds6, 0, queuedBounds6, 0, floatsNeeded);
+        if (materialFlags != null) {
+            if (queuedMatFlags == null || queuedMatFlags.length < n) {
+                queuedMatFlags = new int[n];
+            }
+            System.arraycopy(materialFlags, 0, queuedMatFlags, 0, Math.min(n, materialFlags.length));
+        } else {
+            queuedMatFlags = null;
+        }
+        if (frustumPlanes24 != null && frustumPlanes24.length >= 24) {
+            if (queuedFrustum24 == null) {
+                queuedFrustum24 = new float[24];
+            }
+            System.arraycopy(frustumPlanes24, 0, queuedFrustum24, 0, 24);
+        } else {
+            queuedFrustum24 = null;
+        }
+        queuedNodeCount = n;
+        queuedRNear = rNear;
+        queuedRHorizon = rHorizon;
+        queuedCamX = camX;
+        queuedCamY = camY;
+        queuedCamZ = camZ;
+        hasQueuedDispatch = true;
+        return true;
+    }
+
+    /**
+     * Flushes any queued DIBSS GPU compute pass directly onto the active frame command buffer.
+     * Invoked by {@link VulkanContext#endFrame} right before Ray Tracing &amp; Graphics passes.
+     */
+    public synchronized boolean flushQueuedComputePass(MemorySegment cmd) {
+        if (!hasQueuedDispatch || cmd == null || cmd.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        hasQueuedDispatch = false;
+        recordOnFrameCommandBuffer(
+                cmd, queuedBounds6, queuedMatFlags, queuedNodeCount,
+                queuedRNear, queuedRHorizon, queuedFrustum24,
+                queuedCamX, queuedCamY, queuedCamZ);
+        return true;
+    }
+
+    /**
+     * Non-blocking readback of the most recently retired async GPU compute slot if its frame fence has
+     * already completed ({@code currentFrame - submittedFrame >= MAX_FRAMES_IN_FLIGHT}) and its node count matches.
+     *
+     * @return Visible count (&ge; 0) if GPU compute visibility was consumed, or {@code -1} if caller should use Embree fallback.
+     */
+    public synchronized int tryReadCompletedAsyncVisibility(boolean[] outVisibility, int expectedCount) {
+        if (!initialized || outVisibility == null || expectedCount <= 0 || lastAsyncSubmittedSlot < 0) {
+            return -1;
+        }
+        if (lastAsyncSubmittedCount != expectedCount || outVisibility.length < expectedCount) {
+            return -1;
+        }
+        long currentFrame = VulkanContext.getInstance().getSubmittedFrameCounter();
+        if (lastAsyncSubmittedFrameId < 0L || (currentFrame - lastAsyncSubmittedFrameId) < FRAME_SLOTS) {
+            return -1;
+        }
+        MemorySegment visSrc = mappedVisFlags[lastAsyncSubmittedSlot];
+        if (visSrc == null || visSrc.equals(MemorySegment.NULL)) {
+            return -1;
+        }
+        int visible = 0;
+        for (int i = 0; i < expectedCount; i++) {
+            boolean v = visSrc.getAtIndex(ValueLayout.JAVA_INT, i) != 0;
+            outVisibility[i] = v;
+            if (v) visible++;
+        }
+        this.lastVisibleCount = visible;
+        this.lastIndirectCount = Integer.toUnsignedLong(mappedAtomicCounter[lastAsyncSubmittedSlot].get(ValueLayout.JAVA_INT, 0L));
+        return visible;
+    }
+
+    /**
      * Records a non-blocking DIBSS GPU compute pass directly onto the active frame command buffer
      * using persistently mapped UBO/SSBO slots (ZERO CPU-GPU fence stall, ZERO map/unmap per frame).
      */
@@ -348,6 +461,7 @@ public final class DIBSSGpuPipeline {
                 0, 1, persistentBarrier.address(), 0, 0L, 0, 0L);
         lastAsyncSubmittedSlot = slot;
         lastAsyncSubmittedCount = n;
+        lastAsyncSubmittedFrameId = VulkanContext.getInstance().getSubmittedFrameCounter();
     }
 
     private void populateSlotBuffers(int slot, float[] aabbBounds6, int[] materialFlags, int n,

@@ -22,14 +22,32 @@ public abstract class LevelBlockChangeMixin {
     @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("RETURN"))
     private void onSetBlockReturn(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
-            Level level = (Level) (Object) this;
-            WorldSpatialManager mgr = WorldSpatialManager.getIfPresent(level);
-            if (mgr != null) {
-                mgr.invalidateBlock(pos);
-            }
-            if (level.isClientSide) {
-                EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
-            }
+            jingZero$invalidatePos(pos);
+        }
+    }
+
+    @Inject(method = {"onBlockStateChange", "m_6559_"}, at = @At("TAIL"))
+    private void onBlockStateChangeTail(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
+        if (oldState != newState) {
+            jingZero$invalidatePos(pos);
+        }
+    }
+
+    @Inject(method = {"setBlocksDirty", "m_6550_"}, at = @At("TAIL"))
+    private void onSetBlocksDirtyTail(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
+        jingZero$invalidatePos(pos);
+    }
+
+    @org.spongepowered.asm.mixin.Unique
+    private void jingZero$invalidatePos(BlockPos pos) {
+        if (pos == null) return;
+        Level level = (Level) (Object) this;
+        WorldSpatialManager mgr = WorldSpatialManager.getIfPresent(level);
+        if (mgr != null) {
+            mgr.invalidateBlock(pos);
+        }
+        if (level.isClientSide) {
+            EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
         }
     }
 

@@ -16,7 +16,7 @@ import java.nio.file.Path;
  */
 public final class KtxLoader {
 
-    public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("ktx")
+    public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("vulkan")
             .primary("windows-x64", "ktx.dll")
             .primary("windows-arm64", "ktx.dll")
             .primary("linux-x64", "libktx.so", "libktx.so.4", "libktx.so.4.4.2")

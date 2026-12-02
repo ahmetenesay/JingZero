@@ -82,6 +82,47 @@ public abstract class LevelRendererMixin {
     private double lastCameraZ;
 
     @Inject(
+            method = {"setLevel", "m_109701_"},
+            at = @At("HEAD")
+    )
+    private void jingZero$onSetLevelHead(net.minecraft.client.multiplayer.ClientLevel newLevel, CallbackInfo ci) {
+        try {
+            // Dimension transition / world exit: purge stale static & dynamic TLAS instances,
+            // pending BLAS builds/compactions, TerrainRenderEngine chunk meshes, and Embree ART world state.
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
+                if (tlas != null) {
+                    tlas.clearInstances();
+                }
+                net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().clearPendingQueues();
+            }
+            TerrainRenderEngine.getInstance().clearAllMeshes();
+            net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine.getInstance().clearWorldState();
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
+                    .warn("[LevelRendererMixin] Dimension transition RT/ART reset warning: {}", t.getMessage());
+        }
+    }
+
+    @Inject(
+            method = {"allChanged", "m_109818_"},
+            at = @At("HEAD")
+    )
+    private void jingZero$onAllChangedHead(CallbackInfo ci) {
+        try {
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                VulkanTLAS tlas = ctx.getOrCreateFrameTlas();
+                if (tlas != null) {
+                    tlas.clearInstances();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Inject(
             method = {"renderLevel", "m_109599_"},
             at = @At("HEAD")
     )
@@ -330,7 +371,18 @@ public abstract class LevelRendererMixin {
                     if (staticBudgetRemaining <= 0) break;
                     if (chunk == null) continue;
                     ChunkRenderDispatcher.CompiledChunk compiled = chunk.getCompiledChunk();
-                    if (compiled == null || compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED || compiled.hasNoRenderableLayers()) {
+                    if (compiled == null || compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED) {
+                        continue;
+                    }
+                    if (compiled.hasNoRenderableLayers()) {
+                        // Chunk section became completely empty (all blocks broken) — release any stale BLAS VRAM immediately
+                        for (net.minecraft.client.renderer.RenderType rt : layers) {
+                            com.mojang.blaze3d.vertex.VertexBuffer vb = chunk.getBuffer(rt);
+                            if (vb instanceof net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess acc
+                                    && acc.jingZero$getChunkBlas() != null) {
+                                acc.jingZero$releaseChunkBlas();
+                            }
+                        }
                         continue;
                     }
 
@@ -352,8 +404,15 @@ public abstract class LevelRendererMixin {
                     for (int li = 0; li < layers.length; li++) {
                         if (staticBudgetRemaining <= 0) break;
                         net.minecraft.client.renderer.RenderType rt = layers[li];
-                        if (compiled.isEmpty(rt)) continue;
                         com.mojang.blaze3d.vertex.VertexBuffer vb = chunk.getBuffer(rt);
+                        if (compiled.isEmpty(rt)) {
+                            // Layer became empty (e.g., last glass/water/solid block broken) — release stale layer BLAS
+                            if (vb instanceof net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess acc
+                                    && acc.jingZero$getChunkBlas() != null) {
+                                acc.jingZero$releaseChunkBlas();
+                            }
+                            continue;
+                        }
                         if (vb instanceof net.chiretallyn.jing_zero.vulkan.rt.JingZeroVertexBufferAccess acc) {
                             net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS blas = acc.jingZero$getChunkBlas();
                             if (blas != null && blas.isBuilt() && !blas.getHandle().equals(java.lang.foreign.MemorySegment.NULL)) {

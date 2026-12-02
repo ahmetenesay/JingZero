@@ -501,10 +501,11 @@ public final class SkiaImagePipeline implements AutoCloseable {
             if (skImg == null || skImg.equals(MemorySegment.NULL)) {
                 return null;
             }
-            // SkImages_RasterFromData called sk_ref_sp(skData) (fRefCnt 1->2); transfer sole ownership to skImg
-            // via SkNVRefCnt-safe offset-0 atomic decrement (NEVER call SkRefCntBase_unref on SkData!).
-            SkiaFastCanvas.releaseAdoptedSkDataRef(skData.address());
             return new DecodedSkImage(skImg.address(), width, height);
+        } finally {
+            // Release our initial SkData ref via native SkData_unref (if RasterFromData succeeded, skImg retains ref=1;
+            // if RasterFromData failed/threw, ref drops 1->0 and frees skData immediately with zero leak).
+            SkiaFastCanvas.skDataUnref(skData.address());
         }
     }
 

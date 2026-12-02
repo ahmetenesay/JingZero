@@ -3,8 +3,8 @@
 #ifndef JZ_ENABLE_POST_AA
 #define JZ_ENABLE_POST_AA 1
 #endif
-#ifndef JZ_ENABLE_HYPER_AA
-#define JZ_ENABLE_HYPER_AA 1
+#ifndef JZ_ENABLE_FMCAA
+#define JZ_ENABLE_FMCAA 1
 #endif
 #ifndef JZ_ENABLE_FXAA
 #define JZ_ENABLE_FXAA 1
@@ -59,7 +59,7 @@ float hdrPerceptualLuma(vec3 c) {
     return l / (1.0 + l);
 }
 
-// 1-Pass Luma-Guided FXAA OR JZ-HyperAA (RSSAA + SOSAA + NSSAA + VASAA + FOVAA) inside HDR composite buffer
+// 1-Pass Luma-Guided FXAA OR Futuristic Multi-Complex AA (FMCAA: RSSAA + SOSAA + NSSAA + VASAA + FOVAA) inside HDR composite buffer
 vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPostMode) {
     vec3 rgbM = safeHdrTex(uv);
 #if JZ_ENABLE_POST_AA == 0
@@ -69,9 +69,9 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
         return rgbM;
     }
 
-#if JZ_ENABLE_HYPER_AA != 0
+    #if JZ_ENABLE_FMCAA != 0
     if (aaPostMode >= 1.5) {
-        // JZ-HyperAA Screen-Space Stack: FOVAA + SOSAA + RSSAA + NSSAA (Negative Inversion Sampling) + VASAA
+        // Futuristic Multi-Complex AA (FMCAA) Screen-Space Stack: FOVAA + SOSAA + RSSAA + NSSAA (Negative Inversion Sampling) + VASAA
         vec2  ndcPos    = uv * 2.0 - 1.0;
         float radNorm   = clamp(length(ndcPos) * 0.70710678, 0.0, 1.0);
         float fovMask   = mix(1.0, 0.45, radNorm * radNorm);

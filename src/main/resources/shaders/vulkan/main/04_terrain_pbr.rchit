@@ -144,22 +144,22 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
                 }
             }
 
-            // Decode per-vertex RGBA8 biome tint + face shading (sRGB -> linear)
-            vec3 c0 = vec3(float(v0.packedColor & 0xFFu), float((v0.packedColor >> 8u) & 0xFFu), float((v0.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
-            vec3 c1 = vec3(float(v1.packedColor & 0xFFu), float((v1.packedColor >> 8u) & 0xFFu), float((v1.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
-            vec3 c2 = vec3(float(v2.packedColor & 0xFFu), float((v2.packedColor >> 8u) & 0xFFu), float((v2.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
-            surf.vertexColor = pow(clamp(c0 * w0 + c1 * w1 + c2 * w2, vec3(0.0), vec3(1.0)), vec3(2.2));
+            // Decode per-vertex RGBA8 biome tint + face shading on packed FP16 ALUs (sRGB -> linear)
+            const float16_t inv255_16 = float16_t(1.0 / 255.0);
+            f16vec3 c0_16 = f16vec3(float16_t(v0.packedColor & 0xFFu), float16_t((v0.packedColor >> 8u) & 0xFFu), float16_t((v0.packedColor >> 16u) & 0xFFu)) * inv255_16;
+            f16vec3 c1_16 = f16vec3(float16_t(v1.packedColor & 0xFFu), float16_t((v1.packedColor >> 8u) & 0xFFu), float16_t((v1.packedColor >> 16u) & 0xFFu)) * inv255_16;
+            f16vec3 c2_16 = f16vec3(float16_t(v2.packedColor & 0xFFu), float16_t((v2.packedColor >> 8u) & 0xFFu), float16_t((v2.packedColor >> 16u) & 0xFFu)) * inv255_16;
+            f16vec3 cLerp16 = clamp(f16BarycentricLerp3(c0_16, c1_16, c2_16, bary16), f16vec3(float16_t(0.0)), f16vec3(float16_t(1.0)));
+            surf.vertexColor = pow(vec3(cLerp16), vec3(2.2));
 
-            // Decode per-vertex UV2 Minecraft lightmap (bits[7:0] = blockLight 0..240, bits[23:16] = skyLight 0..240)
-            // and per-triangle Minesharp KTX2 face slice / shared physics slice / PBR flags
-            float b0 = float(v0.packedLight & 0xFFu);
-            float b1 = float(v1.packedLight & 0xFFu);
-            float b2 = float(v2.packedLight & 0xFFu);
-            float s0 = float((v0.packedLight >> 16u) & 0xFFu);
-            float s1 = float((v1.packedLight >> 16u) & 0xFFu);
-            float s2 = float((v2.packedLight >> 16u) & 0xFFu);
-            surf.blockLightNorm = clamp((b0 * w0 + b1 * w1 + b2 * w2) / 240.0, 0.0, 1.0);
-            surf.skyLightNorm   = clamp((s0 * w0 + s1 * w1 + s2 * w2) / 240.0, 0.0, 1.0);
+            // Decode per-vertex UV2 Minecraft lightmap on packed f16vec2 ALUs (blockLight + skyLight simultaneously!)
+            const float16_t inv240_16 = float16_t(1.0 / 240.0);
+            f16vec2 lm0_16 = f16vec2(float16_t(v0.packedLight & 0xFFu), float16_t((v0.packedLight >> 16u) & 0xFFu)) * inv240_16;
+            f16vec2 lm1_16 = f16vec2(float16_t(v1.packedLight & 0xFFu), float16_t((v1.packedLight >> 16u) & 0xFFu)) * inv240_16;
+            f16vec2 lm2_16 = f16vec2(float16_t(v2.packedLight & 0xFFu), float16_t((v2.packedLight >> 16u) & 0xFFu)) * inv240_16;
+            f16vec2 lm16 = clamp(f16BarycentricLerp2(lm0_16, lm1_16, lm2_16, bary16), f16vec2(float16_t(0.0)), f16vec2(float16_t(1.0)));
+            surf.blockLightNorm = float(lm16.x);
+            surf.skyLightNorm   = float(lm16.y);
             surf.ktx2FaceSlice  = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             surf.ktx2SharedPhys = uint(round(max(0.0, float(v0.normalAndUvV16.w))));
             surf.ktx2PbrFlags   = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
@@ -1147,8 +1147,9 @@ void main() {
             if (dot(shadingN, pDir) > 0.0) {
                 float pScale = getEndPulsarSize();
                 float pPenumbra = clamp(0.012 + 0.018 * pScale, 0.012, 0.048);
+                vec2 pBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 37u);
                 vec3 pShadowDir = (prd.bounceIndex == 0u && pPenumbra > 0.0)
-                ? jitterConeDirection(pDir, pPenumbra, rchitRand(seed), rchitRand(seed))
+                ? jitterConeDirection(pDir, pPenumbra, pBlue.x, pBlue.y)
                 : pDir;
                 float pVis = 0.0;
                 vec3 pTint = vec3(1.0);
@@ -1175,8 +1176,9 @@ void main() {
     } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
         uint sSoft = getShadowSoftness();
         float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
+        vec2 sunBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 11u);
         vec3 sunShadowDir = (prd.bounceIndex == 0u && sunPenumbra > 0.0)
-                ? jitterConeDirection(L, sunPenumbra, rchitRand(seed), rchitRand(seed))
+                ? jitterConeDirection(L, sunPenumbra, sunBlue.x, sunBlue.y)
                 : L;
         float shadowVisibility = 0.0;
         vec3  shadowTint       = vec3(1.0);
@@ -1276,7 +1278,8 @@ void main() {
             vec3  iblDir;
             vec3  iblSkyRad;
             float iblPdf;
-            sampleImportanceSkyboxDirection(shadingN, geomNormal, L, rchitRand(seed), rchitRand(seed), iblDir, iblSkyRad, iblPdf);
+            vec2 iblBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 73u);
+            sampleImportanceSkyboxDirection(shadingN, geomNormal, L, iblBlue.x, iblBlue.y, iblDir, iblSkyRad, iblPdf);
             vec3 rtSkyIbl = vec3(0.0);
             float nDotIbl = dot(shadingN, iblDir);
             if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {

@@ -138,7 +138,8 @@ f16vec3 f16TransformModelVertex(f16vec3 unitLocalPos, f16vec3 unitPivotOffset, f
     return (rotMat16 * (unitLocalPos - unitPivotOffset)) + unitPivotOffset;
 }
 
-// Pure 16-bit ALU barycentric interpolation for triangle attributes
+// Pure 16-bit ALU barycentric interpolation & packed f16vec2/f16vec4 shading helpers (zero runtime scheduler;
+// static FP32 vs packed FP16 separation saturates dual-issue ALUs & cuts VGPR pressure on Blackwell/Ada/RDNA)
 f16vec3 f16BarycentricLerp3(f16vec3 v0, f16vec3 v1, f16vec3 v2, f16vec2 bary16) {
     float16_t w0 = float16_t(1.0) - bary16.x - bary16.y;
     return v0 * w0 + v1 * bary16.x + v2 * bary16.y;
@@ -147,6 +148,32 @@ f16vec3 f16BarycentricLerp3(f16vec3 v0, f16vec3 v1, f16vec3 v2, f16vec2 bary16) 
 f16vec2 f16BarycentricLerp2(f16vec2 uv0, f16vec2 uv1, f16vec2 uv2, f16vec2 bary16) {
     float16_t w0 = float16_t(1.0) - bary16.x - bary16.y;
     return uv0 * w0 + uv1 * bary16.x + uv2 * bary16.y;
+}
+
+// Packed 4-wide FP16 [roughness, metalness, ao, edge] clamp & blend on dual HFMA2 ALUs
+f16vec4 f16ClampUnit4(f16vec4 v) {
+    return clamp(v, f16vec4(float16_t(0.0)), f16vec4(float16_t(1.0)));
+}
+
+// Packed FP16 perceptual luma for bounded [0,1] SDR/albedo signals (HDR radiance stays strictly FP32)
+float16_t f16LumaUnit(f16vec3 c) {
+    return dot(c, f16vec3(float16_t(0.2126), float16_t(0.7152), float16_t(0.0722)));
+}
+
+// Shared precision-safe Spatiotemporal Blue Noise (IGN + modulo-wrapped R2 Weyl sequence)
+// Eliminates white-noise / thermal-sensor salt-and-pepper grain across raygen, soft shadows, and RT IBL.
+float spatioTemporalBlueNoise1D(uvec2 pixelCoord, uint frameIndex) {
+    uint wrappedFrame = frameIndex & 255u;
+    vec2 r2 = fract(vec2(0.7548776662466927, 0.5698402909980532) * float(wrappedFrame));
+    vec2 p = vec2(pixelCoord & 1023u) + r2 * 64.0;
+    return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+}
+
+vec2 spatioTemporalBlueNoise2D(uvec2 pixelCoord, uint frameIndex, uint salt) {
+    return vec2(
+    spatioTemporalBlueNoise1D(pixelCoord, frameIndex + salt),
+    spatioTemporalBlueNoise1D(pixelCoord + uvec2(17u, 31u), frameIndex + salt + 13u)
+    );
 }
 
 // Fast 24-bit integer multiply-add (V_MAD_U24_U16) voxel chunk section index (x + z*16 + y*256)
@@ -166,7 +193,7 @@ struct CameraData {
     vec4 sunDirection; // xyz = normalized sun dir, w = sun intensity
     vec4 skyZenith;    // rgb = sky color, w = fog density
     vec4 skyHorizon;   // rgb = horizon color, w = ambient light
-    uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=jzHyperAa)
+    uvec4 screenDim;   // x = width, y = height, z = frameIndex, w = flags (bit0=hdr, bits[3:1]=moonPhase, bit4=taa, bits[6:5]=rgssMode, bit7=pom, bit8=waterReal, bits[10:9]=shadowSoft, bits[13:11]=texFilter, bits[17:14]=mipBiasIdx, bits[21:18]=aoStrengthIdx, bit22=fmcaa)
     vec4 shaderParams0;// x = autoExposureKey, y = materializeEdgePower, z = pomHeightDepth, w = baseTextureMip (0..6: 1024px..16px)
     vec4 shaderParams1;// x = endBlackHoleSize (0.35..2.50), y = blackHoleOrbitPhaseRad, z = normalStrength, w = glassIor (1.50)
     uvec4 shaderFlags2;// x = volumetricSteps (0,4,6,8), y = pomQuality (0..3), z = perfFlags (bit0=autoExp, bit1=rtSpecRefl, bit2=rtSkyIbl, bits[4:3]=anisoGlareMode, bits[7:5]=maxTransBounces, bit8=antitheticGi, bit9=materializeEdge, bit10=end, bit11=nether, bit12=endBlackHole, bit13=bhPhase, bit14=endPulsar), w = floatBits(nightVisionStrength)
@@ -188,8 +215,8 @@ layout(binding = 1, set = 0) uniform CameraUBO {
 #ifndef JZ_ENABLE_TAA
 #define JZ_ENABLE_TAA 1
 #endif
-#ifndef JZ_ENABLE_HYPER_AA
-#define JZ_ENABLE_HYPER_AA 1
+#ifndef JZ_ENABLE_FMCAA
+#define JZ_ENABLE_FMCAA 1
 #endif
 #ifndef JZ_RGSS_MODE
 #define JZ_RGSS_MODE -1
@@ -210,7 +237,7 @@ uint  getShadowSoftness()     { return (camera.screenDim.w >> 9u) & 3u; }  // 0=
 uint  getTexFilterMode()      { return (camera.screenDim.w >> 11u) & 3u; } // 0=Nearest, 1=Bilinear, 2=Trilinear
 float getMipLodBias()         { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
 float getAoStrength()         { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
-bool  isHyperAaEnabled()      { return (JZ_ENABLE_HYPER_AA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
+bool isFmcaaEnabled() { return (JZ_ENABLE_FMCAA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
 
 float getAutoExposureKey()    { return clamp(camera.shaderParams0.x, 0.08, 0.60); }
 float getMaterializeEdgePow() { return clamp(camera.shaderParams0.y, 0.0, 2.0); }

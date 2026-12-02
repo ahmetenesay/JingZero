@@ -166,7 +166,10 @@ minecraft {
     }
 }
 
-sourceSets.main.java { exclude 'net/chiretallyn/jing_zero/gdeflate/**' }
+sourceSets.main.java {
+    exclude 'net/chiretallyn/jing_zero/gdeflate/**'
+    exclude 'net/chiretallyn/bepu/**'
+}
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 repositories {
@@ -652,14 +655,14 @@ tasks.named('processResources').configure {
 
 tasks.named('test').configure {
     enabled = false
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite'
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite', 'runTbbTestSuite', 'runPerformanceOptimizationTestSuite', 'runVulkanVramCleanerTestSuite'
 }
 
 tasks.register('runAudioTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.audio.MiniaudioAndEmbreeArtVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.audio.MiniaudioAndEmbreeArtVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -667,7 +670,7 @@ tasks.register('runWorldEngineTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.world.WorldEngineVerificationTestSuite'
+    mainClass = 'net.chiretallyn.jing_zero.internal.world.WorldEngineVerificationTestSuite'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -675,7 +678,7 @@ tasks.register('runGameplayMechanicsTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.gameplay.GameplayMechanicsVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.gameplay.GameplayMechanicsVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -683,7 +686,7 @@ tasks.register('runMklMathTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.math.MklMathVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.math.MklMathVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -691,7 +694,7 @@ tasks.register('runSkiaTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.ui.Skia2DRendererTestSuite'
+    mainClass = 'net.chiretallyn.jing_zero.internal.ui.Skia2DRendererTestSuite'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -699,7 +702,7 @@ tasks.register('runDibssTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.terrain.DibssCullerVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.terrain.DibssCullerVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -707,7 +710,7 @@ tasks.register('runPbrMaterialTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.vulkan.texture.VulkanPbrMaterialVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -715,7 +718,7 @@ tasks.register('runTerrainPipelineTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.vulkan.VulkanTerrainPipelineVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.vulkan.VulkanTerrainPipelineVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -723,7 +726,7 @@ tasks.register('runBoostTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.world.storage.SqliteWalAndBoostVerificationTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.world.storage.SqliteWalAndBoostVerificationTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -731,7 +734,7 @@ tasks.register('runTbbTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.threading.TbbThreadingTestSuite'
+    mainClass = 'net.chiretallyn.jing_zero.internal.threading.TbbThreadingTestSuite'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -747,6 +750,14 @@ tasks.register('runPerformanceOptimizationTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.performance.PerformanceOptimizationVerificationTest'
-    jvmArgs = ['-Xmx2G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+    mainClass = 'net.chiretallyn.jing_zero.internal.performance.PerformanceOptimizationVerificationTest'
+    jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runVulkanVramCleanerTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.memory.VulkanVramCleanerVerificationTest'
+    jvmArgs = ['-Xmx1G', '-XX:+UseShenandoahGC', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

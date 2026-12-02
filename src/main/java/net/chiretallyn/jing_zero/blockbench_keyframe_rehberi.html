@@ -1,0 +1,307 @@
+<!-- ... existing code ... -->
+</style></head>
+<body>
+<div contenteditable="true">
+    <section class="page">
+        <div class="page-content">
+            <h1>Blockbench Gelişmiş Animasyon Eğrileri (Interpolation) Rehberi</h1>
+            <p>
+                3D modelleme ve animasyon yazılımlarında "Interpolation" (Ara değerleme), iki anahtar kare (keyframe)
+                arasındaki boşluğun yazılım tarafından nasıl doldurulacağını belirleyen matematiksel yöntemdir.
+                Blockbench, özellikle düşük poligonlu ve voxel tabanlı motorlar (Minecraft vb.) için optimize edilmiş
+                olsa da, hareketin karakteristiğini belirlemek için kullanıcılara dört temel interpolasyon türü sunar.
+            </p>
+            <p>
+                Bu kapsamlı masterclass belgesi, her bir interpolasyon türünün teknik sınırlarını zorlayan <strong>15'er
+                benzersiz pratik örnek</strong> ve profesyonel animatörlerin bu türleri aynı sahnede nasıl <strong>kombine
+                ettiğini</strong> göstermektedir.
+            </p>
+
+            <h2>1. Lineer (Linear) Animasyon</h2>
+            <p>
+                <strong>Matematiksel Yapı:</strong> Denklem <span class="math">f(t) = P<sub>0</sub> + t(P<sub>1</sub> - P<sub>0</sub>)</span>
+                şeklindedir. İvmelenme (hızlanma) veya yavaşlama (frenleme) yoktur. Sabit, robotik ve değişmez bir hız
+                profili sunar.
+            </p>
+            <h3>Pratik Kullanım Senaryoları (15 Örnek)</h3>
+            <ul>
+                <li><strong>1. Helikopter / Drone Pervanesi:</strong> Havadayken pervanenin takılmadan, sabit ve
+                    kesintisiz dönüş döngüsü.
+                </li>
+                <li><strong>2. Yürüyen Bant (Conveyor Belt):</strong> Fabrika içi otomasyonlarda eşyaları taşıyan
+                    platformların sabit akışı.
+                </li>
+                <li><strong>3. Tank / İş Makinesi Paletleri:</strong> Araç sabit hızda ilerlerken palet tekerleklerinin
+                    duraksamadan dönüşü.
+                </li>
+                <li><strong>4. Güneş ve Ay Döngüsü:</strong> Gökyüzü (Skybox) animasyonlarında gece-gündüz geçişinin
+                    pürüzsüz rotasyonu.
+                </li>
+                <li><strong>5. Radar Anteni (Dish):</strong> Askeri bir üssün veya geminin tepesinde 360 derece
+                    durmaksızın dönen tarama cihazı.
+                </li>
+                <li><strong>6. Güvenlik Kamerası Taraması:</strong> Lazerin veya kameranın bir köşeden diğerine sabit
+                    mekanik hızla pan yapması (gözetleme).
+                </li>
+                <li><strong>7. Matkap / Testere Ucu:</strong> Madenci bir düşmanın saldırıya geçtiğinde elindeki
+                    matkabın tam devir dönüşü.
+                </li>
+                <li><strong>8. Yel Değirmeni Kanatları:</strong> Arka plan objesi olarak rüzgar değirmeninin sakin ve
+                    kesintisiz çalışması.
+                </li>
+                <li><strong>9. Mekanik Saat Kolları:</strong> Zaman atlamalı (time-lapse) sekanslarda yelkovanın
+                    duraksamadan tur atması.
+                </li>
+                <li><strong>10. Yük Vinci Halatı:</strong> Makaralı bir mekanizmayla yukarı çekilen yükün yerçekimi
+                    ivmesi olmaksızın sabit tırmanışı.
+                </li>
+                <li><strong>11. Robotik / Otomatik Silecekler:</strong> Araç camlarındaki sileceklerin sabit "git-gel"
+                    motor döngüsü.
+                </li>
+                <li><strong>12. Kayan UV / Lav Akıntısı:</strong> Lav nehirleri veya su akıntılarında "UV Scrolling"
+                    simülasyonu için modelin sürekli kaydırılması.
+                </li>
+                <li><strong>13. Lazer Işını İlerleyişi:</strong> Ateşlenmiş bir plazma veya lazer mermisinin hedefe
+                    gidene kadar sabit hızda süzülmesi.
+                </li>
+                <li><strong>14. Dönen Platform (Carousel):</strong> Platform oyunlarındaki üstünde durulabilen sabit
+                    engellerin dönüşü.
+                </li>
+                <li><strong>15. Buhar Treni Pistonu:</strong> Tekerleklere bağlı piston kollarının matematiksel ve
+                    kusursuz yatay "git-gel" hareketi.
+                </li>
+            </ul>
+
+            <h2>2. Pürüzsüz (Smooth / Catmull-Rom) Animasyon</h2>
+            <p>
+                <strong>Matematiksel Yapı:</strong> Blockbench <i>Catmull-Rom Spline</i> kullanarak önceki ve sonraki
+                kareleri analiz eder. Otomatik "ease-in" ve "ease-out" uygulayarak köşeli geçişleri organik bir dalgaya
+                dönüştürür.
+            </p>
+            <h3>Pratik Kullanım Senaryoları (15 Örnek)</h3>
+            <ul>
+                <li><strong>1. Nefes Alma (Idle Döngüsü):</strong> Karakter boşta beklerken göğüs kafesinin (Torso)
+                    ritmik, yavaşça şişip inmesi.
+                </li>
+                <li><strong>2. Balık / Deniz Kızı Yüzmesi:</strong> Omurga ve kuyruk kemiklerinin sudaki dirence karşı
+                    dalgalı salınımı.
+                </li>
+                <li><strong>3. Kuş Kanadı Çırpışı:</strong> Süzülme esnasında kanatların aşağı-yukarı esnek ve pürüzsüz
+                    hareketi.
+                </li>
+                <li><strong>4. Yürüme / Koşma Vücut Sekmesi:</strong> Adım atarken ağırlık merkezinin (pelvis) yere her
+                    basışta doğal bir kavis çizerek esnemesi.
+                </li>
+                <li><strong>5. Kafa Çevirme ve Bakınma:</strong> Karakterin etrafa bakınırken boynunun hızlanıp
+                    yavaşlayarak dönmesi (robotikliği önler).
+                </li>
+                <li><strong>6. Yılan Sürünmesi:</strong> Yerde sürünen çok kemikli bir varlığın omurga segmentlerinin
+                    birbirini yumuşak eğrilerle takip etmesi.
+                </li>
+                <li><strong>7. Rüzgarda Ağaç Dalı Salınımı:</strong> Çevre (Prop) modellerinde yaprak veya dalların
+                    rüzgar kuvvetiyle yavaşça esnemesi.
+                </li>
+                <li><strong>8. Çimen / Bitki Dalgalanması:</strong> Ortam elementlerinin hava akımına karşı organik
+                    hareketliliği.
+                </li>
+                <li><strong>9. Sarkan Kumaş / Pelerin (Cloth):</strong> Karakter koşarken arkasından süzülen kumaşın
+                    ikincil hareketi (Secondary Action).
+                </li>
+                <li><strong>10. Kolların Yürüyüş Salınımı:</strong> Bacak hareketine zıt yönde, omuzdan sarkaç gibi
+                    yumuşakça sallanan uzuvlar.
+                </li>
+                <li><strong>11. Çene ve Konuşma Hareketleri:</strong> Doğal diyalog sekanslarında ağzın organik şekilde
+                    açılıp kapanması.
+                </li>
+                <li><strong>12. Esneme (Squash & Stretch):</strong> Jelatinimsi varlıkların (Slime, Magma Cube)
+                    zıplamadan önceki doğal hacim genişlemesi.
+                </li>
+                <li><strong>13. Anten / Hayvan Kulağı Titremesi:</strong> Tavşan, kurt veya böcek kulaklarının rüzgara
+                    veya harekete gösterdiği gecikmeli organik tepki.
+                </li>
+                <li><strong>14. Kalp Atışı Pompası:</strong> Biyolojik varlıkların atan kalbindeki "vur ve yumuşakça
+                    sönümlen" ritminin organik dalgası.
+                </li>
+                <li><strong>15. Sıfır Yerçekimi (Uzay/Derin Deniz):</strong> Boşlukta süzülen astronot veya derin deniz
+                    canavarlarının uzuvlarının bitmeyen, akıcı sürüklenişi.
+                </li>
+            </ul>
+
+            <h2>3. Adım (Step) Animasyon</h2>
+            <p>
+                <strong>Matematiksel Yapı:</strong> Adım fonksiyonudur. Zaman ikinci kareye (hedef) ulaşana kadar değer
+                ilk karede sabit tutulur. Varış anında ise hiçbir "geçiş" olmadan anında ışınlanma / değişim yaşanır.
+            </p>
+            <h3>Pratik Kullanım Senaryoları (15 Örnek)</h3>
+            <ul>
+                <li><strong>1. Göz Kırpma:</strong> Göz kapağı objesinin ara (yarım kapalı) değerler olmadan saniyenin
+                    onda biri sürede anında kapanıp açılması.
+                </li>
+                <li><strong>2. Silah Değiştirme (Swap):</strong> Kılıç tutan elin kılıcı bırakıp kalkan alması (Kılıç:
+                    Scale 0, Kalkan: Scale 1).
+                </li>
+                <li><strong>3. Anlık Işınlanma (Teleport):</strong> Enderman, Büyücü veya Ninja bir karakterin A
+                    noktasından B noktasına çerçeve atlayarak geçişi.
+                </li>
+                <li><strong>4. Hasar Alma Flaş (Hit Effect):</strong> Boss vurulduğunda kırmızı hasar modelinin tam 1
+                    kareliğine aktif olup (görünüp) geri kaybolması.
+                </li>
+                <li><strong>5. Model Parçalanması (Gore):</strong> Karakterin zırhı kırıldığında sağlam mesh'in anında
+                    gizlenip kırık mesh parçalarının gösterilmesi.
+                </li>
+                <li><strong>6. Siberpunk Glitch / Hologram:</strong> Hata veren bir robotun bacak veya baş kısımlarının
+                    saniyelik rastgele koordinatlara sıçraması (Glitch effect).
+                </li>
+                <li><strong>7. Stop-Motion Yürüyüş (Retro):</strong> Lego veya kil animasyonu hissi vermek için hareketi
+                    saniyede 12 defa anlık atlamalarla ilerletmek.
+                </li>
+                <li><strong>8. Yüz İfadesi Değişimi:</strong> "Mutlu" göz dokusuna sahip mesh'in kapanıp, "Kızgın" göz
+                    mesh'inin anında görünür olması.
+                </li>
+                <li><strong>9. Işık/Lazer Aç-Kapa:</strong> Fenerin aydınlatma konisi modelinin tuşa basıldığı an aniden
+                    var olması.
+                </li>
+                <li><strong>10. Sihirli Yok Oluş (Vanish):</strong> Varlık ölürken veya kaçarken kademeli küçülmek
+                    (komik olur) yerine, Step ile tek karede silinmesi.
+                </li>
+                <li><strong>11. Pikselli Ateş/Su Frame Geçişleri:</strong> 2D sprite mantığını 3D modellerde kullanmak;
+                    4 farklı ateş formunu sırayla açıp kapatarak yanma hissi yaratmak.
+                </li>
+                <li><strong>12. Gizli Silah Çekme (Spawn):</strong> Karakterin sırtından veya boşluktan anında bir
+                    mızrak çıkarması (Scale hilesi).
+                </li>
+                <li><strong>13. Sinematik Kamera Kesmeleri (Cut):</strong> Blockbench içinde bir sahnede ana kameranın
+                    geniş açıdan anında yakın çekime (close-up) ışınlanması.
+                </li>
+                <li><strong>14. 8-Bit Ağız Şapırdatma:</strong> Sadece Açık ve Kapalı ağız modelleri arasında 2-3
+                    frame'de bir gidip gelen retro konuşma animasyonu.
+                </li>
+                <li><strong>15. Zırh Kuşanma Fazı:</strong> Savaşın 2. aşamasına geçen boss'un üzerindeki dikenlerin
+                    veya ekstra katmanların anında aktifleşmesi.
+                </li>
+            </ul>
+
+            <h2>4. Bézier (Kübik Bézier) Animasyon</h2>
+            <p>
+                <strong>Matematiksel Yapı:</strong> Kübik formül üzerinden çalışan, kavislerin uçlarındaki kontrol
+                kollarının (handle) manuel olarak yön ve şiddet ayarıyla kontrol edildiği ustalık yöntemidir. Ağırlık ve
+                fizik kuralları bu mod ile sisteme işlenir.
+            </p>
+            <h3>Pratik Kullanım Senaryoları (15 Örnek)</h3>
+            <ul>
+                <li><strong>1. Ağır Balyoz Darbesi (Slam):</strong> Dev silahı yerçekimine inat çok yavaş havaya
+                    kaldırma (yatay Bézier), sonra göz açıp kapayana dek yere çakma (dik Bézier).
+                </li>
+                <li><strong>2. Yay Gerilmesi (Bow Tension):</strong> Ok atarken ipi germenin zorluğu (yavaş ve dirençli
+                    ivme) ve okun fırlayışındaki ani patlama.
+                </li>
+                <li><strong>3. Tekme / Yumruk (Anticipation):</strong> Darbeden hemen önce geriye doğru çok hafif bir
+                    güç toplama ivmesi ve ardından roket gibi ileri atılma.
+                </li>
+                <li><strong>4. Düşme ve Sekme Fizikleri (Bounce):</strong> Bir slime yere düştüğünde yerçekimi
+                    hızlanmasını (sert çarpış) ve sektiğinde yavaşça tepe noktasında asılı kalmasını simüle etme.
+                </li>
+                <li><strong>5. Silah Geri Tepmesi (Recoil):</strong> Pompalı tüfek ateşlendiğinde anında arkaya doğru
+                    çok sert bir sıçrama ve sonra yavaşça nişan alma pozisyonuna geri dönme (Recovery).
+                </li>
+                <li><strong>6. Hızlı Atılma (Dash / Dodge):</strong> Düşman saldırısından kaçarken sıfırdan maksimum
+                    hıza saniyeden kısa sürede ulaşıp, sürtünmeyle yumuşakça yavaşlayarak durma.
+                </li>
+                <li><strong>7. Ağır Nesne Kaldırma:</strong> Karakter ağır bir kolonu kaldırırken bedenin zorlandığını
+                    gösteren uzun süreli efor, ardından yük kalkınca anlık hızlanma.
+                </li>
+                <li><strong>8. Kamçı / Kuyruk Vuruşu (Whip Effect):</strong> Kuyruğun kökten uca doğru dalgalı kinetik
+                    enerji transferinin uç noktada kırbaç gibi ses hızında patlaması.
+                </li>
+                <li><strong>9. Şok Dalgası / Patlama (Shockwave):</strong> Patlama alanındaki çemberin anında agresif
+                    şekilde büyüyüp, limitlerine ulaştığında hızının kesilmesi.
+                </li>
+                <li><strong>10. Meteor Düşüşü:</strong> Gökyüzünden yavaşça kadraj içine giren ancak yerçekimiyle
+                    ivmelenip yere inanılmaz bir süratle çarpan yıkıcı obje hareketi.
+                </li>
+                <li><strong>11. Kapı / Duvar Kırma (Omuz Atma):</strong> Vücut ağırlığını geriye yaslayıp, momentumu
+                    biriktirip anlık ve şiddetli ivmeyle engeli parçalama.
+                </li>
+                <li><strong>12. Yere İnme Şoku (Landing):</strong> Yüksekten inen bir boss karakterinin, dizlerinin
+                    üzerine çöktüğünde oluşan ani kamera veya beden sarsıntısı zikzakları.
+                </li>
+                <li><strong>13. Vahşi Kükreme (Roar/Scream):</strong> Vücudu kasmak (geriye eğilme) ve kükreme anında
+                    ciğerlerdeki tüm havanın boşalımıyla göğüs kafesinin şiddetli ileri atılımı.
+                </li>
+                <li><strong>14. Follow-Through (Yaylanma & Toparlanma):</strong> Koşan bir karakterin aniden durması,
+                    kafasının ve omuzlarının hızını alamayıp azıcık öne gidip tekrar geri çekilmesi.
+                </li>
+                <li><strong>15. Kamera Sarsıntısı (Screen Shake):</strong> Deprem veya güçlü büyü patlamalarında Bézier
+                    kollarını manipüle ederek yapılan sert, agresif sarsıntı hissi.
+                </li>
+            </ul>
+
+            <h2 style="page-break-before: always;">5. Ustalık Sınıfı: Eğrileri Birlikte Kullanma (Kombinasyonlar)</h2>
+            <p>
+                Gerçekçi ve kompleks bir animasyon üretilirken bu dört anahtar kare türü hiçbir zaman tek başına
+                kullanılmaz. Kaliteli bir sahnede hepsinin uyum içinde çalışması gerekir.
+            </p>
+
+            <div class="example-box">
+                <strong>Kombinasyon 1: Devasa Bir Boss'un Balyoz Saldırısı</strong>
+                <ul>
+                    <li><strong>Bézier:</strong> Balyozun ağırlık hissini ve darbenin yere vurma fiziklerini sağlar.
+                        Vuruş havada asılı kalır ve aniden çakılır.
+                    </li>
+                    <li><strong>Step:</strong> Balyoz yere değdiği tam o karede (frame), yerde belirecek çatlak decal /
+                        mesh modelini gizli durumdan (Scale 0) görünür duruma (Scale 1) getirir.
+                    </li>
+                    <li><strong>Smooth:</strong> Boss darbeyi vurduktan sonra nefes nefese toparlanırken göğüs kafesi bu
+                        sayede organik olarak inip kalkar.
+                    </li>
+                    <li><strong>Lineer:</strong> Boss'un etrafında bir aura veya sihirli enerji halkası dönüyorsa, o
+                        halkanın dönüşü saldırı boyunca sabit (lineer) kalır.
+                    </li>
+                </ul>
+            </div>
+
+            <div class="example-box">
+                <strong>Kombinasyon 2: Taktiksel Silah Değiştirme (FPS Reload)</strong>
+                <ul>
+                    <li><strong>Bézier:</strong> Silahın namlusunun ateşlendikten sonra (recoil) geriye atılması ve
+                        eliyle şarjörü sertçe yerine oturtması.
+                    </li>
+                    <li><strong>Step:</strong> Eski (boş) şarjör mesh'inin elden anında düşüp gizlenmesi, sırttan yeni
+                        şarjör mesh'inin anında ele gelmesi.
+                    </li>
+                    <li><strong>Smooth:</strong> Karakter siperde beklerken genel silah sallantısı (Weapon Sway /
+                        Breathing) bu şekilde yumuşak verilir.
+                    </li>
+                </ul>
+            </div>
+
+            <div class="example-box">
+                <strong>Kombinasyon 3: Siberpunk Robotik Yaratık</strong>
+                <ul>
+                    <li><strong>Lineer:</strong> Yaratığın mekanik eklemlerindeki dönen dişliler ve tekerlekler daimi
+                        bir makine gibi sabit döner.
+                    </li>
+                    <li><strong>Smooth:</strong> Robotun hayvan doğasını (biyomekanik hissiyatı) yansıtmak için
+                        kuyruğunun dalgalanmasında pürüzsüz animasyon tercih edilir.
+                    </li>
+                    <li><strong>Step:</strong> Kamera lensi olan gözlerinin (iris) ışınlanma veya tarama yaparken anında
+                        "glitch" tarzı titremeler yaşaması veya ışıkların yanıp sönmesi için kullanılır.
+                    </li>
+                </ul>
+            </div>
+
+            <p>
+                <strong>Sonuç:</strong> Eğriler bir animatörün fırçalarıdır. Hareketin <i>ne olduğu</i> kadar <i>nasıl
+                yapıldığı</i> da karakterin hikayesini anlatır. Makinelere (Lineer), Biyolojiye (Pürüzsüz),
+                Hilelere/Büyüye (Adım) ve Fiziğe (Bézier) hükmederek kusursuz sahneler oluşturabilirsiniz.
+            </p>
+        </div>
+        <footer class="page-footer">
+            <span>Blockbench Gelişmiş Animasyon Rehberi</span>
+            <span></span>
+        </footer>
+    </section>
+</div>
+
+<script data-bard-injected="true" data-bard-page-paginator="true">
+    <!-- ... existing code ... -->
