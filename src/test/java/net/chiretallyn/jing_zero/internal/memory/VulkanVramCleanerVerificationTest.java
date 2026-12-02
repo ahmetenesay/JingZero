@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.memory;
 
+import net.chiretallyn.jing_zero.memory.*;
+
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 
 import java.lang.foreign.Arena;

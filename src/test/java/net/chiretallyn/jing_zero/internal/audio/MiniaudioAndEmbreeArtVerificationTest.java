@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.audio;
 
+import net.chiretallyn.jing_zero.audio.*;
+
 import net.chiretallyn.embree.EmbreeLoader;
 import net.chiretallyn.jing_zero.NativeAPIEventHandler.NativeAPI;
 import net.chiretallyn.jing_zero.audio.acoustic.AcousticCategory;

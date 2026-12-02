@@ -117,6 +117,18 @@ public final class PerformanceOptimizationVerificationTest {
                 PerformanceOptimizationVerificationTest::testRound2MixinHygieneAndGuiGraphicsTypography);
         runTest("Round-2 Regression: TbbArena.ofConfined() + FileChannel.map in Ktx2Loader/SpvLoader/NvmeDirectStreamer",
                 PerformanceOptimizationVerificationTest::testRound2TbbArenaFileChannelMapLoaders);
+        runTest("Round-3: Skia SkTextBlob_unref / SkData_unref native symbols & real eviction cleanup",
+                PerformanceOptimizationVerificationTest::testRound3SkiaNativeUnrefAndEviction);
+        runTest("Round-3: KTX natives consolidated under natives/vulkan & KtxLoader verification",
+                PerformanceOptimizationVerificationTest::testRound3KtxMovedToVulkanNatives);
+        runTest("Round-3: DIBSS Embree 4 BVH fallback matches Stieltjes transmittance (opaque/cutout/translucent)",
+                PerformanceOptimizationVerificationTest::testRound3DibssEmbreeFallback);
+        runTest("Round-3: VulkanVramCleaner active Shenandoah GC cycle hook & TBB buffer trim",
+                PerformanceOptimizationVerificationTest::testRound3ShenandoahGcCycleCleanupHook);
+        runTest("Round-3: MklWorldMath VML/Perlin (zero scratch aliasing) & MklMath batched Glyph SGEMM",
+                PerformanceOptimizationVerificationTest::testRound3MklWorldBatchAndGlyphGemm);
+        runTest("Round-3: FMCAA rename (0 HYPER_AA residue), RTX 5090 defaults & .idea/icon.png",
+                PerformanceOptimizationVerificationTest::testRound3FmcaaDefaultsAndIdeaIcon);
 
         System.out.println("================================================================================");
         System.out.printf("  PERFORMANCE SUITE RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -1083,7 +1095,7 @@ public final class PerformanceOptimizationVerificationTest {
             }
         }
 
-        // 2. Verify SkTextBlobCache eviction does NOT corrupt SkTextBlob::fBounds.fTop (offset +8)
+        // 2. Verify SkTextBlobCache eviction genuinely invokes SkTextBlob_unref AND leaves fBounds.fTop (offset +8) intact
         SkiaFontSystem.init();
         MemorySegment tf = SkiaFontSystem.getTypeface("League Spartan", 400, false);
         try (Arena a = TbbArena.ofConfined(); SkiaTextBlobCache tiny = new SkiaTextBlobCache(16)) {
@@ -1096,12 +1108,30 @@ public final class PerformanceOptimizationVerificationTest {
             assertTrue(first.blobAddr() != 0L, "First SkTextBlob must be created");
             MemorySegment blobView = MemorySegment.ofAddress(first.blobAddr()).reinterpret(24L);
             int boundsTopBefore = blobView.get(ValueLayout.JAVA_INT, 8L);
-            for (int i = 0; i < 32; i++) {
-                tiny.getOrCreate(font, 0.0f, "ABI-Evict-" + i);
+            boolean heldExtraRef = SkiaFastCanvas.hasNativeTextBlobUnref() && SkiaFastCanvas.textBlobRef(first.blobAddr());
+            try {
+                if (heldExtraRef) {
+                    assertEquals(2, blobView.get(ValueLayout.JAVA_INT, 0L),
+                            "SkTextBlob fRefCnt must be 2 after explicit SkTextBlob_ref");
+                }
+                for (int i = 0; i < 32; i++) {
+                    tiny.getOrCreate(font, 0.0f, "ABI-Evict-" + i);
+                }
+                int boundsTopAfter = blobView.get(ValueLayout.JAVA_INT, 8L);
+                assertEquals(boundsTopBefore, boundsTopAfter,
+                        "SkTextBlob::fBounds.fTop (offset +8) must NEVER be corrupted by eviction");
+                if (heldExtraRef) {
+                    assertEquals(1, blobView.get(ValueLayout.JAVA_INT, 0L),
+                            "SkTextBlob fRefCnt must drop 2->1 via native SkTextBlob_unref on LRU eviction");
+                    assertTrue(tiny.getNativeBlobsFreed() >= 16L,
+                            "SkTextBlobCache must report >=16 native blobs freed via SkTextBlob_unref");
+                }
+            } finally {
+                if (heldExtraRef) {
+                    assertTrue(SkiaFastCanvas.textBlobUnref(first.blobAddr()),
+                            "Final SkTextBlob_unref must succeed cleanly");
+                }
             }
-            int boundsTopAfter = blobView.get(ValueLayout.JAVA_INT, 8L);
-            assertEquals(boundsTopBefore, boundsTopAfter,
-                    "SkTextBlob::fBounds.fTop (offset +8) must NEVER be corrupted by SkRefCntBase_unref on eviction");
         }
     }
 
@@ -1386,6 +1416,208 @@ public final class PerformanceOptimizationVerificationTest {
             } finally {
                 Files.deleteIfExists(nvmeTmp);
             }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void testRound3SkiaNativeUnrefAndEviction() {
+        SkiaLoader.load();
+        assertTrue(SkiaFastCanvas.hasNativeSkDataUnref(), "Updated skia_java_bridge must export SkData_unref");
+        assertTrue(SkiaFastCanvas.hasNativeTextBlobUnref(), "Updated skia_java_bridge must export SkTextBlob_unref");
+        SkiaFontSystem.init();
+        MemorySegment tf = SkiaFontSystem.getTypeface("League Spartan", 400, false);
+        long freedAfterClose;
+        try (Arena a = TbbArena.ofConfined(); SkiaTextBlobCache cache = new SkiaTextBlobCache(16)) {
+            MemorySegment font = a.allocate(64L, 16L);
+            if (tf != null && !tf.equals(MemorySegment.NULL)) {
+                net.chiretallyn.skia.Skia.SkFont_setTypeface(font, tf);
+            }
+            net.chiretallyn.skia.Skia.SkFont_setSize(font, 18.0f);
+            for (int i = 0; i < 80; i++) {
+                cache.getOrCreate(font, 0.0f, "FPS: " + i + " XYZ: 123.4 / 64.0 / -55.2");
+            }
+            assertTrue(cache.getNativeBlobsFreed() >= 60L,
+                    "LRU eviction must invoke native SkTextBlob_unref for evicted dynamic blobs, got " + cache.getNativeBlobsFreed());
+            cache.clear();
+            freedAfterClose = cache.getNativeBlobsFreed();
+        }
+        assertTrue(freedAfterClose >= 75L, "clear()/close() must release all cached SkTextBlobs natively");
+    }
+
+    private static void testRound3KtxMovedToVulkanNatives() {
+        java.nio.file.Path ktxDir = java.nio.file.Path.of("src", "main", "resources", "natives", "ktx");
+        java.nio.file.Path vkKtxDll = java.nio.file.Path.of("src", "main", "resources", "natives", "vulkan", "windows-x64", "ktx.dll");
+        assertTrue(!Files.exists(ktxDir), "Legacy src/main/resources/natives/ktx directory must be removed");
+        assertTrue(Files.isRegularFile(vkKtxDll), "ktx.dll must reside under src/main/resources/natives/vulkan/windows-x64/");
+        net.chiretallyn.ktx.KtxLoader.load();
+        assertTrue(net.chiretallyn.ktx.KtxLoader.isLoaded(), "KtxLoader must load cleanly from natives/vulkan");
+    }
+
+    private static void testRound3DibssEmbreeFallback() {
+        net.chiretallyn.jing_zero.terrain.DIBSS_Culler culler =
+                new net.chiretallyn.jing_zero.terrain.DIBSS_Culler(16.0f, 512.0f);
+        float[] aabbs = {
+                8.0f, -4.0f, -4.0f, 14.0f, 4.0f, 4.0f,        // 0: Near shield (always visible)
+                40.0f, -30.0f, -30.0f, 45.0f, 30.0f, 30.0f,    // 1: Huge opaque wall (visible)
+                90.0f, -2.0f, -2.0f, 95.0f, 2.0f, 2.0f,        // 2: Fully behind opaque wall (culled!)
+                -40.0f, -30.0f, -30.0f, -35.0f, 30.0f, 30.0f,  // 3: Translucent glass wall on -X (visible)
+                -90.0f, -2.0f, -2.0f, -85.0f, 2.0f, 2.0f,      // 4: Behind translucent glass (visible! tau=0.80 > 0.05)
+                600.0f, -5.0f, -5.0f, 610.0f, 5.0f, 5.0f       // 5: Beyond horizon 512 (culled!)
+        };
+        int[] flags = {
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_TRANSLUCENT,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE,
+                net.chiretallyn.jing_zero.terrain.DIBSS_Culler.MATERIAL_FLAG_OPAQUE
+        };
+        boolean[] vis = new boolean[6];
+        int visible = culler.evaluateDualManifoldBatch(aabbs, flags, vis, 6, 0.0, 0.0, 0.0);
+        if (net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.isAvailable()) {
+            assertEquals(net.chiretallyn.jing_zero.terrain.DIBSS_Culler.ExecutionBackend.EMBREE_BVH_FALLBACK,
+                    culler.getLastExecutionBackend(),
+                    "DIBSS CPU fallback must execute on Embree 4 BVH when Embree is available");
+        }
+        assertEquals(4, visible, "DIBSS Embree fallback must keep near, opaque wall, glass wall, and node behind glass");
+        assertTrue(vis[0] && vis[1] && !vis[2] && vis[3] && vis[4] && !vis[5],
+                "Exact Stieltjes opaque/translucent/horizon visibility under Embree 4 BVH");
+    }
+
+    private static void testRound3ShenandoahGcCycleCleanupHook() {
+        assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.isShenandoahGcListenerInstalled(),
+                "VulkanVramCleaner GC notification listener must be installed");
+        AtomicInteger gcHookRan = new AtomicInteger(0);
+        net.chiretallyn.jing_zero.memory.VulkanVramCleaner.enqueuePendingGcCycleCleanup(gcHookRan::incrementAndGet);
+        long tbbBefore = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTbbBufferCleanInvocations();
+        long gcBefore = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getGcCycleCount();
+        System.gc();
+        long deadline = System.nanoTime() + 2_000_000_000L;
+        while (gcHookRan.get() == 0 && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(20L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        assertTrue(gcHookRan.get() >= 1, "Pending GC-cycle cleanup callback must execute automatically on GC cycle");
+        assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getGcCycleCount() > gcBefore,
+                "GC cycle counter must increment on live GC cycle");
+        assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTbbBufferCleanInvocations() > tbbBefore,
+                "TBBMALLOC_CLEAN_ALL_BUFFERS must be invoked on active GC cycle");
+    }
+
+    private static void testRound3MklWorldBatchAndGlyphGemm() {
+        // 1. Verify MklWorldMath vdAddBatch / vdMulBatch / dscalBatch exact FP64 accuracy
+        int n = 128;
+        double[] a = new double[n];
+        double[] b = new double[n];
+        double[] addOut = new double[n];
+        double[] mulOut = new double[n];
+        for (int i = 0; i < n; i++) {
+            a[i] = (i - 64) * 0.375D;
+            b[i] = (i + 11) * 0.125D;
+        }
+        net.chiretallyn.jing_zero.world.math.MklWorldMath.vdAddBatch(a, b, addOut, n);
+        net.chiretallyn.jing_zero.world.math.MklWorldMath.vdMulBatch(a, b, mulOut, n);
+        for (int i = 0; i < n; i++) {
+            assertTrue(Math.abs(addOut[i] - (a[i] + b[i])) < 1e-12, "vdAddBatch exact match at " + i);
+            assertTrue(Math.abs(mulOut[i] - (a[i] * b[i])) < 1e-12, "vdMulBatch exact match at " + i);
+        }
+        net.chiretallyn.jing_zero.world.math.MklWorldMath.dscalBatch(addOut, 2.5D, n);
+        for (int i = 0; i < n; i++) {
+            assertTrue(Math.abs(addOut[i] - (a[i] + b[i]) * 2.5D) < 1e-12, "dscalBatch exact match at " + i);
+        }
+
+        // 2. Verify multi-octave evalPerlinOctavesBatch does NOT alias WorldScratch d0..d6!
+        byte[][] perms = new byte[4][256];
+        Random rng = new Random(2026L);
+        for (int o = 0; o < 4; o++) {
+            for (int j = 0; j < 256; j++) perms[o][j] = (byte) j;
+            for (int j = 255; j > 0; j--) {
+                int k = rng.nextInt(j + 1);
+                byte tmp = perms[o][j];
+                perms[o][j] = perms[o][k];
+                perms[o][k] = tmp;
+            }
+        }
+        double[] xos = {1.1, 2.2, 3.3, 4.4};
+        double[] yos = {5.5, 6.6, 7.7, 8.8};
+        double[] zos = {9.9, 0.5, 1.5, 2.5};
+        double[] freqs = {0.0625, 0.125, 0.25, 0.5};
+        double[] amps = {1.0, 0.5, 0.25, 0.125};
+        double[] xs = new double[64], ys = new double[64], zs = new double[64], octOut = new double[64];
+        for (int i = 0; i < 64; i++) {
+            xs[i] = i * 1.37 - 20.0;
+            ys[i] = i * 0.73 + 12.0;
+            zs[i] = -i * 1.19 + 4.0;
+        }
+        net.chiretallyn.jing_zero.world.math.MklWorldMath.evalPerlinOctavesBatch(
+                perms, xos, yos, zos, freqs, amps, 0.85D, xs, ys, zs, octOut, 64);
+        double[] singleOct = new double[64];
+        double[] expected = new double[64];
+        for (int o = 0; o < 4; o++) {
+            double[] sxs = new double[64], sys = new double[64], szs = new double[64];
+            for (int i = 0; i < 64; i++) {
+                sxs[i] = xs[i] * freqs[o];
+                sys[i] = ys[i] * freqs[o];
+                szs[i] = zs[i] * freqs[o];
+            }
+            net.chiretallyn.jing_zero.world.math.MklWorldMath.evalImprovedNoiseBatch(
+                    perms[o], xos[o], yos[o], zos[o], sxs, sys, szs, 0.0, 0.0, singleOct, 64);
+            for (int i = 0; i < 64; i++) expected[i] += singleOct[i] * amps[o] * 0.85D;
+        }
+        for (int i = 0; i < 64; i++) {
+            assertTrue(Math.abs(octOut[i] - expected[i]) < 1e-10,
+                    "evalPerlinOctavesBatch must match sum of octaves without scratch aliasing at " + i
+                            + " got=" + octOut[i] + " exp=" + expected[i]);
+        }
+
+        // 3. Verify MklMath.transformGlyphQuadsBatchMkl for boundary quad counts (1, 3, 4, 32, 256)
+        float[] mat = {
+                1.5f, 0.25f, 0.0f, 12.0f,
+                -0.25f, 1.5f, 0.0f, -7.5f,
+                0.1f, 0.2f, 1.0f, 3.25f,
+                0.0f, 0.0f, 0.0f, 1.0f
+        };
+        for (int qc : new int[]{1, 3, 4, 32, 256}) {
+            int verts = qc * 4;
+            float[] inX = new float[verts], inY = new float[verts];
+            float[] outX = new float[verts], outY = new float[verts], outZ = new float[verts];
+            for (int i = 0; i < verts; i++) {
+                inX[i] = (i - verts * 0.5f) * 0.5f;
+                inY[i] = (i % 7) * 1.25f - 3.0f;
+            }
+            net.chiretallyn.jing_zero.math.MklMath.transformGlyphQuadsBatchMkl(mat, inX, inY, outX, outY, outZ, qc);
+            for (int i = 0; i < verts; i++) {
+                float ex = mat[0] * inX[i] + mat[1] * inY[i] + mat[3];
+                float ey = mat[4] * inX[i] + mat[5] * inY[i] + mat[7];
+                float ez = mat[8] * inX[i] + mat[9] * inY[i] + mat[11];
+                assertTrue(Math.abs(outX[i] - ex) < 1e-3f && Math.abs(outY[i] - ey) < 1e-3f && Math.abs(outZ[i] - ez) < 1e-3f,
+                        "Glyph SGEMM batch mismatch for qc=" + qc + " v=" + i);
+            }
+        }
+    }
+
+    private static void testRound3FmcaaDefaultsAndIdeaIcon() {
+        var macros = net.chiretallyn.jing_zero.shader.JingZeroShaderSources.buildActiveJitMacros();
+        assertTrue(macros.containsKey("JZ_ENABLE_FMCAA"), "JIT macros must expose JZ_ENABLE_FMCAA");
+        assertTrue(!macros.containsKey("JZ_ENABLE_HYPER_AA"), "Legacy JZ_ENABLE_HYPER_AA macro must be removed");
+
+        var cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+        assertEquals(4, cfg.aaMode, "Default aaMode must be 4 (FMCAA)");
+        assertTrue(cfg.maxBounces >= 2, "RTX 5090 RT default maxBounces must be >= 2");
+        assertTrue(cfg.denoiserPasses >= 3, "Default SVGF denoiserPasses must be >= 3 to eliminate thermal grain");
+        assertTrue(cfg.pomQuality >= 2, "Default POM quality must be >= 2");
+
+        java.nio.file.Path ideaIcon = java.nio.file.Path.of(".idea", "icon.png");
+        assertTrue(Files.isRegularFile(ideaIcon), ".idea/icon.png must exist for IntelliJ IDEA project icon");
+        try {
+            byte[] hdr = Files.readAllBytes(ideaIcon);
+            assertTrue(hdr.length > 64 && hdr[0] == (byte) 0x89 && hdr[1] == 'P' && hdr[2] == 'N' && hdr[3] == 'G',
+                    ".idea/icon.png must be a valid PNG image");
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.vulkan;
 
+import net.chiretallyn.jing_zero.vulkan.*;
+
 import net.chiretallyn.jing_zero.math.FP64PrecisionEngine;
 import net.chiretallyn.jing_zero.math.MklMath;
 import net.chiretallyn.jing_zero.shader.VulkanSBT;

@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.math;
 
+import net.chiretallyn.jing_zero.math.*;
+
 import net.chiretallyn.jing_zero.memory.JvmNativeTbbHook;
 import net.chiretallyn.jing_zero.ui.video.JZVideoPalette;
 import net.chiretallyn.mkl.MklLoader;

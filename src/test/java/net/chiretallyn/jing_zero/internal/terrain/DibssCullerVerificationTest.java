@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.terrain;
 
+import net.chiretallyn.jing_zero.terrain.*;
+
 /**
  * Bare-metal verification suite for Big Bang Discontinuous Integral Spherical Scanning (BBDISS)
  * and DIBSS Culler architecture.

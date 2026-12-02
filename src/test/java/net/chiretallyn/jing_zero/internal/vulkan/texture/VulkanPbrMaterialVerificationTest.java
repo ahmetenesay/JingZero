@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.internal.vulkan.texture;
 
+import net.chiretallyn.jing_zero.vulkan.texture.*;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.charset.StandardCharsets;
