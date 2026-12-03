@@ -411,6 +411,8 @@ public final class VulkanContext {
 
             boolean supportsVk12 = VulkanCapabilityLadder.supportsVulkan12Core(
                     physicalDeviceInfo.apiMajor(), physicalDeviceInfo.apiMinor());
+            boolean supportsVk13 = physicalDeviceInfo.apiMajor() > 1
+                    || (physicalDeviceInfo.apiMajor() == 1 && physicalDeviceInfo.apiMinor() >= 3);
             this.timelineSemaphoreEnabled = false;
 
             MemorySegment pNextChain = MemorySegment.NULL;
@@ -441,6 +443,14 @@ public final class VulkanContext {
                     VkPhysicalDeviceVulkan12Features.sType(vk12Query, 51 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES */);
                     VkPhysicalDeviceVulkan12Features.pNext(vk12Query, queryTail);
                     queryTail = vk12Query;
+                }
+
+                MemorySegment vk13Query = MemorySegment.NULL;
+                if (supportsVk13) {
+                    vk13Query = VkPhysicalDeviceVulkan13Features.allocate(arena);
+                    VkPhysicalDeviceVulkan13Features.sType(vk13Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
+                    VkPhysicalDeviceVulkan13Features.pNext(vk13Query, queryTail);
+                    queryTail = vk13Query;
                 }
 
                 MemorySegment features2Query = VkPhysicalDeviceFeatures2.allocate(arena);
@@ -517,6 +527,19 @@ public final class VulkanContext {
                         VkPhysicalDeviceVulkan12Features.scalarBlockLayout(vk12Features, Vulkan.VK_TRUE());
                     }
                     enableTail = vk12Features;
+                }
+
+                if (supportsVk13) {
+                    MemorySegment vk13Features = VkPhysicalDeviceVulkan13Features.allocate(arena);
+                    VkPhysicalDeviceVulkan13Features.sType(vk13Features, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
+                    VkPhysicalDeviceVulkan13Features.pNext(vk13Features, enableTail);
+                    if (VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Query) != 0) {
+                        VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Features, Vulkan.VK_TRUE());
+                    }
+                    if (VkPhysicalDeviceVulkan13Features.synchronization2(vk13Query) != 0) {
+                        VkPhysicalDeviceVulkan13Features.synchronization2(vk13Features, Vulkan.VK_TRUE());
+                    }
+                    enableTail = vk13Features;
                 }
                 pNextChain = enableTail;
             }

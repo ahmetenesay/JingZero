@@ -75,7 +75,8 @@ public final class GlyphBatchBuffer {
         }
 
         if (st.quadCount > 0) {
-            boolean sameTarget = (st.activeBuffer == buffer && st.activeMatrixRef == matrix);
+            MklMath.extractMatrix4x4Into(matrix, st.singleMat);
+            boolean sameTarget = (st.activeBuffer == buffer) && affineMatEquals(st.activeMat, st.singleMat);
             if (!sameTarget || st.quadCount >= MAX_QUADS) {
                 flushState(st);
             }
@@ -107,6 +108,12 @@ public final class GlyphBatchBuffer {
         st.b[q] = blue;
         st.a[q] = alpha;
         st.light[q] = packedLight;
+    }
+
+    private static boolean affineMatEquals(float[] a, float[] b) {
+        return a[0] == b[0] && a[1] == b[1] && a[3] == b[3]
+                && a[4] == b[4] && a[5] == b[5] && a[7] == b[7]
+                && a[8] == b[8] && a[9] == b[9] && a[11] == b[11];
     }
 
     private static void flushState(ThreadState st) {

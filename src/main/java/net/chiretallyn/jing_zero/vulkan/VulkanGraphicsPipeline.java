@@ -206,14 +206,18 @@ public final class VulkanGraphicsPipeline {
         VkSubpassDescription.preserveAttachmentCount(subpassDesc, 0);
         VkSubpassDescription.pPreserveAttachments(subpassDesc, MemorySegment.NULL);
 
-        // Subpass Dependency (Color + Early Fragment Depth Tests)
+        // Subpass Dependency (Color Attachment Output + Early Fragment Depth Tests)
         MemorySegment subpassDep = VkSubpassDependency.allocate(arena);
         VkSubpassDependency.srcSubpass(subpassDep, -1 /* VK_SUBPASS_EXTERNAL */);
         VkSubpassDependency.dstSubpass(subpassDep, 0);
-        VkSubpassDependency.srcStageMask(subpassDep, 128 | 256 /* COLOR_ATTACHMENT_OUTPUT | EARLY_FRAGMENT_TESTS */);
-        VkSubpassDependency.dstStageMask(subpassDep, 128 | 256);
+        int attachmentStages = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT();
+        VkSubpassDependency.srcStageMask(subpassDep, attachmentStages);
+        VkSubpassDependency.dstStageMask(subpassDep, attachmentStages);
         VkSubpassDependency.srcAccessMask(subpassDep, 0);
-        VkSubpassDependency.dstAccessMask(subpassDep, 256 | 1024 /* COLOR_ATTACHMENT_WRITE | DEPTH_STENCIL_ATTACHMENT_WRITE */);
+        VkSubpassDependency.dstAccessMask(subpassDep,
+                Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT()
+                        | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT());
         VkSubpassDependency.dependencyFlags(subpassDep, 0);
 
         // RenderPass Create Info

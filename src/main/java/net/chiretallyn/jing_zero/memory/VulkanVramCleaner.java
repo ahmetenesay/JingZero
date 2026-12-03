@@ -61,7 +61,8 @@ public final class VulkanVramCleaner {
     // Adaptive Emergency Pressure Thresholds (Option 2 Fallback: >90% heap or >3.5 GB off-heap or >2.5 GB VRAM)
     private static final long VRAM_PRESSURE_THRESHOLD_BYTES = (long) (2.5 * 1024 * 1024 * 1024); // 2.5 GB
     private static final long OFFHEAP_PRESSURE_THRESHOLD_BYTES = (long) (3.5 * 1024 * 1024 * 1024); // 3.5 GB
-    private static final long lastGcSuggestionTime = 0L;
+    @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_LAST_GC_TIME VarHandle
+    private static volatile long lastGcSuggestionTime = 0L;
     private static final VarHandle VH_LAST_GC_TIME;
     // Active Shenandoah GC Cycle Notification Hook (GarbageCollectionNotificationInfo -> TBBMALLOC_CLEAN_ALL_BUFFERS + pending VRAM/Arena drain)
     private static final ConcurrentLinkedQueue<Runnable> PENDING_GC_CYCLE_CLEANUPS = new ConcurrentLinkedQueue<>();

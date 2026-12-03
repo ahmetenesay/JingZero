@@ -338,6 +338,8 @@ public final class DIBSS_Culler {
 
             // Workgroup shared-memory occluder tile cache (64x reduction in global SSBO reads)
             shared MeshNodeMeta s_Tile[64];
+                // Workgroup-wide visibility flag (aggregates across ALL subgroups on 32-lane NVIDIA warps & 64-lane AMD waves)
+                shared uint s_WorkgroupVisible;
             
         // --- MATHEMATICAL METRICS AND INTERSECTION PRIMITIVES ---
 
@@ -448,7 +450,12 @@ public final class DIBSS_Culler {
             uint nodeIdx = gl_WorkGroupID.x;
             if (nodeIdx >= u_TotalCandidateNodes) return;
 
-            uint laneId = gl_LocalInvocationID.x; // Thread index within subgroup [0..63]
+                uint laneId = gl_LocalInvocationID.x; // Thread index within workgroup [0..63]
+                if (laneId == 0u) {
+                    s_WorkgroupVisible = 0u;
+                }
+                barrier();
+            
             MeshNodeMeta node = b_Nodes[nodeIdx];
 
                 bool inFrustum = IntersectFrustum(node.aabbMin, node.aabbMax);
@@ -462,20 +469,20 @@ public final class DIBSS_Culler {
                 uvec3 subGrid   = uvec3(laneId & 3u, (laneId >> 2u) & 3u, (laneId >> 4u) & 3u);
                 vec3  sampleUVW = (vec3(subGrid) + vec3(0.5)) * 0.25;
                 vec3  targetPt  = mix(node.aabbMin, node.aabbMax, sampleUVW);
-                vec3  rayDir    = normalize(targetPt);
+                    float targetLen = length(targetPt);
+                    vec3  rayDir    = (targetLen > 1e-6) ? (targetPt / targetLen) : vec3(0.0, 1.0, 0.0);
                 vec3  shellOrig = rayDir * u_NearRadius;
 
                 bool rayPassed = EvaluateSphericalWavefront(shellOrig, targetPt, nodeIdx, needFarWavefront);
 
-                bool isVisible = false;
-                if (inFrustum && inHorizon) {
-                    if (inNear) {
-                    isVisible = true;
-                    } else {
-                        uvec4 ballot = subgroupBallot(rayPassed);
-                        isVisible = (subgroupBallotBitCount(ballot) > 0u);
+                    // Aggregate across ALL subgroups in the 64-lane workgroup (handles both 32-lane NVIDIA warps and 64-lane AMD waves!)
+                    uvec4 ballot = subgroupBallot(rayPassed);
+                    if (needFarWavefront && subgroupElect() && subgroupBallotBitCount(ballot) > 0u) {
+                        s_WorkgroupVisible = 1u;
                 }
-            }
+                    barrier();
+            
+                    bool isVisible = inFrustum && inHorizon && (inNear || (s_WorkgroupVisible != 0u));
 
             // =========================================================================
                 // ZERO-CPU VISIBILITY & INDIRECT COMMAND DISPATCH EMISSION

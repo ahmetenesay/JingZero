@@ -647,6 +647,10 @@ public final class SkiaImagePipeline implements AutoCloseable {
             SkiaFastCanvas.paintReset(shadowPaint.address());
             shadowPaint = MemorySegment.NULL;
         }
+        if (!tintPaint.equals(MemorySegment.NULL)) {
+            SkiaFastCanvas.paintReset(tintPaint.address());
+            tintPaint = MemorySegment.NULL;
+        }
         paintArena.close();
     }
 

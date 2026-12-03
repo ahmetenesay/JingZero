@@ -129,6 +129,10 @@ public final class PerformanceOptimizationVerificationTest {
                 PerformanceOptimizationVerificationTest::testRound3MklWorldBatchAndGlyphGemm);
         runTest("Round-3: FMCAA rename (0 HYPER_AA residue), RTX 5090 defaults & .idea/icon.png",
                 PerformanceOptimizationVerificationTest::testRound3FmcaaDefaultsAndIdeaIcon);
+        runTest("Round-4: VulkanVramCleaner pressure VarHandle, DIBSS 48B stride & async ring slot retirement",
+                PerformanceOptimizationVerificationTest::testRound4VulkanVramPressureAndDibssGpuPipelineInvariants);
+        runTest("Round-4: GlyphBatchBuffer in-place mutated Matrix4f detection",
+                PerformanceOptimizationVerificationTest::testRound4GlyphBatchMutatedMatrixDetection);
 
         System.out.println("================================================================================");
         System.out.printf("  PERFORMANCE SUITE RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -1624,5 +1628,120 @@ public final class PerformanceOptimizationVerificationTest {
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
+    }
+
+    private static void testRound4VulkanVramPressureAndDibssGpuPipelineInvariants() {
+        // 1. Trigger emergency VRAM pressure (>2.5 GB) and verify VH_LAST_GC_TIME mutates cleanly (no UnsupportedOperationException)
+        long pressureBytes = 2_800_000_000L;
+        net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramAllocated(pressureBytes);
+        try {
+            assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalAllocatedVramBytes() >= pressureBytes,
+                    "VRAM counter must reflect temporary pressure allocation");
+        } finally {
+            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramFreed(pressureBytes);
+        }
+
+        // 2. Verify DIBSSGpuPipeline NODE_META_BYTES == 48 (matches std430 SPIR-V ArrayStride 48)
+        try {
+            java.lang.reflect.Field f = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.class.getDeclaredField("NODE_META_BYTES");
+            f.setAccessible(true);
+            long stride = f.getLong(null);
+            assertEquals(48L, stride, "DIBSSGpuPipeline NODE_META_BYTES must match std430 SPIR-V ArrayStride 48");
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+
+        // 3. Verify per-slot async retirement selects newest retired slot across continuous frames (FRAME_SLOTS = 2)
+        long[] frameIds = {-1L, -1L};
+        int[] counts = {0, 0};
+        // Frame 0 submitted to slot 0, currentFrame becomes 1 -> nothing retired yet
+        frameIds[0] = 0L;
+        counts[0] = 128;
+        assertEquals(-1, net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.selectNewestRetiredSlot(frameIds, counts, 1L, 128, 2),
+                "Slot 0 not yet retired at frame 1");
+        // Frame 1 submitted to slot 1, currentFrame becomes 2 -> slot 0 IS retired (2 - 0 >= 2)!
+        frameIds[1] = 1L;
+        counts[1] = 128;
+        assertEquals(0, net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.selectNewestRetiredSlot(frameIds, counts, 2L, 128, 2),
+                "Slot 0 must retire at frame 2 even after slot 1 was submitted at frame 1");
+        // Frame 2 submitted to slot 0, currentFrame becomes 3 -> slot 1 IS retired (3 - 1 >= 2)!
+        frameIds[0] = 2L;
+        counts[0] = 128;
+        assertEquals(1, net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.selectNewestRetiredSlot(frameIds, counts, 3L, 128, 2),
+                "Slot 1 must retire at frame 3");
+        // Mismatched node count must safely fall back (-1)
+        assertEquals(-1, net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.selectNewestRetiredSlot(frameIds, counts, 3L, 64, 2),
+                "Mismatched candidate node count must not reuse stale slot");
+
+        // 4. Verify DIBSS compute shader compiles with workgroup-wide shared subgroup reduction (NVIDIA 32-lane warp safe)
+        String glsl = net.chiretallyn.jing_zero.terrain.DIBSS_Culler.getComputeShaderSource();
+        assertTrue(glsl.contains("shared uint s_WorkgroupVisible;"),
+                "DIBSS compute shader must aggregate visibility across all subgroups via shared memory");
+        byte[] spv = net.chiretallyn.jing_zero.terrain.DIBSS_Culler.getOrCompileComputeSpv();
+        assertTrue(spv != null && spv.length >= 20, "Updated DIBSS compute shader must compile cleanly to SPIR-V");
+    }
+
+    private static void testRound4GlyphBatchMutatedMatrixDetection() {
+        java.util.List<Float> emittedX = new java.util.ArrayList<>();
+        com.mojang.blaze3d.vertex.VertexConsumer recorder = new com.mojang.blaze3d.vertex.VertexConsumer() {
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer vertex(double x, double y, double z) {
+                emittedX.add((float) x);
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer color(int r, int g, int b, int a) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer uv(float u, float v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer overlayCoords(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer uv2(int u, int v) {
+                return this;
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer normal(float x, float y, float z) {
+                return this;
+            }
+
+            @Override
+            public void endVertex() {
+            }
+
+            @Override
+            public void defaultColor(int r, int g, int b, int a) {
+            }
+
+            @Override
+            public void unsetDefaultColor() {
+            }
+        };
+
+        org.joml.Matrix4f reusableMat = new org.joml.Matrix4f().identity().translate(10.0f, 0.0f, 0.0f);
+        net.chiretallyn.jing_zero.font.GlyphBatchBuffer.beginStringRun();
+        try {
+            net.chiretallyn.jing_zero.font.GlyphBatchBuffer.submitGlyphQuad(
+                    0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, reusableMat, recorder, 1, 1, 1, 1, 0xF000F0);
+            // Mutate SAME Matrix4f instance in-place!
+            reusableMat.identity().translate(50.0f, 0.0f, 0.0f);
+            net.chiretallyn.jing_zero.font.GlyphBatchBuffer.submitGlyphQuad(
+                    0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 1, reusableMat, recorder, 1, 1, 1, 1, 0xF000F0);
+        } finally {
+            net.chiretallyn.jing_zero.font.GlyphBatchBuffer.endStringRun();
+        }
+        assertEquals(8, emittedX.size(), "Two glyph quads must emit 8 vertices");
+        assertTrue(Math.abs(emittedX.get(0) - 10.0f) < 1e-4f, "First quad must use X translation 10.0, got " + emittedX.get(0));
+        assertTrue(Math.abs(emittedX.get(4) - 50.0f) < 1e-4f, "Second quad must detect in-place mutated matrix X=50.0, got " + emittedX.get(4));
     }
 }

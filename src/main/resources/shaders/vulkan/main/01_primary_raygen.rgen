@@ -215,17 +215,19 @@ float SpatiotemporalBlueNoise(uvec2 pixelCoord, uint frameIndex) {
 }
 
 vec2 OwenScrambledSobol(uvec2 pixelCoord, uint sampleIndex, uint frameIndex) {
-    // True 2D screen-space stratified Sobol sequence advancing across frames (zero row-stride banding!)
+    // True 2D (0,2)-net Sobol sequence (dim-1 Van der Corput + dim-2 Pascal/Gray recurrence c ^= c >> 1)
+    // cranley-patterson shifted by Spatiotemporal Blue Noise (zero diagonal collapse, zero row banding!)
     uint i = ((frameIndex * 4u + sampleIndex) & 255u) + 1u;
     vec2 u;
     u.x = fract(float(bitfieldReverse(i)) / 4294967296.0);
 
     uint v = 0u;
-    uint tmp = i;
-    for (uint b = 0u; tmp != 0u; b++, tmp >>= 1u) {
+    uint c = 0x80000000u;
+    for (uint tmp = i; tmp != 0u; tmp >>= 1u) {
         if ((tmp & 1u) != 0u) {
-            v ^= (1u << (31u - b));
+            v ^= c;
         }
+        c ^= (c >> 1u);
     }
     u.y = fract(float(v) / 4294967296.0);
 
@@ -470,7 +472,8 @@ void main() {
                     if (maxSky > 4.0) {
                         sky *= (4.0 / maxSky);
                     }
-                    sampleRad += sThroughput * sky;
+                    float skyBounceScale = (bounce == 1u) ? bounce1DirectScale : 1.0;
+                    sampleRad += sThroughput * sky * skyBounceScale;
                 }
                 break;
             }
@@ -939,9 +942,10 @@ void main() {
                 u1 = sobol.x;
                 u2 = sobol.y;
             } else {
-                uBranch = RandomFloat(rngSeed);
-                u1 = RandomFloat(rngSeed);
-                u2 = RandomFloat(rngSeed);
+                vec2 sobolB = OwenScrambledSobol(uvec2(pixel) + uvec2(bounce * 37u, bounce * 71u), s + bounce * 3u, frameIdx);
+                uBranch = SpatiotemporalBlueNoise(uvec2(pixel) + uvec2(bounce * 17u, bounce * 43u), frameIdx + s * 29u + bounce * 11u);
+                u1 = sobolB.x;
+                u2 = sobolB.y;
             }
 
             vec3 nextDir;

@@ -862,12 +862,14 @@ public final class ShaderSystem {
         }
 
         ctx.submitOneShotCommand((cmd, cmdArena) -> {
-            transitionImage(cmd, imgHistory.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
-            transitionImage(cmd, imgPrevNormalDepth.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
+            int shaderRwAccess = Vulkan.VK_ACCESS_SHADER_READ_BIT() | Vulkan.VK_ACCESS_SHADER_WRITE_BIT();
+            int rtComputeStage = Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+            transitionImage(cmd, imgHistory.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess, 1, rtComputeStage, 1, cmdArena);
+            transitionImage(cmd, imgPrevNormalDepth.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess, 1, rtComputeStage, 1, cmdArena);
             transitionImage(cmd, imgHwrtDepth.image(), 0, 5 /* SHADER_READ_ONLY */, 0, 0x20, 1, 0x80, 1, cmdArena);
             transitionImage(cmd, imgDenoised.image(), 0, 5 /* SHADER_READ_ONLY */, 0, 0x20, 1, 0x80, denoisedMipLevels, cmdArena);
-            transitionImage(cmd, imgFluidSimA.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
-            transitionImage(cmd, imgFluidSimB.image(), 0, 1 /* GENERAL */, 0, 0x1800, 1, 0x00200800, 1, cmdArena);
+            transitionImage(cmd, imgFluidSimA.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess, 1, rtComputeStage, 1, cmdArena);
+            transitionImage(cmd, imgFluidSimB.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess, 1, rtComputeStage, 1, cmdArena);
         });
 
         MemorySegment screenClampSampler = !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler;
@@ -1133,7 +1135,7 @@ public final class ShaderSystem {
         MemorySegment groups = VkRayTracingShaderGroupCreateInfoKHR.allocateArray(7, arena);
         for (int i = 0; i < 7; i++) {
             MemorySegment g = VkRayTracingShaderGroupCreateInfoKHR.asSlice(groups, i);
-            VkRayTracingShaderGroupCreateInfoKHR.sType(g, 1000150012 /* VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR */);
+            VkRayTracingShaderGroupCreateInfoKHR.sType(g, Vulkan.VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR());
             VkRayTracingShaderGroupCreateInfoKHR.pNext(g, MemorySegment.NULL);
             VkRayTracingShaderGroupCreateInfoKHR.type(g, grpTypes[i]);
             VkRayTracingShaderGroupCreateInfoKHR.generalShader(g, grpGen[i]);
@@ -1144,7 +1146,7 @@ public final class ShaderSystem {
         }
 
         MemorySegment rtInfo = VkRayTracingPipelineCreateInfoKHR.allocate(arena);
-        VkRayTracingPipelineCreateInfoKHR.sType(rtInfo, 1000150011 /* VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR */);
+        VkRayTracingPipelineCreateInfoKHR.sType(rtInfo, Vulkan.VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR());
         VkRayTracingPipelineCreateInfoKHR.pNext(rtInfo, MemorySegment.NULL);
         VkRayTracingPipelineCreateInfoKHR.flags(rtInfo, 0);
         VkRayTracingPipelineCreateInfoKHR.stageCount(rtInfo, 6);
