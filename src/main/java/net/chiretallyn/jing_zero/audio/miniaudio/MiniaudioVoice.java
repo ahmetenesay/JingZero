@@ -4,6 +4,7 @@ import net.chiretallyn.jing_zero.audio.JZAudioConfig;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.OcclusionMetrics;
+import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine.CategoryBus;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.config.ma_audio_buffer_config;
@@ -24,20 +25,26 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Bare-metal Miniaudio playback voice backing one Minecraft {@code Channel}.
  * <p>
+ * Strict concurrency invariant: {@code MiniaudioAudioEngine.nativeLock} is ALWAYS acquired BEFORE
+ * {@code voiceLock} everywhere, eliminating all AB-BA deadlocks during hot audio reloads and
+ * guaranteeing zero unlocked native {@code ma_sound}/{@code ma_node} access.
+ * <p>
  * Signal graph per 3D spatialized voice:
  * <pre>
  *   [ma_audio_buffer | ma_pcm_rb]
  *              │
  *         [ma_sound]  (multichannel VBAP 2.0/4.0/5.1 Z906/7.1, pitch, distance attenuation, Doppler, directional cone)
  *              │  (pInitialAttachment)
- *       [ma_lpf_node] (Embree 4 7-ray Fresnel occlusion + ISO 9613-1 air/fluid cutoff OR manual DSP LPF)
+ *     [Optional ma_ltrim_node] (leading-silence trimmer for tight percussive attacks)
  *              │
- *  [Optional MiniaudioBinauralHrtf] (Stereo 2.0 headphones: per-ear Brown-Duda head-shadow biquads + pinna elevation notch)
+ *       [ma_lpf_node] (Embree 4 7-ray Fresnel occlusion + diffraction + ISO 9613-1 air/fluid cutoff OR manual DSP LPF)
+ *              │
+ *  [Optional MiniaudioBinauralHrtf] (Stereo 2.0: Brown-Duda head-shadow biquads + pinna notch + Woodworth fractional ITD)
  *              │
  *     [ma_splitter_node (4 buses)]
- *       ├─ Bus 0 ──► dryOutputTarget          (Master HPF -> 3-Band EQ -> 5.1/7.1 LFE Crossover -> endpoint)
+ *       ├─ Bus 0 ──► ma_sound_group(CategoryBus) -> MASTER group -> dryOutputTarget (Master HPF/3-Band EQ/LFE -> endpoint)
  *       ├─ Bus 1 ──► earlyInputSplitter       (5-tap 16/38/75/180/420 ms ma_delay_node -> material color peak)
- *       ├─ Bus 2 ──► reverbInputNode          (HPF -> Notch -> Material Peak -> HiShelf -> Multichannel verblib)
+ *       ├─ Bus 2 ──► reverbInputNode          (HPF -> Notch -> LoShelf -> Peak -> HiShelf -> Multichannel verblib)
  *       └─ Bus 3 ──► fluidResonanceBpfNode    (Underwater 420 Hz / Under-Lava 210 Hz ma_bpf_node cavity resonance)
  * </pre>
  */
@@ -69,6 +76,9 @@ public final class MiniaudioVoice {
     private float prevPosZ = 0.0f;
     private boolean hasPrevPos = false;
     private volatile boolean bypassAcousticDsp = false;
+    private volatile CategoryBus categoryBus = CategoryBus.MASTER;
+    private volatile boolean trimLeadingSilence = false;
+    private volatile float trimThreshold = 0.002f;
 
     // Directional emission cone state (ma_sound_set_cone / ma_sound_set_direction)
     private volatile boolean hasDirectionalCone = false;
@@ -83,6 +93,7 @@ public final class MiniaudioVoice {
     private Arena voiceArena;
     private MemorySegment soundSeg;
     private MemorySegment audioBufferSeg;
+    private MemorySegment ltrimNodeSeg;
     private MemorySegment lpfNodeSeg;
     private MemorySegment splitterNodeSeg;
     private MiniaudioBinauralHrtf.HrtfVoiceChain hrtfChain;
@@ -130,33 +141,76 @@ public final class MiniaudioVoice {
         }
     }
 
+    public CategoryBus getCategoryBus() {
+        return categoryBus;
+    }
+
+    /**
+     * Routes this voice's dry output cleanly through the specified native {@code ma_sound_group} category bus.
+     */
+    public void setCategoryBus(@Nullable CategoryBus bus) {
+        CategoryBus target = (bus != null) ? bus : CategoryBus.MASTER;
+        this.categoryBus = target;
+        if (destroyed.get()) return;
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (!hasSound || soundSeg == null) return;
+                MemorySegment dryTarget = engine.getDryTargetForCategory(target);
+                if (dryTarget == null || dryTarget.equals(MemorySegment.NULL)) return;
+                if (hasDspChain && splitterNodeSeg != null) {
+                    Miniaudio.ma_node_attach_output_bus(splitterNodeSeg, 0, dryTarget, 0);
+                } else if (hasDspChain && lpfNodeSeg != null) {
+                    Miniaudio.ma_node_attach_output_bus(lpfNodeSeg, 0, dryTarget, 0);
+                } else if (ltrimNodeSeg != null) {
+                    Miniaudio.ma_node_attach_output_bus(ltrimNodeSeg, 0, dryTarget, 0);
+                } else {
+                    Miniaudio.ma_node_attach_output_bus(soundSeg, 0, dryTarget, 0);
+                }
+            }
+        } finally {
+            engine.releaseNativeReadLock();
+        }
+    }
+
+    /**
+     * Enables native {@code ma_ltrim_node} leading-silence trimming before the voice buffer is attached.
+     */
+    public void setTrimLeadingSilence(boolean enabled, float threshold) {
+        this.trimLeadingSilence = enabled;
+        this.trimThreshold = clamp(threshold, 0.0f, 0.25f);
+    }
+
     public void setBypassAcousticDsp(boolean bypass) {
         this.bypassAcousticDsp = bypass;
-        synchronized (voiceLock) {
-            if (bypass) {
-                curLpfCutoffHz = 20000.0f;
-                targetLpfCutoffHz = 20000.0f;
-                curDirectGain = 1.0f;
-                targetDirectGain = 1.0f;
-                curEarlySend = 0.0f;
-                targetEarlySend = 0.0f;
-                curReverbSend = 0.0f;
-                targetReverbSend = 0.0f;
-                curFluidSend = 0.0f;
-                targetFluidSend = 0.0f;
-            }
-            if (hasSound && soundSeg != null) {
-                evaluateTargets(JZAudioConfig.getInstance(), true);
-                if (bypass && hasDspChain && lpfNodeSeg != null && engine.acquireNativeReadLock()) {
-                    try {
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (bypass) {
+                    curLpfCutoffHz = 20000.0f;
+                    targetLpfCutoffHz = 20000.0f;
+                    curDirectGain = 1.0f;
+                    targetDirectGain = 1.0f;
+                    curEarlySend = 0.0f;
+                    targetEarlySend = 0.0f;
+                    curReverbSend = 0.0f;
+                    targetReverbSend = 0.0f;
+                    curFluidSend = 0.0f;
+                    targetFluidSend = 0.0f;
+                }
+                if (locked && hasSound && soundSeg != null) {
+                    evaluateTargets(JZAudioConfig.getInstance(), true);
+                    if (bypass && hasDspChain && lpfNodeSeg != null) {
                         applyCurrentDspOutputsLocked();
                         if (hrtfChain != null) {
                             hrtfChain.resetBypass();
                         }
-                    } finally {
-                        engine.releaseNativeReadLock();
                     }
                 }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
             }
         }
     }
@@ -177,27 +231,29 @@ public final class MiniaudioVoice {
         this.coneOuterRad = (float) Math.toRadians(clamp(outerAngleDegrees, innerAngleDegrees, 360.0f));
         this.coneOuterGain = clamp(outerGain, 0.0f, 1.0f);
         this.hasDirectionalCone = true;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
-                try {
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
                     applyConeSettingsLocked(JZAudioConfig.getInstance());
-                } finally {
-                    engine.releaseNativeReadLock();
                 }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void setDirectionalAttenuationFactor(float factor) {
         this.directionalAttenFactor = clamp(factor, 0.0f, 1.0f);
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
-                try {
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
                     Miniaudio.ma_sound_set_directional_attenuation_factor(soundSeg, this.directionalAttenFactor);
-                } finally {
-                    engine.releaseNativeReadLock();
                 }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -206,19 +262,20 @@ public final class MiniaudioVoice {
      */
     public void fadeVolume(float fromVolume, float toVolume, long durationMs) {
         if (destroyed.get()) return;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
-                try {
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
                     Miniaudio.ma_sound_set_fade_in_milliseconds(
                             soundSeg,
                             clamp(fromVolume, 0.0f, 4.0f),
                             clamp(toVolume, 0.0f, 4.0f),
                             Math.max(0L, durationMs)
                     );
-                } finally {
-                    engine.releaseNativeReadLock();
                 }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -227,16 +284,17 @@ public final class MiniaudioVoice {
      */
     public void fadeOutAndStop(long fadeLengthMs) {
         if (destroyed.get()) return;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
-                try {
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
                     long fade = Math.max(1L, fadeLengthMs);
                     long nowMs = Miniaudio.ma_engine_get_time_in_milliseconds(engine.getEnginePtr());
                     Miniaudio.ma_sound_set_stop_time_with_fade_in_milliseconds(soundSeg, nowMs + fade, fade);
-                } finally {
-                    engine.releaseNativeReadLock();
                 }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -244,18 +302,25 @@ public final class MiniaudioVoice {
         if (destroyed.get()) {
             return STATE_STOPPED;
         }
-        synchronized (voiceLock) {
-            if (state == STATE_PLAYING && hasSound && soundSeg != null) {
-                if (streamRing != null) {
-                    if (streamRing.isDrainedAndEof()) {
-                        Miniaudio.ma_sound_stop(soundSeg);
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (locked && state == STATE_PLAYING && hasSound && soundSeg != null) {
+                    if (streamRing != null) {
+                        if (streamRing.isDrainedAndEof()) {
+                            Miniaudio.ma_sound_stop(soundSeg);
+                            state = STATE_STOPPED;
+                        }
+                    } else if (!looping && Miniaudio.ma_sound_at_end(soundSeg) != 0) {
                         state = STATE_STOPPED;
                     }
-                } else if (!looping && Miniaudio.ma_sound_at_end(soundSeg) != 0) {
-                    state = STATE_STOPPED;
                 }
+                return state;
             }
-            return state;
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
+            }
         }
     }
 
@@ -269,43 +334,72 @@ public final class MiniaudioVoice {
 
     public void play() {
         if (destroyed.get()) return;
-        synchronized (voiceLock) {
-            state = STATE_PLAYING;
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_start(soundSeg);
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (destroyed.get()) return;
+                state = STATE_PLAYING;
+                if (locked && hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_start(soundSeg);
+                }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
             }
         }
     }
 
     public void pause() {
         if (destroyed.get()) return;
-        synchronized (voiceLock) {
-            if (state == STATE_PLAYING) {
-                state = STATE_PAUSED;
-                if (hasSound && soundSeg != null) {
-                    Miniaudio.ma_sound_stop(soundSeg);
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (state == STATE_PLAYING) {
+                    state = STATE_PAUSED;
+                    if (locked && hasSound && soundSeg != null) {
+                        Miniaudio.ma_sound_stop(soundSeg);
+                    }
                 }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
             }
         }
     }
 
     public void unpause() {
         if (destroyed.get()) return;
-        synchronized (voiceLock) {
-            if (state == STATE_PAUSED) {
-                state = STATE_PLAYING;
-                if (hasSound && soundSeg != null) {
-                    Miniaudio.ma_sound_start(soundSeg);
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (state == STATE_PAUSED) {
+                    state = STATE_PLAYING;
+                    if (locked && hasSound && soundSeg != null) {
+                        Miniaudio.ma_sound_start(soundSeg);
+                    }
                 }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
             }
         }
     }
 
     public void stop() {
-        synchronized (voiceLock) {
-            state = STATE_STOPPED;
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_stop(soundSeg);
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                state = STATE_STOPPED;
+                if (locked && hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_stop(soundSeg);
+                }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
             }
         }
     }
@@ -313,57 +407,87 @@ public final class MiniaudioVoice {
     public void setVolume(float vol) {
         float clamped = Float.isNaN(vol) ? 1.0f : Math.max(0.0f, Math.min(4.0f, vol));
         this.volume = clamped;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_set_volume(soundSeg, clamped);
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_set_volume(soundSeg, clamped);
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void setPitch(float pitchVal) {
         float clamped = Float.isNaN(pitchVal) ? 1.0f : Math.max(0.10f, Math.min(4.0f, pitchVal));
         this.pitch = clamped;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_set_pitch(soundSeg, clamped);
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_set_pitch(soundSeg, clamped);
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void setLooping(boolean looping) {
         this.looping = looping;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_set_looping(soundSeg, looping ? 1 : 0);
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_set_looping(soundSeg, looping ? 1 : 0);
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void setRelative(boolean rel) {
         this.relative = rel;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                applySpatialSettingsLocked(JZAudioConfig.getInstance());
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    applySpatialSettingsLocked(JZAudioConfig.getInstance());
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void disableAttenuation() {
         this.attenuationEnabled = false;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                applySpatialSettingsLocked(JZAudioConfig.getInstance());
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    applySpatialSettingsLocked(JZAudioConfig.getInstance());
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     public void linearAttenuation(float maxDist) {
         this.attenuationEnabled = true;
         this.maxDistance = Float.isNaN(maxDist) ? 16.0f : Math.max(1.0f, maxDist);
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                applySpatialSettingsLocked(JZAudioConfig.getInstance());
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    applySpatialSettingsLocked(JZAudioConfig.getInstance());
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -371,10 +495,15 @@ public final class MiniaudioVoice {
         this.posX = x;
         this.posY = y;
         this.posZ = z;
-        synchronized (voiceLock) {
-            if (hasSound && soundSeg != null) {
-                Miniaudio.ma_sound_set_position(soundSeg, x, y, z);
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (hasSound && soundSeg != null) {
+                    Miniaudio.ma_sound_set_position(soundSeg, x, y, z);
+                }
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -393,22 +522,19 @@ public final class MiniaudioVoice {
         if (destroyed.get() || buffer == null || buffer.isDisposed()) return;
         if (!buffer.retain()) return;
 
-        synchronized (voiceLock) {
-            if (destroyed.get()) {
-                buffer.release();
-                return;
-            }
-            cleanupNativeLocked();
-            this.retainedStaticBuffer = buffer;
-
-            if (!engine.acquireNativeReadLock()) {
-                cleanupNativeLocked();
-                return;
-            }
-            try {
-                if (!engine.isEngineReady()) {
+        if (!engine.acquireNativeReadLock()) {
+            buffer.release();
+            return;
+        }
+        try {
+            synchronized (voiceLock) {
+                if (destroyed.get() || !engine.isEngineReady()) {
+                    buffer.release();
                     return;
                 }
+                cleanupNativeUnderEngineLock(true);
+                this.retainedStaticBuffer = buffer;
+
                 Arena a = TbbArena.ofShared();
                 this.voiceArena = a;
 
@@ -420,16 +546,16 @@ public final class MiniaudioVoice {
                 int abRc = Miniaudio.ma_audio_buffer_init(abCfg, ab);
                 if (abRc != Miniaudio.MA_SUCCESS()) {
                     LOGGER.warn("[MiniaudioVoice] ma_audio_buffer_init failed: {}", abRc);
-                    cleanupNativeLocked();
+                    cleanupNativeUnderEngineLock(true);
                     return;
                 }
                 this.audioBufferSeg = ab;
                 this.hasAudioBuffer = true;
 
                 initSoundAndDspLocked(a, ab);
-            } finally {
-                engine.releaseNativeReadLock();
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -438,35 +564,31 @@ public final class MiniaudioVoice {
      */
     public void attachStreamRing(MiniaudioStreamRing ring) {
         if (destroyed.get() || ring == null) return;
-        synchronized (voiceLock) {
-            if (destroyed.get()) {
-                ring.close();
-                return;
-            }
-            cleanupNativeLocked();
-            this.streamRing = ring;
-
-            if (!engine.acquireNativeReadLock()) {
-                cleanupNativeLocked();
-                return;
-            }
-            try {
-                if (!engine.isEngineReady()) {
+        if (!engine.acquireNativeReadLock()) {
+            ring.close();
+            return;
+        }
+        try {
+            synchronized (voiceLock) {
+                if (destroyed.get() || !engine.isEngineReady()) {
+                    ring.close();
                     return;
                 }
+                cleanupNativeUnderEngineLock(true);
+                this.streamRing = ring;
+
                 Arena a = TbbArena.ofShared();
                 this.voiceArena = a;
                 initSoundAndDspLocked(a, ring.getDataSourceSegment());
-            } finally {
-                engine.releaseNativeReadLock();
             }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
     private void initSoundAndDspLocked(Arena a, MemorySegment dataSourceSeg) {
         MemorySegment pEngine = engine.getEnginePtr();
         MemorySegment nodeGraph = engine.getNodeGraphPtr();
-        MemorySegment endpoint = engine.getEndpointPtr();
         MiniaudioAcousticBusRack busRack = engine.getBusRack();
         int outCh = engine.getChannels();
         int outSr = engine.getSampleRate();
@@ -482,7 +604,7 @@ public final class MiniaudioVoice {
         curReverbSend = targetReverbSend;
         curFluidSend = targetFluidSend;
 
-        MemorySegment dryTarget = (busRack != null) ? busRack.getDryOutputTarget() : endpoint;
+        MemorySegment dryTarget = engine.getDryTargetForCategory(categoryBus);
         MemorySegment attachTarget = dryTarget;
         if (useDsp) {
             try (Arena tmp = TbbArena.ofConfined()) {
@@ -498,7 +620,7 @@ public final class MiniaudioVoice {
                     int splRc = Miniaudio.ma_splitter_node_init(nodeGraph, splCfg, MemorySegment.NULL, spl);
 
                     if (lpfRc == Miniaudio.MA_SUCCESS() && splRc == Miniaudio.MA_SUCCESS()) {
-                        // Optional Stereo Binaural HRTF subgraph inserted between LPF and 4-bus Splitter
+                        // Optional Stereo Binaural HRTF subgraph (Brown-Duda + Pinna Notch + Woodworth ITD)
                         MemorySegment lpfDownstream = spl;
                         if (outCh == 2 && cfg.maHrtfEnabled && cfg.maSpatializationEnabled) {
                             try {
@@ -548,6 +670,20 @@ public final class MiniaudioVoice {
             }
         }
 
+        // Optional leading-silence trimmer node (ma_ltrim_node) prepended directly downstream of ma_sound
+        if (trimLeadingSilence && !nodeGraph.equals(MemorySegment.NULL)) {
+            MemorySegment ltrim = MiniaudioResourceManager.createLeadingSilenceTrimmer(
+                    a, nodeGraph, outCh, trimThreshold);
+            if (ltrim != null) {
+                if (Miniaudio.ma_node_attach_output_bus(ltrim, 0, attachTarget, 0) == Miniaudio.MA_SUCCESS()) {
+                    this.ltrimNodeSeg = ltrim;
+                    attachTarget = ltrim;
+                } else {
+                    Miniaudio.ma_ltrim_node_uninit(ltrim, MemorySegment.NULL);
+                }
+            }
+        }
+
         try (Arena tmp = TbbArena.ofConfined()) {
             MemorySegment sCfg = Miniaudio.ma_sound_config_init_2(tmp, pEngine);
             ma_sound_config.pDataSource(sCfg, dataSourceSeg);
@@ -568,7 +704,7 @@ public final class MiniaudioVoice {
             int rc = Miniaudio.ma_sound_init_ex(pEngine, sCfg, snd);
             if (rc != Miniaudio.MA_SUCCESS()) {
                 LOGGER.warn("[MiniaudioVoice] ma_sound_init_ex failed: {}", rc);
-                cleanupNativeLocked();
+                cleanupNativeUnderEngineLock(true);
                 return;
             }
             this.soundSeg = snd;
@@ -639,61 +775,65 @@ public final class MiniaudioVoice {
      */
     public void tickUpdate(JZAudioConfig cfg, float dtSeconds) {
         if (destroyed.get()) return;
-
-        synchronized (voiceLock) {
-            if (!hasSound || soundSeg == null) return;
-            if (streamRing != null && state == STATE_PLAYING && streamRing.isDrainedAndEof()) {
-                Miniaudio.ma_sound_stop(soundSeg);
-                state = STATE_STOPPED;
-                return;
-            }
-            if (state != STATE_PLAYING) return;
-
-            // Update source velocity for Miniaudio Doppler
-            if (!relative && cfg.maSpatializationEnabled && cfg.maDopplerFactor > 0.001f && dtSeconds > 0.001f) {
-                if (hasPrevPos) {
-                    float vx = clamp((posX - prevPosX) / dtSeconds, -60.0f, 60.0f);
-                    float vy = clamp((posY - prevPosY) / dtSeconds, -60.0f, 60.0f);
-                    float vz = clamp((posZ - prevPosZ) / dtSeconds, -60.0f, 60.0f);
-                    Miniaudio.ma_sound_set_velocity(soundSeg, vx, vy, vz);
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (!hasSound || soundSeg == null) return;
+                if (streamRing != null && state == STATE_PLAYING && streamRing.isDrainedAndEof()) {
+                    Miniaudio.ma_sound_stop(soundSeg);
+                    state = STATE_STOPPED;
+                    return;
                 }
-                prevPosX = posX;
-                prevPosY = posY;
-                prevPosZ = posZ;
-                hasPrevPos = true;
-            }
+                if (state != STATE_PLAYING) return;
 
-            if (!hasDspChain || lpfNodeSeg == null) {
-                return;
-            }
-
-            if (hrtfChain != null) {
-                if (cfg.maHrtfEnabled && !bypassAcousticDsp && !relative && cfg.maSpatializationEnabled) {
-                    hrtfChain.updateFromPose(
-                            engine.getListenerPosX(), engine.getListenerPosY(), engine.getListenerPosZ(),
-                            engine.getListenerDirX(), engine.getListenerDirY(), engine.getListenerDirZ(),
-                            engine.getListenerUpX(), engine.getListenerUpY(), engine.getListenerUpZ(),
-                            posX, posY, posZ, false);
-                } else {
-                    hrtfChain.resetBypass();
+                // Update source velocity for Miniaudio Doppler
+                if (!relative && cfg.maSpatializationEnabled && cfg.maDopplerFactor > 0.001f && dtSeconds > 0.001f) {
+                    if (hasPrevPos) {
+                        float vx = clamp((posX - prevPosX) / dtSeconds, -60.0f, 60.0f);
+                        float vy = clamp((posY - prevPosY) / dtSeconds, -60.0f, 60.0f);
+                        float vz = clamp((posZ - prevPosZ) / dtSeconds, -60.0f, 60.0f);
+                        Miniaudio.ma_sound_set_velocity(soundSeg, vx, vy, vz);
+                    }
+                    prevPosX = posX;
+                    prevPosY = posY;
+                    prevPosZ = posZ;
+                    hasPrevPos = true;
                 }
+
+                if (!hasDspChain || lpfNodeSeg == null) {
+                    return;
+                }
+
+                if (hrtfChain != null) {
+                    if (cfg.maHrtfEnabled && !bypassAcousticDsp && !relative && cfg.maSpatializationEnabled) {
+                        hrtfChain.updateFromPose(
+                                engine.getListenerPosX(), engine.getListenerPosY(), engine.getListenerPosZ(),
+                                engine.getListenerDirX(), engine.getListenerDirY(), engine.getListenerDirZ(),
+                                engine.getListenerUpX(), engine.getListenerUpY(), engine.getListenerUpZ(),
+                                posX, posY, posZ, false);
+                    } else {
+                        hrtfChain.resetBypass();
+                    }
+                }
+
+                long now = System.nanoTime();
+                boolean traceNow = (now - lastOcclusionTraceNs) >= 50_000_000L; // 20 Hz per-voice occlusion probe
+                if (traceNow) {
+                    lastOcclusionTraceNs = now;
+                    evaluateTargets(cfg, false);
+                }
+
+                float alpha = Math.min(1.0f, Math.max(0.10f, dtSeconds * 12.0f));
+                curLpfCutoffHz += (targetLpfCutoffHz - curLpfCutoffHz) * alpha;
+                curDirectGain += (targetDirectGain - curDirectGain) * alpha;
+                curEarlySend += (targetEarlySend - curEarlySend) * alpha;
+                curReverbSend += (targetReverbSend - curReverbSend) * alpha;
+                curFluidSend += (targetFluidSend - curFluidSend) * alpha;
+
+                applyCurrentDspOutputsLocked();
             }
-
-            long now = System.nanoTime();
-            boolean traceNow = (now - lastOcclusionTraceNs) >= 50_000_000L; // 20 Hz per-voice occlusion probe
-            if (traceNow) {
-                lastOcclusionTraceNs = now;
-                evaluateTargets(cfg, false);
-            }
-
-            float alpha = Math.min(1.0f, Math.max(0.10f, dtSeconds * 12.0f));
-            curLpfCutoffHz += (targetLpfCutoffHz - curLpfCutoffHz) * alpha;
-            curDirectGain += (targetDirectGain - curDirectGain) * alpha;
-            curEarlySend += (targetEarlySend - curEarlySend) * alpha;
-            curReverbSend += (targetReverbSend - curReverbSend) * alpha;
-            curFluidSend += (targetFluidSend - curFluidSend) * alpha;
-
-            applyCurrentDspOutputsLocked();
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -722,11 +862,39 @@ public final class MiniaudioVoice {
     }
 
     public void onConfigLiveUpdate(JZAudioConfig cfg) {
-        synchronized (voiceLock) {
-            if (!hasSound || soundSeg == null) return;
-            applySpatialSettingsLocked(cfg);
-            applyConeSettingsLocked(cfg);
-            evaluateTargets(cfg, true);
+        if (destroyed.get()) return;
+        if (!engine.acquireNativeReadLock()) return;
+        try {
+            synchronized (voiceLock) {
+                if (!hasSound || soundSeg == null) return;
+                applySpatialSettingsLocked(cfg);
+                applyConeSettingsLocked(cfg);
+
+                // Hot-enable Stereo Binaural HRTF mid-playback if toggled false -> true
+                if (hrtfChain == null && engine.getChannels() == 2 && cfg.maHrtfEnabled
+                        && cfg.maSpatializationEnabled && !bypassAcousticDsp && !relative
+                        && hasDspChain && lpfNodeSeg != null && splitterNodeSeg != null) {
+                    try {
+                        MiniaudioBinauralHrtf.HrtfVoiceChain hrtf =
+                                new MiniaudioBinauralHrtf.HrtfVoiceChain(engine.getNodeGraphPtr(), splitterNodeSeg, engine.getSampleRate());
+                        hrtf.updateFromPose(
+                                engine.getListenerPosX(), engine.getListenerPosY(), engine.getListenerPosZ(),
+                                engine.getListenerDirX(), engine.getListenerDirY(), engine.getListenerDirZ(),
+                                engine.getListenerUpX(), engine.getListenerUpY(), engine.getListenerUpZ(),
+                                posX, posY, posZ, true);
+                        Miniaudio.ma_node_attach_output_bus(lpfNodeSeg, 0, hrtf.getInputNode(), 0);
+                        this.hrtfChain = hrtf;
+                    } catch (Throwable t) {
+                        LOGGER.debug("[MiniaudioVoice] Live HRTF hot-attach skipped: {}", t.getMessage());
+                    }
+                } else if (hrtfChain != null && (!cfg.maHrtfEnabled || !cfg.maSpatializationEnabled || bypassAcousticDsp || relative)) {
+                    hrtfChain.resetBypass();
+                }
+
+                evaluateTargets(cfg, true);
+            }
+        } finally {
+            engine.releaseNativeReadLock();
         }
     }
 
@@ -745,11 +913,16 @@ public final class MiniaudioVoice {
             EnvironmentMetrics env = art.getCurrentMetrics();
             OcclusionMetrics occ = art.solveSourceOcclusion(posX, posY, posZ);
 
-            targetDirectGain = cfg.artOcclusionEnabled ? occ.directGain() : 1.0f;
+            // Acoustic edge diffraction around corners/doorways slightly preserves direct presence & couples portal reflections
+            float diffBoost = occ.diffractionFactor();
+            targetDirectGain = cfg.artOcclusionEnabled
+                    ? clamp(occ.directGain() + diffBoost * 0.08f, 0.08f, 1.0f)
+                    : 1.0f;
             targetLpfCutoffHz = (cfg.artOcclusionEnabled || cfg.artAirAndFluidDamping)
                     ? occ.lowPassCutoffHz() : 20000.0f;
             targetEarlySend = cfg.artEarlyReflectionsEnabled
-                    ? clamp(env.earlyReflectionWet() * cfg.artEarlyReflectionScale * (1.0f - occ.occlusionFraction() * 0.35f), 0.0f, 0.70f)
+                    ? clamp((env.earlyReflectionWet() + diffBoost * 0.06f) * cfg.artEarlyReflectionScale
+                    * (1.0f - occ.occlusionFraction() * 0.35f), 0.0f, 0.70f)
                     : 0.0f;
             targetReverbSend = cfg.artReverbEnabled
                     ? clamp(env.reverbWet() * cfg.artReverbWetScale * (1.0f - occ.occlusionFraction() * 0.25f), 0.0f, 0.85f)
@@ -788,21 +961,50 @@ public final class MiniaudioVoice {
         return curDirectGain;
     }
 
+    public float getCurFluidSend() {
+        return curFluidSend;
+    }
+
     public void destroy() {
         if (!destroyed.compareAndSet(false, true)) return;
-        synchronized (voiceLock) {
-            state = STATE_STOPPED;
-            cleanupNativeLocked();
+        boolean lockedEngine = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                state = STATE_STOPPED;
+                cleanupNativeUnderEngineLock(lockedEngine);
+            }
+        } finally {
+            if (lockedEngine) {
+                engine.releaseNativeReadLock();
+            }
         }
     }
 
-    private void cleanupNativeLocked() {
-        boolean lockedEngine = engine.acquireNativeReadLock();
-        try {
+    /**
+     * Package-private teardown invoked strictly from {@code MiniaudioAudioEngine.shutdownLocked()}
+     * while holding {@code nativeLock.writeLock()}, preserving strict {@code nativeLock -> voiceLock} order.
+     */
+    void destroyUnderEngineWriteLock() {
+        if (!destroyed.compareAndSet(false, true)) return;
+        synchronized (voiceLock) {
+            state = STATE_STOPPED;
+            cleanupNativeUnderEngineLock(true);
+        }
+    }
+
+    private void cleanupNativeUnderEngineLock(boolean engineAliveAndLocked) {
+        if (engineAliveAndLocked) {
             if (hasSound && soundSeg != null) {
                 try {
                     Miniaudio.ma_sound_stop(soundSeg);
                     Miniaudio.ma_sound_uninit(soundSeg);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (ltrimNodeSeg != null) {
+                try {
+                    Miniaudio.ma_node_detach_all_output_buses(ltrimNodeSeg);
+                    Miniaudio.ma_ltrim_node_uninit(ltrimNodeSeg, MemorySegment.NULL);
                 } catch (Throwable ignored) {
                 }
             }
@@ -835,16 +1037,15 @@ public final class MiniaudioVoice {
                 } catch (Throwable ignored) {
                 }
             }
-        } finally {
-            if (lockedEngine) {
-                engine.releaseNativeReadLock();
-            }
+        } else if (hrtfChain != null) {
+            hrtfChain = null;
         }
 
         hasSound = false;
         hasDspChain = false;
         hasAudioBuffer = false;
         soundSeg = null;
+        ltrimNodeSeg = null;
         lpfNodeSeg = null;
         splitterNodeSeg = null;
         audioBufferSeg = null;

@@ -13,11 +13,14 @@ import net.minecraft.client.sounds.ChannelAccess;
 import net.minecraft.client.sounds.SoundEngine;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -80,6 +83,53 @@ public abstract class SoundEngineMixin {
         EmbreeAcousticEngine.getInstance().updateListener(mc != null ? mc.level : null, pos.x, pos.y, pos.z);
     }
 
+    @Unique
+    private static MiniaudioAudioEngine.CategoryBus jingZero$mapCategoryBus(SoundSource src) {
+        if (src == null) return MiniaudioAudioEngine.CategoryBus.MASTER;
+        return switch (src) {
+            case MASTER -> MiniaudioAudioEngine.CategoryBus.MASTER;
+            case MUSIC -> MiniaudioAudioEngine.CategoryBus.MUSIC;
+            case RECORDS -> MiniaudioAudioEngine.CategoryBus.RECORDS;
+            case WEATHER -> MiniaudioAudioEngine.CategoryBus.WEATHER;
+            case BLOCKS -> MiniaudioAudioEngine.CategoryBus.BLOCKS;
+            case HOSTILE -> MiniaudioAudioEngine.CategoryBus.HOSTILE;
+            case NEUTRAL -> MiniaudioAudioEngine.CategoryBus.NEUTRAL;
+            case PLAYERS -> MiniaudioAudioEngine.CategoryBus.PLAYERS;
+            case AMBIENT -> MiniaudioAudioEngine.CategoryBus.AMBIENT;
+            case VOICE -> MiniaudioAudioEngine.CategoryBus.VOICE;
+        };
+    }
+
+    @Unique
+    private static LivingEntity jingZero$findNearestMatchingEmitter(
+            List<LivingEntity> candidates, Vec3 origin, SoundSource src) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        LivingEntity bestTyped = null;
+        double bestTypedDistSq = Double.MAX_VALUE;
+        LivingEntity bestAny = null;
+        double bestAnyDistSq = Double.MAX_VALUE;
+
+        for (int i = 0; i < candidates.size(); i++) {
+            LivingEntity e = candidates.get(i);
+            double dSq = e.position().add(0.0, e.getEyeHeight() * 0.5, 0.0).distanceToSqr(origin);
+            if (dSq < bestAnyDistSq) {
+                bestAnyDistSq = dSq;
+                bestAny = e;
+            }
+            boolean typeMatch = switch (src) {
+                case PLAYERS, VOICE -> e instanceof Player;
+                case HOSTILE -> e instanceof Enemy;
+                case NEUTRAL -> !(e instanceof Player) && !(e instanceof Enemy);
+                default -> false;
+            };
+            if (typeMatch && dSq < bestTypedDistSq) {
+                bestTypedDistSq = dSq;
+                bestTyped = e;
+            }
+        }
+        return (bestTyped != null) ? bestTyped : bestAny;
+    }
+
     @Inject(method = {"play", "m_120312_"}, at = @At("RETURN"))
     private void onPlayReturn(SoundInstance sound, CallbackInfo ci) {
         if (sound == null) return;
@@ -87,10 +137,17 @@ public abstract class SoundEngineMixin {
         if (handle == null) return;
 
         SoundSource src = sound.getSource();
+        MiniaudioAudioEngine.CategoryBus catBus = jingZero$mapCategoryBus(src);
         if (src == SoundSource.MUSIC) {
-            handle.execute(ch -> ((MiniaudioChannelAccessor) ch).jingZero$setBypassAcousticDsp(true));
+            handle.execute(ch -> {
+                MiniaudioChannelAccessor acc = (MiniaudioChannelAccessor) ch;
+                acc.jingZero$setCategoryBus(catBus);
+                acc.jingZero$setBypassAcousticDsp(true);
+            });
             return;
         }
+
+        handle.execute(ch -> ((MiniaudioChannelAccessor) ch).jingZero$setCategoryBus(catBus));
 
         JZAudioConfig cfg = JZAudioConfig.getInstance();
         if (cfg.maSoundConesEnabled && !sound.isRelative()
@@ -100,9 +157,10 @@ public abstract class SoundEngineMixin {
             if (mc != null && mc.level != null) {
                 Vec3 origin = new Vec3(sound.getX(), sound.getY(), sound.getZ());
                 List<LivingEntity> nearby = mc.level.getEntitiesOfClass(
-                        LivingEntity.class, AABB.ofSize(origin, 2.0, 2.5, 2.0));
-                if (!nearby.isEmpty()) {
-                    Vec3 look = nearby.get(0).getLookAngle();
+                        LivingEntity.class, AABB.ofSize(origin, 2.5, 3.0, 2.5));
+                LivingEntity best = jingZero$findNearestMatchingEmitter(nearby, origin, src);
+                if (best != null) {
+                    Vec3 look = best.getLookAngle();
                     final float dx = (float) look.x;
                     final float dy = (float) look.y;
                     final float dz = (float) look.z;

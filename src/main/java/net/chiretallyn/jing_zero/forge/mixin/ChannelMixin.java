@@ -53,6 +53,8 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     @Unique
     private boolean jingZero$bypassDsp = false;
     @Unique
+    private MiniaudioAudioEngine.CategoryBus jingZero$categoryBus = MiniaudioAudioEngine.CategoryBus.MASTER;
+    @Unique
     private boolean jingZero$destroyed = false;
 
     /**
@@ -86,8 +88,13 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     @Override
     public void jingZero$bindVoice(MiniaudioVoice voice) {
         this.jingZero$voice = voice;
-        if (voice != null && this.jingZero$bypassDsp) {
-            voice.setBypassAcousticDsp(true);
+        if (voice != null) {
+            if (this.jingZero$bypassDsp) {
+                voice.setBypassAcousticDsp(true);
+            }
+            if (this.jingZero$categoryBus != MiniaudioAudioEngine.CategoryBus.MASTER) {
+                voice.setCategoryBus(this.jingZero$categoryBus);
+            }
         }
     }
 
@@ -96,6 +103,15 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
         this.jingZero$bypassDsp = bypass;
         if (this.jingZero$voice != null) {
             this.jingZero$voice.setBypassAcousticDsp(bypass);
+        }
+    }
+
+    @Override
+    public void jingZero$setCategoryBus(MiniaudioAudioEngine.CategoryBus bus) {
+        MiniaudioAudioEngine.CategoryBus resolved = (bus != null) ? bus : MiniaudioAudioEngine.CategoryBus.MASTER;
+        this.jingZero$categoryBus = resolved;
+        if (this.jingZero$voice != null) {
+            this.jingZero$voice.setCategoryBus(resolved);
         }
     }
 
@@ -115,8 +131,13 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
         }
         if (this.jingZero$voice == null) {
             this.jingZero$voice = MiniaudioAudioEngine.getInstance().acquireVoice(false);
-            if (this.jingZero$voice != null && this.jingZero$bypassDsp) {
-                this.jingZero$voice.setBypassAcousticDsp(true);
+            if (this.jingZero$voice != null) {
+                if (this.jingZero$bypassDsp) {
+                    this.jingZero$voice.setBypassAcousticDsp(true);
+                }
+                if (this.jingZero$categoryBus != MiniaudioAudioEngine.CategoryBus.MASTER) {
+                    this.jingZero$voice.setCategoryBus(this.jingZero$categoryBus);
+                }
             }
         }
         return this.jingZero$voice;

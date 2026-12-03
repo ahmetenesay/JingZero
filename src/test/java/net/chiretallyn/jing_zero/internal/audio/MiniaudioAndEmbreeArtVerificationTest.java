@@ -91,6 +91,14 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 MiniaudioAndEmbreeArtVerificationTest::testResourceManagerDecoderAndLtrim);
         runTest("Intel oneMKL DFTI 1D FFT Convolution Reverb & VML ISO 9613-1 Air Absorption (0..10000m)",
                 MiniaudioAndEmbreeArtVerificationTest::testMklDftiConvolutionAndVmlAirAbsorption);
+        runTest("Live Binaural HRTF Woodworth ITD Sample-Lag Cross-Correlation & Mid-Playback Hot-Attach",
+                MiniaudioAndEmbreeArtVerificationTest::testBinauralHrtfItdLagAndLiveHotAttach);
+        runTest("Live ma_sound_group Category Isolation, ma_ltrim_node Silence Trim & Auto ResourceManager",
+                MiniaudioAndEmbreeArtVerificationTest::testCategoryGroupsLtrimAndAutoResourceManager);
+        runTest("Live Water/Lava BPF Resonance, Dynamic Speed-of-Sound, Open-Air 10km & Strict maxRange",
+                MiniaudioAndEmbreeArtVerificationTest::testFluidImmersionAndRangeInvariants);
+        runTest("MKL DFTI Partitioned Streaming Convolver, RIR Spectrum & Concurrent Topology Reload Stress",
+                MiniaudioAndEmbreeArtVerificationTest::testMklPartitionedConvolverAndConcurrentReloadStress);
 
         System.out.println("================================================================================");
         System.out.printf("  AUDIO & EMBREE ART RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -1228,6 +1236,333 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 "Intel oneMKL DFTI FFT convolution must match direct time-domain convolution within 1e-4 (maxErr=" + maxErr + ")");
     }
 
+    private static void testBinauralHrtfItdLagAndLiveHotAttach() {
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevHrtf = cfg.maHrtfEnabled;
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        boolean prevLim = cfg.maMasterLimiterEnabled;
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = false;
+            cfg.maSpatializationEnabled = true;
+            cfg.maMasterLimiterEnabled = false;
+            cfg.maHrtfEnabled = true;
+
+            assertTrue(eng.initializeOffline(2, 48000), "Stereo 2.0 offline engine ready for ITD lag proof");
+            eng.setListenerPosition(0f, 0f, 0f);
+            eng.setListenerOrientation(0f, 0f, -1f, 0f, 1f, 0f);
+
+            // Broadband pulse burst at 45 deg Front-Right -> both ears get signal, Left ear delayed by Woodworth ITD!
+            int frames = 4096;
+            ByteBuffer pulse = ByteBuffer.allocate(frames * 2).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < frames; i++) {
+                double env = (i >= 200 && i < 260) ? Math.sin(Math.PI * (i - 200) / 60.0) : 0.0;
+                short s = (short) Math.round(env * Math.sin(2.0 * Math.PI * 1000.0 * i / 48000.0) * 24000.0);
+                pulse.putShort(s);
+            }
+            pulse.flip();
+            MiniaudioSoundBuffer pulseBuf = MiniaudioSoundBuffer.create(pulse, new AudioFormat(48000, 16, 1, true, false));
+
+            MiniaudioVoice v = eng.acquireVoice(false);
+            v.linearAttenuation(24.0f);
+            v.setPosition(3.5f, 0.0f, -3.5f); // 45 deg Front-Right -> expected ITD ~0.38ms (~18 samples at 48kHz)
+            v.attachStaticBuffer(pulseBuf);
+            assertTrue(v.isHrtfActive(), "HRTF chain active on stereo voice");
+            v.play();
+            eng.tick();
+
+            int captureFrames = 1024;
+            float[] left = new float[captureFrames];
+            float[] right = new float[captureFrames];
+            try (Arena a = TbbArena.ofConfined()) {
+                MemorySegment pcm = a.allocate((long) captureFrames * 2L * Float.BYTES, 16L);
+                long read = eng.readOfflineFrames(pcm, captureFrames);
+                for (int f = 0; f < (int) read; f++) {
+                    left[f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L);
+                    right[f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L + 1L);
+                }
+            }
+            // Cross-correlate Left(t + lag) with Right(t) for lag in [0..60] to measure exact Left-ear delay in samples!
+            int bestLag = 0;
+            double bestCorr = -Double.MAX_VALUE;
+            for (int lag = 0; lag <= 60; lag++) {
+                double sum = 0.0;
+                for (int i = 0; i < captureFrames - lag; i++) {
+                    sum += (double) left[i + lag] * right[i];
+                }
+                if (sum > bestCorr) {
+                    bestCorr = sum;
+                    bestLag = lag;
+                }
+            }
+            assertTrue(bestLag >= 12 && bestLag <= 28,
+                    "45-deg Right source must produce genuine Woodworth ITD Left-ear lag of ~18 samples at 48kHz (measured lag="
+                            + bestLag + " samples)");
+            eng.releaseVoice(v);
+
+            // Verify live mid-playback HRTF hot-attach when toggling maHrtfEnabled false -> true!
+            cfg.maHrtfEnabled = false;
+            MiniaudioVoice vHot = eng.acquireVoice(false);
+            vHot.linearAttenuation(24.0f);
+            vHot.setPosition(3.0f, 0.0f, -2.0f);
+            vHot.attachStaticBuffer(pulseBuf);
+            assertTrue(!vHot.isHrtfActive(), "Voice starts without HRTF when maHrtfEnabled=false");
+            vHot.play();
+
+            cfg.maHrtfEnabled = true;
+            eng.onConfigChanged(cfg);
+            assertTrue(vHot.isHrtfActive(), "Toggling maHrtfEnabled false -> true must hot-attach HRTF chain live");
+            renderAndMeasureChannelEnergies(eng, 2, 512);
+            eng.releaseVoice(vHot);
+            pulseBuf.release();
+        } finally {
+            cfg.maHrtfEnabled = prevHrtf;
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            cfg.maMasterLimiterEnabled = prevLim;
+            eng.shutdown();
+        }
+    }
+
+    private static void testCategoryGroupsLtrimAndAutoResourceManager() {
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = false;
+
+            assertTrue(eng.initializeOffline(2, 48000), "Offline engine initialized for category group & ltrim checks");
+            MiniaudioResourceManager rm = eng.getResourceManager();
+            assertTrue(rm != null && rm.isReady(), "ResourceManager ready");
+            int baseReg = rm.getRegisteredCount();
+
+            // 1. Auto-registration into MiniaudioResourceManager on MiniaudioSoundBuffer.create() and unregister on release()
+            MiniaudioSoundBuffer tone = createMonoSineBuffer(48000, 9600, 500.0);
+            assertTrue(rm.getRegisteredCount() == baseReg + 1,
+                    "MiniaudioSoundBuffer.create() must auto-register PCM into native ma_resource_manager");
+
+            // 2. Live ma_sound_group CategoryBus isolation: muting BLOCKS silences BLOCKS voice while PLAYERS stays loud!
+            MiniaudioVoice vBlocks = eng.acquireVoice(false);
+            vBlocks.setRelative(true);
+            vBlocks.disableAttenuation();
+            vBlocks.setCategoryBus(MiniaudioAudioEngine.CategoryBus.BLOCKS);
+            vBlocks.attachStaticBuffer(tone);
+            vBlocks.play();
+            eng.setCategoryBusVolume(MiniaudioAudioEngine.CategoryBus.BLOCKS, 0.0f);
+            float mutedBlocksE = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vBlocks);
+
+            MiniaudioVoice vPlayers = eng.acquireVoice(false);
+            vPlayers.setRelative(true);
+            vPlayers.disableAttenuation();
+            vPlayers.setCategoryBus(MiniaudioAudioEngine.CategoryBus.PLAYERS);
+            vPlayers.attachStaticBuffer(tone);
+            vPlayers.play();
+            float activePlayersE = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vPlayers);
+            eng.setCategoryBusVolume(MiniaudioAudioEngine.CategoryBus.BLOCKS, 1.0f);
+
+            assertTrue(mutedBlocksE < 1e-4f && activePlayersE > 10.0f,
+                    String.format("Live ma_sound_group routing must isolate muted BLOCKS (%.6f) from active PLAYERS (%.2f)",
+                            mutedBlocksE, activePlayersE));
+
+            tone.release();
+            assertTrue(rm.getRegisteredCount() == baseReg,
+                    "MiniaudioSoundBuffer.release() must auto-unregister PCM key from ma_resource_manager");
+
+            // 3. Native ma_ltrim_node leading-silence trimming verification (1200 zero frames + 2000 active frames)
+            int leadZeros = 1200;
+            int totalFrames = leadZeros + 2400;
+            ByteBuffer padded = ByteBuffer.allocate(totalFrames * 2).order(ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < leadZeros; i++) padded.putShort((short) 0);
+            for (int i = 0; i < 2400; i++) {
+                padded.putShort((short) Math.round(Math.sin(2.0 * Math.PI * 600.0 * i / 48000.0) * 20000.0));
+            }
+            padded.flip();
+            MiniaudioSoundBuffer paddedBuf = MiniaudioSoundBuffer.create(padded, new AudioFormat(48000, 16, 1, true, false));
+
+            MiniaudioVoice vUntrimmed = eng.acquireVoice(false);
+            vUntrimmed.setRelative(true);
+            vUntrimmed.disableAttenuation();
+            vUntrimmed.attachStaticBuffer(paddedBuf);
+            vUntrimmed.play();
+            float untrimmedHeadE = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 512));
+            eng.releaseVoice(vUntrimmed);
+
+            MiniaudioVoice vTrimmed = eng.acquireVoice(false);
+            vTrimmed.setRelative(true);
+            vTrimmed.disableAttenuation();
+            vTrimmed.setTrimLeadingSilence(true, 0.01f);
+            vTrimmed.attachStaticBuffer(paddedBuf);
+            vTrimmed.play();
+            float trimmedHeadE = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 512));
+            eng.releaseVoice(vTrimmed);
+            paddedBuf.release();
+
+            assertTrue(untrimmedHeadE < 1e-5f && trimmedHeadE > 1.0f,
+                    String.format("ma_ltrim_node must strip 1200 leading silent frames (untrimmed=%.6f vs trimmed=%.3f)",
+                            untrimmedHeadE, trimmedHeadE));
+        } finally {
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            eng.shutdown();
+        }
+    }
+
+    private static void testFluidImmersionAndRangeInvariants() {
+        // 1. Live Underwater (420 Hz BPF + 1482 m/s) & Under-Lava (210 Hz BPF + 2200 m/s) transitions
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevFluid = cfg.artAirAndFluidDamping;
+        try {
+            cfg.embreeArtEnabled = true;
+            cfg.artAirAndFluidDamping = true;
+            art.clearWorldState();
+
+            assertTrue(eng.initializeOffline(2, 48000), "Offline engine initialized for fluid resonance test");
+            MiniaudioAcousticBusRack rack = eng.getBusRack();
+            assertTrue(rack != null, "Bus rack present");
+
+            art.setListenerFluidState(AcousticCategory.LIQUID_WATER);
+            eng.tick();
+            assertTrue(Math.abs(eng.getAppliedSpeedOfSound() - 1482.0f) < 1.0f,
+                    "Underwater must set dynamic speed of sound to 1482 m/s (got " + eng.getAppliedSpeedOfSound() + ")");
+            assertTrue(Math.abs(rack.getAppliedFluidBpfFreqHz() - 420.0f) < 1.0f && rack.getAppliedFluidGain() > 0.20f,
+                    "Underwater must engage 420 Hz ma_bpf_node cavity resonance");
+
+            art.setListenerFluidState(AcousticCategory.LIQUID_LAVA);
+            eng.tick();
+            assertTrue(Math.abs(eng.getAppliedSpeedOfSound() - 2200.0f) < 1.0f,
+                    "Under-lava must set dynamic speed of sound to 2200 m/s (got " + eng.getAppliedSpeedOfSound() + ")");
+            assertTrue(Math.abs(rack.getAppliedFluidBpfFreqHz() - 210.0f) < 1.0f && rack.getAppliedFluidGain() > 0.30f,
+                    "Under-lava must engage 210 Hz ma_bpf_node cavity resonance");
+
+            cfg.artAirAndFluidDamping = false;
+            eng.tick();
+            assertTrue(Math.abs(eng.getAppliedSpeedOfSound() - 343.0f) < 1.0f && rack.getAppliedFluidGain() == 0.0f,
+                    "Disabling artAirAndFluidDamping must restore 343 m/s and mute fluid BPF bus");
+
+            // 2. Open-air outdoor floor-only world at maxRange=10000 must NOT collapse meanFreePath due to sky-miss decay!
+            float[] floorOnly = {-500f, -1f, -500f, 500f, 0f, 500f};
+            byte[] stoneMat = {(byte) AcousticCategory.STONE.ordinal()};
+            try (AcousticScene sOutdoor = new AcousticScene(0, 0, 0, floorOnly, stoneMat, 1)) {
+                EnvironmentMetrics m10k = EmbreeAcousticRayTracer.traceEnvironment(
+                        sOutdoor, 0.0, 2.0, 0.0, 7, 4, 10000.0f, false, AcousticCategory.AIR);
+                assertTrue(m10k.meanFreePathBlocks() > 22.0f,
+                        "Open outdoor scene at artMaxRange=10000 must keep high open-air meanFreePath > 22m (got "
+                                + m10k.meanFreePathBlocks() + "m)");
+            }
+
+            // 3. Strict maxRange budget invariant: 20m room traced with maxRange=16m and maxBounces=16 must NOT extend rays past 16m!
+            RoomMesh room20m = buildBoxRoomMesh(-10, 0, -10, 10, 20, 10, (byte) AcousticCategory.METAL.ordinal());
+            try (AcousticScene s20 = new AcousticScene(0, 0, 0, room20m.bounds, room20m.mats, room20m.count)) {
+                EnvironmentMetrics mLimited = EmbreeAcousticRayTracer.traceEnvironment(
+                        s20, 0.0, 10.0, 0.0, 7, 16, 16.0f, false, AcousticCategory.AIR);
+                assertTrue(mLimited.maxBounceReached() <= 2,
+                        "20m room with maxRange=16m must terminate rays once cumulative path >= 16m (got bounces="
+                                + mLimited.maxBounceReached() + ")");
+            }
+        } finally {
+            art.setListenerFluidState(AcousticCategory.AIR);
+            cfg.embreeArtEnabled = prevArt;
+            cfg.artAirAndFluidDamping = prevFluid;
+            eng.shutdown();
+        }
+    }
+
+    private static void testMklPartitionedConvolverAndConcurrentReloadStress() {
+        // 1. Streaming Intel oneMKL DFTI Partitioned Overlap-Add Convolver parity + RIR Spectral Summary
+        float[] ir = MklAcousticDsp.synthesizeRoomImpulseResponse(
+                new float[]{0.002f, 0.007f, 0.015f, 0.025f},
+                new float[]{0.9f, 0.6f, 0.4f, 0.25f},
+                new float[]{0.8f, 0.5f, 0.3f, 0.15f},
+                new float[]{0.6f, 0.3f, 0.15f, 0.05f},
+                4, 0.85f, 0.40f, 8000, 160);
+        MklAcousticDsp.RirSpectralSummary spec = MklAcousticDsp.analyzeRirSpectrum(ir, 8000);
+        assertTrue(spec.nativeMklUsed() && !Float.isNaN(spec.clarityC80Db()) && spec.modalPeakFreqHz() >= 140.0f,
+                "Live RIR spectral analyzer must execute natively via Intel oneMKL DFTI");
+
+        float[] sig = new float[256];
+        for (int i = 0; i < sig.length; i++) {
+            sig[i] = (float) (Math.sin(0.21 * i) * 0.5 + Math.cos(0.53 * i) * 0.35);
+        }
+        float[] refConv = MklAcousticDsp.convolve(sig, ir);
+        float[] streamOut = new float[refConv.length + 64];
+        try (MklAcousticDsp.MklPartitionedConvolver conv = new MklAcousticDsp.MklPartitionedConvolver(64)) {
+            assertTrue(conv.isNativeMkl(), "MklPartitionedConvolver must use native Intel oneMKL DFTI");
+            conv.loadImpulseResponse(ir);
+            float[] zeros = new float[64];
+            for (int off = 0; off < refConv.length; off += 64) {
+                if (off < sig.length) {
+                    conv.processBlock(sig, off, Math.min(64, sig.length - off), streamOut, off);
+                } else {
+                    conv.processBlock(zeros, 0, 64, streamOut, off);
+                }
+            }
+        }
+        float maxDiff = 0.0f;
+        for (int i = 0; i < refConv.length; i++) {
+            maxDiff = Math.max(maxDiff, Math.abs(streamOut[i] - refConv[i]));
+        }
+        assertTrue(maxDiff < 1e-4f,
+                "MklPartitionedConvolver streaming block output must match full linear convolution within 1e-4 (maxDiff=" + maxDiff + ")");
+
+        // 2. Concurrent Topology Reload (5.1 <-> Stereo <-> 7.1) vs Voice Thread Stress (proves zero AB-BA deadlock & zero onProcess channel race!)
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        MiniaudioSoundBuffer tone = createMonoSineBuffer(48000, 4800, 440.0);
+        java.util.concurrent.atomic.AtomicBoolean stopFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicReference<Throwable> workerErr = new java.util.concurrent.atomic.AtomicReference<>();
+
+        Thread voiceHammer = new Thread(() -> {
+            try {
+                while (!stopFlag.get()) {
+                    MiniaudioVoice v = eng.acquireVoice(false);
+                    if (v != null) {
+                        v.setCategoryBus(MiniaudioAudioEngine.CategoryBus.HOSTILE);
+                        v.setPosition(2f, 0f, -2f);
+                        v.setDirectionalCone(0f, 0f, 1f, 80f, 180f, 0.5f);
+                        v.attachStaticBuffer(tone);
+                        v.play();
+                        v.setVolume(0.75f);
+                        eng.tick();
+                        eng.releaseVoice(v);
+                    }
+                    Thread.yield();
+                }
+            } catch (Throwable t) {
+                workerErr.compareAndSet(null, t);
+            }
+        }, "AudioDeadlockStressWorker");
+
+        try {
+            assertTrue(eng.initializeOffline(6, 48000), "Initial 5.1 mixer ready");
+            voiceHammer.start();
+            int[] layouts = {2, 6, 8, 2, 4, 6, 2};
+            for (int ch : layouts) {
+                assertTrue(eng.initializeOffline(ch, 48000), "Hot topology reload to " + ch + "ch succeeded");
+                renderAndMeasureChannelEnergies(eng, ch, 256);
+            }
+            stopFlag.set(true);
+            voiceHammer.join(5000L);
+            assertTrue(!voiceHammer.isAlive(), "Concurrent voice/reload stress thread must exit cleanly without deadlock!");
+            assertTrue(workerErr.get() == null,
+                    "Concurrent voice/reload stress must produce zero exceptions: " + workerErr.get());
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted during concurrent reload stress", ie);
+        } finally {
+            stopFlag.set(true);
+            eng.shutdown();
+            tone.release();
+        }
+    }
+
     // -------------------------------------------------------------------------
     // HELPERS
     // -------------------------------------------------------------------------
@@ -1271,7 +1606,7 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
     private static float[] renderAndMeasureChannelEnergies(MiniaudioAudioEngine eng, int ch, int totalFrames) {
         float[] energies = new float[ch];
         int chunk = Math.min(2048, totalFrames);
-        try (Arena a = Arena.ofConfined()) {
+        try (Arena a = TbbArena.ofConfined()) {
             MemorySegment buf = a.allocate((long) chunk * ch * 4L, 16L);
             int remaining = totalFrames;
             while (remaining > 0) {

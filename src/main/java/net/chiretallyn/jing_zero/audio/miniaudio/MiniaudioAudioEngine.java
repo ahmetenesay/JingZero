@@ -68,6 +68,7 @@ public final class MiniaudioAudioEngine {
     private final AtomicLong limiterEngagedSamples = new AtomicLong(0L);
 
     private Arena engineArena;
+    private Arena exclusiveArena;
     private final Map<CategoryBus, MemorySegment> categoryGroups = new EnumMap<>(CategoryBus.class);
     private MemorySegment customContextSeg = MemorySegment.NULL;
     private MemorySegment engineSeg = MemorySegment.NULL;
@@ -117,6 +118,10 @@ public final class MiniaudioAudioEngine {
         ma_engine_config.sampleRate(cfg, targetSr);
         ma_engine_config.monoExpansionMode(cfg, monoExpansionMode);
         ma_engine_config.noDevice(cfg, noDevice ? 1 : 0);
+        // Defer audio thread start until channels/sampleRate/busRack/groups are 100% initialized (prevents onProcess race!)
+        if (!noDevice) {
+            ma_engine_config.noAutoStart(cfg, 1);
+        }
         if (!noDevice && periodFrames > 0) {
             ma_engine_config.periodSizeInFrames(cfg, periodFrames);
         }
@@ -147,10 +152,10 @@ public final class MiniaudioAudioEngine {
 
     /**
      * Attempts WASAPI Exclusive Mode via explicit {@code ma_context} + {@code ma_device} + {@code ma_engine}.
-     * Returns {@code true} only if exclusive mode opens and starts cleanly; otherwise cleans up so caller falls back.
+     * Allocates context/device/callback in an isolated {@code TbbArena} so failed attempts leak zero memory,
+     * and defers {@code ma_device_start} until {@code channels}, {@code busRack}, and listener state are ready.
      */
     private boolean tryInitExclusiveWasapi(
-            Arena arena,
             MemorySegment pEngine,
             @Nullable String deviceName,
             int targetCh,
@@ -159,16 +164,18 @@ public final class MiniaudioAudioEngine {
             int periodFrames,
             @Nullable MiniaudioResourceManager rm,
             MemorySegment onProcessStub) {
-        MemorySegment ctx = arena.allocate(ma_context.layout());
-        MemorySegment ctxCfg = Miniaudio.ma_context_config_init(arena);
+        Arena exArena = TbbArena.ofShared();
+        MemorySegment ctx = exArena.allocate(ma_context.layout());
+        MemorySegment ctxCfg = Miniaudio.ma_context_config_init(exArena);
         if (Miniaudio.ma_context_init(MemorySegment.NULL, 0, ctxCfg, ctx) != Miniaudio.MA_SUCCESS()) {
+            exArena.close();
             return false;
         }
 
-        MemorySegment dev = arena.allocate(ma_device.layout());
+        MemorySegment dev = exArena.allocate(ma_device.layout());
         boolean devInited = false;
         try {
-            MemorySegment dCfg = Miniaudio.ma_device_config_init(arena, Miniaudio.ma_device_type_playback());
+            MemorySegment dCfg = Miniaudio.ma_device_config_init(exArena, Miniaudio.ma_device_type_playback());
             ma_device_config.sampleRate(dCfg, targetSr);
             ma_device_config.performanceProfile(dCfg, Miniaudio.ma_performance_profile_low_latency());
             if (periodFrames > 0) {
@@ -180,7 +187,7 @@ public final class MiniaudioAudioEngine {
             ma_device_config.playback.channels(pb, targetCh);
             ma_device_config.playback.shareMode(pb, Miniaudio.ma_share_mode_exclusive());
             if (deviceName != null && !deviceName.isBlank()) {
-                MemorySegment devId = MiniaudioDeviceManager.allocateDeviceIdFor(deviceName, arena);
+                MemorySegment devId = MiniaudioDeviceManager.allocateDeviceIdFor(deviceName, exArena);
                 if (!devId.equals(MemorySegment.NULL)) {
                     ma_device_config.playback.pDeviceID(pb, devId);
                 }
@@ -194,20 +201,22 @@ public final class MiniaudioAudioEngine {
                 if (!pOut.equals(MemorySegment.NULL) && frameCount > 0) {
                     Miniaudio.ma_engine_read_pcm_frames(pEngine, pOut, Integer.toUnsignedLong(frameCount), MemorySegment.NULL);
                 }
-            }, arena);
+            }, exArena);
             ma_device_config.dataCallback(dCfg, dataStub);
 
             if (Miniaudio.ma_device_init(ctx, dCfg, dev) != Miniaudio.MA_SUCCESS()) {
                 Miniaudio.ma_context_uninit(ctx);
+                exArena.close();
                 return false;
             }
             devInited = true;
 
-            MemorySegment eCfg = Miniaudio.ma_engine_config_init(arena);
+            MemorySegment eCfg = Miniaudio.ma_engine_config_init(exArena);
             ma_engine_config.pContext(eCfg, ctx);
             ma_engine_config.pDevice(eCfg, dev);
             ma_engine_config.listenerCount(eCfg, 1);
             ma_engine_config.monoExpansionMode(eCfg, monoExpansionMode);
+            ma_engine_config.gainSmoothTimeInFrames(eCfg, 64);
             ma_engine_config.noAutoStart(eCfg, 1);
             if (rm != null && rm.isReady()) {
                 ma_engine_config.pResourceManager(eCfg, rm.getSegment());
@@ -219,16 +228,11 @@ public final class MiniaudioAudioEngine {
             if (Miniaudio.ma_engine_init(eCfg, pEngine) != Miniaudio.MA_SUCCESS()) {
                 Miniaudio.ma_device_uninit(dev);
                 Miniaudio.ma_context_uninit(ctx);
+                exArena.close();
                 return false;
             }
 
-            if (Miniaudio.ma_device_start(dev) != Miniaudio.MA_SUCCESS()) {
-                Miniaudio.ma_engine_uninit(pEngine);
-                Miniaudio.ma_device_uninit(dev);
-                Miniaudio.ma_context_uninit(ctx);
-                return false;
-            }
-
+            this.exclusiveArena = exArena;
             this.customContextSeg = ctx;
             this.customDeviceSeg = dev;
             return true;
@@ -242,6 +246,10 @@ public final class MiniaudioAudioEngine {
             }
             try {
                 Miniaudio.ma_context_uninit(ctx);
+            } catch (Throwable ignored) {
+            }
+            try {
+                exArena.close();
             } catch (Throwable ignored) {
             }
             return false;
@@ -386,7 +394,7 @@ public final class MiniaudioAudioEngine {
             } else {
                 // Attempt 0 (Optional): WASAPI Exclusive Low-Latency Mode when explicitly requested
                 if (cfg.maWasapiExclusive) {
-                    if (tryInitExclusiveWasapi(a, pEng, cleanReq, targetCh, targetSr, monoExp, periodFrames, rm, onProcessStub)) {
+                    if (tryInitExclusiveWasapi(pEng, cleanReq, targetCh, targetSr, monoExp, periodFrames, rm, onProcessStub)) {
                         ok = true;
                         usedExclusive = true;
                     }
@@ -452,10 +460,7 @@ public final class MiniaudioAudioEngine {
             this.activeDeviceName = resolvedName;
             this.initialDefaultDeviceName = defaultDev;
 
-            // Initialize native ma_sound_group category bus hierarchy
-            initCategorySoundGroupsLocked(a, pEng);
-
-            // Build full multichannel DSP bus rack
+            // Build full multichannel DSP bus rack FIRST so MASTER ma_sound_group attaches directly into dryOutputTarget
             try {
                 this.busRack = new MiniaudioAcousticBusRack(this.nodeGraphSeg, this.endpointSeg, this.channels, this.sampleRate);
             } catch (Throwable t) {
@@ -463,10 +468,36 @@ public final class MiniaudioAudioEngine {
                 this.busRack = null;
             }
 
+            // Initialize live native ma_sound_group category bus hierarchy (MASTER -> dryOutputTarget, 9 sub-buses -> MASTER)
+            initCategorySoundGroupsLocked(a, pEng);
+
             Miniaudio.ma_engine_set_volume(pEng, masterVolume);
             applyListenerNativeLocked();
             applyListenerConeNativeLocked(cfg);
             applySpeedOfSoundLocked(343.0f);
+
+            // Start WASAPI playback thread ONLY AFTER channels, busRack, categoryGroups, and listener state are initialized!
+            if (usedExclusive) {
+                if (Miniaudio.ma_device_start(this.customDeviceSeg) != Miniaudio.MA_SUCCESS()) {
+                    LOGGER.warn("[MiniaudioAudioEngine] WASAPI Exclusive device start failed; retrying Shared mode");
+                    shutdownLocked();
+                    boolean prevEx = cfg.maWasapiExclusive;
+                    cfg.maWasapiExclusive = false;
+                    try {
+                        return initializeInternal(requestedDeviceName, false);
+                    } finally {
+                        cfg.maWasapiExclusive = prevEx;
+                    }
+                }
+            } else if (!usedOffline) {
+                int startRc = Miniaudio.ma_engine_start(pEng);
+                if (startRc != Miniaudio.MA_SUCCESS()) {
+                    LOGGER.warn("[MiniaudioAudioEngine] ma_engine_start returned {}, falling back to Offline null mixer", startRc);
+                    shutdownLocked();
+                    return initializeInternal(null, true);
+                }
+            }
+
             this.initialized = true;
             this.lastTickNanos = System.nanoTime();
             cfg.consumeTopologyDirty();
@@ -485,13 +516,19 @@ public final class MiniaudioAudioEngine {
     private void initCategorySoundGroupsLocked(Arena a, MemorySegment pEng) {
         categoryGroups.clear();
         try {
+            // NO_SPATIALIZATION keeps category groups as pure unity multichannel submix buses without double-panning!
+            int groupFlags = Miniaudio.MA_SOUND_FLAG_NO_SPATIALIZATION();
+            MemorySegment dryTarget = (this.busRack != null) ? this.busRack.getDryOutputTarget() : this.endpointSeg;
             MemorySegment masterGroup = a.allocate(ma_sound_group.layout());
-            if (Miniaudio.ma_sound_group_init(pEng, 0, MemorySegment.NULL, masterGroup) == Miniaudio.MA_SUCCESS()) {
+            if (Miniaudio.ma_sound_group_init(pEng, groupFlags, MemorySegment.NULL, masterGroup) == Miniaudio.MA_SUCCESS()) {
+                if (dryTarget != null && !dryTarget.equals(MemorySegment.NULL)) {
+                    Miniaudio.ma_node_attach_output_bus(masterGroup, 0, dryTarget, 0);
+                }
                 categoryGroups.put(CategoryBus.MASTER, masterGroup);
                 for (CategoryBus bus : CategoryBus.values()) {
                     if (bus == CategoryBus.MASTER) continue;
                     MemorySegment sub = a.allocate(ma_sound_group.layout());
-                    if (Miniaudio.ma_sound_group_init(pEng, 0, masterGroup, sub) == Miniaudio.MA_SUCCESS()) {
+                    if (Miniaudio.ma_sound_group_init(pEng, groupFlags, masterGroup, sub) == Miniaudio.MA_SUCCESS()) {
                         categoryGroups.put(bus, sub);
                     }
                 }
@@ -499,6 +536,23 @@ public final class MiniaudioAudioEngine {
         } catch (Throwable t) {
             LOGGER.debug("[MiniaudioAudioEngine] ma_sound_group hierarchy init skipped: {}", t.getMessage());
         }
+    }
+
+    /**
+     * Resolves the live dry-mix node target for a voice's {@link CategoryBus}, routing through
+     * the native {@code ma_sound_group} submix bus -> {@code MASTER} group -> {@code busRack.dryOutputTarget}.
+     */
+    public MemorySegment getDryTargetForCategory(@Nullable CategoryBus bus) {
+        CategoryBus key = (bus != null) ? bus : CategoryBus.MASTER;
+        MemorySegment seg = categoryGroups.get(key);
+        if (seg != null && !seg.equals(MemorySegment.NULL)) {
+            return seg;
+        }
+        MemorySegment master = categoryGroups.get(CategoryBus.MASTER);
+        if (master != null && !master.equals(MemorySegment.NULL)) {
+            return master;
+        }
+        return (busRack != null) ? busRack.getDryOutputTarget() : endpointSeg;
     }
 
     public MemorySegment getCategoryGroupPtr(@Nullable CategoryBus bus) {
@@ -830,7 +884,9 @@ public final class MiniaudioAudioEngine {
                     Miniaudio.ma_engine_listener_set_velocity(engineSeg, 0, 0f, 0f, 0f);
                 }
 
-                AcousticCategory fluid = EmbreeAcousticEngine.getInstance().getListenerFluid();
+                AcousticCategory fluid = cfg.artAirAndFluidDamping
+                        ? EmbreeAcousticEngine.getInstance().getListenerFluid()
+                        : AcousticCategory.AIR;
                 float targetSos = (fluid == AcousticCategory.LIQUID_LAVA) ? 2200.0f
                         : ((fluid == AcousticCategory.LIQUID_WATER) ? 1482.0f : 343.0f);
                 applySpeedOfSoundLocked(targetSos);
@@ -851,6 +907,8 @@ public final class MiniaudioAudioEngine {
                                 cfg.maEqLowGainDb,
                                 cfg.maEqMidGainDb,
                                 cfg.maEqHighGainDb,
+                                env.materialEqLowDb(),
+                                env.materialEqMidDb(),
                                 env.materialPeakFreqHz(),
                                 env.materialPeakGainDb(),
                                 env.materialEqHighDb(),
@@ -873,6 +931,8 @@ public final class MiniaudioAudioEngine {
                                 cfg.maEqLowGainDb,
                                 cfg.maEqMidGainDb,
                                 cfg.maEqHighGainDb,
+                                0.0f,
+                                0.0f,
                                 1200.0f,
                                 0.0f,
                                 0.0f,
@@ -888,6 +948,8 @@ public final class MiniaudioAudioEngine {
                                 cfg.maEqLowGainDb,
                                 cfg.maEqMidGainDb,
                                 cfg.maEqHighGainDb,
+                                0.0f,
+                                0.0f,
                                 1200.0f,
                                 0.0f,
                                 0.0f,
@@ -994,15 +1056,40 @@ public final class MiniaudioAudioEngine {
             } catch (Throwable ignored) {
             }
         }
+        // Reset channels strictly after playback threads stop so no stale channel count survives across reloads
+        this.channels = 0;
+
         for (MiniaudioVoice v : activeVoices) {
             try {
-                v.destroy();
+                v.destroyUnderEngineWriteLock();
             } catch (Throwable ignored) {
             }
         }
         activeVoices.clear();
         staticVoiceCount.set(0);
         streamingVoiceCount.set(0);
+
+        // Uninit child ma_sound_groups first, then MASTER, then busRack (clean reverse-topological teardown)
+        for (Map.Entry<CategoryBus, MemorySegment> e : categoryGroups.entrySet()) {
+            if (e.getKey() == CategoryBus.MASTER) continue;
+            MemorySegment grp = e.getValue();
+            if (grp != null && !grp.equals(MemorySegment.NULL)) {
+                try {
+                    Miniaudio.ma_node_detach_all_output_buses(grp);
+                    Miniaudio.ma_sound_group_uninit(grp);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        MemorySegment masterGrp = categoryGroups.get(CategoryBus.MASTER);
+        if (masterGrp != null && !masterGrp.equals(MemorySegment.NULL)) {
+            try {
+                Miniaudio.ma_node_detach_all_output_buses(masterGrp);
+                Miniaudio.ma_sound_group_uninit(masterGrp);
+            } catch (Throwable ignored) {
+            }
+        }
+        categoryGroups.clear();
 
         if (busRack != null) {
             try {
@@ -1011,15 +1098,6 @@ public final class MiniaudioAudioEngine {
             }
             busRack = null;
         }
-        for (MemorySegment grp : categoryGroups.values()) {
-            if (grp != null && !grp.equals(MemorySegment.NULL)) {
-                try {
-                    Miniaudio.ma_sound_group_uninit(grp);
-                } catch (Throwable ignored) {
-                }
-            }
-        }
-        categoryGroups.clear();
 
         if (!engineSeg.equals(MemorySegment.NULL)) {
             try {
@@ -1041,6 +1119,13 @@ public final class MiniaudioAudioEngine {
             } catch (Throwable ignored) {
             }
             customContextSeg = MemorySegment.NULL;
+        }
+        if (exclusiveArena != null) {
+            try {
+                exclusiveArena.close();
+            } catch (Throwable ignored) {
+            }
+            exclusiveArena = null;
         }
         if (resourceManager != null) {
             try {

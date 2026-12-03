@@ -14,6 +14,8 @@ public interface MiniaudioChannelAccessor {
 
     void jingZero$setBypassAcousticDsp(boolean bypass);
 
+    void jingZero$setCategoryBus(MiniaudioAudioEngine.CategoryBus bus);
+
     void jingZero$setDirectionalCone(
             float dirX, float dirY, float dirZ,
             float innerAngleDeg, float outerAngleDeg, float outerGain);
