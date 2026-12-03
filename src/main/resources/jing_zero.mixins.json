@@ -98,7 +98,9 @@
       "SoundBufferMixin",
       "OpenAlUtilMixin",
       "SoundEngineMixin",
-      "SoundOptionsScreenMixin"
+      "SoundOptionsScreenMixin",
+      "MouseHandlerMixin",
+      "KeyboardHandlerMixin"
     ],
     "injectors": {
         "defaultRequire": 1

@@ -203,7 +203,30 @@ public class JingZero {
                 // 3. Render our custom futuristic dual-pane HUD with the captured game telemetry
                 int width = event.getWindow().getGuiScaledWidth();
                 int height = event.getWindow().getGuiScaledHeight();
+                net.chiretallyn.jing_zero.ui.JZTelemetryController.markOverlayRenderedThisFrame();
                 F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, gameInfo, systemInfo);
+            }
+        }
+
+        @SubscribeEvent
+        public static void onRenderGuiOverlayPost(net.minecraftforge.client.event.RenderGuiOverlayEvent.Post event) {
+            if (!"minecraft:debug_text".equals(event.getOverlay().id().toString())
+                    && !"minecraft:hotbar".equals(event.getOverlay().id().toString())) {
+                return;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.getWindow() == null) return;
+            if ("minecraft:hotbar".equals(event.getOverlay().id().toString())) {
+                net.chiretallyn.jing_zero.ui.JZTelemetryController.beginRenderTick();
+                net.chiretallyn.jing_zero.ui.JZTelemetryController.tick(mc.options.renderDebug);
+                if (!mc.options.renderDebug
+                        && net.chiretallyn.jing_zero.ui.JZTelemetryController.shouldRenderOverlay()
+                        && !net.chiretallyn.jing_zero.ui.JZTelemetryController.wasOverlayRenderedThisFrame()) {
+                    net.chiretallyn.jing_zero.ui.JZTelemetryController.markOverlayRenderedThisFrame();
+                    int width = event.getWindow().getGuiScaledWidth();
+                    int height = event.getWindow().getGuiScaledHeight();
+                    F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, null, null);
+                }
             }
         }
     }

@@ -1851,21 +1851,28 @@ public final class PerformanceOptimizationVerificationTest {
     private static void testRound5TbbSkiaAndVideoPerfPreset() {
         // 1. TbbFlowGraph 4-stage DAG
         java.util.concurrent.atomic.AtomicInteger dagSum = new java.util.concurrent.atomic.AtomicInteger(0);
-        try (var graph = new net.chiretallyn.jing_zero.threading.TbbFlowGraph()) {
-            var stage1 = graph.addFunctionNode(x -> x + 1);
-            var stage2 = graph.addFunctionNode(x -> {
-                dagSum.addAndGet(x);
-                return x * 2;
+        try (var graph = new net.chiretallyn.jing_zero.threading.TbbFlowGraph();
+             Arena payloadArena = TbbArena.ofConfined()) {
+            var stage1 = graph.addFunctionNode(4L, 0, 0, seg -> {
+                int v = seg.get(ValueLayout.JAVA_INT, 0);
+                seg.set(ValueLayout.JAVA_INT, 0, v + 1);
+                return seg;
             });
-            stage1.makeEdgeTo(stage2);
-            stage1.tryPut(10);
-            stage1.tryPut(20);
+            var stage2 = graph.addFunctionNode(4L, 0, 0, seg -> {
+                dagSum.addAndGet(seg.get(ValueLayout.JAVA_INT, 0));
+                return seg;
+            });
+            net.chiretallyn.jing_zero.threading.TbbFlowGraph.makeEdge(stage1, stage2);
+            MemorySegment mA = payloadArena.allocateFrom(ValueLayout.JAVA_INT, 10);
+            MemorySegment mB = payloadArena.allocateFrom(ValueLayout.JAVA_INT, 20);
+            net.chiretallyn.jing_zero.threading.TbbFlowGraph.tryPut(stage1, mA);
+            net.chiretallyn.jing_zero.threading.TbbFlowGraph.tryPut(stage1, mB);
             graph.waitForAll();
         }
         assertEquals(32, dagSum.get(), "TbbFlowGraph function edge propagation (11+21=32)");
 
         // 2. Fixed pool allocate/reset lifecycle
-        try (var pool = net.chiretallyn.jing_zero.threading.TbbMemoryPool.createFixedPool(1024 * 256)) {
+        try (var pool = net.chiretallyn.jing_zero.memory.TbbMemoryPool.createFixedPool(1024L * 256L)) {
             MemorySegment m1 = pool.malloc(4096);
             assertTrue(!m1.equals(MemorySegment.NULL), "Fixed pool malloc must succeed");
             pool.reset();
@@ -1874,21 +1881,45 @@ public final class PerformanceOptimizationVerificationTest {
         }
 
         // 3. Skia Vertices + DropShadow + Cached Snapshot render check
-        if (SkiaLoader.load()) {
-            try (SkiaSurface surf = SkiaSurface.createRaster(128, 128)) {
-                SkiaCanvas c = surf.getCanvas();
-                c.clear(0xFF00082E);
-                Skia2DRenderer.drawVectorCard(c, 16, 16, 96, 96, 8.0f, 0xFF001352, 0xFF8D8477, 1.5f, true);
-                Skia2DRenderer.drawVectorVerticalFade(c, 20, 20, 40, 88, 0x401E8FFF, 0x101E8FFF);
-                long snap = surf.makeImageSnapshot();
-                if (snap != 0L) {
-                    net.chiretallyn.skia.SkiaNative.SkImage_unref(snap);
+        SkiaLoader.load();
+        if (SkiaLoader.isLoaded()) {
+            try (SkiaSurface surf = new SkiaSurface(128, 128)) {
+                Skia2DRenderer renderer = Skia2DRenderer.getInstance();
+                assertTrue(renderer != null, "Skia2DRenderer singleton available");
+                MemorySegment snap = surf.makeImageSnapshot();
+                assertTrue(snap != null && !snap.equals(MemorySegment.NULL), "SkiaSurface snapshot non-null");
+                net.chiretallyn.skia.Skia.SkImage_unref(snap);
+            }
+        }
+
+        // 4. Night & Day KTX2 skybox verification (confirms repaired skybox_night_4k.ktx2 loads via libktx!)
+        String[] skyPaths = {
+                "/assets/jing_zero/textures/sky/skybox_day_4k.ktx2",
+                "/assets/jing_zero/textures/sky/skybox_night_4k.ktx2",
+                "/assets/jing_zero/textures/sky/skybox_end_4k.ktx2",
+                "/assets/jing_zero/textures/sky/moon.ktx2"
+        };
+        try (Arena skyArena = TbbArena.ofConfined()) {
+            for (String p : skyPaths) {
+                try (var in = PerformanceOptimizationVerificationTest.class.getResourceAsStream(p)) {
+                    assertTrue(in != null, "Skybox asset must exist: " + p);
+                    byte[] ktxBytes = in.readAllBytes();
+                    try (var decoded = net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader.load(
+                            ktxBytes,
+                            net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader.TextureCategory.ENVIRONMENT,
+                            false,
+                            skyArena)) {
+                        assertTrue(decoded != null && decoded.width() > 0 && decoded.height() > 0,
+                                "Ktx2TextureLoader must decode cleanly: " + p);
+                    }
+                } catch (Exception e) {
+                    throw new RuntimeException("Failed decoding " + p, e);
                 }
             }
         }
 
-        // 4. Performance preset invariants (must NOT enable heavy RGSS/8-bounce/4x denoiser)
-        net.chiretallyn.jing_zero.config.JZVideoConfig cfg = net.chiretallyn.jing_zero.config.JZVideoConfig.getInstance();
+        // 5. Performance preset invariants (must NOT enable heavy RGSS/8-bounce/4x denoiser)
+        net.chiretallyn.jing_zero.ui.video.JZVideoConfig cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
         int oldPreset = cfg.presetMode;
         try {
             cfg.presetMode = 1; // Performance

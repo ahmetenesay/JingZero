@@ -74,6 +74,9 @@ public class F3Overlay {
         int physH = window.getHeight();
         if (physW <= 0 || physH <= 0) return;
 
+        JZTelemetryController.tick(mc.options.renderDebug);
+        if (!JZTelemetryController.shouldRenderOverlay()) return;
+
         try {
             VulkanContext vkCtx = VulkanContext.getInstance();
             if (!vkCtx.isInitialized() && window.getWindow() != 0L) {

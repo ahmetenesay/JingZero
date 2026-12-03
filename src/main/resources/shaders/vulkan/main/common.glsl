@@ -455,14 +455,14 @@ vec3 samplePanoramaLod(sampler2D pano, vec2 uv, float lod) {
     return textureLod(pano, vec2(u, v), lod).rgb;
 }
 
-vec3 sampleSeamlessEndPanorama(vec2 uv, float lod) {
+vec3 sampleSeamlessPanorama(sampler2D pano, vec2 uv, float lod) {
     float u = fract(uv.x);
     float d = min(u, 1.0 - u);
-    vec3 primary = samplePanoramaLod(skyboxEndSampler, vec2(u, uv.y), lod);
+    vec3 primary = samplePanoramaLod(pano, vec2(u, uv.y), lod);
     if (d >= 0.035) {
         return primary;
     }
-    vec3 opposite = samplePanoramaLod(skyboxEndSampler, vec2(1.0 - u, uv.y), lod);
+    vec3 opposite = samplePanoramaLod(pano, vec2(1.0 - u, uv.y), lod);
     float w = 0.5 * (1.0 - smoothstep(0.0, 0.035, d));
     return mix(primary, opposite, w);
 }
@@ -473,7 +473,7 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     vec2 skyUV = dirToEquirectangularUV(dir);
     if (isEndDimension()) {
         outTwilight = 0.0;
-        return sampleSeamlessEndPanorama(skyUV, skyLod) * 0.90;
+        return sampleSeamlessPanorama(skyboxEndSampler, skyUV, skyLod) * 0.90;
     }
     float rawDay    = smoothstep(-0.22, 0.26, sunDir.y);
     float dayFactor = rawDay * rawDay * (3.0 - 2.0 * rawDay);
@@ -482,10 +482,10 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
     if (dayFactor >= 0.998) {
         panoramicSky = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod) * 0.58;
     } else if (dayFactor <= 0.002) {
-        panoramicSky = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod) * 0.90;
+        panoramicSky = sampleSeamlessPanorama(skyboxNightSampler, skyUV, skyLod) * 0.90;
     } else {
         vec3 dayColor   = samplePanoramaLod(skyboxDaySampler, skyUV, skyLod);
-        vec3 nightColor = samplePanoramaLod(skyboxNightSampler, skyUV, skyLod);
+        vec3 nightColor = sampleSeamlessPanorama(skyboxNightSampler, skyUV, skyLod);
         panoramicSky    = mix(nightColor * 0.90, dayColor * 0.58, dayFactor);
     }
 
@@ -1452,7 +1452,7 @@ vec3 evaluateEndBlackHole(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec
 
         float warpBlend = 1.0 - smoothstep(lensMaxAng * 0.52, lensMaxAng * 0.94, theta);
         vec3 lensedDir = normalize(mix(rayDir, dir, warpBlend));
-        bgColor = sampleSeamlessEndPanorama(dirToEquirectangularUV(lensedDir), skyLod) * 0.90;
+        bgColor = sampleSeamlessPanorama(skyboxEndSampler, dirToEquirectangularUV(lensedDir), skyLod) * 0.90;
         if (isEndPulsarEnabled()) {
             bgColor = evaluateEndPulsar(lensedDir, bgColor, skyLod, timeSec);
         }

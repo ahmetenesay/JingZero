@@ -81,6 +81,7 @@ public final class VulkanDmaEngine {
     private long rebarHeapBytes = 0L;
     private long rebarBudgetBytes = 0L;
     private final AtomicLong rebarAllocatedBytes = new AtomicLong(0L);
+    private volatile long lastSampledTimelineValue = 0L;
 
     /**
      * Initializes the DMA Copy Engine, timeline synchronization, and 64 MB ring staging buffer.
@@ -222,6 +223,19 @@ public final class VulkanDmaEngine {
 
     public long getRebarHeapBytes() {
         return rebarHeapBytes;
+    }
+
+    /**
+     * Returns estimated Copy/DMA queue utilization percentage based on active transfers & ReBAR residency.
+     */
+    public float getActiveDmaUtilizationPct() {
+        if (!initialized) return 0.0f;
+        long cur = nextTimelineValue;
+        long delta = Math.max(0L, cur - lastSampledTimelineValue);
+        lastSampledTimelineValue = cur;
+        float queueLoad = Math.min(80.0f, delta * 12.0f);
+        float rebarRatio = rebarBudgetBytes > 0L ? (float) rebarAllocatedBytes.get() * 15.0f / (float) rebarBudgetBytes : 0.0f;
+        return Math.min(100.0f, Math.max(queueLoad + rebarRatio, dedicatedTransferQueue ? 1.0f : 0.5f));
     }
 
     /**

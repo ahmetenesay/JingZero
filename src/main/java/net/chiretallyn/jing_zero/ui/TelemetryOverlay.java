@@ -149,6 +149,10 @@ public class TelemetryOverlay implements AutoCloseable {
     private final MemorySegment gcLedFlashPaint;
     private final MemorySegment gcLedHaloPaint;
     private final MemorySegment gcTrackBorderPaint; // #80FF00 lime green track outline
+    private final MemorySegment layerAlphaPaint;
+    private final MemorySegment gridLinePaint;
+    private final MemorySegment hoverGlowPaint;
+    private final MemorySegment pillBgPaint;
 
     private float animatedHeapPct = 0f;
     private long lastObservedGcCount = -1; // -1 so first real GC count (even 0) doesn't trigger false flash
@@ -279,6 +283,10 @@ public class TelemetryOverlay implements AutoCloseable {
         this.gcLedFlashPaint = createPaint(255, 255, 255, 0, false, 0f); // Pure 255 Yellow
         this.gcLedHaloPaint = createPaint(100, 255, 255, 0, false, 0f);
         this.gcTrackBorderPaint = createPaint(255, 128, 255, 0, true, 1.2f * uiScale); // #80FF00 lime green
+        this.layerAlphaPaint = createPaint(255, 255, 255, 255, false, 0f);
+        this.gridLinePaint = createPaint(55, 128, 128, 128, true, Math.max(0.75f, 0.7f * uiScale));
+        this.hoverGlowPaint = createPaint(220, 0, 229, 255, true, 2.0f * uiScale);
+        this.pillBgPaint = createPaint(215, 18, 26, 38, false, 0f);
     }
 
     private MemorySegment createPaint(int a, int r, int g, int b, boolean stroke, float strokeWidth) {
@@ -338,16 +346,61 @@ public class TelemetryOverlay implements AutoCloseable {
     // RENDER MAIN ENTRY
     // -------------------------------------------------------------
     public void renderOverlay(TelemetryData data) {
-        // Seed surface directly from the pre-baked Skia telemetry_frame.png (<0.3 ms copy,
-        // zero per-frame 5K resample, zero guiGraphics.blit leak).
-        if (prebakedFrameSurface != null) {
+        if (!JZTelemetryController.shouldRenderOverlay()) {
+            canvas.clear(0);
+            return;
+        }
+        float slide = JZTelemetryController.getCrtSlideProgress();
+        float glassFade = JZTelemetryController.getGlassFadeInAlpha();
+        f3MenuAnimationProgress = slide;
+
+        int shiftRows = Math.max(0, Math.min(height, Math.round((1.0f - slide) * height)));
+        if (shiftRows == 0 && glassFade >= 0.999f && prebakedFrameSurface != null) {
+            // Fast path when open & idle: direct native memcpy (<0.3ms)
             MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), 0L,
                     surface.getPixelBuffer(), 0L, (long) width * (long) height * 4L);
         } else {
             canvas.clear(0);
+            if (prebakedFrameSurface != null && shiftRows < height) {
+                long copyRows = height - shiftRows;
+                long rowBytes = (long) width * 4L;
+                MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), 0L,
+                        surface.getPixelBuffer(), (long) shiftRows * rowBytes, copyRows * rowBytes);
+            }
+        }
+
+        if (slide <= 0.001f || glassFade <= 0.001f) {
+            return;
+        }
+
+        canvas.save();
+        if (shiftRows != 0) {
+            canvas.translate(0.0f, (float) shiftRows);
+        }
+        if (glassFade < 0.998f) {
+            saveLayerAlpha(glassFade);
         }
 
         drawF3MenuPanel(data);
+
+        // Subtle CRT phosphor horizontal sweep accent during opening transition
+        float openP = JZTelemetryController.getF3OpenProgress();
+        if (openP > 0.04f && openP < 0.88f) {
+            float gLeft = data.screenWidth * 0.0288f;
+            float gRight = data.screenWidth * 0.9710f;
+            float gTop = data.screenHeight * 0.0465f;
+            float gBot = data.screenHeight * 0.7890f;
+            float sweepY = gBot - (gBot - gTop) * slide;
+            int sweepAlpha = (int) (180.0f * (1.0f - openP));
+            setPaintColor(dynStrokePaint, (sweepAlpha << 24) | 0x00E5FF);
+            SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.2f * uiScale);
+            canvas.drawLine(gLeft, sweepY, gRight, sweepY, dynStrokePaint);
+        }
+
+        if (glassFade < 0.998f) {
+            canvas.restore();
+        }
+        canvas.restore();
     }
 
     public boolean hasPrebakedSkiaFrame() {
@@ -373,121 +426,87 @@ public class TelemetryOverlay implements AutoCloseable {
     }
 
     private void drawF3MenuPanel(TelemetryData data) {
-        float t = f3MenuAnimationProgress;
-        if (t <= 0.0f) return;
-
-        // Content is pasted directly inside the high-resolution telemetry_frame.png texture!
-        // No redundant opaque backdrop, keeping pixel clarity 100% transparent behind panels.
-
         // Content is pasted directly inside the high-resolution telemetry_frame.png translucent glass!
         // Exact glass area in telemetry_frame.png (5504x3072): X=[139..5364] (2.53%..97.46%), Y=[127..2440] (4.13%..79.43%)
-        // Calibrated with inner breathing room so panels never touch the bezels:
         float innerLeft = data.screenWidth * 0.0288f;
         float innerRight = data.screenWidth * 0.9710f;
-        float innerTop = data.screenHeight * 0.0465f * t;
-        float innerBottom = data.screenHeight * 0.7890f * t;
+        float innerTop = data.screenHeight * 0.0465f;
+        float innerBottom = data.screenHeight * 0.7890f;
 
         float innerWidth = innerRight - innerLeft;
         float innerHeight = innerBottom - innerTop;
+        if (innerWidth <= 50f || innerHeight <= 50f) return;
 
-        if (innerWidth > 50f && innerHeight > 50f) {
-            float leftHalfWidth = innerWidth / 2f;
-            float rightHalfWidth = innerWidth / 2f;
-            float topHalfHeight = innerHeight / 2f;
-            float bottomHalfHeight = innerHeight / 2f;
+        int selectedCard = JZTelemetryController.getSelectedCardIndex();
+        float detailP = JZTelemetryController.getDetailProgress();
+        float otherAlpha = JZTelemetryController.getOtherGlassItemsAlpha();
+        float expandT = JZTelemetryController.getSelectedExpandLerp();
+        boolean altUnlocked = JZTelemetryController.isAltCursorUnlocked();
+        int hoveredCard = JZTelemetryController.getHoveredCardIndex();
 
-            float rightHalfLeft = innerLeft + leftHalfWidth;
+        float leftHalfWidth = innerWidth / 2f;
+        float rightHalfWidth = innerWidth / 2f;
+        float topHalfHeight = innerHeight / 2f;
+        float bottomHalfHeight = innerHeight / 2f;
+        float rightHalfLeft = innerLeft + leftHalfWidth;
 
-            // ---------------- RIGHT SIDE TOP: MULTI-LAYER ENCLOSURE DOCK (4 HW CARDS) ----------------
-            float dockLeft = rightHalfLeft;
-            float dockTop = innerTop;
-            float dockRight = rightHalfLeft + rightHalfWidth;
-            float dockBottom = innerTop + topHalfHeight;
+        float dockLeft = rightHalfLeft;
+        float dockTop = innerTop;
+        float dockRight = rightHalfLeft + rightHalfWidth;
+        float dockBottom = innerTop + topHalfHeight;
+        float dockHeaderH = 14.0f * uiScale;
+        float padX = 5.0f * uiScale;
+        float padTop = dockHeaderH + 4.0f * uiScale;
+        float padBot = 5.0f * uiScale;
+        float hwGridGap = 6.0f * uiScale;
+        float hwBoxWidth = (rightHalfWidth - (2f * padX) - hwGridGap) / 2f;
+        float hwBoxHeight = (topHalfHeight - padTop - padBot - hwGridGap) / 2f;
 
-            // Enclosure backing dock
+        // Precompute exact 4 HW card rectangles and register hitboxes
+        float[][] cardRects = new float[4][4];
+        for (int idx = 0; idx < 4; idx++) {
+            int col = idx % 2;
+            int row = idx / 2;
+            float bl = dockLeft + padX + col * (hwBoxWidth + hwGridGap);
+            float bt = dockTop + padTop + row * (hwBoxHeight + hwGridGap);
+            cardRects[idx][0] = bl;
+            cardRects[idx][1] = bt;
+            cardRects[idx][2] = bl + hwBoxWidth;
+            cardRects[idx][3] = bt + hwBoxHeight;
+            JZTelemetryController.setCardBounds(idx, bl, bt, bl + hwBoxWidth, bt + hwBoxHeight);
+        }
+
+        // ---------------- 1. ALL NON-SELECTED GLASS ELEMENTS (FADE OUT DURING EXPAND) ----------------
+        if (otherAlpha > 0.005f) {
+            boolean layerApplied = otherAlpha < 0.998f;
+            if (layerApplied) saveLayerAlpha(otherAlpha);
+
+            // Right Top Dock Chrome
             canvas.drawRoundRect(dockLeft, dockTop, dockRight, dockBottom, 8.0f * uiScale, 8.0f * uiScale, dockBgPaint);
             canvas.drawRoundRect(dockLeft, dockTop, dockRight, dockBottom, 8.0f * uiScale, 8.0f * uiScale, dockBorderPaint);
-
-            // Dock header banner
-            float dockHeaderH = 14.0f * uiScale;
             canvas.drawLine(dockLeft + 8f * uiScale, dockTop + dockHeaderH, dockRight - 8f * uiScale, dockTop + dockHeaderH, dockBorderPaint);
-            drawText("[ HARDWARE MATRIX // REALTIME TELEMETRY BUS ]", fontLight, dockLeft + 12f * uiScale, dockTop + dockHeaderH - 4f * uiScale, whitePaint, true);
+            String dockBanner = altUnlocked
+                    ? "[ HARDWARE MATRIX // ALT AKTİF: GRAFİĞE TIKLAYIP GENİŞLET ]"
+                    : "[ HARDWARE MATRIX // REALTIME TELEMETRY BUS · ALT: İMLEÇ ]";
+            drawText(dockBanner, fontLight, dockLeft + 12f * uiScale, dockTop + dockHeaderH - 4f * uiScale, whitePaint, true);
             drawCyberCorner(dockLeft + 2f, dockTop + 2f, 7f * uiScale, 0, dockAccentPaint);
             drawCyberCorner(dockRight - 2f, dockTop + 2f, 7f * uiScale, 1, dockAccentPaint);
             drawCyberCorner(dockLeft + 2f, dockBottom - 2f, 7f * uiScale, 2, dockAccentPaint);
             drawCyberCorner(dockRight - 2f, dockBottom - 2f, 7f * uiScale, 3, dockAccentPaint);
 
-            // 4 HW Cards inside dock
-            float padX = 5.0f * uiScale;
-            float padTop = dockHeaderH + 4.0f * uiScale;
-            float padBot = 5.0f * uiScale;
-            float hwGridGap = 6.0f * uiScale;
-            float hwBoxWidth = (rightHalfWidth - (2f * padX) - hwGridGap) / 2f;
-            float hwBoxHeight = (topHalfHeight - padTop - padBot - hwGridGap) / 2f;
-
+            // Render cards (skipping selected card when expand animation is active — it renders in foreground below)
             for (int idx = 0; idx < 4; idx++) {
-                int col = idx % 2;
-                int row = idx / 2;
-
-                float boxLeft = dockLeft + padX + col * (hwBoxWidth + hwGridGap);
-                float boxTop = dockTop + padTop + row * (hwBoxHeight + hwGridGap);
-                float boxRight = boxLeft + hwBoxWidth;
-                float boxBottom = boxTop + hwBoxHeight;
-
-                MemorySegment bgPaint = idx == 0 ? cpuBoxBgPaint : (idx == 1 ? ramBoxBgPaint : (idx == 2 ? gpuBoxBgPaint : ssdBoxBgPaint));
-                MemorySegment linePaint = idx == 0 ? cpuLinePaint : (idx == 1 ? ramLinePaint : (idx == 2 ? gpuLinePaint : ssdLinePaint));
-
-                // Outer Card background & border
-                canvas.drawRoundRect(boxLeft, boxTop, boxRight, boxBottom, 6.0f * uiScale, 6.0f * uiScale, bgPaint);
-                canvas.drawRoundRect(boxLeft, boxTop, boxRight, boxBottom, 6.0f * uiScale, 6.0f * uiScale, subBorderPaint);
-
-                // Cyberpunk Corner Brackets on the card (all 4 corners!)
-                drawCyberCorner(boxLeft, boxTop, 6.0f * uiScale, 0, linePaint);
-                drawCyberCorner(boxRight, boxTop, 6.0f * uiScale, 1, linePaint);
-                drawCyberCorner(boxLeft, boxBottom, 6.0f * uiScale, 2, linePaint);
-                drawCyberCorner(boxRight, boxBottom, 6.0f * uiScale, 3, linePaint);
-
-                // Split line: 44% for specs, 56% for graph
-                float splitX = boxLeft + (hwBoxWidth * 0.44f);
-
-                // Cyberpunk Separator: multibus circuit trace with terminals and middle notch
-                canvas.drawLine(splitX, boxTop + 3f * uiScale, splitX, boxBottom - 3f * uiScale, linePaint);
-                canvas.drawLine(splitX - 2.5f * uiScale, boxTop + 7f * uiScale, splitX - 2.5f * uiScale, boxBottom - 7f * uiScale, subtleTracePaint);
-                drawDiamond(splitX, boxTop + 4f * uiScale, 1.8f * uiScale, linePaint);
-                drawDiamond(splitX, boxBottom - 4f * uiScale, 1.8f * uiScale, linePaint);
-
-                // Middle cyber status notch pointing right into graph
-                float midY = (boxTop + boxBottom) * 0.5f;
-                canvas.drawLine(splitX - 2.0f * uiScale, midY - 3.0f * uiScale, splitX + 1.8f * uiScale, midY, linePaint);
-                canvas.drawLine(splitX + 1.8f * uiScale, midY, splitX - 2.0f * uiScale, midY + 3.0f * uiScale, linePaint);
-
-                // Micro circuit tick into spec text area
-                canvas.drawLine(splitX - 6.0f * uiScale, boxTop + 13.0f * uiScale, splitX, boxTop + 13.0f * uiScale, linePaint);
-
-                RawRectF infoRect = new RawRectF(boxLeft + 5f * uiScale, boxTop + 3f * uiScale, splitX - 3f * uiScale, boxBottom - 3f * uiScale);
-                drawDeepHardwareInfo(idx, infoRect);
-
-                // EXPAND GRAPH BACKGROUND: reaches within 1px of outer card top, right, and bottom borders!
-                float graphLeft = splitX + 2.0f * uiScale;
-                float graphTop = boxTop + 1.0f;
-                float graphRight = boxRight - 1.0f;
-                float graphBottom = boxBottom - 1.0f;
-                float graphWidth = graphRight - graphLeft;
-                float graphHeight = graphBottom - graphTop;
-
-                canvas.drawRoundRect(graphLeft, graphTop, graphRight, graphBottom, 5.0f * uiScale, 5.0f * uiScale, subBgPaint);
-                canvas.drawRoundRect(graphLeft, graphTop, graphRight, graphBottom, 5.0f * uiScale, 5.0f * uiScale, subBorderPaint);
-
-                drawHardwareGraph(idx, graphLeft, graphTop, graphWidth, graphHeight);
+                if (idx == selectedCard && detailP > 0.001f) continue;
+                drawCompactHwCard(idx, cardRects[idx][0], cardRects[idx][1], cardRects[idx][2], cardRects[idx][3],
+                        altUnlocked && hoveredCard == idx, 1.0f);
             }
 
-            // ---------------- RIGHT SIDE BOTTOM: SPLIT IN TWO (JAVA RUNTIME & GC / OVERHEAD) ----------------
+            // Right Side Bottom (Java Runtime & Engine Hardware Overhead)
             float bottomTop = innerTop + topHalfHeight + 8f * uiScale;
             float bottomHeight = bottomHalfHeight - 8f * uiScale;
             float bottomGap = 8.0f * uiScale;
             float bottomPanelWidth = (rightHalfWidth - bottomGap) / 2f;
 
-            // 1. LEFT BOTTOM PANEL: DEEP JAVA RUNTIME & LIVE GC ACTIVITY
             float javaLeft = rightHalfLeft;
             canvas.drawRoundRect(javaLeft, bottomTop, javaLeft + bottomPanelWidth, bottomTop + bottomHeight, 8.0f * uiScale, 8.0f * uiScale, hwBgPaint);
             canvas.drawRoundRect(javaLeft, bottomTop, javaLeft + bottomPanelWidth, bottomTop + bottomHeight, 8.0f * uiScale, 8.0f * uiScale, borderPaint);
@@ -495,10 +514,8 @@ public class TelemetryOverlay implements AutoCloseable {
             drawCyberCorner(javaLeft + bottomPanelWidth, bottomTop, 7f * uiScale, 1, dockAccentPaint);
             drawCyberCorner(javaLeft, bottomTop + bottomHeight, 7f * uiScale, 2, dockAccentPaint);
             drawCyberCorner(javaLeft + bottomPanelWidth, bottomTop + bottomHeight, 7f * uiScale, 3, dockAccentPaint);
-
             drawJavaGcPanel(new RawRectF(javaLeft, bottomTop, javaLeft + bottomPanelWidth, bottomTop + bottomHeight), data);
 
-            // 2. RIGHT BOTTOM PANEL: ENGINE HARDWARE OVERHEAD (HALVED & SHIFTED TO RIGHT)
             float overheadLeft = javaLeft + bottomPanelWidth + bottomGap;
             canvas.drawRoundRect(overheadLeft, bottomTop, overheadLeft + bottomPanelWidth, bottomTop + bottomHeight, 8.0f * uiScale, 8.0f * uiScale, hwBgPaint);
             canvas.drawRoundRect(overheadLeft, bottomTop, overheadLeft + bottomPanelWidth, bottomTop + bottomHeight, 8.0f * uiScale, 8.0f * uiScale, borderPaint);
@@ -506,13 +523,11 @@ public class TelemetryOverlay implements AutoCloseable {
             drawCyberCorner(overheadLeft + bottomPanelWidth, bottomTop, 7f * uiScale, 1, dockAccentPaint);
             drawCyberCorner(overheadLeft, bottomTop + bottomHeight, 7f * uiScale, 2, dockAccentPaint);
             drawCyberCorner(overheadLeft + bottomPanelWidth, bottomTop + bottomHeight, 7f * uiScale, 3, dockAccentPaint);
-
             drawOverheadChart(new RawRectF(overheadLeft, bottomTop, overheadLeft + bottomPanelWidth, bottomTop + bottomHeight), data);
 
-            // ---------------- LEFT SIDE: TWO VERTICAL BOXES WITH CYBER ACCENTS ----------------
+            // Left Side (Hardware Info + Game Telemetry)
             float leftBoxWidth = leftHalfWidth - 14f * uiScale;
             float box1Height = (innerHeight - 10f * uiScale) * 0.46f;
-
             float box1Top = innerTop;
             float box1Bottom = innerTop + box1Height;
             float box2Top = box1Bottom + 10f * uiScale;
@@ -534,7 +549,81 @@ public class TelemetryOverlay implements AutoCloseable {
 
             drawOsInfoOnly(new RawRectF(innerLeft, box1Top, innerLeft + leftBoxWidth, box1Bottom), data);
             drawGameTelemetryOnly(new RawRectF(innerLeft, box2Top, innerLeft + leftBoxWidth, box2Bottom), data);
+
+            if (layerApplied) canvas.restore();
         }
+
+        // ---------------- 2. SELECTED CARD -> EXPANDED TASK-MANAGER VIEW INSIDE GLASS ----------------
+        if (selectedCard >= 0 && selectedCard < 4 && detailP > 0.001f) {
+            float margin = 8.0f * uiScale;
+            float targetL = innerLeft + margin;
+            float targetT = innerTop + margin;
+            float targetR = innerRight - margin;
+            float targetB = innerBottom - margin;
+
+            float mL = cardRects[selectedCard][0] + (targetL - cardRects[selectedCard][0]) * expandT;
+            float mT = cardRects[selectedCard][1] + (targetT - cardRects[selectedCard][1]) * expandT;
+            float mR = cardRects[selectedCard][2] + (targetR - cardRects[selectedCard][2]) * expandT;
+            float mB = cardRects[selectedCard][3] + (targetB - cardRects[selectedCard][3]) * expandT;
+
+            float miniAlpha = JZTelemetryController.getMiniCardContentAlpha();
+            float detailAlpha = JZTelemetryController.getDetailViewContentAlpha();
+
+            if (miniAlpha > 0.01f) {
+                drawCompactHwCard(selectedCard, mL, mT, mR, mB, false, miniAlpha);
+            }
+            if (detailAlpha > 0.01f) {
+                drawExpandedDetailScreen(selectedCard, new RawRectF(mL, mT, mR, mB), detailAlpha);
+            }
+        } else {
+            JZTelemetryController.clearDetailPills();
+        }
+    }
+
+    private void drawCompactHwCard(int idx, float boxLeft, float boxTop, float boxRight, float boxBottom, boolean hovered, float contentAlpha) {
+        float hwBoxWidth = boxRight - boxLeft;
+        MemorySegment bgPaint = idx == 0 ? cpuBoxBgPaint : (idx == 1 ? ramBoxBgPaint : (idx == 2 ? gpuBoxBgPaint : ssdBoxBgPaint));
+        MemorySegment linePaint = idx == 0 ? cpuLinePaint : (idx == 1 ? ramLinePaint : (idx == 2 ? gpuLinePaint : ssdLinePaint));
+
+        canvas.drawRoundRect(boxLeft, boxTop, boxRight, boxBottom, 6.0f * uiScale, 6.0f * uiScale, bgPaint);
+        canvas.drawRoundRect(boxLeft, boxTop, boxRight, boxBottom, 6.0f * uiScale, 6.0f * uiScale, hovered ? linePaint : subBorderPaint);
+        if (hovered) {
+            canvas.drawRoundRect(boxLeft - 1.5f * uiScale, boxTop - 1.5f * uiScale, boxRight + 1.5f * uiScale, boxBottom + 1.5f * uiScale,
+                    7.5f * uiScale, 7.5f * uiScale, hoverGlowPaint);
+        }
+
+        drawCyberCorner(boxLeft, boxTop, 6.0f * uiScale, 0, linePaint);
+        drawCyberCorner(boxRight, boxTop, 6.0f * uiScale, 1, linePaint);
+        drawCyberCorner(boxLeft, boxBottom, 6.0f * uiScale, 2, linePaint);
+        drawCyberCorner(boxRight, boxBottom, 6.0f * uiScale, 3, linePaint);
+
+        if (contentAlpha <= 0.01f) return;
+        boolean faded = contentAlpha < 0.998f;
+        if (faded) saveLayerAlpha(contentAlpha);
+
+        float splitX = boxLeft + (hwBoxWidth * 0.44f);
+        canvas.drawLine(splitX, boxTop + 3f * uiScale, splitX, boxBottom - 3f * uiScale, linePaint);
+        canvas.drawLine(splitX - 2.5f * uiScale, boxTop + 7f * uiScale, splitX - 2.5f * uiScale, boxBottom - 7f * uiScale, subtleTracePaint);
+        drawDiamond(splitX, boxTop + 4f * uiScale, 1.8f * uiScale, linePaint);
+        drawDiamond(splitX, boxBottom - 4f * uiScale, 1.8f * uiScale, linePaint);
+
+        float midY = (boxTop + boxBottom) * 0.5f;
+        canvas.drawLine(splitX - 2.0f * uiScale, midY - 3.0f * uiScale, splitX + 1.8f * uiScale, midY, linePaint);
+        canvas.drawLine(splitX + 1.8f * uiScale, midY, splitX - 2.0f * uiScale, midY + 3.0f * uiScale, linePaint);
+        canvas.drawLine(splitX - 6.0f * uiScale, boxTop + 13.0f * uiScale, splitX, boxTop + 13.0f * uiScale, linePaint);
+
+        RawRectF infoRect = new RawRectF(boxLeft + 5f * uiScale, boxTop + 3f * uiScale, splitX - 3f * uiScale, boxBottom - 3f * uiScale);
+        drawDeepHardwareInfo(idx, infoRect);
+
+        float graphLeft = splitX + 2.0f * uiScale;
+        float graphTop = boxTop + 1.0f;
+        float graphRight = boxRight - 1.0f;
+        float graphBottom = boxBottom - 1.0f;
+        canvas.drawRoundRect(graphLeft, graphTop, graphRight, graphBottom, 5.0f * uiScale, 5.0f * uiScale, subBgPaint);
+        canvas.drawRoundRect(graphLeft, graphTop, graphRight, graphBottom, 5.0f * uiScale, 5.0f * uiScale, subBorderPaint);
+        drawHardwareGraph(idx, graphLeft, graphTop, graphRight - graphLeft, graphBottom - graphTop);
+
+        if (faded) canvas.restore();
     }
 
     // -------------------------------------------------------------
