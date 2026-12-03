@@ -1299,7 +1299,9 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             }
             assertTrue(bestLag >= 12 && bestLag <= 28,
                     "45-deg Right source must produce genuine Woodworth ITD Left-ear lag of ~18 samples at 48kHz (measured lag="
-                            + bestLag + " samples)");
+                            + bestLag + " samples, bestCorr=" + bestCorr
+                            + ", leftPeakIdx=" + argMaxAbs(left) + ", rightPeakIdx=" + argMaxAbs(right)
+                            + ", leftMax=" + maxAbs(left) + ", rightMax=" + maxAbs(right) + ")");
             eng.releaseVoice(v);
 
             // Verify live mid-playback HRTF hot-attach when toggling maHrtfEnabled false -> true!
@@ -1373,6 +1375,9 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             tone.release();
             assertTrue(rm.getRegisteredCount() == baseReg,
                     "MiniaudioSoundBuffer.release() must auto-unregister PCM key from ma_resource_manager");
+
+            // Drain master 20Hz HPF transient ringdown from previous voices before checking ma_ltrim_node
+            renderAndMeasureChannelEnergies(eng, 2, 4096);
 
             // 3. Native ma_ltrim_node leading-silence trimming verification (1200 zero frames + 2000 active frames)
             int leadZeros = 1200;
@@ -1629,6 +1634,25 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
         float sum = 0f;
         for (float v : chEnergies) sum += v;
         return sum;
+    }
+
+    private static int argMaxAbs(float[] arr) {
+        int idx = 0;
+        float best = -1f;
+        for (int i = 0; i < arr.length; i++) {
+            float a = Math.abs(arr[i]);
+            if (a > best) {
+                best = a;
+                idx = i;
+            }
+        }
+        return idx;
+    }
+
+    private static float maxAbs(float[] arr) {
+        float best = 0f;
+        for (float v : arr) best = Math.max(best, Math.abs(v));
+        return best;
     }
 
     private record RoomMesh(float[] bounds, byte[] mats, int count) {

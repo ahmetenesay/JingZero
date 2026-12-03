@@ -197,6 +197,7 @@ public final class MiniaudioBinauralHrtf {
         private boolean itdInitialized = false;
         private volatile float targetDelayL = 0.0f;
         private volatile float targetDelayR = 0.0f;
+        private volatile long processedFrames = 0L;
 
         private float lastAzimuth = Float.NaN;
         private float lastElevation = Float.NaN;
@@ -355,8 +356,14 @@ public final class MiniaudioBinauralHrtf {
                 curDelayL = dL;
                 curDelayR = dR;
                 itdWritePos = w;
-            } catch (Throwable ignored) {
+                processedFrames += frames;
+            } catch (Throwable t) {
+                t.printStackTrace(System.err);
             }
+        }
+
+        public long getProcessedFrames() {
+            return processedFrames;
         }
 
         public MemorySegment getInputNode() {
