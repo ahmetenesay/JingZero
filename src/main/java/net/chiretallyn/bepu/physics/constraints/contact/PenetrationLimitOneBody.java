@@ -77,7 +77,9 @@ public final class PenetrationLimitOneBody {
         Vector3Wide angularA = new Vector3Wide();
         Vector3Wide.CrossWithoutOverlap(contactOffsetA, normal, angularA);
         FloatVector angA0 = Symmetric3x3Wide.VectorSandwich(angularA, inertiaA.InverseInertiaTensor);
-        FloatVector effectiveMass = effectiveMassCFMScale.div(inertiaA.InverseMass.add(angA0));
+        FloatVector invEff = inertiaA.InverseMass.add(angA0);
+        jdk.incubator.vector.VectorMask<Float> zeroMask = invEff.eq(BepuSimd.ZERO_F);
+        FloatVector effectiveMass = effectiveMassCFMScale.div(invEff.blend(BepuSimd.ONE_F, zeroMask)).blend(BepuSimd.ZERO_F, zeroMask);
 
         FloatVector biasVelocity = depth.mul(inverseDt).min(depth.mul(positionErrorToVelocity).min(maximumRecoveryVelocity));
         FloatVector[] accArr = new FloatVector[]{accumulatedImpulse};

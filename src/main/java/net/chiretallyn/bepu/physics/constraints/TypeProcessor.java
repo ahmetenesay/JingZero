@@ -242,8 +242,9 @@ public abstract class TypeProcessor {
     }
 
     protected void InternalResize(TypeBatch typeBatch, BufferPool pool, int targetConstraintCapacity) {
-        int handleCap = BufferPool.GetCapacityForCount(ConstraintHandle.CODEC, targetConstraintCapacity);
-        int bundleCap = BundleIndexing.GetBundleCount(handleCap);
+        int rawHandleCap = BufferPool.GetCapacityForCount(ConstraintHandle.CODEC, targetConstraintCapacity);
+        int bundleCap = BundleIndexing.GetBundleCount(rawHandleCap);
+        int handleCap = Math.max(rawHandleCap, bundleCap * BepuSimd.VECTOR_WIDTH);
         int copyConstraints = Math.min(typeBatch.ConstraintCount, handleCap);
         int copyBundles = BundleIndexing.GetBundleCount(copyConstraints);
 

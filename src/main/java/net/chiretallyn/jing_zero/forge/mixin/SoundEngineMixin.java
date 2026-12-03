@@ -12,6 +12,8 @@ import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.client.sounds.ChannelAccess;
 import net.minecraft.client.sounds.SoundEngine;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -20,6 +22,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -79,10 +82,33 @@ public abstract class SoundEngineMixin {
 
     @Inject(method = {"play", "m_120312_"}, at = @At("RETURN"))
     private void onPlayReturn(SoundInstance sound, CallbackInfo ci) {
-        if (sound != null && sound.getSource() == SoundSource.MUSIC) {
-            ChannelAccess.ChannelHandle handle = this.instanceToChannel.get(sound);
-            if (handle != null) {
-                handle.execute(ch -> ((MiniaudioChannelAccessor) (Object) ch).jingZero$setBypassAcousticDsp(true));
+        if (sound == null) return;
+        ChannelAccess.ChannelHandle handle = this.instanceToChannel.get(sound);
+        if (handle == null) return;
+
+        SoundSource src = sound.getSource();
+        if (src == SoundSource.MUSIC) {
+            handle.execute(ch -> ((MiniaudioChannelAccessor) ch).jingZero$setBypassAcousticDsp(true));
+            return;
+        }
+
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        if (cfg.maSoundConesEnabled && !sound.isRelative()
+                && (src == SoundSource.PLAYERS || src == SoundSource.HOSTILE
+                || src == SoundSource.NEUTRAL || src == SoundSource.VOICE)) {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.level != null) {
+                Vec3 origin = new Vec3(sound.getX(), sound.getY(), sound.getZ());
+                List<LivingEntity> nearby = mc.level.getEntitiesOfClass(
+                        LivingEntity.class, AABB.ofSize(origin, 2.0, 2.5, 2.0));
+                if (!nearby.isEmpty()) {
+                    Vec3 look = nearby.get(0).getLookAngle();
+                    final float dx = (float) look.x;
+                    final float dy = (float) look.y;
+                    final float dz = (float) look.z;
+                    handle.execute(ch -> ((MiniaudioChannelAccessor) ch)
+                            .jingZero$setDirectionalCone(dx, dy, dz, 100.0f, 220.0f, 0.55f));
+                }
             }
         }
     }

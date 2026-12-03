@@ -147,7 +147,7 @@ public final class BoundingBoxHelpers {
     }
 
     /**
-     * Expands scalar AABB by linear & angular velocity.
+     * Expands scalar AABB by linear &amp; angular velocity.
      */
     public static void ExpandBoundingBox(Vector3 min, Vector3 max, Vector3 linearVelocity, Vector3 angularVelocity, float dt,
                                          float maximumRadius, float maximumAngularExpansion, float maximumAllowedExpansion) {

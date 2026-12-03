@@ -96,7 +96,14 @@ public final class CollisionTaskRegistry {
             info.ExpectedFirstTypeId = task.ShapeTypeIndexA;
             info.PairType = task.PairType;
             topLevelMatrix[a][b] = info;
-            topLevelMatrix[b][a] = info;
+            if (a != b) {
+                CollisionTaskReference symmetric = new CollisionTaskReference();
+                symmetric.TaskIndex = index;
+                symmetric.BatchSize = task.BatchSize;
+                symmetric.ExpectedFirstTypeId = task.ShapeTypeIndexA;
+                symmetric.PairType = task.PairType;
+                topLevelMatrix[b][a] = symmetric;
+            }
         }
         return index;
     }

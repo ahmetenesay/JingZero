@@ -60,8 +60,10 @@ public final class Symmetric4x4Wide {
         FloatVector c2 = m.ZX.mul(m.WW).sub(m.WX.mul(m.WZ));
         FloatVector c1 = m.ZX.mul(m.WZ).sub(m.WX.mul(m.ZZ));
 
-        FloatVector detInv = BepuSimd.FLOAT_ONE.div(
-                s0.mul(c5).sub(s1.mul(c4)).add(s2.mul(c3)).add(s3.mul(c2)).sub(s4.mul(c1)).add(s5.mul(s5)));
+        FloatVector det = s0.mul(c5).sub(s1.mul(c4)).add(s2.mul(c3)).add(s3.mul(c2)).sub(s4.mul(c1)).add(s5.mul(s5));
+        jdk.incubator.vector.VectorMask<Float> valid = det.abs().compare(jdk.incubator.vector.VectorOperators.GT, 1e-30f);
+        FloatVector safeDet = BepuSimd.FLOAT_ONE.blend(det, valid);
+        FloatVector detInv = BepuSimd.FLOAT_ZERO.blend(BepuSimd.FLOAT_ONE.div(safeDet), valid);
 
         result.XX = m.YY.mul(c5).sub(m.ZY.mul(c4)).add(m.WY.mul(c3)).mul(detInv);
         result.YX = m.YX.neg().mul(c5).add(m.ZY.mul(c2)).sub(m.WY.mul(c1)).mul(detInv);

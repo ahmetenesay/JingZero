@@ -20,7 +20,7 @@ import java.lang.foreign.ValueLayout;
 /**
  * Container for remaining {@code BodyProperties.cs} structs:
  * {@link MotionState}, {@link BodyInertias}, {@link BodyDynamics}, {@link BodyActivity},
- * {@link RigidPoseWide}, {@link BodyVelocityWide}, and {@link BodyInertiaWide}.
+ * {@link RigidPoseWide}, {@link BodyVelocityWide}, and {@link BodyInertia.BodyInertiaWide}.
  */
 public final class BodyProperties {
 

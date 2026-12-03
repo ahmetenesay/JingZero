@@ -85,7 +85,10 @@ public final class ConstraintRemover {
             for (PerBodyRemovalTarget t : bucket.PerBodyRemovalTargets) {
                 Bodies.BodyMemoryLocation loc = bodies.HandleToLocation.get(t.BodyHandle.Value);
                 if (loc.SetIndex == 0) {
-                    bodies.RemoveConstraintReference(loc.Index, t.ConstraintHandle);
+                    if (bodies.RemoveConstraintReference(loc.Index, t.ConstraintHandle)
+                            && Bodies.IsEncodedKinematicReference(t.EncodedBodyIndex)) {
+                        solver.ConstrainedKinematicHandles.FastRemove(t.BodyHandle.Value);
+                    }
                 }
             }
         }
@@ -118,11 +121,15 @@ public final class ConstraintRemover {
         int fallbackThreshold = solver.FallbackBatchThreshold();
         if (solver.ActiveSet().Batches.size() <= fallbackThreshold) return;
         SequentialFallbackBatch fallback = solver.ActiveSet().SequentialFallback;
+        var fallbackReferencedHandles = solver.batchReferencedHandles.get(fallbackThreshold);
         for (RemovalsForTypeBatch bucket : mergedTypeBatchRemovals) {
             if (bucket.BatchIndex >= fallbackThreshold) {
                 for (PerBodyRemovalTarget t : bucket.PerBodyRemovalTargets) {
                     if (Bodies.IsEncodedDynamicReference(t.EncodedBodyIndex)) {
-                        fallback.Remove(t.BodyHandle.Value, pool);
+                        int bodyIndex = t.EncodedBodyIndex & Bodies.BodyReferenceMask;
+                        if (fallback.Remove(bodyIndex, pool)) {
+                            fallbackReferencedHandles.Remove(t.BodyHandle.Value);
+                        }
                     }
                 }
             }
@@ -132,7 +139,11 @@ public final class ConstraintRemover {
     public void TryRemoveBodyFromConstrainedKinematicsAndRemoveAllConstraintsForBodyFromFallbackBatch(BodyHandle bodyHandle, int bodyIndex) {
         solver.ConstrainedKinematicHandles.Remove(bodyHandle.Value);
         if (solver.ActiveSet().SequentialFallback.Allocated()) {
-            solver.ActiveSet().SequentialFallback.RemoveAllForBody(bodyHandle.Value, pool);
+            solver.ActiveSet().SequentialFallback.RemoveAllForBody(bodyIndex, pool);
+            int fallbackThreshold = solver.FallbackBatchThreshold();
+            if (fallbackThreshold < solver.batchReferencedHandles.size()) {
+                solver.batchReferencedHandles.get(fallbackThreshold).Unset(bodyHandle.Value);
+            }
         }
     }
 
@@ -141,11 +152,12 @@ public final class ConstraintRemover {
         ConstraintBatch cb = solver.ActiveSet().Batches.get(bucket.BatchIndex);
         TypeBatch tb = cb.TypeBatches.get(bucket.TypeBatchIndex);
         var processor = solver.TypeProcessors[tb.TypeId];
+        boolean isFallback = bucket.BatchIndex >= solver.FallbackBatchThreshold();
         for (ConstraintHandle handle : bucket.ConstraintHandlesToRemove) {
             ConstraintLocation loc = solver.HandleToConstraint.get(handle.Value);
             int indexInTypeBatch = loc.IndexInTypeBatch;
             if (indexInTypeBatch >= 0 && indexInTypeBatch < tb.ConstraintCount) {
-                processor.Remove(tb, indexInTypeBatch, solver.HandleToConstraint, false);
+                processor.Remove(tb, indexInTypeBatch, solver.HandleToConstraint, isFallback);
             }
         }
     }

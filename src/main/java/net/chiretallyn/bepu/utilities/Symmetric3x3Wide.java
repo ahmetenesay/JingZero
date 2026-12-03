@@ -76,7 +76,10 @@ public final class Symmetric3x3Wide {
         FloatVector xx = m.YY.mul(m.ZZ).sub(m.ZY.mul(m.ZY));
         FloatVector yx = m.ZY.mul(m.ZX).sub(m.ZZ.mul(m.YX));
         FloatVector zx = m.YX.mul(m.ZY).sub(m.ZX.mul(m.YY));
-        FloatVector detInv = BepuSimd.FLOAT_ONE.div(xx.mul(m.XX).add(yx.mul(m.YX)).add(zx.mul(m.ZX)));
+        FloatVector det = xx.mul(m.XX).add(yx.mul(m.YX)).add(zx.mul(m.ZX));
+        jdk.incubator.vector.VectorMask<Float> valid = det.abs().compare(jdk.incubator.vector.VectorOperators.GT, 1e-30f);
+        FloatVector safeDet = BepuSimd.FLOAT_ONE.blend(det, valid);
+        FloatVector detInv = BepuSimd.FLOAT_ZERO.blend(BepuSimd.FLOAT_ONE.div(safeDet), valid);
         FloatVector yy = m.ZZ.mul(m.XX).sub(m.ZX.mul(m.ZX));
         FloatVector zy = m.ZX.mul(m.YX).sub(m.XX.mul(m.ZY));
         FloatVector zz = m.XX.mul(m.YY).sub(m.YX.mul(m.YX));

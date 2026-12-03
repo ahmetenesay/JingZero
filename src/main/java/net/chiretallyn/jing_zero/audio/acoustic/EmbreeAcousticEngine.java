@@ -54,7 +54,7 @@ public final class EmbreeAcousticEngine {
     private static final EmbreeAcousticEngine INSTANCE = new EmbreeAcousticEngine();
     private static final ExecutorService ART_WORKER =
             net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getAudioExecutor();
-    private static final int MAX_CACHED_SECTIONS = 256;
+    private static final int MAX_CACHED_SECTIONS = 2048;
     private static final long MIN_TRACE_INTERVAL_NS = 55_000_000L; // ~18 Hz environment RT refresh
     private final ConcurrentHashMap<Long, SectionAcousticData> sectionCache = new ConcurrentHashMap<>(128);
     private final AtomicBoolean workerRunning = new AtomicBoolean(false);
@@ -140,6 +140,25 @@ public final class EmbreeAcousticEngine {
 
     public AcousticCategory getListenerFluid() {
         return listenerFluid;
+    }
+
+    /**
+     * Updates the active listener immersion medium (Air / Water / Lava) and refreshes open-air
+     * fluid environment metrics immediately when no world geometry scene is currently bound.
+     */
+    public void setListenerFluidState(AcousticCategory fluid) {
+        AcousticCategory next = (fluid != null) ? fluid : AcousticCategory.AIR;
+        this.listenerFluid = next;
+        if (activeSceneHolder == null) {
+            JZAudioConfig cfg = JZAudioConfig.getInstance();
+            this.currentMetrics = EmbreeAcousticRayTracer.traceEnvironment(
+                    null, listenerX, listenerY, listenerZ,
+                    cfg.resolveRayCount(), cfg.resolveMaxBounces(), cfg.resolveMaxRange(),
+                    cfg.artMaterialMode == 1, next
+            );
+        } else {
+            this.sceneDirty = true;
+        }
     }
 
     public long getTotalOcclusionQueries() {
@@ -287,10 +306,13 @@ public final class EmbreeAcousticEngine {
         final int anchorSY = curSY;
         final int anchorSZ = curSZ;
 
-        // Gather 5x3x5 section window on the main/client thread safely before off-thread Embree work
+        // Gather listener-anchored loaded section window scaled smoothly by artMaxRange (up to ±8 chunks / ±3 sections)
+        final float maxRange = cfg.resolveMaxRange();
         final List<SectionAcousticData> windowSections;
         if (needRebuild) {
-            windowSections = collectWindowSections(level, anchorSX, anchorSY, anchorSZ);
+            int horizChunkRadius = Math.max(2, Math.min(8, (int) Math.ceil(maxRange / 16.0f)));
+            int vertSecRadius = (maxRange >= 192.0f) ? 3 : ((maxRange >= 80.0f) ? 2 : 1);
+            windowSections = collectWindowSections(level, anchorSX, anchorSY, anchorSZ, horizChunkRadius, vertSecRadius);
             lastAnchorSecX = anchorSX;
             lastAnchorSecY = anchorSY;
             lastAnchorSecZ = anchorSZ;
@@ -302,8 +324,7 @@ public final class EmbreeAcousticEngine {
         final AcousticCategory snapFluid = this.listenerFluid;
         final double snapX = x, snapY = y, snapZ = z;
         final int rayBudget = cfg.resolveRayCount();
-        final int maxBounces = cfg.artMaxBounces;
-        final float maxRange = cfg.artMaxRange;
+        final int maxBounces = cfg.resolveMaxBounces();
         final boolean uniformMat = (cfg.artMaterialMode == 1);
 
         Runnable task = () -> {
@@ -408,17 +429,19 @@ public final class EmbreeAcousticEngine {
         }
     }
 
-    private List<SectionAcousticData> collectWindowSections(Level level, int centerSX, int centerSY, int centerSZ) {
-        List<SectionAcousticData> list = new ArrayList<>(45);
+    private List<SectionAcousticData> collectWindowSections(
+            Level level, int centerSX, int centerSY, int centerSZ, int horizRadius, int vertRadius) {
+        int cap = (horizRadius * 2 + 1) * (horizRadius * 2 + 1) * (vertRadius * 2 + 1);
+        List<SectionAcousticData> list = new ArrayList<>(Math.min(cap, 256));
         int minSec = level.getMinSection();
         int maxSec = level.getMaxSection();
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
+        for (int dx = -horizRadius; dx <= horizRadius; dx++) {
+            for (int dz = -horizRadius; dz <= horizRadius; dz++) {
                 int sx = centerSX + dx;
                 int sz = centerSZ + dz;
                 ChunkAccess chunk = level.getChunk(sx, sz, ChunkStatus.FULL, false);
                 if (chunk == null) continue;
-                for (int dy = -1; dy <= 1; dy++) {
+                for (int dy = -vertRadius; dy <= vertRadius; dy++) {
                     int sy = centerSY + dy;
                     if (sy < minSec || sy >= maxSec) continue;
                     SectionAcousticData data = getOrExtractSection(level, chunk, sx, sy, sz);

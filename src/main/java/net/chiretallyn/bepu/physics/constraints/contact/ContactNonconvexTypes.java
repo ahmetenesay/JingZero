@@ -175,7 +175,7 @@ public final class ContactNonconvexTypes {
         public Contact2NonconvexOneBodyTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexOneBodyFunctions(2),
                     ContactNonconvexCommon.prestepVectors(2, false), ContactNonconvexCommon.impulseVectors(2),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -185,7 +185,7 @@ public final class ContactNonconvexTypes {
         public Contact3NonconvexOneBodyTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexOneBodyFunctions(3),
                     ContactNonconvexCommon.prestepVectors(3, false), ContactNonconvexCommon.impulseVectors(3),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -195,7 +195,7 @@ public final class ContactNonconvexTypes {
         public Contact4NonconvexOneBodyTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexOneBodyFunctions(4),
                     ContactNonconvexCommon.prestepVectors(4, false), ContactNonconvexCommon.impulseVectors(4),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -207,8 +207,8 @@ public final class ContactNonconvexTypes {
         public Contact2NonconvexTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexTwoBodyFunctions(2),
                     ContactNonconvexCommon.prestepVectors(2, true), ContactNonconvexCommon.impulseVectors(2),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -218,8 +218,8 @@ public final class ContactNonconvexTypes {
         public Contact3NonconvexTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexTwoBodyFunctions(3),
                     ContactNonconvexCommon.prestepVectors(3, true), ContactNonconvexCommon.impulseVectors(3),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -229,8 +229,8 @@ public final class ContactNonconvexTypes {
         public Contact4NonconvexTypeProcessor() {
             super(new ContactNonconvexCommon.ContactNonconvexTwoBodyFunctions(4),
                     ContactNonconvexCommon.prestepVectors(4, true), ContactNonconvexCommon.impulseVectors(4),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 

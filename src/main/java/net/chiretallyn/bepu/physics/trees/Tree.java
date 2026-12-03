@@ -68,7 +68,7 @@ public final class Tree {
     /**
      * Default Intel Embree 4 BVH accelerator synchronized lazily from leaf bounds.
      */
-    private BepuEmbreeAccelerator embreeAccelerator;
+    private volatile BepuEmbreeAccelerator embreeAccelerator;
     private float[] embreeBoundsScratch;
 
     /**
@@ -219,42 +219,57 @@ public final class Tree {
         return dx * dy + dy * dz + dx * dz;
     }
 
-    void markEmbreeDirty() {
-        if (embreeAccelerator != null) {
-            embreeAccelerator.markDirty();
+    /**
+     * Marks the internal Intel Embree 4 BVH dirty so it will be rebuilt before the next spatial query.
+     * Call this after mutating {@link #Nodes} directly (e.g. {@code Mesh.Recenter}).
+     */
+    public void markEmbreeDirty() {
+        BepuEmbreeAccelerator acc = embreeAccelerator;
+        if (acc != null) {
+            acc.markDirty();
         }
     }
 
     /**
      * Ensures the internal Intel Embree 4 {@link BepuEmbreeAccelerator} is synchronized with current leaf AABBs.
+     * Thread-safe for concurrent queries via double-checked locking.
      */
     public BepuEmbreeAccelerator ensureEmbreeSynced() {
         if (!BepuEmbreeAccelerator.isAvailable() || LeafCount <= 0) {
             return null;
         }
-        if (embreeAccelerator == null) {
-            embreeAccelerator = new BepuEmbreeAccelerator(LeafCount);
+        BepuEmbreeAccelerator acc = embreeAccelerator;
+        if (acc != null && !acc.isDirty()) {
+            return acc;
         }
-        if (embreeAccelerator.isDirty()) {
-            int needed = LeafCount * 6;
-            if (embreeBoundsScratch == null || embreeBoundsScratch.length < needed) {
-                embreeBoundsScratch = new float[needed];
+        synchronized (this) {
+            if (LeafCount <= 0) {
+                return null;
             }
-            MemorySegment nodesMem = Nodes.Memory;
-            for (int i = 0; i < LeafCount; ++i) {
-                int packed = Leaves.getInt(i);
-                long off = Node.childByteOffset(Leaf.unpackNodeIndex(packed), Leaf.unpackChildIndex(packed));
-                int dst = i * 6;
-                embreeBoundsScratch[dst] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_X);
-                embreeBoundsScratch[dst + 1] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_Y);
-                embreeBoundsScratch[dst + 2] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_Z);
-                embreeBoundsScratch[dst + 3] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_X);
-                embreeBoundsScratch[dst + 4] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_Y);
-                embreeBoundsScratch[dst + 5] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_Z);
+            if (embreeAccelerator == null) {
+                embreeAccelerator = new BepuEmbreeAccelerator(LeafCount);
             }
-            embreeAccelerator.rebuildBounds(embreeBoundsScratch, LeafCount);
+            if (embreeAccelerator.isDirty()) {
+                int needed = LeafCount * 6;
+                if (embreeBoundsScratch == null || embreeBoundsScratch.length < needed) {
+                    embreeBoundsScratch = new float[needed];
+                }
+                MemorySegment nodesMem = Nodes.Memory;
+                for (int i = 0; i < LeafCount; ++i) {
+                    int packed = Leaves.getInt(i);
+                    long off = Node.childByteOffset(Leaf.unpackNodeIndex(packed), Leaf.unpackChildIndex(packed));
+                    int dst = i * 6;
+                    embreeBoundsScratch[dst] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_X);
+                    embreeBoundsScratch[dst + 1] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_Y);
+                    embreeBoundsScratch[dst + 2] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MIN_Z);
+                    embreeBoundsScratch[dst + 3] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_X);
+                    embreeBoundsScratch[dst + 4] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_Y);
+                    embreeBoundsScratch[dst + 5] = nodesMem.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + NodeChild.OFFSET_MAX_Z);
+                }
+                embreeAccelerator.rebuildBounds(embreeBoundsScratch, LeafCount);
+            }
+            return embreeAccelerator;
         }
-        return embreeAccelerator;
     }
 
     int allocateNode() {

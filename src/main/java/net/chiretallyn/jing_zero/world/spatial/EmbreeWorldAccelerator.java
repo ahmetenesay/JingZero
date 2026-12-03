@@ -12,6 +12,7 @@ import net.chiretallyn.embree.types.RTCCollision;
 import net.chiretallyn.embree.types.RTCHit;
 import net.chiretallyn.embree.types.RTCHit16;
 import net.chiretallyn.embree.types.RTCHit8;
+import net.chiretallyn.embree.types.RTCIntersectArguments;
 import net.chiretallyn.embree.types.RTCIntersectFunctionN;
 import net.chiretallyn.embree.types.RTCIntersectFunctionNArguments;
 import net.chiretallyn.embree.types.RTCOccludedFunctionN;
@@ -97,6 +98,18 @@ public final class EmbreeWorldAccelerator {
         final MemorySegment valid16 = arena.allocate(16L * Integer.BYTES, 64);
         final MemorySegment pointQuery = arena.allocate(Math.max(RTCPointQuery.sizeof(), 64L), 64);
         final MemorySegment pointQueryCtx = arena.allocate(Math.max(RTCPointQueryContext.sizeof(), 256L), 64);
+        final MemorySegment intersectArgsCoherent = arena.allocate(Math.max(RTCIntersectArguments.sizeof(), 64L), 64);
+        final MemorySegment intersectArgsIncoherent = arena.allocate(Math.max(RTCIntersectArguments.sizeof(), 64L), 64);
+
+        EmbreeScratch() {
+            intersectArgsCoherent.fill((byte) 0);
+            RTCIntersectArguments.flags(intersectArgsCoherent, EmbreeNative.RTC_RAY_QUERY_FLAG_COHERENT());
+            RTCIntersectArguments.feature_mask(intersectArgsCoherent, EmbreeNative.RTC_FEATURE_FLAG_QUAD());
+
+            intersectArgsIncoherent.fill((byte) 0);
+            RTCIntersectArguments.flags(intersectArgsIncoherent, EmbreeNative.RTC_RAY_QUERY_FLAG_INCOHERENT());
+            RTCIntersectArguments.feature_mask(intersectArgsIncoherent, EmbreeNative.RTC_FEATURE_FLAG_QUAD());
+        }
     }
 
     private static final ThreadLocal<EmbreeScratch> SCRATCH = ThreadLocal.withInitial(EmbreeScratch::new);
@@ -220,8 +233,8 @@ public final class EmbreeWorldAccelerator {
                     for (int lane = 0; lane < N; lane++) {
                         if (valid.getAtIndex(ValueLayout.JAVA_INT, lane) == 0) continue;
                         long laneOff = (long) lane * 4L;
-                        float ox = rh.get(ValueLayout.JAVA_FLOAT, 0L * strideBytes + laneOff);
-                        float oy = rh.get(ValueLayout.JAVA_FLOAT, 1L * strideBytes + laneOff);
+                        float ox = rh.get(ValueLayout.JAVA_FLOAT, 0L + laneOff);
+                        float oy = rh.get(ValueLayout.JAVA_FLOAT, strideBytes + laneOff);
                         float oz = rh.get(ValueLayout.JAVA_FLOAT, 2L * strideBytes + laneOff);
                         float tNear = rh.get(ValueLayout.JAVA_FLOAT, 3L * strideBytes + laneOff);
                         float dx = rh.get(ValueLayout.JAVA_FLOAT, 4L * strideBytes + laneOff);
@@ -308,8 +321,8 @@ public final class EmbreeWorldAccelerator {
                     for (int lane = 0; lane < N; lane++) {
                         if (valid.getAtIndex(ValueLayout.JAVA_INT, lane) == 0) continue;
                         long laneOff = (long) lane * 4L;
-                        float ox = r.get(ValueLayout.JAVA_FLOAT, 0L * strideBytes + laneOff);
-                        float oy = r.get(ValueLayout.JAVA_FLOAT, 1L * strideBytes + laneOff);
+                        float ox = r.get(ValueLayout.JAVA_FLOAT, 0L + laneOff);
+                        float oy = r.get(ValueLayout.JAVA_FLOAT, strideBytes + laneOff);
                         float oz = r.get(ValueLayout.JAVA_FLOAT, 2L * strideBytes + laneOff);
                         float tNear = r.get(ValueLayout.JAVA_FLOAT, 3L * strideBytes + laneOff);
                         float dx = r.get(ValueLayout.JAVA_FLOAT, 4L * strideBytes + laneOff);
@@ -1071,6 +1084,15 @@ public final class EmbreeWorldAccelerator {
          * ({@code bounds[i*6 + 0..5] = minX, minY, minZ, maxX, maxY, maxZ}).
          */
         public VoxelRayScene(float[] bounds, int boxCount) {
+            this(bounds, boxCount, false);
+        }
+
+        /**
+         * Builds a committed Embree 4 quad-mesh BVH from {@code boxCount} AABBs.
+         * When {@code highQualityAcoustic} is enabled, uses {@code RTC_BUILD_QUALITY_MEDIUM}
+         * and TBB-parallel {@code rtcJoinCommitScene} for high-bounce (up to 16-bounce) acoustic tracing.
+         */
+        public VoxelRayScene(float[] bounds, int boxCount, boolean highQualityAcoustic) {
             int count = (bounds == null || boxCount <= 0) ? 0 : Math.min(boxCount, bounds.length / 6);
             this.boxCount = count;
             this.fallbackBounds = (count > 0) ? java.util.Arrays.copyOf(bounds, count * 6) : new float[0];
@@ -1080,7 +1102,10 @@ public final class EmbreeWorldAccelerator {
                 try {
                     sc = EmbreeNative.rtcNewScene(DEVICE);
                     EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_ROBUST());
-                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
+                    EmbreeNative.rtcSetSceneBuildQuality(sc,
+                            highQualityAcoustic
+                                    ? EmbreeNative.RTC_BUILD_QUALITY_MEDIUM()
+                                    : EmbreeNative.RTC_BUILD_QUALITY_LOW());
 
                     MemorySegment geom = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_QUAD());
                     long vertCount = (long) count * 8L;
@@ -1099,7 +1124,7 @@ public final class EmbreeWorldAccelerator {
                         float x1 = bounds[off + 3], y1 = bounds[off + 4], z1 = bounds[off + 5];
 
                         long vBase = (long) b * 8L;
-                        putVert(vBuf, vBase + 0, x0, y0, z0);
+                        putVert(vBuf, vBase, x0, y0, z0);
                         putVert(vBuf, vBase + 1, x1, y0, z0);
                         putVert(vBuf, vBase + 2, x1, y1, z0);
                         putVert(vBuf, vBase + 3, x0, y1, z0);
@@ -1111,18 +1136,22 @@ public final class EmbreeWorldAccelerator {
                         int vi = b * 8;
                         long qBase = (long) b * 6L;
                         // 6 faces: -Z, +Z, -Y, +Y, -X, +X
-                        putQuad(iBuf, qBase + 0, vi + 0, vi + 3, vi + 2, vi + 1);
+                        putQuad(iBuf, qBase, vi, vi + 3, vi + 2, vi + 1);
                         putQuad(iBuf, qBase + 1, vi + 4, vi + 5, vi + 6, vi + 7);
-                        putQuad(iBuf, qBase + 2, vi + 0, vi + 1, vi + 5, vi + 4);
+                        putQuad(iBuf, qBase + 2, vi, vi + 1, vi + 5, vi + 4);
                         putQuad(iBuf, qBase + 3, vi + 3, vi + 7, vi + 6, vi + 2);
-                        putQuad(iBuf, qBase + 4, vi + 0, vi + 4, vi + 7, vi + 3);
+                        putQuad(iBuf, qBase + 4, vi, vi + 4, vi + 7, vi + 3);
                         putQuad(iBuf, qBase + 5, vi + 1, vi + 2, vi + 6, vi + 5);
                     }
 
                     EmbreeNative.rtcCommitGeometry(geom);
                     EmbreeNative.rtcAttachGeometry(sc, geom);
                     EmbreeNative.rtcReleaseGeometry(geom);
-                    EmbreeNative.rtcCommitScene(sc);
+                    if (highQualityAcoustic) {
+                        EmbreeNative.rtcJoinCommitScene(sc);
+                    } else {
+                        EmbreeNative.rtcCommitScene(sc);
+                    }
                 } catch (Throwable t) {
                     LOGGER.warn("[EmbreeWorldAccelerator] VoxelRayScene build failed, using fallback: {}", t.getMessage());
                     if (!sc.equals(MemorySegment.NULL)) {
@@ -1429,6 +1458,19 @@ public final class EmbreeWorldAccelerator {
                 float[] dx, float[] dy, float[] dz,
                 float[] tNear, float[] tFar,
                 float[] outT, int[] outBoxIdx, int[] outFaceIdx, int count) {
+            intersectBatchWithFaces(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, count, true);
+        }
+
+        /**
+         * Batched SIMD closest-hit ray intersection ({@code rtcIntersect8} / {@code rtcIntersect16})
+         * with explicit Embree 4 {@code RTCIntersectArguments} coherence hint
+         * ({@code RTC_RAY_QUERY_FLAG_COHERENT} for primary/Fresnel rays vs {@code INCOHERENT} for diffuse bounces).
+         */
+        public void intersectBatchWithFaces(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int count, boolean coherent) {
             if (count <= 0 || outT == null || outBoxIdx == null) return;
             int n = Math.min(count, Math.min(outT.length, outBoxIdx.length));
             if (outFaceIdx != null) {
@@ -1447,12 +1489,12 @@ public final class EmbreeWorldAccelerator {
             lock.readLock().lock();
             try {
                 if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
-                    if (NATIVE_RAY16) {
-                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                    if (NATIVE_RAY16 && n > 8) {
+                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n, coherent);
                     } else if (NATIVE_RAY8) {
-                        intersectBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                        intersectBatch8Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n, coherent);
                     } else {
-                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n);
+                        intersectBatch16Internal(ox, oy, oz, dx, dy, dz, tNear, tFar, outT, outBoxIdx, outFaceIdx, n, coherent);
                     }
                     return;
                 }
@@ -1475,12 +1517,13 @@ public final class EmbreeWorldAccelerator {
                 float[] ox, float[] oy, float[] oz,
                 float[] dx, float[] dy, float[] dz,
                 float[] tNear, float[] tFar,
-                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n) {
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n, boolean coherent) {
             EmbreeScratch sc = SCRATCH.get();
             MemorySegment valid = sc.valid8;
             MemorySegment rh8 = sc.rayHit8;
             MemorySegment ray8 = RTCRayHit8.ray(rh8);
             MemorySegment hit8 = RTCRayHit8.hit(rh8);
+            MemorySegment args = coherent ? sc.intersectArgsCoherent : sc.intersectArgsIncoherent;
             int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
 
             for (int base = 0; base < n; base += 8) {
@@ -1508,7 +1551,7 @@ public final class EmbreeWorldAccelerator {
                         valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
                     }
                 }
-                EmbreeNative.rtcIntersect8(valid, scene, rh8, MemorySegment.NULL);
+                EmbreeNative.rtcIntersect8(valid, scene, rh8, args);
                 for (int l = 0; l < lanes; l++) {
                     int idx = base + l;
                     if (RTCHit8.geomID(hit8, l) != invalid) {
@@ -1529,12 +1572,13 @@ public final class EmbreeWorldAccelerator {
                 float[] ox, float[] oy, float[] oz,
                 float[] dx, float[] dy, float[] dz,
                 float[] tNear, float[] tFar,
-                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n) {
+                float[] outT, int[] outBoxIdx, int[] outFaceIdx, int n, boolean coherent) {
             EmbreeScratch sc = SCRATCH.get();
             MemorySegment valid = sc.valid16;
             MemorySegment rh16 = sc.rayHit16;
             MemorySegment ray16 = RTCRayHit16.ray(rh16);
             MemorySegment hit16 = RTCRayHit16.hit(rh16);
+            MemorySegment args = coherent ? sc.intersectArgsCoherent : sc.intersectArgsIncoherent;
             int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
 
             for (int base = 0; base < n; base += 16) {
@@ -1562,7 +1606,7 @@ public final class EmbreeWorldAccelerator {
                         valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
                     }
                 }
-                EmbreeNative.rtcIntersect16(valid, scene, rh16, MemorySegment.NULL);
+                EmbreeNative.rtcIntersect16(valid, scene, rh16, args);
                 for (int l = 0; l < lanes; l++) {
                     int idx = base + l;
                     if (RTCHit16.geomID(hit16, l) != invalid) {

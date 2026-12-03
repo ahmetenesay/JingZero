@@ -4,6 +4,7 @@ import net.chiretallyn.jing_zero.audio.JZAudioConfig;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.OcclusionMetrics;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.config.ma_audio_buffer_config;
 import net.chiretallyn.miniaudio.config.ma_sound_config;
@@ -27,17 +28,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <pre>
  *   [ma_audio_buffer | ma_pcm_rb]
  *              │
- *         [ma_sound]  (multichannel VBAP 2.0/4.0/5.1 Z906/7.1, pitch, distance attenuation, doppler)
+ *         [ma_sound]  (multichannel VBAP 2.0/4.0/5.1 Z906/7.1, pitch, distance attenuation, Doppler, directional cone)
  *              │  (pInitialAttachment)
- *       [ma_lpf_node] (Embree CPU ART occlusion &amp; fluid/air HF cutoff OR manual DSP LPF)
+ *       [ma_lpf_node] (Embree 4 7-ray Fresnel occlusion + ISO 9613-1 air/fluid cutoff OR manual DSP LPF)
  *              │
- *     [ma_splitter_node]
- *       ├─ Bus 0 ──► endpoint                  (direct dry gain)
- *       ├─ Bus 1 ──► earlyInputSplitter        (3-tap ma_delay_node early reflections)
- *       └─ Bus 2 ──► reverbInputNode           (multichannel verblib rack)
+ *  [Optional MiniaudioBinauralHrtf] (Stereo 2.0 headphones: per-ear Brown-Duda head-shadow biquads + pinna elevation notch)
+ *              │
+ *     [ma_splitter_node (4 buses)]
+ *       ├─ Bus 0 ──► dryOutputTarget          (Master HPF -> 3-Band EQ -> 5.1/7.1 LFE Crossover -> endpoint)
+ *       ├─ Bus 1 ──► earlyInputSplitter       (5-tap 16/38/75/180/420 ms ma_delay_node -> material color peak)
+ *       ├─ Bus 2 ──► reverbInputNode          (HPF -> Notch -> Material Peak -> HiShelf -> Multichannel verblib)
+ *       └─ Bus 3 ──► fluidResonanceBpfNode    (Underwater 420 Hz / Under-Lava 210 Hz ma_bpf_node cavity resonance)
  * </pre>
- * Relative 2D UI &amp; Music voices attach directly to {@code endpoint} with {@code NO_SPATIALIZATION}
- * so music and interface sounds stay dry, crisp, and unaffected by room walls.
  */
 public final class MiniaudioVoice {
 
@@ -46,13 +48,13 @@ public final class MiniaudioVoice {
     public static final int STATE_PAUSED = 4115; // AL_PAUSED
     public static final int STATE_STOPPED = 4116; // AL_STOPPED
     private static final Logger LOGGER = LogManager.getLogger("JingZero-MiniaudioVoice");
+
     private final MiniaudioAudioEngine engine;
     private final boolean streaming;
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
-    // Native resources guarded by `voiceLock`
     private final Object voiceLock = new Object();
+
     private volatile int state = STATE_INITIAL;
-    // Channel attributes staged before or updated during playback
     private volatile float volume = 1.0f;
     private volatile float pitch = 1.0f;
     private volatile boolean looping = false;
@@ -67,11 +69,23 @@ public final class MiniaudioVoice {
     private float prevPosZ = 0.0f;
     private boolean hasPrevPos = false;
     private volatile boolean bypassAcousticDsp = false;
+
+    // Directional emission cone state (ma_sound_set_cone / ma_sound_set_direction)
+    private volatile boolean hasDirectionalCone = false;
+    private volatile float dirX = 0.0f;
+    private volatile float dirY = 0.0f;
+    private volatile float dirZ = -1.0f;
+    private volatile float coneInnerRad = (float) (Math.PI * 2.0);
+    private volatile float coneOuterRad = (float) (Math.PI * 2.0);
+    private volatile float coneOuterGain = 1.0f;
+    private volatile float directionalAttenFactor = 1.0f;
+
     private Arena voiceArena;
     private MemorySegment soundSeg;
     private MemorySegment audioBufferSeg;
     private MemorySegment lpfNodeSeg;
     private MemorySegment splitterNodeSeg;
+    private MiniaudioBinauralHrtf.HrtfVoiceChain hrtfChain;
     private boolean hasDspChain = false;
     private boolean hasAudioBuffer = false;
     private boolean hasSound = false;
@@ -87,6 +101,8 @@ public final class MiniaudioVoice {
     private float targetEarlySend = 0.0f;
     private float curReverbSend = 0.0f;
     private float targetReverbSend = 0.0f;
+    private float curFluidSend = 0.0f;
+    private float targetFluidSend = 0.0f;
     private float appliedLpfCutoffHz = -1.0f;
     private long lastOcclusionTraceNs = 0L;
 
@@ -108,6 +124,12 @@ public final class MiniaudioVoice {
         return destroyed.get();
     }
 
+    public boolean isHrtfActive() {
+        synchronized (voiceLock) {
+            return hrtfChain != null;
+        }
+    }
+
     public void setBypassAcousticDsp(boolean bypass) {
         this.bypassAcousticDsp = bypass;
         synchronized (voiceLock) {
@@ -120,15 +142,99 @@ public final class MiniaudioVoice {
                 targetEarlySend = 0.0f;
                 curReverbSend = 0.0f;
                 targetReverbSend = 0.0f;
+                curFluidSend = 0.0f;
+                targetFluidSend = 0.0f;
             }
             if (hasSound && soundSeg != null) {
                 evaluateTargets(JZAudioConfig.getInstance(), true);
                 if (bypass && hasDspChain && lpfNodeSeg != null && engine.acquireNativeReadLock()) {
                     try {
                         applyCurrentDspOutputsLocked();
+                        if (hrtfChain != null) {
+                            hrtfChain.resetBypass();
+                        }
                     } finally {
                         engine.releaseNativeReadLock();
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Configures a 3D directional emission cone ({@code ma_sound_set_direction} + {@code ma_sound_set_cone})
+     * for entities, players, mobs, or directional blocks.
+     */
+    public void setDirectionalCone(
+            float dx, float dy, float dz,
+            float innerAngleDegrees, float outerAngleDegrees, float outerGain) {
+        float len = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (len < 1e-5f) return;
+        this.dirX = dx / len;
+        this.dirY = dy / len;
+        this.dirZ = dz / len;
+        this.coneInnerRad = (float) Math.toRadians(clamp(innerAngleDegrees, 5.0f, 360.0f));
+        this.coneOuterRad = (float) Math.toRadians(clamp(outerAngleDegrees, innerAngleDegrees, 360.0f));
+        this.coneOuterGain = clamp(outerGain, 0.0f, 1.0f);
+        this.hasDirectionalCone = true;
+        synchronized (voiceLock) {
+            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
+                try {
+                    applyConeSettingsLocked(JZAudioConfig.getInstance());
+                } finally {
+                    engine.releaseNativeReadLock();
+                }
+            }
+        }
+    }
+
+    public void setDirectionalAttenuationFactor(float factor) {
+        this.directionalAttenFactor = clamp(factor, 0.0f, 1.0f);
+        synchronized (voiceLock) {
+            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
+                try {
+                    Miniaudio.ma_sound_set_directional_attenuation_factor(soundSeg, this.directionalAttenFactor);
+                } finally {
+                    engine.releaseNativeReadLock();
+                }
+            }
+        }
+    }
+
+    /**
+     * Smooth native Miniaudio volume ramp ({@code ma_sound_set_fade_in_milliseconds}).
+     */
+    public void fadeVolume(float fromVolume, float toVolume, long durationMs) {
+        if (destroyed.get()) return;
+        synchronized (voiceLock) {
+            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
+                try {
+                    Miniaudio.ma_sound_set_fade_in_milliseconds(
+                            soundSeg,
+                            clamp(fromVolume, 0.0f, 4.0f),
+                            clamp(toVolume, 0.0f, 4.0f),
+                            Math.max(0L, durationMs)
+                    );
+                } finally {
+                    engine.releaseNativeReadLock();
+                }
+            }
+        }
+    }
+
+    /**
+     * Schedules a click-free fade-out and automatic stop via {@code ma_sound_set_stop_time_with_fade_in_milliseconds}.
+     */
+    public void fadeOutAndStop(long fadeLengthMs) {
+        if (destroyed.get()) return;
+        synchronized (voiceLock) {
+            if (hasSound && soundSeg != null && engine.acquireNativeReadLock()) {
+                try {
+                    long fade = Math.max(1L, fadeLengthMs);
+                    long nowMs = Miniaudio.ma_engine_get_time_in_milliseconds(engine.getEnginePtr());
+                    Miniaudio.ma_sound_set_stop_time_with_fade_in_milliseconds(soundSeg, nowMs + fade, fade);
+                } finally {
+                    engine.releaseNativeReadLock();
                 }
             }
         }
@@ -281,7 +387,7 @@ public final class MiniaudioVoice {
 
     /**
      * Attaches an immutable shared {@link MiniaudioSoundBuffer} with an independent per-voice
-     * {@code ma_audio_buffer} cursor and Miniaudio DSP node chain.
+     * {@code ma_audio_buffer} cursor and full Miniaudio DSP + optional Binaural HRTF chain.
      */
     public void attachStaticBuffer(MiniaudioSoundBuffer buffer) {
         if (destroyed.get() || buffer == null || buffer.isDisposed()) return;
@@ -303,7 +409,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+                Arena a = TbbArena.ofShared();
                 this.voiceArena = a;
 
                 MemorySegment ab = a.allocate(ma_audio_buffer.layout());
@@ -348,7 +454,7 @@ public final class MiniaudioVoice {
                 if (!engine.isEngineReady()) {
                     return;
                 }
-                Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+                Arena a = TbbArena.ofShared();
                 this.voiceArena = a;
                 initSoundAndDspLocked(a, ring.getDataSourceSegment());
             } finally {
@@ -369,17 +475,17 @@ public final class MiniaudioVoice {
         boolean useDsp = !bypassAcousticDsp && !relative && attenuationEnabled
                 && !nodeGraph.equals(MemorySegment.NULL);
 
-        // Evaluate immediate first-frame occlusion before sound starts so walls muffle frame 0 cleanly
         evaluateTargets(cfg, true);
         curLpfCutoffHz = targetLpfCutoffHz;
         curDirectGain = targetDirectGain;
         curEarlySend = targetEarlySend;
         curReverbSend = targetReverbSend;
+        curFluidSend = targetFluidSend;
 
         MemorySegment dryTarget = (busRack != null) ? busRack.getDryOutputTarget() : endpoint;
         MemorySegment attachTarget = dryTarget;
         if (useDsp) {
-            try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            try (Arena tmp = TbbArena.ofConfined()) {
                 double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, outSr * 0.45));
                 MemorySegment lpfCfg = Miniaudio.ma_lpf_node_config_init(tmp, outCh, outSr, safeCutoff, 2);
                 MemorySegment lpf = a.allocate(ma_lpf_node.layout());
@@ -387,19 +493,39 @@ public final class MiniaudioVoice {
 
                 if (busRack != null) {
                     MemorySegment splCfg = Miniaudio.ma_splitter_node_config_init(tmp, outCh);
-                    ma_splitter_node_config.outputBusCount(splCfg, 3);
+                    ma_splitter_node_config.outputBusCount(splCfg, 4);
                     MemorySegment spl = a.allocate(ma_splitter_node.layout());
                     int splRc = Miniaudio.ma_splitter_node_init(nodeGraph, splCfg, MemorySegment.NULL, spl);
 
                     if (lpfRc == Miniaudio.MA_SUCCESS() && splRc == Miniaudio.MA_SUCCESS()) {
-                        Miniaudio.ma_node_attach_output_bus(lpf, 0, spl, 0);
+                        // Optional Stereo Binaural HRTF subgraph inserted between LPF and 4-bus Splitter
+                        MemorySegment lpfDownstream = spl;
+                        if (outCh == 2 && cfg.maHrtfEnabled && cfg.maSpatializationEnabled) {
+                            try {
+                                MiniaudioBinauralHrtf.HrtfVoiceChain hrtf =
+                                        new MiniaudioBinauralHrtf.HrtfVoiceChain(nodeGraph, spl, outSr);
+                                hrtf.updateFromPose(
+                                        engine.getListenerPosX(), engine.getListenerPosY(), engine.getListenerPosZ(),
+                                        engine.getListenerDirX(), engine.getListenerDirY(), engine.getListenerDirZ(),
+                                        engine.getListenerUpX(), engine.getListenerUpY(), engine.getListenerUpZ(),
+                                        posX, posY, posZ, true);
+                                this.hrtfChain = hrtf;
+                                lpfDownstream = hrtf.getInputNode();
+                            } catch (Throwable t) {
+                                LOGGER.debug("[MiniaudioVoice] Binaural HRTF chain init skipped: {}", t.getMessage());
+                            }
+                        }
+
+                        Miniaudio.ma_node_attach_output_bus(lpf, 0, lpfDownstream, 0);
                         Miniaudio.ma_node_attach_output_bus(spl, 0, dryTarget, 0);
                         Miniaudio.ma_node_attach_output_bus(spl, 1, busRack.getEarlyInputNode(), 0);
                         Miniaudio.ma_node_attach_output_bus(spl, 2, busRack.getReverbInputNode(), 0);
+                        Miniaudio.ma_node_attach_output_bus(spl, 3, busRack.getFluidResonanceInputNode(), 0);
 
                         Miniaudio.ma_node_set_output_bus_volume(spl, 0, curDirectGain);
                         Miniaudio.ma_node_set_output_bus_volume(spl, 1, curEarlySend);
                         Miniaudio.ma_node_set_output_bus_volume(spl, 2, curReverbSend);
+                        Miniaudio.ma_node_set_output_bus_volume(spl, 3, curFluidSend);
 
                         this.lpfNodeSeg = lpf;
                         this.splitterNodeSeg = spl;
@@ -411,7 +537,6 @@ public final class MiniaudioVoice {
                         if (splRc == Miniaudio.MA_SUCCESS()) Miniaudio.ma_splitter_node_uninit(spl, MemorySegment.NULL);
                     }
                 } else if (lpfRc == Miniaudio.MA_SUCCESS()) {
-                    // Dry-only fallback if acoustic bus rack is unavailable: preserve direct occlusion LPF + attenuation
                     Miniaudio.ma_node_attach_output_bus(lpf, 0, dryTarget, 0);
                     Miniaudio.ma_node_set_output_bus_volume(lpf, 0, curDirectGain);
                     this.lpfNodeSeg = lpf;
@@ -423,7 +548,7 @@ public final class MiniaudioVoice {
             }
         }
 
-        try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+        try (Arena tmp = TbbArena.ofConfined()) {
             MemorySegment sCfg = Miniaudio.ma_sound_config_init_2(tmp, pEngine);
             ma_sound_config.pDataSource(sCfg, dataSourceSeg);
             ma_sound_config.channelsOut(sCfg, outCh);
@@ -453,16 +578,34 @@ public final class MiniaudioVoice {
             Miniaudio.ma_sound_set_pitch(snd, pitch);
             Miniaudio.ma_sound_set_looping(snd, looping ? 1 : 0);
             Miniaudio.ma_sound_set_position(snd, posX, posY, posZ);
+            Miniaudio.ma_sound_set_pan_mode(snd, Miniaudio.ma_pan_mode_balance());
+            Miniaudio.ma_sound_set_min_gain(snd, 0.0f);
+            Miniaudio.ma_sound_set_max_gain(snd, 1.0f);
             this.prevPosX = posX;
             this.prevPosY = posY;
             this.prevPosZ = posZ;
             this.hasPrevPos = true;
 
             applySpatialSettingsLocked(cfg);
+            applyConeSettingsLocked(cfg);
 
             if (state == STATE_PLAYING) {
                 Miniaudio.ma_sound_start(snd);
             }
+        }
+    }
+
+    private void applyConeSettingsLocked(JZAudioConfig cfg) {
+        if (!hasSound || soundSeg == null) return;
+        if (!relative && cfg.maSpatializationEnabled && cfg.maSoundConesEnabled && hasDirectionalCone) {
+            Miniaudio.ma_sound_set_direction(soundSeg, dirX, dirY, dirZ);
+            Miniaudio.ma_sound_set_cone(soundSeg, coneInnerRad, coneOuterRad, coneOuterGain);
+            Miniaudio.ma_sound_set_directional_attenuation_factor(soundSeg, directionalAttenFactor);
+        } else {
+            float twoPi = (float) (Math.PI * 2.0);
+            Miniaudio.ma_sound_set_cone(soundSeg, twoPi, twoPi, 1.0f);
+            // Keep directionalAttenuationFactor = 1.0 so multichannel 5.1/7.1 VBAP panning stays 100% active!
+            Miniaudio.ma_sound_set_directional_attenuation_factor(soundSeg, 1.0f);
         }
     }
 
@@ -492,7 +635,7 @@ public final class MiniaudioVoice {
     }
 
     /**
-     * Evaluates live Miniaudio spatial &amp; DSP targets + Embree CPU ART occlusion smoothly.
+     * Evaluates live Miniaudio spatial, HRTF, cone, velocity Doppler &amp; Embree CPU ART occlusion smoothly.
      */
     public void tickUpdate(JZAudioConfig cfg, float dtSeconds) {
         if (destroyed.get()) return;
@@ -524,6 +667,18 @@ public final class MiniaudioVoice {
                 return;
             }
 
+            if (hrtfChain != null) {
+                if (cfg.maHrtfEnabled && !bypassAcousticDsp && !relative && cfg.maSpatializationEnabled) {
+                    hrtfChain.updateFromPose(
+                            engine.getListenerPosX(), engine.getListenerPosY(), engine.getListenerPosZ(),
+                            engine.getListenerDirX(), engine.getListenerDirY(), engine.getListenerDirZ(),
+                            engine.getListenerUpX(), engine.getListenerUpY(), engine.getListenerUpZ(),
+                            posX, posY, posZ, false);
+                } else {
+                    hrtfChain.resetBypass();
+                }
+            }
+
             long now = System.nanoTime();
             boolean traceNow = (now - lastOcclusionTraceNs) >= 50_000_000L; // 20 Hz per-voice occlusion probe
             if (traceNow) {
@@ -531,12 +686,12 @@ public final class MiniaudioVoice {
                 evaluateTargets(cfg, false);
             }
 
-            // Exponential smoothing to prevent zipper noise / pops
             float alpha = Math.min(1.0f, Math.max(0.10f, dtSeconds * 12.0f));
             curLpfCutoffHz += (targetLpfCutoffHz - curLpfCutoffHz) * alpha;
             curDirectGain += (targetDirectGain - curDirectGain) * alpha;
             curEarlySend += (targetEarlySend - curEarlySend) * alpha;
             curReverbSend += (targetReverbSend - curReverbSend) * alpha;
+            curFluidSend += (targetFluidSend - curFluidSend) * alpha;
 
             applyCurrentDspOutputsLocked();
         }
@@ -547,12 +702,13 @@ public final class MiniaudioVoice {
             Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 0, curDirectGain);
             Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 1, curEarlySend);
             Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 2, curReverbSend);
+            Miniaudio.ma_node_set_output_bus_volume(splitterNodeSeg, 3, curFluidSend);
         } else if (lpfNodeSeg != null) {
             Miniaudio.ma_node_set_output_bus_volume(lpfNodeSeg, 0, curDirectGain);
         }
 
         if (lpfNodeSeg != null && Math.abs(curLpfCutoffHz - appliedLpfCutoffHz) / Math.max(200.0f, appliedLpfCutoffHz) > 0.05f) {
-            try (Arena tmp = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            try (Arena tmp = TbbArena.ofConfined()) {
                 int sr = engine.getSampleRate();
                 double safeCutoff = Math.max(80.0, Math.min(curLpfCutoffHz, sr * 0.45));
                 MemorySegment lpfCfg = Miniaudio.ma_lpf_config_init(
@@ -569,6 +725,7 @@ public final class MiniaudioVoice {
         synchronized (voiceLock) {
             if (!hasSound || soundSeg == null) return;
             applySpatialSettingsLocked(cfg);
+            applyConeSettingsLocked(cfg);
             evaluateTargets(cfg, true);
         }
     }
@@ -579,6 +736,7 @@ public final class MiniaudioVoice {
             targetDirectGain = 1.0f;
             targetEarlySend = 0.0f;
             targetReverbSend = 0.0f;
+            targetFluidSend = 0.0f;
             return;
         }
 
@@ -596,16 +754,21 @@ public final class MiniaudioVoice {
             targetReverbSend = cfg.artReverbEnabled
                     ? clamp(env.reverbWet() * cfg.artReverbWetScale * (1.0f - occ.occlusionFraction() * 0.25f), 0.0f, 0.85f)
                     : 0.0f;
+            targetFluidSend = (cfg.artAirAndFluidDamping && (env.listenerUnderwater() || env.listenerUnderLava()))
+                    ? (env.listenerUnderLava() ? 0.55f : 0.42f)
+                    : 0.0f;
         } else if (cfg.maBuiltInDspEnabled) {
             targetDirectGain = 1.0f;
             targetLpfCutoffHz = cfg.maManualLpfCutoffHz;
             targetEarlySend = cfg.maManualDelayWet;
             targetReverbSend = cfg.maManualReverbWet;
+            targetFluidSend = 0.0f;
         } else {
             targetDirectGain = 1.0f;
             targetLpfCutoffHz = 20000.0f;
             targetEarlySend = 0.0f;
             targetReverbSend = 0.0f;
+            targetFluidSend = 0.0f;
         }
     }
 
@@ -642,6 +805,13 @@ public final class MiniaudioVoice {
                     Miniaudio.ma_sound_uninit(soundSeg);
                 } catch (Throwable ignored) {
                 }
+            }
+            if (hrtfChain != null) {
+                try {
+                    hrtfChain.close();
+                } catch (Throwable ignored) {
+                }
+                hrtfChain = null;
             }
             if (hasDspChain) {
                 if (splitterNodeSeg != null) {

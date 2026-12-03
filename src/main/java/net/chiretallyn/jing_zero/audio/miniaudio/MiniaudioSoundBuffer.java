@@ -11,6 +11,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Reference-counted off-heap native PCM sample buffer stored in a Panama {@link Arena}.
@@ -21,12 +22,16 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class MiniaudioSoundBuffer {
 
+    private static final AtomicLong BUFFER_ID_GEN = new AtomicLong(1L);
+
     private final Arena arena;
     private final MemorySegment pcmSegment;
     private final int maFormat;
     private final int channels;
     private final int sampleRate;
     private final long frameCount;
+    private final String resourceKey;
+    private volatile MiniaudioResourceManager registeredManager;
 
     private final AtomicInteger refCount = new AtomicInteger(1);
     private final AtomicBoolean disposed = new AtomicBoolean(false);
@@ -44,6 +49,7 @@ public final class MiniaudioSoundBuffer {
         this.channels = channels;
         this.sampleRate = sampleRate;
         this.frameCount = frameCount;
+        this.resourceKey = "jz_pcm_" + BUFFER_ID_GEN.getAndIncrement();
     }
 
     @Nullable
@@ -66,7 +72,12 @@ public final class MiniaudioSoundBuffer {
         try {
             MemorySegment pcmSeg = arena.allocate(dstBytes, 16L);
             convertPcmToNativeS16(dup, format, pcmSeg, frameCount, channels);
-            return new MiniaudioSoundBuffer(arena, pcmSeg, Miniaudio.ma_format_s16(), channels, sampleRate, frameCount);
+            MiniaudioSoundBuffer buf = new MiniaudioSoundBuffer(arena, pcmSeg, Miniaudio.ma_format_s16(), channels, sampleRate, frameCount);
+            MiniaudioResourceManager rm = MiniaudioAudioEngine.getInstance().getResourceManager();
+            if (rm != null && rm.isReady() && rm.registerDecodedBuffer(buf.resourceKey, buf)) {
+                buf.registeredManager = rm;
+            }
+            return buf;
         } catch (Throwable t) {
             arena.close();
             throw t;
@@ -143,12 +154,24 @@ public final class MiniaudioSoundBuffer {
     public void release() {
         if (refCount.decrementAndGet() <= 0) {
             if (disposed.compareAndSet(false, true)) {
+                MiniaudioResourceManager rm = this.registeredManager;
+                this.registeredManager = null;
+                if (rm != null) {
+                    try {
+                        rm.unregisterBuffer(resourceKey);
+                    } catch (Throwable ignored) {
+                    }
+                }
                 try {
                     arena.close();
                 } catch (Throwable ignored) {
                 }
             }
         }
+    }
+
+    public String getResourceKey() {
+        return resourceKey;
     }
 
     public MemorySegment getPcmSegment() {

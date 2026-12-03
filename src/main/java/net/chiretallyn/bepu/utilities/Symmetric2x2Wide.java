@@ -52,7 +52,10 @@ public final class Symmetric2x2Wide {
     }
 
     public static void InvertWithoutOverlap(Symmetric2x2Wide m, Symmetric2x2Wide inverse) {
-        FloatVector denom = BepuSimd.FLOAT_ONE.div(m.YX.mul(m.YX).sub(m.XX.mul(m.YY)));
+        FloatVector det = m.YX.mul(m.YX).sub(m.XX.mul(m.YY));
+        jdk.incubator.vector.VectorMask<Float> valid = det.abs().compare(jdk.incubator.vector.VectorOperators.GT, 1e-30f);
+        FloatVector safeDet = BepuSimd.FLOAT_ONE.blend(det, valid);
+        FloatVector denom = BepuSimd.FLOAT_ZERO.blend(BepuSimd.FLOAT_ONE.div(safeDet), valid);
         inverse.XX = m.YY.neg().mul(denom);
         inverse.YX = m.YX.mul(denom);
         inverse.YY = m.XX.neg().mul(denom);

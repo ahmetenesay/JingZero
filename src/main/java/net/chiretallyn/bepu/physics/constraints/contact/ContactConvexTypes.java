@@ -453,7 +453,7 @@ public final class ContactConvexTypes {
 
         public Contact1OneBodyTypeProcessor() {
             super(new ConvexOneBodyContactFunctions(1), ContactConvexCommon.prestepVectors(1, false), ContactConvexCommon.impulseVectors(1),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -462,7 +462,7 @@ public final class ContactConvexTypes {
 
         public Contact2OneBodyTypeProcessor() {
             super(new ConvexOneBodyContactFunctions(2), ContactConvexCommon.prestepVectors(2, false), ContactConvexCommon.impulseVectors(2),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -471,7 +471,7 @@ public final class ContactConvexTypes {
 
         public Contact3OneBodyTypeProcessor() {
             super(new ConvexOneBodyContactFunctions(3), ContactConvexCommon.prestepVectors(3, false), ContactConvexCommon.impulseVectors(3),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -480,7 +480,7 @@ public final class ContactConvexTypes {
 
         public Contact4OneBodyTypeProcessor() {
             super(new ConvexOneBodyContactFunctions(4), ContactConvexCommon.prestepVectors(4, false), ContactConvexCommon.impulseVectors(4),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -491,8 +491,8 @@ public final class ContactConvexTypes {
 
         public Contact1TypeProcessor() {
             super(new ConvexTwoBodyContactFunctions(1), ContactConvexCommon.prestepVectors(1, true), ContactConvexCommon.impulseVectors(1),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -501,8 +501,8 @@ public final class ContactConvexTypes {
 
         public Contact2TypeProcessor() {
             super(new ConvexTwoBodyContactFunctions(2), ContactConvexCommon.prestepVectors(2, true), ContactConvexCommon.impulseVectors(2),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -511,8 +511,8 @@ public final class ContactConvexTypes {
 
         public Contact3TypeProcessor() {
             super(new ConvexTwoBodyContactFunctions(3), ContactConvexCommon.prestepVectors(3, true), ContactConvexCommon.impulseVectors(3),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 
@@ -521,8 +521,8 @@ public final class ContactConvexTypes {
 
         public Contact4TypeProcessor() {
             super(new ConvexTwoBodyContactFunctions(4), ContactConvexCommon.prestepVectors(4, true), ContactConvexCommon.impulseVectors(4),
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE,
-                    IBodyAccessFilter.AccessOnlyVelocity.INSTANCE, IBodyAccessFilter.AccessOnlyVelocity.INSTANCE);
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE,
+                    IBodyAccessFilter.AccessNoPose.INSTANCE, IBodyAccessFilter.AccessNoPose.INSTANCE);
         }
     }
 

@@ -66,7 +66,7 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
         if (voice == null) return null;
         try {
             Channel ch = MiniaudioChannelAccessor.Factory.newChannelInstance(1);
-            ((MiniaudioChannelAccessor) (Object) ch).jingZero$bindVoice(voice);
+            ((MiniaudioChannelAccessor) ch).jingZero$bindVoice(voice);
             return ch;
         } catch (Throwable t) {
             MiniaudioAudioEngine.getInstance().releaseVoice(voice);
@@ -96,6 +96,15 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
         this.jingZero$bypassDsp = bypass;
         if (this.jingZero$voice != null) {
             this.jingZero$voice.setBypassAcousticDsp(bypass);
+        }
+    }
+
+    @Override
+    public void jingZero$setDirectionalCone(
+            float dirX, float dirY, float dirZ,
+            float innerAngleDeg, float outerAngleDeg, float outerGain) {
+        if (this.jingZero$voice != null) {
+            this.jingZero$voice.setDirectionalCone(dirX, dirY, dirZ, innerAngleDeg, outerAngleDeg, outerGain);
         }
     }
 
@@ -281,7 +290,7 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     public void attachStaticBuffer(SoundBuffer soundBuffer) {
         MiniaudioVoice v = jingZero$ensureVoice();
         if (v == null || soundBuffer == null) return;
-        MiniaudioSoundBuffer maBuf = ((MiniaudioSoundBufferAccessor) (Object) soundBuffer).jingZero$getOrCreateMiniaudioBuffer();
+        MiniaudioSoundBuffer maBuf = ((MiniaudioSoundBufferAccessor) soundBuffer).jingZero$getOrCreateMiniaudioBuffer();
         if (maBuf != null) {
             v.attachStaticBuffer(maBuf);
         }

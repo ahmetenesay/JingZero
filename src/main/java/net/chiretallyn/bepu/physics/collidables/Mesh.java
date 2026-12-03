@@ -23,12 +23,14 @@ import net.chiretallyn.bepu.utilities.*;
 import net.chiretallyn.bepu.utilities.IForEachRef.IBreakableForEach;
 import net.chiretallyn.bepu.utilities.memory.Buffer;
 import net.chiretallyn.bepu.utilities.memory.BufferPool;
+import net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 
 /**
- * Triangle mesh shape backed by a {@link Tree} BVH (with default Intel Embree 4 acceleration) ({@code Mesh.cs}).
+ * Triangle mesh shape backed by a {@link Tree} BVH and direct Intel Embree 4
+ * {@link BepuEmbreeAccelerator.TriangleMeshScene} ray-triangle SBVH acceleration ({@code Mesh.cs}).
  */
 public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.TriangleWide> {
 
@@ -36,6 +38,8 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
      * Type id of mesh shapes.
      */
     public static final int Id = 8;
+
+    private static final int EMBREE_TRIANGLE_SCENE_THRESHOLD = 16;
 
     /**
      * Acceleration structure of the mesh (Embree 4 accelerated by default via {@link Tree}).
@@ -47,6 +51,7 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
     public Buffer<Triangle> Triangles;
     Vector3 scale;
     Vector3 inverseScale;
+    private volatile BepuEmbreeAccelerator.TriangleMeshScene embreeTriangleScene;
 
     public Mesh() {
         this.Tree = new Tree();
@@ -239,6 +244,54 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
         return new ShapeBatch.HomogeneousCompoundShapeBatch<Mesh, Triangle, Triangle.TriangleWide>(pool, initialCapacity, Id, 96);
     }
 
+    private BepuEmbreeAccelerator.TriangleMeshScene getOrBuildEmbreeTriangleScene() {
+        if (!BepuEmbreeAccelerator.isAvailable() || Triangles.Length() < EMBREE_TRIANGLE_SCENE_THRESHOLD) {
+            return null;
+        }
+        BepuEmbreeAccelerator.TriangleMeshScene sc = this.embreeTriangleScene;
+        if (sc != null && sc.isNative()) {
+            return sc;
+        }
+        synchronized (this) {
+            if (this.embreeTriangleScene != null && this.embreeTriangleScene.isNative()) {
+                return this.embreeTriangleScene;
+            }
+            int triCount = Triangles.Length();
+            if (triCount < EMBREE_TRIANGLE_SCENE_THRESHOLD) {
+                return null;
+            }
+            float[] verts = new float[triCount * 9];
+            for (int i = 0; i < triCount; ++i) {
+                Triangle t = Triangles.get(i);
+                int o = i * 9;
+                verts[o] = t.A.X;
+                verts[o + 1] = t.A.Y;
+                verts[o + 2] = t.A.Z;
+                verts[o + 3] = t.B.X;
+                verts[o + 4] = t.B.Y;
+                verts[o + 5] = t.B.Z;
+                verts[o + 6] = t.C.X;
+                verts[o + 7] = t.C.Y;
+                verts[o + 8] = t.C.Z;
+            }
+            BepuEmbreeAccelerator.TriangleMeshScene built = new BepuEmbreeAccelerator.TriangleMeshScene(verts, triCount);
+            if (built.isNative()) {
+                this.embreeTriangleScene = built;
+                return built;
+            }
+            built.close();
+            return null;
+        }
+    }
+
+    private synchronized void invalidateEmbreeTriangleScene() {
+        BepuEmbreeAccelerator.TriangleMeshScene sc = this.embreeTriangleScene;
+        this.embreeTriangleScene = null;
+        if (sc != null) {
+            sc.close();
+        }
+    }
+
     @Override
     public <TRayHitHandler extends IShapeRayHitHandler> void RayTest(RigidPose pose, RayData ray, float[] maximumT, BufferPool pool, TRayHitHandler hitHandler) {
         Matrix3x3 orientation = new Matrix3x3();
@@ -252,6 +305,34 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
         localDir.X *= inverseScale.X;
         localDir.Y *= inverseScale.Y;
         localDir.Z *= inverseScale.Z;
+
+        // Default Intel Embree 4 direct triangle SBVH fast path (zero upcalls on miss or closest frontface hit)
+        BepuEmbreeAccelerator.TriangleMeshScene triScene = getOrBuildEmbreeTriangleScene();
+        if (triScene != null) {
+            EmbreeWorldAccelerator.RayHitResult embHit = new EmbreeWorldAccelerator.RayHitResult();
+            triScene.raycast(localOrigin.X, localOrigin.Y, localOrigin.Z, localDir.X, localDir.Y, localDir.Z,
+                    0f, maximumT[0], embHit);
+            if (!embHit.hit) {
+                return;
+            }
+            int primIdx = embHit.primIndex;
+            if (primIdx >= 0 && primIdx < Triangles.Length() && hitHandler.AllowTest(primIdx)) {
+                float[] triT = new float[1];
+                Vector3 triN = new Vector3();
+                Triangle tri = Triangles.get(primIdx);
+                if (Triangle.RayTest(tri.A, tri.B, tri.C, localOrigin, localDir, triT, triN) && triT[0] <= maximumT[0]) {
+                    Vector3 scaledN = Vector3.multiply(triN, inverseScale);
+                    Matrix3x3.Transform(scaledN, orientation, triN);
+                    float len = triN.Length();
+                    if (len > 0f) triN.scaleInPlace(1f / len);
+                    hitHandler.OnRayHit(ray, maximumT, triT[0], triN, primIdx);
+                    // Because Embree found the globally closest triangle, if handler clamped maximumT <= triT[0], no closer hit can exist.
+                    if (maximumT[0] <= triT[0] + 1e-6f) {
+                        return;
+                    }
+                }
+            }
+        }
 
         float[] triT = new float[1];
         Vector3 triN = new Vector3();
@@ -271,8 +352,83 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
 
     @Override
     public <TRayHitHandler extends IShapeRayHitHandler> void RayTest(RigidPose pose, RaySource rays, BufferPool pool, TRayHitHandler hitHandler) {
+        int rayCount = rays.RayCount();
+        if (rayCount <= 0) return;
+
+        // Default Intel Embree 4 8-wide AVX2 ray packet fast path for batched mesh raycasts
+        BepuEmbreeAccelerator.TriangleMeshScene triScene = (rayCount >= 8) ? getOrBuildEmbreeTriangleScene() : null;
+        if (triScene != null) {
+            Matrix3x3 orientation = new Matrix3x3();
+            Matrix3x3.CreateFromQuaternion(pose.Orientation, orientation);
+            float[] ox = new float[rayCount], oy = new float[rayCount], oz = new float[rayCount];
+            float[] dx = new float[rayCount], dy = new float[rayCount], dz = new float[rayCount];
+            float[] tNear = new float[rayCount], tFar = new float[rayCount];
+            Vector3 lo = new Vector3(), ld = new Vector3();
+            for (int i = 0; i < rayCount; ++i) {
+                RayData rd = rays.GetRay(i);
+                Matrix3x3.TransformTranspose(Vector3.subtract(rd.Origin, pose.Position), orientation, lo);
+                Matrix3x3.TransformTranspose(rd.Direction, orientation, ld);
+                ox[i] = lo.X * inverseScale.X;
+                oy[i] = lo.Y * inverseScale.Y;
+                oz[i] = lo.Z * inverseScale.Z;
+                dx[i] = ld.X * inverseScale.X;
+                dy[i] = ld.Y * inverseScale.Y;
+                dz[i] = ld.Z * inverseScale.Z;
+                tNear[i] = 0f;
+                tFar[i] = rays.GetMaximumT(i);
+            }
+            int[] prims = new int[rayCount];
+            float[] hitT = new float[rayCount];
+            float[] hnx = new float[rayCount], hny = new float[rayCount], hnz = new float[rayCount];
+            triScene.raycastPacket8(ox, oy, oz, dx, dy, dz, tNear, tFar, rayCount, prims, hitT, hnx, hny, hnz);
+
+            float[] maxT = new float[1];
+            float[] triT = new float[1];
+            Vector3 triN = new Vector3();
+            for (int i = 0; i < rayCount; ++i) {
+                int primIdx = prims[i];
+                if (primIdx < 0) continue; // Exact AVX2 early-out miss
+                RayData rd = rays.GetRay(i);
+                maxT[0] = tFar[i];
+                boolean resolved = false;
+                if (primIdx < Triangles.Length() && hitHandler.AllowTest(primIdx)) {
+                    Triangle tri = Triangles.get(primIdx);
+                    lo.set(ox[i], oy[i], oz[i]);
+                    ld.set(dx[i], dy[i], dz[i]);
+                    if (Triangle.RayTest(tri.A, tri.B, tri.C, lo, ld, triT, triN) && triT[0] <= maxT[0]) {
+                        Vector3 scaledN = Vector3.multiply(triN, inverseScale);
+                        Matrix3x3.Transform(scaledN, orientation, triN);
+                        float len = triN.Length();
+                        if (len > 0f) triN.scaleInPlace(1f / len);
+                        hitHandler.OnRayHit(rd, maxT, triT[0], triN, primIdx);
+                        if (maxT[0] <= triT[0] + 1e-6f) {
+                            resolved = true;
+                        }
+                    }
+                }
+                if (!resolved) {
+                    lo.set(ox[i], oy[i], oz[i]);
+                    ld.set(dx[i], dy[i], dz[i]);
+                    IRayLeafTester leafTester = (leafIndex, rayData, maxTRef, p) -> {
+                        if (!hitHandler.AllowTest(leafIndex)) return;
+                        Triangle tri = Triangles.get(leafIndex);
+                        if (Triangle.RayTest(tri.A, tri.B, tri.C, rayData.Origin, rayData.Direction, triT, triN) && triT[0] <= maxTRef[0]) {
+                            Vector3 scaledN = Vector3.multiply(triN, inverseScale);
+                            Matrix3x3.Transform(scaledN, orientation, triN);
+                            float len = triN.Length();
+                            if (len > 0f) triN.scaleInPlace(1f / len);
+                            hitHandler.OnRayHit(rd, maxTRef, triT[0], triN, leafIndex);
+                        }
+                    };
+                    Tree.RayCast(lo, ld, maxT, pool, leafTester);
+                }
+                rays.SetMaximumT(i, maxT[0]);
+            }
+            return;
+        }
+
         float[] maxT = new float[1];
-        for (int i = 0; i < rays.RayCount(); ++i) {
+        for (int i = 0; i < rayCount; ++i) {
             RayData ray = rays.GetRay(i);
             maxT[0] = rays.GetMaximumT(i);
             RayTest(pose, ray, maxT, pool, hitHandler);
@@ -328,6 +484,8 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
             n.B.Max.subtractInPlace(scaledOffset);
             Tree.Nodes.set(i, n);
         }
+        Tree.markEmbreeDirty();
+        invalidateEmbreeTriangleScene();
     }
 
     public BodyInertia ComputeClosedInertia(float mass, Vector3 center) {
@@ -388,6 +546,7 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
 
     @Override
     public void Dispose(BufferPool bufferPool) {
+        invalidateEmbreeTriangleScene();
         if (Triangles.Allocated()) {
             bufferPool.returnBuffer(Triangles);
             Triangles = Buffer.empty(Triangle.CODEC);

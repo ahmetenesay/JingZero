@@ -108,7 +108,9 @@ public final class PenetrationLimit {
         FloatVector angA0 = Symmetric3x3Wide.VectorSandwich(angularA, inertiaA.InverseInertiaTensor);
         FloatVector angB0 = Symmetric3x3Wide.VectorSandwich(angularB, inertiaB.InverseInertiaTensor);
         FloatVector linear = inertiaA.InverseMass.add(inertiaB.InverseMass);
-        FloatVector effectiveMass = effectiveMassCFMScale.div(linear.add(angA0).add(angB0));
+        FloatVector invEff = linear.add(angA0).add(angB0);
+        jdk.incubator.vector.VectorMask<Float> zeroMask = invEff.eq(BepuSimd.ZERO_F);
+        FloatVector effectiveMass = effectiveMassCFMScale.div(invEff.blend(BepuSimd.ONE_F, zeroMask)).blend(BepuSimd.ZERO_F, zeroMask);
 
         FloatVector biasVelocity = depth.mul(inverseDt).min(depth.mul(positionErrorToVelocity).min(maximumRecoveryVelocity));
         FloatVector[] accArr = new FloatVector[]{accumulatedImpulse};

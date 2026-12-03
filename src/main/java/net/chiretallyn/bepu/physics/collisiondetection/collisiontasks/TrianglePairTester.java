@@ -131,7 +131,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         FloatVector depthAEntry = rCA.DepthA.blend(rBC.DepthA, entry.eq(rBC.TB)).blend(rAB.DepthA, entry.eq(rAB.TB));
         FloatVector depthAExit = rCA.DepthA.blend(rBC.DepthA, exit.eq(rBC.TB)).blend(rAB.DepthA, exit.eq(rAB.TB));
 
-        allowContacts = allowContacts.and(BepuSimd.fromFloatMask(entry.eq(minVal).or(exit.eq(maxVal)).not()));
+        allowContacts = allowContacts.and(BepuSimd.fromFloatMask(entry.eq(maxVal).or(exit.eq(minVal)).not()));
         entry = entry.max(BepuSimd.ZERO_F);
         exit = exit.min(BepuSimd.ONE_F);
 

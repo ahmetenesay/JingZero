@@ -491,7 +491,8 @@ public abstract class Solver implements AutoCloseable {
     }
 
     private boolean UpdateConstraintsForBodyMemoryMove(int originalIndex, int newIndex) {
-        QuickList<BodySet.BodyConstraintReference> list = bodies.ActiveSet().Constraints[originalIndex];
+        QuickList<BodySet.BodyConstraintReference> list = bodies.ActiveSet().Constraints[newIndex];
+        if (list == null) return false;
         boolean bodyShouldBePresentInFallback = false;
         for (int i = 0; i < list.Count; ++i) {
             BodySet.BodyConstraintReference c = list.get(i);

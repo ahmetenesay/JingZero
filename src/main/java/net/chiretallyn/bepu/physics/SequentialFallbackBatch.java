@@ -228,14 +228,17 @@ public final class SequentialFallbackBatch {
 
     /**
      * Decrements a single constraint reference for {@code bodyReference} in the fallback batch and releases storage if empty.
+     *
+     * @return {@code true} if the body no longer has any constraints in the fallback batch.
      */
-    public void Remove(int bodyReference, BufferPool bufferPool) {
+    public boolean Remove(int bodyReference, BufferPool bufferPool) {
         QuickList<Integer> toFree = new QuickList<>(UnmanagedCodec.INT, 4, bufferPool);
-        RemoveOneBodyReferenceFromDynamicsSet(bodyReference, toFree);
+        boolean removedBody = RemoveOneBodyReferenceFromDynamicsSet(bodyReference, toFree);
         for (int i = 0; i < toFree.Count; ++i) {
             bufferPool.ReturnUnsafely(toFree.get(i));
         }
         toFree.Dispose(bufferPool);
+        return removedBody;
     }
 
     /**

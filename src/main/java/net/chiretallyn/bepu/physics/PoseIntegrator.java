@@ -363,13 +363,134 @@ public class PoseIntegrator<TCallbacks extends IPoseIntegratorCallbacks> impleme
         }
     }
 
+    private void IntegrateBundlesLinearAndVelocityOnly(IndexSet mergedConstrainedBodyHandles, int bundleStartIndex, int bundleEndIndex,
+                                                       float dt, float substepDt, int workerIndex, float[] outHalfDts) {
+        int bodyCount = bodies.ActiveSet().Count;
+        int lanes = BepuSimd.VECTOR_WIDTH;
+        FloatVector bundleDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, dt);
+        FloatVector bundleSubstepDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, substepDt);
+
+        int[] unconstrainedMaskArr = new int[lanes];
+        int[] bodyIndicesArr = new int[lanes];
+        Buffer<BodyHandle> indexToHandle = bodies.ActiveSet().IndexToHandle;
+        boolean hasConstrained = mergedConstrainedBodyHandles != null && mergedConstrainedBodyHandles.Flags.Allocated();
+
+        Vector3Wide position = new Vector3Wide();
+        QuaternionWide orientation = new QuaternionWide();
+        BodyVelocityWide velocity = new BodyVelocityWide();
+        BodyInertia.BodyInertiaWide localInertia = new BodyInertia.BodyInertiaWide();
+
+        for (int i = bundleStartIndex; i < bundleEndIndex; ++i) {
+            int bundleBaseIndex = i * lanes;
+            int countInBundle = Math.min(bodyCount - bundleBaseIndex, lanes);
+            boolean anyBodyInBundleIsUnconstrained = false;
+            for (int innerIndex = 0; innerIndex < countInBundle; ++innerIndex) {
+                int bodyIndex = bundleBaseIndex + innerIndex;
+                bodyIndicesArr[innerIndex] = bodyIndex;
+                int bodyHandle = indexToHandle.get(bodyIndex).Value;
+                if (hasConstrained && mergedConstrainedBodyHandles.Contains(bodyHandle)) {
+                    unconstrainedMaskArr[innerIndex] = 0;
+                    outHalfDts[bodyIndex] = 0.5f * substepDt;
+                } else {
+                    unconstrainedMaskArr[innerIndex] = -1;
+                    anyBodyInBundleIsUnconstrained = true;
+                    outHalfDts[bodyIndex] = 0.5f * dt;
+                }
+            }
+            for (int innerIndex = countInBundle; innerIndex < lanes; ++innerIndex) {
+                bodyIndicesArr[innerIndex] = -1;
+                unconstrainedMaskArr[innerIndex] = 0;
+            }
+
+            IntVector unconstrainedMask = IntVector.fromArray(BepuSimd.INT_SPECIES, unconstrainedMaskArr, 0);
+            IntVector bodyIndices = IntVector.fromArray(BepuSimd.INT_SPECIES, bodyIndicesArr, 0);
+            FloatVector bundleEffectiveDt = bundleSubstepDt.blend(bundleDt, unconstrainedMask.compare(VectorOperators.LT, 0).cast(BepuSimd.FLOAT_SPECIES));
+            bodies.GatherState(IBodyAccessFilter.AccessAll.INSTANCE, bodyIndices, false, position, orientation, velocity, localInertia);
+
+            IntVector countMask = BundleIndexing.CreateMaskForCountInBundle(countInBundle);
+            if (anyBodyInBundleIsUnconstrained) {
+                IntVector unconstrainedVelocityIntegrationMask;
+                boolean anyBodyInBundleNeedsVelocityIntegration;
+                if (Callbacks.IntegrateVelocityForKinematics()) {
+                    unconstrainedVelocityIntegrationMask = unconstrainedMask;
+                    anyBodyInBundleNeedsVelocityIntegration = true;
+                } else {
+                    IntVector isKinematic = Bodies.IsKinematic(localInertia);
+                    unconstrainedVelocityIntegrationMask = unconstrainedMask.and(isKinematic.not());
+                    anyBodyInBundleNeedsVelocityIntegration = unconstrainedVelocityIntegrationMask.compare(VectorOperators.LT, 0).anyTrue();
+                }
+                if (anyBodyInBundleNeedsVelocityIntegration) {
+                    BodyVelocityWide previousVelocity = velocity.copy();
+                    IntVector velocityMaskedBodyIndices = bodyIndices.or(unconstrainedVelocityIntegrationMask.not());
+                    Callbacks.IntegrateVelocity(velocityMaskedBodyIndices, position, orientation, localInertia, unconstrainedVelocityIntegrationMask, workerIndex, bundleEffectiveDt, velocity);
+                    Vector3Wide.ConditionalSelect(unconstrainedVelocityIntegrationMask, velocity.Linear, previousVelocity.Linear, velocity.Linear);
+                    Vector3Wide.ConditionalSelect(unconstrainedVelocityIntegrationMask, velocity.Angular, previousVelocity.Angular, velocity.Angular);
+                    bodies.ScatterVelocitiesIncludingKinematics(IBodyAccessFilter.AccessAll.INSTANCE, velocity, velocityMaskedBodyIndices);
+                }
+            }
+
+            position.X = position.X.add(velocity.Linear.X.mul(bundleEffectiveDt));
+            position.Y = position.Y.add(velocity.Linear.Y.mul(bundleEffectiveDt));
+            position.Z = position.Z.add(velocity.Linear.Z.mul(bundleEffectiveDt));
+            bodies.ScatterPose(position, orientation, bodyIndices, countMask);
+        }
+    }
+
+    private void IntegrateAllOrientationsWithMkl(int bodyCount, float[] halfDts) {
+        Buffer<BodyProperties.BodyDynamics> dynamics = bodies.ActiveSet().DynamicsState;
+        float[] qx = new float[bodyCount], qy = new float[bodyCount], qz = new float[bodyCount], qw = new float[bodyCount];
+        float[] wx = new float[bodyCount], wy = new float[bodyCount], wz = new float[bodyCount];
+        for (int i = 0; i < bodyCount; ++i) {
+            BodyProperties.BodyDynamics d = dynamics.get(i);
+            qx[i] = d.Motion.Pose.Orientation.X;
+            qy[i] = d.Motion.Pose.Orientation.Y;
+            qz[i] = d.Motion.Pose.Orientation.Z;
+            qw[i] = d.Motion.Pose.Orientation.W;
+            wx[i] = d.Motion.Velocity.Angular.X;
+            wy[i] = d.Motion.Velocity.Angular.Y;
+            wz[i] = d.Motion.Velocity.Angular.Z;
+        }
+        BepuMklAccelerator.integrateOrientationsBatch(qx, qy, qz, qw, wx, wy, wz, halfDts, bodyCount);
+        for (int i = 0; i < bodyCount; ++i) {
+            BodyProperties.BodyDynamics d = dynamics.get(i);
+            d.Motion.Pose.Orientation.set(qx[i], qy[i], qz[i], qw[i]);
+            dynamics.set(i, d);
+        }
+    }
+
     @Override
     public void IntegrateAfterSubstepping(IndexSet constrainedBodies, float dt, int substepCount, IThreadDispatcher threadDispatcher) {
         float substepDt = dt / substepCount;
         float velocityIntegrationTimestep = Callbacks.AllowSubstepsForUnconstrainedBodies() ? substepDt : dt;
         Callbacks.PrepareForIntegration(velocityIntegrationTimestep);
-        int bundleCount = BundleIndexing.GetBundleCount(bodies.ActiveSet().Count);
+        int bodyCount = bodies.ActiveSet().Count;
+        int bundleCount = BundleIndexing.GetBundleCount(bodyCount);
         if (bundleCount == 0) return;
+
+        // Default Intel oneMKL VML batch orientation integration path (vsInvSqrt + single-pass vsSinCos)
+        if (bodyCount >= BepuMklAccelerator.BATCH_THRESHOLD
+                && Callbacks.AngularIntegrationMode() == AngularIntegrationMode.Nonconserving
+                && !Callbacks.AllowSubstepsForUnconstrainedBodies()
+                && BepuMklAccelerator.isActive()) {
+            float[] halfDts = new float[bodyCount];
+            if (threadDispatcher != null && threadDispatcher.ThreadCount() > 1 && bundleCount > 1) {
+                PrepareForMultithreadedExecution(bundleCount, dt, threadDispatcher.ThreadCount(), substepCount);
+                this.constrainedBodies = constrainedBodies;
+                this.activeThreadDispatcher = threadDispatcher;
+                threadDispatcher.DispatchWorkers(workerIndex -> {
+                    int[] range = new int[2];
+                    while (TryGetJob(bundleCount, range)) {
+                        IntegrateBundlesLinearAndVelocityOnly(this.constrainedBodies, range[0], range[1], dt, substepDt, workerIndex, halfDts);
+                    }
+                }, availableJobCount.get());
+                this.activeThreadDispatcher = null;
+                this.constrainedBodies = null;
+            } else {
+                IntegrateBundlesLinearAndVelocityOnly(constrainedBodies, 0, bundleCount, dt, substepDt, 0, halfDts);
+            }
+            IntegrateAllOrientationsWithMkl(bodyCount, halfDts);
+            return;
+        }
 
         if (threadDispatcher != null && threadDispatcher.ThreadCount() > 1 && bundleCount > 1) {
             PrepareForMultithreadedExecution(bundleCount, dt, threadDispatcher.ThreadCount(), substepCount);

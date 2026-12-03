@@ -183,6 +183,9 @@ public class JZAudioSettingsScreen extends Screen {
             int prevLayout = cfg.speakerLayout;
             int prevSr = cfg.sampleRateIndex;
             int prevMono = cfg.monoExpansionMode;
+            int prevLatency = cfg.maLatencyProfile;
+            boolean prevExclusive = cfg.maWasapiExclusive;
+            boolean prevResMgr = cfg.maResourceManagerAsync;
             String prevDev = cfg.deviceName;
             String prevOptDev = options.soundDevice() != null ? options.soundDevice().get() : "";
             boolean prevDirectional = options.directionalAudio().get();
@@ -222,6 +225,9 @@ public class JZAudioSettingsScreen extends Screen {
             boolean miniaudioTopologyChanged = prevLayout != cfg.speakerLayout
                     || prevSr != cfg.sampleRateIndex
                     || prevMono != cfg.monoExpansionMode
+                    || prevLatency != cfg.maLatencyProfile
+                    || prevExclusive != cfg.maWasapiExclusive
+                    || prevResMgr != cfg.maResourceManagerAsync
                     || !Objects.equals(prevDev, cfg.deviceName);
             boolean mcAudioReloadNeeded = hasOptionsFile
                     && (!Objects.equals(prevOptDev, afterOptDev) || prevDirectional != afterDirectional);
@@ -362,6 +368,52 @@ public class JZAudioSettingsScreen extends Screen {
                                     },
                                     "Mono oyun seslerinin çok kanallı hoparlör kurulumuna nasıl dağıtılacağını belirler.",
                                     hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Gecikme Profili (Buffer)",
+                                    List.of("Otomatik (OS)", "Dengeli (512 frame)", "Düşük Gecikme (256 frame)", "Ultra Düşük (128 frame)"),
+                                    cfg.maLatencyProfile,
+                                    idx -> {
+                                        if (cfg.maLatencyProfile != idx) {
+                                            cfg.maLatencyProfile = idx;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
+                                    },
+                                    "Miniaudio WASAPI donanım arabellek boyutu (periodSizeInFrames). Düşük değerler daha hızlı ses tepkisi sağlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("WASAPI Exclusive Modu"),
+                                    cfg.maWasapiExclusive,
+                                    val -> {
+                                        if (cfg.maWasapiExclusive != val) {
+                                            cfg.maWasapiExclusive = val;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
+                                    },
+                                    "Windows mikserini baypas ederek doğrudan donanım erişimi dener; cihaz meşgulse otomatik paylaşımlı moda düşer.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Asenkron Resource Manager"),
+                                    cfg.maResourceManagerAsync,
+                                    val -> {
+                                        if (cfg.maResourceManagerAsync != val) {
+                                            cfg.maResourceManagerAsync = val;
+                                            cfg.markTopologyDirty();
+                                            cfg.applyToEngine();
+                                            triggerAudioReloadIfNeeded();
+                                        }
+                                    },
+                                    "Miniaudio ma_resource_manager arka plan C iş parçacıklarını (asenkron decode ve bellek paylaşımı) etkinleştirir.",
+                                    hoverSetter
                             )
                     ));
 
@@ -404,8 +456,15 @@ public class JZAudioSettingsScreen extends Screen {
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, mixerControls);
 
         } else if (activeCategory == 1) {
-            addTreeGroup("aud_cat1_spatial", "Hazır Miniaudio Uzamsal Ses (VBAP — HRTF Zorunlu Değil)", true,
-                    "Embree ART kapalı olsa bile çalışan yerleşik Miniaudio çok kanallı hoparlör panlama, düşüş ve Doppler özellikleri.",
+            addTreeGroup("aud_cat1_spatial", "Hazır Miniaudio Uzamsal Ses (VBAP + Binaural HRTF + Koniler)", true,
+                    () -> {
+                        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+                        return String.format(Locale.ROOT,
+                                "Canlı Çıkış: %.1f dBFS • Hız: %.0f m/s • Grup: %d • %s",
+                                eng.getLastMasterPeakDbfs(), eng.getAppliedSpeedOfSound(),
+                                eng.getActiveCategoryGroupCount(),
+                                eng.isWasapiExclusiveActive() ? "WASAPI Exclusive" : "WASAPI Shared");
+                    },
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
@@ -415,7 +474,41 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.maSpatializationEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Miniaudio'nun yerleşik vektör tabanlı (VBAP) hoparlör yerleşimini etkinleştirir; 5.1 Z906 / Stereo hoparlörlerde kulaklık HRTF'i gerekmeden 3B yön verir.",
+                                    "Miniaudio'nun yerleşik vektör tabanlı (VBAP) hoparlör yerleşimini etkinleştirir; 5.1 Z906 / 7.1 hoparlörlerde ayrık 3B yön verir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Binaural HRTF (Kulaklık 3B)"),
+                                    cfg.maHrtfEnabled,
+                                    val -> {
+                                        cfg.maHrtfEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Stereo (2.0) kulaklıklarda Brown-Duda kafa gölgesi (ma_biquad_node), Woodworth ITD ve kulak kepçesi yükseklik çentiği (ma_notch_node) uygular.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Yönlü Ses Konileri (Sound & Listener Cone)"),
+                                    cfg.maSoundConesEnabled,
+                                    val -> {
+                                        cfg.maSoundConesEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "ma_sound_set_cone ve ma_engine_listener_set_cone ile yaratık/oyuncu bakış yönüne ve dinleyici arkasındaki seslere gerçekçi yön zayıflaması uygular.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Dinleyici Arka Koni Zayıflaması",
+                                    (cfg.maListenerConeOuterGain - 0.25) / 0.75,
+                                    v -> Math.round((0.25 + v * 0.75) * 100.0) + "%",
+                                    v -> {
+                                        cfg.maListenerConeOuterGain = (float) (0.25 + v * 0.75);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Oyuncunun tam arkasından gelen seslerin kulak kepçesi kaynaklı göreceli şiddeti (%25 - %100).",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
@@ -451,7 +544,65 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.maDopplerFactor = (float) (v * 2.0);
                                         cfg.applyToEngine();
                                     },
-                                    "Hareketli varlıklar, oklar ve hızlı koşuda Miniaudio native Doppler perde kayması uygular.",
+                                    "Hareketli varlıklar, oklar ve hızlı koşuda Miniaudio native Doppler perde kayması uygular (su/lav hızına uyarlanır).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("3-Bant Parametrik EQ & Materyal Rengi"),
+                                    cfg.maMaterialEqEnabled,
+                                    val -> {
+                                        cfg.maMaterialEqEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "ma_loshelf_node, ma_peak_node, ma_hishelf_node, ma_hpf_node, ma_bpf_node ve ma_notch_node ile oda/materyal tınısı ve master EQ uygular.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Master EQ: Bas (Low Shelf 180 Hz)",
+                                    (cfg.maEqLowGainDb + 12.0) / 24.0,
+                                    v -> String.format(Locale.ROOT, "%+.1f dB", -12.0 + v * 24.0),
+                                    v -> {
+                                        cfg.maEqLowGainDb = (float) (-12.0 + v * 24.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "ma_loshelf_node alt frekans bas kazancı (-12 dB .. +12 dB).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Master EQ: Orta (Peak 1 kHz)",
+                                    (cfg.maEqMidGainDb + 12.0) / 24.0,
+                                    v -> String.format(Locale.ROOT, "%+.1f dB", -12.0 + v * 24.0),
+                                    v -> {
+                                        cfg.maEqMidGainDb = (float) (-12.0 + v * 24.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "ma_peak_node orta frekans netlik kazancı (-12 dB .. +12 dB).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Master EQ: Tiz (High Shelf 5.5 kHz)",
+                                    (cfg.maEqHighGainDb + 12.0) / 24.0,
+                                    v -> String.format(Locale.ROOT, "%+.1f dB", -12.0 + v * 24.0),
+                                    v -> {
+                                        cfg.maEqHighGainDb = (float) (-12.0 + v * 24.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "ma_hishelf_node yüksek frekans parlaklık kazancı (-12 dB .. +12 dB).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Master True-Peak Soft Limiter"),
+                                    cfg.maMasterLimiterEnabled,
+                                    val -> {
+                                        cfg.maMasterLimiterEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Çoklu patlama ve 255 eşzamanlı seste dijital kırpılmayı (clipping) 0.85 üstünde yumuşak tanh eğrisiyle sıfırlar.",
                                     hoverSetter
                             )
                     ));
@@ -459,7 +610,7 @@ public class JZAudioSettingsScreen extends Screen {
             addTreeGroup("aud_cat1_dsp", "Hazır Miniaudio Dahili DSP (Embree ART Kapalıyken)", true,
                     () -> cfg.embreeArtEnabled
                             ? "Not: Embree CPU ART şu an açık olduğu için DSP düğümlerini ART yönetiyor. Manuel ayarlar yalnızca ART kapatıldığında uygulanır."
-                            : "Embree CPU ART kapalı — alttaki sabit ma_lpf_node / ma_delay_node / verblib kontrolleri canlı uygulanıyor.",
+                            : "Embree CPU ART kapalı — alttaki sabit ma_lpf_node / ma_hpf_node / ma_delay_node / verblib kontrolleri canlı uygulanıyor.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
@@ -469,7 +620,7 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.maBuiltInDspEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Embree ART kapalı olduğunda alttaki sabit Alçak Geçiren Filtre, Gecikme ve Verblib yankıyı etkinleştirir. ART açıkken bu düğümü ışın izleme otomatik yönetir.",
+                                    "Embree ART kapalı olduğunda alttaki sabit Alçak/Yüksek Geçiren Filtre, Gecikme ve Verblib yankıyı etkinleştirir.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -486,14 +637,26 @@ public class JZAudioSettingsScreen extends Screen {
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Manuel Erken Gecikme (Delay)",
-                                    (cfg.maManualDelayTimeMs - 16.0) / 59.0,
-                                    v -> Math.round(16.0 + v * 59.0) + " ms",
+                                    "Manuel HPF Alt Kesim (Sub-Bass)",
+                                    (cfg.maManualHpfCutoffHz - 20.0) / 780.0,
+                                    v -> Math.round(20.0 + v * 780.0) + " Hz",
                                     v -> {
-                                        cfg.maManualDelayTimeMs = (float) (16.0 + v * 59.0);
+                                        cfg.maManualHpfCutoffHz = (float) (20.0 + v * 780.0);
                                         cfg.applyToEngine();
                                     },
-                                    "ma_delay_node erken yansıma gecikme süresi (16 ms - 75 ms).",
+                                    "ma_hpf_node yüksek geçiren filtre kesim frekansı (20 Hz - 800 Hz).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Manuel Erken Gecikme (Delay)",
+                                    (cfg.maManualDelayTimeMs - 16.0) / 404.0,
+                                    v -> Math.round(16.0 + v * 404.0) + " ms",
+                                    v -> {
+                                        cfg.maManualDelayTimeMs = (float) (16.0 + v * 404.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "5-tap ma_delay_node erken yansıma / kanyon yankı gecikme süresi (16 ms - 420 ms).",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -548,9 +711,12 @@ public class JZAudioSettingsScreen extends Screen {
 
         } else if (activeCategory == 2) {
             boolean embreeReady = EmbreeLoader.isLoaded();
+            final double minRangeLog = Math.log(JZAudioConfig.MIN_ART_RANGE);
+            final double maxRangeLog = Math.log(JZAudioConfig.MAX_ART_RANGE);
+            final double rangeSpanLog = maxRangeLog - minRangeLog;
 
-            addTreeGroup("aud_cat2_core", "Embree 4 CPU Akustik Çekirdeği (Yalnız CPU — Sıfır GPU)", true,
-                    "Intel Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") ile çalışan gerçek zamanlı CPU akustik ışın izleme.",
+            addTreeGroup("aud_cat2_core", "Embree 4 CPU Akustik Çekirdeği (Tepe: 10000 Blok / 16 Sekme / 7 Işın)", true,
+                    "Intel Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") + rtcJoinCommitScene + Coherent/Incoherent SIMD paketleri.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
@@ -560,43 +726,66 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.embreeArtEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Tamamen CPU üzerinde Intel Embree 4 SIMD ışın paketleri (AVX2/AVX-512) ile gerçek zamanlı oda akustiği, duvar engellemesi ve materyal bazlı yankı hesaplar.",
+                                    "Tamamen CPU üzerinde Intel Embree 4 SIMD ışın paketleri (AVX2/AVX-512) ile gerçek zamanlı 3-bant oda akustiği, kırınım ve materyal bazlı yankı hesaplar.",
                                     hoverSetter
                             ),
-                            y -> new CyberDropdownWidget(
+                            y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Işın Bütçesi (SIMD Paket)",
-                                    List.of("Hızlı (16 Işın)", "Dengeli (32 Işın)", "Yüksek (64 Işın)"),
-                                    cfg.artRayQuality,
-                                    idx -> {
-                                        cfg.artRayQuality = idx;
+                                    "Işın Sayısı (CPU ART & Fresnel)",
+                                    (cfg.resolveRayCount() - (double) JZAudioConfig.MIN_ART_RAYS)
+                                            / (JZAudioConfig.MAX_ART_RAYS - JZAudioConfig.MIN_ART_RAYS),
+                                    v -> (JZAudioConfig.MIN_ART_RAYS + (int) Math.round(v * (JZAudioConfig.MAX_ART_RAYS - JZAudioConfig.MIN_ART_RAYS))) + " Işın",
+                                    v -> {
+                                        cfg.artRayCount = JZAudioConfig.MIN_ART_RAYS
+                                                + (int) Math.round(v * (JZAudioConfig.MAX_ART_RAYS - JZAudioConfig.MIN_ART_RAYS));
                                         cfg.applyToEngine();
                                     },
-                                    "Dinleyici çevresindeki küresel Fibonacci akustik ışın yoğunluğu. Arka plan CPU iş parçacığında asenkron izlenir.",
+                                    "Fibonacci ortam ve altıgen Fresnel engelleme ışın bütçesi (1 - 7 ışın; tek 8-şerit AVX2 SIMD paketine tam oturur).",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
                                     "Yansıma Sekme Sayısı",
-                                    (cfg.artMaxBounces - 1.0) / 2.0,
-                                    v -> (1 + (int) Math.round(v * 2.0)) + " Sekme",
+                                    (cfg.resolveMaxBounces() - (double) JZAudioConfig.MIN_ART_BOUNCES)
+                                            / (JZAudioConfig.MAX_ART_BOUNCES - JZAudioConfig.MIN_ART_BOUNCES),
+                                    v -> (JZAudioConfig.MIN_ART_BOUNCES + (int) Math.round(v * (JZAudioConfig.MAX_ART_BOUNCES - JZAudioConfig.MIN_ART_BOUNCES))) + " Sekme",
                                     v -> {
-                                        cfg.artMaxBounces = 1 + (int) Math.round(v * 2.0);
+                                        cfg.artMaxBounces = JZAudioConfig.MIN_ART_BOUNCES
+                                                + (int) Math.round(v * (JZAudioConfig.MAX_ART_BOUNCES - JZAudioConfig.MIN_ART_BOUNCES));
                                         cfg.applyToEngine();
                                     },
-                                    "Oda hacmi ve çoklu duvar sekmesi hesaplama derinliği (1 - 3 sekme).",
+                                    "Çoklu duvar yansıma ve 3-bant spektral enerji sekme derinliği (1 - 16 sekme).",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Akustik BVH Menzili",
-                                    (cfg.artMaxRange - 16.0) / 48.0,
-                                    v -> Math.round(16.0 + v * 48.0) + " blok",
+                                    "Akustik Işın Menzili (Blok)",
+                                    Math.max(0.0, Math.min(1.0, (Math.log(Math.max(JZAudioConfig.MIN_ART_RANGE, cfg.resolveMaxRange())) - minRangeLog) / rangeSpanLog)),
                                     v -> {
-                                        cfg.artMaxRange = (float) (16.0 + v * 48.0);
+                                        int blocks = v >= 0.999 ? (int) JZAudioConfig.MAX_ART_RANGE
+                                                : (v <= 0.001 ? (int) JZAudioConfig.MIN_ART_RANGE
+                                                : (int) Math.round(Math.exp(minRangeLog + v * rangeSpanLog)));
+                                        return blocks + " blok";
+                                    },
+                                    v -> {
+                                        float blocks = v >= 0.999 ? JZAudioConfig.MAX_ART_RANGE
+                                                : (v <= 0.001 ? JZAudioConfig.MIN_ART_RANGE
+                                                : (float) Math.round(Math.exp(minRangeLog + v * rangeSpanLog)));
+                                        cfg.artMaxRange = blocks;
                                         cfg.applyToEngine();
                                     },
-                                    "Embree CPU akustik BVH ışın tarama yarıçapı (16 - 64 blok).",
+                                    "Embree 4 CPU akustik ışın tarama mesafesi (logaritmik: 16 - 10000 blok; geniş vadi ve kanyon yankıları dahil).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Intel oneMKL DFTI FFT & VML Hızlandırma"),
+                                    cfg.maMklConvolutionEnabled,
+                                    val -> {
+                                        cfg.maMklConvolutionEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Intel oneMKL VML (vsExp) ile ISO 9613-1 atmosferik hava soğurması ve DFTI 1D FFT konvolüsyon/RIR sentezini hızlandırır.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
@@ -613,22 +802,24 @@ public class JZAudioSettingsScreen extends Screen {
                             )
                     ));
 
-            addTreeGroup("aud_cat2_effects", "Materyal Bazlı Engelleme, Erken Yansıma & Yankı (RT60)", true,
+            addTreeGroup("aud_cat2_effects", "Materyal Bazlı Engelleme, Kırınım, Erken Yansıma & Yankı (RT60)", true,
                     () -> {
                         EnvironmentMetrics live = EmbreeAcousticEngine.getInstance().getCurrentMetrics();
-                        return String.format(Locale.ROOT, "Canlı Ölçüm: RT60 %.2fs • Yüzey: %s • Kapalılık: %.0f%%",
-                                live.estimatedRt60Seconds(), live.dominantSurface().displayName, live.enclosureFactor() * 100f);
+                        return String.format(Locale.ROOT,
+                                "Canlı Ölçüm: RT60 %.2fs • Yüzey: %s • Kapalılık: %.0f%% • Sekme: %d (%d seg)",
+                                live.estimatedRt60Seconds(), live.dominantSurface().displayName,
+                                live.enclosureFactor() * 100f, live.maxBounceReached(), live.totalRaySegments());
                     },
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
-                                    Component.literal("Duvar Engelleme & Geçirgenlik (LPF)"),
+                                    Component.literal("Duvar Engelleme, Kırınım & Geçirgenlik (LPF)"),
                                     cfg.artOcclusionEnabled,
                                     val -> {
                                         cfg.artOcclusionEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "5-ışınlı Fresnel kalınlık taramasıyla duvar arkasındaki sesleri materyal geçirgenliğine göre (Yün çok boğar, Cam tiz geçirir, Çift Taş kısar) ma_lpf_node üzerinden süzer.",
+                                    "7-ışınlı altıgen Fresnel kalınlık ve kenar kırınımı taramasıyla duvar arkasındaki sesleri materyal geçirgenliğine göre ma_lpf_node üzerinden süzer.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -645,13 +836,13 @@ public class JZAudioSettingsScreen extends Screen {
                             ),
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
-                                    Component.literal("Erken Yansımalar (3-Tap Delay)"),
+                                    Component.literal("Erken Yansımalar & Kanyon Yankısı (5-Tap Delay)"),
                                     cfg.artEarlyReflectionsEnabled,
                                     val -> {
                                         cfg.artEarlyReflectionsEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "İlk duvar yansıma mesafesini 16/38/75 ms çok kanallı ma_delay_node bankasına gönderir.",
+                                    "İlk duvar ve uzak vadi yansımalarını 16/38/75/180/420 ms 5-tap çok kanallı ma_delay_node + materyal renk EQ bankasına gönderir.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -674,7 +865,7 @@ public class JZAudioSettingsScreen extends Screen {
                                         cfg.artReverbEnabled = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Ortalama serbest yol ve SoundType soğurma katsayılarından RT60 hesaplayıp ayrık 2.0/5.1/7.1 verblib yankı rafını sürer.",
+                                    "3-bant soğurma katsayılarından RT60 hesaplayıp HPF/Notch/Peak/HiShelf + ayrık 2.0/5.1/7.1 verblib yankı rafını sürer.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -691,13 +882,13 @@ public class JZAudioSettingsScreen extends Screen {
                             ),
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
-                                    Component.literal("Sıvı (Su/Lav) & Hava Soğurması"),
+                                    Component.literal("Sıvı (Su/Lav BPF) & ISO Hava Soğurması"),
                                     cfg.artAirAndFluidDamping,
                                     val -> {
                                         cfg.artAirAndFluidDamping = val;
                                         cfg.applyToEngine();
                                     },
-                                    "Su/lav içi dinleme süzgeci ve uzak mesafe atmosferik yüksek frekans soğurmasını açar.",
+                                    "Su (420 Hz) / lav (210 Hz) ma_bpf_node rezonansı, dinamik ses hızı ve 10.000 bloğa kadar atmosferik hava soğurmasını açar.",
                                     hoverSetter
                             )
                     ));
@@ -722,7 +913,7 @@ public class JZAudioSettingsScreen extends Screen {
             int[] cursorY,
             Consumer<String> hoverSetter,
             List<WidgetAtYFactory> childFactories) {
-        addTreeGroup(groupId, title, defaultOpen, (Supplier<String>) () -> description,
+        addTreeGroup(groupId, title, defaultOpen, () -> description,
                 contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, childFactories);
     }
 

@@ -62,6 +62,7 @@ public final class CompoundPairCollisionTask extends CollisionTaskRegistry.Colli
             for (ConvexCompoundTaskOverlaps.ChildOverlapsCollection col : entry.ChildOverlaps) {
                 totalOverlaps += col.Count;
             }
+            totalOverlaps = Math.min(totalOverlaps, CollisionBatcherContinuations.PairContinuation.ExclusiveMaximumChildIndex);
             if (totalOverlaps > 0) {
                 NonconvexReduction ncCont = null;
                 CompoundMeshReduction cmCont = null;
@@ -76,6 +77,7 @@ public final class CompoundPairCollisionTask extends CollisionTaskRegistry.Colli
                 int continuationIndex = contIdxOut[0];
                 int nextChildIdx = 0;
 
+                outerChildLoop:
                 for (ConvexCompoundTaskOverlaps.ChildOverlapsCollection col : entry.ChildOverlaps) {
                     if (col.Count == 0) continue;
                     if (isMeshA) {
@@ -88,8 +90,8 @@ public final class CompoundPairCollisionTask extends CollisionTaskRegistry.Colli
                         int childA = pair.FlipMask < 0 ? origB : col.ChildIndex;
                         int childB = pair.FlipMask < 0 ? col.ChildIndex : origB;
                         int contChildIdx = nextChildIdx++;
-                        if (contChildIdx >= CollisionBatcherContinuations.PairContinuation.ExclusiveMaximumChildIndex)
-                            break;
+                        if (contChildIdx >= totalOverlaps)
+                            break outerChildLoop;
 
                         CollisionBatcherContinuations.PairContinuation subCont = new CollisionBatcherContinuations.PairContinuation(
                                 pair.Continuation.PairId(), childA, childB, contType, continuationIndex, contChildIdx);

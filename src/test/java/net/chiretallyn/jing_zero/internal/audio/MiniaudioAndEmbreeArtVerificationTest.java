@@ -11,14 +11,19 @@ import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.AcousticScene;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.EnvironmentMetrics;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticRayTracer.OcclusionMetrics;
+import net.chiretallyn.jing_zero.audio.acoustic.MklAcousticDsp;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAcousticBusRack;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine;
+import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioBinauralHrtf;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager;
+import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioResourceManager;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioSoundBuffer;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioStreamRing;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioVoice;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget;
 import net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator;
+import net.chiretallyn.miniaudio.Miniaudio;
 import net.chiretallyn.miniaudio.MiniaudioLoader;
 import net.chiretallyn.tbb.TbbLoader;
 
@@ -76,6 +81,16 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 MiniaudioAndEmbreeArtVerificationTest::testThickWallGreedyMeshAndDeviceFallback);
         runTest("Config Revert Defaults, Corrupt Clamp, ART Worker Edge Cases & Audio UI Contract",
                 MiniaudioAndEmbreeArtVerificationTest::testConfigRevertDefaultsAndAudioUiContract);
+        runTest("Peak ART Ceilings (10000 Blocks / 16 Bounces / 7 Rays), Edge Diffraction & 3-Band EQ Coloring",
+                MiniaudioAndEmbreeArtVerificationTest::testPeakArtLimitsAndDiffraction);
+        runTest("Binaural HRTF (Brown-Duda Head-Shadow Biquad, Woodworth ITD & Elevation Pinna Notch)",
+                MiniaudioAndEmbreeArtVerificationTest::testBinauralHrtfPhysicsAndAudioGraph);
+        runTest("Full Miniaudio DSP Rack (HPF, 3-Band EQ, Sound/Listener Cones, 5-Tap Delay, Groups & Limiter)",
+                MiniaudioAndEmbreeArtVerificationTest::testFullMiniaudioDspConesGroupsAndLimiter);
+        runTest("Native MiniaudioResourceManager, Async WAV ma_decoder & ma_ltrim_node",
+                MiniaudioAndEmbreeArtVerificationTest::testResourceManagerDecoderAndLtrim);
+        runTest("Intel oneMKL DFTI 1D FFT Convolution Reverb & VML ISO 9613-1 Air Absorption (0..10000m)",
+                MiniaudioAndEmbreeArtVerificationTest::testMklDftiConvolutionAndVmlAirAbsorption);
 
         System.out.println("================================================================================");
         System.out.printf("  AUDIO & EMBREE ART RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -703,7 +718,8 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                             "speakerLayout=99\n" +
                             "maManualLpfCutoffHz=NaN\n" +
                             "artMaxRange=-500\n" +
-                            "artMaxBounces=99\n",
+                            "artMaxBounces=99\n" +
+                            "artRayCount=99\n",
                     java.nio.charset.StandardCharsets.UTF_8);
             cfg.load();
             assertTrue("Logitech Z906".equals(cfg.deviceName),
@@ -711,7 +727,22 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             assertTrue(cfg.speakerLayout == 4, "Out-of-range speakerLayout clamps to max 4");
             assertTrue(Math.abs(cfg.maManualLpfCutoffHz - 20000.0f) < 1e-3f, "NaN cutoff falls back safely to default");
             assertTrue(Math.abs(cfg.artMaxRange - 16.0f) < 1e-3f, "Negative artMaxRange clamps to min 16");
-            assertTrue(cfg.artMaxBounces == 3, "Out-of-range artMaxBounces clamps to max 3");
+            assertTrue(cfg.artMaxBounces == JZAudioConfig.MAX_ART_BOUNCES && cfg.artMaxBounces == 16,
+                    "Out-of-range artMaxBounces clamps to peak max 16 (got " + cfg.artMaxBounces + ")");
+            assertTrue(cfg.artRayCount == JZAudioConfig.MAX_ART_RAYS && cfg.artRayCount == 7,
+                    "Out-of-range artRayCount clamps to peak max 7 (got " + cfg.artRayCount + ")");
+
+            // Verify upper range clamp at 10000 blocks and lower ray clamp at 1
+            java.nio.file.Files.writeString(cfgPath,
+                    "artMaxRange=25000\n" +
+                            "artRayCount=-5\n" +
+                            "artMaxBounces=0\n",
+                    java.nio.charset.StandardCharsets.UTF_8);
+            cfg.load();
+            assertTrue(Math.abs(cfg.artMaxRange - 10000.0f) < 1e-3f,
+                    "Out-of-range artMaxRange clamps to peak max 10000 (got " + cfg.artMaxRange + ")");
+            assertTrue(cfg.artRayCount == 1, "Negative artRayCount clamps to min 1 (got " + cfg.artRayCount + ")");
+            assertTrue(cfg.artMaxBounces == 1, "Zero artMaxBounces clamps to min 1 (got " + cfg.artMaxBounces + ")");
 
             // 3. EmbreeAcousticEngine edge cases: null level / disabled ART / disabled occlusion without TbbExecutor coupling
             EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
@@ -782,6 +813,419 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             } catch (java.io.IOException ignored) {
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // NEW PEAK ENGINE VERIFICATION TESTS
+    // -------------------------------------------------------------------------
+
+    private static void testPeakArtLimitsAndDiffraction() {
+        // 1. Reflective Metal chamber traced at exact peak ceilings: 7 rays x 16 bounces x 10,000 blocks
+        RoomMesh metalRoom = buildBoxRoomMesh(-6, 0, -6, 6, 8, 6, (byte) AcousticCategory.METAL.ordinal());
+        RoomMesh woolRoom = buildBoxRoomMesh(-6, 0, -6, 6, 8, 6, (byte) AcousticCategory.WOOL_SOFT.ordinal());
+
+        // 2. Massive canyon box [-5500..+5500]^3 (max corner diagonal = 9526 blocks < 10000 ceiling)
+        //    so ALL 7 diagonal Fibonacci rays hit walls at 6000..9526 blocks!
+        RoomMesh canyon10k = buildBoxRoomMesh(-5500, -5500, -5500, 5500, 5500, 5500, (byte) AcousticCategory.STONE.ordinal());
+
+        try (AcousticScene sMetal = new AcousticScene(0, 0, 0, metalRoom.bounds, metalRoom.mats, metalRoom.count);
+             AcousticScene sWool = new AcousticScene(0, 0, 0, woolRoom.bounds, woolRoom.mats, woolRoom.count);
+             AcousticScene sCanyon = new AcousticScene(0, 0, 0, canyon10k.bounds, canyon10k.mats, canyon10k.count)) {
+
+            EnvironmentMetrics mMetal = EmbreeAcousticRayTracer.traceEnvironment(
+                    sMetal, 0.0, 2.0, 0.0,
+                    JZAudioConfig.MAX_ART_RAYS, JZAudioConfig.MAX_ART_BOUNCES, JZAudioConfig.MAX_ART_RANGE,
+                    false, AcousticCategory.AIR);
+            EnvironmentMetrics mWool = EmbreeAcousticRayTracer.traceEnvironment(
+                    sWool, 0.0, 2.0, 0.0,
+                    JZAudioConfig.MAX_ART_RAYS, JZAudioConfig.MAX_ART_BOUNCES, JZAudioConfig.MAX_ART_RANGE,
+                    false, AcousticCategory.AIR);
+            EnvironmentMetrics mCanyon = EmbreeAcousticRayTracer.traceEnvironment(
+                    sCanyon, 0.0, 0.0, 0.0,
+                    JZAudioConfig.MAX_ART_RAYS, 1, JZAudioConfig.MAX_ART_RANGE,
+                    false, AcousticCategory.AIR);
+
+            assertTrue(mMetal.maxBounceReached() == 16,
+                    "Reflective Metal room must reach full 16 bounces (got " + mMetal.maxBounceReached() + ")");
+            assertTrue(mMetal.totalRaySegments() == 7 * 16,
+                    "7 rays x 16 bounces in closed Metal room must execute 112 segments (got " + mMetal.totalRaySegments() + ")");
+            assertTrue(mMetal.dominantSurface() == AcousticCategory.METAL && mMetal.materialPeakGainDb() > 2.0f,
+                    "Metal chamber must report metallic peak coloring (peak=" + mMetal.materialPeakGainDb() + " dB)");
+            assertTrue(mWool.materialPeakGainDb() < -1.0f && mMetal.estimatedRt60Seconds() > mWool.estimatedRt60Seconds() * 3.0f,
+                    "7-ray/16-bounce trace must preserve Metal >> Wool RT60 and negative Wool peak coloring");
+            assertTrue(mCanyon.enclosureFactor() > 0.99f && mCanyon.meanFreePathBlocks() > 5500.0f
+                            && mCanyon.earlyDelayMs() >= 400.0f,
+                    String.format("10,000-block canyon must hit all 7 walls at >5500 blocks & trigger long echo (enc=%.2f, mfp=%.1f, delay=%.1fms)",
+                            mCanyon.enclosureFactor(), mCanyon.meanFreePathBlocks(), mCanyon.earlyDelayMs()));
+        }
+
+        // 3. 7-Ray Hexagonal Fresnel Edge Diffraction: narrow 1-block-deep pillar blocks center ray while outer rays pass clear!
+        float[] pillarBounds = {-0.5f, 0.0f, -0.12f, 0.5f, 6.0f, 0.12f};
+        float[] fullWallBounds = {-0.5f, 0.0f, -5.0f, 0.5f, 6.0f, 5.0f};
+        byte[] stoneMat = {(byte) AcousticCategory.STONE.ordinal()};
+        try (AcousticScene sPillar = new AcousticScene(0, 0, 0, pillarBounds, stoneMat, 1);
+             AcousticScene sWall = new AcousticScene(0, 0, 0, fullWallBounds, stoneMat, 1)) {
+            OcclusionMetrics diff = EmbreeAcousticRayTracer.traceDirectOcclusion(
+                    sPillar, -4, 2, 0, 4, 2, 0, 1.0f, false, true, AcousticCategory.AIR, 7);
+            OcclusionMetrics full = EmbreeAcousticRayTracer.traceDirectOcclusion(
+                    sWall, -4, 2, 0, 4, 2, 0, 1.0f, false, true, AcousticCategory.AIR, 7);
+            assertTrue(diff.diffractionFactor() > 0.25f,
+                    "Narrow pillar must trigger hexagonal Fresnel diffraction around edges (got " + diff.diffractionFactor() + ")");
+            assertTrue(diff.directGain() > full.directGain() * 1.5f && diff.lowPassCutoffHz() > full.lowPassCutoffHz() * 1.8f,
+                    String.format("Diffracted pillar path must pass louder & brighter than sealed wall (diff=%.3f/%.0fHz vs wall=%.3f/%.0fHz)",
+                            diff.directGain(), diff.lowPassCutoffHz(), full.directGain(), full.lowPassCutoffHz()));
+        }
+    }
+
+    private static void testBinauralHrtfPhysicsAndAudioGraph() {
+        // 1. Mathematical verification of Woodworth ITD, Brown-Duda Head-Shadow, and Elevation Pinna Notch
+        MiniaudioBinauralHrtf.HrtfCues rightCues = MiniaudioBinauralHrtf.computeCues(
+                0, 0, 0, 0, 0, -1, 0, 1, 0, 5, 0, 0, 48000);
+        MiniaudioBinauralHrtf.HrtfCues leftCues = MiniaudioBinauralHrtf.computeCues(
+                0, 0, 0, 0, 0, -1, 0, 1, 0, -5, 0, 0, 48000);
+        MiniaudioBinauralHrtf.HrtfCues aboveCues = MiniaudioBinauralHrtf.computeCues(
+                0, 0, 0, 0, 0, -1, 0, 1, 0, 0, 5, -1, 48000);
+        MiniaudioBinauralHrtf.HrtfCues belowCues = MiniaudioBinauralHrtf.computeCues(
+                0, 0, 0, 0, 0, -1, 0, 1, 0, 0, -5, -1, 48000);
+
+        assertTrue(rightCues.itdSeconds() > 0.00055f && rightCues.itdSeconds() < 0.00075f,
+                "90-deg Right source Woodworth ITD must be ~0.66ms (got " + rightCues.itdSeconds() + "s)");
+        assertTrue(Math.abs(rightCues.itdSeconds() + leftCues.itdSeconds()) < 1e-6f,
+                "Left and Right ITDs must be exact antisymmetric mirrors");
+        assertTrue(aboveCues.pinnaNotchFreqHz() > belowCues.pinnaNotchFreqHz() + 3000.0,
+                "Overhead pinna notch must shift sharply higher than below (above="
+                        + aboveCues.pinnaNotchFreqHz() + "Hz vs below=" + belowCues.pinnaNotchFreqHz() + "Hz)");
+
+        // 2. Live Stereo 2.0 Miniaudio HRTF node subgraph frequency-dependent head shadow test!
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevHrtf = cfg.maHrtfEnabled;
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = false;
+            cfg.maSpatializationEnabled = true;
+            cfg.maHrtfEnabled = true;
+
+            assertTrue(eng.initializeOffline(2, 48000), "Stereo 2.0 offline engine ready for HRTF");
+            eng.setListenerPosition(0f, 0f, 0f);
+            eng.setListenerOrientation(0f, 0f, -1f, 0f, 1f, 0f);
+
+            // Place 5 kHz HF tone vs 250 Hz LF tone at 45 deg Front-Right (both ears receive VBAP, HRTF adds HF shadow on Left ear)
+            MiniaudioSoundBuffer toneHf = createMonoSineBuffer(48000, 6000, 5000.0);
+            MiniaudioSoundBuffer toneLf = createMonoSineBuffer(48000, 6000, 250.0);
+
+            MiniaudioVoice vHf = eng.acquireVoice(false);
+            vHf.linearAttenuation(24.0f);
+            vHf.setPosition(3.0f, 0.0f, -2.0f);
+            vHf.attachStaticBuffer(toneHf);
+            assertTrue(vHf.isHrtfActive(), "Stereo voice with maHrtfEnabled=true must instantiate native HRTF subgraph");
+            vHf.play();
+            eng.tick();
+            float[] eHf = renderAndMeasureChannelEnergies(eng, 2, 3072);
+            eng.releaseVoice(vHf);
+
+            MiniaudioVoice vLf = eng.acquireVoice(false);
+            vLf.linearAttenuation(24.0f);
+            vLf.setPosition(3.0f, 0.0f, -2.0f);
+            vLf.attachStaticBuffer(toneLf);
+            vLf.play();
+            eng.tick();
+            float[] eLf = renderAndMeasureChannelEnergies(eng, 2, 3072);
+            eng.releaseVoice(vLf);
+
+            toneHf.release();
+            toneLf.release();
+
+            float ratioHf = eHf[1] / Math.max(1e-6f, eHf[0]);
+            float ratioLf = eLf[1] / Math.max(1e-6f, eLf[0]);
+            assertTrue(ratioHf > ratioLf * 2.0f,
+                    String.format("Brown-Duda HRTF must shadow 5kHz HF far stronger on contralateral Left ear than 250Hz LF (R/L HF=%.2f vs LF=%.2f)",
+                            ratioHf, ratioLf));
+        } finally {
+            cfg.maHrtfEnabled = prevHrtf;
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            eng.shutdown();
+        }
+    }
+
+    private static void testFullMiniaudioDspConesGroupsAndLimiter() {
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        boolean prevEq = cfg.maMaterialEqEnabled;
+        boolean prevLim = cfg.maMasterLimiterEnabled;
+        boolean prevCone = cfg.maSoundConesEnabled;
+        float prevHpf = cfg.maManualHpfCutoffHz;
+        float prevLoEq = cfg.maEqLowGainDb;
+        float prevListenerOuter = cfg.maListenerConeOuterGain;
+
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = true;
+            cfg.maMaterialEqEnabled = true;
+            cfg.maMasterLimiterEnabled = true;
+            cfg.maSoundConesEnabled = true;
+            cfg.maListenerConeOuterGain = 0.30f;
+            cfg.maManualDelayWet = 0.0f;
+            cfg.maManualReverbWet = 0.0f;
+            cfg.maManualLpfCutoffHz = 20000.0f;
+            cfg.maManualHpfCutoffHz = 20.0f;
+            cfg.maEqLowGainDb = 0.0f;
+            cfg.maEqMidGainDb = 0.0f;
+            cfg.maEqHighGainDb = 0.0f;
+
+            assertTrue(eng.initializeOffline(2, 48000), "2ch engine initialized for full DSP rack check");
+            assertTrue(eng.getBusRack() != null && eng.getBusRack().getDelayTapCount() == 5,
+                    "Acoustic bus rack must expose 5-tap early reflection & canyon echo bank");
+            assertTrue(eng.getActiveCategoryGroupCount() == MiniaudioAudioEngine.CategoryBus.values().length,
+                    "All 10 native ma_sound_group category buses must initialize cleanly");
+            eng.setCategoryBusVolume(MiniaudioAudioEngine.CategoryBus.BLOCKS, 0.85f);
+
+            eng.setListenerPosition(0f, 0f, 0f);
+            eng.setListenerOrientation(0f, 0f, -1f, 0f, 1f, 0f);
+
+            // 1. Master HPF (ma_hpf_node) must attenuate 100 Hz bass sharply when raised to 650 Hz
+            MiniaudioSoundBuffer bass100 = createMonoSineBuffer(48000, 12000, 100.0);
+            MiniaudioVoice vBass = eng.acquireVoice(false);
+            vBass.linearAttenuation(24.0f);
+            vBass.setPosition(0f, 0f, -2f);
+            vBass.attachStaticBuffer(bass100);
+            vBass.play();
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 512);
+            float bassFlat = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+
+            cfg.maManualHpfCutoffHz = 650.0f;
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float bassCut = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            assertTrue(bassFlat > bassCut * 8.0f,
+                    String.format("ma_hpf_node at 650Hz must attenuate 100Hz bass >8x (flat=%.4f vs cut=%.4f)", bassFlat, bassCut));
+            eng.releaseVoice(vBass);
+
+            // 2. Master Low Shelf EQ (ma_loshelf_node) +10dB vs -10dB on 100 Hz bass
+            cfg.maManualHpfCutoffHz = 20.0f;
+            cfg.maEqLowGainDb = 10.0f;
+            eng.tick();
+            MiniaudioVoice vEqBoost = eng.acquireVoice(false);
+            vEqBoost.linearAttenuation(24.0f);
+            vEqBoost.setPosition(0f, 0f, -2f);
+            vEqBoost.attachStaticBuffer(bass100);
+            vEqBoost.play();
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 512);
+            float eBoost = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+
+            cfg.maEqLowGainDb = -10.0f;
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float eDip = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            assertTrue(eBoost > eDip * 4.0f,
+                    String.format("ma_loshelf_node +10dB vs -10dB must shift 100Hz energy >4x (boost=%.4f vs dip=%.4f)", eBoost, eDip));
+            eng.releaseVoice(vEqBoost);
+            bass100.release();
+            cfg.maEqLowGainDb = 0.0f;
+            eng.tick();
+
+            // 3. Directional Sound Cone (ma_sound_set_cone) + Listener Cone (ma_engine_listener_set_cone)
+            MiniaudioSoundBuffer tone1k = createMonoSineBuffer(48000, 8000, 1000.0);
+
+            MiniaudioVoice vFacingUs = eng.acquireVoice(false);
+            vFacingUs.linearAttenuation(24.0f);
+            vFacingUs.setPosition(0f, 0f, -3f);
+            vFacingUs.setDirectionalCone(0f, 0f, 1f, 50f, 110f, 0.12f); // Pointing straight at listener (+Z)
+            vFacingUs.attachStaticBuffer(tone1k);
+            vFacingUs.play();
+            eng.tick();
+            float eFrontCone = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vFacingUs);
+
+            MiniaudioVoice vFacingAway = eng.acquireVoice(false);
+            vFacingAway.linearAttenuation(24.0f);
+            vFacingAway.setPosition(0f, 0f, -3f);
+            vFacingAway.setDirectionalCone(0f, 0f, -1f, 50f, 110f, 0.12f); // Pointing away from listener (-Z)
+            vFacingAway.attachStaticBuffer(tone1k);
+            vFacingAway.play();
+            eng.tick();
+            float eBackCone = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vFacingAway);
+
+            assertTrue(eFrontCone > eBackCone * 10.0f,
+                    String.format("Directional ma_sound_set_cone facing toward listener must exceed facing away >10x (toward=%.4f vs away=%.4f)",
+                            eFrontCone, eBackCone));
+
+            // Listener cone check: source in front (-Z) vs directly behind (+Z)
+            MiniaudioVoice vAhead = eng.acquireVoice(false);
+            vAhead.linearAttenuation(24.0f);
+            vAhead.setPosition(0f, 0f, -3f);
+            vAhead.attachStaticBuffer(tone1k);
+            vAhead.play();
+            eng.tick();
+            float eAhead = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vAhead);
+
+            MiniaudioVoice vBehind = eng.acquireVoice(false);
+            vBehind.linearAttenuation(24.0f);
+            vBehind.setPosition(0f, 0f, 3f);
+            vBehind.attachStaticBuffer(tone1k);
+            vBehind.play();
+            eng.tick();
+            float eBehind = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 2048));
+            eng.releaseVoice(vBehind);
+            assertTrue(eAhead > eBehind * 2.0f,
+                    String.format("Listener pinna cone must attenuate rear source cleanly (ahead=%.4f vs behind=%.4f)", eAhead, eBehind));
+
+            // 4. Master True-Peak Soft-Knee Limiter (onProcess): 4 hot full-scale voices must stay <= 0.995f
+            MiniaudioSoundBuffer hotSine = createMonoSineBuffer(48000, 6000, 440.0);
+            List<MiniaudioVoice> hotVoices = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                MiniaudioVoice hv = eng.acquireVoice(false);
+                hv.setRelative(true);
+                hv.disableAttenuation();
+                hv.setVolume(2.0f);
+                hv.attachStaticBuffer(hotSine);
+                hv.play();
+                hotVoices.add(hv);
+            }
+            float maxAbsSample = 0.0f;
+            try (Arena a = TbbArena.ofConfined()) {
+                MemorySegment pcm = a.allocate(2048L * 2L * Float.BYTES, 16L);
+                long read = eng.readOfflineFrames(pcm, 2048);
+                for (long s = 0; s < read * 2L; s++) {
+                    float val = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, s);
+                    assertTrue(!Float.isNaN(val) && !Float.isInfinite(val), "Limiter output must never contain NaN/Inf");
+                    maxAbsSample = Math.max(maxAbsSample, Math.abs(val));
+                }
+            }
+            for (MiniaudioVoice hv : hotVoices) eng.releaseVoice(hv);
+            hotSine.release();
+            tone1k.release();
+
+            assertTrue(maxAbsSample > 0.85f && maxAbsSample <= 0.995f,
+                    "Master soft-knee limiter must bound 4x hot overload cleanly <= 0.995 (got peak=" + maxAbsSample + ")");
+            assertTrue(eng.getLimiterEngagedSamples() > 0L, "Master soft-knee limiter engagement counter must increment");
+        } finally {
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            cfg.maMaterialEqEnabled = prevEq;
+            cfg.maMasterLimiterEnabled = prevLim;
+            cfg.maSoundConesEnabled = prevCone;
+            cfg.maManualHpfCutoffHz = prevHpf;
+            cfg.maEqLowGainDb = prevLoEq;
+            cfg.maListenerConeOuterGain = prevListenerOuter;
+            eng.shutdown();
+        }
+    }
+
+    private static void testResourceManagerDecoderAndLtrim() {
+        // 1. Build a valid in-memory 44-byte RIFF/WAVE file (16-bit mono 48kHz, 1200 frames sine) and decode asynchronously via ma_decoder!
+        int sr = 48000;
+        int frames = 1200;
+        int dataBytes = frames * 2;
+        ByteBuffer wav = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN);
+        wav.put(new byte[]{'R', 'I', 'F', 'F'});
+        wav.putInt(36 + dataBytes);
+        wav.put(new byte[]{'W', 'A', 'V', 'E'});
+        wav.put(new byte[]{'f', 'm', 't', ' '});
+        wav.putInt(16); // PCM chunk size
+        wav.putShort((short) 1); // PCM format
+        wav.putShort((short) 1); // mono
+        wav.putInt(sr);
+        wav.putInt(sr * 2); // byte rate
+        wav.putShort((short) 2); // block align
+        wav.putShort((short) 16); // bits per sample
+        wav.put(new byte[]{'d', 'a', 't', 'a'});
+        wav.putInt(dataBytes);
+        for (int i = 0; i < frames; i++) {
+            wav.putShort((short) Math.round(Math.sin(2.0 * Math.PI * 880.0 * i / sr) * 18000.0));
+        }
+
+        MiniaudioSoundBuffer decoded = MiniaudioResourceManager.decodeMemoryAsync(wav.array(), 1, sr).join();
+        assertTrue(decoded != null && decoded.getFrameCount() == frames && decoded.getSampleRate() == sr,
+                "Native ma_decoder_init_memory must decode in-memory WAV cleanly (frames="
+                        + (decoded != null ? decoded.getFrameCount() : -1) + ")");
+
+        // 2. Register into engine's native ma_resource_manager and verify ma_ltrim_node init/uninit
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        try {
+            assertTrue(eng.initializeOffline(2, 48000), "Offline engine initialized with ma_resource_manager");
+            MiniaudioResourceManager rm = eng.getResourceManager();
+            assertTrue(rm != null && rm.isReady(), "Native ma_resource_manager must be attached and ready");
+            assertTrue(rm.registerDecodedBuffer("jing_zero:test_wav_880hz", decoded),
+                    "ma_resource_manager_register_decoded_data must register off-heap PCM buffer");
+            assertTrue(rm.getRegisteredCount() >= 1, "Resource manager tracks registered key");
+            rm.unregisterBuffer("jing_zero:test_wav_880hz");
+            assertTrue(rm.getRegisteredCount() == 0, "Resource manager unregisters key cleanly");
+
+            try (Arena tmp = TbbArena.ofConfined()) {
+                MemorySegment ltrim = MiniaudioResourceManager.createLeadingSilenceTrimmer(
+                        tmp, eng.getNodeGraphPtr(), 2, 0.005f);
+                assertTrue(ltrim != null, "ma_ltrim_node must initialize cleanly on engine node graph");
+                Miniaudio.ma_ltrim_node_uninit(ltrim, MemorySegment.NULL);
+            }
+        } finally {
+            decoded.release();
+            eng.shutdown();
+        }
+    }
+
+    private static void testMklDftiConvolutionAndVmlAirAbsorption() {
+        assertTrue(MklAcousticDsp.isMklVmlAvailable(), "Intel oneMKL VML must be loaded and available");
+        assertTrue(MklAcousticDsp.isMklDftiAvailable(), "Intel oneMKL DFTI 1D FFT must initialize natively");
+
+        // 1. VML batch ISO 9613-1 atmospheric attenuation from 0m to 10,000m
+        float[] dists = {0.0f, 50.0f, 500.0f, 5000.0f, 10000.0f};
+        float[] low = new float[dists.length];
+        float[] mid = new float[dists.length];
+        float[] high = new float[dists.length];
+        MklAcousticDsp.computeAirAbsorptionBatch(dists, low, mid, high, dists.length);
+
+        assertTrue(Math.abs(low[0] - 1.0f) < 1e-5f && Math.abs(high[0] - 1.0f) < 1e-5f,
+                "0m air transmission must equal 1.0");
+        for (int i = 1; i < dists.length; i++) {
+            assertTrue(low[i] < low[i - 1] && mid[i] < mid[i - 1] && high[i] < high[i - 1],
+                    "Air transmission must strictly decay monotonically up to 10,000m");
+            assertTrue(high[i] < mid[i] && mid[i] < low[i],
+                    "High frequencies must attenuate faster than Mid and Low in air");
+        }
+        assertTrue(MklAcousticDsp.computeAirCutoffHz(10000.0f) < 900.0f
+                        && MklAcousticDsp.computeAirCutoffHz(100.0f) > MklAcousticDsp.computeAirCutoffHz(1000.0f),
+                "ISO 9613-1 atmospheric cutoff must roll off progressively to 10,000 blocks");
+
+        // 2. Native MKL DFTI Overlap-Add FFT Convolution vs Exact Time-Domain Direct Convolution
+        float[] sig = new float[192];
+        for (int i = 0; i < sig.length; i++) {
+            sig[i] = (float) (Math.sin(0.17 * i) * 0.6 + Math.cos(0.43 * i) * 0.4);
+        }
+        float[] ir = MklAcousticDsp.synthesizeRoomImpulseResponse(
+                new float[]{0.002f, 0.005f, 0.011f},
+                new float[]{0.8f, 0.5f, 0.3f},
+                new float[]{0.7f, 0.4f, 0.2f},
+                new float[]{0.5f, 0.2f, 0.1f},
+                3, 0.65f, 0.45f, 8000, 96);
+        assertTrue(Math.abs(ir[0] - 1.0f) < 1e-5f, "Synthesized RIR must start with unity direct impulse");
+
+        float[] fftConv = MklAcousticDsp.convolve(sig, ir);
+        int expectedLen = sig.length + ir.length - 1;
+        assertTrue(fftConv.length == expectedLen, "FFT convolution length must equal len(x)+len(h)-1");
+
+        float maxErr = 0.0f;
+        for (int n = 0; n < expectedLen; n++) {
+            double ref = 0.0;
+            int kMin = Math.max(0, n - ir.length + 1);
+            int kMax = Math.min(sig.length - 1, n);
+            for (int k = kMin; k <= kMax; k++) {
+                ref += sig[k] * ir[n - k];
+            }
+            float err = (float) Math.abs(fftConv[n] - ref);
+            if (err > maxErr) maxErr = err;
+        }
+        assertTrue(maxErr < 1e-4f,
+                "Intel oneMKL DFTI FFT convolution must match direct time-domain convolution within 1e-4 (maxErr=" + maxErr + ")");
     }
 
     // -------------------------------------------------------------------------

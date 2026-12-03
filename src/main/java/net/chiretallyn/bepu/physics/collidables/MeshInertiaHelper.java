@@ -12,6 +12,8 @@
  */
 package net.chiretallyn.bepu.physics.collidables;
 
+import net.chiretallyn.bepu.utilities.BepuMklAccelerator;
+import net.chiretallyn.bepu.utilities.Matrix3x3;
 import net.chiretallyn.bepu.utilities.Symmetric3x3;
 import net.chiretallyn.bepu.utilities.Vector3;
 
@@ -220,6 +222,32 @@ public final class MeshInertiaHelper {
         inertiaOffset.ZX = mass * (offset.X * offset.Z);
         inertiaOffset.ZY = mass * (offset.Y * offset.Z);
         inertiaOffset.ZZ = mass * (z2 - diag);
+    }
+
+    /**
+     * Diagonalizes a 3x3 symmetric inertia tensor into its principal moments of inertia and
+     * orthonormal principal axes using Intel oneMKL LAPACK ({@code LAPACKE_ssyevd}) via {@link BepuMklAccelerator}.
+     *
+     * @param inertiaTensor       Input symmetric inertia tensor.
+     * @param principalMomentsOut Receives the three ascending principal moments {@code (I1, I2, I3)}.
+     * @param principalAxesOut    Receives the orthonormal principal axes as columns (rows {@code X, Y, Z} of {@link Matrix3x3}).
+     * @return {@code true} if eigendecomposition succeeded.
+     */
+    public static boolean ComputePrincipalAxes(Symmetric3x3 inertiaTensor, Vector3 principalMomentsOut, Matrix3x3 principalAxesOut) {
+        float[] mat = {
+                inertiaTensor.XX, inertiaTensor.YX, inertiaTensor.ZX,
+                inertiaTensor.YX, inertiaTensor.YY, inertiaTensor.ZY,
+                inertiaTensor.ZX, inertiaTensor.ZY, inertiaTensor.ZZ
+        };
+        float[] evals = new float[3];
+        if (!BepuMklAccelerator.symmetricEigenDecomposition(mat, evals, 3)) {
+            return false;
+        }
+        principalMomentsOut.set(evals[0], evals[1], evals[2]);
+        principalAxesOut.X.set(mat[0], mat[3], mat[6]);
+        principalAxesOut.Y.set(mat[1], mat[4], mat[7]);
+        principalAxesOut.Z.set(mat[2], mat[5], mat[8]);
+        return true;
     }
 
     /**
