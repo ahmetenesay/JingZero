@@ -1873,11 +1873,11 @@ public final class PerformanceOptimizationVerificationTest {
 
         // 2. Fixed pool allocate/reset lifecycle
         try (var pool = net.chiretallyn.jing_zero.memory.TbbMemoryPool.createFixedPool(1024L * 256L)) {
-            MemorySegment m1 = pool.malloc(4096);
-            assertTrue(!m1.equals(MemorySegment.NULL), "Fixed pool malloc must succeed");
+            MemorySegment m1 = pool.allocate(4096L, 64L);
+            assertTrue(!m1.equals(MemorySegment.NULL), "Fixed pool allocate must succeed");
             pool.reset();
-            MemorySegment m2 = pool.malloc(4096);
-            assertTrue(!m2.equals(MemorySegment.NULL), "Fixed pool malloc after reset must succeed");
+            MemorySegment m2 = pool.allocate(4096L, 64L);
+            assertTrue(!m2.equals(MemorySegment.NULL), "Fixed pool allocate after reset must succeed");
         }
 
         // 3. Skia Vertices + DropShadow + Cached Snapshot render check
@@ -1888,7 +1888,7 @@ public final class PerformanceOptimizationVerificationTest {
                 assertTrue(renderer != null, "Skia2DRenderer singleton available");
                 MemorySegment snap = surf.makeImageSnapshot();
                 assertTrue(snap != null && !snap.equals(MemorySegment.NULL), "SkiaSurface snapshot non-null");
-                net.chiretallyn.skia.Skia.SkImage_unref(snap);
+                SkiaFastCanvas.refCntUnref(snap.address());
             }
         }
 
@@ -1920,15 +1920,27 @@ public final class PerformanceOptimizationVerificationTest {
 
         // 5. Performance preset invariants (must NOT enable heavy RGSS/8-bounce/4x denoiser)
         net.chiretallyn.jing_zero.ui.video.JZVideoConfig cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
-        int oldPreset = cfg.presetMode;
+        int oldUpscaleType = cfg.upscalingType;
+        int oldUpscaleMode = cfg.upscalingMode;
+        int oldQualityMode = cfg.qualityImprovementMode;
+        int oldRgss = cfg.rgssMode;
         try {
-            cfg.presetMode = 1; // Performance
-            assertEquals(0, cfg.getEffectiveRgssMode(), "Performance preset must force RGSS OFF");
-            assertEquals(1, cfg.getEffectiveRayTracingBounces(), "Performance preset must force 1 bounce");
-            assertTrue(cfg.getEffectiveDenoiserPasses() <= 2, "Performance preset denoiser <= 2");
-            assertTrue(cfg.getEffectiveRenderScale() <= 0.67f, "Performance preset render scale <= 0.67");
+            cfg.upscalingType = 4;
+            cfg.upscalingMode = 3; // Performans
+            cfg.qualityImprovementMode = 2; // Keskin Performans
+            cfg.rgssMode = 2; // even if user had RGSS 4x saved, perf profile caps effectiveRgss=0
+            cfg.applyToEngine();
+            net.chiretallyn.jing_zero.shader.ShaderSystem ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+            assertEquals(0, ss.getCfgRgssMode(), "Performance preset must force RGSS OFF");
+            assertEquals(1, ss.getCfgMaxBounces(), "Performance preset must force 1 bounce");
+            assertTrue(ss.getCfgDenoiserPasses() <= 2, "Performance preset denoiser <= 2");
+            assertTrue(ss.getCfgRtRenderScale() <= 0.67f, "Performance preset render scale <= 0.67");
         } finally {
-            cfg.presetMode = oldPreset;
+            cfg.upscalingType = oldUpscaleType;
+            cfg.upscalingMode = oldUpscaleMode;
+            cfg.qualityImprovementMode = oldQualityMode;
+            cfg.rgssMode = oldRgss;
+            cfg.applyToEngine();
         }
 
         // 6. Interactive F3 CRT/Task-Manager controller & native OS telemetry checks

@@ -906,6 +906,22 @@ public final class ShaderSystem {
         this.cfgRtRenderScale = Math.max(0.35f, Math.min(1.0f, renderScale));
     }
 
+    public int getCfgRgssMode() {
+        return cfgRgssMode;
+    }
+
+    public int getCfgMaxBounces() {
+        return cfgMaxBounces;
+    }
+
+    public int getCfgDenoiserPasses() {
+        return cfgDenoiserPasses;
+    }
+
+    public float getCfgRtRenderScale() {
+        return cfgRtRenderScale;
+    }
+
     public synchronized void onResize(int newWidth, int newHeight) {
         if (!initialized || !rtReady) return;
         this.displayWidth = Math.max(1, newWidth);
