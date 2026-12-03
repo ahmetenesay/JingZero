@@ -106,17 +106,17 @@ public class CyberSliderWidget extends AbstractSliderButton {
         float thumbTop = y + 1.5f;
         float thumbH = Math.max(4.0f, h - 3.0f);
         int thumbFill = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_003D7D;
-        int thumbBorder = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
-        int trackBg = activeHover ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_504B40;
+        int thumbBorder = JZVideoPalette.PALETTE_8D8477;
+        int trackBg = activeHover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E;
         int activeFill = activeHover ? JZVideoPalette.PALETTE_00337C : JZVideoPalette.PALETTE_00285F;
         int activeRim = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_133A72;
-        int textColor = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        int textColor = JZVideoPalette.PALETTE_8D8477;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            // 1. Track Background (Acacia Wood Bark inactive right side + subtle inner shade)
+            // 1. Track Background (High-contrast Deep Diamond Blue unfilled track + crisp lower rim)
             skia.drawVectorRoundRect(x, y, w, h, 4.0f, trackBg);
-            skia.drawVectorLine(x + 3, y + h - 2.0f, x + w - 3, y + h - 2.0f, JZVideoPalette.PALETTE_484336, 1.0f);
+            skia.drawVectorLine(x + 3, y + h - 2.0f, x + w - 3, y + h - 2.0f, JZVideoPalette.PALETTE_000020, 1.0f);
 
             // 2. Active Fill (extends cleanly to thumb center midX so no gap ever appears beside the pill thumb)
             if (clampedValue > 0.001) {

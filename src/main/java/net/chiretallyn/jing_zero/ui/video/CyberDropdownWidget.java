@@ -252,9 +252,9 @@ public class CyberDropdownWidget extends AbstractWidget {
         int boxX = x + w - boxW;
         int boxFill = open ? JZVideoPalette.PALETTE_00214A
                 : (hover ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_000B45);
-        int outlineColor = (open || hover) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_655D53;
-        int valueColor = (open || hover) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
-        int arrowColor = open ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        int outlineColor = (open || hover) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
+        int valueColor = JZVideoPalette.PALETTE_8D8477;
+        int arrowColor = open || hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
@@ -330,7 +330,7 @@ public class CyberDropdownWidget extends AbstractWidget {
                     skia.drawVectorLine(boxX + 4.0f, itemY, boxX + boxW - 4.0f - contentRightPad, itemY, JZVideoPalette.PALETTE_585349, 0.75f);
                 }
 
-                int textColor = hovered ? JZVideoPalette.PALETTE_8D8477 : (selected ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_696259);
+                int textColor = (hovered || selected) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
                 String itemText = skia.truncateToWidth(options.get(i), Math.max(16.0f, boxW - 16.0f - contentRightPad));
                 skia.drawText(itemText, boxX + 8.0f, itemY + (ITEM_HEIGHT - 8.0f) * 0.5f, textColor, selected || hovered, true);
             }

@@ -1,5 +1,6 @@
 #version 460
 #extension GL_EXT_shader_explicit_arithmetic_types_float16: require
+#extension GL_KHR_shader_subgroup_vote: enable
 #extension GL_GOOGLE_include_directive : enable
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -300,8 +301,14 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     vec4 centerND = imageLoad(inNormalDepth, pixel);
     f16vec3 centerNorm16 = f16vec3(centerND.xyz);
     float centerDepth = centerND.w;
+    bool centerIsSkyOrInf = !isValidNormal16(centerNorm16) || centerDepth >= 511.0;
 
-    if (!isValidNormal16(centerNorm16) || centerDepth >= 511.0) {
+    if (subgroupAll(centerIsSkyOrInf)) {
+        imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
+        return;
+    }
+
+    if (centerIsSkyOrInf) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
         return;
     }

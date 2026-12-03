@@ -9,6 +9,7 @@ import net.chiretallyn.embree.callbacks.RTCPointQueryFunction;
 import net.chiretallyn.embree.types.RTCBounds;
 import net.chiretallyn.embree.types.RTCBoundsFunctionArguments;
 import net.chiretallyn.embree.types.RTCCollision;
+import net.chiretallyn.embree.types.RTCGrid;
 import net.chiretallyn.embree.types.RTCHit;
 import net.chiretallyn.embree.types.RTCHit16;
 import net.chiretallyn.embree.types.RTCHit8;
@@ -233,7 +234,7 @@ public final class EmbreeWorldAccelerator {
                     for (int lane = 0; lane < N; lane++) {
                         if (valid.getAtIndex(ValueLayout.JAVA_INT, lane) == 0) continue;
                         long laneOff = (long) lane * 4L;
-                        float ox = rh.get(ValueLayout.JAVA_FLOAT, 0L + laneOff);
+                        float ox = rh.get(ValueLayout.JAVA_FLOAT, laneOff);
                         float oy = rh.get(ValueLayout.JAVA_FLOAT, strideBytes + laneOff);
                         float oz = rh.get(ValueLayout.JAVA_FLOAT, 2L * strideBytes + laneOff);
                         float tNear = rh.get(ValueLayout.JAVA_FLOAT, 3L * strideBytes + laneOff);
@@ -321,7 +322,7 @@ public final class EmbreeWorldAccelerator {
                     for (int lane = 0; lane < N; lane++) {
                         if (valid.getAtIndex(ValueLayout.JAVA_INT, lane) == 0) continue;
                         long laneOff = (long) lane * 4L;
-                        float ox = r.get(ValueLayout.JAVA_FLOAT, 0L + laneOff);
+                        float ox = r.get(ValueLayout.JAVA_FLOAT, laneOff);
                         float oy = r.get(ValueLayout.JAVA_FLOAT, strideBytes + laneOff);
                         float oz = r.get(ValueLayout.JAVA_FLOAT, 2L * strideBytes + laneOff);
                         float tNear = r.get(ValueLayout.JAVA_FLOAT, 3L * strideBytes + laneOff);
@@ -430,22 +431,27 @@ public final class EmbreeWorldAccelerator {
     // RESULT & STATE TYPES
     // =========================================================================
 
-    public static final class RayHitResult {
-        public boolean hit;
-        public float t;
-        public int primIndex;
-        public int faceIndex;
-        public float ngX, ngY, ngZ;
-
-        public void reset() {
-            this.hit = false;
-            this.t = Float.POSITIVE_INFINITY;
-            this.primIndex = -1;
-            this.faceIndex = -1;
-            this.ngX = 0.0F;
-            this.ngY = 0.0F;
-            this.ngZ = 0.0F;
-        }
+    private static void initRayHit1(
+            MemorySegment ray, MemorySegment hit,
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float tNear, float tFar) {
+        RTCRay.org_x(ray, ox);
+        RTCRay.org_y(ray, oy);
+        RTCRay.org_z(ray, oz);
+        RTCRay.tnear(ray, tNear);
+        RTCRay.dir_x(ray, dx);
+        RTCRay.dir_y(ray, dy);
+        RTCRay.dir_z(ray, dz);
+        RTCRay.time(ray, 0.0F);
+        RTCRay.tfar(ray, tFar);
+        RTCRay.mask(ray, -1);
+        RTCRay.id(ray, 0);
+        RTCRay.flags(ray, 0);
+        int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+        RTCHit.geomID(hit, invalid);
+        RTCHit.primID(hit, invalid);
+        RTCHit.instID(hit, 0L, invalid);
     }
 
     public record NearestResult(int primIndex, float distanceSq) {
@@ -628,6 +634,101 @@ public final class EmbreeWorldAccelerator {
     //    rtcCollide (BVH-vs-BVH) + rtcPointQuery (k-NN / Radius / AABB) + Ray Picking
     // =========================================================================
 
+    private static void putVert(MemorySegment buf, long index, float x, float y, float z) {
+        long off = index * 16L;
+        buf.set(ValueLayout.JAVA_FLOAT, off, x);
+        buf.set(ValueLayout.JAVA_FLOAT, off + 4L, y);
+        buf.set(ValueLayout.JAVA_FLOAT, off + 8L, z);
+        buf.set(ValueLayout.JAVA_FLOAT, off + 12L, 0.0F);
+    }
+
+    // =========================================================================
+    // GEOMETRY HELPERS & FALLBACKS
+    // =========================================================================
+
+    public static float arvoDistSq(
+            float px, float py, float pz,
+            float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ) {
+        float dx = 0.0F;
+        if (px < minX) dx = minX - px;
+        else if (px > maxX) dx = px - maxX;
+
+        float dy = 0.0F;
+        if (py < minY) dy = minY - py;
+        else if (py > maxY) dy = py - maxY;
+
+        float dz = 0.0F;
+        if (pz < minZ) dz = minZ - pz;
+        else if (pz > maxZ) dz = pz - maxZ;
+
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private static boolean rayIntersectsAABB(
+            float ox, float oy, float oz,
+            float dx, float dy, float dz,
+            float tNear, float tFar,
+            float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ) {
+        float tMin = tNear;
+        float tMax = tFar;
+        if (Math.abs(dx) < 1e-12F) {
+            if (ox < minX || ox > maxX) return false;
+        } else {
+            float inv = 1.0F / dx;
+            float t0 = (minX - ox) * inv;
+            float t1 = (maxX - ox) * inv;
+            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+            if (tMin > tMax) return false;
+        }
+        if (Math.abs(dy) < 1e-12F) {
+            if (oy < minY || oy > maxY) return false;
+        } else {
+            float inv = 1.0F / dy;
+            float t0 = (minY - oy) * inv;
+            float t1 = (maxY - oy) * inv;
+            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+            if (tMin > tMax) return false;
+        }
+        if (Math.abs(dz) < 1e-12F) {
+            if (oz < minZ || oz > maxZ) return false;
+        } else {
+            float inv = 1.0F / dz;
+            float t0 = (minZ - oz) * inv;
+            float t1 = (maxZ - oz) * inv;
+            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+            if (t0 > tMin) tMin = t0;
+            if (t1 < tMax) tMax = t1;
+            if (tMin > tMax) return false;
+        }
+        return tMin <= tFar && tMax >= tNear;
+    }
+
+    public static final class RayHitResult {
+        public boolean hit;
+        public float t;
+        public int primIndex;
+        public int faceIndex;
+        public int instIndex = -1;
+        public float ngX, ngY, ngZ;
+
+        public void reset() {
+            this.hit = false;
+            this.t = Float.POSITIVE_INFINITY;
+            this.primIndex = -1;
+            this.faceIndex = -1;
+            this.instIndex = -1;
+            this.ngX = 0.0F;
+            this.ngY = 0.0F;
+            this.ngZ = 0.0F;
+        }
+    }
+
     /**
      * Embree 4 {@code RTC_GEOMETRY_TYPE_USER} BVH scene for dynamic entities, POIs, light sources,
      * vibration listeners, and world colliders.
@@ -644,19 +745,27 @@ public final class EmbreeWorldAccelerator {
     public static final class SpatialAABBScene implements AutoCloseable {
         private final Arena nativeArena;
         private final MemorySegment nativeBounds;
+        private final MemorySegment geometry;
         private final MemorySegment scene;
         private final float[] bounds;
         private final int count;
+        private final boolean dynamicRefit;
         private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
         private final AtomicBoolean closed = new AtomicBoolean(false);
 
         public SpatialAABBScene(float[] aabbBounds, int count) {
+            this(aabbBounds, count, false);
+        }
+
+        public SpatialAABBScene(float[] aabbBounds, int count, boolean dynamicRefit) {
             int n = (aabbBounds == null || count <= 0) ? 0 : Math.min(count, aabbBounds.length / 6);
             this.count = n;
+            this.dynamicRefit = dynamicRefit;
             this.bounds = (n > 0) ? java.util.Arrays.copyOf(aabbBounds, n * 6) : new float[0];
 
             Arena ar = null;
             MemorySegment buf = MemorySegment.NULL;
+            MemorySegment gm = MemorySegment.NULL;
             MemorySegment sc = MemorySegment.NULL;
 
             if (AVAILABLE && n > 0) {
@@ -666,28 +775,46 @@ public final class EmbreeWorldAccelerator {
                     MemorySegment.copy(this.bounds, 0, buf, ValueLayout.JAVA_FLOAT, 0, n * 6);
 
                     sc = EmbreeNative.rtcNewScene(DEVICE);
-                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
+                    if (dynamicRefit) {
+                        EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC());
+                        EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+                    } else {
+                        EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
+                    }
 
-                    MemorySegment geom = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_USER());
-                    EmbreeNative.rtcSetGeometryUserPrimitiveCount(geom, n);
-                    EmbreeNative.rtcSetGeometryUserData(geom, buf);
-                    EmbreeNative.rtcSetGeometryBoundsFunction(geom, USER_BOUNDS_STUB, buf);
-                    EmbreeNative.rtcSetGeometryPointQueryFunction(geom, USER_POINT_QUERY_STUB);
-                    EmbreeNative.rtcSetGeometryIntersectFunction(geom, USER_INTERSECT_STUB);
-                    EmbreeNative.rtcSetGeometryOccludedFunction(geom, USER_OCCLUDED_STUB);
+                    gm = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_USER());
+                    if (dynamicRefit) {
+                        EmbreeNative.rtcSetGeometryBuildQuality(gm, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+                    }
+                    EmbreeNative.rtcSetGeometryUserPrimitiveCount(gm, n);
+                    EmbreeNative.rtcSetGeometryUserData(gm, buf);
+                    EmbreeNative.rtcSetGeometryBoundsFunction(gm, USER_BOUNDS_STUB, buf);
+                    EmbreeNative.rtcSetGeometryPointQueryFunction(gm, USER_POINT_QUERY_STUB);
+                    EmbreeNative.rtcSetGeometryIntersectFunction(gm, USER_INTERSECT_STUB);
+                    EmbreeNative.rtcSetGeometryOccludedFunction(gm, USER_OCCLUDED_STUB);
 
-                    EmbreeNative.rtcCommitGeometry(geom);
-                    EmbreeNative.rtcAttachGeometry(sc, geom);
-                    EmbreeNative.rtcReleaseGeometry(geom);
-                    EmbreeNative.rtcCommitScene(sc);
+                    EmbreeNative.rtcCommitGeometry(gm);
+                    EmbreeNative.rtcAttachGeometry(sc, gm);
+                    if (!dynamicRefit) {
+                        EmbreeNative.rtcReleaseGeometry(gm);
+                        gm = MemorySegment.NULL;
+                    }
+                    EmbreeNative.rtcJoinCommitScene(sc);
                 } catch (Throwable t) {
                     LOGGER.warn("[EmbreeWorldAccelerator] SpatialAABBScene build failed, using fallback: {}", t.getMessage());
+                    if (!gm.equals(MemorySegment.NULL)) {
+                        try {
+                            EmbreeNative.rtcReleaseGeometry(gm);
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     if (!sc.equals(MemorySegment.NULL)) {
                         try { EmbreeNative.rtcReleaseScene(sc); } catch (Throwable ignored) {}
                     }
                     if (ar != null) {
                         try { ar.close(); } catch (Throwable ignored) {}
                     }
+                    gm = MemorySegment.NULL;
                     sc = MemorySegment.NULL;
                     ar = null;
                     buf = MemorySegment.NULL;
@@ -696,7 +823,33 @@ public final class EmbreeWorldAccelerator {
 
             this.nativeArena = ar;
             this.nativeBounds = buf;
+            this.geometry = gm;
             this.scene = sc;
+        }
+
+        /**
+         * Updates all AABB bounds in-place and triggers an Embree 4 {@code RTC_BUILD_QUALITY_REFIT}
+         * scene refit without reallocating native buffers or tearing down the BVH.
+         */
+        public boolean updateBoundsAndRefit(float[] updatedBounds) {
+            if (closed.get() || count == 0 || updatedBounds == null || updatedBounds.length < count * 6) {
+                return false;
+            }
+            lock.writeLock().lock();
+            try {
+                if (closed.get()) return false;
+                System.arraycopy(updatedBounds, 0, this.bounds, 0, count * 6);
+                if (!scene.equals(MemorySegment.NULL) && !nativeBounds.equals(MemorySegment.NULL)) {
+                    MemorySegment.copy(this.bounds, 0, nativeBounds, ValueLayout.JAVA_FLOAT, 0, count * 6);
+                    if (!geometry.equals(MemorySegment.NULL)) {
+                        EmbreeNative.rtcCommitGeometry(geometry);
+                    }
+                    EmbreeNative.rtcCommitScene(scene);
+                }
+                return true;
+            } finally {
+                lock.writeLock().unlock();
+            }
         }
 
         public int getCount() {
@@ -987,6 +1140,9 @@ public final class EmbreeWorldAccelerator {
             if (!closed.compareAndSet(false, true)) return;
             lock.writeLock().lock();
             try {
+                if (!geometry.equals(MemorySegment.NULL)) {
+                    EmbreeNative.rtcReleaseGeometry(geometry);
+                }
                 if (!scene.equals(MemorySegment.NULL)) {
                     EmbreeNative.rtcReleaseScene(scene);
                 }
@@ -998,73 +1154,6 @@ public final class EmbreeWorldAccelerator {
                 lock.writeLock().unlock();
             }
         }
-    }
-
-    // =========================================================================
-    // GEOMETRY HELPERS & FALLBACKS
-    // =========================================================================
-
-    public static float arvoDistSq(
-            float px, float py, float pz,
-            float minX, float minY, float minZ,
-            float maxX, float maxY, float maxZ) {
-        float dx = 0.0F;
-        if (px < minX) dx = minX - px;
-        else if (px > maxX) dx = px - maxX;
-
-        float dy = 0.0F;
-        if (py < minY) dy = minY - py;
-        else if (py > maxY) dy = py - maxY;
-
-        float dz = 0.0F;
-        if (pz < minZ) dz = minZ - pz;
-        else if (pz > maxZ) dz = pz - maxZ;
-
-        return dx * dx + dy * dy + dz * dz;
-    }
-
-    private static boolean rayIntersectsAABB(
-            float ox, float oy, float oz,
-            float dx, float dy, float dz,
-            float tNear, float tFar,
-            float minX, float minY, float minZ,
-            float maxX, float maxY, float maxZ) {
-        float tMin = tNear;
-        float tMax = tFar;
-        if (Math.abs(dx) < 1e-12F) {
-            if (ox < minX || ox > maxX) return false;
-        } else {
-            float inv = 1.0F / dx;
-            float t0 = (minX - ox) * inv;
-            float t1 = (maxX - ox) * inv;
-            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
-            if (t0 > tMin) tMin = t0;
-            if (t1 < tMax) tMax = t1;
-            if (tMin > tMax) return false;
-        }
-        if (Math.abs(dy) < 1e-12F) {
-            if (oy < minY || oy > maxY) return false;
-        } else {
-            float inv = 1.0F / dy;
-            float t0 = (minY - oy) * inv;
-            float t1 = (maxY - oy) * inv;
-            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
-            if (t0 > tMin) tMin = t0;
-            if (t1 < tMax) tMax = t1;
-            if (tMin > tMax) return false;
-        }
-        if (Math.abs(dz) < 1e-12F) {
-            if (oz < minZ || oz > maxZ) return false;
-        } else {
-            float inv = 1.0F / dz;
-            float t0 = (minZ - oz) * inv;
-            float t1 = (maxZ - oz) * inv;
-            if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
-            if (t0 > tMin) tMin = t0;
-            if (t1 < tMax) tMax = t1;
-            if (tMin > tMax) return false;
-        }
-        return tMin <= tFar && tMax >= tNear;
     }
 
     /**
@@ -1161,14 +1250,6 @@ public final class EmbreeWorldAccelerator {
                 }
             }
             this.scene = sc;
-        }
-
-        private static void putVert(MemorySegment buf, long index, float x, float y, float z) {
-            long off = index * 16L;
-            buf.set(ValueLayout.JAVA_FLOAT, off, x);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 4L, y);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 8L, z);
-            buf.set(ValueLayout.JAVA_FLOAT, off + 12L, 0.0F);
         }
 
         private static void putQuad(MemorySegment buf, long index, int v0, int v1, int v2, int v3) {
@@ -1623,6 +1704,13 @@ public final class EmbreeWorldAccelerator {
             }
         }
 
+        /**
+         * Returns the underlying native {@code RTCScene} pointer (or {@code MemorySegment.NULL}).
+         */
+        public MemorySegment getNativeScene() {
+            return closed.get() ? MemorySegment.NULL : scene;
+        }
+
         @Override
         public void close() {
             if (!closed.compareAndSet(false, true)) return;
@@ -1630,6 +1718,461 @@ public final class EmbreeWorldAccelerator {
             try {
                 if (!scene.equals(MemorySegment.NULL)) {
                     EmbreeNative.rtcReleaseScene(scene);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+    }
+
+    /**
+     * Embree 4 {@code RTC_GEOMETRY_TYPE_GRID} terrain/water heightfield BVH scene.
+     * Uses a single {@link RTCGrid} descriptor + shared vertex array (saving dramatic memory vs explicit triangles)
+     * with {@code RTC_SCENE_FLAG_DYNAMIC} and {@code RTC_BUILD_QUALITY_REFIT} for fast in-place height updates.
+     */
+    public static final class TerrainGridScene implements AutoCloseable {
+        private final int width;
+        private final int height;
+        private final float originX;
+        private final float originZ;
+        private final float cellSizeX;
+        private final float cellSizeZ;
+        private final float[] heightsY;
+        private final MemorySegment scene;
+        private final MemorySegment gridGeom;
+        private final MemorySegment vertexBuf;
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        public TerrainGridScene(
+                int width, int height,
+                float originX, float originZ,
+                float cellSizeX, float cellSizeZ,
+                float[] initialHeightsY) {
+            this.width = Math.max(2, width);
+            this.height = Math.max(2, height);
+            this.originX = originX;
+            this.originZ = originZ;
+            this.cellSizeX = cellSizeX;
+            this.cellSizeZ = cellSizeZ;
+            int vertCount = this.width * this.height;
+            this.heightsY = new float[vertCount];
+            if (initialHeightsY != null) {
+                System.arraycopy(initialHeightsY, 0, this.heightsY, 0, Math.min(vertCount, initialHeightsY.length));
+            }
+
+            MemorySegment sc = MemorySegment.NULL;
+            MemorySegment gm = MemorySegment.NULL;
+            MemorySegment vBuf = MemorySegment.NULL;
+
+            if (AVAILABLE) {
+                try {
+                    sc = EmbreeNative.rtcNewScene(DEVICE);
+                    EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC() | EmbreeNative.RTC_SCENE_FLAG_ROBUST());
+                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+
+                    gm = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_GRID());
+                    EmbreeNative.rtcSetGeometryBuildQuality(gm, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+
+                    vBuf = EmbreeNative.rtcSetNewGeometryBuffer(
+                            gm, EmbreeNative.RTC_BUFFER_TYPE_VERTEX(), 0,
+                            EmbreeNative.RTC_FORMAT_FLOAT3(), 16L, vertCount).reinterpret((long) vertCount * 16L);
+
+                    for (int z = 0; z < this.height; z++) {
+                        float wz = originZ + z * cellSizeZ;
+                        for (int x = 0; x < this.width; x++) {
+                            int idx = z * this.width + x;
+                            float wx = originX + x * cellSizeX;
+                            EmbreeWorldAccelerator.putVert(vBuf, idx, wx, this.heightsY[idx], wz);
+                        }
+                    }
+
+                    long gridStructBytes = RTCGrid.layout().byteSize();
+                    MemorySegment gBuf = EmbreeNative.rtcSetNewGeometryBuffer(
+                            gm, EmbreeNative.RTC_BUFFER_TYPE_GRID(), 0,
+                            EmbreeNative.RTC_FORMAT_GRID(), gridStructBytes, 1L).reinterpret(gridStructBytes);
+                    RTCGrid.startVertexID(gBuf, 0);
+                    RTCGrid.stride(gBuf, this.width);
+                    RTCGrid.width(gBuf, (short) this.width);
+                    RTCGrid.height(gBuf, (short) this.height);
+
+                    EmbreeNative.rtcCommitGeometry(gm);
+                    EmbreeNative.rtcAttachGeometry(sc, gm);
+                    EmbreeNative.rtcJoinCommitScene(sc);
+                } catch (Throwable t) {
+                    LOGGER.warn("[EmbreeWorldAccelerator] TerrainGridScene build failed, using fallback: {}", t.getMessage());
+                    if (!gm.equals(MemorySegment.NULL)) {
+                        try {
+                            EmbreeNative.rtcReleaseGeometry(gm);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (!sc.equals(MemorySegment.NULL)) {
+                        try {
+                            EmbreeNative.rtcReleaseScene(sc);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    gm = MemorySegment.NULL;
+                    sc = MemorySegment.NULL;
+                    vBuf = MemorySegment.NULL;
+                }
+            }
+
+            this.scene = sc;
+            this.gridGeom = gm;
+            this.vertexBuf = vBuf;
+        }
+
+        private static float intersectTriangleMoller(
+                float ox, float oy, float oz, float dx, float dy, float dz,
+                float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz,
+                float tNear, float tBest) {
+            float e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+            float e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+            float px = dy * e2z - dz * e2y;
+            float py = dz * e2x - dx * e2z;
+            float pz = dx * e2y - dy * e2x;
+            float det = e1x * px + e1y * py + e1z * pz;
+            if (Math.abs(det) < 1e-8F) return Float.POSITIVE_INFINITY;
+            float invDet = 1.0F / det;
+            float tx = ox - ax, ty = oy - ay, tz = oz - az;
+            float u = (tx * px + ty * py + tz * pz) * invDet;
+            if (u < 0.0F || u > 1.0F) return Float.POSITIVE_INFINITY;
+            float qx = ty * e1z - tz * e1y;
+            float qy = tz * e1x - tx * e1z;
+            float qz = tx * e1y - ty * e1x;
+            float v = (dx * qx + dy * qy + dz * qz) * invDet;
+            if (v < 0.0F || u + v > 1.0F) return Float.POSITIVE_INFINITY;
+            float t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+            return (t >= tNear && t < tBest) ? t : Float.POSITIVE_INFINITY;
+        }
+
+        public boolean isNative() {
+            return !closed.get() && !scene.equals(MemorySegment.NULL);
+        }
+
+        public int getWidth() {
+            return width;
+        }
+
+        public int getHeight() {
+            return height;
+        }
+
+        /**
+         * Updates grid vertex Y elevations in-place and triggers an Embree {@code RTC_BUILD_QUALITY_REFIT} refit.
+         */
+        public boolean updateHeights(float[] newHeightsY) {
+            if (closed.get() || newHeightsY == null || newHeightsY.length < width * height) {
+                return false;
+            }
+            lock.writeLock().lock();
+            try {
+                if (closed.get()) return false;
+                System.arraycopy(newHeightsY, 0, heightsY, 0, width * height);
+                if (!scene.equals(MemorySegment.NULL) && !gridGeom.equals(MemorySegment.NULL) && !vertexBuf.equals(MemorySegment.NULL)) {
+                    for (int i = 0; i < heightsY.length; i++) {
+                        vertexBuf.set(ValueLayout.JAVA_FLOAT, (long) i * 16L + 4L, heightsY[i]);
+                    }
+                    EmbreeNative.rtcUpdateGeometryBuffer(gridGeom, EmbreeNative.RTC_BUFFER_TYPE_VERTEX(), 0);
+                    EmbreeNative.rtcCommitGeometry(gridGeom);
+                    EmbreeNative.rtcCommitScene(scene);
+                }
+                return true;
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+
+        public void raycast(
+                float ox, float oy, float oz,
+                float dx, float dy, float dz,
+                float tNear, float tFar,
+                RayHitResult out) {
+            out.reset();
+            if (closed.get()) return;
+            WorldEngineCoordinator.recordEmbreeRays(1);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL)) {
+                    EmbreeScratch sc = SCRATCH.get();
+                    MemorySegment rh = sc.rayHit1;
+                    MemorySegment ray = RTCRayHit.ray(rh);
+                    MemorySegment hit = RTCRayHit.hit(rh);
+                    initRayHit1(ray, hit, ox, oy, oz, dx, dy, dz, tNear, tFar);
+
+                    int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+                    EmbreeNative.rtcIntersect1(scene, rh, MemorySegment.NULL);
+                    if (RTCHit.geomID(hit) != invalid) {
+                        out.hit = true;
+                        out.t = RTCRay.tfar(ray);
+                        out.primIndex = RTCHit.primID(hit);
+                        out.ngX = RTCHit.Ng_x(hit);
+                        out.ngY = RTCHit.Ng_y(hit);
+                        out.ngZ = RTCHit.Ng_z(hit);
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            // Software heightfield quad-pair fallback when native Embree is unavailable
+            float bestT = tFar;
+            for (int z = 0; z < height - 1; z++) {
+                float z0 = originZ + z * cellSizeZ;
+                float z1 = z0 + cellSizeZ;
+                for (int x = 0; x < width - 1; x++) {
+                    float x0 = originX + x * cellSizeX;
+                    float x1 = x0 + cellSizeX;
+                    float y00 = heightsY[z * width + x];
+                    float y10 = heightsY[z * width + x + 1];
+                    float y01 = heightsY[(z + 1) * width + x];
+                    float y11 = heightsY[(z + 1) * width + x + 1];
+                    float t0 = intersectTriangleMoller(ox, oy, oz, dx, dy, dz, x0, y00, z0, x1, y10, z0, x1, y11, z1, tNear, bestT);
+                    if (t0 < bestT) {
+                        bestT = t0;
+                        out.hit = true;
+                        out.t = t0;
+                        out.primIndex = z * (width - 1) + x;
+                        out.ngY = 1.0F;
+                    }
+                    float t1 = intersectTriangleMoller(ox, oy, oz, dx, dy, dz, x0, y00, z0, x1, y11, z1, x0, y01, z1, tNear, bestT);
+                    if (t1 < bestT) {
+                        bestT = t1;
+                        out.hit = true;
+                        out.t = t1;
+                        out.primIndex = z * (width - 1) + x;
+                        out.ngY = 1.0F;
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            lock.writeLock().lock();
+            try {
+                if (!gridGeom.equals(MemorySegment.NULL)) {
+                    EmbreeNative.rtcReleaseGeometry(gridGeom);
+                }
+                if (!scene.equals(MemorySegment.NULL)) {
+                    EmbreeNative.rtcReleaseScene(scene);
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+    }
+
+    /**
+     * Embree 4 {@code RTC_GEOMETRY_TYPE_INSTANCE} two-level TLAS sharing one template {@link VoxelRayScene}
+     * across {@code N} rigid {@code 4x4} row-major transforms with {@code RTC_BUILD_QUALITY_REFIT}.
+     */
+    public static final class InstancedPropScene implements AutoCloseable {
+        private final VoxelRayScene template;
+        private final int instanceCount;
+        private final float[][] transformsRowMajor;
+        private final MemorySegment topScene;
+        private final MemorySegment[] instanceGeoms;
+        private final Arena xfmArena;
+        private final MemorySegment xfmStaging;
+        private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        public InstancedPropScene(VoxelRayScene template, float[][] transformsRowMajor4x4) {
+            this.template = template;
+            this.instanceCount = transformsRowMajor4x4 == null ? 0 : transformsRowMajor4x4.length;
+            this.transformsRowMajor = new float[this.instanceCount][16];
+            for (int i = 0; i < this.instanceCount; i++) {
+                if (transformsRowMajor4x4[i] != null && transformsRowMajor4x4[i].length >= 16) {
+                    System.arraycopy(transformsRowMajor4x4[i], 0, this.transformsRowMajor[i], 0, 16);
+                } else {
+                    this.transformsRowMajor[i][0] = 1.0F;
+                    this.transformsRowMajor[i][5] = 1.0F;
+                    this.transformsRowMajor[i][10] = 1.0F;
+                    this.transformsRowMajor[i][15] = 1.0F;
+                }
+            }
+
+            MemorySegment top = MemorySegment.NULL;
+            MemorySegment[] geoms = new MemorySegment[this.instanceCount];
+            java.util.Arrays.fill(geoms, MemorySegment.NULL);
+            Arena ar = null;
+            MemorySegment xfmBuf = MemorySegment.NULL;
+
+            if (AVAILABLE && this.instanceCount > 0 && template != null && template.isNative()) {
+                try {
+                    ar = TbbArena.ofShared();
+                    xfmBuf = ar.allocate(ValueLayout.JAVA_FLOAT, 16L);
+                    top = EmbreeNative.rtcNewScene(DEVICE);
+                    EmbreeNative.rtcSetSceneFlags(top, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC() | EmbreeNative.RTC_SCENE_FLAG_ROBUST());
+                    EmbreeNative.rtcSetSceneBuildQuality(top, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+
+                    MemorySegment templateScene = template.getNativeScene();
+                    for (int i = 0; i < this.instanceCount; i++) {
+                        MemorySegment inst = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_INSTANCE());
+                        EmbreeNative.rtcSetGeometryInstancedScene(inst, templateScene);
+                        EmbreeNative.rtcSetGeometryBuildQuality(inst, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+                        MemorySegment.copy(this.transformsRowMajor[i], 0, xfmBuf, ValueLayout.JAVA_FLOAT, 0L, 16);
+                        EmbreeNative.rtcSetGeometryTransform(inst, 0, EmbreeNative.RTC_FORMAT_FLOAT4X4_ROW_MAJOR(), xfmBuf);
+                        EmbreeNative.rtcCommitGeometry(inst);
+                        EmbreeNative.rtcAttachGeometryByID(top, inst, i);
+                        geoms[i] = inst;
+                    }
+                    EmbreeNative.rtcJoinCommitScene(top);
+                } catch (Throwable t) {
+                    LOGGER.warn("[EmbreeWorldAccelerator] InstancedPropScene build failed: {}", t.getMessage());
+                    for (MemorySegment g : geoms) {
+                        if (!g.equals(MemorySegment.NULL)) {
+                            try {
+                                EmbreeNative.rtcReleaseGeometry(g);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    java.util.Arrays.fill(geoms, MemorySegment.NULL);
+                    if (!top.equals(MemorySegment.NULL)) {
+                        try {
+                            EmbreeNative.rtcReleaseScene(top);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (ar != null) {
+                        try {
+                            ar.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    top = MemorySegment.NULL;
+                    ar = null;
+                    xfmBuf = MemorySegment.NULL;
+                }
+            }
+
+            this.topScene = top;
+            this.instanceGeoms = geoms;
+            this.xfmArena = ar;
+            this.xfmStaging = xfmBuf;
+        }
+
+        public boolean isNative() {
+            return !closed.get() && !topScene.equals(MemorySegment.NULL);
+        }
+
+        public int getInstanceCount() {
+            return instanceCount;
+        }
+
+        /**
+         * Updates instance {@code idx}'s transform and triggers a fast TLAS {@code rtcCommitScene} refit.
+         */
+        public boolean updateInstanceTransform(int instanceIdx, float[] rowMajor4x4) {
+            if (closed.get() || instanceIdx < 0 || instanceIdx >= instanceCount || rowMajor4x4 == null || rowMajor4x4.length < 16) {
+                return false;
+            }
+            lock.writeLock().lock();
+            try {
+                if (closed.get()) return false;
+                System.arraycopy(rowMajor4x4, 0, transformsRowMajor[instanceIdx], 0, 16);
+                if (!topScene.equals(MemorySegment.NULL) && !instanceGeoms[instanceIdx].equals(MemorySegment.NULL)) {
+                    MemorySegment.copy(rowMajor4x4, 0, xfmStaging, ValueLayout.JAVA_FLOAT, 0L, 16);
+                    EmbreeNative.rtcSetGeometryTransform(
+                            instanceGeoms[instanceIdx], 0, EmbreeNative.RTC_FORMAT_FLOAT4X4_ROW_MAJOR(), xfmStaging);
+                    EmbreeNative.rtcCommitGeometry(instanceGeoms[instanceIdx]);
+                    EmbreeNative.rtcCommitScene(topScene);
+                }
+                return true;
+            } finally {
+                lock.writeLock().unlock();
+            }
+        }
+
+        public void raycast(
+                float ox, float oy, float oz,
+                float dx, float dy, float dz,
+                float tNear, float tFar,
+                RayHitResult out) {
+            out.reset();
+            if (closed.get() || instanceCount == 0 || template == null) return;
+            WorldEngineCoordinator.recordEmbreeRays(1);
+
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !topScene.equals(MemorySegment.NULL)) {
+                    EmbreeScratch sc = SCRATCH.get();
+                    MemorySegment rh = sc.rayHit1;
+                    MemorySegment ray = RTCRayHit.ray(rh);
+                    MemorySegment hit = RTCRayHit.hit(rh);
+                    initRayHit1(ray, hit, ox, oy, oz, dx, dy, dz, tNear, tFar);
+
+                    int invalid = EmbreeNative.RTC_INVALID_GEOMETRY_ID();
+                    EmbreeNative.rtcIntersect1(topScene, rh, MemorySegment.NULL);
+                    if (RTCHit.geomID(hit) != invalid) {
+                        int primId = RTCHit.primID(hit);
+                        out.hit = true;
+                        out.t = RTCRay.tfar(ray);
+                        out.instIndex = RTCHit.instID(hit, 0L);
+                        out.primIndex = primId / 6;
+                        out.faceIndex = primId % 6;
+                        out.ngX = RTCHit.Ng_x(hit);
+                        out.ngY = RTCHit.Ng_y(hit);
+                        out.ngZ = RTCHit.Ng_z(hit);
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+
+            // Software translation/rigid-transform fallback using template raycast
+            RayHitResult local = new RayHitResult();
+            float bestT = tFar;
+            for (int i = 0; i < instanceCount; i++) {
+                float[] m = transformsRowMajor[i];
+                // Rigid inverse for orthonormal upper 3x3 + translation column m[3], m[7], m[11]
+                float tx = ox - m[3], ty = oy - m[7], tz = oz - m[11];
+                float lox = m[0] * tx + m[4] * ty + m[8] * tz;
+                float loy = m[1] * tx + m[5] * ty + m[9] * tz;
+                float loz = m[2] * tx + m[6] * ty + m[10] * tz;
+                float ldx = m[0] * dx + m[4] * dy + m[8] * dz;
+                float ldy = m[1] * dx + m[5] * dy + m[9] * dz;
+                float ldz = m[2] * dx + m[6] * dy + m[10] * dz;
+                template.intersectRay(lox, loy, loz, ldx, ldy, ldz, tNear, bestT, local);
+                if (local.hit && local.t < bestT) {
+                    bestT = local.t;
+                    out.hit = true;
+                    out.t = local.t;
+                    out.instIndex = i;
+                    out.primIndex = local.primIndex;
+                    out.faceIndex = local.faceIndex;
+                    out.ngX = m[0] * local.ngX + m[1] * local.ngY + m[2] * local.ngZ;
+                    out.ngY = m[4] * local.ngX + m[5] * local.ngY + m[6] * local.ngZ;
+                    out.ngZ = m[8] * local.ngX + m[9] * local.ngY + m[10] * local.ngZ;
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            if (!closed.compareAndSet(false, true)) return;
+            lock.writeLock().lock();
+            try {
+                for (MemorySegment g : instanceGeoms) {
+                    if (!g.equals(MemorySegment.NULL)) {
+                        EmbreeNative.rtcReleaseGeometry(g);
+                    }
+                }
+                if (!topScene.equals(MemorySegment.NULL)) {
+                    EmbreeNative.rtcReleaseScene(topScene);
+                }
+                if (xfmArena != null) {
+                    xfmArena.close();
                 }
             } catch (Throwable ignored) {
             } finally {

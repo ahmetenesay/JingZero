@@ -1,7 +1,6 @@
 package net.chiretallyn.jing_zero.vulkan;
 
 import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
-import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.vulkan.VkBufferCopy;
 import net.chiretallyn.vulkan.VkImageMemoryBarrier;
@@ -10,25 +9,61 @@ import net.chiretallyn.vulkan.VkWriteDescriptorSet;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.EnumMap;
 
 /**
  * <h1>VulkanBatchCallScheduler</h1>
- * Automatic Adaptive Batch-Call Optimizer &amp; Persistent Off-Heap Command Staging Pool for Vulkan FFM.
+ * Deterministic Fixed Per-Call-Type Batch Profile Registry &amp; Persistent Off-Heap Staging Pool for Vulkan FFM.
  * <p>
- * Enforces the golden law of Panama FFM GPU drivers:
- * <b>minimize FFM call frequency while maximizing payload density per call</b>, dynamically tuning
- * batch budgets every frame from live CPU record latency, GPU timestamp frame time, and bytes/call density.
+ * Instead of heuristic closed-loop EMA budget oscillation, every Vulkan command category uses an explicit,
+ * compile-time fixed {@link CallProfile} specifying the exact batch call count, bytes per call, and per-frame
+ * payload limit tuned for Panama FFM throughput:
  * <ul>
- *   <li>Balances BLAS build &amp; compaction batch budgets per frame (2..24 builds, 2..16 compactions) so chunk
- *       streaming never causes frame-time spikes while draining queues rapidly when GPU headroom exists.</li>
- *   <li>Balances deferred texture upload batch size (up to 32 MB staging coalesced into 1 pre-barrier + N copies + 1 post-barrier).</li>
- *   <li>Tracks draw-call coalescing efficiency (raw Blaze3D draws vs merged Vulkan draws + indirect multi-draws).</li>
- *   <li>Dynamically adapts {@link GpuDataVectorAccelerator} TBB parallelization thresholds based on frame pressure.</li>
- *   <li>Provides persistent {@link TbbArena}-backed off-heap scratch arrays (barriers, buffer copy regions,
- *       descriptor writes) eliminating per-frame {@code Arena} churn across Vulkan recording loops.</li>
+ *   <li>{@link CallType#DRAW_INDEXED}: max 256 draws coalesced/batch, 128 B/call cmd+push, 4 MB/frame geometry budget</li>
+ *   <li>{@link CallType#TEXTURE_SUB_IMAGE}: fixed 64 uploads/frame, 262,144 B avg/call, 16 MB/frame staging budget</li>
+ *   <li>{@link CallType#BLAS_BUILD}: fixed 12 builds/frame, 131,072 B/call, 4 MB/frame AS build budget</li>
+ *   <li>{@link CallType#BLAS_COMPACT}: fixed 8 compactions/frame, 4,096 B/call</li>
+ *   <li>{@link CallType#TLAS_REFIT}: fixed 1 refit/frame (64 consecutive refits before full rebuild), 65,536 B/call</li>
+ *   <li>{@link CallType#PIPELINE_BARRIER}: fixed 16 image barriers coalesced per FFM call, 96 B per VkImageMemoryBarrier</li>
+ *   <li>{@link CallType#DESCRIPTOR_WRITE}: fixed 32 writes per vkUpdateDescriptorSets call, 64 B per VkWriteDescriptorSet</li>
+ *   <li>{@link CallType#COMPUTE_DISPATCH}: fixed 8 dispatches/batch, 24 B push/call</li>
+ *   <li>{@link CallType#RAY_TRACE}: fixed 1 SBT traceRaysKHR dispatch/frame, 192 B SBT+push/call</li>
  * </ul>
  */
 public final class VulkanBatchCallScheduler {
+
+    public static final int FIXED_BLAS_BUILDS_PER_FRAME = 12;
+    public static final int FIXED_BLAS_COMPACTIONS_PER_FRAME = 8;
+    public static final int FIXED_TEXTURE_UPLOADS_PER_FRAME = 64;
+    public static final long FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME = 16L * 1024L * 1024L;
+    public static final int FIXED_INDIRECT_DRAW_MERGE_THRESHOLD = 4;
+    public static final int FIXED_TLAS_MAX_REFITS_BEFORE_REBUILD = 64;
+    private static final EnumMap<CallType, CallProfile> FIXED_PROFILES = new EnumMap<>(CallType.class);
+
+    static {
+        FIXED_PROFILES.put(CallType.DRAW_INDEXED,
+                new CallProfile(CallType.DRAW_INDEXED, 256, 64, 16_384L, 4L * 1024L * 1024L, 25));
+        FIXED_PROFILES.put(CallType.TEXTURE_SUB_IMAGE,
+                new CallProfile(CallType.TEXTURE_SUB_IMAGE, FIXED_TEXTURE_UPLOADS_PER_FRAME, 32, 262_144L, FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME, 60));
+        FIXED_PROFILES.put(CallType.BLAS_BUILD,
+                new CallProfile(CallType.BLAS_BUILD, FIXED_BLAS_BUILDS_PER_FRAME, 12, 131_072L, 4L * 1024L * 1024L, 180));
+        FIXED_PROFILES.put(CallType.BLAS_COMPACT,
+                new CallProfile(CallType.BLAS_COMPACT, FIXED_BLAS_COMPACTIONS_PER_FRAME, 1, 4_096L, 65_536L, 35));
+        FIXED_PROFILES.put(CallType.TLAS_REFIT,
+                new CallProfile(CallType.TLAS_REFIT, 1, 1, 65_536L, 262_144L, 95));
+        FIXED_PROFILES.put(CallType.PIPELINE_BARRIER,
+                new CallProfile(CallType.PIPELINE_BARRIER, 16, 16, 1_536L, 32_768L, 4));
+        FIXED_PROFILES.put(CallType.DESCRIPTOR_WRITE,
+                new CallProfile(CallType.DESCRIPTOR_WRITE, 12, 32, 2_048L, 65_536L, 5));
+        FIXED_PROFILES.put(CallType.COMPUTE_DISPATCH,
+                new CallProfile(CallType.COMPUTE_DISPATCH, 8, 8, 24L, 4_096L, 120));
+        FIXED_PROFILES.put(CallType.RAY_TRACE,
+                new CallProfile(CallType.RAY_TRACE, 1, 1, 192L, 4_096L, 2500));
+    }
+
+    // Per-frame immutable telemetry counters (no adaptive mutation)
+    private long frameStartNs = 0L;
+    private volatile float lastCpuRecordMs = 0.5f;
 
     private static final VulkanBatchCallScheduler INSTANCE = new VulkanBatchCallScheduler();
 
@@ -36,17 +71,12 @@ public final class VulkanBatchCallScheduler {
         return INSTANCE;
     }
 
-    // Target frame budget (default 120 FPS = 8.33 ms; auto-scales gently around GPU/CPU load)
-    private static final float DEFAULT_TARGET_FRAME_MS = 8.33f;
-
     private final ThreadLocal<ThreadScratch> threadScratch = ThreadLocal.withInitial(ThreadScratch::new);
 
     public MemorySegment borrowImageBarrierArray(int requiredCount) {
         return threadScratch.get().borrowBarriers(requiredCount);
     }
-
-    // Frame accumulators (reset at beginFrame, published at endFrame)
-    private long frameStartNs = 0L;
+    private volatile float lastGpuFrameMs = 2.0f;
     private int frameFfmBatchCalls = 0;
     private long framePayloadBytes = 0L;
     private int frameRawDraws = 0;
@@ -58,23 +88,42 @@ public final class VulkanBatchCallScheduler {
     private int frameBlasCompacted = 0;
     private int frameTlasRefits = 0;
     private int frameTlasRebuilds = 0;
+    private volatile double lastBytesPerFfmCall = 65536.0;
 
-    // Adaptive budgets (volatile for lock-free read by subsystems)
-    private volatile int maxBlasBuildsPerFrame = 8;
-    private volatile int maxBlasCompactionsPerFrame = 6;
-    private volatile long maxTextureUploadBytesPerFrame = 16L * 1024L * 1024L;
-    private volatile int maxTextureUploadsPerFrame = 64;
-    private final int indirectDrawMergeThreshold = 4;
-    private final int tlasMaxRefitsBeforeRebuild = 64;
+    public CallProfile getProfile(CallType type) {
+        return FIXED_PROFILES.get(type);
+    }
 
-    // Smoothed telemetry metrics (EMA)
-    private volatile float emaCpuRecordMs = 1.0f;
-    private volatile float emaGpuFrameMs = 4.0f;
-    private volatile double emaBytesPerFfmCall = 65536.0;
+    /**
+     * Completes the current frame sample and records exact measured timings (zero adaptive drift).
+     */
+    public void endFrame() {
+        float cpuMs = (frameStartNs != 0L) ? ((System.nanoTime() - frameStartNs) * 1e-6f) : lastCpuRecordMs;
+        float gpuMs = HardwareMonitor.vulkanTimestampActive && HardwareMonitor.vulkanGpuFrameTimeMs > 0.01f
+                ? HardwareMonitor.vulkanGpuFrameTimeMs
+                : cpuMs;
+        endFrameWithMeasuredTimings(cpuMs, gpuMs);
+    }
     private volatile float lastDrawCoalesceRatio = 1.0f;
     private volatile long totalFramesScheduled = 0L;
 
     private VulkanBatchCallScheduler() {
+    }
+
+    /**
+     * Deterministic frame telemetry completion without mutating fixed per-call-type budgets.
+     */
+    public void endFrameWithMeasuredTimings(float cpuRecordMs, float gpuFrameMs) {
+        lastCpuRecordMs = Math.max(0.01f, Math.min(250.0f, cpuRecordMs));
+        lastGpuFrameMs = Math.max(0.01f, Math.min(250.0f, gpuFrameMs));
+
+        if (frameFfmBatchCalls > 0) {
+            lastBytesPerFfmCall = (double) framePayloadBytes / (double) frameFfmBatchCalls;
+        }
+        if (frameRawDraws > 0 && frameCoalescedDraws > 0) {
+            lastDrawCoalesceRatio = (float) frameRawDraws / (float) frameCoalescedDraws;
+        }
+        totalFramesScheduled++;
     }
 
     public void beginFrame() {
@@ -136,59 +185,12 @@ public final class VulkanBatchCallScheduler {
         framePayloadBytes += Math.max(0L, instanceBytes);
     }
 
-    /**
-     * Completes the current frame sample and adapts batch budgets &amp; TBB thresholds via closed-loop control.
-     */
-    public void endFrame() {
-        float cpuMs = (frameStartNs != 0L) ? ((System.nanoTime() - frameStartNs) * 1e-6f) : emaCpuRecordMs;
-        float gpuMs = HardwareMonitor.vulkanTimestampActive && HardwareMonitor.vulkanGpuFrameTimeMs > 0.01f
-                ? HardwareMonitor.vulkanGpuFrameTimeMs
-                : cpuMs;
-        endFrameWithMeasuredTimings(cpuMs, gpuMs);
+    public int getMaxBlasBuildsPerFrame() {
+        return FIXED_BLAS_BUILDS_PER_FRAME;
     }
 
-    /**
-     * Deterministic entrypoint for both live runtime and unit tests to step the adaptive scheduler.
-     */
-    public void endFrameWithMeasuredTimings(float cpuRecordMs, float gpuFrameMs) {
-        float clampedCpu = Math.max(0.05f, Math.min(250.0f, cpuRecordMs));
-        float clampedGpu = Math.max(0.05f, Math.min(250.0f, gpuFrameMs));
-
-        emaCpuRecordMs = emaCpuRecordMs * 0.85f + clampedCpu * 0.15f;
-        emaGpuFrameMs = emaGpuFrameMs * 0.85f + clampedGpu * 0.15f;
-
-        if (frameFfmBatchCalls > 0) {
-            double density = (double) framePayloadBytes / (double) frameFfmBatchCalls;
-            emaBytesPerFfmCall = emaBytesPerFfmCall * 0.85 + density * 0.15;
-        }
-        if (frameRawDraws > 0 && frameCoalescedDraws > 0) {
-            lastDrawCoalesceRatio = (float) frameRawDraws / (float) frameCoalescedDraws;
-        }
-
-        float worstMs = Math.max(emaCpuRecordMs, emaGpuFrameMs);
-        float loadRatio = worstMs / DEFAULT_TARGET_FRAME_MS;
-
-        // Closed-loop adaptive budget tuning:
-        // - Under heavy load (>1.35x target): tighten BLAS/compaction/texture budgets per frame to keep frametimes silky smooth
-        // - With ample headroom (<0.75x target): expand batch density per FFM call to drain queues faster
-        if (loadRatio > 1.35f) {
-            maxBlasBuildsPerFrame = Math.max(2, maxBlasBuildsPerFrame - 2);
-            maxBlasCompactionsPerFrame = Math.max(2, maxBlasCompactionsPerFrame - 1);
-            maxTextureUploadsPerFrame = Math.max(16, maxTextureUploadsPerFrame - 8);
-            maxTextureUploadBytesPerFrame = Math.max(4L * 1024L * 1024L, maxTextureUploadBytesPerFrame - 2L * 1024L * 1024L);
-            // Lower TBB thresholds slightly to recruit more CPU cores when CPU-bound
-            if (emaCpuRecordMs > emaGpuFrameMs) {
-                GpuDataVectorAccelerator.updateAdaptiveThresholds(1024, 4096, 8192, 256);
-            }
-        } else if (loadRatio < 0.75f) {
-            maxBlasBuildsPerFrame = Math.min(24, maxBlasBuildsPerFrame + 2);
-            maxBlasCompactionsPerFrame = Math.min(16, maxBlasCompactionsPerFrame + 1);
-            maxTextureUploadsPerFrame = Math.min(128, maxTextureUploadsPerFrame + 8);
-            maxTextureUploadBytesPerFrame = Math.min(32L * 1024L * 1024L, maxTextureUploadBytesPerFrame + 2L * 1024L * 1024L);
-            GpuDataVectorAccelerator.updateAdaptiveThresholds(2048, 8192, 16384, 512);
-        }
-
-        totalFramesScheduled++;
+    public int getMaxBlasCompactionsPerFrame() {
+        return FIXED_BLAS_COMPACTIONS_PER_FRAME;
     }
 
     // =========================================================================
@@ -203,8 +205,6 @@ public final class VulkanBatchCallScheduler {
         return threadScratch.get().borrowDescriptorWrites(requiredCount);
     }
 
-    // Thread-local persistent TBBMalloc off-heap staging buffers so concurrent DMA workers and
-    // RenderThread NEVER stomp on the same VkBufferCopy / VkImageMemoryBarrier / VkWriteDescriptorSet scratch!
     private static final class ThreadScratch {
         final Arena arena = TbbArena.ofAuto();
         MemorySegment barrierStaging;
@@ -245,10 +245,6 @@ public final class VulkanBatchCallScheduler {
         }
     }
 
-    /**
-     * Helper to populate a single {@link VkImageMemoryBarrier} slot inside a batched barrier array
-     * so N image layout transitions execute in ONE {@code VulkanFastCmd.cmdPipelineBarrier} call.
-     */
     public static void writeImageBarrier(
             MemorySegment barrierArray, int index,
             long imageHandle,
@@ -274,19 +270,58 @@ public final class VulkanBatchCallScheduler {
     }
 
     // =========================================================================
-    // Adaptive Budget & Telemetry Getters
+    // Fixed Profile & Telemetry Getters
     // =========================================================================
 
-    public int getMaxBlasBuildsPerFrame() { return maxBlasBuildsPerFrame; }
-    public int getMaxBlasCompactionsPerFrame() { return maxBlasCompactionsPerFrame; }
-    public long getMaxTextureUploadBytesPerFrame() { return maxTextureUploadBytesPerFrame; }
-    public int getMaxTextureUploadsPerFrame() { return maxTextureUploadsPerFrame; }
-    public int getIndirectDrawMergeThreshold() { return indirectDrawMergeThreshold; }
-    public int getTlasMaxRefitsBeforeRebuild() { return tlasMaxRefitsBeforeRebuild; }
+    public long getMaxTextureUploadBytesPerFrame() {
+        return FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME;
+    }
 
-    public float getEmaCpuRecordMs() { return emaCpuRecordMs; }
-    public float getEmaGpuFrameMs() { return emaGpuFrameMs; }
-    public double getEmaBytesPerFfmCall() { return emaBytesPerFfmCall; }
+    public int getMaxTextureUploadsPerFrame() {
+        return FIXED_TEXTURE_UPLOADS_PER_FRAME;
+    }
+
+    public int getIndirectDrawMergeThreshold() {
+        return FIXED_INDIRECT_DRAW_MERGE_THRESHOLD;
+    }
+
+    public int getTlasMaxRefitsBeforeRebuild() {
+        return FIXED_TLAS_MAX_REFITS_BEFORE_REBUILD;
+    }
+
+    public float getEmaCpuRecordMs() {
+        return lastCpuRecordMs;
+    }
+
+    public float getEmaGpuFrameMs() {
+        return lastGpuFrameMs;
+    }
+
+    public double getEmaBytesPerFfmCall() {
+        return lastBytesPerFfmCall;
+    }
+
+    public enum CallType {
+        DRAW_INDEXED,
+        TEXTURE_SUB_IMAGE,
+        BLAS_BUILD,
+        BLAS_COMPACT,
+        TLAS_REFIT,
+        PIPELINE_BARRIER,
+        DESCRIPTOR_WRITE,
+        COMPUTE_DISPATCH,
+        RAY_TRACE
+    }
+
+    public record CallProfile(
+            CallType type,
+            int fixedCallsPerFrame,
+            int maxItemsPerFfmCall,
+            long fixedBytesPerCall,
+            long maxBytesPerFrame,
+            int estimatedGpuCostUs
+    ) {
+    }
     public float getLastDrawCoalesceRatio() { return lastDrawCoalesceRatio; }
     public int getLastFrameBarriersCoalesced() { return frameBarriersCoalesced; }
     public int getLastFrameFfmBatchCalls() { return frameFfmBatchCalls; }

@@ -1,6 +1,8 @@
 package net.chiretallyn.jing_zero.world.parallel;
 
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.chiretallyn.jing_zero.threading.TbbETS;
+import net.chiretallyn.jing_zero.threading.TbbFlowGraph;
 import net.chiretallyn.jing_zero.threading.TbbParallel;
 import net.chiretallyn.jing_zero.threading.TbbTaskArena;
 import net.chiretallyn.jing_zero.threading.TbbThreadingBridge;
@@ -43,6 +45,9 @@ import java.util.function.Predicate;
  */
 public final class TbbWorldEngine {
 
+    // Lock-free Enumerable Thread Specific (ETS) column scratch buffers reused across parallel chunk workers
+    private static final TbbETS<double[]> SPAWN_DIST_ETS = new TbbETS<>(() -> new double[512]);
+
     private TbbWorldEngine() {}
 
     // =========================================================================
@@ -75,11 +80,11 @@ public final class TbbWorldEngine {
             return;
         }
 
-        TbbParallel.parallelFor(0, count, idx -> {
+        TbbTaskArena.isolate(() -> TbbParallel.parallelFor(0, count, idx -> {
             int secY = minSec + (int) idx;
             LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(secY));
             section.fillBiomesFromNoise(resolver, sampler, quartX, QuartPos.fromSection(secY), quartZ);
-        });
+        }));
     }
 
     // =========================================================================
@@ -450,19 +455,23 @@ public final class TbbWorldEngine {
         if (numCandidates >= 256) {
             WorldEngineCoordinator.recordTbbWorldDispatches(1);
             int grain = Math.max(64, numCandidates / 8);
-            TbbParallel.parallelForBlocked(0, numCandidates, grain, (start, end) -> {
+            TbbTaskArena.isolate(() -> TbbParallel.parallelForBlocked(0, numCandidates, grain, (start, end) -> {
                 int s = (int) start;
                 int len = (int) (end - start);
                 double[] sx = Arrays.copyOfRange(candX, s, s + len);
                 double[] sy = Arrays.copyOfRange(candY, s, s + len);
                 double[] sz = Arrays.copyOfRange(candZ, s, s + len);
-                double[] sOut = new double[len];
-                MklWorldMath.computeMinDistSqToPlayers(sx, sy, sz, len, playX, playY, playZ, numPlayers, sOut);
+                double[] scratchOut = SPAWN_DIST_ETS.local();
+                if (scratchOut == null || scratchOut.length < len) {
+                    scratchOut = new double[len];
+                    SPAWN_DIST_ETS.setLocal(scratchOut);
+                }
+                MklWorldMath.computeMinDistSqToPlayers(sx, sy, sz, len, playX, playY, playZ, numPlayers, scratchOut);
                 for (int i = 0; i < len; i++) {
-                    double d2 = sOut[i];
+                    double d2 = scratchOut[i];
                     valid[s + i] = (d2 >= minDistSq && d2 <= maxDistSq);
                 }
-            });
+            }));
         } else {
             MklWorldMath.computeMinDistSqToPlayers(candX, candY, candZ, numCandidates, playX, playY, playZ, numPlayers, minSq);
             for (int i = 0; i < numCandidates; i++) {
@@ -530,6 +539,60 @@ public final class TbbWorldEngine {
             return;
         }
         WorldEngineCoordinator.recordTbbWorldDispatches(1);
-        TbbParallel.parallelFor(0, sections, idx -> sectionIndexConsumer.accept((int) idx));
+        TbbTaskArena.isolate(() -> TbbParallel.parallelFor(0, sections, idx -> sectionIndexConsumer.accept((int) idx)));
+    }
+
+    /**
+     * Executes a true Intel oneTBB Flow Graph 4-stage pipeline DAG:
+     * {@code Stage 1 (Chunk Noise/Biomes) -> Stage 2 (Mesh Build) -> Stage 3 (BLAS Build) -> Stage 4 (DMA Stage)}.
+     */
+    public static void executeChunkPipelineDag(
+            int itemCount,
+            java.util.function.IntConsumer terrainStage,
+            java.util.function.IntConsumer meshStage,
+            java.util.function.IntConsumer blasStage,
+            java.util.function.IntConsumer dmaStage) {
+        if (itemCount <= 0) return;
+        WorldEngineCoordinator.recordTbbWorldDispatches(1);
+        try (TbbFlowGraph graph = new TbbFlowGraph()) {
+            var nTerrain = graph.addFunctionNode(-1L, 0, 0, item -> {
+                int id = (int) (item.address() - 1L);
+                if (terrainStage != null && id >= 0 && id < itemCount) terrainStage.accept(id);
+                return item;
+            });
+            var nMesh = graph.addFunctionNode(-1L, 0, 0, item -> {
+                int id = (int) (item.address() - 1L);
+                if (meshStage != null && id >= 0 && id < itemCount) meshStage.accept(id);
+                return item;
+            });
+            var nBlas = graph.addFunctionNode(4L, 0, 0, item -> {
+                int id = (int) (item.address() - 1L);
+                if (blasStage != null && id >= 0 && id < itemCount) blasStage.accept(id);
+                return item;
+            });
+            var nDma = graph.addFunctionNode(1L, 0, 0, item -> {
+                int id = (int) (item.address() - 1L);
+                if (dmaStage != null && id >= 0 && id < itemCount) dmaStage.accept(id);
+                return java.lang.foreign.MemorySegment.NULL;
+            });
+
+            if (TbbFlowGraph.makeEdge(nTerrain, nMesh)
+                    && TbbFlowGraph.makeEdge(nMesh, nBlas)
+                    && TbbFlowGraph.makeEdge(nBlas, nDma)) {
+                for (int i = 0; i < itemCount; i++) {
+                    TbbFlowGraph.tryPut(nTerrain, java.lang.foreign.MemorySegment.ofAddress((long) i + 1L));
+                }
+                graph.waitForAll();
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        // Sequential fallback if TBB graph unavailable
+        for (int i = 0; i < itemCount; i++) {
+            if (terrainStage != null) terrainStage.accept(i);
+            if (meshStage != null) meshStage.accept(i);
+            if (blasStage != null) blasStage.accept(i);
+            if (dmaStage != null) dmaStage.accept(i);
+        }
     }
 }

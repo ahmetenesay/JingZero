@@ -133,6 +133,12 @@ public final class PerformanceOptimizationVerificationTest {
                 PerformanceOptimizationVerificationTest::testRound4VulkanVramPressureAndDibssGpuPipelineInvariants);
         runTest("Round-4: GlyphBatchBuffer in-place mutated Matrix4f detection",
                 PerformanceOptimizationVerificationTest::testRound4GlyphBatchMutatedMatrixDetection);
+        runTest("Round-5: MKL VML (exp/ln/tanh/pow/fmax/fmin), VSL RNG, LAPACK sgesv & DFTI 1D FFT convolution",
+                PerformanceOptimizationVerificationTest::testRound5MklExtendedVmlVslLapackDfti);
+        runTest("Round-5: Embree 4 TerrainGridScene, InstancedPropScene & SpatialAABBScene in-place refit",
+                PerformanceOptimizationVerificationTest::testRound5EmbreeGridInstancingAndRefit);
+        runTest("Round-5: TBB FlowGraph DAG, FixedPool reset, Skia Vertices/DropShadow/Snapshot & Performance Preset",
+                PerformanceOptimizationVerificationTest::testRound5TbbSkiaAndVideoPerfPreset);
 
         System.out.println("================================================================================");
         System.out.printf("  PERFORMANCE SUITE RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -496,9 +502,17 @@ public final class PerformanceOptimizationVerificationTest {
 
     private static void testBatchCallScheduler() {
         VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
-        int initialBlas = sched.getMaxBlasBuildsPerFrame();
+        int fixedBlas = sched.getMaxBlasBuildsPerFrame();
+        assertEquals(VulkanBatchCallScheduler.FIXED_BLAS_BUILDS_PER_FRAME, fixedBlas,
+                "Fixed BLAS build profile count must match static profile");
 
-        // Simulate 10 heavy frames (22ms) -> closed-loop controller must throttle BLAS/texture budgets down
+        for (VulkanBatchCallScheduler.CallType ct : VulkanBatchCallScheduler.CallType.values()) {
+            VulkanBatchCallScheduler.CallProfile profile = sched.getProfile(ct);
+            assertTrue(profile != null && profile.fixedCallsPerFrame() > 0 && profile.fixedBytesPerCall() > 0,
+                    "Every Vulkan CallType must have an explicit fixed call count and byte cost: " + ct);
+        }
+
+        // Fixed profiles must remain 100% invariant under both heavy and light frame timings (zero heuristic oscillation)
         for (int f = 0; f < 10; f++) {
             sched.beginFrame();
             sched.recordDrawStats(120, 18, 65536L);
@@ -508,20 +522,15 @@ public final class PerformanceOptimizationVerificationTest {
             sched.recordTlasDecision(true, 16384L);
             sched.endFrameWithMeasuredTimings(14.0f, 22.0f);
         }
-        int throttledBlas = sched.getMaxBlasBuildsPerFrame();
-        assertTrue(throttledBlas <= initialBlas && throttledBlas >= 2,
-                "Heavy frame load must throttle BLAS budget cleanly (min=2), got " + throttledBlas);
+        assertEquals(fixedBlas, sched.getMaxBlasBuildsPerFrame(), "Fixed BLAS budget must never oscillate under load");
         assertTrue(sched.getLastDrawCoalesceRatio() > 5.0f, "Draw coalescing ratio must reflect 120->18 merge");
 
-        // Simulate 25 fast frames (2.5ms) -> closed-loop controller must expand budgets cleanly
-        for (int f = 0; f < 25; f++) {
+        for (int f = 0; f < 10; f++) {
             sched.beginFrame();
             sched.recordDrawStats(80, 10, 131072L);
             sched.endFrameWithMeasuredTimings(1.5f, 2.5f);
         }
-        int expandedBlas = sched.getMaxBlasBuildsPerFrame();
-        assertTrue(expandedBlas > throttledBlas,
-                "Headroom frames must expand BLAS budget (" + throttledBlas + " -> " + expandedBlas + ")");
+        assertEquals(fixedBlas, sched.getMaxBlasBuildsPerFrame(), "Fixed BLAS budget must remain constant across frame rates");
 
         // Persistent TBB scratch arrays must grow and stay valid
         MemorySegment bArr = sched.borrowImageBarrierArray(48);
@@ -1743,5 +1752,152 @@ public final class PerformanceOptimizationVerificationTest {
         assertEquals(8, emittedX.size(), "Two glyph quads must emit 8 vertices");
         assertTrue(Math.abs(emittedX.get(0) - 10.0f) < 1e-4f, "First quad must use X translation 10.0, got " + emittedX.get(0));
         assertTrue(Math.abs(emittedX.get(4) - 50.0f) < 1e-4f, "Second quad must detect in-place mutated matrix X=50.0, got " + emittedX.get(4));
+    }
+
+    private static void testRound5MklExtendedVmlVslLapackDfti() {
+        float[] in = {1.0f, 2.0f, 4.0f};
+        float[] out = new float[3];
+        net.chiretallyn.jing_zero.math.MklMath.expBatch(in, out, 3);
+        assertTrue(Math.abs(out[0] - (float) Math.E) < 1e-3f, "expBatch(1) ~ e");
+        net.chiretallyn.jing_zero.math.MklMath.lnBatch(out, out, 3);
+        assertTrue(Math.abs(out[1] - 2.0f) < 1e-3f, "lnBatch(exp(2)) ~ 2");
+
+        float[] tanhIn = {-2.0f, 0.0f, 2.0f};
+        net.chiretallyn.jing_zero.math.MklMath.tanhBatch(tanhIn, out, 3);
+        assertTrue(Math.abs(out[1]) < 1e-5f && out[2] > 0.9f && out[0] < -0.9f, "tanhBatch curve");
+
+        float[] base = {2.0f, 3.0f, 5.0f};
+        float[] exp = {3.0f, 2.0f, 2.0f};
+        net.chiretallyn.jing_zero.math.MklMath.powBatch(base, exp, out, 3);
+        assertTrue(Math.abs(out[0] - 8.0f) < 1e-3f && Math.abs(out[2] - 25.0f) < 1e-3f, "powBatch exact");
+
+        net.chiretallyn.jing_zero.math.MklMath.fmaxBatch(base, exp, out, 3);
+        assertTrue(Math.abs(out[0] - 3.0f) < 1e-4f && Math.abs(out[2] - 5.0f) < 1e-4f, "fmaxBatch");
+        net.chiretallyn.jing_zero.math.MklMath.fminBatch(base, exp, out, 3);
+        assertTrue(Math.abs(out[0] - 2.0f) < 1e-4f && Math.abs(out[1] - 2.0f) < 1e-4f, "fminBatch");
+
+        float[] uniform = new float[256];
+        net.chiretallyn.jing_zero.math.MklMath.vslFillUniform(42, uniform, uniform.length, -1.0f, 1.0f);
+        for (float v : uniform) {
+            assertTrue(v >= -1.0f && v < 1.0f, "VSL uniform in [-1, 1)");
+        }
+        float[] gauss = new float[512];
+        net.chiretallyn.jing_zero.math.MklMath.vslFillGaussian(42, gauss, gauss.length, 5.0f, 1.0f);
+        double mean = 0.0;
+        for (float v : gauss) mean += v;
+        mean /= gauss.length;
+        assertTrue(Math.abs(mean - 5.0) < 0.35, "VSL Gaussian sample mean ~ 5.0, got " + mean);
+
+        // Solve 2x + y = 5, x + 3y = 10 -> x=1, y=3
+        float[] A = {2.0f, 1.0f, 1.0f, 3.0f};
+        float[] b = {5.0f, 10.0f};
+        assertTrue(net.chiretallyn.jing_zero.math.MklMath.solveLinearSystem(A, b, 2, 1), "LAPACKE_sgesv solved");
+        assertTrue(Math.abs(b[0] - 1.0f) < 1e-4f && Math.abs(b[1] - 3.0f) < 1e-4f, "LAPACK solution [1, 3]");
+
+        // DFTI 1D Complex round-trip & linear convolution
+        float[] complex = {1, 0, 2, 0, 3, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        assertTrue(net.chiretallyn.jing_zero.math.MklMath.dftiComplexForward1D(complex, 8), "DFTI forward");
+        assertTrue(net.chiretallyn.jing_zero.math.MklMath.dftiComplexInverse1D(complex, 8), "DFTI inverse");
+        assertTrue(Math.abs(complex[0] - 1.0f) < 1e-3f && Math.abs(complex[6] - 4.0f) < 1e-3f, "DFTI round-trip exact");
+
+        float[] sig = {1.0f, 2.0f, 3.0f};
+        float[] ker = {2.0f, 0.5f};
+        float[] conv = new float[4];
+        net.chiretallyn.jing_zero.math.MklMath.dftiConvolve1D(sig, ker, conv);
+        // [1*2, 2*2+1*0.5, 3*2+2*0.5, 3*0.5] = [2.0, 4.5, 7.0, 1.5]
+        assertTrue(Math.abs(conv[0] - 2.0f) < 1e-3f && Math.abs(conv[1] - 4.5f) < 1e-3f
+                && Math.abs(conv[2] - 7.0f) < 1e-3f && Math.abs(conv[3] - 1.5f) < 1e-3f, "DFTI convolution exact");
+    }
+
+    private static void testRound5EmbreeGridInstancingAndRefit() {
+        float[] gridY = {0f, 0f, 0f, 0f, 2f, 0f, 0f, 0f, 0f};
+        net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.RayHitResult hit =
+                new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.RayHitResult();
+        try (var grid = new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.TerrainGridScene(
+                3, 3, 0f, 0f, 10f, 10f, gridY)) {
+            grid.raycast(10f, 20f, 10f, 0f, -1f, 0f, 0.01f, 100f, hit);
+            assertTrue(hit.hit && Math.abs(hit.t - 18.0f) < 0.25f, "TerrainGridScene hit center peak y=2 -> t=18, got " + hit.t);
+
+            gridY[4] = 5.0f;
+            assertTrue(grid.updateHeights(gridY), "TerrainGridScene height update & refit");
+            grid.raycast(10f, 20f, 10f, 0f, -1f, 0f, 0.01f, 100f, hit);
+            assertTrue(hit.hit && Math.abs(hit.t - 15.0f) < 0.25f, "TerrainGridScene refitted peak y=5 -> t=15, got " + hit.t);
+        }
+
+        // InstancedPropScene sharing a single unit cube VoxelRayScene at X=0 and X=50
+        float[] unitBox = {0f, 0f, 0f, 2f, 2f, 2f};
+        float[][] xfms = {
+                {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                {1, 0, 0, 50, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}
+        };
+        try (var proto = new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.VoxelRayScene(unitBox, 1);
+             var instScene = new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.InstancedPropScene(proto, xfms)) {
+            instScene.raycast(51f, 10f, 1f, 0f, -1f, 0f, 0.01f, 50f, hit);
+            assertTrue(hit.hit && hit.instIndex == 1 && Math.abs(hit.t - 8.0f) < 0.1f,
+                    "InstancedPropScene must hit instance 1 at x=51, got hit=" + hit.hit + " inst=" + hit.instIndex);
+        }
+
+        // Dynamic SpatialAABBScene refit
+        float[] aabbs = {0f, 0f, 0f, 1f, 1f, 1f, 10f, 0f, 0f, 11f, 1f, 1f};
+        try (var dyn = new net.chiretallyn.jing_zero.world.spatial.EmbreeWorldAccelerator.SpatialAABBScene(aabbs, 2, true)) {
+            assertEquals(0, dyn.collideSelf().length, "Disjoint boxes produce 0 collision pairs");
+            aabbs[6] = 0.5f;
+            aabbs[9] = 1.5f;
+            assertTrue(dyn.updateBoundsAndRefit(aabbs), "Dynamic SpatialAABBScene refit");
+            assertEquals(2, dyn.collideSelf().length, "Refitted overlapping boxes must collide");
+        }
+    }
+
+    private static void testRound5TbbSkiaAndVideoPerfPreset() {
+        // 1. TbbFlowGraph 4-stage DAG
+        java.util.concurrent.atomic.AtomicInteger dagSum = new java.util.concurrent.atomic.AtomicInteger(0);
+        try (var graph = new net.chiretallyn.jing_zero.threading.TbbFlowGraph()) {
+            var stage1 = graph.addFunctionNode(x -> x + 1);
+            var stage2 = graph.addFunctionNode(x -> {
+                dagSum.addAndGet(x);
+                return x * 2;
+            });
+            stage1.makeEdgeTo(stage2);
+            stage1.tryPut(10);
+            stage1.tryPut(20);
+            graph.waitForAll();
+        }
+        assertEquals(32, dagSum.get(), "TbbFlowGraph function edge propagation (11+21=32)");
+
+        // 2. Fixed pool allocate/reset lifecycle
+        try (var pool = net.chiretallyn.jing_zero.threading.TbbMemoryPool.createFixedPool(1024 * 256)) {
+            MemorySegment m1 = pool.malloc(4096);
+            assertTrue(!m1.equals(MemorySegment.NULL), "Fixed pool malloc must succeed");
+            pool.reset();
+            MemorySegment m2 = pool.malloc(4096);
+            assertTrue(!m2.equals(MemorySegment.NULL), "Fixed pool malloc after reset must succeed");
+        }
+
+        // 3. Skia Vertices + DropShadow + Cached Snapshot render check
+        if (SkiaLoader.load()) {
+            try (SkiaSurface surf = SkiaSurface.createRaster(128, 128)) {
+                SkiaCanvas c = surf.getCanvas();
+                c.clear(0xFF00082E);
+                Skia2DRenderer.drawVectorCard(c, 16, 16, 96, 96, 8.0f, 0xFF001352, 0xFF8D8477, 1.5f, true);
+                Skia2DRenderer.drawVectorVerticalFade(c, 20, 20, 40, 88, 0x401E8FFF, 0x101E8FFF);
+                long snap = surf.makeImageSnapshot();
+                if (snap != 0L) {
+                    net.chiretallyn.skia.SkiaNative.SkImage_unref(snap);
+                }
+            }
+        }
+
+        // 4. Performance preset invariants (must NOT enable heavy RGSS/8-bounce/4x denoiser)
+        net.chiretallyn.jing_zero.config.JZVideoConfig cfg = net.chiretallyn.jing_zero.config.JZVideoConfig.getInstance();
+        int oldPreset = cfg.presetMode;
+        try {
+            cfg.presetMode = 1; // Performance
+            assertEquals(0, cfg.getEffectiveRgssMode(), "Performance preset must force RGSS OFF");
+            assertEquals(1, cfg.getEffectiveRayTracingBounces(), "Performance preset must force 1 bounce");
+            assertTrue(cfg.getEffectiveDenoiserPasses() <= 2, "Performance preset denoiser <= 2");
+            assertTrue(cfg.getEffectiveRenderScale() <= 0.67f, "Performance preset render scale <= 0.67");
+        } finally {
+            cfg.presetMode = oldPreset;
+        }
     }
 }

@@ -78,7 +78,7 @@ public class CyberSwitchWidget extends AbstractWidget {
         boolean hover = isHoveredOrFocused();
 
         int textColor = hover ? JZVideoPalette.PALETTE_8D8477
-                : (state ? JZVideoPalette.PALETTE_7B7368 : JZVideoPalette.PALETTE_696259);
+                : (state ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
 
         int trackW = 48;
         int trackH = Math.min(16, h - 4);
@@ -87,10 +87,10 @@ public class CyberSwitchWidget extends AbstractWidget {
 
         int trackBg = state
                 ? (hover ? JZVideoPalette.PALETTE_071953 : JZVideoPalette.PALETTE_001352)
-                : (hover ? JZVideoPalette.PALETTE_524C40 : JZVideoPalette.PALETTE_484336);
+                : (hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.PALETTE_00082E);
         int trackBorder = state
                 ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_003D7D)
-                : (hover ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_585349);
+                : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259);
 
         float thumbW = 16.0f;
         float thumbH = trackH - 3.0f;
@@ -99,9 +99,9 @@ public class CyberSwitchWidget extends AbstractWidget {
         float thumbX = thumbMinX + (thumbMaxX - thumbMinX) * animationProgress;
         float thumbY = trackY + 1.5f;
 
-        int thumbColor = state ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_696259;
-        int coreColor = state ? JZVideoPalette.PALETTE_003464 : JZVideoPalette.PALETTE_504B40;
-        int textDrawColor = state ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164;
+        int thumbColor = state ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_585349;
+        int coreColor = state ? JZVideoPalette.PALETTE_003464 : JZVideoPalette.PALETTE_484336;
+        int textDrawColor = JZVideoPalette.PALETTE_8D8477;
         float switchTextX = state ? (trackX + 6.0f) : (trackX + trackW - 19.0f);
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();

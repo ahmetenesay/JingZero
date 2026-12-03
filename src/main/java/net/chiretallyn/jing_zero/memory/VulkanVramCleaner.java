@@ -448,7 +448,24 @@ public final class VulkanVramCleaner {
             long sizeBytes,
             Runnable slabReleaseAction) {
         VulkanBufferCarrier carrier = new VulkanBufferCarrier(device, bufferHandle, memoryHandle, sizeBytes);
-        Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes, slabReleaseAction);
+        Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes, slabReleaseAction, false);
+        carrier.setCleanable(cleanable);
+        return carrier;
+    }
+
+    /**
+     * Creates a Ghost Carrier backed directly by Vulkan Memory Allocator ({@code vmaCreateBuffer}).
+     * On cleanup, invokes {@code vmaDestroyAction} (which calls {@code vmaDestroyBuffer}) instead of
+     * double-calling {@code vkDestroyBuffer}.
+     */
+    public static VulkanBufferCarrier createVmaBufferCarrier(
+            MemorySegment device,
+            long bufferHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable vmaDestroyAction) {
+        VulkanBufferCarrier carrier = new VulkanBufferCarrier(device, bufferHandle, memoryHandle, sizeBytes);
+        Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes, vmaDestroyAction, true);
         carrier.setCleanable(cleanable);
         return carrier;
     }
@@ -458,7 +475,23 @@ public final class VulkanVramCleaner {
      */
     public static VulkanImageCarrier createImageCarrier(MemorySegment device, long imageHandle, long imageViewHandle, long memoryHandle, long sizeBytes) {
         VulkanImageCarrier carrier = new VulkanImageCarrier(device, imageHandle, imageViewHandle, memoryHandle, sizeBytes);
-        Cleaner.Cleanable cleanable = registerImage(carrier, device, imageHandle, imageViewHandle, memoryHandle, sizeBytes);
+        Cleaner.Cleanable cleanable = registerImage(carrier, device, imageHandle, imageViewHandle, memoryHandle, sizeBytes, null);
+        carrier.setCleanable(cleanable);
+        return carrier;
+    }
+
+    /**
+     * Creates a Ghost Carrier for a VMA-allocated {@code VkImage} + {@code VkImageView}.
+     */
+    public static VulkanImageCarrier createVmaImageCarrier(
+            MemorySegment device,
+            long imageHandle,
+            long imageViewHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable vmaDestroyImageAction) {
+        VulkanImageCarrier carrier = new VulkanImageCarrier(device, imageHandle, imageViewHandle, memoryHandle, sizeBytes);
+        Cleaner.Cleanable cleanable = registerImage(carrier, device, imageHandle, imageViewHandle, memoryHandle, sizeBytes, vmaDestroyImageAction);
         carrier.setCleanable(cleanable);
         return carrier;
     }
@@ -515,12 +548,23 @@ public final class VulkanVramCleaner {
             long memoryHandle,
             long sizeBytes,
             Runnable slabReleaseAction) {
+        return registerBuffer(owner, device, bufferHandle, memoryHandle, sizeBytes, slabReleaseAction, false);
+    }
+
+    private static Cleaner.Cleanable registerBuffer(
+            Object owner,
+            MemorySegment device,
+            long bufferHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable customReleaseAction,
+            boolean customDestroysBuffer) {
 
         if (owner == null || (bufferHandle == 0L && memoryHandle == 0L)) {
             return () -> {};
         }
 
-        if (slabReleaseAction == null) {
+        if (customReleaseAction == null || customDestroysBuffer) {
             TOTAL_ALLOCATED_VRAM.addAndGet(sizeBytes);
             checkVramPressure();
         }
@@ -530,7 +574,7 @@ public final class VulkanVramCleaner {
         MemorySegment callbacks = TbbVulkanCallbacks.callbacksSegment();
         long cbAddr = callbacks != null ? callbacks.address() : 0L;
 
-        return VRAM_CLEANER.register(owner, new BufferCleanupAction(devAddr, bufferHandle, memoryHandle, sizeBytes, cbAddr, slabReleaseAction));
+        return VRAM_CLEANER.register(owner, new BufferCleanupAction(devAddr, bufferHandle, memoryHandle, sizeBytes, cbAddr, customReleaseAction, customDestroysBuffer));
     }
 
     /**
@@ -543,6 +587,17 @@ public final class VulkanVramCleaner {
             long imageViewHandle,
             long memoryHandle,
             long sizeBytes) {
+        return registerImage(owner, device, imageHandle, imageViewHandle, memoryHandle, sizeBytes, null);
+    }
+
+    private static Cleaner.Cleanable registerImage(
+            Object owner,
+            MemorySegment device,
+            long imageHandle,
+            long imageViewHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable customDestroyImageAction) {
 
         if (owner == null || imageHandle == 0L) {
             return () -> {};
@@ -556,7 +611,7 @@ public final class VulkanVramCleaner {
         MemorySegment callbacks = TbbVulkanCallbacks.callbacksSegment();
         long cbAddr = callbacks != null ? callbacks.address() : 0L;
 
-        return VRAM_CLEANER.register(owner, new ImageCleanupAction(devAddr, imageHandle, imageViewHandle, memoryHandle, sizeBytes, cbAddr));
+        return VRAM_CLEANER.register(owner, new ImageCleanupAction(devAddr, imageHandle, imageViewHandle, memoryHandle, sizeBytes, cbAddr, customDestroyImageAction));
     }
 
     /**
@@ -730,7 +785,8 @@ public final class VulkanVramCleaner {
             long memoryHandle,
             long sizeBytes,
             long callbacksAddr,
-            Runnable slabReleaseAction
+            Runnable slabReleaseAction,
+            boolean customDestroysBuffer
     ) implements Runnable {
         @Override
         public void run() {
@@ -739,19 +795,23 @@ public final class VulkanVramCleaner {
                     MemorySegment devSeg = deviceAddr != 0L ? MemorySegment.ofAddress(deviceAddr) : MemorySegment.NULL;
                     MemorySegment cbSeg = callbacksAddr != 0L ? MemorySegment.ofAddress(callbacksAddr) : MemorySegment.NULL;
 
-                    if (deviceAddr != 0L && bufferHandle != 0L) {
-                        Vulkan.vkDestroyBuffer(devSeg, MemorySegment.ofAddress(bufferHandle), cbSeg);
-                    }
-                    if (slabReleaseAction != null) {
+                    if (customDestroysBuffer && slabReleaseAction != null) {
                         slabReleaseAction.run();
-                    } else if (deviceAddr != 0L && memoryHandle != 0L) {
-                        Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                    } else {
+                        if (deviceAddr != 0L && bufferHandle != 0L) {
+                            Vulkan.vkDestroyBuffer(devSeg, MemorySegment.ofAddress(bufferHandle), cbSeg);
+                        }
+                        if (slabReleaseAction != null) {
+                            slabReleaseAction.run();
+                        } else if (deviceAddr != 0L && memoryHandle != 0L) {
+                            Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                        }
                     }
                 } catch (Throwable t) {
                     NativeAPIEventHandler.warn(NativeAPIEventHandler.NativeAPI.VULKAN,
                             "Automatic buffer cleanup error: " + t.getMessage());
                 } finally {
-                    if (slabReleaseAction == null) {
+                    if (slabReleaseAction == null || customDestroysBuffer) {
                         TOTAL_ALLOCATED_VRAM.addAndGet(-sizeBytes);
                     }
                     ACTIVE_BUFFERS.decrementAndGet();
@@ -777,7 +837,8 @@ public final class VulkanVramCleaner {
             long imageViewHandle,
             long memoryHandle,
             long sizeBytes,
-            long callbacksAddr
+            long callbacksAddr,
+            Runnable customDestroyImageAction
     ) implements Runnable {
         @Override
         public void run() {
@@ -789,11 +850,15 @@ public final class VulkanVramCleaner {
                     if (deviceAddr != 0L && imageViewHandle != 0L) {
                         Vulkan.vkDestroyImageView(devSeg, MemorySegment.ofAddress(imageViewHandle), cbSeg);
                     }
-                    if (deviceAddr != 0L && imageHandle != 0L) {
-                        Vulkan.vkDestroyImage(devSeg, MemorySegment.ofAddress(imageHandle), cbSeg);
-                    }
-                    if (deviceAddr != 0L && memoryHandle != 0L) {
-                        Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                    if (customDestroyImageAction != null) {
+                        customDestroyImageAction.run();
+                    } else {
+                        if (deviceAddr != 0L && imageHandle != 0L) {
+                            Vulkan.vkDestroyImage(devSeg, MemorySegment.ofAddress(imageHandle), cbSeg);
+                        }
+                        if (deviceAddr != 0L && memoryHandle != 0L) {
+                            Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                        }
                     }
                 } catch (Throwable t) {
                     NativeAPIEventHandler.warn(NativeAPIEventHandler.NativeAPI.VULKAN,

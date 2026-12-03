@@ -95,12 +95,11 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
 
         int bg = expanded
                 ? (hover ? JZVideoPalette.PALETTE_00285F : JZVideoPalette.PALETTE_00214A)
-                : (hover ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_504B40);
+                : (hover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_000B45);
         int border = expanded
                 ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_17458F)
-                : (hover ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_655D53);
-        int textCol = hover ? JZVideoPalette.PALETTE_8D8477
-                : (expanded ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
+                : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259);
+        int textCol = JZVideoPalette.PALETTE_8D8477;
         int iconCol = expanded
                 ? JZVideoPalette.PALETTE_8D8477
                 : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164);
@@ -133,11 +132,11 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
             float badgeW = skia.measureTextWidth(badge) + 10.0f;
             float badgeX = x + w - badgeW - 6.0f;
             skia.drawVectorCard(badgeX, y + 3.0f, badgeW, h - 6.0f, 3.0f,
-                    expanded ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_484336,
-                    expanded ? JZVideoPalette.PALETTE_003D7D : JZVideoPalette.PALETTE_524C40,
+                    expanded ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E,
+                    expanded ? JZVideoPalette.PALETTE_003D7D : JZVideoPalette.PALETTE_696259,
                     0.8f, false);
             skia.drawCenteredText(badge, badgeX + badgeW * 0.5f, y + (h - 8.0f) * 0.5f,
-                    JZVideoPalette.PALETTE_7A7164, false, true);
+                    JZVideoPalette.PALETTE_8D8477, false, true);
             return;
         }
 

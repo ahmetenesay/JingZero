@@ -105,6 +105,10 @@ public final class DIBSSGpuPipeline {
         return initialized && !computePipeline.equals(MemorySegment.NULL);
     }
 
+    public synchronized boolean hasQueuedComputeDispatch() {
+        return hasQueuedDispatch;
+    }
+
     public long getLastVisibleCount() {
         return lastVisibleCount;
     }

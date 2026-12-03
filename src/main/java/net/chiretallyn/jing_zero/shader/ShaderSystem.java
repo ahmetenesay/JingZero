@@ -384,6 +384,10 @@ public final class ShaderSystem {
     public int getActiveComputeMathDevice() { return cfgComputeMathDevice; }
 
     private MemorySegment device = MemorySegment.NULL;
+    private int displayWidth = 854;
+    private int displayHeight = 480;
+    private volatile float cfgRtRenderScale = 1.0f;
+    private volatile float appliedRtRenderScale = 1.0f;
     private int width = 1;
     private int height = 1;
     private int frameCounter = 0;
@@ -505,39 +509,15 @@ public final class ShaderSystem {
         init(device, null, MemorySegment.NULL, MemorySegment.NULL, 854, 480, false);
     }
 
-    public synchronized void init(MemorySegment device,
-                                  VulkanDeviceSelector.PhysicalDeviceInfo physInfo,
-                                  MemorySegment graphicsQueue,
-                                  MemorySegment commandPool,
-                                  int width,
-                                  int height,
-                                  boolean rayTracingEnabled) {
-        if (initialized || device == null || device.equals(MemorySegment.NULL)) {
-            return;
+    private static int computeScaledDimension(int baseDim, float scale) {
+        if (baseDim <= 2 || scale >= 0.995f) {
+            return Math.max(1, baseDim);
         }
-        this.device = device;
-        this.width = Math.max(1, width);
-        this.height = Math.max(1, height);
-
-        try {
-            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox & HWRT Pipeline (RT={})...", rayTracingEnabled);
-
-            VulkanPbrMaterialManager.getInstance().init(device);
-            initSkyboxes();
-
-            if (rayTracingEnabled && physInfo != null) {
-                initRayTracingSubsystem(physInfo);
-            }
-
-            initialized = true;
-            net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().applyToEngine();
-            NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
-                    "Vulkan 1.4 HWRT Shader System & KTX2 Skyboxes armed (RT=" + rtReady + ").");
-        } catch (Throwable t) {
-            LOGGER.error("[ShaderSystem] Failed initializing ShaderSystem:", t);
-            NativeAPIEventHandler.error(NativeAPIEventHandler.NativeAPI.VULKAN,
-                    "ShaderSystem initialization error", t);
+        int scaled = Math.max(2, Math.round(baseDim * scale));
+        if ((scaled & 1) != 0 && scaled < baseDim) {
+            scaled++;
         }
+        return Math.min(baseDim, scaled);
     }
 
     private MemorySegment createLinearSampler(Arena arena, int addressModeU) {
@@ -884,10 +864,56 @@ public final class ShaderSystem {
         this.historyNeedsSeed = true;
     }
 
+    public synchronized void init(MemorySegment device,
+                                  VulkanDeviceSelector.PhysicalDeviceInfo physInfo,
+                                  MemorySegment graphicsQueue,
+                                  MemorySegment commandPool,
+                                  int width,
+                                  int height,
+                                  boolean rayTracingEnabled) {
+        if (initialized || device == null || device.equals(MemorySegment.NULL)) {
+            return;
+        }
+        this.device = device;
+        this.displayWidth = Math.max(1, width);
+        this.displayHeight = Math.max(1, height);
+        this.width = computeScaledDimension(this.displayWidth, this.cfgRtRenderScale);
+        this.height = computeScaledDimension(this.displayHeight, this.cfgRtRenderScale);
+        this.appliedRtRenderScale = this.cfgRtRenderScale;
+
+        try {
+            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox & HWRT Pipeline (RT={})...", rayTracingEnabled);
+
+            VulkanPbrMaterialManager.getInstance().init(device);
+            initSkyboxes();
+
+            if (rayTracingEnabled && physInfo != null) {
+                initRayTracingSubsystem(physInfo);
+            }
+
+            initialized = true;
+            net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().applyToEngine();
+            NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
+                    "Vulkan 1.4 HWRT Shader System & KTX2 Skyboxes armed (RT=" + rtReady + ").");
+        } catch (Throwable t) {
+            LOGGER.error("[ShaderSystem] Failed initializing ShaderSystem:", t);
+            NativeAPIEventHandler.error(NativeAPIEventHandler.NativeAPI.VULKAN,
+                    "ShaderSystem initialization error", t);
+        }
+    }
+
+    public void applyRenderScale(float renderScale) {
+        this.cfgRtRenderScale = Math.max(0.35f, Math.min(1.0f, renderScale));
+    }
+
     public synchronized void onResize(int newWidth, int newHeight) {
         if (!initialized || !rtReady) return;
-        int w = Math.max(1, newWidth);
-        int h = Math.max(1, newHeight);
+        this.displayWidth = Math.max(1, newWidth);
+        this.displayHeight = Math.max(1, newHeight);
+        float scale = this.cfgRtRenderScale;
+        int w = computeScaledDimension(this.displayWidth, scale);
+        int h = computeScaledDimension(this.displayHeight, scale);
+        this.appliedRtRenderScale = scale;
         if (w == this.width && h == this.height) return;
         this.width = w;
         this.height = h;
@@ -1416,6 +1442,9 @@ public final class ShaderSystem {
     public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
         rtProducedFrameThisFrame = false;
         if (!rtReady || tlas == null) return false;
+        if (Math.abs(cfgRtRenderScale - appliedRtRenderScale) > 0.005f) {
+            onResize(displayWidth, displayHeight);
+        }
 
         List<VulkanTLAS.TlasInstanceEntry> instances = tlas.getBoundInstances();
         boolean inWorld = net.minecraft.client.Minecraft.getInstance().level != null;

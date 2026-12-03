@@ -666,6 +666,87 @@ public final class VulkanGraphicsPipeline {
     public int getWidth() { return currentWidth; }
     public int getHeight() { return currentHeight; }
 
+    /**
+     * Begins Vulkan 1.3 Dynamic Rendering ({@code vkCmdBeginRendering}) bypassing legacy {@code VkRenderPass}/{@code VkFramebuffer}
+     * overhead when {@link VulkanContext#isDynamicRenderingEnabled()} is active.
+     */
+    public void beginDynamicRendering(
+            MemorySegment cmd,
+            MemorySegment colorImageView,
+            MemorySegment depthImageView,
+            int width,
+            int height,
+            boolean clearColor,
+            float r, float g, float b, float a,
+            boolean clearDepth,
+            Arena arena) {
+        if (!VulkanContext.getInstance().isDynamicRenderingEnabled()
+                || cmd == null || cmd.equals(MemorySegment.NULL)
+                || colorImageView == null || colorImageView.equals(MemorySegment.NULL)) {
+            return;
+        }
+        MemorySegment colorAtt = VkRenderingAttachmentInfo.allocate(arena);
+        colorAtt.fill((byte) 0);
+        VkRenderingAttachmentInfo.sType(colorAtt, 1000044001 /* VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO */);
+        VkRenderingAttachmentInfo.imageView(colorAtt, colorImageView);
+        VkRenderingAttachmentInfo.imageLayout(colorAtt, 2 /* VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL */);
+        VkRenderingAttachmentInfo.loadOp(colorAtt, clearColor ? 1 /* CLEAR */ : 0 /* LOAD */);
+        VkRenderingAttachmentInfo.storeOp(colorAtt, 0 /* STORE */);
+        if (clearColor) {
+            MemorySegment cv = VkRenderingAttachmentInfo.clearValue(colorAtt);
+            MemorySegment cf = VkClearColorValue.float32(VkClearValue.color(cv));
+            cf.setAtIndex(ValueLayout.JAVA_FLOAT, 0, r);
+            cf.setAtIndex(ValueLayout.JAVA_FLOAT, 1, g);
+            cf.setAtIndex(ValueLayout.JAVA_FLOAT, 2, b);
+            cf.setAtIndex(ValueLayout.JAVA_FLOAT, 3, a);
+        }
+
+        MemorySegment depthAtt = MemorySegment.NULL;
+        if (depthImageView != null && !depthImageView.equals(MemorySegment.NULL)) {
+            depthAtt = VkRenderingAttachmentInfo.allocate(arena);
+            depthAtt.fill((byte) 0);
+            VkRenderingAttachmentInfo.sType(depthAtt, 1000044001 /* VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO */);
+            VkRenderingAttachmentInfo.imageView(depthAtt, depthImageView);
+            VkRenderingAttachmentInfo.imageLayout(depthAtt, 3 /* VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL */);
+            VkRenderingAttachmentInfo.loadOp(depthAtt, clearDepth ? 1 /* CLEAR */ : 0 /* LOAD */);
+            VkRenderingAttachmentInfo.storeOp(depthAtt, 0 /* STORE */);
+            if (clearDepth) {
+                MemorySegment dcv = VkRenderingAttachmentInfo.clearValue(depthAtt);
+                VkClearDepthStencilValue.depth(VkClearValue.depthStencil(dcv), 1.0f);
+                VkClearDepthStencilValue.stencil(VkClearValue.depthStencil(dcv), 0);
+            }
+        }
+
+        MemorySegment rInfo = VkRenderingInfo.allocate(arena);
+        rInfo.fill((byte) 0);
+        VkRenderingInfo.sType(rInfo, 1000044000 /* VK_STRUCTURE_TYPE_RENDERING_INFO */);
+        MemorySegment area = VkRenderingInfo.renderArea(rInfo);
+        VkOffset2D.x(VkRect2D.offset(area), 0);
+        VkOffset2D.y(VkRect2D.offset(area), 0);
+        VkExtent2D.width(VkRect2D.extent(area), Math.max(1, width));
+        VkExtent2D.height(VkRect2D.extent(area), Math.max(1, height));
+        VkRenderingInfo.layerCount(rInfo, 1);
+        VkRenderingInfo.colorAttachmentCount(rInfo, 1);
+        VkRenderingInfo.pColorAttachments(rInfo, colorAtt);
+        VkRenderingInfo.pDepthAttachment(rInfo, depthAtt);
+        Vulkan.vkCmdBeginRendering(cmd, rInfo);
+    }
+
+    public void endDynamicRendering(MemorySegment cmd) {
+        if (VulkanContext.getInstance().isDynamicRenderingEnabled()
+                && cmd != null && !cmd.equals(MemorySegment.NULL)) {
+            Vulkan.vkCmdEndRendering(cmd);
+        }
+    }
+
+    public void dispatchMeshTasks(MemorySegment cmd, int groupCountX, int groupCountY, int groupCountZ) {
+        if (VulkanContext.getInstance().isMeshShaderEnabled()
+                && cmd != null && !cmd.equals(MemorySegment.NULL)
+                && groupCountX > 0 && groupCountY > 0 && groupCountZ > 0) {
+            Vulkan.vkCmdDrawMeshTasksEXT(cmd, groupCountX, groupCountY, groupCountZ);
+        }
+    }
+
     public synchronized void destroy() {
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();

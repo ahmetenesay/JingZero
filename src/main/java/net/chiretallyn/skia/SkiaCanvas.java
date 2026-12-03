@@ -58,6 +58,22 @@ public class SkiaCanvas {
         SkiaFastCanvas.restore(handleAddr);
     }
 
+    public int getSaveCount() {
+        return handle != null ? Skia.SkCanvas_getSaveCount(handle) : 1;
+    }
+
+    public void restoreToCount(int saveCount) {
+        if (handle != null) {
+            Skia.SkCanvas_restoreToCount(handle, saveCount);
+        }
+    }
+
+    public void resetMatrix() {
+        if (handle != null) {
+            Skia.SkCanvas_resetMatrix(handle);
+        }
+    }
+
     public void clipRect(float l, float t, float r, float b, boolean aa) {
         SkiaFastCanvas.clipRect(handleAddr, l, t, r, b, aa);
     }
@@ -176,6 +192,19 @@ public class SkiaCanvas {
     public void concat(MemorySegment matrix) {
         if (matrix != null && !matrix.equals(MemorySegment.NULL)) {
             SkiaFastCanvas.concat(handleAddr, matrix.address());
+        }
+    }
+
+    public void drawPicture(MemorySegment picture) {
+        if (picture != null && !picture.equals(MemorySegment.NULL)) {
+            Skia.SkCanvas_drawPicture(handle, picture);
+        }
+    }
+
+    public void drawVertices(MemorySegment vertices, int blendMode, MemorySegment paint) {
+        if (vertices != null && !vertices.equals(MemorySegment.NULL)
+                && paint != null && !paint.equals(MemorySegment.NULL)) {
+            Skia.SkCanvas_drawVertices(handle, vertices, blendMode, paint);
         }
     }
 }

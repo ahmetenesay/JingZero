@@ -316,10 +316,41 @@ public final class JZVideoConfig {
         boolean effectiveGi = giEnabled && (shaderCategory != 2);
         boolean gpuDenoiser = true; // Keep Vulkan SVGF 2.0 active until Intel OIDN phase is connected
 
+        // Performance profile & upscaling scaling discipline:
+        // qualityImprovementMode == 2 ("Keskin Performans") or upscalingMode >= 3 ("Performans"/"Ultra Performans")
+        boolean perfProfile = (qualityImprovementMode == 2) || (upscalingMode >= 3);
+        boolean ultraPerf = (upscalingMode == 4);
+
+        float rtRenderScale = switch (upscalingType) {
+            case 5 -> { // Upscaling Off — still honor explicit Performans/Ultra Performans/Keskin Performans targets
+                if (upscalingMode == 4) yield 0.45f;
+                if (upscalingMode == 3) yield 0.55f;
+                if (upscalingMode == 2 && qualityImprovementMode == 2) yield 0.67f;
+                yield 1.0f;
+            }
+            default -> switch (upscalingMode) { // DLSS / XeSS / NIS / FSR / Yerel Algoritma
+                case 0 -> 0.77f; // Kalite
+                case 1 -> 0.67f; // Dengeli
+                case 2 -> (qualityImprovementMode == 2) ? 0.55f : 0.72f; // Otomatik
+                case 3 -> 0.50f; // Performans
+                default -> 0.38f; // Ultra Performans
+            };
+        };
+
+        int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 1) : maxBounces);
+        int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 1) : samplesPerPixel);
+        int effectiveRgss = perfProfile ? 0 : rgssMode;
+        int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 1) : (perfProfile ? Math.min(denoiserPasses, 2) : denoiserPasses);
+        int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 2) : (perfProfile ? Math.min(maxTransBounces, 3) : maxTransBounces);
+        boolean effectiveRtSkyIbl = !perfProfile && rtSkyIbl;
+        boolean effectiveAntitheticGi = !perfProfile && antitheticGi;
+        int effectivePomQuality = ultraPerf ? 0 : (perfProfile ? Math.min(pomQuality, 1) : pomQuality);
+
         ShaderSystem ss = ShaderSystem.getInstance();
+        ss.applyRenderScale(rtRenderScale);
         ss.applyVideoConfig(
-                maxBounces,
-                samplesPerPixel,
+                effectiveBounces,
+                effectiveSpp,
                 effectiveGi,
                 shadowsEnabled,
                 profileExposure,
@@ -331,9 +362,9 @@ public final class JZVideoConfig {
                 computeMathDevice
         );
 
-        boolean fmcaaOn = (aaMode == 4);
-        boolean taaOn = (aaMode == 1 || aaMode == 3 || fmcaaOn);
-        boolean fxaaOn = (aaMode == 2 || aaMode == 3);
+        boolean fmcaaOn = (aaMode == 4) && !perfProfile;
+        boolean taaOn = (aaMode == 1 || aaMode == 3 || fmcaaOn || (perfProfile && rtRenderScale < 0.99f));
+        boolean fxaaOn = (aaMode == 2 || aaMode == 3 || (aaMode == 4 && perfProfile));
         float effectiveVig = vignetteEnabled ? vignetteStrength : 0.0f;
         float effectiveRcas = highResTextureEnhance ? rcasSharpness : (rcasSharpness * 0.25f);
         float effectiveAo = aoStrength;
@@ -343,7 +374,10 @@ public final class JZVideoConfig {
             effectiveAo = Math.min(1.5f, aoStrength * 1.08f);
             effectiveContrast = Math.min(1.25f, contrast * 1.03f);
         } else if (qualityImprovementMode == 2) {
-            effectiveRcas = Math.min(1.0f, effectiveRcas + 0.18f);
+            effectiveRcas = Math.min(1.0f, Math.max(effectiveRcas + 0.18f, 0.35f));
+        }
+        if (rtRenderScale < 0.99f) {
+            effectiveRcas = Math.min(1.0f, Math.max(effectiveRcas, 0.30f));
         }
         // NIS / FSR boost slight adaptive sharpness cleanly inside composite
         if (upscalingType == 2 || upscalingType == 3) {
@@ -354,7 +388,7 @@ public final class JZVideoConfig {
                 taaOn,
                 fxaaOn,
                 fmcaaOn,
-                rgssMode,
+                effectiveRgss,
                 pomEnabled,
                 liquidType == 0,
                 shadowSoftness,
@@ -373,17 +407,18 @@ public final class JZVideoConfig {
             case 2 -> 6;
             default -> 8;
         };
+        int effectiveVolSteps = ultraPerf ? Math.min(volSteps, 2) : (perfProfile ? Math.min(volSteps, 3) : volSteps);
         ss.applyDynamicShaderPerfConfig(
-                volSteps,
-                pomEnabled ? pomQuality : 0,
+                effectiveVolSteps,
+                pomEnabled ? effectivePomQuality : 0,
                 pomHeightDepth,
                 baseTextureMipLevel,
                 rtSpecReflections,
-                rtSkyIbl,
-                anisoGlareMode,
-                maxTransBounces,
-                antitheticGi,
-                denoiserPasses,
+                effectiveRtSkyIbl,
+                perfProfile ? Math.min(anisoGlareMode, 1) : anisoGlareMode,
+                effectiveMaxTrans,
+                effectiveAntitheticGi,
+                effectiveDenoiserPasses,
                 autoExposureEnabled,
                 autoExposureKey,
                 materializeEdgePower,

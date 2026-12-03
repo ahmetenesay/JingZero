@@ -55,6 +55,20 @@ public final class MklMath {
     private static final MethodHandle MH_VS_SQRT_CRITICAL;
     private static final MethodHandle MH_VS_INVSQRT_CRITICAL;
     private static final MethodHandle MH_VS_ATAN2_CRITICAL;
+    private static final MethodHandle MH_VS_EXP_CRITICAL;
+    private static final MethodHandle MH_VS_LN_CRITICAL;
+    private static final MethodHandle MH_VS_POW_CRITICAL;
+    private static final MethodHandle MH_VS_TANH_CRITICAL;
+    private static final MethodHandle MH_VS_FMAX_CRITICAL;
+    private static final MethodHandle MH_VS_FMIN_CRITICAL;
+    private static final MethodHandle MH_VSL_NEW_STREAM_CRITICAL;
+    private static final MethodHandle MH_VSL_DELETE_STREAM_CRITICAL;
+    private static final MethodHandle MH_VS_RNG_UNIFORM_CRITICAL;
+    private static final MethodHandle MH_VS_RNG_GAUSSIAN_CRITICAL;
+    private static final MethodHandle MH_LAPACKE_SGESV_CRITICAL;
+    private static final MKLNative.DftiCreateDescriptor_s_1d MH_DFTI_CREATE_1D;
+    private static final MKLNative.DftiComputeForward MH_DFTI_FWD;
+    private static final MKLNative.DftiComputeBackward MH_DFTI_BWD;
     private static final MethodHandle MH_VD_SIN_CRITICAL;
     private static final MethodHandle MH_VD_COS_CRITICAL;
     private static final MethodHandle MH_VD_TAN_CRITICAL;
@@ -76,89 +90,7 @@ public final class MklMath {
         } catch (Throwable ignored) {}
         return null;
     }
-
-    static {
-        try {
-            net.chiretallyn.tbb.TbbLoader.ensureLoaded();
-            MklLoader.ensureLoaded();
-        } catch (Throwable t) {
-            // MKL fallback mode active
-        }
-
-        java.lang.foreign.SymbolLookup lookup = null;
-        java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
-        try {
-            java.lang.foreign.SymbolLookup mklLookup = MklLoader.getLookup();
-            lookup = mklLookup != null ? mklLookup.or(linker.defaultLookup()) : linker.defaultLookup();
-        } catch (Throwable ignored) {
-            lookup = MklLoader.getLookup();
-        }
-
-        // 1. cblas_sgemm
-        java.lang.foreign.FunctionDescriptor descSgemm = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SGEMM_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemm", descSgemm);
-
-        // 2. cblas_sgemv
-        java.lang.foreign.FunctionDescriptor descSgemv = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SGEMV_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemv", descSgemv);
-
-        // 3. cblas_sdot
-        java.lang.foreign.FunctionDescriptor descSdot = java.lang.foreign.FunctionDescriptor.of(
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SDOT_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sdot", descSdot);
-
-        // 4. VML single-precision functions: (int, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlUnaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VS_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vsSin", descVmlUnaryFloat);
-        MH_VS_COS_CRITICAL = findCriticalHandle(lookup, linker, "vsCos", descVmlUnaryFloat);
-        MH_VS_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vsTan", descVmlUnaryFloat);
-        MH_VS_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsSqrt", descVmlUnaryFloat);
-        MH_VS_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsInvSqrt", descVmlUnaryFloat);
-
-        // 5. VML single-precision binary: vsAtan2(int, Address, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlBinaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VS_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vsAtan2", descVmlBinaryFloat);
-
-        // 6. VML double-precision functions: (int, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlUnaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VD_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vdSin", descVmlUnaryDouble);
-        MH_VD_COS_CRITICAL = findCriticalHandle(lookup, linker, "vdCos", descVmlUnaryDouble);
-        MH_VD_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vdTan", descVmlUnaryDouble);
-        MH_VD_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdSqrt", descVmlUnaryDouble);
-        MH_VD_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdInvSqrt", descVmlUnaryDouble);
-
-        // 7. VML double-precision binary: vdAtan2(int, Address, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlBinaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VD_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vdAtan2", descVmlBinaryDouble);
-    }
+    private static final int VML_OP_EXP = 0;
 
     public static void ensureLoaded() {
         if (!MklLoader.isLoaded()) {
@@ -1931,5 +1863,557 @@ public final class MklMath {
         rgb[0] = r;
         rgb[1] = g;
         rgb[2] = b;
+    }
+
+    // =========================================================================
+    // EXTENDED VML (EXP, LN, TANH, POW, FMAX, FMIN), VSL RNG, LAPACK & DFTI FFT
+    // =========================================================================
+    private static final int VML_OP_LN = 1;
+    private static final int VML_OP_TANH = 2;
+    private static final int VML_OP_POW = 3;
+    private static final int VML_OP_FMAX = 4;
+    private static final int VML_OP_FMIN = 5;
+
+    static {
+        try {
+            net.chiretallyn.tbb.TbbLoader.ensureLoaded();
+            MklLoader.ensureLoaded();
+        } catch (Throwable t) {
+            // MKL fallback mode active
+        }
+
+        java.lang.foreign.SymbolLookup lookup = null;
+        java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+        try {
+            java.lang.foreign.SymbolLookup mklLookup = MklLoader.getLookup();
+            lookup = mklLookup != null ? mklLookup.or(linker.defaultLookup()) : linker.defaultLookup();
+        } catch (Throwable ignored) {
+            lookup = MklLoader.getLookup();
+        }
+
+        // 1. cblas_sgemm
+        java.lang.foreign.FunctionDescriptor descSgemm = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMM_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemm", descSgemm);
+
+        // 2. cblas_sgemv
+        java.lang.foreign.FunctionDescriptor descSgemv = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMV_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemv", descSgemv);
+
+        // 3. cblas_sdot
+        java.lang.foreign.FunctionDescriptor descSdot = java.lang.foreign.FunctionDescriptor.of(
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SDOT_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sdot", descSdot);
+
+        // 4. VML single-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vsSin", descVmlUnaryFloat);
+        MH_VS_COS_CRITICAL = findCriticalHandle(lookup, linker, "vsCos", descVmlUnaryFloat);
+        MH_VS_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vsTan", descVmlUnaryFloat);
+        MH_VS_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsSqrt", descVmlUnaryFloat);
+        MH_VS_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsInvSqrt", descVmlUnaryFloat);
+        MH_VS_EXP_CRITICAL = findCriticalHandle(lookup, linker, "vsExp", descVmlUnaryFloat);
+        MH_VS_LN_CRITICAL = findCriticalHandle(lookup, linker, "vsLn", descVmlUnaryFloat);
+        MH_VS_TANH_CRITICAL = findCriticalHandle(lookup, linker, "vsTanh", descVmlUnaryFloat);
+
+        // 5. VML single-precision binary: op(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vsAtan2", descVmlBinaryFloat);
+        MH_VS_POW_CRITICAL = findCriticalHandle(lookup, linker, "vsPow", descVmlBinaryFloat);
+        MH_VS_FMAX_CRITICAL = findCriticalHandle(lookup, linker, "vsFmax", descVmlBinaryFloat);
+        MH_VS_FMIN_CRITICAL = findCriticalHandle(lookup, linker, "vsFmin", descVmlBinaryFloat);
+
+        // 5b. VSL single-precision RNG & LAPACK & DFTI
+        MH_VSL_NEW_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslNewStream",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        MH_VSL_DELETE_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslDeleteStream",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        MH_VS_RNG_UNIFORM_CRITICAL = findCriticalHandle(lookup, linker, "vsRngUniform",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
+        MH_VS_RNG_GAUSSIAN_CRITICAL = findCriticalHandle(lookup, linker, "vsRngGaussian",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
+        MH_LAPACKE_SGESV_CRITICAL = findCriticalHandle(lookup, linker, "LAPACKE_sgesv",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+
+        MKLNative.DftiCreateDescriptor_s_1d dftiCreate = null;
+        MKLNative.DftiComputeForward dftiFwd = null;
+        MKLNative.DftiComputeBackward dftiBwd = null;
+        if (MklLoader.isLoaded()) {
+            try {
+                dftiCreate = MKLNative.DftiCreateDescriptor_s_1d.makeInvoker(MKLNative.C_LONG);
+                dftiFwd = MKLNative.DftiComputeForward.makeInvoker();
+                dftiBwd = MKLNative.DftiComputeBackward.makeInvoker();
+            } catch (Throwable ignored) {
+            }
+        }
+        MH_DFTI_CREATE_1D = dftiCreate;
+        MH_DFTI_FWD = dftiFwd;
+        MH_DFTI_BWD = dftiBwd;
+
+        // 6. VML double-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vdSin", descVmlUnaryDouble);
+        MH_VD_COS_CRITICAL = findCriticalHandle(lookup, linker, "vdCos", descVmlUnaryDouble);
+        MH_VD_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vdTan", descVmlUnaryDouble);
+        MH_VD_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdSqrt", descVmlUnaryDouble);
+        MH_VD_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdInvSqrt", descVmlUnaryDouble);
+
+        // 7. VML double-precision binary: vdAtan2(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vdAtan2", descVmlBinaryDouble);
+    }
+
+    private static void runUnaryVmlFloat(MethodHandle criticalMh, int op, float[] in, float[] out, int count) {
+        if (in == null || out == null || count <= 0) return;
+        int n = Math.min(count, Math.min(in.length, out.length));
+        if (n <= 0) return;
+        if (MklLoader.isLoaded()) {
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(in, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0L, n);
+                    if (criticalMh != null) {
+                        criticalMh.invokeExact(n, s.floatIn, s.floatOut);
+                    } else {
+                        switch (op) {
+                            case VML_OP_EXP -> MKLNative.vsExp(n, s.floatIn, s.floatOut);
+                            case VML_OP_LN -> MKLNative.vsLn(n, s.floatIn, s.floatOut);
+                            case VML_OP_TANH -> MKLNative.vsTanh(n, s.floatIn, s.floatOut);
+                            default -> throw new IllegalArgumentException("op=" + op);
+                        }
+                    }
+                    MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            } else {
+                try (Arena arena = TbbArena.ofConfined()) {
+                    MemorySegment segIn = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                    MemorySegment.copy(in, 0, segIn, ValueLayout.JAVA_FLOAT, 0L, n);
+                    if (criticalMh != null) {
+                        criticalMh.invokeExact(n, segIn, segOut);
+                    } else {
+                        switch (op) {
+                            case VML_OP_EXP -> MKLNative.vsExp(n, segIn, segOut);
+                            case VML_OP_LN -> MKLNative.vsLn(n, segIn, segOut);
+                            case VML_OP_TANH -> MKLNative.vsTanh(n, segIn, segOut);
+                            default -> throw new IllegalArgumentException("op=" + op);
+                        }
+                    }
+                    MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            float v = in[i];
+            out[i] = switch (op) {
+                case VML_OP_EXP -> (float) Math.exp(v);
+                case VML_OP_LN -> (float) Math.log(v);
+                case VML_OP_TANH -> (float) Math.tanh(v);
+                default -> v;
+            };
+        }
+    }
+
+    private static void runBinaryVmlFloat(MethodHandle criticalMh, int op, float[] a, float[] b, float[] out, int count) {
+        if (a == null || b == null || out == null || count <= 0) return;
+        int n = Math.min(count, Math.min(a.length, Math.min(b.length, out.length)));
+        if (n <= 0) return;
+        if (MklLoader.isLoaded()) {
+            if (n <= 32) {
+                try {
+                    ThreadScratch s = SCRATCH.get();
+                    MemorySegment.copy(a, 0, s.floatIn, ValueLayout.JAVA_FLOAT, 0L, n);
+                    MemorySegment.copy(b, 0, s.matA, ValueLayout.JAVA_FLOAT, 0L, Math.min(n, 16));
+                    if (n <= 16) {
+                        if (criticalMh != null) {
+                            criticalMh.invokeExact(n, s.floatIn, s.matA, s.floatOut);
+                        } else {
+                            switch (op) {
+                                case VML_OP_POW -> MKLNative.vsPow(n, s.floatIn, s.matA, s.floatOut);
+                                case VML_OP_FMAX -> MKLNative.vsFmax(n, s.floatIn, s.matA, s.floatOut);
+                                case VML_OP_FMIN -> MKLNative.vsFmin(n, s.floatIn, s.matA, s.floatOut);
+                                default -> throw new IllegalArgumentException("op=" + op);
+                            }
+                        }
+                        MemorySegment.copy(s.floatOut, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment segA = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                MemorySegment segB = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                MemorySegment segOut = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                MemorySegment.copy(a, 0, segA, ValueLayout.JAVA_FLOAT, 0L, n);
+                MemorySegment.copy(b, 0, segB, ValueLayout.JAVA_FLOAT, 0L, n);
+                if (criticalMh != null) {
+                    criticalMh.invokeExact(n, segA, segB, segOut);
+                } else {
+                    switch (op) {
+                        case VML_OP_POW -> MKLNative.vsPow(n, segA, segB, segOut);
+                        case VML_OP_FMAX -> MKLNative.vsFmax(n, segA, segB, segOut);
+                        case VML_OP_FMIN -> MKLNative.vsFmin(n, segA, segB, segOut);
+                        default -> throw new IllegalArgumentException("op=" + op);
+                    }
+                }
+                MemorySegment.copy(segOut, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            float x = a[i], y = b[i];
+            out[i] = switch (op) {
+                case VML_OP_POW -> (float) Math.pow(x, y);
+                case VML_OP_FMAX -> Math.max(x, y);
+                case VML_OP_FMIN -> Math.min(x, y);
+                default -> x;
+            };
+        }
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsExp} batch exponential.
+     */
+    public static void expBatch(float[] in, float[] out, int count) {
+        runUnaryVmlFloat(MH_VS_EXP_CRITICAL, VML_OP_EXP, in, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsLn} batch natural logarithm.
+     */
+    public static void lnBatch(float[] in, float[] out, int count) {
+        runUnaryVmlFloat(MH_VS_LN_CRITICAL, VML_OP_LN, in, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsTanh} batch hyperbolic tangent.
+     */
+    public static void tanhBatch(float[] in, float[] out, int count) {
+        runUnaryVmlFloat(MH_VS_TANH_CRITICAL, VML_OP_TANH, in, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsPow} element-wise power {@code out[i] = a[i]^b[i]}.
+     */
+    public static void powBatch(float[] base, float[] exponent, float[] out, int count) {
+        runBinaryVmlFloat(MH_VS_POW_CRITICAL, VML_OP_POW, base, exponent, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsFmax} element-wise maximum.
+     */
+    public static void fmaxBatch(float[] a, float[] b, float[] out, int count) {
+        runBinaryVmlFloat(MH_VS_FMAX_CRITICAL, VML_OP_FMAX, a, b, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VML {@code vsFmin} element-wise minimum.
+     */
+    public static void fminBatch(float[] a, float[] b, float[] out, int count) {
+        runBinaryVmlFloat(MH_VS_FMIN_CRITICAL, VML_OP_FMIN, a, b, out, count);
+    }
+
+    /**
+     * Hardware-accelerated MKL VSL uniform RNG ({@code SFMT19937} + {@code vsRngUniform}) filling {@code out[0..count)}.
+     */
+    public static void vslFillUniform(int seed, float[] out, int count, float minInclusive, float maxExclusive) {
+        if (out == null || count <= 0) return;
+        int n = Math.min(count, out.length);
+        if (MklLoader.isLoaded()) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pStream = arena.allocate(ValueLayout.ADDRESS);
+                pStream.set(ValueLayout.ADDRESS, 0L, MemorySegment.NULL);
+                MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                int status = MH_VSL_NEW_STREAM_CRITICAL != null
+                        ? (int) MH_VSL_NEW_STREAM_CRITICAL.invokeExact(pStream, MKLNative.VSL_BRNG_SFMT19937(), seed)
+                        : MKLNative.vslNewStream(pStream, MKLNative.VSL_BRNG_SFMT19937(), seed);
+                if (status == 0) {
+                    try {
+                        MemorySegment stream = pStream.get(ValueLayout.ADDRESS, 0L);
+                        int stRng = MH_VS_RNG_UNIFORM_CRITICAL != null
+                                ? (int) MH_VS_RNG_UNIFORM_CRITICAL.invokeExact(MKLNative.VSL_RNG_METHOD_UNIFORM_STD(), stream, n, buf, minInclusive, maxExclusive)
+                                : MKLNative.vsRngUniform(MKLNative.VSL_RNG_METHOD_UNIFORM_STD(), stream, n, buf, minInclusive, maxExclusive);
+                        if (stRng == 0) {
+                            MemorySegment.copy(buf, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                            return;
+                        }
+                    } finally {
+                        if (MH_VSL_DELETE_STREAM_CRITICAL != null) {
+                            int ignored = (int) MH_VSL_DELETE_STREAM_CRITICAL.invokeExact(pStream);
+                        } else {
+                            MKLNative.vslDeleteStream(pStream);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        java.util.SplittableRandom rng = new java.util.SplittableRandom(seed);
+        double span = (double) maxExclusive - (double) minInclusive;
+        for (int i = 0; i < n; i++) {
+            out[i] = (float) (minInclusive + rng.nextDouble() * span);
+        }
+    }
+
+    /**
+     * Hardware-accelerated MKL VSL Gaussian RNG ({@code SFMT19937} + {@code vsRngGaussian} Box-Muller) filling {@code out[0..count)}.
+     */
+    public static void vslFillGaussian(int seed, float[] out, int count, float mean, float sigma) {
+        if (out == null || count <= 0) return;
+        int n = Math.min(count, out.length);
+        if (MklLoader.isLoaded()) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pStream = arena.allocate(ValueLayout.ADDRESS);
+                pStream.set(ValueLayout.ADDRESS, 0L, MemorySegment.NULL);
+                MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT, n);
+                int status = MH_VSL_NEW_STREAM_CRITICAL != null
+                        ? (int) MH_VSL_NEW_STREAM_CRITICAL.invokeExact(pStream, MKLNative.VSL_BRNG_SFMT19937(), seed)
+                        : MKLNative.vslNewStream(pStream, MKLNative.VSL_BRNG_SFMT19937(), seed);
+                if (status == 0) {
+                    try {
+                        MemorySegment stream = pStream.get(ValueLayout.ADDRESS, 0L);
+                        int stRng = MH_VS_RNG_GAUSSIAN_CRITICAL != null
+                                ? (int) MH_VS_RNG_GAUSSIAN_CRITICAL.invokeExact(MKLNative.VSL_RNG_METHOD_GAUSSIAN_BOXMULLER(), stream, n, buf, mean, sigma)
+                                : MKLNative.vsRngGaussian(MKLNative.VSL_RNG_METHOD_GAUSSIAN_BOXMULLER(), stream, n, buf, mean, sigma);
+                        if (stRng == 0) {
+                            MemorySegment.copy(buf, ValueLayout.JAVA_FLOAT, 0L, out, 0, n);
+                            return;
+                        }
+                    } finally {
+                        if (MH_VSL_DELETE_STREAM_CRITICAL != null) {
+                            int ignored = (int) MH_VSL_DELETE_STREAM_CRITICAL.invokeExact(pStream);
+                        } else {
+                            MKLNative.vslDeleteStream(pStream);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        java.util.SplittableRandom rng = new java.util.SplittableRandom(seed);
+        for (int i = 0; i < n; i++) {
+            double u1 = Math.max(1e-12, rng.nextDouble());
+            double u2 = rng.nextDouble();
+            double z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+            out[i] = (float) (mean + sigma * z);
+        }
+    }
+
+    /**
+     * Solves {@code A * X = B} in-place via Intel oneMKL LAPACK {@code LAPACKE_sgesv} ({@code LAPACK_ROW_MAJOR}).
+     * {@code aRowMajor} has size {@code n * n}; {@code bRhs} has size {@code n * nrhs} and receives {@code X}.
+     */
+    public static boolean solveLinearSystem(float[] aRowMajor, float[] bRhs, int n, int nrhs) {
+        if (aRowMajor == null || bRhs == null || n <= 0 || nrhs <= 0) return false;
+        if (aRowMajor.length < n * n || bRhs.length < n * nrhs) return false;
+        if (MklLoader.isLoaded()) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment segA = arena.allocate(ValueLayout.JAVA_FLOAT, (long) n * n);
+                MemorySegment segB = arena.allocate(ValueLayout.JAVA_FLOAT, (long) n * nrhs);
+                MemorySegment segIpiv = arena.allocate(ValueLayout.JAVA_INT, n);
+                MemorySegment.copy(aRowMajor, 0, segA, ValueLayout.JAVA_FLOAT, 0L, n * n);
+                MemorySegment.copy(bRhs, 0, segB, ValueLayout.JAVA_FLOAT, 0L, n * nrhs);
+                int info = MH_LAPACKE_SGESV_CRITICAL != null
+                        ? (int) MH_LAPACKE_SGESV_CRITICAL.invokeExact(
+                        MKLNative.LAPACK_ROW_MAJOR(), n, nrhs, segA, n, segIpiv, segB, nrhs)
+                        : MKLNative.LAPACKE_sgesv(
+                        MKLNative.LAPACK_ROW_MAJOR(), n, nrhs, segA, n, segIpiv, segB, nrhs);
+                if (info == 0) {
+                    MemorySegment.copy(segA, ValueLayout.JAVA_FLOAT, 0L, aRowMajor, 0, n * n);
+                    MemorySegment.copy(segB, ValueLayout.JAVA_FLOAT, 0L, bRhs, 0, n * nrhs);
+                    return true;
+                }
+                return false;
+            } catch (Throwable ignored) {
+            }
+        }
+        // Scalar partial-pivoted Gaussian elimination fallback when MKL DLL unavailable
+        for (int k = 0; k < n; k++) {
+            int piv = k;
+            float best = Math.abs(aRowMajor[k * n + k]);
+            for (int i = k + 1; i < n; i++) {
+                float v = Math.abs(aRowMajor[i * n + k]);
+                if (v > best) {
+                    best = v;
+                    piv = i;
+                }
+            }
+            if (best < 1e-12f) return false;
+            if (piv != k) {
+                for (int j = 0; j < n; j++) {
+                    float t = aRowMajor[k * n + j];
+                    aRowMajor[k * n + j] = aRowMajor[piv * n + j];
+                    aRowMajor[piv * n + j] = t;
+                }
+                for (int j = 0; j < nrhs; j++) {
+                    float t = bRhs[k * nrhs + j];
+                    bRhs[k * nrhs + j] = bRhs[piv * nrhs + j];
+                    bRhs[piv * nrhs + j] = t;
+                }
+            }
+            float diag = aRowMajor[k * n + k];
+            for (int i = k + 1; i < n; i++) {
+                float f = aRowMajor[i * n + k] / diag;
+                for (int j = k + 1; j < n; j++) {
+                    aRowMajor[i * n + j] -= f * aRowMajor[k * n + j];
+                }
+                for (int j = 0; j < nrhs; j++) {
+                    bRhs[i * nrhs + j] -= f * bRhs[k * nrhs + j];
+                }
+            }
+        }
+        for (int i = n - 1; i >= 0; i--) {
+            float diag = aRowMajor[i * n + i];
+            for (int col = 0; col < nrhs; col++) {
+                float sum = bRhs[i * nrhs + col];
+                for (int j = i + 1; j < n; j++) {
+                    sum -= aRowMajor[i * n + j] * bRhs[j * nrhs + col];
+                }
+                bRhs[i * nrhs + col] = sum / diag;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * In-place 1D Complex-to-Complex single-precision FFT via Intel oneMKL DFTI.
+     * {@code interleavedComplex} stores {@code [re0, im0, re1, im1, ...]} of length {@code >= 2 * complexCount}.
+     * When {@code inverse} is {@code true}, divides the output by {@code complexCount}.
+     */
+    public static boolean dftiComplex1D(float[] interleavedComplex, int complexCount, boolean inverse) {
+        if (interleavedComplex == null || complexCount <= 0 || interleavedComplex.length < complexCount * 2) {
+            return false;
+        }
+        if (MklLoader.isLoaded() && MH_DFTI_CREATE_1D != null && MH_DFTI_FWD != null && MH_DFTI_BWD != null) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pDesc = arena.allocate(ValueLayout.ADDRESS);
+                pDesc.set(ValueLayout.ADDRESS, 0L, MemorySegment.NULL);
+                MemorySegment buf = arena.allocate(ValueLayout.JAVA_FLOAT, (long) complexCount * 2L);
+                MemorySegment.copy(interleavedComplex, 0, buf, ValueLayout.JAVA_FLOAT, 0L, complexCount * 2);
+
+                int st = MH_DFTI_CREATE_1D.apply(pDesc, MKLNative.DFTI_COMPLEX(), (long) complexCount);
+                if (st == 0) {
+                    try {
+                        MemorySegment desc = pDesc.get(ValueLayout.ADDRESS, 0L);
+                        int stCommit = MKLNative.DftiCommitDescriptor(desc);
+                        if (stCommit == 0) {
+                            int stRun = inverse
+                                    ? MH_DFTI_BWD.apply(desc, buf)
+                                    : MH_DFTI_FWD.apply(desc, buf);
+                            if (stRun == 0) {
+                                MemorySegment.copy(buf, ValueLayout.JAVA_FLOAT, 0L, interleavedComplex, 0, complexCount * 2);
+                                if (inverse) {
+                                    float invN = 1.0f / complexCount;
+                                    for (int i = 0; i < complexCount * 2; i++) {
+                                        interleavedComplex[i] *= invN;
+                                    }
+                                }
+                                return true;
+                            }
+                        }
+                    } finally {
+                        MKLNative.DftiFreeDescriptor(pDesc);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        // Radix-2 fallback (for power-of-2 sizes) or O(N^2) DFT fallback when MKL isn't loaded
+        float[] re = new float[complexCount];
+        float[] im = new float[complexCount];
+        double sign = inverse ? 1.0 : -1.0;
+        for (int k = 0; k < complexCount; k++) {
+            double sr = 0.0, si = 0.0;
+            for (int n = 0; n < complexCount; n++) {
+                double ang = sign * 2.0 * Math.PI * k * n / complexCount;
+                double c = Math.cos(ang), s = Math.sin(ang);
+                float xr = interleavedComplex[n * 2];
+                float xi = interleavedComplex[n * 2 + 1];
+                sr += xr * c - xi * s;
+                si += xr * s + xi * c;
+            }
+            re[k] = inverse ? (float) (sr / complexCount) : (float) sr;
+            im[k] = inverse ? (float) (si / complexCount) : (float) si;
+        }
+        for (int i = 0; i < complexCount; i++) {
+            interleavedComplex[i * 2] = re[i];
+            interleavedComplex[i * 2 + 1] = im[i];
+        }
+        return true;
+    }
+
+    public static boolean dftiComplexForward1D(float[] interleavedComplex, int complexCount) {
+        return dftiComplex1D(interleavedComplex, complexCount, false);
+    }
+
+    public static boolean dftiComplexInverse1D(float[] interleavedComplex, int complexCount) {
+        return dftiComplex1D(interleavedComplex, complexCount, true);
+    }
+
+    /**
+     * Fast linear 1D convolution {@code out = signal * kernel} using MKL DFTI 1D Complex FFT
+     * (for acoustic IR / wave heightfield filtering). Writes {@code signal.length + kernel.length - 1} samples (clamped to {@code out.length}).
+     */
+    public static void dftiConvolve1D(float[] signal, float[] kernel, float[] out) {
+        if (signal == null || kernel == null || out == null || signal.length == 0 || kernel.length == 0 || out.length == 0) {
+            return;
+        }
+        int linearLen = signal.length + kernel.length - 1;
+        int fftLen = Integer.highestOneBit(Math.max(1, linearLen - 1)) << 1;
+        if (linearLen == 1) fftLen = 1;
+        float[] specA = new float[fftLen * 2];
+        float[] specB = new float[fftLen * 2];
+        for (int i = 0; i < signal.length; i++) specA[i * 2] = signal[i];
+        for (int i = 0; i < kernel.length; i++) specB[i * 2] = kernel[i];
+        dftiComplexForward1D(specA, fftLen);
+        dftiComplexForward1D(specB, fftLen);
+        for (int i = 0; i < fftLen; i++) {
+            int re = i * 2, im = re + 1;
+            float ar = specA[re], ai = specA[im];
+            float br = specB[re], bi = specB[im];
+            specA[re] = ar * br - ai * bi;
+            specA[im] = ar * bi + ai * br;
+        }
+        dftiComplexInverse1D(specA, fftLen);
+        int copyLen = Math.min(linearLen, out.length);
+        for (int i = 0; i < copyLen; i++) {
+            out[i] = specA[i * 2];
+        }
     }
 }

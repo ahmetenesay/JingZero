@@ -87,6 +87,8 @@ public final class VulkanBlasBatchManager {
     private long sharedScratchDeviceAddr = 0L;
     private long minScratchAlignment = 256L;
     private long pendingDmaTimelineValue = 0L;
+    // Dedicated 2 MB pre-allocated tbb::fixed_pool for zero-syscall BLAS descriptor staging (O(1) reset per batch)
+    private volatile net.chiretallyn.jing_zero.memory.TbbMemoryPool fixedBlasPool = null;
 
     // Telemetry counters
     private volatile long totalBatchedBuilds = 0L;
@@ -258,13 +260,21 @@ public final class VulkanBlasBatchManager {
                         0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */,
                         0, 1, preBar.address(), 0, 0L, 0, 0L);
 
+                if (fixedBlasPool == null || !fixedBlasPool.isAlive()) {
+                    try {
+                        fixedBlasPool = net.chiretallyn.jing_zero.memory.TbbMemoryPool.createFixedPool(2L * 1024L * 1024L);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                java.lang.foreign.SegmentAllocator batchAlloc =
+                        (fixedBlasPool != null && fixedBlasPool.isAlive()) ? fixedBlasPool : arena;
                 long alignedScratchBase = (sharedScratchDeviceAddr + alignMask) & ~alignMask;
                 int n = batch.size();
-                MemorySegment triArray = VkAccelerationStructureGeometryTrianglesDataKHR.allocateArray(n, arena);
-                MemorySegment geomArray = VkAccelerationStructureGeometryKHR.allocateArray(n, arena);
-                MemorySegment buildInfoArray = VkAccelerationStructureBuildGeometryInfoKHR.allocateArray(n, arena);
-                MemorySegment rangeArray = VkAccelerationStructureBuildRangeInfoKHR.allocateArray(n, arena);
-                MemorySegment ppRanges = arena.allocate(MemoryLayout.sequenceLayout(n, ValueLayout.JAVA_LONG));
+                MemorySegment triArray = VkAccelerationStructureGeometryTrianglesDataKHR.allocateArray(n, batchAlloc);
+                MemorySegment geomArray = VkAccelerationStructureGeometryKHR.allocateArray(n, batchAlloc);
+                MemorySegment buildInfoArray = VkAccelerationStructureBuildGeometryInfoKHR.allocateArray(n, batchAlloc);
+                MemorySegment rangeArray = VkAccelerationStructureBuildRangeInfoKHR.allocateArray(n, batchAlloc);
+                MemorySegment ppRanges = batchAlloc.allocate(MemoryLayout.sequenceLayout(n, ValueLayout.JAVA_LONG));
 
                 long scratchCursor = 0L;
                 for (int i = 0; i < n; i++) {
@@ -461,6 +471,9 @@ public final class VulkanBlasBatchManager {
         if (builtCount > 0 || compactedCount > 0) {
             scheduler.recordBlasBatch(builtCount, compactedCount, totalUploadedBytes);
         }
+        if (fixedBlasPool != null && fixedBlasPool.isAlive()) {
+            fixedBlasPool.reset();
+        }
         return builtCount + compactedCount;
     }
 
@@ -488,6 +501,10 @@ public final class VulkanBlasBatchManager {
         if (!device.equals(MemorySegment.NULL) && !compactionQueryPool.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyQueryPool(device, compactionQueryPool, TbbVulkanCallbacks.callbacksSegment());
             compactionQueryPool = MemorySegment.NULL;
+        }
+        if (fixedBlasPool != null) {
+            fixedBlasPool.close();
+            fixedBlasPool = null;
         }
         device = MemorySegment.NULL;
     }

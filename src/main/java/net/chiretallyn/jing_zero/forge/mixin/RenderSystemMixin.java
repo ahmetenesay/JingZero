@@ -70,38 +70,59 @@ public abstract class RenderSystemMixin {
         RenderSystem.replayQueue();
         Tesselator.getInstance().getBuilder().clear();
 
-        // 1. Upload Skia 2D vector UI / typography buffer into Vulkan overlay texture when dirty
+        // 1. Acquire Vulkan swapchain image FIRST so Skia overlay buffer is never cleared on skipped frames
+        VulkanContext ctx = VulkanContext.getInstance();
+        boolean vkReady = ctx.isInitialized();
+        int acquiredImage = -1;
+        if (vkReady) {
+            try {
+                acquiredImage = ctx.beginFrame();
+            } catch (Throwable t) {
+                org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan beginFrame: ", t);
+                acquiredImage = -1;
+            }
+        }
+
+        if (vkReady && acquiredImage < 0) {
+            net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().discardPendingFrame();
+            pollEvents();
+            return;
+        }
+
+        // 2. Upload Skia 2D vector UI / typography buffer into Vulkan overlay texture when dirty
+        SkiaSurface rootToClear = null;
         try {
             Skia2DRenderer skiaUi = Skia2DRenderer.getInstance();
             SkiaSurface root = skiaUi.getRootSurface();
             if (root != null && skiaUi.consumeDirtyFrame()) {
                 MemorySegment pixels = root.getPixelBuffer();
-                VulkanContext ctx = VulkanContext.getInstance();
                 var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
                 if (pixels != null && !pixels.equals(MemorySegment.NULL)
-                        && ctx.isInitialized() && texMgr.isInitialized()) {
+                        && vkReady && texMgr.isInitialized()) {
                     texMgr.uploadSubImage(
                             net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
                             0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
                     net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
                 }
-                if (root.getCanvas() != null) {
-                    root.getCanvas().clear(0x00000000);
-                }
+                rootToClear = root;
             }
         } catch (Throwable ignored) {}
 
-        // 2. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
+        // 3. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
         try {
-            VulkanContext ctx = VulkanContext.getInstance();
-            if (ctx.isInitialized()) {
-                int img = ctx.beginFrame();
-                if (img >= 0) {
-                    ctx.endFrame(img);
-                }
+            if (vkReady && acquiredImage >= 0) {
+                ctx.endFrame(acquiredImage);
             }
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
+        } finally {
+            if (rootToClear != null && rootToClear.getCanvas() != null) {
+                if (rootToClear.getCanvas().getSaveCount() > 1) {
+                    rootToClear.getCanvas().restoreToCount(1);
+                }
+                rootToClear.getCanvas().resetMatrix();
+                rootToClear.getCanvas().clear(0x00000000);
+            }
         }
 
         pollEvents();

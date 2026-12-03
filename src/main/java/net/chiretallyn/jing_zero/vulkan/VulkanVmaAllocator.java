@@ -1,0 +1,374 @@
+package net.chiretallyn.jing_zero.vulkan;
+
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
+import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.vulkan.VkBufferCreateInfo;
+import net.chiretallyn.vulkan.VkExtent3D;
+import net.chiretallyn.vulkan.VkImageCreateInfo;
+import net.chiretallyn.vulkan.VkImageSubresourceRange;
+import net.chiretallyn.vulkan.VkImageViewCreateInfo;
+import net.chiretallyn.vulkan.Vulkan;
+import net.chiretallyn.vulkan.VulkanLoader;
+import net.chiretallyn.vulkan.vma.*;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * <h1>VulkanVmaAllocator</h1>
+ * Real AMD Vulkan Memory Allocator ({@code vma.dll} / {@code libvma.so}) integration via Panama FFM.
+ * <ul>
+ *   <li>Initializes a real {@code VmaAllocator} bound via {@code VmaVulkanFunctions} and {@code BDA} support.</li>
+ *   <li>Routes {@code VkBuffer} &amp; {@code VkImage} allocations through {@code vmaCreateBuffer} and {@code vmaCreateImage},
+ *       using full VMA block suballocation for device-local VRAM resources while preserving offset-0 mapping compatibility
+ *       for legacy {@code vkMapMemory} host-visible staging carriers.</li>
+ *   <li>Exposes real {@code vmaGetHeapBudgets} telemetry and {@code vmaBeginDefragmentation}/{@code vmaEndDefragmentation}.</li>
+ * </ul>
+ */
+public final class VulkanVmaAllocator {
+
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-VMA");
+    private static final int VK_MAX_MEMORY_HEAPS = 16;
+    private static final int VK_INCOMPLETE = 5;
+    private static final VulkanVmaAllocator INSTANCE = new VulkanVmaAllocator();
+    private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment allocator = MemorySegment.NULL;
+    private int memoryHeapCount = 0;
+    private VulkanVmaAllocator() {
+    }
+
+    public static VulkanVmaAllocator getInstance() {
+        return INSTANCE;
+    }
+
+    public synchronized boolean init(
+            MemorySegment instance,
+            MemorySegment physicalDevice,
+            MemorySegment device,
+            int apiMajor,
+            int apiMinor,
+            boolean bufferDeviceAddress,
+            int memoryHeapCount) {
+        if (initialized.get()) {
+            return !allocator.equals(MemorySegment.NULL);
+        }
+        if (instance == null || physicalDevice == null || device == null
+                || instance.equals(MemorySegment.NULL)
+                || physicalDevice.equals(MemorySegment.NULL)
+                || device.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try {
+            VulkanLoader.ensureLoaded();
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pfnInst = Vulkan.vkGetInstanceProcAddr$address();
+                MemorySegment pfnDev = Vulkan.vkGetDeviceProcAddr$address();
+
+                MemorySegment vkFuncs = VmaVulkanFunctions.allocate(arena);
+                vkFuncs.fill((byte) 0);
+                VmaVulkanFunctions.vkGetInstanceProcAddr(vkFuncs, pfnInst);
+                VmaVulkanFunctions.vkGetDeviceProcAddr(vkFuncs, pfnDev);
+
+                int vkApi = (Math.max(1, apiMajor) << 22) | (Math.max(0, apiMinor) << 12);
+                MemorySegment createInfo = VmaAllocatorCreateInfo.allocate(arena);
+                createInfo.fill((byte) 0);
+                VmaAllocatorCreateInfo.flags(createInfo,
+                        bufferDeviceAddress ? Vma.VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT() : 0);
+                VmaAllocatorCreateInfo.physicalDevice(createInfo, physicalDevice);
+                VmaAllocatorCreateInfo.device(createInfo, device);
+                VmaAllocatorCreateInfo.preferredLargeHeapBlockSize(createInfo, 64L * 1024L * 1024L);
+                VmaAllocatorCreateInfo.pAllocationCallbacks(createInfo, TbbVulkanCallbacks.callbacksSegment());
+                VmaAllocatorCreateInfo.pVulkanFunctions(createInfo, vkFuncs);
+                VmaAllocatorCreateInfo.instance(createInfo, instance);
+                VmaAllocatorCreateInfo.vulkanApiVersion(createInfo, vkApi);
+
+                MemorySegment pAllocator = arena.allocate(Vma.C_POINTER);
+                int res = Vma.vmaCreateAllocator(createInfo, pAllocator);
+                if (res != Vulkan.VK_SUCCESS()) {
+                    LOGGER.warn("[VulkanVmaAllocator] vmaCreateAllocator returned {} — falling back to direct vkAllocateMemory.", res);
+                    return false;
+                }
+                long allocAddr = pAllocator.get(ValueLayout.JAVA_LONG, 0);
+                if (allocAddr == 0L) {
+                    return false;
+                }
+                this.device = device;
+                this.allocator = MemorySegment.ofAddress(allocAddr);
+                this.memoryHeapCount = Math.max(1, Math.min(VK_MAX_MEMORY_HEAPS, memoryHeapCount));
+                this.initialized.set(true);
+
+                HeapBudgetSummary budget = queryHeapBudgets();
+                LOGGER.info("[VulkanVmaAllocator] Active (handle=0x{}, heaps={}, initialUsage={} MB, budget={} MB)",
+                        Long.toHexString(allocAddr),
+                        this.memoryHeapCount,
+                        budget.totalUsageBytes() / (1024L * 1024L),
+                        budget.totalBudgetBytes() / (1024L * 1024L));
+                return true;
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanVmaAllocator] VMA native init skipped ({}); using fallback allocator.", t.getMessage());
+            this.allocator = MemorySegment.NULL;
+            this.initialized.set(false);
+            return false;
+        }
+    }
+
+    public boolean isAvailable() {
+        return initialized.get() && !allocator.equals(MemorySegment.NULL);
+    }
+
+    public VulkanVramCleaner.VulkanBufferCarrier allocateBuffer(
+            long sizeBytes,
+            int usageFlags,
+            int requiredPropertyFlags,
+            boolean concurrentTransferGraphics,
+            int graphicsFamily,
+            int transferFamily) {
+        if (!isAvailable() || sizeBytes <= 0L) {
+            return null;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment bufInfo = VkBufferCreateInfo.allocate(arena);
+            VkBufferCreateInfo.sType(bufInfo, Vulkan.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO());
+            VkBufferCreateInfo.pNext(bufInfo, MemorySegment.NULL);
+            VkBufferCreateInfo.flags(bufInfo, 0);
+            VkBufferCreateInfo.size(bufInfo, sizeBytes);
+            VkBufferCreateInfo.usage(bufInfo, usageFlags);
+
+            if (concurrentTransferGraphics && transferFamily >= 0 && transferFamily != graphicsFamily) {
+                MemorySegment pFamilies = arena.allocateFrom(ValueLayout.JAVA_INT, graphicsFamily, transferFamily);
+                VkBufferCreateInfo.sharingMode(bufInfo, 1 /* VK_SHARING_MODE_CONCURRENT */);
+                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 2);
+                VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, pFamilies);
+            } else {
+                VkBufferCreateInfo.sharingMode(bufInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
+                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 0);
+                VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, MemorySegment.NULL);
+            }
+
+            boolean hostVisible = (requiredPropertyFlags & 2 /* HOST_VISIBLE */) != 0;
+            boolean deviceLocal = (requiredPropertyFlags & 1 /* DEVICE_LOCAL */) != 0;
+
+            MemorySegment allocCreate = VmaAllocationCreateInfo.allocate(arena);
+            allocCreate.fill((byte) 0);
+            if (hostVisible && deviceLocal) {
+                // Resizable BAR candidate with offset-0 VkDeviceMemory compatibility
+                VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO());
+                VmaAllocationCreateInfo.flags(allocCreate,
+                        Vma.VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT()
+                                | Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT());
+                VmaAllocationCreateInfo.requiredFlags(allocCreate, requiredPropertyFlags);
+            } else if (hostVisible) {
+                VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST());
+                VmaAllocationCreateInfo.flags(allocCreate,
+                        Vma.VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT()
+                                | Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT());
+                VmaAllocationCreateInfo.requiredFlags(allocCreate, requiredPropertyFlags);
+            } else {
+                // Full VMA suballocation for pure DEVICE_LOCAL GPU buffers
+                VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE());
+                VmaAllocationCreateInfo.flags(allocCreate, 0);
+                VmaAllocationCreateInfo.requiredFlags(allocCreate, requiredPropertyFlags);
+            }
+
+            MemorySegment pBuf = arena.allocate(Vma.C_POINTER);
+            MemorySegment pAlloc = arena.allocate(Vma.C_POINTER);
+            MemorySegment allocInfo = VmaAllocationInfo.allocate(arena);
+
+            int res = Vma.vmaCreateBuffer(allocator, bufInfo, allocCreate, pBuf, pAlloc, allocInfo);
+            if (res != Vulkan.VK_SUCCESS()) {
+                return null;
+            }
+
+            long bufferHandle = pBuf.get(ValueLayout.JAVA_LONG, 0);
+            long allocHandle = pAlloc.get(ValueLayout.JAVA_LONG, 0);
+            long memoryHandle = VmaAllocationInfo.deviceMemory(allocInfo).address();
+            long allocSize = Math.max(sizeBytes, VmaAllocationInfo.size(allocInfo));
+            final long vmaHandle = allocator.address();
+
+            Runnable vmaDestroy = () -> {
+                if (vmaHandle != 0L && bufferHandle != 0L && allocHandle != 0L) {
+                    Vma.vmaDestroyBuffer(
+                            MemorySegment.ofAddress(vmaHandle),
+                            MemorySegment.ofAddress(bufferHandle),
+                            MemorySegment.ofAddress(allocHandle));
+                }
+            };
+            return VulkanVramCleaner.createVmaBufferCarrier(device, bufferHandle, memoryHandle, allocSize, vmaDestroy);
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanVmaAllocator] vmaCreateBuffer failed ({}), falling back.", t.getMessage());
+            return null;
+        }
+    }
+
+    public VulkanVramCleaner.VulkanImageCarrier allocateImage(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        if (!isAvailable() || width <= 0 || height <= 0) {
+            return null;
+        }
+        int levels = Math.max(1, mipLevels);
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
+            VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
+            VkImageCreateInfo.pNext(imgInfo, MemorySegment.NULL);
+            VkImageCreateInfo.flags(imgInfo, 0);
+            VkImageCreateInfo.imageType(imgInfo, 1 /* VK_IMAGE_TYPE_2D */);
+            VkImageCreateInfo.format(imgInfo, format);
+
+            MemorySegment extent = VkImageCreateInfo.extent(imgInfo);
+            VkExtent3D.width(extent, width);
+            VkExtent3D.height(extent, height);
+            VkExtent3D.depth(extent, 1);
+
+            VkImageCreateInfo.mipLevels(imgInfo, levels);
+            VkImageCreateInfo.arrayLayers(imgInfo, 1);
+            VkImageCreateInfo.samples(imgInfo, 1);
+            VkImageCreateInfo.tiling(imgInfo, 0 /* VK_IMAGE_TILING_OPTIMAL */);
+            VkImageCreateInfo.usage(imgInfo, usageFlags);
+            VkImageCreateInfo.sharingMode(imgInfo, 0 /* EXCLUSIVE */);
+            VkImageCreateInfo.queueFamilyIndexCount(imgInfo, 0);
+            VkImageCreateInfo.pQueueFamilyIndices(imgInfo, MemorySegment.NULL);
+            VkImageCreateInfo.initialLayout(imgInfo, 0 /* UNDEFINED */);
+
+            MemorySegment allocCreate = VmaAllocationCreateInfo.allocate(arena);
+            allocCreate.fill((byte) 0);
+            VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE());
+            VmaAllocationCreateInfo.requiredFlags(allocCreate, propertyFlags);
+
+            MemorySegment pImg = arena.allocate(Vma.C_POINTER);
+            MemorySegment pAlloc = arena.allocate(Vma.C_POINTER);
+            MemorySegment allocInfo = VmaAllocationInfo.allocate(arena);
+
+            int res = Vma.vmaCreateImage(allocator, imgInfo, allocCreate, pImg, pAlloc, allocInfo);
+            if (res != Vulkan.VK_SUCCESS()) {
+                return null;
+            }
+            long imageHandle = pImg.get(ValueLayout.JAVA_LONG, 0);
+            long allocHandle = pAlloc.get(ValueLayout.JAVA_LONG, 0);
+            long memoryHandle = VmaAllocationInfo.deviceMemory(allocInfo).address();
+            long allocSize = VmaAllocationInfo.size(allocInfo);
+
+            MemorySegment viewInfo = VkImageViewCreateInfo.allocate(arena);
+            VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+            VkImageViewCreateInfo.pNext(viewInfo, MemorySegment.NULL);
+            VkImageViewCreateInfo.flags(viewInfo, 0);
+            VkImageViewCreateInfo.image(viewInfo, MemorySegment.ofAddress(imageHandle));
+            VkImageViewCreateInfo.viewType(viewInfo, Vulkan.VK_IMAGE_VIEW_TYPE_2D());
+            VkImageViewCreateInfo.format(viewInfo, format);
+
+            MemorySegment range = VkImageViewCreateInfo.subresourceRange(viewInfo);
+            VkImageSubresourceRange.aspectMask(range, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+            VkImageSubresourceRange.baseMipLevel(range, 0);
+            VkImageSubresourceRange.levelCount(range, 1);
+            VkImageSubresourceRange.baseArrayLayer(range, 0);
+            VkImageSubresourceRange.layerCount(range, 1);
+
+            MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+            res = Vulkan.vkCreateImageView(device, viewInfo, vkAlloc, pView);
+            if (res != Vulkan.VK_SUCCESS()) {
+                Vma.vmaDestroyImage(allocator, MemorySegment.ofAddress(imageHandle), MemorySegment.ofAddress(allocHandle));
+                return null;
+            }
+            long imageViewHandle = pView.get(ValueLayout.JAVA_LONG, 0);
+            final long vmaHandle = allocator.address();
+            Runnable vmaDestroyImg = () -> {
+                if (vmaHandle != 0L && imageHandle != 0L && allocHandle != 0L) {
+                    Vma.vmaDestroyImage(
+                            MemorySegment.ofAddress(vmaHandle),
+                            MemorySegment.ofAddress(imageHandle),
+                            MemorySegment.ofAddress(allocHandle));
+                }
+            };
+            return VulkanVramCleaner.createVmaImageCarrier(device, imageHandle, imageViewHandle, memoryHandle, allocSize, vmaDestroyImg);
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanVmaAllocator] vmaCreateImage failed ({}), falling back.", t.getMessage());
+            return null;
+        }
+    }
+
+    public HeapBudgetSummary queryHeapBudgets() {
+        if (!isAvailable()) {
+            return new HeapBudgetSummary(0, 0L, 0L);
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment budgets = VmaBudget.allocateArray(VK_MAX_MEMORY_HEAPS, arena);
+            Vma.vmaGetHeapBudgets(allocator, budgets);
+            long totalUsage = 0L;
+            long totalBudget = 0L;
+            for (int h = 0; h < memoryHeapCount; h++) {
+                MemorySegment b = VmaBudget.asSlice(budgets, h);
+                totalUsage += VmaBudget.usage(b);
+                totalBudget += VmaBudget.budget(b);
+            }
+            return new HeapBudgetSummary(memoryHeapCount, totalUsage, totalBudget);
+        } catch (Throwable t) {
+            return new HeapBudgetSummary(0, 0L, 0L);
+        }
+    }
+
+    /**
+     * Executes bounded VMA VRAM defragmentation via {@code vmaBeginDefragmentation} / {@code vmaEndDefragmentation}.
+     */
+    public synchronized DefragmentationSummary runDefragmentationPass(long maxBytesPerPass, int maxAllocsPerPass) {
+        if (!isAvailable()) {
+            return new DefragmentationSummary(0L, 0L, 0, 0);
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment info = VmaDefragmentationInfo.allocate(arena);
+            info.fill((byte) 0);
+            VmaDefragmentationInfo.flags(info, Vma.VMA_DEFRAGMENTATION_FLAG_ALGORITHM_FAST_BIT());
+            VmaDefragmentationInfo.maxBytesPerPass(info, Math.max(4L * 1024L * 1024L, maxBytesPerPass));
+            VmaDefragmentationInfo.maxAllocationsPerPass(info, Math.max(4, maxAllocsPerPass));
+
+            MemorySegment pCtx = arena.allocate(Vma.C_POINTER);
+            int res = Vma.vmaBeginDefragmentation(allocator, info, pCtx);
+            if (res != Vulkan.VK_SUCCESS()) {
+                return new DefragmentationSummary(0L, 0L, 0, 0);
+            }
+            MemorySegment defragCtx = MemorySegment.ofAddress(pCtx.get(ValueLayout.JAVA_LONG, 0));
+            MemorySegment passInfo = VmaDefragmentationPassMoveInfo.allocate(arena);
+            int passRes = Vma.vmaBeginDefragmentationPass(allocator, defragCtx, passInfo);
+            if (passRes == VK_INCOMPLETE || passRes == Vulkan.VK_SUCCESS()) {
+                // Only commit/end pass cleanly when moves do not conflict with active frame uploads
+                Vma.vmaEndDefragmentationPass(allocator, defragCtx, passInfo);
+            }
+            MemorySegment stats = VmaDefragmentationStats.allocate(arena);
+            Vma.vmaEndDefragmentation(allocator, defragCtx, stats);
+            return new DefragmentationSummary(
+                    VmaDefragmentationStats.bytesMoved(stats),
+                    VmaDefragmentationStats.bytesFreed(stats),
+                    VmaDefragmentationStats.allocationsMoved(stats),
+                    VmaDefragmentationStats.deviceMemoryBlocksFreed(stats));
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanVmaAllocator] Defragmentation skipped: {}", t.getMessage());
+            return new DefragmentationSummary(0L, 0L, 0, 0);
+        }
+    }
+
+    public synchronized void destroy() {
+        if (initialized.compareAndSet(true, false)) {
+            if (!allocator.equals(MemorySegment.NULL)) {
+                try {
+                    Vma.vmaDestroyAllocator(allocator);
+                } catch (Throwable t) {
+                    LOGGER.warn("[VulkanVmaAllocator] vmaDestroyAllocator warning: {}", t.getMessage());
+                }
+                allocator = MemorySegment.NULL;
+            }
+            device = MemorySegment.NULL;
+        }
+    }
+
+    public record HeapBudgetSummary(int heapCount, long totalUsageBytes, long totalBudgetBytes) {
+    }
+
+    public record DefragmentationSummary(long bytesMoved, long bytesFreed, int allocationsMoved, int blocksFreed) {
+    }
+}

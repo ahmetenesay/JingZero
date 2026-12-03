@@ -1,0 +1,312 @@
+package net.chiretallyn.jing_zero.ui.video;
+
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.network.chat.Component;
+
+import java.util.List;
+
+/**
+ * Shared chrome renderer guaranteeing 1:1 visual parity across Video and Audio settings screens.
+ * Uses strictly colors defined in {@link JZVideoPalette}:
+ * - Left sidebar: Pure Acacia Wood Bark (#484336 / #504B40) + Diamond Blue trim
+ * - Right workspace: Deep Dark Diamond Blue layers (#000020 / #000722 / #000E3C / #001352)
+ * - Controls & contrast: High-contrast #8D8477 cream text over deep #00082E..#00285F cards.
+ */
+public final class JZMenuChrome {
+    private JZMenuChrome() {
+    }
+
+    public static void renderSkiaChrome(
+            Skia2DRenderer skia,
+            int screenW,
+            int screenH,
+            int leftWidth,
+            String leftTitle,
+            String rightHeaderTitle,
+            String rightHeaderDetail,
+            String[] categories,
+            int activeCategory,
+            String description,
+            String[] actionLabels,
+            int mouseX,
+            int mouseY
+    ) {
+        int rightLeft = leftWidth;
+        int rightWidth = screenW - leftWidth;
+
+        // 1 & 2. Replay static panel chrome (Right Dark Diamond Blue + Left Acacia Bark + Borders + Separators + Title Pill)
+        // in ONE native Skia image snapshot blit instead of re-issuing 14 vector draws every frame!
+        String chromeKey = leftTitle + "|" + screenW + "|" + screenH + "|" + leftWidth;
+        Runnable staticDrawer = () -> {
+            skia.drawVectorRect(rightLeft, 0, rightWidth, screenH, JZVideoPalette.PALETTE_000E3C);
+            skia.drawVectorRect(rightLeft, 0, rightWidth, 4, JZVideoPalette.PALETTE_000020);
+            skia.drawVectorRect(rightLeft, 4, rightWidth, 34, JZVideoPalette.PALETTE_001D45);
+            skia.drawVectorCard(rightLeft + 11.0f, 40.0f, rightWidth - 22.0f, screenH - 46.0f, 7.0f,
+                    JZVideoPalette.PALETTE_000722, JZVideoPalette.PALETTE_00002A, 1.0f, false);
+            skia.drawVectorCard(rightLeft + 14.0f, 42.0f, rightWidth - 28.0f, screenH - 50.0f, 6.0f,
+                    JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_655D53, 1.25f, false);
+            skia.drawVectorRoundRectOutline(rightLeft + 15.25f, 43.25f, rightWidth - 30.5f, screenH - 52.5f, 5.0f,
+                    JZVideoPalette.PALETTE_003464, 0.90f);
+
+            skia.drawVectorLine(rightLeft + 24.0f, 34.0f, screenW - 24.0f, 34.0f, JZVideoPalette.PALETTE_8D8477, 1.0f);
+            skia.drawVectorLine(rightLeft + 24.0f, 35.5f, screenW - 24.0f, 35.5f, JZVideoPalette.PALETTE_00337C, 1.0f);
+            skia.drawVectorLine(rightLeft + 24.0f, 37.0f, screenW - 24.0f, 37.0f, JZVideoPalette.PALETTE_000B45, 1.0f);
+
+            skia.drawVectorRect(0, 0, leftWidth, screenH, JZVideoPalette.PALETTE_484336);
+            skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_504B40);
+            skia.drawVectorLine(leftWidth - 2.5f, 0, leftWidth - 2.5f, screenH, JZVideoPalette.PALETTE_000020, 1.0f);
+            skia.drawVectorLine(leftWidth - 1.5f, 0, leftWidth - 1.5f, screenH, JZVideoPalette.PALETTE_003464, 1.5f);
+            skia.drawVectorLine(leftWidth - 0.5f, 0, leftWidth - 0.5f, screenH, JZVideoPalette.PALETTE_696259, 1.0f);
+
+            float sepPadStatic = leftWidth * 0.08f;
+            skia.drawVectorCard(sepPadStatic, 9.0f, leftWidth - sepPadStatic * 2.0f, 21.0f, 4.0f,
+                    JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_17458F, 1.0f, false);
+            skia.drawCenteredBlackText(leftTitle, leftWidth * 0.5f, 15.0f, JZVideoPalette.PALETTE_8D8477, true);
+            skia.drawVectorLine(sepPadStatic, 34.5f, leftWidth - sepPadStatic, 34.5f, JZVideoPalette.PALETTE_655D53, 1.0f);
+        };
+        if (!skia.renderOrReplayCachedBackdrop(chromeKey, staticDrawer)) {
+            staticDrawer.run();
+        }
+
+        // Right Header Text
+        float cfgCatX = rightLeft + 24.0f + skia.measureTextWidth(rightHeaderTitle) + 8.0f;
+        skia.drawText(rightHeaderTitle, rightLeft + 24.0f, 15.0f, JZVideoPalette.PALETTE_8D8477, true, true);
+        float availHeaderW = Math.max(40.0f, (screenW - 24.0f) - cfgCatX);
+        String detailText = skia.truncateToWidth("•  " + rightHeaderDetail, availHeaderW);
+        skia.drawText(detailText, cfgCatX, 15.0f, JZVideoPalette.PALETTE_8D8477, false, true);
+
+        float sepPad = leftWidth * 0.08f;
+
+        float catBottom = 44.0f + (categories.length - 1) * 23.0f + 20.0f;
+        float midSepY = catBottom + 8.0f;
+        float botSepY = (screenH - 50.0f) - 8.0f;
+        skia.drawVectorLine(sepPad, midSepY, leftWidth - sepPad, midSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
+
+        // 3. DESCRIPTION CARD WITH SKIA GAUSSIAN BLUR BACKDROP
+        float zoneTop = midSepY + 8.0f;
+        float zoneBot = botSepY - 8.0f;
+        float zoneH = zoneBot - zoneTop;
+        if (zoneH > 34.0f && description != null) {
+            float boxW = leftWidth - sepPad * 2.0f;
+            float wrapW = Math.max(40.0f, boxW - 16.0f);
+            List<String> wrapped = skia.wrapLines(description, wrapW);
+            int maxLines = Math.max(1, (int) ((zoneH - 28.0f) / 10.5f));
+            int lineCount = Math.min(wrapped.size(), maxLines);
+            float contentH = 16.0f + lineCount * 10.5f;
+
+            float padY = Math.max(8.0f, Math.min(18.0f, (zoneH - contentH) * 0.35f));
+            float cardH = Math.min(zoneH, contentH + padY * 2.0f);
+            float cardTop = zoneTop + (zoneH - cardH) * 0.5f;
+
+            float blurInsetX = Math.min(5.0f, boxW * 0.08f);
+            float blurInsetY = Math.min(4.0f, cardH * 0.12f);
+            float boxX = sepPad + blurInsetX;
+            float boxY = cardTop + blurInsetY;
+            float boxInnerW = Math.max(12.0f, boxW - blurInsetX * 2.0f);
+            float boxInnerH = Math.max(12.0f, cardH - blurInsetY * 2.0f);
+
+            skia.drawVectorGaussianBlurBox(boxX, boxY, boxInnerW, boxInnerH, 6.0f,
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 225), 7.5f);
+            skia.drawVectorRoundRectOutline(boxX, boxY, boxInnerW, boxInnerH, 6.0f,
+                    JZVideoPalette.PALETTE_585349, 0.95f);
+
+            float contentTop = cardTop + Math.max(4.0f, (cardH - contentH) * 0.5f);
+            skia.drawVectorCard(sepPad + 7.0f, contentTop, 64.0f, 13.0f, 3.0f,
+                    JZVideoPalette.PALETTE_000F5C, JZVideoPalette.PALETTE_003D7C, 0.8f, false);
+            skia.drawText("Seçili Ayar", sepPad + 12.0f, contentTop + 2.5f, JZVideoPalette.PALETTE_8D8477, true, true);
+
+            float textY = contentTop + 17.5f;
+            for (int l = 0; l < lineCount; l++) {
+                skia.drawText(wrapped.get(l), sepPad + 8.0f, textY + l * 10.5f,
+                        JZVideoPalette.PALETTE_8D8477, false, true);
+            }
+        }
+
+        skia.drawVectorLine(sepPad, botSepY, leftWidth - sepPad, botSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
+
+        // 4. CATEGORY TABS + 4 ACTION BUTTONS (Uniform High-Contrast Style)
+        renderLeftPanelButtonsSkia(skia, screenH, leftWidth, categories, activeCategory, actionLabels, mouseX, mouseY);
+    }
+
+    private static void renderLeftPanelButtonsSkia(
+            Skia2DRenderer skia,
+            int screenH,
+            int leftWidth,
+            String[] categories,
+            int activeCategory,
+            String[] actionLabels,
+            int mouseX,
+            int mouseY
+    ) {
+        int btnPad = 8;
+        int catStartY = 44;
+        int catH = 20;
+        int catGap = 3;
+        int bw = leftWidth - (btnPad * 2);
+
+        for (int i = 0; i < categories.length; i++) {
+            int by = catStartY + (i * (catH + catGap));
+            boolean active = (i == activeCategory);
+            boolean hovered = mouseX >= btnPad && mouseX <= btnPad + bw && mouseY >= by && mouseY <= by + catH;
+
+            int fillCol = active ? JZVideoPalette.PALETTE_001D45
+                    : (hovered ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E);
+            int borderCol = active ? JZVideoPalette.PALETTE_8D8477
+                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_696259);
+            int textCol = (active || hovered) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+
+            skia.drawVectorCard(btnPad, by, bw, catH, 4.0f, fillCol, borderCol, active ? 1.35f : 1.0f, false);
+            if (active) {
+                skia.drawVectorRoundRect(btnPad + 2.5f, by + 3.5f, 3.0f, catH - 7.0f, 1.5f, JZVideoPalette.PALETTE_17458F);
+            } else if (hovered) {
+                skia.drawVectorRoundRect(btnPad + 2.5f, by + 5.0f, 2.0f, catH - 10.0f, 1.0f, JZVideoPalette.PALETTE_003D7C);
+            }
+            String catLabel = skia.truncateToWidth(categories[i], bw - 14.0f);
+            skia.drawCenteredText(catLabel, btnPad + bw * 0.5f, by + (catH - 8.0f) * 0.5f, textCol, active, true);
+        }
+
+        int btnH = 18;
+        int btnW = (leftWidth - (btnPad * 3)) / 2;
+        int btnY1 = screenH - (btnH * 2) - 14;
+        int btnY2 = screenH - btnH - 8;
+        int[][] bounds = {
+                {btnPad, btnY1},
+                {btnPad * 2 + btnW, btnY1},
+                {btnPad, btnY2},
+                {btnPad * 2 + btnW, btnY2}
+        };
+
+        // High-contrast Dark Diamond Blue buttons against Acacia Bark panel
+        int[] baseFills = {
+                JZVideoPalette.PALETTE_001352,
+                JZVideoPalette.PALETTE_00285F,
+                JZVideoPalette.PALETTE_000B45,
+                JZVideoPalette.PALETTE_00082E
+        };
+        int[] hoverFills = {
+                JZVideoPalette.PALETTE_071953,
+                JZVideoPalette.PALETTE_00337C,
+                JZVideoPalette.PALETTE_001D45,
+                JZVideoPalette.PALETTE_000E3C
+        };
+        int[] baseBorders = {
+                JZVideoPalette.PALETTE_133A72,
+                JZVideoPalette.PALETTE_003D7D,
+                JZVideoPalette.PALETTE_003464,
+                JZVideoPalette.PALETTE_696259
+        };
+
+        for (int b = 0; b < actionLabels.length; b++) {
+            int bx = bounds[b][0];
+            int by = bounds[b][1];
+            boolean hovered = mouseX >= bx && mouseX <= bx + btnW && mouseY >= by && mouseY <= by + btnH;
+
+            int fillCol = hovered ? hoverFills[b] : baseFills[b];
+            int borderCol = hovered ? JZVideoPalette.PALETTE_8D8477 : baseBorders[b];
+            int textCol = JZVideoPalette.PALETTE_8D8477;
+
+            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, hovered ? 1.25f : 1.0f, false);
+            String label = skia.truncateToWidth(actionLabels[b], btnW - 8.0f, true);
+            skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, true, true);
+        }
+    }
+
+    public static void renderScrollbarSkia(Skia2DRenderer skia, int screenW, int screenH, int scrollOffset, int maxScroll) {
+        if (maxScroll <= 0) {
+            return;
+        }
+        float trackX = screenW - 12.0f;
+        float trackTop = 48.0f;
+        float trackH = Math.max(24.0f, screenH - 62.0f);
+        skia.drawVectorCard(trackX, trackTop, 5.0f, trackH, 2.5f,
+                JZVideoPalette.PALETTE_000936, JZVideoPalette.PALETTE_585349, 0.8f, false);
+
+        float ratio = trackH / (trackH + maxScroll);
+        float thumbH = Math.max(18.0f, trackH * ratio);
+        float progress = (float) scrollOffset / (float) maxScroll;
+        float thumbY = trackTop + (trackH - thumbH) * progress;
+        skia.drawVectorCard(trackX + 0.5f, thumbY, 4.0f, thumbH, 2.0f,
+                JZVideoPalette.PALETTE_003D7C, JZVideoPalette.PALETTE_8D8477, 0.8f, false);
+    }
+
+    public static void renderFallbackChrome(
+            GuiGraphics guiGraphics,
+            Font font,
+            int screenW,
+            int screenH,
+            int leftWidth,
+            String leftTitle,
+            String rightHeaderTitle,
+            String rightHeaderDetail,
+            String[] categories,
+            int activeCategory,
+            String description,
+            String[] actionLabels
+    ) {
+        int rightLeft = leftWidth;
+        int rightWidth = screenW - leftWidth;
+        guiGraphics.fill(rightLeft, 0, screenW, screenH, JZVideoPalette.PALETTE_000E3C);
+        guiGraphics.fill(rightLeft, 0, screenW, 38, JZVideoPalette.PALETTE_001D45);
+        guiGraphics.fill(0, 0, leftWidth, screenH, JZVideoPalette.PALETTE_484336);
+        guiGraphics.fill(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_504B40);
+        guiGraphics.fill(leftWidth - 1, 0, leftWidth, screenH, JZVideoPalette.PALETTE_696259);
+
+        if (font != null) {
+            guiGraphics.drawCenteredString(font, leftTitle, leftWidth / 2, 15, JZVideoPalette.PALETTE_8D8477);
+            String fbHeader = rightHeaderTitle + " • " + rightHeaderDetail;
+            int maxHeaderW = Math.max(40, rightWidth - 36);
+            if (font.width(fbHeader) > maxHeaderW) {
+                fbHeader = font.plainSubstrByWidth(fbHeader, Math.max(12, maxHeaderW - 8)) + "...";
+            }
+            guiGraphics.drawString(font, fbHeader, rightLeft + 24, 15, JZVideoPalette.PALETTE_8D8477, true);
+
+            int btnPad = 8;
+            int bw = leftWidth - (btnPad * 2);
+            for (int i = 0; i < categories.length; i++) {
+                int by = 44 + (i * 23);
+                boolean active = (i == activeCategory);
+                guiGraphics.fill(btnPad, by, btnPad + bw, by + 20,
+                        active ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_00082E);
+                guiGraphics.renderOutline(btnPad, by, bw, 20,
+                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259);
+                String catText = categories[i];
+                if (font.width(catText) > bw - 8) {
+                    catText = font.plainSubstrByWidth(catText, Math.max(8, bw - 14)) + "...";
+                }
+                guiGraphics.drawCenteredString(font, catText, btnPad + bw / 2, by + 6,
+                        active ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
+            }
+
+            int catBotY = 44 + (categories.length - 1) * 23 + 20 + 8;
+            int botSepY = (screenH - 50) - 8;
+            if (botSepY - catBotY > 28 && description != null) {
+                var descLines = font.split(Component.literal(description), Math.max(40, leftWidth - 20));
+                int maxL = Math.max(1, (botSepY - catBotY - 8) / 10);
+                for (int l = 0; l < Math.min(descLines.size(), maxL); l++) {
+                    guiGraphics.drawString(font, descLines.get(l), 10, catBotY + 6 + l * 10, JZVideoPalette.PALETTE_8D8477, false);
+                }
+            }
+
+            int btnH = 18;
+            int btnW = (leftWidth - (btnPad * 3)) / 2;
+            int btnY1 = screenH - (btnH * 2) - 14;
+            int btnY2 = screenH - btnH - 8;
+            int[][] bounds = {{btnPad, btnY1}, {btnPad * 2 + btnW, btnY1}, {btnPad, btnY2}, {btnPad * 2 + btnW, btnY2}};
+            int[] baseFills = {
+                    JZVideoPalette.PALETTE_001352,
+                    JZVideoPalette.PALETTE_00285F,
+                    JZVideoPalette.PALETTE_000B45,
+                    JZVideoPalette.PALETTE_00082E
+            };
+            for (int b = 0; b < actionLabels.length; b++) {
+                int bx = bounds[b][0];
+                int by = bounds[b][1];
+                guiGraphics.fill(bx, by, bx + btnW, by + btnH, baseFills[b]);
+                guiGraphics.renderOutline(bx, by, btnW, btnH, JZVideoPalette.PALETTE_696259);
+                guiGraphics.drawCenteredString(font, actionLabels[b], bx + btnW / 2, by + 5, JZVideoPalette.PALETTE_8D8477);
+            }
+        }
+    }
+}

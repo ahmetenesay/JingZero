@@ -250,7 +250,7 @@ public final class VulkanDrawBridge {
         if (worldRenderPhase) {
             return;
         }
-        if ((glMask & 0x0100 /* GL_DEPTH_BUFFER_BIT */) != 0 && batchCount > 0) {
+        if ((glMask & 0x0100 /* GL_DEPTH_BUFFER_BIT */) != 0) {
             ensureBatchCapacity(batchCount + 1);
             int idx = batchCount++;
             batchFirstIndex[idx] = 0;
@@ -262,6 +262,26 @@ public final class VulkanDrawBridge {
             batchAlphaCutout[idx] = 0f;
             batchFlags[idx] = BATCH_FLAG_DEPTH_CLEAR;
         }
+    }
+
+    /**
+     * Discards buffered frame draw batches without recording to GPU when swapchain acquisition is skipped/resized.
+     */
+    public synchronized void discardPendingFrame() {
+        currentVertexOffset = 0L;
+        currentIndexOffset = 0L;
+        batchCount = 0;
+        rawRecordedDrawsThisFrame = 0;
+        this.skiaOverlayActive = false;
+        this.guiItemPbrActive = false;
+        this.recordingVertexBuffer = false;
+        stateAdditiveBlend = false;
+        stateBlendEnabled = true;
+        stateDepthTest = false;
+        stateDepthWrite = false;
+        statePolygonOffset = false;
+        worldRenderPhase = false;
+        net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
     }
 
     /**
@@ -918,6 +938,8 @@ public final class VulkanDrawBridge {
             batchCount = 0;
             rawRecordedDrawsThisFrame = 0;
             this.skiaOverlayActive = false;
+            this.guiItemPbrActive = false;
+            this.recordingVertexBuffer = false;
             selectSlot((activeSlot + 1) % FRAME_SLOTS);
             stateAdditiveBlend = false;
             stateBlendEnabled = true;

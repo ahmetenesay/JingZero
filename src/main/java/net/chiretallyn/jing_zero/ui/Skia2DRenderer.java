@@ -78,6 +78,12 @@ public final class Skia2DRenderer implements AutoCloseable {
     private MemorySegment vectorStrokePaint = MemorySegment.NULL;
     private MemorySegment cachedBlurMaskFilter = MemorySegment.NULL;
     private float cachedBlurSigma = Float.NaN;
+    private MemorySegment cachedDropShadowFilter = MemorySegment.NULL;
+    private float cachedDropShadowSigma = Float.NaN;
+    private int cachedDropShadowColor = 0;
+    private SkiaSurface cachedChromeSurface = null;
+    private MemorySegment cachedChromeSnapshot = MemorySegment.NULL;
+    private String cachedChromeKey = "";
     private final SkiaTextBlobCache textBlobCache = new SkiaTextBlobCache(1024);
     private volatile boolean frameDirty = false;
     private volatile boolean fontsInitialized = false;
@@ -286,7 +292,11 @@ public final class Skia2DRenderer implements AutoCloseable {
             ensureRootSurface(mc.getWindow().getWidth(), mc.getWindow().getHeight());
         }
         if (rootCanvas == null || !fontsInitialized) return null;
+        if (rootCanvas.getSaveCount() > 1) {
+            rootCanvas.restoreToCount(1);
+        }
         if (!frameDirty) {
+            rootCanvas.resetMatrix();
             rootCanvas.clear(0x00000000);
             frameDirty = true;
         }
@@ -378,19 +388,31 @@ public final class Skia2DRenderer implements AutoCloseable {
         canvas.save();
         canvas.scale(s, s);
         if (softShadow) {
-            MemorySegment blurFilter = resolveGaussianBlurFilter(3.5f);
-            setPaintColor(vectorFillPaint, 0x7000000F);
-            boolean hasMask = blurFilter != null && !blurFilter.equals(MemorySegment.NULL);
-            if (hasMask) {
-                SkiaFastCanvas.paintSetMaskFilter(vectorFillPaint.address(), blurFilter.address());
-            }
-            if (r <= 0.1f) {
-                canvas.drawRect(x - 1.5f, y - 0.5f, x + w + 1.5f, y + h + 2.5f, vectorFillPaint);
+            MemorySegment dropFilter = resolveDropShadowFilter(0f, 1.5f, 3.5f, 0x7800000F);
+            if (dropFilter != null && !dropFilter.equals(MemorySegment.NULL)) {
+                setPaintColor(vectorFillPaint, (fillArgb >>> 24) > 0 ? fillArgb : 0xFF00082E);
+                Skia.SkPaint_setImageFilter(vectorFillPaint, dropFilter);
+                if (r <= 0.1f) {
+                    canvas.drawRect(x, y, x + w, y + h, vectorFillPaint);
+                } else {
+                    canvas.drawRoundRect(x, y, x + w, y + h, r, r, vectorFillPaint);
+                }
+                Skia.SkPaint_setImageFilter(vectorFillPaint, MemorySegment.NULL);
             } else {
-                canvas.drawRoundRect(x - 1.5f, y - 0.5f, x + w + 1.5f, y + h + 2.5f, r + 1.5f, r + 1.5f, vectorFillPaint);
-            }
-            if (hasMask) {
-                SkiaFastCanvas.paintSetMaskFilter(vectorFillPaint.address(), 0L);
+                MemorySegment blurFilter = resolveGaussianBlurFilter(3.5f);
+                setPaintColor(vectorFillPaint, 0x7000000F);
+                boolean hasMask = blurFilter != null && !blurFilter.equals(MemorySegment.NULL);
+                if (hasMask) {
+                    SkiaFastCanvas.paintSetMaskFilter(vectorFillPaint.address(), blurFilter.address());
+                }
+                if (r <= 0.1f) {
+                    canvas.drawRect(x - 1.5f, y - 0.5f, x + w + 1.5f, y + h + 2.5f, vectorFillPaint);
+                } else {
+                    canvas.drawRoundRect(x - 1.5f, y - 0.5f, x + w + 1.5f, y + h + 2.5f, r + 1.5f, r + 1.5f, vectorFillPaint);
+                }
+                if (hasMask) {
+                    SkiaFastCanvas.paintSetMaskFilter(vectorFillPaint.address(), 0L);
+                }
             }
         }
         if ((fillArgb >>> 24) > 0) {
@@ -416,31 +438,134 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public void drawVectorVerticalFade(float x, float y, float w, float h, int topArgb, int bottomArgb, int steps) {
-        if (w <= 0f || h <= 0f || steps <= 0) return;
+        if (w <= 0f || h <= 0f) return;
         SkiaCanvas canvas = prepareScaledCanvas();
         if (canvas == null) return;
         float s = getActiveGuiScale();
-        int effectiveSteps = Math.max(steps, Math.min(64, Math.max(16, Math.round(h * s * 1.5f))));
+
+        // Single native SkVertices triangle-strip gradient quad (replaces 64-step Java drawRect loop)
+        try (Arena vArena = TbbArena.ofConfined()) {
+            MemorySegment pts = vArena.allocate(ValueLayout.JAVA_FLOAT, 8);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 0, x);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 1, y);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 2, x + w);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 3, y);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 4, x);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 5, y + h);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 6, x + w);
+            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 7, y + h);
+
+            MemorySegment cols = vArena.allocate(ValueLayout.JAVA_INT, 4);
+            cols.setAtIndex(ValueLayout.JAVA_INT, 0, topArgb);
+            cols.setAtIndex(ValueLayout.JAVA_INT, 1, topArgb);
+            cols.setAtIndex(ValueLayout.JAVA_INT, 2, bottomArgb);
+            cols.setAtIndex(ValueLayout.JAVA_INT, 3, bottomArgb);
+
+            MemorySegment vertices = Skia.SkVertices_MakeCopy_2(1 /* kTriangleStrip_VertexMode */, 4, pts, MemorySegment.NULL, cols);
+            if (vertices != null && !vertices.equals(MemorySegment.NULL)) {
+                canvas.save();
+                canvas.scale(s, s);
+                setPaintColor(vectorFillPaint, 0xFFFFFFFF);
+                canvas.drawVertices(vertices, 3 /* kSrcOver */, vectorFillPaint);
+                canvas.restore();
+                SkiaFastCanvas.refCntUnref(vertices.address());
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Minimal fallback if SkVertices unavailable
+        int effectiveSteps = Math.max(Math.max(1, steps), Math.min(32, Math.max(8, Math.round(h * s))));
         float stepH = h / (float) effectiveSteps;
         int a0 = (topArgb >>> 24) & 0xFF, r0 = (topArgb >>> 16) & 0xFF, g0 = (topArgb >>> 8) & 0xFF, b0 = topArgb & 0xFF;
         int a1 = (bottomArgb >>> 24) & 0xFF, r1 = (bottomArgb >>> 16) & 0xFF, g1 = (bottomArgb >>> 8) & 0xFF, b1 = bottomArgb & 0xFF;
-
         canvas.save();
         canvas.scale(s, s);
-        SkiaFastCanvas.paintSetAntiAlias(vectorFillPaint.address(), false);
         for (int i = 0; i < effectiveSteps; i++) {
             float t = (effectiveSteps == 1) ? 0.5f : (float) i / (float) (effectiveSteps - 1);
-            int a = Math.round(a0 + (a1 - a0) * t);
-            int r = Math.round(r0 + (r1 - r0) * t);
-            int g = Math.round(g0 + (g1 - g0) * t);
-            int b = Math.round(b0 + (b1 - b0) * t);
-            SkiaFastCanvas.paintSetARGB(vectorFillPaint.address(), a, r, g, b);
-            float y0 = y + i * stepH;
-            float y1 = (i == effectiveSteps - 1) ? (y + h) : (y + (i + 1) * stepH);
-            canvas.drawRect(x, y0, x + w, y1, vectorFillPaint);
+            SkiaFastCanvas.paintSetARGB(vectorFillPaint.address(),
+                    Math.round(a0 + (a1 - a0) * t),
+                    Math.round(r0 + (r1 - r0) * t),
+                    Math.round(g0 + (g1 - g0) * t),
+                    Math.round(b0 + (b1 - b0) * t));
+            canvas.drawRect(x, y + i * stepH, x + w, (i == effectiveSteps - 1) ? (y + h) : (y + (i + 1) * stepH), vectorFillPaint);
         }
-        SkiaFastCanvas.paintSetAntiAlias(vectorFillPaint.address(), true);
         canvas.restore();
+    }
+
+    /**
+     * Draws a batch of arbitrary colored 2D quads/triangles in a single native {@code SkCanvas_drawVertices} call.
+     */
+    public void drawVectorVerticesBatch(float[] xyPairs, int[] argbColors, int vertexCount, int mode) {
+        if (xyPairs == null || argbColors == null || vertexCount <= 0
+                || xyPairs.length < vertexCount * 2 || argbColors.length < vertexCount) {
+            return;
+        }
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        try (Arena vArena = TbbArena.ofConfined()) {
+            MemorySegment pts = vArena.allocate(ValueLayout.JAVA_FLOAT, (long) vertexCount * 2L);
+            MemorySegment.copy(xyPairs, 0, pts, ValueLayout.JAVA_FLOAT, 0L, vertexCount * 2);
+            MemorySegment cols = vArena.allocate(ValueLayout.JAVA_INT, vertexCount);
+            MemorySegment.copy(argbColors, 0, cols, ValueLayout.JAVA_INT, 0L, vertexCount);
+            MemorySegment vertices = Skia.SkVertices_MakeCopy_2(mode, vertexCount, pts, MemorySegment.NULL, cols);
+            if (vertices != null && !vertices.equals(MemorySegment.NULL)) {
+                canvas.save();
+                canvas.scale(s, s);
+                setPaintColor(vectorFillPaint, 0xFFFFFFFF);
+                canvas.drawVertices(vertices, 3 /* kSrcOver */, vectorFillPaint);
+                canvas.restore();
+                SkiaFastCanvas.refCntUnref(vertices.address());
+            }
+        }
+    }
+
+    /**
+     * Replays a cached static UI/HUD layer snapshot in one single Skia image blit, re-recording into an
+     * offscreen {@link SkiaSurface} only when {@code cacheKey} or root surface dimensions change.
+     */
+    public boolean renderOrReplayCachedBackdrop(String cacheKey, Runnable staticDrawer) {
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null || cacheKey == null || staticDrawer == null || rootWidth <= 0 || rootHeight <= 0) {
+            return false;
+        }
+        String fullKey = cacheKey + ":" + rootWidth + "x" + rootHeight + "@" + getActiveGuiScale();
+        if (!fullKey.equals(cachedChromeKey) || cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+            if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+                SkiaFastCanvas.refCntUnref(cachedChromeSnapshot.address());
+                cachedChromeSnapshot = MemorySegment.NULL;
+            }
+            if (cachedChromeSurface == null
+                    || cachedChromeSurface.getWidth() != rootWidth
+                    || cachedChromeSurface.getHeight() != rootHeight) {
+                if (cachedChromeSurface != null) cachedChromeSurface.close();
+                cachedChromeSurface = new SkiaSurface(rootWidth, rootHeight);
+            }
+            SkiaCanvas prevCanvas = this.rootCanvas;
+            boolean prevDirty = this.frameDirty;
+            try {
+                SkiaCanvas bgCanvas = cachedChromeSurface.getCanvas();
+                bgCanvas.clear(0x00000000);
+                this.rootCanvas = bgCanvas;
+                this.frameDirty = true;
+                staticDrawer.run();
+                cachedChromeSnapshot = cachedChromeSurface.makeImageSnapshot();
+                cachedChromeKey = fullKey;
+            } finally {
+                this.rootCanvas = prevCanvas;
+                this.frameDirty = prevDirty;
+            }
+        }
+        if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+            canvas.save();
+            canvas.resetMatrix();
+            canvas.drawImage(cachedChromeSnapshot, 0f, 0f, SkSamplingOptions.menuTexture(), MemorySegment.NULL);
+            canvas.restore();
+            this.frameDirty = true;
+            return true;
+        }
+        return false;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -491,6 +616,29 @@ public final class Skia2DRenderer implements AutoCloseable {
         cachedBlurMaskFilter = Skia.SkMaskFilter_MakeBlur(0, sigma, true);
         cachedBlurSigma = sigma;
         return cachedBlurMaskFilter;
+    }
+
+    private MemorySegment resolveDropShadowFilter(float dx, float dy, float sigma, int shadowColor) {
+        if (sigma <= 0.05f) return MemorySegment.NULL;
+        if (cachedDropShadowFilter != null && !cachedDropShadowFilter.equals(MemorySegment.NULL)
+                && Math.abs(cachedDropShadowSigma - sigma) < 0.01f
+                && cachedDropShadowColor == shadowColor) {
+            return cachedDropShadowFilter;
+        }
+        if (cachedDropShadowFilter != null && !cachedDropShadowFilter.equals(MemorySegment.NULL)) {
+            Skia.SkPaint_setImageFilter(vectorFillPaint, MemorySegment.NULL);
+            SkiaFastCanvas.refCntUnref(cachedDropShadowFilter.address());
+            cachedDropShadowFilter = MemorySegment.NULL;
+        }
+        try {
+            cachedDropShadowFilter = Skia.SkImageFilters_DropShadow_2(
+                    dx, dy, sigma, sigma, shadowColor, MemorySegment.NULL, MemorySegment.NULL);
+            cachedDropShadowSigma = sigma;
+            cachedDropShadowColor = shadowColor;
+        } catch (Throwable ignored) {
+            cachedDropShadowFilter = MemorySegment.NULL;
+        }
+        return cachedDropShadowFilter;
     }
 
     public void drawVectorLine(float x0, float y0, float x1, float y1, int argb, float strokeWidth) {
@@ -741,6 +889,7 @@ public final class Skia2DRenderer implements AutoCloseable {
         float skewX = italic ? -0.22f : 0.0f;
         float spanWidth = 0f;
 
+        int saveCount = canvas.getSaveCount();
         try {
             canvas.save();
             canvas.translate(x, y);
@@ -784,9 +933,9 @@ public final class Skia2DRenderer implements AutoCloseable {
                     canvas.drawRect(0, underY, refWidth, underY + thickness, formatPaint);
                 }
             }
-
-            canvas.restore();
         } catch (Throwable ignored) {
+        } finally {
+            canvas.restoreToCount(saveCount);
         }
 
         return spanWidth;
@@ -819,6 +968,19 @@ public final class Skia2DRenderer implements AutoCloseable {
     @Override
     public void close() {
         textBlobCache.close();
+        if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+            SkiaFastCanvas.refCntUnref(cachedChromeSnapshot.address());
+            cachedChromeSnapshot = MemorySegment.NULL;
+        }
+        if (cachedChromeSurface != null) {
+            cachedChromeSurface.close();
+            cachedChromeSurface = null;
+        }
+        if (cachedDropShadowFilter != null && !cachedDropShadowFilter.equals(MemorySegment.NULL)) {
+            Skia.SkPaint_setImageFilter(vectorFillPaint, MemorySegment.NULL);
+            SkiaFastCanvas.refCntUnref(cachedDropShadowFilter.address());
+            cachedDropShadowFilter = MemorySegment.NULL;
+        }
         if (cachedBlurMaskFilter != null && !cachedBlurMaskFilter.equals(MemorySegment.NULL)) {
             SkiaFastCanvas.paintSetMaskFilter(vectorFillPaint.address(), 0L);
             SkiaFastCanvas.refCntUnref(cachedBlurMaskFilter.address());
