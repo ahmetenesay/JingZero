@@ -77,7 +77,7 @@ public interface IUnmanagedMemoryPool extends AutoCloseable {
      * @param targetSize Number of elements to resize the buffer for.
      * @param copyCount  Number of elements to copy into the new buffer from the old buffer. Contents of slots outside the copied range in the resized buffer are undefined.
      */
-    <T> void ResizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount);
+    <T> Buffer<T> ResizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount);
 
     /**
      * Resizes a buffer to the target size. Copies a subset of elements into the new buffer.
@@ -87,7 +87,7 @@ public interface IUnmanagedMemoryPool extends AutoCloseable {
      * @param targetSize Number of elements to resize the buffer for.
      * @param copyCount  Number of elements to copy into the new buffer from the old buffer.
      */
-    <T> void Resize(Buffer<T> buffer, int targetSize, int copyCount);
+    <T> Buffer<T> Resize(Buffer<T> buffer, int targetSize, int copyCount);
 
     /**
      * Returns all allocations in the pool to sources. Any outstanding buffers will be invalidated silently.

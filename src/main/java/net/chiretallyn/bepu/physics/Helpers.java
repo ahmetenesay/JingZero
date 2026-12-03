@@ -76,6 +76,16 @@ public final class Helpers {
     }
 
     /**
+     * Builds an orthonormal basis from a scalar unit normal and returns {@code {t1, t2}}.
+     */
+    public static Vector3[] BuildOrthonormalBasis(Vector3 normal) {
+        Vector3 t1 = new Vector3();
+        Vector3 t2 = new Vector3();
+        BuildOrthonormalBasis(normal, t1, t2);
+        return new Vector3[]{t1, t2};
+    }
+
+    /**
      * Returns an {@link IntVector} containing {@code [0, 1, 2, ..., VECTOR_WIDTH - 1]}.
      */
     public static IntVector FillVectorWithLaneIndices() {

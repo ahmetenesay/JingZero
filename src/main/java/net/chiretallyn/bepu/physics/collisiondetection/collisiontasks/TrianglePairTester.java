@@ -15,6 +15,7 @@ package net.chiretallyn.bepu.physics.collisiondetection.collisiontasks;
 import jdk.incubator.vector.FloatVector;
 import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorMask;
+import net.chiretallyn.bepu.physics.Helpers;
 import net.chiretallyn.bepu.physics.collidables.Triangle;
 import net.chiretallyn.bepu.physics.collisiondetection.ConvexContactManifoldWide;
 import net.chiretallyn.bepu.physics.collisiondetection.MeshReduction;

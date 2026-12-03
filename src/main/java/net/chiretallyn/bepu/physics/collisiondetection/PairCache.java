@@ -322,6 +322,11 @@ public final class PairCache {
             return true;
         }
 
+        public void EnsureCapacity(int targetCapacity, BufferPool pool) {
+            if (Keys instanceof ArrayList<CollidablePair> al) al.ensureCapacity(targetCapacity);
+            if (Values instanceof ArrayList<ConstraintCache> al) al.ensureCapacity(targetCapacity);
+        }
+
         public void Clear() {
             Keys.clear();
             Values.clear();

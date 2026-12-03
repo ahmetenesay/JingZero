@@ -342,7 +342,7 @@ public class IslandAwakener {
                 }
             }
             if (pairCache != null && setIndex < pairCache.SleepingSets.length && pairCache.SleepingSets[setIndex] != null && pairCache.SleepingSets[setIndex].Allocated()) {
-                newPairCount += pairCache.SleepingSets[setIndex].Pairs.Count;
+                newPairCount += pairCache.SleepingSets[setIndex].Pairs.size();
             }
         }
 
@@ -378,7 +378,7 @@ public class IslandAwakener {
             }
         }
         if (pairCache != null && newPairCount > 0) {
-            pairCache.Mapping.EnsureCapacity(pairCache.Mapping.Count + newPairCount, pool);
+            pairCache.Mapping.EnsureCapacity(pairCache.Mapping.Count() + newPairCount, pool);
         }
 
         phaseOneJobs = new ArrayList<>(Math.max(32, highestNewBatchCount + 4));

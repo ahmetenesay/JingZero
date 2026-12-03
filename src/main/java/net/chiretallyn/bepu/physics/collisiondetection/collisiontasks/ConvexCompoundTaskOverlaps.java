@@ -51,7 +51,6 @@ public final class ConvexCompoundTaskOverlaps implements ICollisionTaskOverlaps<
         public int Count;
         public int ChildIndex;
 
-        @Override
         public int Allocate(BufferPool pool) {
             if (Overlaps == null) {
                 Overlaps = new int[8];
@@ -61,9 +60,14 @@ public final class ConvexCompoundTaskOverlaps implements ICollisionTaskOverlaps<
             return Count++;
         }
 
-        public void add(int value, BufferPool pool) {
+        @Override
+        public void Add(int value, BufferPool pool) {
             int idx = Allocate(pool);
             Overlaps[idx] = value;
+        }
+
+        public void add(int value, BufferPool pool) {
+            Add(value, pool);
         }
     }
 }

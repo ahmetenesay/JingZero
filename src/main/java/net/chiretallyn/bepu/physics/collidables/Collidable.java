@@ -94,6 +94,10 @@ public final class Collidable {
                 default -> Discrete;
             };
         }
+
+        public static ContinuousDetectionMode fromValue(int v) {
+            return fromInt(v);
+        }
     }
 
     /**

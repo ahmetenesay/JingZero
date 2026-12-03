@@ -222,6 +222,13 @@ public final class QuickDictionary<TKey, TValue, TEqualityComparer extends IEqua
         }
     }
 
+    public boolean GetTableIndices(TKey element, int[] outTableAndElementIndices) {
+        boolean found = GetTableIndices(element);
+        outTableAndElementIndices[0] = lastTableIndex;
+        outTableAndElementIndices[1] = lastElementIndex;
+        return found;
+    }
+
     /**
      * Gets the index of the element in the table. Stores {@code tableIndex} in {@link #lastTableIndex}
      * and {@code elementIndex} in {@link #lastElementIndex}.

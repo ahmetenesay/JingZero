@@ -146,6 +146,10 @@ public final class Vector4 {
         return this;
     }
 
+    public Vector4 set(Vector4 other) {
+        return copyFrom(other);
+    }
+
     public Vector4 copyFrom(Vector4 other) {
         this.X = other.X;
         this.Y = other.Y;

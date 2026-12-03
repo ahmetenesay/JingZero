@@ -41,6 +41,17 @@ public interface IConvexShape extends IShape {
     void ComputeAngularExpansionData(float[] maximumRadius, float[] maximumAngularExpansion);
 
     /**
+     * Convenience overload writing {@code [maximumRadius, maximumAngularExpansion]} into a 2-element array.
+     */
+    default void ComputeAngularExpansionData(float[] radiusAndExpansionOut) {
+        float[] r = new float[1];
+        float[] e = new float[1];
+        ComputeAngularExpansionData(r, e);
+        radiusAndExpansionOut[0] = r[0];
+        radiusAndExpansionOut[1] = e[0];
+    }
+
+    /**
      * Computes the inertia for a body given a mass.
      *
      * @param mass Mass to use to compute the body's inertia.

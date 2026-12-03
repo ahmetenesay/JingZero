@@ -64,6 +64,15 @@ public final class PoseIntegration {
     }
 
     /**
+     * Integrates a scalar {@link Quaternion} by angular velocity over {@code dt} and returns a new {@link Quaternion}.
+     */
+    public static Quaternion Integrate(Quaternion orientation, Vector3 angularVelocity, float dt) {
+        Quaternion result = new Quaternion();
+        Integrate(orientation, angularVelocity, dt, result);
+        return result;
+    }
+
+    /**
      * Integrates a scalar {@link RigidPose} by {@link BodyVelocity} over {@code dt}.
      */
     public static void Integrate(RigidPose pose, BodyVelocity velocity, float dt, RigidPose integratedPose) {
@@ -91,7 +100,7 @@ public final class PoseIntegration {
         QuaternionWide.ConcatenateWithoutOverlap(start, q, end);
         QuaternionWide.Normalize(end, end);
 
-        VectorMask<Float> speedValid = speed.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
+        VectorMask<Float> speedValid = speed.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
         integrated.X = start.X.blend(end.X, speedValid);
         integrated.Y = start.Y.blend(end.Y, speedValid);
         integrated.Z = start.Z.blend(end.Z, speedValid);

@@ -23,7 +23,7 @@ import java.lang.foreign.MemorySegment;
  * <p>Source: {@code BepuPhysics/CollisionDetection/UntypedList.cs}</p>
  */
 public final class UntypedList {
-    public Buffer<Byte> Buffer = new Buffer<>();
+    public Buffer<Byte> Buffer = net.chiretallyn.bepu.utilities.memory.Buffer.empty(ValueCodec.BYTE);
     public int Count;
     public int ByteCount;
     public int ElementSizeInBytes;
@@ -42,7 +42,7 @@ public final class UntypedList {
         assert ElementSizeInBytes == 0 || ElementSizeInBytes == elementSizeInBytes
                 : "Ensuring capacity should not change an already existing list's element size in bytes.";
         ElementSizeInBytes = elementSizeInBytes;
-        if (!Buffer.Allocated() || Buffer.Length < targetCapacityInBytes) {
+        if (!Buffer.Allocated() || Buffer.Length() < targetCapacityInBytes) {
             Buffer = pool.ResizeToAtLeast(ValueCodec.BYTE, Buffer, targetCapacityInBytes, ByteCount);
         }
     }
@@ -86,7 +86,7 @@ public final class UntypedList {
             Buffer = pool.TakeAtLeast(ValueCodec.BYTE, Math.max(newSize, minimumElementCount * elementSizeInBytes));
         } else {
             assert elementSizeInBytes == ElementSizeInBytes;
-            if (newSize > Buffer.Length) {
+            if (newSize > Buffer.Length()) {
                 Buffer<Byte> newBuf = pool.TakeAtLeast(ValueCodec.BYTE, newSize);
                 if (ByteCount > 0) {
                     MemorySegment.copy(Buffer.Memory, 0, newBuf.Memory, 0, ByteCount);
@@ -110,7 +110,7 @@ public final class UntypedList {
     public void Dispose(BufferPool pool) {
         if (Buffer.Allocated()) {
             pool.Return(Buffer);
-            Buffer = new Buffer<>();
+            Buffer = net.chiretallyn.bepu.utilities.memory.Buffer.empty(ValueCodec.BYTE);
         }
         Count = 0;
         ByteCount = 0;

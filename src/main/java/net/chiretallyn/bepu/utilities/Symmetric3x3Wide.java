@@ -168,6 +168,15 @@ public final class Symmetric3x3Wide {
         result.Y.Z = a.Y.X.mul(b.ZX).add(a.Y.Y.mul(b.ZY)).add(a.Y.Z.mul(b.ZZ));
     }
 
+    public static void Broadcast(Symmetric3x3 source, Symmetric3x3Wide broadcasted) {
+        broadcasted.XX = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.XX);
+        broadcasted.YX = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.YX);
+        broadcasted.YY = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.YY);
+        broadcasted.ZX = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.ZX);
+        broadcasted.ZY = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.ZY);
+        broadcasted.ZZ = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, source.ZZ);
+    }
+
     public static void MultiplyWithoutOverlap(Matrix3x3Wide a, Symmetric3x3Wide b, Matrix3x3Wide result) {
         result.X.X = a.X.X.mul(b.XX).add(a.X.Y.mul(b.YX)).add(a.X.Z.mul(b.ZX));
         result.X.Y = a.X.X.mul(b.YX).add(a.X.Y.mul(b.YY)).add(a.X.Z.mul(b.ZY));

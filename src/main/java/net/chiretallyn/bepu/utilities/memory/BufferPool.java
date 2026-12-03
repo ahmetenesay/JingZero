@@ -192,16 +192,24 @@ public class BufferPool implements IUnmanagedMemoryPool {
         Return(buffer);
     }
 
-    public <T> void resize(Buffer<T> buffer, int targetSize, int copyCount) {
-        Resize(buffer, targetSize, copyCount);
-    }
-
-    public <T> void resizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount) {
-        ResizeToAtLeast(buffer, targetSize, copyCount);
-    }
-
-    public <T> int GetCapacityForCount(UnmanagedCodec<T> codec, int count) {
+    public static <T> int GetCapacityForCount(UnmanagedCodec<T> codec, int count) {
         return GetCapacityForCountStatic(count, codec);
+    }
+
+    public static int GetCapacityForCount(int count, int elementByteSize) {
+        if (count == 0) count = 1;
+        int roundedBytes = SpanHelper.RoundUpToPowerOf2(count * elementByteSize);
+        return roundedBytes / elementByteSize;
+    }
+
+    public <T> Buffer<T> resize(Buffer<T> buffer, int targetSize, int copyCount) {
+        Resize(buffer, targetSize, copyCount);
+        return buffer;
+    }
+
+    public <T> Buffer<T> resizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount) {
+        ResizeToAtLeast(buffer, targetSize, copyCount);
+        return buffer;
     }
 
     /**
@@ -245,7 +253,7 @@ public class BufferPool implements IUnmanagedMemoryPool {
      * {@inheritDoc}
      */
     @Override
-    public <T> void ResizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount) {
+    public <T> Buffer<T> ResizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount) {
         assert copyCount <= targetSize && copyCount <= buffer.Length()
                 : "Can't copy more elements than exist in the source or target buffers.";
         int newTargetSize = GetCapacityForCount(targetSize, buffer.Codec);
@@ -267,15 +275,17 @@ public class BufferPool implements IUnmanagedMemoryPool {
                 buffer.length = originalAllocatedSize;
             }
         }
+        return buffer;
     }
 
     /**
      * {@inheritDoc}
      */
     @Override
-    public <T> void Resize(Buffer<T> buffer, int targetSize, int copyCount) {
+    public <T> Buffer<T> Resize(Buffer<T> buffer, int targetSize, int copyCount) {
         ResizeToAtLeast(buffer, targetSize, copyCount);
         buffer.length = targetSize;
+        return buffer;
     }
 
     /**

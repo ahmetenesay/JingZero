@@ -15,6 +15,7 @@ package net.chiretallyn.bepu.physics.collisiondetection;
 import net.chiretallyn.bepu.physics.collidables.CollidableReference;
 import net.chiretallyn.bepu.physics.trees.*;
 import net.chiretallyn.bepu.utilities.*;
+import net.chiretallyn.bepu.utilities.IForEachRef.IBreakableForEach;
 import net.chiretallyn.bepu.utilities.memory.Buffer;
 import net.chiretallyn.bepu.utilities.memory.BufferPool;
 
@@ -114,8 +115,8 @@ public final class BroadPhase implements AutoCloseable {
     private Buffer<CollidableReference> addLeaf(CollidableReference collidable, BoundingBox bounds,
                                                 Tree tree, Buffer<CollidableReference> leaves, int[] outIndex) {
         int leafIndex = tree.Add(bounds, Pool);
-        if (leafIndex >= leaves.Length) {
-            leaves = Pool.ResizeToAtLeast(CollidableReference.CODEC, leaves, tree.LeafCount + 1, leaves.Length);
+        if (leafIndex >= leaves.Length()) {
+            leaves = Pool.ResizeToAtLeast(CollidableReference.CODEC, leaves, tree.LeafCount + 1, leaves.Length());
         }
         leaves.set(leafIndex, collidable);
         outIndex[0] = leafIndex;
@@ -143,15 +144,27 @@ public final class BroadPhase implements AutoCloseable {
     }
 
     public BoundingBox GetActiveBounds(int index) {
-        return ActiveTree.GetBounds(index);
+        BoundingBox box = new BoundingBox();
+        ActiveTree.GetBounds(index, box.Min, box.Max);
+        return box;
+    }
+
+    public void GetActiveBounds(int index, Vector3 minOut, Vector3 maxOut) {
+        ActiveTree.GetBounds(index, minOut, maxOut);
     }
 
     public void SetActiveBounds(int index, Vector3 min, Vector3 max) {
-        ActiveTree.SetBounds(index, min, max);
+        ActiveTree.SetLeafBounds(index, min, max);
     }
 
     public BoundingBox GetStaticBounds(int index) {
-        return StaticTree.GetBounds(index);
+        BoundingBox box = new BoundingBox();
+        StaticTree.GetBounds(index, box.Min, box.Max);
+        return box;
+    }
+
+    public void GetStaticBounds(int index, Vector3 minOut, Vector3 maxOut) {
+        StaticTree.GetBounds(index, minOut, maxOut);
     }
 
     public void UpdateActiveBounds(int broadPhaseIndex, Vector3 min, Vector3 max) {
@@ -169,19 +182,33 @@ public final class BroadPhase implements AutoCloseable {
         ++frameIndex;
     }
 
+    public void Update2(IThreadDispatcher threadDispatcher) {
+        Update2(threadDispatcher, false);
+    }
+
     public void Update2(IThreadDispatcher threadDispatcher, boolean deterministic) {
         RefinementScheduleResult activeSched = new RefinementScheduleResult();
         RefinementScheduleResult staticSched = new RefinementScheduleResult();
         ActiveRefinementSchedule.schedule(frameIndex, ActiveTree, activeSched);
         StaticRefinementSchedule.schedule(frameIndex, StaticTree, staticSched);
 
-        StaticTree.Refine2(staticSched.RootRefinementSize, staticSubtreeRefinementStartIndex,
-                staticSched.SubtreeRefinementCount, staticSched.SubtreeRefinementSize, Pool,
-                deterministic, staticSched.UsePriorityQueue);
-        ActiveTree.Refine2(activeSched.RootRefinementSize, activeSubtreeRefinementStartIndex,
-                activeSched.SubtreeRefinementCount, activeSched.SubtreeRefinementSize, Pool,
-                deterministic, activeSched.UsePriorityQueue);
-        ActiveTree.Refit2WithCacheOptimization(Pool);
+        if (threadDispatcher != null && threadDispatcher.ThreadCount() > 1) {
+            StaticTree.Refine2(staticSched.RootRefinementSize, staticSubtreeRefinementStartIndex,
+                    staticSched.SubtreeRefinementCount, staticSched.SubtreeRefinementSize, Pool,
+                    threadDispatcher, deterministic, staticSched.UsePriorityQueue);
+            ActiveTree.Refine2(activeSched.RootRefinementSize, activeSubtreeRefinementStartIndex,
+                    activeSched.SubtreeRefinementCount, activeSched.SubtreeRefinementSize, Pool,
+                    threadDispatcher, deterministic, activeSched.UsePriorityQueue);
+            ActiveTree.Refit2WithCacheOptimization(Pool, threadDispatcher, true);
+        } else {
+            StaticTree.Refine2(staticSched.RootRefinementSize, staticSubtreeRefinementStartIndex,
+                    staticSched.SubtreeRefinementCount, staticSched.SubtreeRefinementSize, Pool,
+                    staticSched.UsePriorityQueue);
+            ActiveTree.Refine2(activeSched.RootRefinementSize, activeSubtreeRefinementStartIndex,
+                    activeSched.SubtreeRefinementCount, activeSched.SubtreeRefinementSize, Pool,
+                    activeSched.UsePriorityQueue);
+            ActiveTree.Refit2WithCacheOptimization(Pool, true);
+        }
 
         frameIndex = (frameIndex == Integer.MAX_VALUE) ? 0 : frameIndex + 1;
     }
@@ -191,13 +218,11 @@ public final class BroadPhase implements AutoCloseable {
      */
     public void RayCast(Vector3 origin, Vector3 direction, float maximumT, BufferPool pool,
                         RayBatchers.IBroadPhaseRayTester rayTester, int id) {
-        RayData rayData = new RayData();
-        TreeRay treeRay = new TreeRay();
-        TreeRay.CreateFrom(origin, direction, maximumT, id, rayData, treeRay);
-        ActiveTree.RayCast(treeRay, rayData, pool, (leafIndex, rd, maxT, p) ->
-                rayTester.RayTest(ActiveLeaves.get(leafIndex), rd, maxT, p));
-        StaticTree.RayCast(treeRay, rayData, pool, (leafIndex, rd, maxT, p) ->
-                rayTester.RayTest(StaticLeaves.get(leafIndex), rd, maxT, p));
+        float[] maxTBox = new float[]{maximumT};
+        ActiveTree.RayCast(origin, direction, maxTBox, pool, (leafIndex, rd, maxT, p) ->
+                rayTester.RayTest(ActiveLeaves.get(leafIndex), rd, maxT, p), id);
+        StaticTree.RayCast(origin, direction, maxTBox, pool, (leafIndex, rd, maxT, p) ->
+                rayTester.RayTest(StaticLeaves.get(leafIndex), rd, maxT, p), id);
     }
 
     /**
@@ -205,15 +230,15 @@ public final class BroadPhase implements AutoCloseable {
      */
     public void Sweep(Vector3 min, Vector3 max, Vector3 direction, float maximumT, BufferPool pool,
                       IBroadPhaseSweepTester sweepTester) {
-        Vector3[] originOut = new Vector3[1];
-        Vector3[] expansionOut = new Vector3[1];
-        Tree.ConvertBoxToCentroidWithExtent(min, max, originOut, expansionOut);
-        TreeRay treeRay = new TreeRay();
-        TreeRay.CreateFrom(originOut[0], direction, maximumT, treeRay);
-        ActiveTree.Sweep(expansionOut[0], originOut[0], direction, treeRay, pool,
-                (leafIndex, maxT) -> sweepTester.Test(ActiveLeaves.get(leafIndex), maxT));
-        StaticTree.Sweep(expansionOut[0], originOut[0], direction, treeRay, pool,
-                (leafIndex, maxT) -> sweepTester.Test(StaticLeaves.get(leafIndex), maxT));
+        float[] sharedMaxT = new float[]{maximumT};
+        ActiveTree.Sweep(min, max, direction, sharedMaxT[0], pool, (leafIndex, maxT) -> {
+            sweepTester.Test(ActiveLeaves.get(leafIndex), maxT);
+            if (maxT[0] < sharedMaxT[0]) sharedMaxT[0] = maxT[0];
+        });
+        StaticTree.Sweep(min, max, direction, sharedMaxT[0], pool, (leafIndex, maxT) -> {
+            sweepTester.Test(StaticLeaves.get(leafIndex), maxT);
+            if (maxT[0] < sharedMaxT[0]) sharedMaxT[0] = maxT[0];
+        });
     }
 
     public void Sweep(BoundingBox boundingBox, Vector3 direction, float maximumT, BufferPool pool,
@@ -241,11 +266,11 @@ public final class BroadPhase implements AutoCloseable {
     }
 
     public void EnsureCapacity(int activeCapacity, int staticCapacity) {
-        if (ActiveTree.Leaves.Length < activeCapacity) ActiveTree.Resize(Pool, activeCapacity);
-        if (ActiveLeaves.Length < activeCapacity)
+        if (ActiveTree.Leaves.Length() < activeCapacity) ActiveTree.Resize(Pool, activeCapacity);
+        if (ActiveLeaves.Length() < activeCapacity)
             ActiveLeaves = Pool.ResizeToAtLeast(CollidableReference.CODEC, ActiveLeaves, activeCapacity, ActiveTree.LeafCount);
-        if (StaticTree.Leaves.Length < staticCapacity) StaticTree.Resize(Pool, staticCapacity);
-        if (StaticLeaves.Length < staticCapacity)
+        if (StaticTree.Leaves.Length() < staticCapacity) StaticTree.Resize(Pool, staticCapacity);
+        if (StaticLeaves.Length() < staticCapacity)
             StaticLeaves = Pool.ResizeToAtLeast(CollidableReference.CODEC, StaticLeaves, staticCapacity, StaticTree.LeafCount);
     }
 
@@ -263,11 +288,11 @@ public final class BroadPhase implements AutoCloseable {
     public void Dispose() {
         if (ActiveLeaves.Allocated()) {
             Pool.Return(ActiveLeaves);
-            ActiveLeaves = new Buffer<>();
+            ActiveLeaves = Buffer.empty(CollidableReference.CODEC);
         }
         if (StaticLeaves.Allocated()) {
             Pool.Return(StaticLeaves);
-            StaticLeaves = new Buffer<>();
+            StaticLeaves = Buffer.empty(CollidableReference.CODEC);
         }
         ActiveTree.Dispose(Pool);
         StaticTree.Dispose(Pool);
@@ -276,6 +301,13 @@ public final class BroadPhase implements AutoCloseable {
     @Override
     public void close() {
         Dispose();
+    }
+
+    /**
+     * Compatibility alias for {@link RayBatchers.IBroadPhaseRayTester}.
+     */
+    @FunctionalInterface
+    public interface IBroadPhaseRayTester extends RayBatchers.IBroadPhaseRayTester {
     }
 
     /**

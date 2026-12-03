@@ -54,6 +54,39 @@ public final class Matrix3x3Wide {
         identity.Z.Z = BepuSimd.FLOAT_ONE;
     }
 
+    public static Matrix3x3Wide CreateIdentity() {
+        Matrix3x3Wide identity = new Matrix3x3Wide();
+        CreateIdentity(identity);
+        return identity;
+    }
+
+    public static void Multiply(Matrix3x3Wide a, Matrix3x3Wide b, Matrix3x3Wide result) {
+        FloatVector xx = a.X.X.mul(b.X.X).add(a.X.Y.mul(b.Y.X)).add(a.X.Z.mul(b.Z.X));
+        FloatVector xy = a.X.X.mul(b.X.Y).add(a.X.Y.mul(b.Y.Y)).add(a.X.Z.mul(b.Z.Y));
+        FloatVector xz = a.X.X.mul(b.X.Z).add(a.X.Y.mul(b.Y.Z)).add(a.X.Z.mul(b.Z.Z));
+        FloatVector yx = a.Y.X.mul(b.X.X).add(a.Y.Y.mul(b.Y.X)).add(a.Y.Z.mul(b.Z.X));
+        FloatVector yy = a.Y.X.mul(b.X.Y).add(a.Y.Y.mul(b.Y.Y)).add(a.Y.Z.mul(b.Z.Y));
+        FloatVector yz = a.Y.X.mul(b.X.Z).add(a.Y.Y.mul(b.Y.Z)).add(a.Y.Z.mul(b.Z.Z));
+        FloatVector zx = a.Z.X.mul(b.X.X).add(a.Z.Y.mul(b.Y.X)).add(a.Z.Z.mul(b.Z.X));
+        FloatVector zy = a.Z.X.mul(b.X.Y).add(a.Z.Y.mul(b.Y.Y)).add(a.Z.Z.mul(b.Z.Y));
+        FloatVector zz = a.Z.X.mul(b.X.Z).add(a.Z.Y.mul(b.Y.Z)).add(a.Z.Z.mul(b.Z.Z));
+        result.X.X = xx;
+        result.X.Y = xy;
+        result.X.Z = xz;
+        result.Y.X = yx;
+        result.Y.Y = yy;
+        result.Y.Z = yz;
+        result.Z.X = zx;
+        result.Z.Y = zy;
+        result.Z.Z = zz;
+    }
+
+    public static void Add(Matrix3x3Wide a, Matrix3x3Wide b, Matrix3x3Wide result) {
+        Vector3Wide.Add(a.X, b.X, result.X);
+        Vector3Wide.Add(a.Y, b.Y, result.Y);
+        Vector3Wide.Add(a.Z, b.Z, result.Z);
+    }
+
     public static void MultiplyWithoutOverlap(Matrix3x3Wide a, Matrix3x3Wide b, Matrix3x3Wide result) {
         result.X.X = a.X.X.mul(b.X.X).add(a.X.Y.mul(b.Y.X)).add(a.X.Z.mul(b.Z.X));
         result.X.Y = a.X.X.mul(b.X.Y).add(a.X.Y.mul(b.Y.Y)).add(a.X.Z.mul(b.Z.Y));

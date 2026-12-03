@@ -217,10 +217,10 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         Vector3Wide.CrossWithoutOverlap(bd, cd, nbdc);
 
         IntVector flipReq = BepuSimd.fromFloatMask(Vector3Wide.Dot(ad, nabc).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F));
-        IntVector abcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabc, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector abdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector acdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nacd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector bdcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nbdc, simplex.V[1]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
+        IntVector abcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabc, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).lanewise(jdk.incubator.vector.VectorOperators.XOR, flipReq);
+        IntVector abdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).lanewise(jdk.incubator.vector.VectorOperators.XOR, flipReq);
+        IntVector acdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nacd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).lanewise(jdk.incubator.vector.VectorOperators.XOR, flipReq);
+        IntVector bdcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nbdc, simplex.V[1]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).lanewise(jdk.incubator.vector.VectorOperators.XOR, flipReq);
         IntVector useTet = abcIn.and(abdIn).and(acdIn).and(bdcIn).and(activeMask);
         select(useTet, state, BepuSimd.ZERO_F, new Vector3Wide(), new Vector3Wide(), IntVector.broadcast(BepuSimd.INT_SPECIES, 1 | 2 | 4 | 8));
 

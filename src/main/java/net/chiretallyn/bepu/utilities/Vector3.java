@@ -317,6 +317,12 @@ public final class Vector3 {
         this.Z *= s;
     }
 
+    public void negateInPlace() {
+        this.X = -this.X;
+        this.Y = -this.Y;
+        this.Z = -this.Z;
+    }
+
     public void set(Vector3 other) {
         this.X = other.X;
         this.Y = other.Y;

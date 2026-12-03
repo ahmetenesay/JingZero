@@ -262,6 +262,15 @@ public final class QuaternionWide {
         return new Vector3Wide(xz2.add(wy2), yz2.sub(wx2), BepuSimd.FLOAT_ONE.sub(xx2).sub(yy2));
     }
 
+    public static void TransformUnitZ(QuaternionWide rotation, Vector3Wide result) {
+        Vector3Wide r = TransformUnitZ(rotation);
+        result.copyFrom(r);
+    }
+
+    public QuaternionWide copy() {
+        return new QuaternionWide(X, Y, Z, W);
+    }
+
     public static void TransformUnitXY(QuaternionWide rotation, Vector3Wide x, Vector3Wide y) {
         FloatVector x2 = rotation.X.add(rotation.X), y2 = rotation.Y.add(rotation.Y), z2 = rotation.Z.add(rotation.Z);
         FloatVector xx2 = rotation.X.mul(x2), xy2 = rotation.X.mul(y2), xz2 = rotation.X.mul(z2);
@@ -348,6 +357,13 @@ public final class QuaternionWide {
         this.Y = other.Y;
         this.Z = other.Z;
         this.W = other.W;
+    }
+
+    public void writeSlot(int slotIndex, Quaternion source) {
+        this.X = this.X.withLane(slotIndex, source.X);
+        this.Y = this.Y.withLane(slotIndex, source.Y);
+        this.Z = this.Z.withLane(slotIndex, source.Z);
+        this.W = this.W.withLane(slotIndex, source.W);
     }
 
     public FloatVector LengthSquared() {

@@ -71,7 +71,7 @@ public abstract class Solver implements AutoCloseable {
     /**
      * Set of body handles associated with constrained kinematic bodies.
      */
-    public QuickSet<Integer> ConstrainedKinematicHandles;
+    public QuickSet<Integer, PrimitiveComparer<Integer>> ConstrainedKinematicHandles;
     public SolveDescription.SubstepVelocityIterationScheduler VelocityIterationScheduler;
     protected int substepCount;
     PairCache pairCache;
@@ -94,7 +94,7 @@ public abstract class Solver implements AutoCloseable {
         this.Sets[0] = new ConstraintSet(pool, fallbackBatchThreshold + 1);
         this.batchReferencedHandles = new ArrayList<>(fallbackBatchThreshold + 1);
         ResizeHandleCapacity(Math.max(1, initialCapacity));
-        this.ConstrainedKinematicHandles = new QuickSet<>(UnmanagedCodec.INT, PrimitiveComparer.INT, Math.max(8, bodies.HandleToLocation.Length()), pool);
+        this.ConstrainedKinematicHandles = new QuickSet<>(Math.max(8, bodies.HandleToLocation.Length()), pool, PrimitiveComparer.INT, UnmanagedCodec.INT);
     }
 
     public ConstraintSet ActiveSet() {

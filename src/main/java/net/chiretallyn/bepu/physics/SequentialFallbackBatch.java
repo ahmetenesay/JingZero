@@ -31,7 +31,7 @@ public final class SequentialFallbackBatch {
     /**
      * Maps active body index (or inactive body handle) to the count of constraints referencing it in the fallback batch.
      */
-    QuickDictionary<Integer, Integer> dynamicBodyConstraintCounts;
+    QuickDictionary<Integer, Integer, PrimitiveComparer<Integer>> dynamicBodyConstraintCounts;
 
     public SequentialFallbackBatch() {
         this.dynamicBodyConstraintCounts = null;
@@ -42,7 +42,7 @@ public final class SequentialFallbackBatch {
         assert set != null && set.Allocated();
         if (set.Batches.size() > solver.FallbackBatchThreshold()) {
             assert set.SequentialFallback.dynamicBodyConstraintCounts != null && set.SequentialFallback.dynamicBodyConstraintCounts.Keys.Allocated();
-            QuickDictionary<Integer, Integer> counts = set.SequentialFallback.dynamicBodyConstraintCounts;
+            QuickDictionary<Integer, Integer, PrimitiveComparer<Integer>> counts = set.SequentialFallback.dynamicBodyConstraintCounts;
             for (int i = 0; i < counts.Count; ++i) {
                 assert counts.Values.get(i) > 0;
             }
@@ -64,6 +64,18 @@ public final class SequentialFallbackBatch {
         }
     }
 
+    static SequentialFallbackBatch CreateFrom(SequentialFallbackBatch sourceBatch, BufferPool pool) {
+        SequentialFallbackBatch targetBatch = new SequentialFallbackBatch();
+        if (sourceBatch != null && sourceBatch.dynamicBodyConstraintCounts != null && sourceBatch.dynamicBodyConstraintCounts.Keys.Allocated()) {
+            QuickDictionary<Integer, Integer, PrimitiveComparer<Integer>> src = sourceBatch.dynamicBodyConstraintCounts;
+            targetBatch.dynamicBodyConstraintCounts = new QuickDictionary<>(Math.max(1, src.Count), pool, PrimitiveComparer.INT, UnmanagedCodec.INT, UnmanagedCodec.INT);
+            for (int i = 0; i < src.Count; ++i) {
+                targetBatch.dynamicBodyConstraintCounts.AddUnsafely(src.Keys.get(i), src.Values.get(i));
+            }
+        }
+        return targetBatch;
+    }
+
     public static void ValidateReferences(Solver solver) {
         for (int i = 0; i < solver.Sets.length; ++i) {
             if (solver.Sets[i] != null && solver.Sets[i].Allocated()) {
@@ -72,16 +84,8 @@ public final class SequentialFallbackBatch {
         }
     }
 
-    static SequentialFallbackBatch CreateFrom(SequentialFallbackBatch sourceBatch, BufferPool pool) {
-        SequentialFallbackBatch targetBatch = new SequentialFallbackBatch();
-        if (sourceBatch != null && sourceBatch.dynamicBodyConstraintCounts != null && sourceBatch.dynamicBodyConstraintCounts.Keys.Allocated()) {
-            QuickDictionary<Integer, Integer> src = sourceBatch.dynamicBodyConstraintCounts;
-            targetBatch.dynamicBodyConstraintCounts = new QuickDictionary<>(UnmanagedCodec.INT, UnmanagedCodec.INT, PrimitiveComparer.INT, Math.max(1, src.Count), pool);
-            for (int i = 0; i < src.Count; ++i) {
-                targetBatch.dynamicBodyConstraintCounts.AddUnsafely(src.Keys.get(i), src.Values.get(i));
-            }
-        }
-        return targetBatch;
+    public boolean Allocated() {
+        return dynamicBodyConstraintCounts != null && dynamicBodyConstraintCounts.Keys.Allocated();
     }
 
     /**
@@ -222,11 +226,35 @@ public final class SequentialFallbackBatch {
         dynamicBodyConstraintCounts.Values.set(indexB, valA);
     }
 
+    /**
+     * Decrements a single constraint reference for {@code bodyReference} in the fallback batch and releases storage if empty.
+     */
+    public void Remove(int bodyReference, BufferPool bufferPool) {
+        QuickList<Integer> toFree = new QuickList<>(UnmanagedCodec.INT, 4, bufferPool);
+        RemoveOneBodyReferenceFromDynamicsSet(bodyReference, toFree);
+        for (int i = 0; i < toFree.Count; ++i) {
+            bufferPool.ReturnUnsafely(toFree.get(i));
+        }
+        toFree.Dispose(bufferPool);
+    }
+
+    /**
+     * Removes all fallback-batch tracking references for {@code bodyReference} and releases storage if empty.
+     */
+    public void RemoveAllForBody(int bodyReference, BufferPool bufferPool) {
+        QuickList<Integer> toFree = new QuickList<>(UnmanagedCodec.INT, 4, bufferPool);
+        TryRemoveDynamicBodyFromTracking(bodyReference, toFree);
+        for (int i = 0; i < toFree.Count; ++i) {
+            bufferPool.ReturnUnsafely(toFree.get(i));
+        }
+        toFree.Dispose(bufferPool);
+    }
+
     void EnsureCapacity(int bodyCapacity, BufferPool pool) {
         if (dynamicBodyConstraintCounts != null && dynamicBodyConstraintCounts.Keys.Allocated()) {
             dynamicBodyConstraintCounts.EnsureCapacity(bodyCapacity, pool);
         } else {
-            dynamicBodyConstraintCounts = new QuickDictionary<>(UnmanagedCodec.INT, UnmanagedCodec.INT, PrimitiveComparer.INT, Math.max(1, bodyCapacity), pool);
+            dynamicBodyConstraintCounts = new QuickDictionary<>(Math.max(1, bodyCapacity), pool, PrimitiveComparer.INT, UnmanagedCodec.INT, UnmanagedCodec.INT);
         }
     }
 

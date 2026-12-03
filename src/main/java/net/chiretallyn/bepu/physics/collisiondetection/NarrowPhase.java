@@ -51,7 +51,7 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
 
     float timestepDuration;
     OverlapWorker[] overlapWorkers;
-    private ContactConstraintAccessor[] contactConstraintAccessors = new ContactConstraintAccessor[PairCache.CollisionConstraintTypeCount];
+    private ContactConstraintAccessor[] contactConstraintAccessors = new ContactConstraintAccessor[net.chiretallyn.bepu.physics.collisiondetection.PairCache.CollisionConstraintTypeCount];
 
     // ---- Pending Constraint Add Structures (NarrowPhasePendingConstraintAdds.cs) ----
 
@@ -135,10 +135,11 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
         return null;
     }
 
+    @SuppressWarnings("unchecked")
     public void Prepare(float dt, IThreadDispatcher threadDispatcher) {
         this.timestepDuration = dt;
         int threadCount = threadDispatcher == null ? 1 : threadDispatcher.ThreadCount();
-        overlapWorkers = new OverlapWorker[threadCount];
+        overlapWorkers = new NarrowPhase.OverlapWorker[threadCount];
         for (int i = 0; i < threadCount; ++i) {
             BufferPool workerPool = threadDispatcher != null ? threadDispatcher.WorkerPools().get(i) : Pool;
             overlapWorkers[i] = new OverlapWorker(i, workerPool);
@@ -169,7 +170,7 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
         boolean twoBodies = bMob != CollidableReference.CollidableMobility.Static;
         Bodies.BodyMemoryLocation locA = Bodies.HandleToLocation.get(a.BodyHandle().Value);
         BodySet setA = Bodies.Sets[locA.SetIndex];
-        BodySet.BodyDynamics stateA = setA.DynamicsState.get(locA.Index);
+        BodyProperties.BodyDynamics stateA = setA.DynamicsState.get(locA.Index);
         Collidable colA = setA.Collidables.get(locA.Index);
 
         float specB = 0f;
@@ -188,14 +189,14 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
         if (twoBodies) {
             Bodies.BodyMemoryLocation locB = Bodies.HandleToLocation.get(b.BodyHandle().Value);
             BodySet setB = Bodies.Sets[locB.SetIndex];
-            BodySet.BodyDynamics stateB = setB.DynamicsState.get(locB.Index);
+            BodyProperties.BodyDynamics stateB = setB.DynamicsState.get(locB.Index);
             Collidable colB = setB.Collidables.get(locB.Index);
             addBatchEntries(workerIndex, worker, pair, colA.Continuity, colB.Continuity,
                     colA.Shape, colB.Shape, colA.BroadPhaseIndex, colB.BroadPhaseIndex,
                     speculativeMargin, stateA.Motion.Pose, stateB.Motion.Pose,
                     stateA.Motion.Velocity, stateB.Motion.Velocity);
         } else {
-            Statics.StaticData staticB = Statics.GetDirectReference(b.StaticHandle());
+            Statics.Static staticB = Statics.GetDirectReference(b.StaticHandle());
             addBatchEntries(workerIndex, worker, pair, colA.Continuity, staticB.Continuity,
                     colA.Shape, staticB.Shape, colA.BroadPhaseIndex, staticB.BroadPhaseIndex,
                     speculativeMargin, stateA.Motion.Pose, staticB.Pose,
@@ -310,7 +311,7 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
             if (constraintTypeId == oldRef.TypeBatch.TypeId) {
                 newCache.ConstraintHandle = oldHandle;
                 PairCache.Update(pairIndex, newCache);
-                Solver.ApplyDescriptionWithoutWaking(oldRef, description);
+                applyDescriptionUnchecked(oldRef, description);
                 newAccessor.ScatterNewImpulses(oldRef, newImpulses);
             } else {
                 PairCache.PairCacheChangeIndex change = PairCache.Update(pairIndex, newCache);
@@ -396,9 +397,9 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
         for (PendingConstraintAdd add : allAdds) {
             ConstraintHandle handle;
             if (add.TwoBody) {
-                handle = Solver.Add(add.BodyHandleA, add.BodyHandleB, add.Description);
+                handle = addConstraintUnchecked(add.BodyHandleA, add.BodyHandleB, add.Description);
             } else {
-                handle = Solver.Add(add.BodyHandleA, add.Description);
+                handle = addConstraintUnchecked(add.BodyHandleA, add.Description);
             }
             PairCache.CompleteConstraintAdd(Solver, add.Pair, add.PairCacheChange, handle);
             ConstraintReference ref = Solver.GetConstraintReference(handle);
@@ -413,6 +414,21 @@ public final class NarrowPhase<TCallbacks extends INarrowPhaseCallbacks> {
             w.Batcher.Callbacks.clear();
         }
         overlapWorkers = null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends IConstraintDescription<T>> void applyDescriptionUnchecked(ConstraintReference ref, IConstraintDescription<?> desc) {
+        Solver.ApplyDescriptionWithoutWaking(ref, (T) desc);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends IConstraintDescription<T>> ConstraintHandle addConstraintUnchecked(BodyHandle a, IConstraintDescription<?> desc) {
+        return Solver.Add(a, (T) desc);
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T extends IConstraintDescription<T>> ConstraintHandle addConstraintUnchecked(BodyHandle a, BodyHandle b, IConstraintDescription<?> desc) {
+        return Solver.Add(a, b, (T) desc);
     }
 
     public void Clear() {

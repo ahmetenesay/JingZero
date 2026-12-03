@@ -165,7 +165,7 @@ public final class CylinderConvexHullTester implements ConvexCollisionTask.IPair
             ConvexHullTestHelper.PickRepresentativeFace(hull, slot, localNormal, closestOnHull, boundingPlaneEps, rep);
             Vector3 slotHullFaceNormal = rep.SlotFaceNormal;
             Vector3 slotLocalNormal = rep.SlotLocalNormal;
-            int[] faceVerts = hull.GetVertexIndicesForFace(rep.BestFaceIndex);
+            int[] faceVerts = hull.GetVertexIndicesForFaceArray(rep.BestFaceIndex);
 
             if (useCap.lane(slot) < 0) {
                 int maxCands = Math.max(4, faceVerts.length * 2);

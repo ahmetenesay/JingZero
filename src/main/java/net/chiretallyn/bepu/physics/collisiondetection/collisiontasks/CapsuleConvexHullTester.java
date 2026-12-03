@@ -91,7 +91,7 @@ public final class CapsuleConvexHullTester implements ConvexCollisionTask.IPairT
             ConvexHullTestHelper.PickRepresentativeFace(hull, slotIndex, localNormal, closestOnHull, boundingPlaneEpsilon, rep);
             faceNormalBundle.writeSlot(slotIndex, rep.SlotFaceNormal);
 
-            int[] faceVertexIndices = hull.GetVertexIndicesForFace(rep.BestFaceIndex);
+            int[] faceVertexIndices = hull.GetVertexIndicesForFaceArray(rep.BestFaceIndex);
             int vertexCount = faceVertexIndices.length;
             Vector3 previousVertex = hull.GetPoint(faceVertexIndices[vertexCount - 1]);
             Vector3 slotCapsuleAxis = new Vector3(

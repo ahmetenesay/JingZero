@@ -47,6 +47,26 @@ public final class BoundingBoxHelpers {
     }
 
     /**
+     * Computes conservative angular bounds expansion for a pair of angular velocities and local child offset.
+     */
+    public static void GetAngularBoundsExpansion(
+            Vector3 angularVelocityA, Vector3 angularVelocityB, Vector3 localOffsetA,
+            float maximumRadius, float maximumAngularExpansion, float dt, float maximumExpansion,
+            Vector3 minExpansionOut, Vector3 maxExpansionOut) {
+        float speedA = angularVelocityA.Length();
+        float angleA = Math.min(speedA * dt, MathHelper.Pi / 3f);
+        float expA = Math.min(maximumAngularExpansion,
+                (float) Math.sqrt(Math.max(0.0, 2.0 * maximumRadius * maximumRadius * (1.0 - Math.cos(angleA)))));
+        float offsetLen = localOffsetA.Length();
+        float speedB = angularVelocityB.Length();
+        float angleB = Math.min(speedB * dt, MathHelper.Pi / 3f);
+        float expB = (float) Math.sqrt(Math.max(0.0, 2.0 * offsetLen * offsetLen * (1.0 - Math.cos(angleB))));
+        float total = Math.min(maximumExpansion, expA + expB);
+        minExpansionOut.set(total, total, total);
+        maxExpansionOut.set(total, total, total);
+    }
+
+    /**
      * Computes linear + angular bounds expansion in wide SIMD.
      */
     public static void GetBoundsExpansion(Vector3Wide linearVelocity, FloatVector dtWide, FloatVector angularExpansion, Vector3Wide minExpansion, Vector3Wide maxExpansion) {

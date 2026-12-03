@@ -47,6 +47,10 @@ public final class TypedIndex {
      */
     public final int Packed;
 
+    public TypedIndex() {
+        this.Packed = 0;
+    }
+
     private TypedIndex(int packed) {
         this.Packed = packed;
     }

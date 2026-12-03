@@ -237,6 +237,12 @@ public final class Matrix3x3 {
         return r;
     }
 
+    public static Matrix3x3 Transpose(Matrix3x3 m) {
+        Matrix3x3 r = new Matrix3x3();
+        Transpose(m, r);
+        return r;
+    }
+
     public static Vector3 Transform(Vector3 v, Matrix3x3 m) {
         Vector3 r = new Vector3();
         Transform(v, m, r);

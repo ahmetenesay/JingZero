@@ -42,7 +42,7 @@ public final class ConvexCompoundContinuations {
             RigidPose[] childPoseBOut, int[] childTypeBOut, Object[] childShapeDataBOut) {
         ICompoundShape compound = (ICompoundShape) pair.B;
         CompoundChild compoundChild = compound.GetChild(childIndex);
-        RigidPose childPoseB = Compound.GetRotatedChildPose(compoundChild.LocalPose, pair.OrientationB);
+        RigidPose childPoseB = Compound.GetRotatedChildPose(compoundChild.AsPose(), pair.OrientationB);
         childPoseBOut[0] = childPoseB;
         childTypeBOut[0] = compoundChild.ShapeIndex.Type();
         childShapeDataBOut[0] = batcher.Shapes.get(compoundChild.ShapeIndex.Type()).GetShapeObject(compoundChild.ShapeIndex.Index());

@@ -168,7 +168,6 @@ minecraft {
 
 sourceSets.main.java {
     exclude 'net/chiretallyn/jing_zero/gdeflate/**'
-    exclude 'net/chiretallyn/bepu/**'
 }
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
@@ -655,7 +654,7 @@ tasks.named('processResources').configure {
 
 tasks.named('test').configure {
     enabled = false
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite', 'runTbbTestSuite', 'runPerformanceOptimizationTestSuite', 'runVulkanVramCleanerTestSuite'
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite', 'runTbbTestSuite', 'runPerformanceOptimizationTestSuite', 'runVulkanVramCleanerTestSuite', 'runBepuPhysicsTestSuite'
 }
 
 tasks.register('runAudioTestSuite', JavaExec) {
@@ -760,4 +759,12 @@ tasks.register('runVulkanVramCleanerTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.memory.VulkanVramCleanerVerificationTest'
     jvmArgs = ['-Xmx1G', '-XX:+UseShenandoahGC', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runBepuPhysicsTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.bepu.BepuPhysicsVerificationTestSuite'
+    jvmArgs = ['-Xmx2G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

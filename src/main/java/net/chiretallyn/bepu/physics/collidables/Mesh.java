@@ -182,6 +182,13 @@ public final class Mesh implements IHomogeneousCompoundShape<Triangle, Triangle.
     }
 
     @Override
+    public Triangle GetLocalChild(int triangleIndex) {
+        Triangle target = new Triangle();
+        GetLocalChild(triangleIndex, target);
+        return target;
+    }
+
+    @Override
     public void GetPosedLocalChild(int triangleIndex, Triangle target, RigidPose childPose) {
         GetLocalChild(triangleIndex, target);
         float cx = (target.A.X + target.B.X + target.C.X) * (1f / 3f);

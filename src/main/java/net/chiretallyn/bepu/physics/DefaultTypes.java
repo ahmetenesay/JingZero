@@ -110,52 +110,52 @@ public final class DefaultTypes {
         CollisionTaskRegistry defaultTaskRegistry = new CollisionTaskRegistry();
 
         // Sphere pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Sphere.Id, Sphere.CODEC, Sphere.CODEC, Sphere.SphereWide::new, Sphere.SphereWide::new, new SpherePairTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Capsule.Id, Sphere.CODEC, Capsule.CODEC, Sphere.SphereWide::new, Capsule.CapsuleWide::new, new SphereCapsuleTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Box.Id, Sphere.CODEC, Box.CODEC, Sphere.SphereWide::new, Box.BoxWide::new, new SphereBoxTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Triangle.Id, Sphere.CODEC, Triangle.CODEC, Sphere.SphereWide::new, Triangle.TriangleWide::new, new SphereTriangleTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Cylinder.Id, Sphere.CODEC, Cylinder.CODEC, Sphere.SphereWide::new, Cylinder.CylinderWide::new, new SphereCylinderTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, ConvexHull.Id, Sphere.CODEC, ConvexHull.CODEC, Sphere.SphereWide::new, ConvexHull.ConvexHullWide::new, new SphereConvexHullTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Sphere.Id, Sphere.SphereWide::new, Sphere.SphereWide::new, new SpherePairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Capsule.Id, Sphere.SphereWide::new, Capsule.CapsuleWide::new, new SphereCapsuleTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Box.Id, Sphere.SphereWide::new, Box.BoxWide::new, new SphereBoxTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Triangle.Id, Sphere.SphereWide::new, Triangle.TriangleWide::new, new SphereTriangleTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, Cylinder.Id, Sphere.SphereWide::new, Cylinder.CylinderWide::new, new SphereCylinderTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Sphere.Id, ConvexHull.Id, Sphere.SphereWide::new, ConvexHull.ConvexHullWide::new, new SphereConvexHullTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Sphere.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Sphere.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Sphere.Id, Mesh.Id, true));
 
         // Capsule pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Capsule.Id, Capsule.CODEC, Capsule.CODEC, Capsule.CapsuleWide::new, Capsule.CapsuleWide::new, new CapsulePairTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Box.Id, Capsule.CODEC, Box.CODEC, Capsule.CapsuleWide::new, Box.BoxWide::new, new CapsuleBoxTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Triangle.Id, Capsule.CODEC, Triangle.CODEC, Capsule.CapsuleWide::new, Triangle.TriangleWide::new, new CapsuleTriangleTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Cylinder.Id, Capsule.CODEC, Cylinder.CODEC, Capsule.CapsuleWide::new, Cylinder.CylinderWide::new, new CapsuleCylinderTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, ConvexHull.Id, Capsule.CODEC, ConvexHull.CODEC, Capsule.CapsuleWide::new, ConvexHull.ConvexHullWide::new, new CapsuleConvexHullTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Capsule.Id, Capsule.CapsuleWide::new, Capsule.CapsuleWide::new, new CapsulePairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Box.Id, Capsule.CapsuleWide::new, Box.BoxWide::new, new CapsuleBoxTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Triangle.Id, Capsule.CapsuleWide::new, Triangle.TriangleWide::new, new CapsuleTriangleTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, Cylinder.Id, Capsule.CapsuleWide::new, Cylinder.CylinderWide::new, new CapsuleCylinderTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Capsule.Id, ConvexHull.Id, Capsule.CapsuleWide::new, ConvexHull.ConvexHullWide::new, new CapsuleConvexHullTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Capsule.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Capsule.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Capsule.Id, Mesh.Id, true));
 
         // Box pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Box.Id, Box.CODEC, Box.CODEC, Box.BoxWide::new, Box.BoxWide::new, new BoxPairTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Triangle.Id, Box.CODEC, Triangle.CODEC, Box.BoxWide::new, Triangle.TriangleWide::new, new BoxTriangleTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Cylinder.Id, Box.CODEC, Cylinder.CODEC, Box.BoxWide::new, Cylinder.CylinderWide::new, new BoxCylinderTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, ConvexHull.Id, Box.CODEC, ConvexHull.CODEC, Box.BoxWide::new, ConvexHull.ConvexHullWide::new, new BoxConvexHullTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Box.Id, Box.BoxWide::new, Box.BoxWide::new, new BoxPairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Triangle.Id, Box.BoxWide::new, Triangle.TriangleWide::new, new BoxTriangleTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, Cylinder.Id, Box.BoxWide::new, Cylinder.CylinderWide::new, new BoxCylinderTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Box.Id, ConvexHull.Id, Box.BoxWide::new, ConvexHull.ConvexHullWide::new, new BoxConvexHullTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Box.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Box.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Box.Id, Mesh.Id, true));
 
         // Triangle pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, Triangle.Id, Triangle.CODEC, Triangle.CODEC, Triangle.TriangleWide::new, Triangle.TriangleWide::new, new TrianglePairTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, Cylinder.Id, Triangle.CODEC, Cylinder.CODEC, Triangle.TriangleWide::new, Cylinder.CylinderWide::new, new TriangleCylinderTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, ConvexHull.Id, Triangle.CODEC, ConvexHull.CODEC, Triangle.TriangleWide::new, ConvexHull.ConvexHullWide::new, new TriangleConvexHullTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, Triangle.Id, Triangle.TriangleWide::new, Triangle.TriangleWide::new, new TrianglePairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, Cylinder.Id, Triangle.TriangleWide::new, Cylinder.CylinderWide::new, new TriangleCylinderTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Triangle.Id, ConvexHull.Id, Triangle.TriangleWide::new, ConvexHull.ConvexHullWide::new, new TriangleConvexHullTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Triangle.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Triangle.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Triangle.Id, Mesh.Id, true));
 
         // Cylinder pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Cylinder.Id, Cylinder.Id, Cylinder.CODEC, Cylinder.CODEC, Cylinder.CylinderWide::new, Cylinder.CylinderWide::new, new CylinderPairTester()));
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(Cylinder.Id, ConvexHull.Id, Cylinder.CODEC, ConvexHull.CODEC, Cylinder.CylinderWide::new, ConvexHull.ConvexHullWide::new, new CylinderConvexHullTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Cylinder.Id, Cylinder.Id, Cylinder.CylinderWide::new, Cylinder.CylinderWide::new, new CylinderPairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(Cylinder.Id, ConvexHull.Id, Cylinder.CylinderWide::new, ConvexHull.ConvexHullWide::new, new CylinderConvexHullTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Cylinder.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Cylinder.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(Cylinder.Id, Mesh.Id, true));
 
         // ConvexHull pairs
-        defaultTaskRegistry.Register(ConvexCollisionTask.create(ConvexHull.Id, ConvexHull.Id, ConvexHull.CODEC, ConvexHull.CODEC, ConvexHull.ConvexHullWide::new, ConvexHull.ConvexHullWide::new, new ConvexHullPairTester()));
+        defaultTaskRegistry.Register(ConvexCollisionTask.create(ConvexHull.Id, ConvexHull.Id, ConvexHull.ConvexHullWide::new, ConvexHull.ConvexHullWide::new, new ConvexHullPairTester()));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(ConvexHull.Id, Compound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(ConvexHull.Id, BigCompound.Id, false));
         defaultTaskRegistry.Register(ConvexCompoundCollisionTask.create(ConvexHull.Id, Mesh.Id, true));

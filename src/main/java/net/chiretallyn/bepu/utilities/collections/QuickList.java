@@ -49,6 +49,10 @@ public final class QuickList<T> implements Iterable<T> {
         this.Count = 0;
     }
 
+    public static <T> QuickList<T> empty(UnmanagedCodec<T> codec) {
+        return new QuickList<>(codec);
+    }
+
     /**
      * Creates a new list over an existing buffer span.
      *

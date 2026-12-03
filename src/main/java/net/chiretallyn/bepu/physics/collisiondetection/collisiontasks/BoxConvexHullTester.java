@@ -15,6 +15,7 @@ package net.chiretallyn.bepu.physics.collisiondetection.collisiontasks;
 import jdk.incubator.vector.FloatVector;
 import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorMask;
+import net.chiretallyn.bepu.physics.Helpers;
 import net.chiretallyn.bepu.physics.collidables.Box;
 import net.chiretallyn.bepu.physics.collidables.ConvexHull;
 import net.chiretallyn.bepu.physics.collisiondetection.ConvexContactManifoldWide;
@@ -130,7 +131,7 @@ public final class BoxConvexHullTester implements ConvexCollisionTask.IPairTeste
             ConvexHullTestHelper.PickRepresentativeFace(hull, slotIndex, localNormal, closestOnHull, boundingPlaneEpsilon, rep);
             Vector3 slotFaceNormal = rep.SlotFaceNormal;
             Vector3 slotLocalNormal = rep.SlotLocalNormal;
-            int[] faceVertexIndices = hull.GetVertexIndicesForFace(rep.BestFaceIndex);
+            int[] faceVertexIndices = hull.GetVertexIndicesForFaceArray(rep.BestFaceIndex);
             int maxContactCount = Math.max(8, faceVertexIndices.length);
             ManifoldCandidateHelper.ManifoldCandidateScalar[] candidates = new ManifoldCandidateHelper.ManifoldCandidateScalar[maxContactCount];
             for (int c = 0; c < maxContactCount; ++c)

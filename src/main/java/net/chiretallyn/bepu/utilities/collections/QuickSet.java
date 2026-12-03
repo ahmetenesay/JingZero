@@ -201,6 +201,14 @@ public final class QuickSet<T, TEqualityComparer extends IEqualityComparerRef<T>
         return GetTableIndices(element);
     }
 
+    public boolean Remove(T element) {
+        if (GetTableIndices(element)) {
+            FastRemove(lastTableIndex, lastElementIndex);
+            return true;
+        }
+        return false;
+    }
+
     public boolean AddAndReplaceUnsafely(T element) {
         Validate();
         if (GetTableIndices(element)) {

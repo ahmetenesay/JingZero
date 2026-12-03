@@ -76,6 +76,16 @@ public final class ConvexCollisionTask<
             TManifoldWide extends ConvexContactManifoldWide.IContactManifoldWide>
     ConvexCollisionTask<TShapeA, TShapeWideA, TShapeB, TShapeWideB, TManifoldWide> create(
             int typeIdA, int typeIdB,
+            Supplier<TShapeWideA> wideFactoryA, Supplier<TShapeWideB> wideFactoryB,
+            IPairTester<TShapeWideA, TShapeWideB, TManifoldWide> tester) {
+        return new ConvexCollisionTask<>(typeIdA, typeIdB, wideFactoryA, wideFactoryB, tester);
+    }
+
+    public static <TShapeA extends IShape, TShapeWideA extends IShapeWide<TShapeA>,
+            TShapeB extends IShape, TShapeWideB extends IShapeWide<TShapeB>,
+            TManifoldWide extends ConvexContactManifoldWide.IContactManifoldWide>
+    ConvexCollisionTask<TShapeA, TShapeWideA, TShapeB, TShapeWideB, TManifoldWide> create(
+            int typeIdA, int typeIdB,
             ValueCodec<TShapeA> codecA, ValueCodec<TShapeB> codecB,
             Supplier<TShapeWideA> wideFactoryA, Supplier<TShapeWideB> wideFactoryB,
             IPairTester<TShapeWideA, TShapeWideB, TManifoldWide> tester) {

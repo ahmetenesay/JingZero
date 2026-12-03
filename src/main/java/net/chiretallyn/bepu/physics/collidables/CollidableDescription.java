@@ -69,4 +69,8 @@ public final class CollidableDescription {
     public CollidableDescription(TypedIndex shape, float maximumSpeculativeMargin) {
         this(shape, 0f, maximumSpeculativeMargin, ContinuousDetection.Discrete());
     }
+
+    public CollidableDescription copy() {
+        return new CollidableDescription(Shape, MinimumSpeculativeMargin, MaximumSpeculativeMargin, Continuity);
+    }
 }

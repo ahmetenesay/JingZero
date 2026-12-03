@@ -80,6 +80,17 @@ public final class ConvexHull implements IConvexShape, IDisposableShape {
         return FaceVertexIndices.Slice(start, end - start);
     }
 
+    public int[] GetVertexIndicesForFaceArray(int faceIndex) {
+        Buffer<HullVertexIndex> buf = GetVertexIndicesForFace(faceIndex);
+        int n = buf.Length();
+        int[] arr = new int[n];
+        for (int i = 0; i < n; ++i) {
+            HullVertexIndex h = buf.Get(i);
+            arr[i] = (h.BundleIndex << BundleIndexing.VectorShift) + h.InnerIndex;
+        }
+        return arr;
+    }
+
     public void GetPoint(HullVertexIndex pointIndex, Vector3 point) {
         Vector3Wide.ReadSlot(Points[pointIndex.BundleIndex], pointIndex.InnerIndex, point);
     }
@@ -88,6 +99,36 @@ public final class ConvexHull implements IConvexShape, IDisposableShape {
         int bundleIndex = pointIndex >>> BundleIndexing.VectorShift;
         int innerIndex = pointIndex & BundleIndexing.VectorMask;
         Vector3Wide.ReadSlot(Points[bundleIndex], innerIndex, point);
+    }
+
+    public Vector3 GetPoint(int pointIndex) {
+        Vector3 p = new Vector3();
+        GetPoint(pointIndex, p);
+        return p;
+    }
+
+    public Vector3 GetPoint(HullVertexIndex pointIndex) {
+        Vector3 p = new Vector3();
+        GetPoint(pointIndex, p);
+        return p;
+    }
+
+    public int FaceCount() {
+        return FaceToVertexIndicesStart.Length();
+    }
+
+    public Vector3 GetFaceNormal(int faceIndex) {
+        int bundleIndex = faceIndex >>> BundleIndexing.VectorShift;
+        int innerIndex = faceIndex & BundleIndexing.VectorMask;
+        Vector3 n = new Vector3();
+        Vector3Wide.ReadSlot(BoundingPlanes[bundleIndex].Normal, innerIndex, n);
+        return n;
+    }
+
+    public float GetFaceOffset(int faceIndex) {
+        int bundleIndex = faceIndex >>> BundleIndexing.VectorShift;
+        int innerIndex = faceIndex & BundleIndexing.VectorMask;
+        return BoundingPlanes[bundleIndex].Offset.lane(innerIndex);
     }
 
     @Override

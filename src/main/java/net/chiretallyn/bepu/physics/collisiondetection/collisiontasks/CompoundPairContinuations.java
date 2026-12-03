@@ -39,7 +39,7 @@ public final class CompoundPairContinuations {
             RigidPose[] childPoseAOut, int[] childTypeAOut, Object[] childShapeAOut) {
         ICompoundShape compoundA = (ICompoundShape) pair.A;
         CompoundChild cA = compoundA.GetChild(childIndexA);
-        childPoseAOut[0] = Compound.GetRotatedChildPose(cA.LocalPose, pair.OrientationA);
+        childPoseAOut[0] = Compound.GetRotatedChildPose(cA.AsPose(), pair.OrientationA);
         childTypeAOut[0] = cA.ShapeIndex.Type();
         childShapeAOut[0] = batcher.Shapes.get(cA.ShapeIndex.Type()).GetShapeObject(cA.ShapeIndex.Index());
     }
@@ -50,7 +50,7 @@ public final class CompoundPairContinuations {
             RigidPose[] childPoseBOut, int[] childTypeBOut, Object[] childShapeBOut) {
         ICompoundShape compoundB = (ICompoundShape) pair.B;
         CompoundChild cB = compoundB.GetChild(childIndexB);
-        RigidPose poseB = Compound.GetRotatedChildPose(cB.LocalPose, pair.OrientationB);
+        RigidPose poseB = Compound.GetRotatedChildPose(cB.AsPose(), pair.OrientationB);
         childPoseBOut[0] = poseB;
         childTypeBOut[0] = cB.ShapeIndex.Type();
         childShapeBOut[0] = batcher.Shapes.get(cB.ShapeIndex.Type()).GetShapeObject(cB.ShapeIndex.Index());

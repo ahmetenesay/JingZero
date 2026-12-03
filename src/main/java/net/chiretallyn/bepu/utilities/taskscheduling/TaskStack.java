@@ -92,6 +92,10 @@ public final class TaskStack {
         dispatcher.DispatchWorkers(TaskStack::DispatchWorkerFunction, maximumWorkerCount, taskStack, managedContext);
     }
 
+    public static void DispatchWorkers(IThreadDispatcher dispatcher, TaskStack taskStack, int maximumWorkerCount) {
+        DispatchWorkers(dispatcher, taskStack, maximumWorkerCount, null);
+    }
+
     public static void DispatchWorkers(IThreadDispatcher dispatcher, TaskStack taskStack) {
         DispatchWorkers(dispatcher, taskStack, Integer.MAX_VALUE, null);
     }
@@ -217,6 +221,10 @@ public final class TaskStack {
         PushUnsafely(new Task[]{task}, workerIndex, dispatcher, tag);
     }
 
+    public void PushUnsafely(Task task, int workerIndex, IThreadDispatcher dispatcher) {
+        PushUnsafely(new Task[]{task}, workerIndex, dispatcher, 0L);
+    }
+
     /**
      * Thread-safely pushes a set of tasks onto the stack.
      */
@@ -250,6 +258,14 @@ public final class TaskStack {
 
     public ContinuationHandle AllocateContinuationAndPush(Task task, int workerIndex, IThreadDispatcher dispatcher, long tag, Task onComplete) {
         return AllocateContinuationAndPush(new Task[]{task}, workerIndex, dispatcher, tag, onComplete);
+    }
+
+    public ContinuationHandle AllocateContinuationAndPush(Task[] tasks, int workerIndex, IThreadDispatcher dispatcher, long tag) {
+        return AllocateContinuationAndPush(tasks, workerIndex, dispatcher, tag, null);
+    }
+
+    public ContinuationHandle AllocateContinuationAndPush(Task[] tasks, int workerIndex, IThreadDispatcher dispatcher) {
+        return AllocateContinuationAndPush(tasks, workerIndex, dispatcher, 0L, null);
     }
 
     /**
@@ -308,6 +324,10 @@ public final class TaskStack {
 
     public void RunTasks(Task[] tasks, int workerIndex, IThreadDispatcher dispatcher, long tag) {
         RunTasks(tasks, workerIndex, dispatcher, IJobFilter.AllowAllJobs.INSTANCE, tag);
+    }
+
+    public void RunTasks(Task[] tasks, int workerIndex, IThreadDispatcher dispatcher) {
+        RunTasks(tasks, workerIndex, dispatcher, IJobFilter.AllowAllJobs.INSTANCE, 0L);
     }
 
     public void RunTask(Task task, int workerIndex, IThreadDispatcher dispatcher, long tag) {

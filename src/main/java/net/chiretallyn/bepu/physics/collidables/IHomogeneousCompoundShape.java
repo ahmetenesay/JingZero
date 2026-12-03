@@ -53,6 +53,13 @@ public interface IHomogeneousCompoundShape<TChildShape extends IConvexShape, TCh
     void GetLocalChild(int childIndex, TChildShape childData);
 
     /**
+     * Convenience overload returning a new local child shape instance.
+     */
+    default TChildShape GetLocalChild(int childIndex) {
+        throw new UnsupportedOperationException("GetLocalChild(int) not overridden");
+    }
+
+    /**
      * Gets a child shape centered at its own local origin and its pose in compound local space.
      */
     void GetPosedLocalChild(int childIndex, TChildShape childData, RigidPose childPose);

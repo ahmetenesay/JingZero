@@ -196,7 +196,7 @@ public final class RayBatcher implements AutoCloseable {
             FloatVector tZ1 = maxAZ.mul(vInvZ).sub(vOodZ);
             FloatVector tMinA = zero.max(tX0.min(tX1)).max(tY0.min(tY1).max(tZ0.min(tZ1)));
             FloatVector tMaxA = vMaxT.min(tX0.max(tX1)).min(tY0.max(tY1).min(tZ0.max(tZ1)));
-            VectorMask<Float> aMask = tMinA.le(tMaxA);
+            VectorMask<Float> aMask = tMinA.compare(jdk.incubator.vector.VectorOperators.LE, tMaxA);
 
             // Intersect B
             tX0 = minBX.mul(vInvX).sub(vOodX);
@@ -207,9 +207,9 @@ public final class RayBatcher implements AutoCloseable {
             tZ1 = maxBZ.mul(vInvZ).sub(vOodZ);
             FloatVector tMinB = zero.max(tX0.min(tX1)).max(tY0.min(tY1).max(tZ0.min(tZ1)));
             FloatVector tMaxB = vMaxT.min(tX0.max(tX1)).min(tY0.max(tY1).min(tZ0.max(tZ1)));
-            VectorMask<Float> bMask = tMinB.le(tMaxB);
+            VectorMask<Float> bMask = tMinB.compare(jdk.incubator.vector.VectorOperators.LE, tMaxB);
 
-            VectorMask<Float> aFirstMask = tMinA.le(tMinB);
+            VectorMask<Float> aFirstMask = tMinA.compare(jdk.incubator.vector.VectorOperators.LE, tMinB);
 
             for (int innerIndex = 0; innerIndex < count; ++innerIndex) {
                 short rayPointerIndex = isRoot
@@ -315,7 +315,7 @@ public final class RayBatcher implements AutoCloseable {
                 FloatVector tZ1 = maxAZ.mul(vInvZ).sub(vOodZ);
                 FloatVector tMinA = zero.max(tX0.min(tX1)).max(tY0.min(tY1).max(tZ0.min(tZ1)));
                 FloatVector tMaxA = vMaxT.min(tX0.max(tX1)).min(tY0.max(tY1).min(tZ0.max(tZ1)));
-                VectorMask<Float> aMask = tMinA.le(tMaxA);
+                VectorMask<Float> aMask = tMinA.compare(jdk.incubator.vector.VectorOperators.LE, tMaxA);
                 for (int innerIndex = 0; innerIndex < count; ++innerIndex) {
                     if (aMask.laneIsSet(innerIndex)) {
                         rayIndicesA0.Memory.set(ValueLayout.JAVA_SHORT_UNALIGNED, (long) (stackPointerA0++) * 2L, (short) (bundleStartIndex + innerIndex));

@@ -67,6 +67,12 @@ public final class Compound implements ICompoundShape {
         GetRotatedChildPose(localPose.Position, localPose.Orientation, orientation, rotatedChildPose.Position, rotatedChildPose.Orientation);
     }
 
+    public static RigidPose GetRotatedChildPose(RigidPose localPose, Quaternion orientation) {
+        RigidPose rotated = new RigidPose();
+        GetRotatedChildPose(localPose, orientation, rotated);
+        return rotated;
+    }
+
     public static void GetRotatedChildPose(Vector3 localPosition, Quaternion localOrientation, Quaternion orientation, RigidPose rotatedChildPose) {
         GetRotatedChildPose(localPosition, localOrientation, orientation, rotatedChildPose.Position, rotatedChildPose.Orientation);
     }

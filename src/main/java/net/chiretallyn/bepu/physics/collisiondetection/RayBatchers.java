@@ -16,7 +16,7 @@ import net.chiretallyn.bepu.physics.*;
 import net.chiretallyn.bepu.physics.collidables.CollidableReference;
 import net.chiretallyn.bepu.physics.collidables.TypedIndex;
 import net.chiretallyn.bepu.physics.trees.*;
-import net.chiretallyn.bepu.utilities.SpanHelper;
+import net.chiretallyn.bepu.utilities.memory.SpanHelper;
 import net.chiretallyn.bepu.utilities.Vector3;
 import net.chiretallyn.bepu.utilities.memory.Buffer;
 import net.chiretallyn.bepu.utilities.memory.BufferPool;

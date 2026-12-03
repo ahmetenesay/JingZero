@@ -318,6 +318,10 @@ public final class Vector3Wide {
         this.Z = other.Z;
     }
 
+    public Vector3Wide copy() {
+        return new Vector3Wide(X, Y, Z);
+    }
+
     public void writeSlot(int slotIndex, Vector3 v) {
         this.X = this.X.withLane(slotIndex, v.X);
         this.Y = this.Y.withLane(slotIndex, v.Y);

@@ -87,7 +87,7 @@ public class Simulation implements AutoCloseable {
     /**
      * Shared constraint remover used by narrow phase and sleeper.
      */
-    ConstraintRemover constraintRemover;
+    public ConstraintRemover constraintRemover;
 
     private Simulation() {
     }

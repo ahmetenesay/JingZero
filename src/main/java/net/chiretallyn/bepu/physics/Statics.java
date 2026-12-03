@@ -427,7 +427,7 @@ public class Statics implements AutoCloseable {
                 s.Continuity.Mode = Collidable.ContinuousDetectionMode.fromValue(seg.get(ValueLayout.JAVA_INT_UNALIGNED, off + 32));
                 s.Continuity.MinimumSweepTimestep = seg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 36);
                 s.Continuity.SweepConvergenceThreshold = seg.get(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 40);
-                s.Shape = new TypedIndex(seg.get(ValueLayout.JAVA_INT_UNALIGNED, off + 44));
+                s.Shape = TypedIndex.fromPacked(seg.get(ValueLayout.JAVA_INT_UNALIGNED, off + 44));
                 s.BroadPhaseIndex = seg.get(ValueLayout.JAVA_INT_UNALIGNED, off + 48);
                 return s;
             }

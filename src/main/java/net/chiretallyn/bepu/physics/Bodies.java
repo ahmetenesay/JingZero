@@ -323,7 +323,7 @@ public class Bodies implements AutoCloseable {
         ActiveSet().AddConstraint(bodyIndex, constraintHandle, indexInConstraint, Pool);
     }
 
-    boolean RemoveConstraintReference(int bodyIndex, ConstraintHandle constraintHandle) {
+    public boolean RemoveConstraintReference(int bodyIndex, ConstraintHandle constraintHandle) {
         return ActiveSet().RemoveConstraintReference(bodyIndex, constraintHandle, MinimumConstraintCapacityPerBody, Pool);
     }
 

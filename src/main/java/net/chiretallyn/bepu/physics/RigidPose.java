@@ -26,6 +26,7 @@ import java.lang.foreign.ValueLayout;
 public final class RigidPose {
 
     public static final int BYTE_SIZE = 32;
+    public static final RigidPose Identity = new RigidPose();
     public static final UnmanagedCodec<RigidPose> CODEC = new UnmanagedCodec<>() {
         @Override
         public int byteSize() {

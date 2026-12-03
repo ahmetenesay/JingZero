@@ -251,6 +251,14 @@ public final class BoundingBox {
         public final Vector4 Min = new Vector4();
         public final Vector4 Max = new Vector4();
 
+        public BoundingBox4() {
+        }
+
+        public BoundingBox4(float minX, float minY, float minZ, float maxX, float maxY, float maxZ) {
+            this.Min.set(minX, minY, minZ, 0f);
+            this.Max.set(maxX, maxY, maxZ, 0f);
+        }
+
         @Override
         public String toString() {
             return "(<" + Min.X + ", " + Min.Y + ", " + Min.Z + ">, <" + Max.X + ", " + Max.Y + ", " + Max.Z + ">)";

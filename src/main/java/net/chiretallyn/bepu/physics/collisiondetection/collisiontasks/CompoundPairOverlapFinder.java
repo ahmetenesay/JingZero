@@ -50,8 +50,8 @@ public final class CompoundPairOverlapFinder {
 
             for (int cA = 0; cA < childCountA; ++cA) {
                 CompoundChild childA = compoundA.GetChild(cA);
-                Quaternion childLocalOri = Quaternion.Concatenate(childA.LocalPose.Orientation, localOriA);
-                Vector3 childLocalPos = Quaternion.Transform(childA.LocalPose.Position, localOriA).add(localOffsetA);
+                Quaternion childLocalOri = Quaternion.Concatenate(childA.LocalOrientation, localOriA);
+                Vector3 childLocalPos = Quaternion.Transform(childA.LocalPosition, localOriA).add(localOffsetA);
 
                 Vector3 min = new Vector3(), max = new Vector3();
                 float[] maxRad = new float[1];

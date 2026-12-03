@@ -15,6 +15,7 @@ package net.chiretallyn.bepu.physics.collisiondetection.collisiontasks;
 import jdk.incubator.vector.FloatVector;
 import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorMask;
+import net.chiretallyn.bepu.physics.Helpers;
 import net.chiretallyn.bepu.physics.collidables.ConvexHull;
 import net.chiretallyn.bepu.physics.collisiondetection.ConvexContactManifoldWide;
 import net.chiretallyn.bepu.physics.collisiondetection.DepthRefiner;
@@ -99,8 +100,8 @@ public final class ConvexHullPairTester implements ConvexCollisionTask.IPairTest
             Vector3[] bBasis = Helpers.BuildOrthonormalBasis(slotFaceNormalB);
             Vector3 bFaceX = bBasis[0], bFaceY = bBasis[1];
 
-            int[] faceVertsA = aSlot.GetVertexIndicesForFace(repA.BestFaceIndex);
-            int[] faceVertsB = bSlot.GetVertexIndicesForFace(repB.BestFaceIndex);
+            int[] faceVertsA = aSlot.GetVertexIndicesForFaceArray(repA.BestFaceIndex);
+            int[] faceVertsB = bSlot.GetVertexIndicesForFaceArray(repB.BestFaceIndex);
             CachedEdge[] cachedEdges = new CachedEdge[faceVertsA.length];
             Vector3 prevVA = Matrix3x3.Transform(aSlot.GetPoint(faceVertsA[faceVertsA.length - 1]), slotBLocalOriA).add(slotLocalOffsetA);
             for (int i = 0; i < faceVertsA.length; ++i) {

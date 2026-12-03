@@ -249,6 +249,23 @@ public final class Symmetric3x3 {
         this.ZZ = other.ZZ;
     }
 
+    public void setFrom(Symmetric3x3 other) {
+        copyFrom(other);
+    }
+
+    public Symmetric3x3 copy() {
+        return new Symmetric3x3(XX, YX, YY, ZX, ZY, ZZ);
+    }
+
+    public void setZero() {
+        XX = 0f;
+        YX = 0f;
+        YY = 0f;
+        ZX = 0f;
+        ZY = 0f;
+        ZZ = 0f;
+    }
+
     public void clear() {
         XX = YX = YY = ZX = ZY = ZZ = 0f;
     }

@@ -162,7 +162,7 @@ public final class TriangleConvexHullTester implements ConvexCollisionTask.IPair
             ConvexHullTestHelper.PickRepresentativeFace(hull, slot, localNormal, closestOnHull, boundingPlaneEps, rep);
             slotHullFaceNormals[slot] = rep.SlotFaceNormal;
             hullFaceNormal.writeSlot(slot, rep.SlotFaceNormal);
-            hullVertexIndices[slot] = hull.GetVertexIndicesForFace(rep.BestFaceIndex);
+            hullVertexIndices[slot] = hull.GetVertexIndicesForFaceArray(rep.BestFaceIndex);
         }
 
         Vector3Wide hToA = new Vector3Wide(), hToB = new Vector3Wide(), hToC = new Vector3Wide();

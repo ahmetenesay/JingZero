@@ -100,10 +100,16 @@ public final class SpringSettings {
         /**
          * Output container for {@link #ComputeSpringiness}.
          */
-        public static final class Springiness {
+        public static class Springiness {
             public FloatVector PositionErrorToVelocity;
             public FloatVector EffectiveMassCFMScale;
             public FloatVector SoftnessImpulseScale;
+        }
+
+        /**
+         * Alias output container for {@link #ComputeSpringiness}.
+         */
+        public static final class SpringinessResult extends Springiness {
         }
     }
 }

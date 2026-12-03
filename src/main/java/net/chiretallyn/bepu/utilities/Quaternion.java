@@ -162,6 +162,12 @@ public final class Quaternion {
         return this;
     }
 
+    public static Vector3 Transform(Vector3 v, Quaternion rotation) {
+        Vector3 r = new Vector3();
+        QuaternionEx.Transform(v, rotation, r);
+        return r;
+    }
+
     public Quaternion copyFrom(Quaternion other) {
         this.X = other.X;
         this.Y = other.Y;
@@ -172,6 +178,10 @@ public final class Quaternion {
 
     public Quaternion copy() {
         return new Quaternion(X, Y, Z, W);
+    }
+
+    public Quaternion set(Quaternion other) {
+        return copyFrom(other);
     }
 
     public float Length() {

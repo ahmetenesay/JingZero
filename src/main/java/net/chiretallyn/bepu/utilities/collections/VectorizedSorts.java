@@ -77,4 +77,57 @@ public final class VectorizedSorts {
             BepuSimd.storeInt(paddedTargetIndices.Memory, (long) i << 2, counts);
         }
     }
+
+    /**
+     * Java-array overload of {@link #VectorCountingSort(Buffer, Buffer, int)}.
+     */
+    public static void VectorCountingSort(float[] paddedKeys, int[] paddedTargetIndices, int elementCount) {
+        final int width = BepuSimd.VECTOR_WIDTH;
+        final IntVector indexOffsets = BepuSimd.LANE_INDICES;
+        final IntVector oneMask = BepuSimd.INT_ONE;
+
+        for (int i = 0; i < elementCount; i += width) {
+            if (i + width <= paddedKeys.length && i + width <= paddedTargetIndices.length) {
+                FloatVector values = FloatVector.fromArray(BepuSimd.FLOAT_SPECIES, paddedKeys, i);
+                IntVector counts = BepuSimd.INT_ZERO;
+
+                for (int j = 0; j < i; ++j) {
+                    FloatVector testVector = BepuSimd.broadcast(paddedKeys[j]);
+                    IntVector slotPrecedesValue = BepuSimd.lessThanOrEqual(testVector, values);
+                    counts = counts.add(slotPrecedesValue.and(oneMask));
+                }
+
+                int endOfEqualityTesting = Math.min(i + width, elementCount);
+                IntVector slotIndex = BepuSimd.broadcast(i).add(indexOffsets);
+                for (int j = i; j < endOfEqualityTesting; ++j) {
+                    FloatVector testVector = BepuSimd.broadcast(paddedKeys[j]);
+                    IntVector slotIsLesser = BepuSimd.lessThan(testVector, values);
+                    IntVector slotIndexIsLesser = BepuSimd.lessThan(BepuSimd.broadcast(j), slotIndex);
+                    IntVector slotIsEqual = BepuSimd.equals(testVector, values);
+                    IntVector slotPrecedesValue = slotIsLesser.or(slotIsEqual.and(slotIndexIsLesser));
+                    counts = counts.add(slotPrecedesValue.and(oneMask));
+                }
+
+                for (int j = endOfEqualityTesting; j < elementCount; ++j) {
+                    FloatVector testVector = BepuSimd.broadcast(paddedKeys[j]);
+                    IntVector slotPrecedesValue = BepuSimd.lessThan(testVector, values);
+                    counts = counts.add(slotPrecedesValue.and(oneMask));
+                }
+
+                counts.intoArray(paddedTargetIndices, i);
+            } else {
+                for (int k = i; k < elementCount; ++k) {
+                    float val = paddedKeys[k];
+                    int count = 0;
+                    for (int j = 0; j < k; ++j) {
+                        if (paddedKeys[j] <= val) count++;
+                    }
+                    for (int j = k + 1; j < elementCount; ++j) {
+                        if (paddedKeys[j] < val) count++;
+                    }
+                    paddedTargetIndices[k] = count;
+                }
+            }
+        }
+    }
 }

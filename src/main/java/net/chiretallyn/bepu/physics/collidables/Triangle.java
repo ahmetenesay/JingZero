@@ -188,6 +188,11 @@ public final class Triangle implements IConvexShape {
             outMask[0] = BepuSimd.greaterThan(triNormLen, epsScale.mul(DegenerateTriangleEpsilon));
         }
 
+        public static IntVector ComputeNondegenerateTriangleMask(Vector3Wide ab, Vector3Wide ca, FloatVector triNormLen) {
+            FloatVector epsScale = ComputeTriangleEpsilonScale(Vector3Wide.LengthSquared(ab), Vector3Wide.LengthSquared(ca));
+            return BepuSimd.greaterThan(triNormLen, epsScale.mul(DegenerateTriangleEpsilon));
+        }
+
         public static void RayTest(Vector3Wide a, Vector3Wide b, Vector3Wide c, Vector3Wide origin, Vector3Wide direction, IntVector[] intersected, FloatVector[] t, Vector3Wide normal) {
             Vector3Wide ab = new Vector3Wide(), ac = new Vector3Wide();
             Vector3Wide.Subtract(b, a, ab);

@@ -52,6 +52,15 @@ public final class Shapes {
     }
 
     /**
+     * Computes and returns a new bounding box for a single shape.
+     */
+    public BoundingBox UpdateBounds(RigidPose pose, TypedIndex shapeIndex) {
+        BoundingBox bounds = new BoundingBox();
+        UpdateBounds(pose, shapeIndex, bounds);
+        return bounds;
+    }
+
+    /**
      * Computes a bounding box for a single shape given position and orientation.
      */
     public void UpdateBounds(Vector3 position, Quaternion orientation, TypedIndex shapeIndex, BoundingBox bounds) {

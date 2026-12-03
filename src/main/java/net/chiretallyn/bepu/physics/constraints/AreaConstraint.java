@@ -116,7 +116,7 @@ public final class AreaConstraint implements IConstraintDescription.IThreeBodyCo
             Vector3Wide.CrossWithoutOverlap(ab, ac, abxac);
             FloatVector normalLength = Vector3Wide.Length(abxac);
             FloatVector safeLen = normalLength.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-10f));
-            FloatVector invNormalLen = BepuSimd.ZERO_F.blend(BepuSimd.ONE_F.div(safeLen), normalLength.gt(1e-10f));
+            FloatVector invNormalLen = BepuSimd.ZERO_F.blend(BepuSimd.ONE_F.div(safeLen), normalLength.compare(jdk.incubator.vector.VectorOperators.GT, 1e-10f));
             Vector3Wide.Scale(abxac, invNormalLen, normal);
 
             Vector3Wide.CrossWithoutOverlap(ac, normal, jB);
