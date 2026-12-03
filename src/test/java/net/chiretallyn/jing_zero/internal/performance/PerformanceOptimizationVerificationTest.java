@@ -1930,5 +1930,20 @@ public final class PerformanceOptimizationVerificationTest {
         } finally {
             cfg.presetMode = oldPreset;
         }
+
+        // 6. Interactive F3 CRT/Task-Manager controller & native OS telemetry checks
+        assertTrue(net.chiretallyn.jing_zero.hardware.HardwareMonitor.cpuKernelHistory.size() > 0,
+                "cpuKernelHistory populated");
+        assertTrue(net.chiretallyn.jing_zero.hardware.HardwareMonitor.perCoreCpuKernelHistory.length
+                        == net.chiretallyn.jing_zero.hardware.HardwareMonitor.MAX_LOGICAL_CORES,
+                "perCoreCpuKernelHistory matches logical core count");
+        net.chiretallyn.jing_zero.ui.JZTelemetryController.openCardForTest(
+                net.chiretallyn.jing_zero.ui.JZTelemetryController.CARD_CPU);
+        assertEquals(net.chiretallyn.jing_zero.ui.JZTelemetryController.CARD_CPU,
+                net.chiretallyn.jing_zero.ui.JZTelemetryController.getSelectedCardIndex(),
+                "Card 0 selected");
+        assertTrue(net.chiretallyn.jing_zero.ui.JZTelemetryController.getCrtSlideProgress() == 1.0f
+                        && net.chiretallyn.jing_zero.ui.JZTelemetryController.getDetailViewContentAlpha() > 0.9f,
+                "Expanded detail curve active");
     }
 }

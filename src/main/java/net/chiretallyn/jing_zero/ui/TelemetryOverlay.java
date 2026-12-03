@@ -1921,8 +1921,12 @@ public class TelemetryOverlay implements AutoCloseable {
                 synchronized (HardwareMonitor.cpuHistory) {
                     samples = HardwareMonitor.cpuHistory.toArray(new Float[0]);
                 }
+                Float[] kernSamples;
+                synchronized (HardwareMonitor.cpuKernelHistory) {
+                    kernSamples = HardwareMonitor.cpuKernelHistory.toArray(new Float[0]);
+                }
                 drawSmoothAreaGraph(body.left, graphTop, body.width(), graphH, samples, 100f,
-                        0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 10, 5, true);
+                        0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 10, 5, true, kernSamples, cpuPeakPaint);
             } else {
                 int cores = HardwareMonitor.MAX_LOGICAL_CORES;
                 int cols = cores >= 10 ? 5 : (cores >= 5 ? 4 : Math.max(1, cores));
@@ -1939,8 +1943,12 @@ public class TelemetryOverlay implements AutoCloseable {
                     synchronized (HardwareMonitor.perCoreCpuHistory[c]) {
                         cSamples = HardwareMonitor.perCoreCpuHistory[c].toArray(new Float[0]);
                     }
+                    Float[] kSamples;
+                    synchronized (HardwareMonitor.perCoreCpuKernelHistory[c]) {
+                        kSamples = HardwareMonitor.perCoreCpuKernelHistory[c].toArray(new Float[0]);
+                    }
                     drawSmoothAreaGraph(cx, cy, cellW, cellH, cSamples, 100f,
-                            0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 5, 4, true);
+                            0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 5, 4, true, kSamples, cpuPeakPaint);
                     String cLbl = String.format("CPU %d · %.0f%%", c, HardwareMonitor.perCoreCpuPercent[c]);
                     setPaintColor(formatPaint, CPU_TEXT_COLOR);
                     drawText(cLbl, fontLight, cx + 4f * uiScale, cy + 9f * uiScale, formatPaint, true);
@@ -2199,7 +2207,7 @@ public class TelemetryOverlay implements AutoCloseable {
         drawText(rScale, fontLight, body.right - measureTextWidth(rScale, fontLight), trLabelY, whitePaint, true);
 
         drawSmoothAreaGraph(body.left, trLabelY + 4f * uiScale, body.width(), transferH,
-                readS, scaleCap, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 10, 2, true);
+                readS, scaleCap, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 10, 2, true, writeS, ssdPeakPaint);
 
         float footY = trLabelY + transferH + 14.0f * uiScale;
         drawKpiPair("Etkinlik süresi", String.format("%.0f%%", HardwareMonitor.ssdUsage), body.left, footY, SSD_TEXT_COLOR);
@@ -2223,6 +2231,16 @@ public class TelemetryOverlay implements AutoCloseable {
             Float[] samples, float maxVal,
             int bottomColor, int topColor, MemorySegment peakPaint,
             int gridCols, int gridRows, boolean drawBorder) {
+        drawSmoothAreaGraph(x, y, w, h, samples, maxVal, bottomColor, topColor, peakPaint,
+                gridCols, gridRows, drawBorder, null, MemorySegment.NULL);
+    }
+
+    private void drawSmoothAreaGraph(
+            float x, float y, float w, float h,
+            Float[] samples, float maxVal,
+            int bottomColor, int topColor, MemorySegment peakPaint,
+            int gridCols, int gridRows, boolean drawBorder,
+            Float[] dashedOverlaySamples, MemorySegment dashedPaint) {
         if (w <= 6f || h <= 6f) return;
         canvas.drawRoundRect(x, y, x + w, y + h, 3.0f * uiScale, 3.0f * uiScale, subBgPaint);
         for (int c = 1; c < gridCols; c++) {
@@ -2264,6 +2282,33 @@ public class TelemetryOverlay implements AutoCloseable {
                 canvas.drawLine(prevX, prevY, curX, curY, peakPaint);
                 prevX = curX;
                 prevY = curY;
+            }
+            // Dashed secondary curve (e.g. CPU Kernel Times / Disk Write MB/s) in identical outline paint
+            if (dashedOverlaySamples != null && dashedOverlaySamples.length >= 2
+                    && dashedPaint != null && !dashedPaint.equals(MemorySegment.NULL)) {
+                int kn = dashedOverlaySamples.length;
+                float kv0 = Math.max(0f, Math.min(maxVal, dashedOverlaySamples[0])) * invMax;
+                float kPrevY = bottomY - kv0 * plotH;
+                float kPrevX = x + 1f;
+                int segIndex = 0;
+                float dashStep = Math.max(2.0f * uiScale, plotW / 140.0f);
+                for (float px = kPrevX + dashStep; px <= x + 1f + plotW + 0.5f; px += dashStep) {
+                    float curX = Math.min(x + 1f + plotW, px);
+                    float norm = ((curX - (x + 1f)) / plotW) * (kn - 1);
+                    int i0 = (int) norm;
+                    float frac = norm - i0;
+                    float val = catmullRom(
+                            dashedOverlaySamples[Math.max(0, i0 - 1)], dashedOverlaySamples[i0],
+                            dashedOverlaySamples[Math.min(kn - 1, i0 + 1)], dashedOverlaySamples[Math.min(kn - 1, i0 + 2)], frac);
+                    float normV = Math.max(0f, Math.min(1f, val * invMax));
+                    float curY = bottomY - normV * plotH;
+                    if ((segIndex & 1) == 0) {
+                        canvas.drawLine(kPrevX, kPrevY, curX, curY, dashedPaint);
+                    }
+                    kPrevX = curX;
+                    kPrevY = curY;
+                    segIndex++;
+                }
             }
             canvas.restore();
         }

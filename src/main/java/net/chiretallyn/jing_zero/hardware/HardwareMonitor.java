@@ -24,6 +24,7 @@ public class HardwareMonitor {
     public static final int HISTORY_CAPACITY = 380;
     public static final int MAX_LOGICAL_CORES = Math.max(1, Math.min(64, Runtime.getRuntime().availableProcessors()));
     public static final List<Float> cpuHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
+    public static final List<Float> cpuKernelHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
     public static final List<Float> ramHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
     public static final List<Float> gpuHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
     public static final List<Float> ssdHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
@@ -37,7 +38,11 @@ public class HardwareMonitor {
     public static final List<Float> diskWriteHistory = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
     @SuppressWarnings("unchecked")
     public static final List<Float>[] perCoreCpuHistory = new List[MAX_LOGICAL_CORES];
+    @SuppressWarnings("unchecked")
+    public static final List<Float>[] perCoreCpuKernelHistory = new List[MAX_LOGICAL_CORES];
     public static final float[] perCoreCpuPercent = new float[MAX_LOGICAL_CORES];
+    public static final float[] perCoreCpuKernelPercent = new float[MAX_LOGICAL_CORES];
+    public static volatile float cpuKernelUsagePercent = 0f;
 
     // OS & Arch detection
     public static final String OS_NAME = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
@@ -187,9 +192,11 @@ public class HardwareMonitor {
     static {
         for (int c = 0; c < MAX_LOGICAL_CORES; c++) {
             perCoreCpuHistory[c] = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
+            perCoreCpuKernelHistory[c] = Collections.synchronizedList(new ArrayList<>(HISTORY_CAPACITY));
         }
         for (int i = 0; i < HISTORY_CAPACITY; i++) {
             cpuHistory.add(0.0f);
+            cpuKernelHistory.add(0.0f);
             ramHistory.add(0.0f);
             gpuHistory.add(0.0f);
             ssdHistory.add(0.0f);
@@ -203,6 +210,7 @@ public class HardwareMonitor {
             diskWriteHistory.add(0.0f);
             for (int c = 0; c < MAX_LOGICAL_CORES; c++) {
                 perCoreCpuHistory[c].add(0.0f);
+                perCoreCpuKernelHistory[c].add(0.0f);
             }
         }
 
@@ -742,6 +750,7 @@ public class HardwareMonitor {
                 }
 
                 pushHistory(cpuHistory, cpuUsagePercent);
+                pushHistory(cpuKernelHistory, cpuKernelUsagePercent);
                 pushHistory(ramHistory, ramUsagePercent);
                 pushHistory(gpuHistory, gpuUsage);
                 pushHistory(ssdHistory, ssdUsage);
@@ -754,6 +763,7 @@ public class HardwareMonitor {
                 pushHistory(diskWriteHistory, diskWriteSpeedMb);
                 for (int c = 0; c < MAX_LOGICAL_CORES; c++) {
                     pushHistory(perCoreCpuHistory[c], perCoreCpuPercent[c]);
+                    pushHistory(perCoreCpuKernelHistory[c], perCoreCpuKernelPercent[c]);
                 }
 
             } catch (Throwable ignored) {}
@@ -787,6 +797,8 @@ public class HardwareMonitor {
                         if (totalDiff > 0) {
                             float raw = (float)(totalDiff - idleDiff) * 100.0f / (float) totalDiff;
                             cpuUsagePercent = Math.max(0.0f, Math.min(100.0f, raw));
+                            float kern = (float) (kernelDiff - idleDiff) * 100.0f / (float) totalDiff;
+                            cpuKernelUsagePercent = Math.max(0.0f, Math.min(cpuUsagePercent, kern));
                         }
                     }
                     prevIdle = idle;
@@ -867,6 +879,8 @@ public class HardwareMonitor {
                                 if (totalDiff > 0L) {
                                     float u = (float) (totalDiff - idleDiff) * 100.0f / (float) totalDiff;
                                     perCoreCpuPercent[c] = Math.max(0.0f, Math.min(100.0f, u));
+                                    float k = (float) ((kernel - prevCoreKernel[c]) - idleDiff) * 100.0f / (float) totalDiff;
+                                    perCoreCpuKernelPercent[c] = Math.max(0.0f, Math.min(perCoreCpuPercent[c], k));
                                 }
                             }
                             prevCoreIdle[c] = idle;

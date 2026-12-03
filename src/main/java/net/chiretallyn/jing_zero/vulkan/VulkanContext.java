@@ -1020,7 +1020,7 @@ public final class VulkanContext {
             long vramUsedB = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalVramBytes();
             long sharedUsedB = Math.max(0L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalOffHeapBytes() / 4L);
             try {
-                var summary = VulkanVmaAllocator.getInstance().getHeapBudgets();
+                var summary = VulkanVmaAllocator.getInstance().queryHeapBudgets();
                 if (summary != null && summary.totalUsageBytes() > 0L) {
                     vramUsedB = summary.totalUsageBytes();
                 }
@@ -1031,7 +1031,7 @@ public final class VulkanContext {
             float eCompute = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().hasQueuedComputeDispatch()
                     ? Math.min(100.0f, e3d * 0.42f)
                     : Math.min(100.0f, e3d * 0.18f);
-            float eCopy = net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.getInstance().getActiveDmaUtilizationPct();
+            float eCopy = this.dmaEngine.getActiveDmaUtilizationPct();
             float eVideo = Math.min(100.0f, Math.max(0.5f, e3d * 0.12f));
             net.chiretallyn.jing_zero.hardware.HardwareMonitor.recordVulkanGpuMetrics(
                     e3d, eCopy, eCompute, eVideo, vramUsedB, sharedUsedB);
