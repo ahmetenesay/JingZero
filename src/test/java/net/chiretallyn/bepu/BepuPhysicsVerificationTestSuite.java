@@ -82,7 +82,6 @@ public final class BepuPhysicsVerificationTestSuite {
         runTest("28. Multithreaded TBB 64-Body Mixed Shapes on Mesh Bit-Identical Determinism", BepuPhysicsVerificationTestSuite::testMultithreaded64MixedDeterminism);
 
         System.out.println("========================================================================");
-        System.out.println(" SUMMARY: " + passed + " PASSED, " + failed + " FAILED");
         System.out.println("========================================================================");
         if (failed > 0) {
             System.exit(1);

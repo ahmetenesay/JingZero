@@ -777,10 +777,8 @@ public final class EmbreeWorldAccelerator {
                     sc = EmbreeNative.rtcNewScene(DEVICE);
                     if (dynamicRefit) {
                         EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC());
-                        EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
-                    } else {
-                        EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
                     }
+                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
 
                     gm = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_USER());
                     if (dynamicRefit) {
@@ -1770,7 +1768,7 @@ public final class EmbreeWorldAccelerator {
                 try {
                     sc = EmbreeNative.rtcNewScene(DEVICE);
                     EmbreeNative.rtcSetSceneFlags(sc, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC() | EmbreeNative.RTC_SCENE_FLAG_ROBUST());
-                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+                    EmbreeNative.rtcSetSceneBuildQuality(sc, EmbreeNative.RTC_BUILD_QUALITY_LOW());
 
                     gm = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_GRID());
                     EmbreeNative.rtcSetGeometryBuildQuality(gm, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
@@ -2012,15 +2010,15 @@ public final class EmbreeWorldAccelerator {
                     xfmBuf = ar.allocate(ValueLayout.JAVA_FLOAT, 16L);
                     top = EmbreeNative.rtcNewScene(DEVICE);
                     EmbreeNative.rtcSetSceneFlags(top, EmbreeNative.RTC_SCENE_FLAG_DYNAMIC() | EmbreeNative.RTC_SCENE_FLAG_ROBUST());
-                    EmbreeNative.rtcSetSceneBuildQuality(top, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
+                    EmbreeNative.rtcSetSceneBuildQuality(top, EmbreeNative.RTC_BUILD_QUALITY_LOW());
 
                     MemorySegment templateScene = template.getNativeScene();
                     for (int i = 0; i < this.instanceCount; i++) {
                         MemorySegment inst = EmbreeNative.rtcNewGeometry(DEVICE, EmbreeNative.RTC_GEOMETRY_TYPE_INSTANCE());
                         EmbreeNative.rtcSetGeometryInstancedScene(inst, templateScene);
-                        EmbreeNative.rtcSetGeometryBuildQuality(inst, EmbreeNative.RTC_BUILD_QUALITY_REFIT());
-                        MemorySegment.copy(this.transformsRowMajor[i], 0, xfmBuf, ValueLayout.JAVA_FLOAT, 0L, 16);
-                        EmbreeNative.rtcSetGeometryTransform(inst, 0, EmbreeNative.RTC_FORMAT_FLOAT4X4_ROW_MAJOR(), xfmBuf);
+                        EmbreeNative.rtcSetGeometryBuildQuality(inst, EmbreeNative.RTC_BUILD_QUALITY_LOW());
+                        MemorySegment.copy(this.transformsRowMajor[i], 0, xfmBuf, ValueLayout.JAVA_FLOAT, 0L, 12);
+                        EmbreeNative.rtcSetGeometryTransform(inst, 0, EmbreeNative.RTC_FORMAT_FLOAT3X4_ROW_MAJOR(), xfmBuf);
                         EmbreeNative.rtcCommitGeometry(inst);
                         EmbreeNative.rtcAttachGeometryByID(top, inst, i);
                         geoms[i] = inst;
@@ -2081,9 +2079,9 @@ public final class EmbreeWorldAccelerator {
                 if (closed.get()) return false;
                 System.arraycopy(rowMajor4x4, 0, transformsRowMajor[instanceIdx], 0, 16);
                 if (!topScene.equals(MemorySegment.NULL) && !instanceGeoms[instanceIdx].equals(MemorySegment.NULL)) {
-                    MemorySegment.copy(rowMajor4x4, 0, xfmStaging, ValueLayout.JAVA_FLOAT, 0L, 16);
+                    MemorySegment.copy(rowMajor4x4, 0, xfmStaging, ValueLayout.JAVA_FLOAT, 0L, 12);
                     EmbreeNative.rtcSetGeometryTransform(
-                            instanceGeoms[instanceIdx], 0, EmbreeNative.RTC_FORMAT_FLOAT4X4_ROW_MAJOR(), xfmStaging);
+                            instanceGeoms[instanceIdx], 0, EmbreeNative.RTC_FORMAT_FLOAT3X4_ROW_MAJOR(), xfmStaging);
                     EmbreeNative.rtcCommitGeometry(instanceGeoms[instanceIdx]);
                     EmbreeNative.rtcCommitScene(topScene);
                 }
