@@ -68,7 +68,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         FloatVector abDot = bAToVY.mul(edgeAB.X).sub(bAToVX.mul(edgeAB.Y));
         FloatVector bcDot = bBToVY.mul(edgeBC.X).sub(bBToVX.mul(edgeBC.Y));
         FloatVector caDot = bAToVY.mul(edgeCA.X).sub(bAToVX.mul(edgeCA.Y));
-        IntVector contained = BepuSimd.fromFloatMask(abDot.gt(BepuSimd.ZERO_F).and(bcDot.gt(BepuSimd.ZERO_F)).and(caDot.gt(BepuSimd.ZERO_F)));
+        IntVector contained = BepuSimd.fromFloatMask(abDot.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(bcDot.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)).and(caDot.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)));
 
         Vector3Wide offset = new Vector3Wide(), unproj = new Vector3Wide(), offsetOnB = new Vector3Wide();
         Vector3Wide.Subtract(triCenterB, vertex, offset);
@@ -81,7 +81,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         cand.X = Vector3Wide.Dot(offsetOnB, tangentBX);
         cand.Y = Vector3Wide.Dot(offsetOnB, tangentBY);
         cand.FeatureId = vertexId;
-        IntVector exists = BepuSimd.fromFloatMask(cand.Depth.ge(minimumDepth)).and(allowContacts).and(contained);
+        IntVector exists = BepuSimd.fromFloatMask(cand.Depth.compare(jdk.incubator.vector.VectorOperators.GE, minimumDepth)).and(allowContacts).and(contained);
         return ManifoldCandidateHelper.AddCandidateWithDepth(candidates, candidateCount, cand, exists, pairCount);
     }
 
@@ -96,7 +96,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         FloatVector ix = out.TB.mul(offB.X).add(startB.X);
         FloatVector iy = out.TB.mul(offB.Y).add(startB.Y);
         FloatVector tA = ix.sub(startA.X).mul(offA.X).add(iy.sub(startA.Y).mul(offA.Y)).mul(invLenSqA);
-        out.Intersected = BepuSimd.fromFloatMask(tA.ge(BepuSimd.ZERO_F).and(tA.le(BepuSimd.ONE_F)));
+        out.Intersected = BepuSimd.fromFloatMask(tA.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F).and(tA.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ONE_F)));
         out.DepthA = startADotN.add(offADotN.mul(tA));
     }
 
@@ -150,10 +150,10 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         ManifoldCandidateHelper.ManifoldCandidate cand = new ManifoldCandidateHelper.ManifoldCandidate();
         cand.Depth = depthBEntry.sub(depthAEntry);
         IntVector exists = allowContacts
-                .and(BepuSimd.fromFloatMask(cand.Depth.ge(minDepth)))
+                .and(BepuSimd.fromFloatMask(cand.Depth.compare(jdk.incubator.vector.VectorOperators.GE, minDepth)))
                 .and(BepuSimd.fromIntMask(candidateCount.lt(six)))
-                .and(BepuSimd.fromFloatMask(exit.sub(entry).ge(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-5f))
-                        .and(entry.lt(BepuSimd.ONE_F)).and(entry.gt(BepuSimd.ZERO_F))));
+                .and(BepuSimd.fromFloatMask(exit.sub(entry).compare(jdk.incubator.vector.VectorOperators.GE, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-5f))
+                        .and(entry.lt(BepuSimd.ONE_F)).and(entry.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F))));
         cand.X = entry.mul(dirX).add(offX);
         cand.Y = entry.mul(dirY).add(offY);
         cand.FeatureId = entryId;
@@ -161,9 +161,9 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
 
         cand.Depth = depthBExit.sub(depthAExit);
         exists = allowContacts
-                .and(BepuSimd.fromFloatMask(cand.Depth.ge(minDepth)))
+                .and(BepuSimd.fromFloatMask(cand.Depth.compare(jdk.incubator.vector.VectorOperators.GE, minDepth)))
                 .and(BepuSimd.fromIntMask(candidateCount.lt(six)))
-                .and(BepuSimd.fromFloatMask(exit.ge(entry).and(exit.le(BepuSimd.ONE_F)).and(exit.ge(BepuSimd.ZERO_F))));
+                .and(BepuSimd.fromFloatMask(exit.compare(jdk.incubator.vector.VectorOperators.GE, entry).and(exit.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ONE_F)).and(exit.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F))));
         cand.X = exit.mul(dirX).add(offX);
         cand.Y = exit.mul(dirY).add(offY);
         cand.FeatureId = entryId.add(exitIdOff);
@@ -257,7 +257,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         Vector3Wide localNormal = best.Normal;
         Vector3Wide centerAToB = new Vector3Wide();
         Vector3Wide.Subtract(triCenterB, triCenterA, centerAToB);
-        VectorMask<Float> shouldFlip = Vector3Wide.Dot(localNormal, centerAToB).gt(BepuSimd.ZERO_F);
+        VectorMask<Float> shouldFlip = Vector3Wide.Dot(localNormal, centerAToB).compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         localNormal.X = localNormal.X.blend(localNormal.X.neg(), shouldFlip);
         localNormal.Y = localNormal.Y.blend(localNormal.Y.neg(), shouldFlip);
         localNormal.Z = localNormal.Z.blend(localNormal.Z.neg(), shouldFlip);
@@ -273,9 +273,9 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         IntVector nondegB = Triangle.TriangleWide.ComputeNondegenerateTriangleMask(abB, caB, faceNormalBLen);
         IntVector allowContacts = nondegA.and(nondegB)
                 .and(BundleIndexing.CreateMaskForCountInBundle(pairCount))
-                .and(BepuSimd.fromFloatMask(best.Depth.ge(minDepth)))
+                .and(BepuSimd.fromFloatMask(best.Depth.compare(jdk.incubator.vector.VectorOperators.GE, minDepth)))
                 .and(BepuSimd.fromFloatMask(nDotFaceA.lt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))))
-                .and(BepuSimd.fromFloatMask(nDotFaceB.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))));
+                .and(BepuSimd.fromFloatMask(nDotFaceB.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))));
         if (allowContacts.eq(BepuSimd.ZERO_I).allTrue()) {
             return manifold;
         }
@@ -298,7 +298,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
         Vector2Wide.Subtract(fCB, fBB, flatBCOnB);
         Vector2Wide.Subtract(fAB, fCB, flatCAOnB);
 
-        IntVector useFaceCaseForB = allowContacts.and(BepuSimd.fromFloatMask(nDotFaceB.abs().ge(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.2f))));
+        IntVector useFaceCaseForB = allowContacts.and(BepuSimd.fromFloatMask(nDotFaceB.abs().compare(jdk.incubator.vector.VectorOperators.GE, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.2f))));
         Vector3Wide tanBX = new Vector3Wide(), tanBY = new Vector3Wide();
         Vector3Wide.Scale(abB, BepuSimd.ONE_F.div(abBLenSq.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f)).sqrt()), tanBX);
         Vector3Wide.CrossWithoutOverlap(tanBX, faceNormalB, tanBY);
@@ -361,7 +361,7 @@ public final class TrianglePairTester implements ConvexCollisionTask.IPairTester
 
         IntVector faceFlag = BepuSimd.ZERO_I.blend(
                 IntVector.broadcast(BepuSimd.INT_SPECIES, MeshReduction.FaceCollisionFlag),
-                BepuSimd.toIntMask(BepuSimd.fromFloatMask(nDotFaceB.ge(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, MeshReduction.MinimumDotForFaceCollision)))));
+                BepuSimd.toIntMask(BepuSimd.fromFloatMask(nDotFaceB.compare(jdk.incubator.vector.VectorOperators.GE, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, MeshReduction.MinimumDotForFaceCollision)))));
         manifold.FeatureId0 = manifold.FeatureId0.add(faceFlag);
         return manifold;
     }

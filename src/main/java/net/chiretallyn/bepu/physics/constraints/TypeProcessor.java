@@ -83,7 +83,7 @@ public abstract class TypeProcessor {
         return IntVector.fromArray(BepuSimd.INT_SPECIES, arr, 0);
     }
 
-    public static void IntegratePoseAndVelocity(PoseIntegrator.IPoseIntegratorCallbacks callbacks, IntVector bodyIndices,
+    public static void IntegratePoseAndVelocity(IPoseIntegratorCallbacks callbacks, IntVector bodyIndices,
                                                 BodyInertia.BodyInertiaWide localInertia, float dt, IntVector integrationMask,
                                                 Vector3Wide position, QuaternionWide orientation, BodyVelocityWide velocity,
                                                 int workerIndex, BodyInertia.BodyInertiaWide outWorldInertia) {
@@ -97,15 +97,15 @@ public abstract class TypeProcessor {
         outWorldInertia.InverseMass = localInertia.InverseMass;
         BodyVelocityWide prevVel = velocity.copy();
         QuaternionWide newOri = new QuaternionWide();
-        PoseIntegrator.AngularIntegrationMode mode = callbacks.AngularIntegrationMode();
+        AngularIntegrationMode mode = callbacks.AngularIntegrationMode();
 
-        if (mode == PoseIntegrator.AngularIntegrationMode.ConserveMomentum) {
+        if (mode == AngularIntegrationMode.ConserveMomentum) {
             QuaternionWide prevOri = orientation.copy();
             PoseIntegration.Integrate(orientation, velocity.Angular, dtWide.mul(0.5f), newOri);
             QuaternionWide.ConditionalSelect(integrationMask, newOri, orientation, orientation);
             PoseIntegration.RotateInverseInertia(localInertia.InverseInertiaTensor, orientation, outWorldInertia.InverseInertiaTensor);
             PoseIntegration.IntegrateAngularVelocityConserveMomentum(prevOri, localInertia.InverseInertiaTensor, outWorldInertia.InverseInertiaTensor, velocity.Angular);
-        } else if (mode == PoseIntegrator.AngularIntegrationMode.ConserveMomentumWithGyroscopicTorque) {
+        } else if (mode == AngularIntegrationMode.ConserveMomentumWithGyroscopicTorque) {
             PoseIntegration.Integrate(orientation, velocity.Angular, dtWide.mul(0.5f), newOri);
             QuaternionWide.ConditionalSelect(integrationMask, newOri, orientation, orientation);
             PoseIntegration.RotateInverseInertia(localInertia.InverseInertiaTensor, orientation, outWorldInertia.InverseInertiaTensor);
@@ -121,19 +121,19 @@ public abstract class TypeProcessor {
         Vector3Wide.ConditionalSelect(integrationMask, velocity.Angular, prevVel.Angular, velocity.Angular);
     }
 
-    public static void IntegrateVelocity(PoseIntegrator.IPoseIntegratorCallbacks callbacks, IntVector bodyIndices,
+    public static void IntegrateVelocity(IPoseIntegratorCallbacks callbacks, IntVector bodyIndices,
                                          BodyInertia.BodyInertiaWide localInertia, float dt, IntVector integrationMask,
                                          Vector3Wide position, QuaternionWide orientation, BodyVelocityWide velocity,
                                          int workerIndex, BodyInertia.BodyInertiaWide outWorldInertia) {
         outWorldInertia.InverseMass = localInertia.InverseMass;
         PoseIntegration.RotateInverseInertia(localInertia.InverseInertiaTensor, orientation, outWorldInertia.InverseInertiaTensor);
 
-        PoseIntegrator.AngularIntegrationMode mode = callbacks.AngularIntegrationMode();
-        if (mode == PoseIntegrator.AngularIntegrationMode.ConserveMomentum) {
+        AngularIntegrationMode mode = callbacks.AngularIntegrationMode();
+        if (mode == AngularIntegrationMode.ConserveMomentum) {
             QuaternionWide prevOri = new QuaternionWide();
             PoseIntegration.Integrate(orientation, velocity.Angular, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, dt * -0.5f), prevOri);
             PoseIntegration.IntegrateAngularVelocityConserveMomentum(prevOri, localInertia.InverseInertiaTensor, outWorldInertia.InverseInertiaTensor, velocity.Angular);
-        } else if (mode == PoseIntegrator.AngularIntegrationMode.ConserveMomentumWithGyroscopicTorque) {
+        } else if (mode == AngularIntegrationMode.ConserveMomentumWithGyroscopicTorque) {
             PoseIntegration.IntegrateAngularVelocityConserveMomentumWithGyroscopicTorque(orientation, localInertia.InverseInertiaTensor, velocity.Angular, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, dt));
         }
 
@@ -143,7 +143,7 @@ public abstract class TypeProcessor {
         Vector3Wide.ConditionalSelect(integrationMask, velocity.Angular, prevVel.Angular, velocity.Angular);
     }
 
-    public static void GatherAndIntegrate(Bodies bodies, PoseIntegrator.IPoseIntegratorCallbacks callbacks,
+    public static void GatherAndIntegrate(Bodies bodies, IPoseIntegratorCallbacks callbacks,
                                           IndexSet[] integrationFlags, IBatchIntegrationMode batchMode,
                                           IBodyAccessFilter accessFilter, boolean allowPoseIntegration,
                                           int bodyIndexInConstraint, float dt, int workerIndex, int bundleIndex,
@@ -636,7 +636,7 @@ public abstract class TypeProcessor {
     }
 
     public abstract void WarmStart(TypeBatch typeBatch, IndexSet[] integrationFlags, Bodies bodies,
-                                   PoseIntegrator.IPoseIntegratorCallbacks poseIntegratorCallbacks,
+                                   IPoseIntegratorCallbacks poseIntegratorCallbacks,
                                    IBatchIntegrationMode integrationMode, boolean allowPoseIntegration,
                                    float dt, float inverseDt, int startBundle, int exclusiveEndBundle, int workerIndex);
 

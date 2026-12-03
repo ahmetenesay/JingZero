@@ -54,6 +54,13 @@ public final class Buffer<T> {
     }
 
     /**
+     * Creates an unallocated empty buffer for the given codec.
+     */
+    public static <T> Buffer<T> empty(UnmanagedCodec<T> codec) {
+        return new Buffer<>(codec);
+    }
+
+    /**
      * Creates a new buffer.
      *
      * @param memory Memory to back the buffer.
@@ -167,6 +174,20 @@ public final class Buffer<T> {
     public void Set(int index, T value) {
         assert index >= 0 && index < length : "Index out of range: " + index + " (len=" + length + ")";
         Codec.write(Memory, (long) index * Codec.byteSize(), value);
+    }
+
+    /**
+     * Lowercase convenience alias for {@link #Get(int)}.
+     */
+    public T get(int index) {
+        return Get(index);
+    }
+
+    /**
+     * Lowercase convenience alias for {@link #Set(int, Object)}.
+     */
+    public void set(int index, T value) {
+        Set(index, value);
     }
 
     // === Zero-boxing primitive fast-path accessors ===

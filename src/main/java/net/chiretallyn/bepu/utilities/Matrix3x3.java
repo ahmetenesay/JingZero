@@ -237,6 +237,12 @@ public final class Matrix3x3 {
         return r;
     }
 
+    public static Vector3 Transform(Vector3 v, Matrix3x3 m) {
+        Vector3 r = new Vector3();
+        Transform(v, m, r);
+        return r;
+    }
+
     public void copyFrom(Matrix3x3 other) {
         X.copyFrom(other.X);
         Y.copyFrom(other.Y);

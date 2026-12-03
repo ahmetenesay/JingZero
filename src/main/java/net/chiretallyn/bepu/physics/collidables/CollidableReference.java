@@ -22,10 +22,13 @@ import java.lang.foreign.ValueLayout;
 
 /**
  * Uses a bitpacked 32-bit representation to refer to a body or static collidable.
- *
- * @param Packed Bitpacked representation of the collidable reference.
  */
-public record CollidableReference(int Packed) {
+public final class CollidableReference {
+
+    /**
+     * Bitpacked representation of the collidable reference.
+     */
+    public int Packed;
 
     public static final int BYTE_SIZE = 4;
     public static final UnmanagedCodec<CollidableReference> CODEC = new UnmanagedCodec<>() {
@@ -55,6 +58,23 @@ public record CollidableReference(int Packed) {
             return item.Packed;
         }
     };
+
+    public CollidableReference() {
+        this.Packed = 0;
+    }
+
+    public CollidableReference(int packed) {
+        this.Packed = packed;
+    }
+
+    public int Packed() {
+        return Packed;
+    }
+
+    @Override
+    public int hashCode() {
+        return Packed;
+    }
 
     public CollidableReference(CollidableMobility mobility, int handle) {
         assert handle >= 0 && handle < (1 << 30);

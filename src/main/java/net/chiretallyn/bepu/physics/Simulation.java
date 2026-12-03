@@ -59,7 +59,7 @@ public class Simulation implements AutoCloseable {
     /**
      * Integrator used to update velocities and poses within the simulation.
      */
-    public PoseIntegrator.IPoseIntegrator PoseIntegrator;
+    public IPoseIntegrator PoseIntegrator;
     /**
      * Broad phase used by the simulation. Supports Intel Embree 4 accelerated ray and volume queries.
      */
@@ -95,7 +95,7 @@ public class Simulation implements AutoCloseable {
     /**
      * Constructs a simulation supporting dynamic movement and constraints with default allocation sizes and {@link DefaultTimestepper}.
      */
-    public static <TNarrowPhaseCallbacks extends INarrowPhaseCallbacks, TPoseIntegratorCallbacks extends PoseIntegrator.IPoseIntegratorCallbacks>
+    public static <TNarrowPhaseCallbacks extends INarrowPhaseCallbacks, TPoseIntegratorCallbacks extends IPoseIntegratorCallbacks>
     Simulation Create(BufferPool bufferPool, TNarrowPhaseCallbacks narrowPhaseCallbacks,
                       TPoseIntegratorCallbacks poseIntegratorCallbacks, SolveDescription solveDescription) {
         return Create(bufferPool, narrowPhaseCallbacks, poseIntegratorCallbacks, solveDescription, null, null, null);
@@ -113,7 +113,7 @@ public class Simulation implements AutoCloseable {
      * @param shapes                  Optional existing {@link Shapes} collection; if null, a new one is created.
      * @return New {@link Simulation}.
      */
-    public static <TNarrowPhaseCallbacks extends INarrowPhaseCallbacks, TPoseIntegratorCallbacks extends PoseIntegrator.IPoseIntegratorCallbacks>
+    public static <TNarrowPhaseCallbacks extends INarrowPhaseCallbacks, TPoseIntegratorCallbacks extends IPoseIntegratorCallbacks>
     Simulation Create(BufferPool bufferPool, TNarrowPhaseCallbacks narrowPhaseCallbacks,
                       TPoseIntegratorCallbacks poseIntegratorCallbacks, SolveDescription solveDescription,
                       ITimestepper timestepper, SimulationAllocationSizes initialAllocationSizes, Shapes shapes) {

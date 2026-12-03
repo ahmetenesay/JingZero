@@ -84,10 +84,10 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         FloatVector abA = Vector3Wide.Dot(abOut, a);
         ababAbAOut[0] = abab;
         ababAbAOut[1] = abA;
-        VectorMask<Float> nondeg = abab.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
+        VectorMask<Float> nondeg = abab.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
         FloatVector abT = BepuSimd.ZERO_F.blend(abA.neg().div(abab.blend(BepuSimd.ONE_F, nondeg.not())), nondeg);
         IntVector aContrib = BepuSimd.ZERO_I.blend(aFeat, BepuSimd.toIntMask(BepuSimd.fromFloatMask(abT.lt(BepuSimd.ONE_F))));
-        IntVector bContrib = BepuSimd.ZERO_I.blend(bFeat, BepuSimd.toIntMask(BepuSimd.fromFloatMask(abT.gt(BepuSimd.ZERO_F))));
+        IntVector bContrib = BepuSimd.ZERO_I.blend(bFeat, BepuSimd.toIntMask(BepuSimd.fromFloatMask(abT.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F))));
         IntVector featCand = aContrib.or(bContrib);
 
         abT = abT.min(BepuSimd.ONE_F).max(BepuSimd.ZERO_F);
@@ -108,7 +108,7 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         Vector3Wide n = new Vector3Wide();
         Vector3Wide.CrossWithoutOverlap(ab, ac, n);
         FloatVector nLenSq = Vector3Wide.LengthSquared(n);
-        VectorMask<Float> nondeg = nLenSq.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f));
+        VectorMask<Float> nondeg = nLenSq.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f));
         FloatVector invNLenSq = BepuSimd.ONE_F.div(nLenSq.blend(BepuSimd.ONE_F, nondeg.not()));
         FloatVector t = Vector3Wide.Dot(a, n).mul(invNLenSq);
         Vector3Wide closestCand = new Vector3Wide();
@@ -119,9 +119,9 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         FloatVector bWeight = abac.mul(acA).sub(acac.mul(abA)).mul(invNLenSq);
         FloatVector aWeight = BepuSimd.ONE_F.sub(bWeight).sub(cWeight);
         IntVector inTri = BepuSimd.fromFloatMask(nondeg
-                .and(aWeight.ge(BepuSimd.ZERO_F))
-                .and(bWeight.ge(BepuSimd.ZERO_F))
-                .and(cWeight.ge(BepuSimd.ZERO_F)));
+                .and(aWeight.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F))
+                .and(bWeight.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F))
+                .and(cWeight.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)));
 
         Vector3Wide closestACand = new Vector3Wide(
                 aOnA.X.mul(aWeight).add(bOnA.X.mul(bWeight)).add(cOnA.X.mul(cWeight)),
@@ -160,7 +160,7 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         state.Closest.copyFrom(simplex.V[0]);
         state.ClosestA.copyFrom(simplex.VOnA[0]);
 
-        activeMask = activeMask.and(BepuSimd.fromIntMask(simplex.Count.ge(IntVector.broadcast(BepuSimd.INT_SPECIES, 2))));
+        activeMask = activeMask.and(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GE, IntVector.broadcast(BepuSimd.INT_SPECIES, 2))));
         if (activeMask.eq(BepuSimd.ZERO_I).allTrue()) return;
 
         IntVector f1 = IntVector.broadcast(BepuSimd.INT_SPECIES, 1);
@@ -172,7 +172,7 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         FloatVector[] abInfo = new FloatVector[2];
         testEdge(simplex.V[0], simplex.V[1], simplex.VOnA[0], simplex.VOnA[1], ab, abInfo, f1, f2, activeMask, state);
 
-        IntVector nextActive = activeMask.and(BepuSimd.fromIntMask(simplex.Count.ge(IntVector.broadcast(BepuSimd.INT_SPECIES, 3))));
+        IntVector nextActive = activeMask.and(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GE, IntVector.broadcast(BepuSimd.INT_SPECIES, 3))));
         if (nextActive.eq(BepuSimd.ZERO_I).allTrue()) {
             tryRemove(simplex, 1, state.FeatureId, activeMask);
             tryRemove(simplex, 0, state.FeatureId, activeMask);
@@ -188,7 +188,7 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         testTriangle(simplex.V[0], simplex.V[1], simplex.V[2], simplex.VOnA[0], simplex.VOnA[1], simplex.VOnA[2],
                 abInfo[1], acInfo[1], ab, ac, abInfo[0], acInfo[0], IntVector.broadcast(BepuSimd.INT_SPECIES, 1 | 2 | 4), activeMask, state);
 
-        nextActive = activeMask.and(BepuSimd.fromIntMask(simplex.Count.ge(IntVector.broadcast(BepuSimd.INT_SPECIES, 4))));
+        nextActive = activeMask.and(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GE, IntVector.broadcast(BepuSimd.INT_SPECIES, 4))));
         if (nextActive.eq(BepuSimd.ZERO_I).allTrue()) {
             tryRemove(simplex, 2, state.FeatureId, activeMask);
             tryRemove(simplex, 1, state.FeatureId, activeMask);
@@ -216,11 +216,11 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
         Vector3Wide.CrossWithoutOverlap(cd, ac, nacd);
         Vector3Wide.CrossWithoutOverlap(bd, cd, nbdc);
 
-        IntVector flipReq = BepuSimd.fromFloatMask(Vector3Wide.Dot(ad, nabc).ge(BepuSimd.ZERO_F));
-        IntVector abcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabc, simplex.V[0]).ge(BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector abdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabd, simplex.V[0]).ge(BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector acdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nacd, simplex.V[0]).ge(BepuSimd.ZERO_F)).xor(flipReq);
-        IntVector bdcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nbdc, simplex.V[1]).ge(BepuSimd.ZERO_F)).xor(flipReq);
+        IntVector flipReq = BepuSimd.fromFloatMask(Vector3Wide.Dot(ad, nabc).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F));
+        IntVector abcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabc, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
+        IntVector abdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nabd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
+        IntVector acdIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nacd, simplex.V[0]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
+        IntVector bdcIn = BepuSimd.fromFloatMask(Vector3Wide.Dot(nbdc, simplex.V[1]).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)).xor(flipReq);
         IntVector useTet = abcIn.and(abdIn).and(acdIn).and(bdcIn).and(activeMask);
         select(useTet, state, BepuSimd.ZERO_F, new Vector3Wide(), new Vector3Wide(), IntVector.broadcast(BepuSimd.INT_SPECIES, 1 | 2 | 4 | 8));
 
@@ -276,12 +276,12 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
 
         for (int iter = 0; iter < 64; ++iter) {
             findClosestPoint(terminatedMask, simplex, closestState);
-            IntVector containsOrigin = BepuSimd.fromFloatMask(closestState.DistSq.le(containmentEpsSq));
+            IntVector containsOrigin = BepuSimd.fromFloatMask(closestState.DistSq.compare(jdk.incubator.vector.VectorOperators.LE, containmentEpsSq));
             intersected = intersected.or(containsOrigin.and(terminatedMask.not()));
             terminatedMask = terminatedMask.or(containsOrigin);
             if (terminatedMask.eq(BepuSimd.ALL_ONES_I).allTrue()) break;
 
-            IntVector noProgress = BepuSimd.fromFloatMask(closestState.DistSq.ge(distanceSquared));
+            IntVector noProgress = BepuSimd.fromFloatMask(closestState.DistSq.compare(jdk.incubator.vector.VectorOperators.GE, distanceSquared));
             distanceSquared = distanceSquared.min(closestState.DistSq);
             IntVector aboutToTerm = noProgress.and(terminatedMask.not());
             VectorMask<Float> termF = BepuSimd.toFloatMask(aboutToTerm);
@@ -303,11 +303,11 @@ public final class GJKDistanceTester<TShapeA extends IConvexShape, TShapeWideA e
             FloatVector bSq = Vector3Wide.LengthSquared(simplex.V[1]);
             FloatVector cSq = Vector3Wide.LengthSquared(simplex.V[2]);
             FloatVector dSq = Vector3Wide.LengthSquared(simplex.V[3]);
-            FloatVector maxSq = aSq.blend(bSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.gt(oneI))).and(bSq.gt(aSq)));
-            maxSq = maxSq.blend(cSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.gt(twoI))).and(cSq.gt(maxSq)));
-            maxSq = maxSq.blend(dSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.gt(threeI))).and(dSq.gt(maxSq)));
+            FloatVector maxSq = aSq.blend(bSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GT, oneI))).and(bSq.compare(jdk.incubator.vector.VectorOperators.GT, aSq)));
+            maxSq = maxSq.blend(cSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GT, twoI))).and(cSq.compare(jdk.incubator.vector.VectorOperators.GT, maxSq)));
+            maxSq = maxSq.blend(dSq, BepuSimd.toFloatMask(BepuSimd.fromIntMask(simplex.Count.compare(jdk.incubator.vector.VectorOperators.GT, threeI))).and(dSq.compare(jdk.incubator.vector.VectorOperators.GT, maxSq)));
 
-            noProgress = BepuSimd.fromFloatMask(progress.le(maxSq.mul(epsilon)));
+            noProgress = BepuSimd.fromFloatMask(progress.compare(jdk.incubator.vector.VectorOperators.LE, maxSq.mul(epsilon)));
             aboutToTerm = noProgress.and(terminatedMask.not());
             termF = BepuSimd.toFloatMask(aboutToTerm);
             out.ClosestA.X = out.ClosestA.X.blend(closestState.ClosestA.X, termF);

@@ -119,7 +119,7 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
         cand.Y = Vector3Wide.Dot(vertexOffset, faceTangentBY);
         cand.FeatureId = featureId;
 
-        IntVector contained = BepuSimd.fromFloatMask(cand.X.abs().le(halfSpanBX).and(cand.Y.abs().le(halfSpanBY)));
+        IntVector contained = BepuSimd.fromFloatMask(cand.X.abs().compare(jdk.incubator.vector.VectorOperators.LE, halfSpanBX).and(cand.Y.abs().compare(jdk.incubator.vector.VectorOperators.LE, halfSpanBY)));
         IntVector belowCap = BepuSimd.fromIntMask(candidateCount.lt(IntVector.broadcast(BepuSimd.INT_SPECIES, 8)));
         return ManifoldCandidateHelper.AddCandidate(candidates, candidateCount, cand, allowContacts.and(contained).and(belowCap), pairCount);
     }
@@ -134,11 +134,11 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
         FloatVector d10 = Vector3Wide.Dot(b1ToA00, boxEdgePlaneNormal);
         FloatVector d11 = Vector3Wide.Dot(b1ToA11, boxEdgePlaneNormal);
         FloatVector vel = Vector3Wide.Dot(boxEdgePlaneNormal, edgeDirection);
-        VectorMask<Float> dontUseFallback = vel.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
+        VectorMask<Float> dontUseFallback = vel.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f));
         FloatVector invVel = BepuSimd.ONE_F.div(vel.blend(BepuSimd.ONE_F, dontUseFallback.not()));
 
-        VectorMask<Float> inside0 = d00.mul(d01).le(BepuSimd.ZERO_F);
-        VectorMask<Float> inside1 = d10.mul(d11).le(BepuSimd.ZERO_F);
+        VectorMask<Float> inside0 = d00.mul(d01).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F);
+        VectorMask<Float> inside1 = d10.mul(d11).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F);
         FloatVector t00 = d00.mul(invVel), t01 = d01.mul(invVel);
         FloatVector t10 = d10.mul(invVel), t11 = d11.mul(invVel);
         FloatVector largeNeg = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Float.MAX_VALUE);
@@ -174,9 +174,9 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
             FloatVector halfSpanB, FloatVector epsilon,
             ManifoldCandidateHelper.ManifoldCandidate[] candidates, IntVector candidateCount,
             IntVector allowContacts, int pairCount) {
-        IntVector minExists = allowContacts.and(BepuSimd.fromFloatMask(max.sub(min).gt(epsilon).and(min.abs().lt(halfSpanB))));
+        IntVector minExists = allowContacts.and(BepuSimd.fromFloatMask(max.sub(min).compare(jdk.incubator.vector.VectorOperators.GT, epsilon).and(min.abs().lt(halfSpanB))));
         candidateCount = ManifoldCandidateHelper.AddCandidate(candidates, candidateCount, minCand, minExists, pairCount);
-        IntVector maxExists = allowContacts.and(BepuSimd.fromFloatMask(max.ge(min).and(max.abs().le(halfSpanB))));
+        IntVector maxExists = allowContacts.and(BepuSimd.fromFloatMask(max.compare(jdk.incubator.vector.VectorOperators.GE, min).and(max.abs().compare(jdk.incubator.vector.VectorOperators.LE, halfSpanB))));
         return ManifoldCandidateHelper.AddCandidate(candidates, candidateCount, maxCand, maxExists, pairCount);
     }
 
@@ -240,13 +240,13 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
 
         IntVector activeLanes = BundleIndexing.CreateMaskForCountInBundle(pairCount);
         FloatVector minimumDepth = speculativeMargin.neg();
-        IntVector allowContacts = activeLanes.and(BepuSimd.fromFloatMask(best.Depth.ge(minimumDepth)));
+        IntVector allowContacts = activeLanes.and(BepuSimd.fromFloatMask(best.Depth.compare(jdk.incubator.vector.VectorOperators.GE, minimumDepth)));
         if (allowContacts.eq(BepuSimd.ZERO_I).allTrue()) {
             return manifold;
         }
 
         FloatVector normalDotOffsetB = Vector3Wide.Dot(best.Normal, localOffsetB);
-        VectorMask<Float> shouldNegateNormal = normalDotOffsetB.gt(BepuSimd.ZERO_F);
+        VectorMask<Float> shouldNegateNormal = normalDotOffsetB.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         best.Normal.X = best.Normal.X.blend(best.Normal.X.neg(), shouldNegateNormal);
         best.Normal.Y = best.Normal.Y.blend(best.Normal.Y.neg(), shouldNegateNormal);
         best.Normal.Z = best.Normal.Z.blend(best.Normal.Z.neg(), shouldNegateNormal);
@@ -314,7 +314,7 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
         IntVector axisIdBZ = localZId.blend(localYId, useBYI).blend(localXId, useBXI);
 
         FloatVector calDotA = Vector3Wide.Dot(normalA, manifold.Normal);
-        VectorMask<Float> negA = calDotA.gt(BepuSimd.ZERO_F);
+        VectorMask<Float> negA = calDotA.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         normalA.X = normalA.X.blend(normalA.X.neg(), negA);
         normalA.Y = normalA.Y.blend(normalA.Y.neg(), negA);
         normalA.Z = normalA.Z.blend(normalA.Z.neg(), negA);
@@ -416,7 +416,7 @@ public final class BoxPairTester implements ConvexCollisionTask.IPairTester<Box.
         Vector3Wide.Add(vA0, edgeOffAY, vA01);
         Vector3Wide.Subtract(vA1, edgeOffAY, vA10);
         FloatVector normalDot = Vector3Wide.Dot(normalB, manifold.Normal);
-        VectorMask<Float> validNDot = normalDot.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-10f));
+        VectorMask<Float> validNDot = normalDot.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-10f));
         FloatVector invContactDotFaceB = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Float.MAX_VALUE)
                 .blend(BepuSimd.ONE_F.div(normalDot.blend(BepuSimd.ONE_F, validNDot.not())), validNDot);
 

@@ -167,6 +167,44 @@ public class BufferPool implements IUnmanagedMemoryPool {
     }
 
     /**
+     * Takes a typed buffer of at least {@code count} elements using codec-first parameter order.
+     */
+    public <T> Buffer<T> TakeAtLeast(UnmanagedCodec<T> codec, int count) {
+        return TakeAtLeast(count, codec);
+    }
+
+    /**
+     * Takes a typed buffer of exact {@code count} elements using codec-first parameter order.
+     */
+    public <T> Buffer<T> Take(UnmanagedCodec<T> codec, int count) {
+        return Take(count, codec);
+    }
+
+    public <T> Buffer<T> take(int count, UnmanagedCodec<T> codec) {
+        return Take(count, codec);
+    }
+
+    public <T> Buffer<T> takeAtLeast(int count, UnmanagedCodec<T> codec) {
+        return TakeAtLeast(count, codec);
+    }
+
+    public <T> void returnBuffer(Buffer<T> buffer) {
+        Return(buffer);
+    }
+
+    public <T> void resize(Buffer<T> buffer, int targetSize, int copyCount) {
+        Resize(buffer, targetSize, copyCount);
+    }
+
+    public <T> void resizeToAtLeast(Buffer<T> buffer, int targetSize, int copyCount) {
+        ResizeToAtLeast(buffer, targetSize, copyCount);
+    }
+
+    public <T> int GetCapacityForCount(UnmanagedCodec<T> codec, int count) {
+        return GetCapacityForCountStatic(count, codec);
+    }
+
+    /**
      * Takes a buffer large enough to contain a number of bytes given by a power, where the number of bytes is {@code 2^power}.
      *
      * @param power Number of bytes that should fit within the buffer as an exponent, where the number of bytes is {@code 2^power}.
@@ -238,6 +276,43 @@ public class BufferPool implements IUnmanagedMemoryPool {
     public <T> void Resize(Buffer<T> buffer, int targetSize, int copyCount) {
         ResizeToAtLeast(buffer, targetSize, copyCount);
         buffer.length = targetSize;
+    }
+
+    /**
+     * Resizes {@code buffer} (allocating if null or unallocated) to hold at least {@code targetSize} elements and returns it.
+     */
+    public <T> Buffer<T> ResizeToAtLeast(UnmanagedCodec<T> codec, Buffer<T> buffer, int targetSize, int copyCount) {
+        if (buffer == null) {
+            return TakeAtLeast(targetSize, codec);
+        }
+        if (buffer.Codec == null) {
+            buffer.Codec = codec;
+        }
+        ResizeToAtLeast(buffer, targetSize, copyCount);
+        return buffer;
+    }
+
+    /**
+     * Resizes {@code buffer} (allocating if null or unallocated) to hold at least {@code targetSize} elements and returns it.
+     */
+    public <T> Buffer<T> ResizeToAtLeast(Buffer<T> buffer, UnmanagedCodec<T> codec, int targetSize, int copyCount) {
+        return ResizeToAtLeast(codec, buffer, targetSize, copyCount);
+    }
+
+    /**
+     * Resizes {@code buffer} (allocating if null or unallocated) to exact {@code targetSize} elements and returns it.
+     */
+    public <T> Buffer<T> Resize(UnmanagedCodec<T> codec, Buffer<T> buffer, int targetSize, int copyCount) {
+        Buffer<T> res = ResizeToAtLeast(codec, buffer, targetSize, copyCount);
+        res.length = targetSize;
+        return res;
+    }
+
+    /**
+     * Resizes {@code buffer} (allocating if null or unallocated) to exact {@code targetSize} elements and returns it.
+     */
+    public <T> Buffer<T> Resize(Buffer<T> buffer, UnmanagedCodec<T> codec, int targetSize, int copyCount) {
+        return Resize(codec, buffer, targetSize, copyCount);
     }
 
     /**

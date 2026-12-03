@@ -797,7 +797,7 @@ public abstract class Solver implements AutoCloseable {
      *
      * @param <TIntegrationCallbacks> Type of integration callbacks being used during the substepped solve.
      */
-    public static class SubstepSolver<TIntegrationCallbacks extends PoseIntegrator.IPoseIntegratorCallbacks> extends Solver {
+    public static class SubstepSolver<TIntegrationCallbacks extends IPoseIntegratorCallbacks> extends Solver {
 
         public final PoseIntegrator<TIntegrationCallbacks> PoseIntegrator;
 

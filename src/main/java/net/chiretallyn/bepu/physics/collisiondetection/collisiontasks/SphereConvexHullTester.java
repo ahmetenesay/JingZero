@@ -68,7 +68,7 @@ public final class SphereConvexHullTester implements ConvexCollisionTask.IPairTe
         Vector3Wide.Add(hullToContact, offsetB, manifold.OffsetA);
         manifold.FeatureId = BepuSimd.ZERO_I;
         manifold.Depth = res.Depth;
-        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.ge(speculativeMargin.neg()));
+        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GE, speculativeMargin.neg()));
         return manifold;
     }
 }

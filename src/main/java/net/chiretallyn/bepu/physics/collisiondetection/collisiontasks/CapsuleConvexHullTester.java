@@ -180,9 +180,9 @@ public final class CapsuleConvexHullTester implements ConvexCollisionTask.IPairT
         manifold.Depth1 = a.Radius.add(unexpandedDepth1);
         manifold.FeatureId0 = BepuSimd.ZERO_I;
         manifold.FeatureId1 = IntVector.broadcast(BepuSimd.INT_SPECIES, 1);
-        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.ge(depthThreshold)).and(inactiveLanes.not());
+        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.compare(jdk.incubator.vector.VectorOperators.GE, depthThreshold)).and(inactiveLanes.not());
         manifold.Contact1Exists = BepuSimd.fromFloatMask(
-                        tExit.sub(tEntry).gt(a.HalfLength.mul(1e-3f)).and(manifold.Depth1.ge(depthThreshold)))
+                        tExit.sub(tEntry).compare(jdk.incubator.vector.VectorOperators.GT, a.HalfLength.mul(1e-3f)).and(manifold.Depth1.compare(jdk.incubator.vector.VectorOperators.GE, depthThreshold)))
                 .and(inactiveLanes.not());
 
         Matrix3x3Wide.TransformWithoutOverlap(localOffset0, hullOrientation, manifold.OffsetA0);

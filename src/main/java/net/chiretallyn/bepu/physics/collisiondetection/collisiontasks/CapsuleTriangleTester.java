@@ -112,7 +112,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
         Vector3Wide.Subtract(capsuleCenter, edgeStart, edgeToCapsule);
         FloatVector distance = Vector3Wide.Dot(edgeToCapsule, edgePlaneNormal);
         FloatVector velocity = Vector3Wide.Dot(capsuleAxis, edgePlaneNormal);
-        VectorMask<Float> velPos = velocity.gt(BepuSimd.ZERO_F);
+        VectorMask<Float> velPos = velocity.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         FloatVector t = distance.blend(distance.neg(), velPos)
                 .div(velocity.abs().max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f)));
         FloatVector negMax = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Float.MAX_VALUE);
@@ -211,11 +211,11 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
                 faceNormal.Z.blend(best.Normal.Z, useEdgeF));
         FloatVector localNormalDotFaceNormal = Vector3Wide.Dot(localNormal, faceNormal);
         IntVector collidingWithSolidSide = BepuSimd.fromFloatMask(
-                localNormalDotFaceNormal.ge(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold)));
+                localNormalDotFaceNormal.compare(jdk.incubator.vector.VectorOperators.GE, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold)));
         IntVector activeLanes = BundleIndexing.CreateMaskForCountInBundle(pairCount);
         IntVector nondegenerateMask = Triangle.TriangleWide.ComputeNondegenerateTriangleMask(ab, ac, faceNormalLength);
         FloatVector negativeMargin = speculativeMargin.neg();
-        IntVector allowContacts = BepuSimd.fromFloatMask(depth.add(a.Radius).ge(negativeMargin))
+        IntVector allowContacts = BepuSimd.fromFloatMask(depth.add(a.Radius).compare(jdk.incubator.vector.VectorOperators.GE, negativeMargin))
                 .and(activeLanes).and(collidingWithSolidSide).and(nondegenerateMask);
         if (allowContacts.eq(BepuSimd.ZERO_I).allTrue()) {
             manifold.Contact0Exists = BepuSimd.ZERO_I;
@@ -252,13 +252,13 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
             Vector3Wide.Add(b0, edgeStart, b0);
             Vector3Wide.Scale(best.EdgeDirection, bMax, b1);
             Vector3Wide.Add(b1, edgeStart, b1);
-            IntVector edgeCount = oneI.blend(twoI, BepuSimd.toIntMask(BepuSimd.fromFloatMask(bMax.gt(bMin))));
+            IntVector edgeCount = oneI.blend(twoI, BepuSimd.toIntMask(BepuSimd.fromFloatMask(bMax.compare(jdk.incubator.vector.VectorOperators.GT, bMin))));
             contactCount = BepuSimd.ZERO_I.blend(edgeCount, BepuSimd.toIntMask(useEdge));
         } else {
             contactCount = BepuSimd.ZERO_I;
         }
 
-        IntVector needsFaceCheck = BepuSimd.fromIntMask(contactCount.le(oneI)).and(allowContacts);
+        IntVector needsFaceCheck = BepuSimd.fromIntMask(contactCount.compare(jdk.incubator.vector.VectorOperators.LE, oneI)).and(allowContacts);
         if (needsFaceCheck.lt(BepuSimd.ZERO_I).anyTrue()) {
             FloatVector[] abEE = new FloatVector[2];
             FloatVector[] bcEE = new FloatVector[2];
@@ -274,7 +274,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
             FloatVector negHalf = a.HalfLength.neg();
             FloatVector overlapMin = triMin.max(negHalf);
             FloatVector overlapMax = triMax.min(a.HalfLength);
-            VectorMask<Float> intervalValidForSecond = overlapMax.ge(overlapMin);
+            VectorMask<Float> intervalValidForSecond = overlapMax.compare(jdk.incubator.vector.VectorOperators.GE, overlapMin);
             overlapMin = overlapMin.min(a.HalfLength);
             overlapMax = overlapMax.max(negHalf);
 
@@ -293,7 +293,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
             Vector3Wide.Subtract(clippedOnA1, toRemoveA1, faceCand1);
 
             IntVector useFaceContacts = BepuSimd.fromIntMask(contactCount.eq(BepuSimd.ZERO_I))
-                    .and(BepuSimd.fromFloatMask(capsuleOffsetAlongNormal.ge(BepuSimd.ZERO_F)));
+                    .and(BepuSimd.fromFloatMask(capsuleOffsetAlongNormal.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)));
             VectorMask<Float> useFaceF = BepuSimd.toFloatMask(useFaceContacts);
             b0.X = b0.X.blend(faceCand0.X, useFaceF);
             b0.Y = b0.Y.blend(faceCand0.Y, useFaceF);
@@ -303,7 +303,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
             b1.Z = b1.Z.blend(faceCand1.Z, useFaceF);
             contactCount = contactCount.blend(twoI, BepuSimd.toIntMask(useFaceContacts));
 
-            VectorMask<Float> useFace1ForSecond = overlapMax.sub(best.Ta).abs().gt(overlapMin.sub(best.Ta).abs());
+            VectorMask<Float> useFace1ForSecond = overlapMax.sub(best.Ta).abs().compare(jdk.incubator.vector.VectorOperators.GT, overlapMin.sub(best.Ta).abs());
             Vector3Wide secondCand = new Vector3Wide(
                     faceCand0.X.blend(faceCand1.X, useFace1ForSecond),
                     faceCand0.Y.blend(faceCand1.Y, useFace1ForSecond),
@@ -311,7 +311,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
             FloatVector secondDist = distAlongNormalA0.blend(distAlongNormalA1, useFace1ForSecond);
             IntVector useCandSecond = BepuSimd.fromFloatMask(intervalValidForSecond)
                     .and(BepuSimd.fromIntMask(contactCount.eq(oneI)))
-                    .and(BepuSimd.fromFloatMask(secondDist.gt(BepuSimd.ZERO_F)));
+                    .and(BepuSimd.fromFloatMask(secondDist.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)));
             VectorMask<Float> useCandSecondF = BepuSimd.toFloatMask(useCandSecond);
             b1.X = b1.X.blend(secondCand.X, useCandSecondF);
             b1.Y = b1.Y.blend(secondCand.Y, useCandSecondF);
@@ -337,11 +337,11 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
 
         contactCount = BepuSimd.ZERO_I.blend(contactCount, BepuSimd.toIntMask(collidingWithSolidSide));
         manifold.Contact0Exists = allowContacts
-                .and(BepuSimd.fromIntMask(contactCount.gt(BepuSimd.ZERO_I)))
-                .and(BepuSimd.fromFloatMask(manifold.Depth0.gt(negativeMargin)));
+                .and(BepuSimd.fromIntMask(contactCount.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_I)))
+                .and(BepuSimd.fromFloatMask(manifold.Depth0.compare(jdk.incubator.vector.VectorOperators.GT, negativeMargin)));
         manifold.Contact1Exists = allowContacts
                 .and(BepuSimd.fromIntMask(contactCount.eq(twoI)).and(BepuSimd.fromFloatMask(collapse.not())))
-                .and(BepuSimd.fromFloatMask(manifold.Depth1.gt(negativeMargin)));
+                .and(BepuSimd.fromFloatMask(manifold.Depth1.compare(jdk.incubator.vector.VectorOperators.GT, negativeMargin)));
 
         Vector3Wide localOffsetA0 = new Vector3Wide(), localOffsetA1 = new Vector3Wide();
         Vector3Wide.Subtract(b0, localOffsetA, localOffsetA0);
@@ -355,7 +355,7 @@ public final class CapsuleTriangleTester implements ConvexCollisionTask.IPairTes
         IntVector faceFlag = BepuSimd.ZERO_I.blend(
                 IntVector.broadcast(BepuSimd.INT_SPECIES, MeshReduction.FaceCollisionFlag),
                 BepuSimd.toIntMask(BepuSimd.fromFloatMask(
-                        localNormalDotFaceNormal.ge(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, MeshReduction.MinimumDotForFaceCollision)))));
+                        localNormalDotFaceNormal.compare(jdk.incubator.vector.VectorOperators.GE, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, MeshReduction.MinimumDotForFaceCollision)))));
         manifold.FeatureId0 = manifold.FeatureId0.add(faceFlag);
 
         Matrix3x3Wide.TransformWithoutOverlap(localOffsetA0, rB, manifold.OffsetA0);

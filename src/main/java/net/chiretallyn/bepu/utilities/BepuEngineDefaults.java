@@ -39,6 +39,11 @@ public final class BepuEngineDefaults {
     public static volatile boolean USE_TBB_DISPATCHER = true;
 
     /**
+     * Alias for {@link #USE_TBB_DISPATCHER}.
+     */
+    public static volatile boolean USE_TBB_DEFAULT_DISPATCHER = true;
+
+    /**
      * Enables Intel oneMKL batch acceleration for integration, mass tensors, and symmetric solves.
      */
     public static volatile boolean USE_MKL_ACCELERATION = true;

@@ -72,6 +72,13 @@ public final class QuickList<T> implements Iterable<T> {
     }
 
     /**
+     * Creates a new list backed by {@code pool} (codec-first overload).
+     */
+    public QuickList(UnmanagedCodec<T> codec, int minimumInitialCount, IUnmanagedMemoryPool pool) {
+        this(minimumInitialCount, pool, codec);
+    }
+
+    /**
      * Gets the element at the given index in the list.
      *
      * @param index Index to grab an element from.

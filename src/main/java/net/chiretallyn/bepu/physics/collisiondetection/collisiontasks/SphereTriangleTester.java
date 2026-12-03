@@ -107,10 +107,10 @@ public final class SphereTriangleTester implements ConvexCollisionTask.IPairTest
         Matrix3x3Wide.TransformByTransposedWithoutOverlap(manifold.Normal, rB, localNormal);
         FloatVector faceDotNormal = Vector3Wide.Dot(localTriN, localNormal);
         IntVector nondeg = Triangle.TriangleWide.ComputeNondegenerateTriangleMask(ab, ac, triNLen);
-        VectorMask<Float> valid = dist.gt(BepuSimd.ZERO_F)
+        VectorMask<Float> valid = dist.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)
                 .and(BepuSimd.toFloatMask(nondeg))
-                .and(faceDotNormal.le(-Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))
-                .and(manifold.Depth.ge(speculativeMargin.neg()));
+                .and(faceDotNormal.compare(jdk.incubator.vector.VectorOperators.LE, -Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))
+                .and(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GE, speculativeMargin.neg()));
         manifold.ContactExists = BepuSimd.fromFloatMask(valid);
         return manifold;
     }

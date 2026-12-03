@@ -33,7 +33,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
         pOut.Y = lineDirection.Y.mul(t).add(lineOrigin.Y);
         pOut.Z = lineDirection.Z.mul(t).add(lineOrigin.Z);
         FloatVector horizDistSq = pOut.X.mul(pOut.X).add(pOut.Z.mul(pOut.Z));
-        VectorMask<Float> needHorizClamp = horizDistSq.gt(radiusSquared);
+        VectorMask<Float> needHorizClamp = horizDistSq.compare(jdk.incubator.vector.VectorOperators.GT, radiusSquared);
         FloatVector clampScale = b.Radius.div(horizDistSq.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f)).sqrt());
         clampedOut.X = pOut.X.blend(clampScale.mul(pOut.X), needHorizClamp);
         clampedOut.Y = b.HalfLength.neg().max(b.HalfLength.min(pOut.Y));
@@ -67,7 +67,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
             if (laneDeactivated.lt(BepuSimd.ZERO_I).allTrue()) {
                 break;
             }
-            VectorMask<Float> movedUp = change.gt(BepuSimd.ZERO_F);
+            VectorMask<Float> movedUp = change.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
             min = min.blend(conservativeNewT, movedUp);
             max = conservativeNewT.blend(max, movedUp);
             FloatVector newT = min.add(max).mul(0.5f);
@@ -159,7 +159,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
             VectorMask<Float> useCapDepth = internalIntersectedF.and(endpointVsCapDepth.lt(depth));
             depth = depth.blend(endpointVsCapDepth, useCapDepth);
             localNormal.X = localNormal.X.blend(BepuSimd.ZERO_F, useCapDepth);
-            FloatVector capSign = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Y.gt(BepuSimd.ZERO_F));
+            FloatVector capSign = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F));
             localNormal.Y = localNormal.Y.blend(capSign, useCapDepth);
             localNormal.Z = localNormal.Z.blend(BepuSimd.ZERO_F, useCapDepth);
 
@@ -199,7 +199,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
         }
 
         IntVector useCapContacts = BepuSimd.fromFloatMask(
-                        localNormal.Y.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)))
+                        localNormal.Y.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)))
                 .and(inactiveLanes.not());
 
         FloatVector horizLenSq = localNormal.X.mul(localNormal.X).add(localNormal.Z.mul(localNormal.Z))
@@ -225,7 +225,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
                 BepuSimd.fromFloatMask(contactTMax.sub(contactTMin).abs().lt(b.HalfLength.mul(1e-5f)))));
 
         if (useCapContacts.lt(BepuSimd.ZERO_I).anyTrue()) {
-            FloatVector capHeight = b.HalfLength.neg().blend(b.HalfLength, localNormal.Y.gt(BepuSimd.ZERO_F));
+            FloatVector capHeight = b.HalfLength.neg().blend(b.HalfLength, localNormal.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F));
             FloatVector safeNormalY = localNormal.Y.blend(BepuSimd.ONE_F, localNormal.Y.abs().lt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f)));
             FloatVector invNormalY = BepuSimd.ONE_F.div(safeNormalY);
             Vector3Wide endpointOffset = new Vector3Wide();
@@ -266,7 +266,7 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
             contact1.Z = contact1.Z.blend(tMax.mul(projOffY).add(projNegY), useCapF);
 
             IntVector capCount = oneI.blend(twoI, BepuSimd.toIntMask(
-                    BepuSimd.fromFloatMask(tMax.sub(tMin).gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-5f)))));
+                    BepuSimd.fromFloatMask(tMax.sub(tMin).compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-5f)))));
             contactCount = contactCount.blend(capCount, BepuSimd.toIntMask(useCapContacts));
         }
 
@@ -285,10 +285,10 @@ public final class CapsuleCylinderTester implements ConvexCollisionTask.IPairTes
         manifold.Depth0 = a.Radius.add(t0).blend(depth, collapse);
         manifold.Depth1 = a.Radius.add(t1);
 
-        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.ge(negativeMargin)).and(inactiveLanes.not());
+        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.compare(jdk.incubator.vector.VectorOperators.GE, negativeMargin)).and(inactiveLanes.not());
         manifold.Contact1Exists = BepuSimd.fromIntMask(contactCount.eq(twoI))
                 .and(BepuSimd.fromFloatMask(collapse.not()))
-                .and(BepuSimd.fromFloatMask(manifold.Depth1.ge(negativeMargin)))
+                .and(BepuSimd.fromFloatMask(manifold.Depth1.compare(jdk.incubator.vector.VectorOperators.GE, negativeMargin)))
                 .and(inactiveLanes.not());
 
         Matrix3x3Wide.TransformWithoutOverlap(localNormal, worldRB, manifold.Normal);

@@ -73,15 +73,15 @@ public final class TriangleConvexHullTester implements ConvexCollisionTask.IPair
         FloatVector triNormalLen = Vector3Wide.Length(triNormal);
         Vector3Wide.Scale(triNormal, BepuSimd.ONE_F.div(triNormalLen.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f))), triNormal);
 
-        IntVector hullBelow = BepuSimd.fromFloatMask(Vector3Wide.Dot(triNormal, localTriCenter).ge(BepuSimd.ZERO_F));
+        IntVector hullBelow = BepuSimd.fromFloatMask(Vector3Wide.Dot(triNormal, localTriCenter).compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F));
         Vector3Wide edgePlaneAB = new Vector3Wide(), edgePlaneBC = new Vector3Wide(), edgePlaneCA = new Vector3Wide();
         Vector3Wide.CrossWithoutOverlap(triAB, triNormal, edgePlaneAB);
         Vector3Wide.CrossWithoutOverlap(triBC, triNormal, edgePlaneBC);
         Vector3Wide.CrossWithoutOverlap(triCA, triNormal, edgePlaneCA);
         IntVector hullInsideEdges = BepuSimd.fromFloatMask(
-                Vector3Wide.Dot(edgePlaneAB, triA).le(BepuSimd.ZERO_F)
-                        .and(Vector3Wide.Dot(edgePlaneBC, triB).le(BepuSimd.ZERO_F))
-                        .and(Vector3Wide.Dot(edgePlaneCA, triC).le(BepuSimd.ZERO_F)));
+                Vector3Wide.Dot(edgePlaneAB, triA).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F)
+                        .and(Vector3Wide.Dot(edgePlaneBC, triB).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F))
+                        .and(Vector3Wide.Dot(edgePlaneCA, triC).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F)));
 
         IntVector inactiveLanes = BundleIndexing.CreateTrailingMaskForCountInBundle(pairCount);
         IntVector nondegMask = Triangle.TriangleWide.ComputeNondegenerateTriangleMask(triAB, triCA, triNormalLen);
@@ -115,9 +115,9 @@ public final class TriangleConvexHullTester implements ConvexCollisionTask.IPair
         Vector3Wide.Subtract(triC, hullSupNeg, cToC);
         IntVector triNormalMinimal = hullInsideEdges.and(hullBelow.not())
                 .and(BepuSimd.fromFloatMask(
-                        Vector3Wide.Dot(edgePlaneAB, cToA).le(BepuSimd.ZERO_F)
-                                .and(Vector3Wide.Dot(edgePlaneBC, cToB).le(BepuSimd.ZERO_F))
-                                .and(Vector3Wide.Dot(edgePlaneCA, cToC).le(BepuSimd.ZERO_F))));
+                        Vector3Wide.Dot(edgePlaneAB, cToA).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F)
+                                .and(Vector3Wide.Dot(edgePlaneBC, cToB).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F))
+                                .and(Vector3Wide.Dot(edgePlaneCA, cToC).compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F))));
 
         FloatVector depthThreshold = speculativeMargin.neg();
         IntVector skipRefine = triNormalMinimal.or(inactiveLanes);
@@ -145,7 +145,7 @@ public final class TriangleConvexHullTester implements ConvexCollisionTask.IPair
 
         FloatVector triNDotLocalN = Vector3Wide.Dot(triNormal, localNormal);
         inactiveLanes = inactiveLanes
-                .or(BepuSimd.fromFloatMask(triNDotLocalN.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))))
+                .or(BepuSimd.fromFloatMask(triNDotLocalN.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Triangle.TriangleWide.BackfaceNormalDotRejectionThreshold))))
                 .or(BepuSimd.fromFloatMask(depth.lt(depthThreshold)));
         if (inactiveLanes.lt(BepuSimd.ZERO_I).allTrue()) {
             return manifold;

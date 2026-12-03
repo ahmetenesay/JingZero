@@ -378,12 +378,28 @@ public interface UnmanagedCodec<T> {
     /**
      * Creates a default-initialized carrier instance for reading elements into.
      */
-    T create();
+    default T create() {
+        return null;
+    }
 
     /**
      * Reads an element from {@code segment} at {@code byteOffset} into {@code dst}.
      */
-    void read(MemorySegment segment, long byteOffset, T dst);
+    default void read(MemorySegment segment, long byteOffset, T dst) {
+        throw new UnsupportedOperationException("Codec does not implement in-place read; use read(segment, byteOffset).");
+    }
+
+    /**
+     * Reads an element from {@code segment} at {@code byteOffset} and returns a new carrier value.
+     */
+    default T read(MemorySegment segment, long byteOffset) {
+        T dst = create();
+        if (dst != null) {
+            read(segment, byteOffset, dst);
+            return dst;
+        }
+        throw new UnsupportedOperationException("Codec must implement either read(segment, byteOffset) or create() + read(segment, byteOffset, dst).");
+    }
 
     /**
      * Writes {@code src} into {@code segment} at {@code byteOffset}.
@@ -394,9 +410,7 @@ public interface UnmanagedCodec<T> {
      * Reads an element into a freshly allocated carrier (use {@link #read(MemorySegment, long, Object)} on hot loops).
      */
     default T readNew(MemorySegment segment, long byteOffset) {
-        T dst = create();
-        read(segment, byteOffset, dst);
-        return dst;
+        return read(segment, byteOffset);
     }
 
     /**

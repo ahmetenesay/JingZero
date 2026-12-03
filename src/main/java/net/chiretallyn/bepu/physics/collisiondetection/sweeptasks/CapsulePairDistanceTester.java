@@ -58,6 +58,6 @@ public final class CapsulePairDistanceTester implements ConvexSweepTaskCommon.IP
         Vector3Wide.Scale(out.Normal, a.Radius, aOffset);
         Vector3Wide.Subtract(out.ClosestA, aOffset, out.ClosestA);
         out.Distance = dist.sub(a.Radius).sub(b.Radius);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
     }
 }

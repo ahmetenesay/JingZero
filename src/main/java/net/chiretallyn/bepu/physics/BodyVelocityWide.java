@@ -39,26 +39,10 @@ public final class BodyVelocityWide {
         Vector3Wide.ReadSlot(src.Angular, slot, dst.Angular);
     }
 
-    /**
-     * Wide SIMD bundle of {@link BodyInertia}.
-     */
-    public static final class BodyInertiaWide {
-        public Symmetric3x3Wide InverseInertiaTensor;
-        public FloatVector InverseMass;
-
-        public BodyInertiaWide() {
-            this.InverseInertiaTensor = new Symmetric3x3Wide();
-            this.InverseMass = BepuSimd.FLOAT_ZERO;
-        }
-
-        public static void WriteSlot(BodyInertia src, int slot, BodyInertiaWide dst) {
-            Symmetric3x3Wide.WriteSlot(src.InverseInertiaTensor, slot, dst.InverseInertiaTensor);
-            dst.InverseMass = dst.InverseMass.withLane(slot, src.InverseMass);
-        }
-
-        public static void ReadSlot(BodyInertiaWide src, int slot, BodyInertia dst) {
-            Symmetric3x3Wide.ReadSlot(src.InverseInertiaTensor, slot, dst.InverseInertiaTensor);
-            dst.InverseMass = src.InverseMass.lane(slot);
-        }
+    public BodyVelocityWide copy() {
+        BodyVelocityWide c = new BodyVelocityWide();
+        c.Linear.copyFrom(this.Linear);
+        c.Angular.copyFrom(this.Angular);
+        return c;
     }
 }

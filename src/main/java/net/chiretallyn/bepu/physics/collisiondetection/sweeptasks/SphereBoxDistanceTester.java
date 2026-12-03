@@ -45,6 +45,6 @@ public final class SphereBoxDistanceTester implements ConvexSweepTaskCommon.IPai
         Matrix3x3Wide.TransformWithoutOverlap(localNormal, oriMatB, out.Normal);
         Vector3Wide.Scale(out.Normal, a.Radius.neg(), out.ClosestA);
         out.Distance = innerDist.sub(a.Radius);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
     }
 }

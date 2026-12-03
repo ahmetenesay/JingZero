@@ -183,7 +183,7 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         localNormal.Z = localNormal.Z.blend(r.NZ, useZEdge);
 
         // Face X
-        FloatVector fxn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.X.gt(BepuSimd.ZERO_F));
+        FloatVector fxn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.X.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F));
         FloatVector fxDepth = b.HalfWidth.add(capsuleAxis.X.abs().mul(a.HalfLength)).sub(fxn.mul(localOffsetA.X));
         VectorMask<Float> useFX = fxDepth.lt(depth);
         depth = depth.blend(fxDepth, useFX);
@@ -192,7 +192,7 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         localNormal.Z = localNormal.Z.blend(BepuSimd.ZERO_F, useFX);
 
         // Face Y
-        FloatVector fyn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Y.gt(BepuSimd.ZERO_F));
+        FloatVector fyn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F));
         FloatVector fyDepth = b.HalfHeight.add(capsuleAxis.Y.abs().mul(a.HalfLength)).sub(fyn.mul(localOffsetA.Y));
         VectorMask<Float> useFY = fyDepth.lt(depth);
         depth = depth.blend(fyDepth, useFY);
@@ -201,7 +201,7 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         localNormal.Z = localNormal.Z.blend(BepuSimd.ZERO_F, useFY);
 
         // Face Z
-        FloatVector fzn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Z.gt(BepuSimd.ZERO_F));
+        FloatVector fzn = BepuSimd.NEG_ONE_F.blend(BepuSimd.ONE_F, localOffsetA.Z.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F));
         FloatVector fzDepth = b.HalfLength.add(capsuleAxis.Z.abs().mul(a.HalfLength)).sub(fzn.mul(localOffsetA.Z));
         VectorMask<Float> useFZ = fzDepth.lt(depth);
         depth = depth.blend(fzDepth, useFZ);
@@ -212,8 +212,8 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         FloatVector xDot = localNormal.X.mul(fxn);
         FloatVector yDot = localNormal.Y.mul(fyn);
         FloatVector zDot = localNormal.Z.mul(fzn);
-        VectorMask<Float> useX = xDot.gt(yDot.max(zDot));
-        VectorMask<Float> useY = yDot.gt(zDot).andNot(useX);
+        VectorMask<Float> useX = xDot.compare(jdk.incubator.vector.VectorOperators.GT, yDot.max(zDot));
+        VectorMask<Float> useY = yDot.compare(jdk.incubator.vector.VectorOperators.GT, zDot).andNot(useX);
         VectorMask<Float> useZ = useX.not().andNot(useY);
 
         FloatVector faceNormalDotLocalNormal = zDot.blend(yDot, useY).blend(xDot, useX);
@@ -257,8 +257,8 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         FloatVector minY = tY0.min(tY1);
         FloatVector maxY = tY0.max(tY1);
 
-        VectorMask<Float> centerContainedX = tanCenterX.abs().le(halfExtentX);
-        VectorMask<Float> centerContainedY = tanCenterY.abs().le(halfExtentY);
+        VectorMask<Float> centerContainedX = tanCenterX.abs().compare(jdk.incubator.vector.VectorOperators.LE, halfExtentX);
+        VectorMask<Float> centerContainedY = tanCenterY.abs().compare(jdk.incubator.vector.VectorOperators.LE, halfExtentY);
         FloatVector largeNeg = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, -Float.MAX_VALUE);
         FloatVector largePos = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Float.MAX_VALUE);
         minX = minX.blend(largePos.blend(largeNeg, centerContainedX), useFallbackX);
@@ -271,7 +271,7 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         FloatVector negAHalf = a.HalfLength.neg();
         FloatVector tMin = faceMin.min(a.HalfLength).max(negAHalf);
         FloatVector tMax = faceMax.min(a.HalfLength).max(negAHalf);
-        VectorMask<Float> faceIntervalExists = faceMax.ge(faceMin);
+        VectorMask<Float> faceIntervalExists = faceMax.compare(jdk.incubator.vector.VectorOperators.GE, faceMin);
         tMin = ta.blend(tMin.min(ta), faceIntervalExists);
         tMax = ta.blend(tMax.max(ta), faceIntervalExists);
 
@@ -302,10 +302,10 @@ public final class CapsuleBoxTester implements ConvexCollisionTask.IPairTester<C
         Vector3Wide.Add(manifold.OffsetA1, normalPush1, manifold.OffsetA1);
 
         FloatVector minAcceptedDepth = speculativeMargin.neg();
-        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.ge(minAcceptedDepth));
+        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.compare(jdk.incubator.vector.VectorOperators.GE, minAcceptedDepth));
         manifold.Contact1Exists = BepuSimd.fromFloatMask(
-                manifold.Depth1.ge(minAcceptedDepth)
-                        .and(tMax.sub(tMin).gt(a.HalfLength.mul(1e-7f))));
+                manifold.Depth1.compare(jdk.incubator.vector.VectorOperators.GE, minAcceptedDepth)
+                        .and(tMax.sub(tMin).compare(jdk.incubator.vector.VectorOperators.GT, a.HalfLength.mul(1e-7f))));
         return manifold;
     }
 

@@ -76,8 +76,8 @@ public final class BoxConvexHullTester implements ConvexCollisionTask.IPairTeste
         Vector3Wide localNormalInA = new Vector3Wide();
         Matrix3x3Wide.TransformByTransposedWithoutOverlap(localNormal, hullLocalBoxOrientation, localNormalInA);
         FloatVector absX = localNormalInA.X.abs(), absY = localNormalInA.Y.abs(), absZ = localNormalInA.Z.abs();
-        VectorMask<Float> useX = absX.gt(absY).and(absX.gt(absZ));
-        VectorMask<Float> useY = absY.gt(absZ).andNot(useX);
+        VectorMask<Float> useX = absX.compare(jdk.incubator.vector.VectorOperators.GT, absY).and(absX.compare(jdk.incubator.vector.VectorOperators.GT, absZ));
+        VectorMask<Float> useY = absY.compare(jdk.incubator.vector.VectorOperators.GT, absZ).andNot(useX);
 
         Vector3Wide boxFaceNormal = new Vector3Wide(
                 hullLocalBoxOrientation.Z.X.blend(hullLocalBoxOrientation.X.X, useX).blend(hullLocalBoxOrientation.Y.X, useY),
@@ -91,9 +91,9 @@ public final class BoxConvexHullTester implements ConvexCollisionTask.IPairTeste
                 hullLocalBoxOrientation.Y.X.blend(hullLocalBoxOrientation.Z.X, useX).blend(hullLocalBoxOrientation.X.X, useY),
                 hullLocalBoxOrientation.Y.Y.blend(hullLocalBoxOrientation.Z.Y, useX).blend(hullLocalBoxOrientation.X.Y, useY),
                 hullLocalBoxOrientation.Y.Z.blend(hullLocalBoxOrientation.Z.Z, useX).blend(hullLocalBoxOrientation.X.Z, useY));
-        VectorMask<Float> negateFace = localNormalInA.Z.gt(BepuSimd.ZERO_F).andNot(useX.or(useY))
-                .or(localNormalInA.Y.gt(BepuSimd.ZERO_F).and(useY))
-                .or(localNormalInA.X.gt(BepuSimd.ZERO_F).and(useX));
+        VectorMask<Float> negateFace = localNormalInA.Z.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).andNot(useX.or(useY))
+                .or(localNormalInA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(useY))
+                .or(localNormalInA.X.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(useX));
         boxFaceNormal.X = boxFaceNormal.X.blend(boxFaceNormal.X.neg(), negateFace);
         boxFaceNormal.Y = boxFaceNormal.Y.blend(boxFaceNormal.Y.neg(), negateFace);
         boxFaceNormal.Z = boxFaceNormal.Z.blend(boxFaceNormal.Z.neg(), negateFace);

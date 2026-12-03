@@ -45,7 +45,7 @@ public final class SphereCapsuleTester implements ConvexCollisionTask.IPairTeste
         FloatVector internalDist = Vector3Wide.Length(sphereToSeg);
         FloatVector safeDist = internalDist.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f));
         Vector3Wide.Scale(sphereToSeg, BepuSimd.NEG_ONE_F.div(safeDist), manifold.Normal);
-        VectorMask<Float> valid = internalDist.gt(BepuSimd.ZERO_F);
+        VectorMask<Float> valid = internalDist.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         manifold.Normal.X = x.X.blend(manifold.Normal.X, valid);
         manifold.Normal.Y = x.Y.blend(manifold.Normal.Y, valid);
         manifold.Normal.Z = x.Z.blend(manifold.Normal.Z, valid);
@@ -54,7 +54,7 @@ public final class SphereCapsuleTester implements ConvexCollisionTask.IPairTeste
         manifold.FeatureId = BepuSimd.ZERO_I;
         FloatVector negOffsetFromSphere = manifold.Depth.mul(0.5f).sub(a.Radius);
         Vector3Wide.Scale(manifold.Normal, negOffsetFromSphere, manifold.OffsetA);
-        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.gt(speculativeMargin.neg()));
+        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GT, speculativeMargin.neg()));
         return manifold;
     }
 }

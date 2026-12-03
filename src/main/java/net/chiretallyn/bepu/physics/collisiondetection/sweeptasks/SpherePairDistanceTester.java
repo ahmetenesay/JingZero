@@ -33,6 +33,6 @@ public final class SpherePairDistanceTester implements ConvexSweepTaskCommon.IPa
         Vector3Wide.Scale(offsetB, invDist, out.Normal);
         out.Distance = centerDist.sub(a.Radius).sub(b.Radius);
         Vector3Wide.Scale(out.Normal, a.Radius.neg(), out.ClosestA);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
     }
 }

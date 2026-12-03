@@ -38,7 +38,7 @@ public final class SpherePairTester implements ConvexCollisionTask.IPairTester<S
         FloatVector safeDist = centerDistance.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f));
         FloatVector invDist = BepuSimd.NEG_ONE_F.div(safeDist);
         Vector3Wide.Scale(offsetB, invDist, manifold.Normal);
-        VectorMask<Float> valid = centerDistance.gt(BepuSimd.ZERO_F);
+        VectorMask<Float> valid = centerDistance.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
         manifold.Normal.X = BepuSimd.ZERO_F.blend(manifold.Normal.X, valid);
         manifold.Normal.Y = BepuSimd.ONE_F.blend(manifold.Normal.Y, valid);
         manifold.Normal.Z = BepuSimd.ZERO_F.blend(manifold.Normal.Z, valid);
@@ -46,7 +46,7 @@ public final class SpherePairTester implements ConvexCollisionTask.IPairTester<S
         manifold.Depth = a.Radius.add(b.Radius).sub(centerDistance);
         FloatVector negOffsetFromA = manifold.Depth.mul(0.5f).sub(a.Radius);
         Vector3Wide.Scale(manifold.Normal, negOffsetFromA, manifold.OffsetA);
-        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.gt(speculativeMargin.neg()));
+        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GT, speculativeMargin.neg()));
         manifold.FeatureId = BepuSimd.ZERO_I;
         return manifold;
     }

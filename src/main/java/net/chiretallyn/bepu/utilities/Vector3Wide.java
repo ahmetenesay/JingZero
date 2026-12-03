@@ -318,6 +318,12 @@ public final class Vector3Wide {
         this.Z = other.Z;
     }
 
+    public void writeSlot(int slotIndex, Vector3 v) {
+        this.X = this.X.withLane(slotIndex, v.X);
+        this.Y = this.Y.withLane(slotIndex, v.Y);
+        this.Z = this.Z.withLane(slotIndex, v.Z);
+    }
+
     public FloatVector LengthSquared() {
         return X.mul(X).add(Y.mul(Y)).add(Z.mul(Z));
     }

@@ -99,6 +99,31 @@ public final class BepuSimd {
     public static final IntVector INT_ONE = IntVector.broadcast(INT_SPECIES, 1);
 
     /**
+     * Short alias for {@link #FLOAT_ZERO}.
+     */
+    public static final FloatVector ZERO_F = FLOAT_ZERO;
+    /**
+     * Short alias for {@link #FLOAT_ONE}.
+     */
+    public static final FloatVector ONE_F = FLOAT_ONE;
+    /**
+     * Short alias for {@link #FLOAT_NEG_ONE}.
+     */
+    public static final FloatVector NEG_ONE_F = FLOAT_NEG_ONE;
+    /**
+     * Short alias for {@link #INT_ZERO}.
+     */
+    public static final IntVector ZERO_I = INT_ZERO;
+    /**
+     * Short alias for {@link #INT_ALL_ONES}.
+     */
+    public static final IntVector ALL_ONES_I = INT_ALL_ONES;
+    /**
+     * Short alias for {@link #INT_ALL_ONES}.
+     */
+    public static final IntVector ALL_BITS_I = INT_ALL_ONES;
+
+    /**
      * Precomputed lane indices {@code [0, 1, 2, ..., VECTOR_WIDTH - 1]}.
      */
     public static final IntVector LANE_INDICES;
@@ -189,6 +214,27 @@ public final class BepuSimd {
      */
     public static VectorMask<Float> toFloatMask(IntVector condition) {
         return condition.compare(VectorOperators.LT, 0).cast(FLOAT_SPECIES);
+    }
+
+    /**
+     * Converts a C#-style {@link IntVector} bitmask (sign bit / negative) into an int {@link VectorMask}.
+     */
+    public static VectorMask<Integer> toIntMask(IntVector condition) {
+        return condition.compare(VectorOperators.LT, 0);
+    }
+
+    /**
+     * Converts a float {@link VectorMask} into a C#-style {@link IntVector} bitmask (-1 true, 0 false).
+     */
+    public static IntVector fromFloatMask(VectorMask<Float> mask) {
+        return toIntMask(mask);
+    }
+
+    /**
+     * Converts an int {@link VectorMask} into a C#-style {@link IntVector} bitmask (-1 true, 0 false).
+     */
+    public static IntVector fromIntMask(VectorMask<Integer> mask) {
+        return toIntMaskFromInt(mask);
     }
 
     /**

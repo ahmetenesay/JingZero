@@ -133,12 +133,12 @@ public final class CylinderConvexHullTester implements ConvexCollisionTask.IPair
         Vector3Wide.Subtract(closestOnHull, closestOnCylOff, closestOnCyl);
         Matrix3x3Wide.TransformByTransposedWithoutOverlap(localNormal, hullLocalCylOri, localNormalInA);
         FloatVector invLocalNDotCap = BepuSimd.ONE_F.div(localNormalInA.Y.blend(BepuSimd.ONE_F, localNormalInA.Y.abs().lt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-15f))));
-        IntVector useCap = BepuSimd.fromFloatMask(localNormalInA.Y.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)));
+        IntVector useCap = BepuSimd.fromFloatMask(localNormalInA.Y.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)));
 
         Vector3Wide capCenter = new Vector3Wide();
         Vector2Wide[] interiors = {new Vector2Wide(), new Vector2Wide(), new Vector2Wide(), new Vector2Wide()};
         if (useCap.and(inactiveLanes.not()).lt(BepuSimd.ZERO_I).anyTrue()) {
-            VectorMask<Float> useBottom = localNormalInA.Y.gt(BepuSimd.ZERO_F);
+            VectorMask<Float> useBottom = localNormalInA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
             Vector3Wide.Scale(hullLocalCylOri.Y, a.HalfLength.blend(a.HalfLength.neg(), useBottom), capCenter);
             Vector3Wide.Add(capCenter, localOffsetA, capCenter);
             Vector3Wide cylToClosest = new Vector3Wide(), cylLocalClosest = new Vector3Wide();

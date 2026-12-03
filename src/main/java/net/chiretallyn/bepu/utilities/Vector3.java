@@ -255,6 +255,74 @@ public final class Vector3 {
         return new Vector3(-v.X, -v.Y, -v.Z);
     }
 
+    public static Vector3 add(Vector3 a, Vector3 b) {
+        return new Vector3(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
+    }
+
+    public static Vector3 subtract(Vector3 a, Vector3 b) {
+        return new Vector3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
+    }
+
+    public static Vector3 scale(Vector3 a, float s) {
+        return new Vector3(a.X * s, a.Y * s, a.Z * s);
+    }
+
+    public static Vector3 multiply(Vector3 a, Vector3 b) {
+        return new Vector3(a.X * b.X, a.Y * b.Y, a.Z * b.Z);
+    }
+
+    public static Vector3 min(Vector3 a, Vector3 b) {
+        return new Vector3(Math.min(a.X, b.X), Math.min(a.Y, b.Y), Math.min(a.Z, b.Z));
+    }
+
+    public static Vector3 max(Vector3 a, Vector3 b) {
+        return new Vector3(Math.max(a.X, b.X), Math.max(a.Y, b.Y), Math.max(a.Z, b.Z));
+    }
+
+    public static Vector3 negate(Vector3 a) {
+        return new Vector3(-a.X, -a.Y, -a.Z);
+    }
+
+    public Vector3 add(Vector3 b) {
+        return new Vector3(X + b.X, Y + b.Y, Z + b.Z);
+    }
+
+    public Vector3 subtract(Vector3 b) {
+        return new Vector3(X - b.X, Y - b.Y, Z - b.Z);
+    }
+
+    public Vector3 scale(float s) {
+        return new Vector3(X * s, Y * s, Z * s);
+    }
+
+    public Vector3 negate() {
+        return new Vector3(-X, -Y, -Z);
+    }
+
+    public void addInPlace(Vector3 b) {
+        this.X += b.X;
+        this.Y += b.Y;
+        this.Z += b.Z;
+    }
+
+    public void subtractInPlace(Vector3 b) {
+        this.X -= b.X;
+        this.Y -= b.Y;
+        this.Z -= b.Z;
+    }
+
+    public void scaleInPlace(float s) {
+        this.X *= s;
+        this.Y *= s;
+        this.Z *= s;
+    }
+
+    public void set(Vector3 other) {
+        this.X = other.X;
+        this.Y = other.Y;
+        this.Z = other.Z;
+    }
+
     /**
      * Component-wise minimum into {@code result}.
      */

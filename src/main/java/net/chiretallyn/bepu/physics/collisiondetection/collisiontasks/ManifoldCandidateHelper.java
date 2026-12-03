@@ -79,7 +79,7 @@ public final class ManifoldCandidateHelper {
 
     private static VectorMask<Float> candidateExists(ManifoldCandidate c, FloatVector minDepth, IntVector maskedCount, int i) {
         VectorMask<Integer> inCount = IntVector.broadcast(BepuSimd.INT_SPECIES, i).lt(maskedCount);
-        return c.Depth.gt(minDepth).and(BepuSimd.toFloatMask(BepuSimd.fromIntMask(inCount)));
+        return c.Depth.compare(jdk.incubator.vector.VectorOperators.GT, minDepth).and(BepuSimd.toFloatMask(BepuSimd.fromIntMask(inCount)));
     }
 
     private static int squishMaxCount(IntVector rawCount, int pairCount, int maxCandidateCount, IntVector[] maskedOut) {
@@ -109,12 +109,12 @@ public final class ManifoldCandidateHelper {
             ManifoldCandidate c = candidates[i];
             VectorMask<Float> exists = candidateExists(c, minimumDepth, maskedContactCount, i);
             FloatVector extremity = c.X.mul(0.7946897654f).add(c.Y.mul(0.60701579614f)).abs();
-            FloatVector score = c.Depth.add(BepuSimd.ZERO_F.blend(extremity.mul(1e-2f), c.Depth.ge(BepuSimd.ZERO_F)));
-            VectorMask<Float> best = exists.and(score.gt(bestScore));
+            FloatVector score = c.Depth.add(BepuSimd.ZERO_F.blend(extremity.mul(1e-2f), c.Depth.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F)));
+            VectorMask<Float> best = exists.and(score.compare(jdk.incubator.vector.VectorOperators.GT, bestScore));
             conditionalSelect(best, c, out.Contact0, out.Contact0);
             bestScore = bestScore.blend(score, best);
         }
-        out.Contact0Exists = BepuSimd.fromFloatMask(bestScore.gt(negMax));
+        out.Contact0Exists = BepuSimd.fromFloatMask(bestScore.compare(jdk.incubator.vector.VectorOperators.GT, negMax));
 
         FloatVector maxDistSq = BepuSimd.ZERO_F;
         for (int i = 0; i < maxCandidateCount; ++i) {
@@ -123,11 +123,11 @@ public final class ManifoldCandidateHelper {
             FloatVector oy = c.Y.sub(out.Contact0.Y);
             FloatVector d2 = ox.mul(ox).add(oy.mul(oy));
             VectorMask<Float> exists = candidateExists(c, minimumDepth, maskedContactCount, i);
-            VectorMask<Float> best = exists.and(d2.gt(maxDistSq));
+            VectorMask<Float> best = exists.and(d2.compare(jdk.incubator.vector.VectorOperators.GT, maxDistSq));
             maxDistSq = maxDistSq.blend(d2, best);
             conditionalSelect(best, c, out.Contact1, out.Contact1);
         }
-        out.Contact1Exists = BepuSimd.fromFloatMask(maxDistSq.gt(epsilonScale.mul(epsilonScale).mul(1e-6f)));
+        out.Contact1Exists = BepuSimd.fromFloatMask(maxDistSq.compare(jdk.incubator.vector.VectorOperators.GT, epsilonScale.mul(epsilonScale).mul(1e-6f)));
 
         FloatVector edgeX = out.Contact1.X.sub(out.Contact0.X);
         FloatVector edgeY = out.Contact1.Y.sub(out.Contact0.Y);
@@ -143,13 +143,13 @@ public final class ManifoldCandidateHelper {
             VectorMask<Float> isMin = exists.and(area.lt(minSignedArea));
             minSignedArea = minSignedArea.blend(area, isMin);
             conditionalSelect(isMin, c, out.Contact2, out.Contact2);
-            VectorMask<Float> isMax = exists.and(area.gt(maxSignedArea));
+            VectorMask<Float> isMax = exists.and(area.compare(jdk.incubator.vector.VectorOperators.GT, maxSignedArea));
             maxSignedArea = maxSignedArea.blend(area, isMax);
             conditionalSelect(isMax, c, out.Contact3, out.Contact3);
         }
         FloatVector areaEps = maxDistSq.mul(maxDistSq).mul(1e-6f);
-        out.Contact2Exists = BepuSimd.fromFloatMask(minSignedArea.mul(minSignedArea).gt(areaEps));
-        out.Contact3Exists = BepuSimd.fromFloatMask(maxSignedArea.mul(maxSignedArea).gt(areaEps));
+        out.Contact2Exists = BepuSimd.fromFloatMask(minSignedArea.mul(minSignedArea).compare(jdk.incubator.vector.VectorOperators.GT, areaEps));
+        out.Contact3Exists = BepuSimd.fromFloatMask(maxSignedArea.mul(maxSignedArea).compare(jdk.incubator.vector.VectorOperators.GT, areaEps));
     }
 
     public static void Reduce(ManifoldCandidate[] candidates, IntVector rawContactCount, int maxCandidateCount,

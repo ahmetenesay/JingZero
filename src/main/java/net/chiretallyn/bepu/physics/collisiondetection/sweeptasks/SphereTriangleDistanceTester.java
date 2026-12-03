@@ -91,6 +91,6 @@ public final class SphereTriangleDistanceTester implements ConvexSweepTaskCommon
         Matrix3x3Wide.TransformWithoutOverlap(localNormal, rB, out.Normal);
         Vector3Wide.Scale(out.Normal, a.Radius.neg(), out.ClosestA);
         out.Distance = localLen.sub(a.Radius);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
     }
 }

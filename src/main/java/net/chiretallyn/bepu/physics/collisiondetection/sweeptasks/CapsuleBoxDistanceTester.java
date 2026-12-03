@@ -55,9 +55,9 @@ public final class CapsuleBoxDistanceTester implements ConvexSweepTaskCommon.IPa
         normal.Z = normal.Z.blend(normal.Z.neg(), flip);
 
         Vector3Wide boxEdgeCenter = new Vector3Wide(
-                box.HalfWidth.neg().blend(box.HalfWidth, normal.X.gt(BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.X.eq(BepuSimd.ZERO_F)),
-                box.HalfHeight.neg().blend(box.HalfHeight, normal.Y.gt(BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.Y.eq(BepuSimd.ZERO_F)),
-                box.HalfLength.neg().blend(box.HalfLength, normal.Z.gt(BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.Z.eq(BepuSimd.ZERO_F)));
+                box.HalfWidth.neg().blend(box.HalfWidth, normal.X.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.X.eq(BepuSimd.ZERO_F)),
+                box.HalfHeight.neg().blend(box.HalfHeight, normal.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.Y.eq(BepuSimd.ZERO_F)),
+                box.HalfLength.neg().blend(box.HalfLength, normal.Z.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)).blend(BepuSimd.ZERO_F, normal.Z.eq(BepuSimd.ZERO_F)));
 
         VectorMask<Float> useX = BepuSimd.toFloatMask(BepuSimd.fromIntMask(edgeDirIdx.eq(BepuSimd.ZERO_I)));
         VectorMask<Float> useY = BepuSimd.toFloatMask(BepuSimd.fromIntMask(edgeDirIdx.eq(IntVector.broadcast(BepuSimd.INT_SPECIES, 1))));
@@ -102,7 +102,7 @@ public final class CapsuleBoxDistanceTester implements ConvexSweepTaskCommon.IPa
                 .add(daN.mul(capHalfLen).abs())
                 .sub(baN.abs());
         return FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Float.MAX_VALUE)
-                .blend(depth, len.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-10f)));
+                .blend(depth, len.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-10f)));
     }
 
     private static FloatVector testVertexAxis(

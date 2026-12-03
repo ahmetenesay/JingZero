@@ -20,11 +20,18 @@ import java.lang.foreign.ValueLayout;
 /**
  * Provides simple axis-aligned bounding box functionality (and {@link BoundingBox4} 32-byte padded layout).
  * <p>Source: {@code BepuUtilities/BoundingBox.cs}</p>
- *
- * @param Min Location with the lowest X, Y, and Z coordinates in the axis-aligned bounding box.
- * @param Max Location with the highest X, Y, and Z coordinates in the axis-aligned bounding box.
  */
-public record BoundingBox(Vector3 Min, Vector3 Max) {
+public final class BoundingBox {
+
+    /**
+     * Location with the lowest X, Y, and Z coordinates in the axis-aligned bounding box.
+     */
+    public Vector3 Min;
+
+    /**
+     * Location with the highest X, Y, and Z coordinates in the axis-aligned bounding box.
+     */
+    public Vector3 Max;
 
     /**
      * 32-byte unmanaged codec matching C# {@code [StructLayout(LayoutKind.Explicit, Size = 32)]} (Min at 0, Max at 16).
@@ -59,7 +66,8 @@ public record BoundingBox(Vector3 Min, Vector3 Max) {
     };
 
     public BoundingBox() {
-        this(new Vector3(), new Vector3());
+        this.Min = new Vector3();
+        this.Max = new Vector3();
     }
 
     /**
@@ -71,6 +79,14 @@ public record BoundingBox(Vector3 Min, Vector3 Max) {
     public BoundingBox(Vector3 Min, Vector3 Max) {
         this.Min = new Vector3(Min);
         this.Max = new Vector3(Max);
+    }
+
+    public Vector3 Min() {
+        return Min;
+    }
+
+    public Vector3 Max() {
+        return Max;
     }
 
     /**

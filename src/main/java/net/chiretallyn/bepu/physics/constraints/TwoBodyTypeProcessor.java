@@ -66,7 +66,7 @@ public abstract class TwoBodyTypeProcessor extends TypeProcessor {
 
     @Override
     public void WarmStart(TypeBatch typeBatch, IndexSet[] integrationFlags, Bodies bodies,
-                          PoseIntegrator.IPoseIntegratorCallbacks poseIntegratorCallbacks,
+                          IPoseIntegratorCallbacks poseIntegratorCallbacks,
                           IBatchIntegrationMode integrationMode, boolean allowPoseIntegration,
                           float dt, float inverseDt, int startBundle, int exclusiveEndBundle, int workerIndex) {
         MemorySegment refMem = typeBatch.BodyReferences.Memory;

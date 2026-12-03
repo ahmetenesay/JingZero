@@ -36,7 +36,7 @@ public final class SphereCylinderTester implements ConvexCollisionTask.IPairTest
         horizLenOut[0] = hLen;
         invHorizLenOut[0] = invHLen;
         FloatVector mult = b.Radius.mul(invHLen);
-        VectorMask<Float> clampReq = hLen.gt(b.Radius);
+        VectorMask<Float> clampReq = hLen.compare(jdk.incubator.vector.VectorOperators.GT, b.Radius);
         Vector3Wide clamped = new Vector3Wide();
         clamped.X = cylinderLocalOffsetA.X.blend(cylinderLocalOffsetA.X.mul(mult), clampReq);
         clamped.Y = cylinderLocalOffsetA.Y.max(b.HalfLength.neg()).min(b.HalfLength);
@@ -65,9 +65,9 @@ public final class SphereCylinderTester implements ConvexCollisionTask.IPairTest
 
         FloatVector depthY = b.HalfLength.sub(cylLocalOffsetA.Y.abs());
         FloatVector horizDepth = b.Radius.sub(hLen);
-        VectorMask<Float> useDepthY = depthY.le(horizDepth);
-        VectorMask<Float> topCap = cylLocalOffsetA.Y.gt(BepuSimd.ZERO_F);
-        VectorMask<Float> horizFallback = hLen.le(b.Radius.mul(1e-5f));
+        VectorMask<Float> useDepthY = depthY.compare(jdk.incubator.vector.VectorOperators.LE, horizDepth);
+        VectorMask<Float> topCap = cylLocalOffsetA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F);
+        VectorMask<Float> horizFallback = hLen.compare(jdk.incubator.vector.VectorOperators.LE, b.Radius.mul(1e-5f));
 
         Vector3Wide localIntN = new Vector3Wide();
         localIntN.X = cylLocalOffsetA.X.mul(invHLen).blend(BepuSimd.ONE_F, horizFallback).blend(BepuSimd.ZERO_F, useDepthY);
@@ -87,7 +87,7 @@ public final class SphereCylinderTester implements ConvexCollisionTask.IPairTest
         Matrix3x3Wide.TransformWithoutOverlap(localN, oriMatB, manifold.Normal);
         manifold.FeatureId = BepuSimd.ZERO_I;
         manifold.Depth = contactDist.neg().blend(horizDepth.blend(depthY, useDepthY), useInt).add(a.Radius);
-        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.ge(speculativeMargin.neg()));
+        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GE, speculativeMargin.neg()));
         return manifold;
     }
 }

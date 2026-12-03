@@ -32,7 +32,7 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         FloatVector b = Vector2Wide.Dot(linePos, lineDir);
         FloatVector c = Vector2Wide.Dot(linePos, linePos).sub(radius.mul(radius));
         FloatVector d = b.mul(b).sub(a.mul(c));
-        out.Intersected = BepuSimd.fromFloatMask(d.ge(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(d.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F));
         FloatVector tOffset = d.max(BepuSimd.ZERO_F).sqrt().mul(invA);
         FloatVector tBase = b.neg().mul(invA);
         out.TMin = tBase.sub(tOffset);
@@ -49,12 +49,12 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         cand.X = edgeStart.X.add(edgeOffset.X.mul(tMin));
         cand.Y = edgeStart.Y.add(edgeOffset.Y.mul(tMin));
         candidateCount = ManifoldCandidateHelper.AddCandidate(candidates, candidateCount, cand,
-                allow.and(BepuSimd.fromFloatMask(tMin.lt(tMax).and(tMin.gt(BepuSimd.ZERO_F)))), pairCount);
+                allow.and(BepuSimd.fromFloatMask(tMin.lt(tMax).and(tMin.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)))), pairCount);
         cand.FeatureId = edgeId.add(4);
         cand.X = edgeStart.X.add(edgeOffset.X.mul(tMax));
         cand.Y = edgeStart.Y.add(edgeOffset.Y.mul(tMax));
         return ManifoldCandidateHelper.AddCandidate(candidates, candidateCount, cand,
-                allow.and(BepuSimd.fromFloatMask(tMax.gt(BepuSimd.ZERO_F))), pairCount);
+                allow.and(BepuSimd.fromFloatMask(tMax.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F))), pairCount);
     }
 
     public static void GenerateInteriorPoints(
@@ -64,11 +64,11 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         FloatVector invSpan = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1f / 0.00005f);
         FloatVector parallelWeight = cylLocalNormal.Y.abs().sub(interpMin).mul(invSpan).min(BepuSimd.ONE_F).max(BepuSimd.ZERO_F);
         FloatVector deepestWeight = BepuSimd.ONE_F.sub(parallelWeight);
-        VectorMask<Float> replaceX = localClosestOnCyl.X.abs().gt(localClosestOnCyl.Z.abs());
-        VectorMask<Float> replace0 = localClosestOnCyl.X.gt(BepuSimd.ZERO_F).and(replaceX);
-        VectorMask<Float> replace1 = localClosestOnCyl.X.le(BepuSimd.ZERO_F).and(replaceX);
-        VectorMask<Float> replace2 = localClosestOnCyl.Z.gt(BepuSimd.ZERO_F).andNot(replaceX);
-        VectorMask<Float> replace3 = localClosestOnCyl.Z.le(BepuSimd.ZERO_F).andNot(replaceX);
+        VectorMask<Float> replaceX = localClosestOnCyl.X.abs().compare(jdk.incubator.vector.VectorOperators.GT, localClosestOnCyl.Z.abs());
+        VectorMask<Float> replace0 = localClosestOnCyl.X.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(replaceX);
+        VectorMask<Float> replace1 = localClosestOnCyl.X.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F).and(replaceX);
+        VectorMask<Float> replace2 = localClosestOnCyl.Z.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).andNot(replaceX);
+        VectorMask<Float> replace3 = localClosestOnCyl.Z.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F).andNot(replaceX);
         FloatVector scaledR = parallelWeight.mul(cylinder.Radius);
 
         out4[0].X = cylinder.Radius.blend(deepestWeight.mul(localClosestOnCyl.X).add(scaledR), replace0);
@@ -90,7 +90,7 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         FloatVector d0 = pt.X.mul(e0010.Y).sub(pt.Y.mul(e0010.X));
         FloatVector d1 = pt.X.mul(e1011.Y).sub(pt.Y.mul(e1011.X));
         IntVector contained = allowContact.and(BepuSimd.fromFloatMask(
-                d0.ge(e0010Min).and(d0.le(e0010Max)).and(d1.ge(e1011Min)).and(d1.le(e1011Max))));
+                d0.compare(jdk.incubator.vector.VectorOperators.GE, e0010Min).and(d0.compare(jdk.incubator.vector.VectorOperators.LE, e0010Max)).and(d1.compare(jdk.incubator.vector.VectorOperators.GE, e1011Min)).and(d1.compare(jdk.incubator.vector.VectorOperators.LE, e1011Max))));
         ManifoldCandidateHelper.ManifoldCandidate cand = new ManifoldCandidateHelper.ManifoldCandidate();
         cand.X = pt.X;
         cand.Y = pt.Y;
@@ -145,8 +145,8 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         Vector3Wide localNormalInA = new Vector3Wide();
         Matrix3x3Wide.TransformByTransposedWithoutOverlap(localNormal, rA, localNormalInA);
         FloatVector absX = localNormalInA.X.abs(), absY = localNormalInA.Y.abs(), absZ = localNormalInA.Z.abs();
-        VectorMask<Float> useX = absX.gt(absY).and(absX.gt(absZ));
-        VectorMask<Float> useY = absY.gt(absZ).andNot(useX);
+        VectorMask<Float> useX = absX.compare(jdk.incubator.vector.VectorOperators.GT, absY).and(absX.compare(jdk.incubator.vector.VectorOperators.GT, absZ));
+        VectorMask<Float> useY = absY.compare(jdk.incubator.vector.VectorOperators.GT, absZ).andNot(useX);
 
         Vector3Wide boxFaceNormal = new Vector3Wide(
                 rA.Z.X.blend(rA.X.X, useX).blend(rA.Y.X, useY),
@@ -160,10 +160,10 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
                 rA.Y.X.blend(rA.Z.X, useX).blend(rA.X.X, useY),
                 rA.Y.Y.blend(rA.Z.Y, useX).blend(rA.X.Y, useY),
                 rA.Y.Z.blend(rA.Z.Z, useX).blend(rA.X.Z, useY));
-        VectorMask<Float> negateFace = localNormalInA.Z.gt(BepuSimd.ZERO_F)
+        VectorMask<Float> negateFace = localNormalInA.Z.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F)
                 .andNot(useX.or(useY))
-                .or(localNormalInA.Y.gt(BepuSimd.ZERO_F).and(useY))
-                .or(localNormalInA.X.gt(BepuSimd.ZERO_F).and(useX));
+                .or(localNormalInA.Y.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(useY))
+                .or(localNormalInA.X.compare(jdk.incubator.vector.VectorOperators.GT, BepuSimd.ZERO_F).and(useX));
         boxFaceNormal.X = boxFaceNormal.X.blend(boxFaceNormal.X.neg(), negateFace);
         boxFaceNormal.Y = boxFaceNormal.Y.blend(boxFaceNormal.Y.neg(), negateFace);
         boxFaceNormal.Z = boxFaceNormal.Z.blend(boxFaceNormal.Z.neg(), negateFace);
@@ -191,7 +191,7 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
         Vector3Wide.Add(v11, boxFaceYOff, v11);
 
         FloatVector capCenterBY = b.HalfLength.blend(b.HalfLength.neg(), localNormal.Y.lt(BepuSimd.ZERO_F));
-        IntVector useCap = BepuSimd.fromFloatMask(localNormal.Y.abs().gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)))
+        IntVector useCap = BepuSimd.fromFloatMask(localNormal.Y.abs().compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.70710678118f)))
                 .and(inactiveLanes.not());
 
         FloatVector faceNormalDotLocal = Vector3Wide.Dot(boxFaceNormal, localNormal);
@@ -344,8 +344,8 @@ public final class BoxCylinderTester implements ConvexCollisionTask.IPairTester<
             FloatVector d1 = Vector3Wide.Dot(boxToC1, boxFaceNormal).mul(invFaceDot);
             manifold.Depth0 = manifold.Depth0.blend(d0, useSideF);
             manifold.Depth1 = manifold.Depth1.blend(d1, useSideF);
-            manifold.Contact0Exists = manifold.Contact0Exists.blend(BepuSimd.fromFloatMask(d0.ge(depthThreshold)), useSideI);
-            manifold.Contact1Exists = manifold.Contact1Exists.blend(BepuSimd.fromFloatMask(d1.ge(depthThreshold).and(tMax.gt(tMin))), useSideI);
+            manifold.Contact0Exists = manifold.Contact0Exists.blend(BepuSimd.fromFloatMask(d0.compare(jdk.incubator.vector.VectorOperators.GE, depthThreshold)), useSideI);
+            manifold.Contact1Exists = manifold.Contact1Exists.blend(BepuSimd.fromFloatMask(d1.compare(jdk.incubator.vector.VectorOperators.GE, depthThreshold).and(tMax.compare(jdk.incubator.vector.VectorOperators.GT, tMin))), useSideI);
             manifold.Contact2Exists = manifold.Contact2Exists.blend(BepuSimd.ZERO_I, useSideI);
             manifold.Contact3Exists = manifold.Contact3Exists.blend(BepuSimd.ZERO_I, useSideI);
         }

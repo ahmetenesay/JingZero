@@ -45,7 +45,7 @@ public final class CapsuleCylinderDistanceTester implements ConvexSweepTaskCommo
         Vector3Wide localNormal = new Vector3Wide();
         Vector3Wide.Scale(offsetFromCylToSeg, BepuSimd.ONE_F.div(dist.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f))), localNormal);
         out.Distance = dist.sub(a.Radius);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
 
         QuaternionWide.TransformWithoutOverlap(localNormal, orientationB, out.Normal);
         Vector3Wide localClosestA = new Vector3Wide(), normalOffset = new Vector3Wide();

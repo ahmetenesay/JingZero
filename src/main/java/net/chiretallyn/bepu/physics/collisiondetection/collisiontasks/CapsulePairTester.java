@@ -71,7 +71,7 @@ public final class CapsulePairTester implements ConvexCollisionTask.IPairTester<
         FloatVector safeDist = distance.max(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-30f));
         Vector3Wide.Scale(manifold.Normal, BepuSimd.ONE_F.div(safeDist), manifold.Normal);
 
-        VectorMask<Float> normalIsValid = distance.gt(FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-7f));
+        VectorMask<Float> normalIsValid = distance.compare(jdk.incubator.vector.VectorOperators.GT, FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 1e-7f));
         manifold.Normal.X = xa.X.blend(manifold.Normal.X, normalIsValid);
         manifold.Normal.Y = xa.Y.blend(manifold.Normal.Y, normalIsValid);
         manifold.Normal.Z = xa.Z.blend(manifold.Normal.Z, normalIsValid);
@@ -127,10 +127,10 @@ public final class CapsulePairTester implements ConvexCollisionTask.IPairTester<
         manifold.FeatureId0 = BepuSimd.ZERO_I;
         manifold.FeatureId1 = IntVector.broadcast(BepuSimd.INT_SPECIES, 1);
         FloatVector minAcceptedDepth = speculativeMargin.neg();
-        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.ge(minAcceptedDepth));
+        manifold.Contact0Exists = BepuSimd.fromFloatMask(manifold.Depth0.compare(jdk.incubator.vector.VectorOperators.GE, minAcceptedDepth));
         manifold.Contact1Exists = BepuSimd.fromFloatMask(
-                manifold.Depth1.ge(minAcceptedDepth)
-                        .and(aMax.sub(aMin).gt(a.HalfLength.mul(1e-7f))));
+                manifold.Depth1.compare(jdk.incubator.vector.VectorOperators.GE, minAcceptedDepth)
+                        .and(aMax.sub(aMin).compare(jdk.incubator.vector.VectorOperators.GT, a.HalfLength.mul(1e-7f))));
         return manifold;
     }
 }

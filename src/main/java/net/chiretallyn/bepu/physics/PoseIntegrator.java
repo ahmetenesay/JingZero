@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * @param <TCallbacks> Type of user pose integrator callbacks.
  */
-public class PoseIntegrator<TCallbacks extends PoseIntegrator.IPoseIntegratorCallbacks> implements PoseIntegrator.IPoseIntegrator {
+public class PoseIntegrator<TCallbacks extends IPoseIntegratorCallbacks> implements IPoseIntegrator {
 
     public final TCallbacks Callbacks;
     private final Bodies bodies;
@@ -381,75 +381,5 @@ public class PoseIntegrator<TCallbacks extends PoseIntegrator.IPoseIntegratorCal
         } else {
             IntegrateBundlesAfterSubstepping(constrainedBodies, 0, bundleCount, dt, substepDt, substepCount, 0);
         }
-    }
-
-    /**
-     * Defines how a pose integrator should handle angular velocity integration.
-     */
-    public enum AngularIntegrationMode {
-        /**
-         * Angular velocity is directly integrated and does not change as the body pose changes. Does not conserve angular momentum.
-         */
-        Nonconserving(0),
-        /**
-         * Approximately conserves angular momentum by updating the angular velocity according to the change in orientation.
-         */
-        ConserveMomentum(1),
-        /**
-         * Approximately conserves angular momentum by including an implicit gyroscopic torque.
-         */
-        ConserveMomentumWithGyroscopicTorque(2);
-
-        public final int value;
-
-        AngularIntegrationMode(int value) {
-            this.value = value;
-        }
-    }
-
-    /**
-     * Interface for simulation pose integrators.
-     */
-    public interface IPoseIntegrator {
-        void PredictBoundingBoxes(float dt, BufferPool pool, IThreadDispatcher threadDispatcher);
-
-        void IntegrateAfterSubstepping(IndexSet constrainedBodies, float dt, int substepCount, IThreadDispatcher threadDispatcher);
-    }
-
-    /**
-     * Defines a type that handles callbacks for body pose integration.
-     */
-    public interface IPoseIntegratorCallbacks {
-        /**
-         * Gets how the pose integrator should handle angular velocity integration.
-         */
-        AngularIntegrationMode AngularIntegrationMode();
-
-        /**
-         * Gets whether the integrator should use only one step for unconstrained bodies when using a substepping solver.
-         */
-        boolean AllowSubstepsForUnconstrainedBodies();
-
-        /**
-         * Gets whether the velocity integration callback should be called for kinematic bodies.
-         */
-        boolean IntegrateVelocityForKinematics();
-
-        /**
-         * Performs any required initialization logic after the Simulation instance has been constructed.
-         */
-        void Initialize(Simulation simulation);
-
-        /**
-         * Callback invoked ahead of dispatches that may call into {@link #IntegrateVelocity}.
-         */
-        void PrepareForIntegration(float dt);
-
-        /**
-         * Callback for a bundle of bodies being integrated.
-         */
-        void IntegrateVelocity(IntVector bodyIndices, Vector3Wide position, QuaternionWide orientation,
-                               BodyInertia.BodyInertiaWide localInertia, IntVector integrationMask,
-                               int workerIndex, FloatVector dt, BodyVelocityWide velocity);
     }
 }

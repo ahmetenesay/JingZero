@@ -39,6 +39,25 @@ public final class TbbThreadDispatcher implements IThreadDispatcher, AutoCloseab
     private volatile Object unmanagedContext;
     private volatile Object managedContext;
 
+    private static volatile TbbThreadDispatcher DEFAULT_INSTANCE;
+
+    /**
+     * Returns a shared default oneTBB thread dispatcher instance.
+     */
+    public static TbbThreadDispatcher getDefault() {
+        TbbThreadDispatcher inst = DEFAULT_INSTANCE;
+        if (inst == null) {
+            synchronized (TbbThreadDispatcher.class) {
+                inst = DEFAULT_INSTANCE;
+                if (inst == null) {
+                    inst = new TbbThreadDispatcher();
+                    DEFAULT_INSTANCE = inst;
+                }
+            }
+        }
+        return inst;
+    }
+
     /**
      * Creates a default oneTBB dispatcher scaled to the host compute arena concurrency.
      */

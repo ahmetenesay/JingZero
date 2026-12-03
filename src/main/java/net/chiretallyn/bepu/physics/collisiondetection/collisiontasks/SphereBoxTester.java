@@ -76,7 +76,7 @@ public final class SphereBoxTester implements ConvexCollisionTask.IPairTester<Sp
         manifold.FeatureId = BepuSimd.ZERO_I;
         FloatVector negOffsetFromSphere = manifold.Depth.mul(0.5f).sub(a.Radius);
         Vector3Wide.Scale(manifold.Normal, negOffsetFromSphere, manifold.OffsetA);
-        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.gt(speculativeMargin.neg()));
+        manifold.ContactExists = BepuSimd.fromFloatMask(manifold.Depth.compare(jdk.incubator.vector.VectorOperators.GT, speculativeMargin.neg()));
         return manifold;
     }
 }

@@ -122,9 +122,9 @@ public final class DepthRefiner {
                 FloatVector bdP = Vector3Wide.Dot(nxOff, bd);
                 FloatVector cdP = Vector3Wide.Dot(nxOff, cd);
 
-                VectorMask<Float> mABD = adP.ge(BepuSimd.ZERO_F).and(bdP.lt(BepuSimd.ZERO_F));
-                VectorMask<Float> mBCD = bdP.ge(BepuSimd.ZERO_F).and(cdP.lt(BepuSimd.ZERO_F));
-                VectorMask<Float> mCAD = cdP.ge(BepuSimd.ZERO_F).and(adP.lt(BepuSimd.ZERO_F));
+                VectorMask<Float> mABD = adP.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F).and(bdP.lt(BepuSimd.ZERO_F));
+                VectorMask<Float> mBCD = bdP.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F).and(cdP.lt(BepuSimd.ZERO_F));
+                VectorMask<Float> mCAD = cdP.compare(jdk.incubator.vector.VectorOperators.GE, BepuSimd.ZERO_F).and(adP.lt(BepuSimd.ZERO_F));
                 VectorMask<Float> none = mABD.or(mBCD).or(mCAD).not();
                 mABD = mABD.or(none);
 
@@ -162,7 +162,7 @@ public final class DepthRefiner {
         FloatVector bcLenSq = Vector3Wide.LengthSquared(bc);
         FloatVector caLenSq = Vector3Wide.LengthSquared(ca);
         FloatVector longestLenSq = abLenSq.max(bcLenSq).max(caLenSq);
-        VectorMask<Float> simplexDegenerate = triNLenSq.le(longestLenSq.mul(1e-10f));
+        VectorMask<Float> simplexDegenerate = triNLenSq.compare(jdk.incubator.vector.VectorOperators.LE, longestLenSq.mul(1e-10f));
         VectorMask<Float> simplexIsVertex = longestLenSq.lt(1e-14f);
         VectorMask<Float> simplexIsEdge = simplexDegenerate.and(simplexIsVertex.not());
 
@@ -232,7 +232,7 @@ public final class DepthRefiner {
                 simplex.WeightDenominator = simplex.WeightDenominator.blend(BepuSimd.ONE_F, useEdge);
             }
 
-            terminatedLanes = terminatedLanes.or(BepuSimd.fromFloatMask(useEdge.and(bestD2.le(termEpsSq))));
+            terminatedLanes = terminatedLanes.or(BepuSimd.fromFloatMask(useEdge.and(bestD2.compare(jdk.incubator.vector.VectorOperators.LE, termEpsSq))));
             IntVector activeEdgeI = useEdgeI.and(terminatedLanes.not());
             if (activeEdgeI.lt(BepuSimd.ZERO_I).anyTrue()) {
                 Vector3Wide edgeOff = new Vector3Wide(), edgeStart = new Vector3Wide(), cand = new Vector3Wide();
@@ -281,16 +281,16 @@ public final class DepthRefiner {
             relevantFeatures = relevantFeatures.blend(IntVector.broadcast(BepuSimd.INT_SPECIES, 7), BepuSimd.toIntMask(faceI));
         }
 
-        simplex.A.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(1).gt(0));
-        simplex.B.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(2).gt(0));
-        simplex.C.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(4).gt(0));
+        simplex.A.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(1).compare(jdk.incubator.vector.VectorOperators.GT, 0));
+        simplex.B.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(2).compare(jdk.incubator.vector.VectorOperators.GT, 0));
+        simplex.C.Exists = BepuSimd.ZERO_I.blend(BepuSimd.ALL_ONES_I, relevantFeatures.and(4).compare(jdk.incubator.vector.VectorOperators.GT, 0));
 
         if (terminatedLanes.eq(BepuSimd.ZERO_I).anyTrue()) {
             Vector3Wide pushCand = new Vector3Wide();
             pushCand.X = searchTarget.X.add(triToTarget.X.mul(4f));
             pushCand.Y = searchTarget.Y.add(triToTarget.Y.mul(4f));
             pushCand.Z = searchTarget.Z.add(triToTarget.Z.mul(4f));
-            VectorMask<Float> keepRaw = bestDepth.le(BepuSimd.ZERO_F).or(BepuSimd.toFloatMask(faceI));
+            VectorMask<Float> keepRaw = bestDepth.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F).or(BepuSimd.toFloatMask(faceI));
             triToTarget.X = pushCand.X.blend(triToTarget.X, keepRaw);
             triToTarget.Y = pushCand.Y.blend(triToTarget.Y, keepRaw);
             triToTarget.Z = pushCand.Z.blend(triToTarget.Z, keepRaw);
@@ -350,7 +350,7 @@ public final class DepthRefiner {
                 out.RefinedNormal.Y = out.RefinedNormal.Y.blend(normal.Y, useNew);
                 out.RefinedNormal.Z = out.RefinedNormal.Z.blend(normal.Z, useNew);
 
-                terminatedLanes = terminatedLanes.or(BepuSimd.fromFloatMask(out.Depth.le(depthThreshold)));
+                terminatedLanes = terminatedLanes.or(BepuSimd.fromFloatMask(out.Depth.compare(jdk.incubator.vector.VectorOperators.LE, depthThreshold)));
                 if (terminatedLanes.lt(BepuSimd.ZERO_I).allTrue()) break;
 
                 terminatedLanes = getNextNormal(simplex, true, support, supportOnA, terminatedLanes,

@@ -40,6 +40,6 @@ public final class SphereCapsuleDistanceTester implements ConvexSweepTaskCommon.
         Vector3Wide.Scale(sphereToSeg, invDist, out.Normal);
         Vector3Wide.Scale(out.Normal, a.Radius.neg(), out.ClosestA);
         out.Distance = internalDist.sub(a.Radius).sub(b.Radius);
-        out.Intersected = BepuSimd.fromFloatMask(out.Distance.le(BepuSimd.ZERO_F));
+        out.Intersected = BepuSimd.fromFloatMask(out.Distance.compare(jdk.incubator.vector.VectorOperators.LE, BepuSimd.ZERO_F));
     }
 }

@@ -17,25 +17,39 @@ import net.chiretallyn.bepu.physics.constraints.TypeBatch;
 /**
  * Reference to a constraint's memory location in the solver.
  * <p>Source: {@code BepuPhysics/ConstraintReference.cs}</p>
- *
- * @param TypeBatch        Type batch holding the constraint.
- * @param IndexInTypeBatch Index in the type batch where the constraint is allocated.
  */
-public record ConstraintReference(TypeBatch TypeBatch, int IndexInTypeBatch) {
+public final class ConstraintReference {
+    /**
+     * Type batch holding the constraint.
+     */
+    public TypeBatch TypeBatch;
+    /**
+     * Index in the type batch where the constraint is allocated.
+     */
+    public int IndexInTypeBatch;
+
+    public ConstraintReference() {
+    }
+
     /**
      * Creates a new constraint reference from a constraint memory location.
      *
-     * @param TypeBatch        Type batch where the constraint lives.
-     * @param IndexInTypeBatch Index in the type batch where the constraint is allocated.
+     * @param typeBatch        Type batch where the constraint lives.
+     * @param indexInTypeBatch Index in the type batch where the constraint is allocated.
      */
-    public ConstraintReference {
+    public ConstraintReference(TypeBatch typeBatch, int indexInTypeBatch) {
+        this.TypeBatch = typeBatch;
+        this.IndexInTypeBatch = indexInTypeBatch;
     }
 
     /**
      * Gets a reference to the type batch holding the constraint.
      */
-    @Override
     public TypeBatch TypeBatch() {
         return TypeBatch;
+    }
+
+    public int IndexInTypeBatch() {
+        return IndexInTypeBatch;
     }
 }
