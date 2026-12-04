@@ -650,6 +650,10 @@ public final class VulkanDrawBridge {
 
                 int quadTexId = effectiveTexId;
                 var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
+                if (ktx2Entry == null && Math.abs(u2 - u0) > 0.9f && Math.abs(v2 - v0) > 0.9f) {
+                    // Skip full-sheet 16x vanilla block atlas fallback quads
+                    continue;
+                }
                 if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
                     // Compute actual quad geometric normal so 3D GUI items & particles resolve exact top/bottom/side faces
                     float px0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase);
