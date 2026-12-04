@@ -33,6 +33,7 @@ logs/
 forge*changelog.txt
 /natives/
 temp/
+temp
 
 # JingZero_Launcher (.NET + WiX + C++ build outputs — ONLY pure source code like JingZeroBAFunctions.cpp, .cs, .wxs, .ps1 is committed!)
 modules/JingZero_Launcher/.idea/

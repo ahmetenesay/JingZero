@@ -1,0 +1,13 @@
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/uninstall.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/edit_cache.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/rebuild_cache.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/list_install_components.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/install.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/CMakeFiles/install/local.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/glfw.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/update_mappings.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/edit_cache.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/rebuild_cache.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/list_install_components.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/install.dir
+C:/Users/aziml/my_projects/JingZero/temp/glfw-jextract/build-winarm64/src/CMakeFiles/install/local.dir

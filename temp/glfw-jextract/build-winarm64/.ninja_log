@@ -1,0 +1,25 @@
+# ninja log v7
+133	633	8180875227517810	src/CMakeFiles/glfw.dir/win32_time.c.obj	775670f068740e3a
+94	664	8180875227132681	src/CMakeFiles/glfw.dir/null_monitor.c.obj	61deda041e4b78a4
+142	699	8180875227607813	src/CMakeFiles/glfw.dir/win32_thread.c.obj	f52f7e8587d0d3a1
+43	713	8180875226617564	src/CMakeFiles/glfw.dir/platform.c.obj	ff61b5beb23c6d4e
+114	722	8180875227322704	src/CMakeFiles/glfw.dir/null_joystick.c.obj	55f1a3b1fe88742e
+84	732	8180875227032663	src/CMakeFiles/glfw.dir/null_init.c.obj	2c276b52a58fe7f1
+35	813	8180875226537539	src/CMakeFiles/glfw.dir/monitor.c.obj	94d1c3a83ea50fb8
+123	814	8180875227427797	src/CMakeFiles/glfw.dir/win32_module.c.obj	390ca7a12dc3c42d
+103	814	8180875227212676	src/CMakeFiles/glfw.dir/null_window.c.obj	9f71dfc10f44b00
+9	815	8180875226280241	src/CMakeFiles/glfw.dir/context.c.obj	60b24569696e3e64
+68	815	8180875226867576	src/CMakeFiles/glfw.dir/egl_context.c.obj	57b4d9522db335a2
+60	815	8180875226787547	src/CMakeFiles/glfw.dir/window.c.obj	5adfa66ed6cbf700
+76	816	8180875226952625	src/CMakeFiles/glfw.dir/osmesa_context.c.obj	879e3adc77da19f6
+52	816	8180875226707544	src/CMakeFiles/glfw.dir/vulkan.c.obj	f6fdf387bba8a5cd
+19	817	8180875226380275	src/CMakeFiles/glfw.dir/init.c.obj	ea69f795b01a328d
+27	817	8180875226457511	src/CMakeFiles/glfw.dir/input.c.obj	d2c70ffadf484349
+732	1050	8180875233510388	src/CMakeFiles/glfw.dir/glfw.rc.res	7a2774fd20f729aa
+634	1061	8180875232530438	src/CMakeFiles/glfw.dir/win32_init.c.obj	6f31590e4929aecf
+699	1062	8180875233183981	src/CMakeFiles/glfw.dir/win32_monitor.c.obj	978e62684b85944f
+722	1088	8180875233414176	src/CMakeFiles/glfw.dir/wgl_context.c.obj	d074f691175ef40c
+664	1093	8180875232828354	src/CMakeFiles/glfw.dir/win32_joystick.c.obj	f666cf7f9d467d3c
+713	1163	8180875233326347	src/CMakeFiles/glfw.dir/win32_window.c.obj	58b35ee589a0ca19
+1163	1364	8180875239574078	src/glfw3.dll	de5de7fbffa64d6
+1163	1364	8180875239574078	src/glfw3dll.lib	de5de7fbffa64d6
