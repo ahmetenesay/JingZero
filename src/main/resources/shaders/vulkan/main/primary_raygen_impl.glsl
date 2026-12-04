@@ -1,4 +1,4 @@
-﻿#include "common.glsl"
+#include "common.glsl"
 
 layout (location = 0) rayPayloadEXT HitPayload prd;
 layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
