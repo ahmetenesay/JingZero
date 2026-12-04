@@ -1,0 +1,55 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+struct MeshletDesc {
+    vec4 boundingSphere; // xyz = center, w = radius
+    uint vertexOffset;
+    uint vertexCount;
+    uint primitiveOffset;
+    uint primitiveCount;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
+    MeshletDesc meshlets[];
+};
+
+layout(push_constant) uniform MeshletPush {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    uint meshletCount;
+} push;
+
+struct MeshletTaskPayload {
+    uint meshletIndices[32];
+};
+
+taskPayloadSharedEXT MeshletTaskPayload payload;
+
+bool isSphereVisible(vec4 sphere) {
+    for (int i = 0; i < 6; i++) {
+        if (dot(push.frustumPlanes[i].xyz, sphere.xyz) + push.frustumPlanes[i].w < -sphere.w) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    bool visible = (gid < push.meshletCount) && isSphereVisible(meshlets[gid].boundingSphere);
+
+    uvec4 ballot = subgroupBallot(visible);
+    uint visibleCount = subgroupBallotBitCount(ballot);
+    if (visible) {
+        uint outSlot = subgroupBallotExclusiveBitCount(ballot);
+        payload.meshletIndices[outSlot] = gid;
+    }
+
+    if (gl_LocalInvocationIndex == 0u) {
+        EmitMeshTasksEXT(visibleCount, 1u, 1u);
+    }
+}

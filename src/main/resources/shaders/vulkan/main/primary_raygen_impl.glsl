@@ -1,0 +1,1087 @@
+﻿#include "common.glsl"
+
+layout (location = 0) rayPayloadEXT HitPayload prd;
+layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
+
+#ifdef JZ_ENABLE_SER
+#define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) do { \
+    hitObjectNV jzHitObj; \
+    hitObjectTraceRayNV(jzHitObj, topLevelAS, (rFlags), 0xFF, 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
+    reorderThreadNV(jzHitObj); \
+    hitObjectExecuteShaderNV(jzHitObj, 0); \
+} while (false)
+#else
+#define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) \
+    traceRayEXT(topLevelAS, (rFlags), 0xFF, 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0)
+#endif
+
+// Traces a fast hardware visibility ray from a 3D air point toward Sun/Moon (handles leaves & stained-glass shafts!)
+float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
+    shadowPrd.visibility = 0.0;
+    shadowPrd.shadowColorTint = vec3(1.0);
+    traceRayEXT(
+        topLevelAS,
+        gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFF,
+        1,
+        2,
+        1,
+        samplePos,
+        0.05,
+        celDir,
+        300.0,
+        1
+    );
+    outTint = shadowPrd.shadowColorTint;
+    return shadowPrd.visibility;
+}
+
+// Physically-Based 3D Ray-Marched Volumetric Sun & Moon Crepuscular Light Shafts ("YeryÃ¼zÃ¼ne Ä°nen IÅŸÄ±k Huzmeleri")
+// Marches through 3D atmospheric volume with real hardware shadow rays (trees, leaves, mountains, stained glass)
+// + 3D cloud-deck aperture projection so inclined shafts of sunlight & moonlight descend from sky to earth.
+vec3 evaluateVolumetricCelestialShafts(
+    vec3 rayOrigin,
+    vec3 rayDir,
+    float hitT,
+    float primarySkyLight,
+    vec3 sunDirNorm,
+    float jitter,
+    float timeSec) {
+    // The Nether is enclosed bedrock/netherrack with zero celestial sky â€” no sky godrays!
+    if (isNetherDimension()) {
+        return vec3(0.0);
+    }
+    bool endDim = isEndDimension();
+    int volSteps = int(getVolumetricSteps());
+    if (push.enableShadows == 0u || volSteps <= 0) {
+        return vec3(0.0);
+    }
+    // Early-out inside deep dark caves where neither camera nor hit sees sky light
+    if (hitT < push.rayMaxDist - 1.0 && primarySkyLight < 0.02 && !endDim) {
+        return vec3(0.0);
+    }
+
+    vec3 celDir;
+    vec3 shaftBaseColor;
+    float hgAniso = 0.78;
+    float twilight = 0.0;
+    bool useSun = true;
+
+    if (endDim) {
+        // The End: direction from brightest galaxy/accretion core, strictly deep cosmic violet hue (zero milky white wash!)
+        vec3 endKeyCol = vec3(0.0);
+        celDir = findEndNebulaKeyLight(endKeyCol);
+        float keyLum = clamp(dot(endKeyCol, LUMA_WEIGHTS), 0.30, 0.85);
+        shaftBaseColor = vec3(0.45, 0.14, 0.98) * keyLum * 0.34;
+        hgAniso = 0.84;
+    } else {
+        float sunElev = smoothstep(-0.04, 0.14, sunDirNorm.y);
+        float sunPower = sunElev * clamp(camera.sunDirection.w, 0.0, 1.2);
+
+        vec3 moonDir = -sunDirNorm;
+        float moonElev = smoothstep(-0.02, 0.16, moonDir.y);
+        int moonPhase = int((camera.screenDim.w >> 1u) & 7u);
+        float phaseVis = (moonPhase == 4) ? 0.12 : mix(0.45, 1.0, 0.5 + 0.5 * cos((float(moonPhase) / 8.0) * 2.0 * PI));
+        float moonPower = moonElev * smoothstep(0.10, -0.12, sunDirNorm.y) * phaseVis;
+
+        useSun = (sunPower >= moonPower);
+        float activePower = useSun ? sunPower : moonPower;
+        if (activePower <= 0.005) {
+            return vec3(0.0);
+        }
+
+        celDir = useSun ? sunDirNorm : moonDir;
+        hgAniso = useSun ? 0.82 : 0.76;
+        twilight = exp(-pow((sunDirNorm.y - 0.03) / 0.16, 2.0));
+        if (useSun) {
+            vec3 noonCol = vec3(1.18, 1.08, 0.90);
+            vec3 sunsetCol = vec3(1.65, 0.50, 0.14);
+            shaftBaseColor = mix(noonCol, sunsetCol, clamp(twilight * 1.15, 0.0, 1.0)) * activePower;
+        } else {
+            shaftBaseColor = vec3(0.42, 0.58, 0.95) * activePower * 0.65;
+        }
+    }
+
+    // Tight physically-based Mie forward-scattering cone so downward pit/cliff views never accumulate fake beams
+    float cosTheta = dot(rayDir, celDir);
+    float minCos = endDim ? 0.38 : 0.24;
+    if (cosTheta <= minCos) {
+        return vec3(0.0);
+    }
+    float phaseFwd = evaluateHenyeyGreensteinPhase(cosTheta, hgAniso);
+    float fwdWindow = pow(smoothstep(minCos, 0.90, cosTheta), 1.45);
+    float phaseGain = clamp(phaseFwd * 0.75, 0.0, 1.45) * fwdWindow;
+    if (phaseGain <= 0.002) {
+        return vec3(0.0);
+    }
+
+    bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
+    int effectiveSteps = clamp(max(volSteps, 6), 6, 10);
+    float maxMarchDist = isSkyRay ? (endDim ? 58.0 : 48.0) : min(hitT, endDim ? 58.0 : 48.0);
+    float minMarchDist = endDim ? 4.5 : 3.0;
+    if (maxMarchDist <= minMarchDist + 0.5) {
+        return vec3(0.0);
+    }
+
+    float span = maxMarchDist - minMarchDist;
+    float prevT = minMarchDist;
+    float transmittance = 1.0;
+    vec3 inScatter = vec3(0.0);
+    float occludedAccum = 0.0;
+
+    float baseFog = max(camera.skyZenith.w * 0.85, 0.00065);
+    float mistBoost = useSun ? mix(1.0, 1.40, twilight) : 1.10;
+
+    for (int i = 0; i < effectiveSteps; ++i) {
+        float u0 = (float(i) + jitter) / float(effectiveSteps);
+        float u1 = (float(i + 1)) / float(effectiveSteps);
+        // Near-biased quadratic step placement catches overhangs & cliff lips without coarse slab leaks
+        float tSample = minMarchDist + span * (u0 * (0.35 + 0.65 * u0));
+        float tEnd = minMarchDist + span * (u1 * (0.35 + 0.65 * u1));
+        float dt = max(0.25, tEnd - prevT);
+        prevT = tEnd;
+
+        vec3 samplePos = rayOrigin + rayDir * tSample;
+
+        float airDens;
+        float mistDens;
+        if (endDim) {
+            float hAboveVoid = max(0.0, samplePos.y - 45.0);
+            airDens = 0.00022 * exp(-hAboveVoid / 80.0);
+            mistDens = 0.00018 * exp(-max(0.0, 62.0 - samplePos.y) / 22.0);
+        } else {
+            float hAboveSea = max(0.0, samplePos.y - 62.0);
+            airDens = baseFog * exp(-hAboveSea / 145.0);
+            mistDens = (0.00085 * mistBoost) * exp(-hAboveSea / 26.0);
+        }
+        float sigmaS = airDens + mistDens;
+
+        vec3 shadowTint;
+        float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
+        float cloudVis = evaluateCloudApertureShaft(samplePos, celDir, getCloudTimeSec());
+        float effVis = geomVis * cloudVis;
+        occludedAccum += (1.0 - effVis);
+        if (effVis > 0.005) {
+            float nearFade = smoothstep(endDim ? 6.5 : 4.0, endDim ? 20.0 : 14.0, tSample);
+            vec3 stepLight = shaftBaseColor * shadowTint * (effVis * phaseGain * nearFade);
+            inScatter += transmittance * stepLight * (sigmaS * dt);
+        }
+
+        transmittance *= exp(-sigmaS * dt * 1.15);
+        if (transmittance < 0.05) {
+            break;
+        }
+    }
+
+    float occludedFrac = occludedAccum / float(effectiveSteps);
+    float contrastGate;
+    if (endDim) {
+        // In The End: zero open-sky smudge and zero foreground washout over dark shadowed walls/void pits;
+        // subtle violet shafts appear only where silhouette occlusion alternates across islands & pillars.
+        float distGate = isSkyRay ? 1.0 : smoothstep(10.0, 28.0, maxMarchDist);
+        contrastGate = smoothstep(0.08, 0.40, occludedFrac) * distGate;
+    } else if (isSkyRay) {
+        float viewCloudAtten = evaluateCloudDeckCrepuscularAtten(rayOrigin, rayDir, jitter);
+        contrastGate = mix(0.14, 1.0, smoothstep(0.0, 0.35, occludedFrac)) * viewCloudAtten;
+    } else {
+        // Prevent open outside air from washing out shadowed cave interiors near the player
+        float caveGate = mix(smoothstep(0.02, 0.30, primarySkyLight), 1.0, smoothstep(14.0, 34.0, maxMarchDist));
+        contrastGate = caveGate;
+    }
+    vec3 shafts = (inScatter * 0.65) / (vec3(1.0) + inScatter * 0.55);
+    return shafts * contrastGate;
+}
+
+// =============================================================================
+// 1. RNG, Spatiotemporal Blue Noise (STBN) & Owen-Scrambled Sobol
+// =============================================================================
+
+uint PCGHash(uint seed) {
+    uint state = seed * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float HashToFloat(uint hash) {
+    return float(hash) / 4294967296.0;
+}
+
+float RandomFloat(inout uint seed) {
+    seed = PCGHash(seed);
+    return HashToFloat(seed);
+}
+
+float GoldenRatio1D(uint index) {
+    return fract(float(index) * 0.618033988749895);
+}
+
+float SpatiotemporalBlueNoise(uvec2 pixelCoord, uint frameIndex) {
+    return spatioTemporalBlueNoise1D(pixelCoord, frameIndex);
+}
+
+vec2 OwenScrambledSobol(uvec2 pixelCoord, uint sampleIndex, uint frameIndex) {
+    // True 2D (0,2)-net Sobol sequence (dim-1 Van der Corput + dim-2 Pascal/Gray recurrence c ^= c >> 1)
+    // cranley-patterson shifted by Spatiotemporal Blue Noise (zero diagonal collapse, zero row banding!)
+    uint i = ((frameIndex * 4u + sampleIndex) & 255u) + 1u;
+    vec2 u;
+    u.x = fract(float(bitfieldReverse(i)) / 4294967296.0);
+
+    uint v = 0u;
+    uint c = 0x80000000u;
+    for (uint tmp = i; tmp != 0u; tmp >>= 1u) {
+        if ((tmp & 1u) != 0u) {
+            v ^= c;
+        }
+        c ^= (c >> 1u);
+    }
+    u.y = fract(float(v) / 4294967296.0);
+
+    vec2 stbn = spatioTemporalBlueNoise2D(pixelCoord, frameIndex, sampleIndex * 19u);
+    return fract(u + stbn);
+}
+
+vec2 HaltonJitter(uint frameIndex) {
+    vec2 alpha = vec2(0.7548776662466927, 0.5698402909980532);
+    return fract(alpha * float(frameIndex % 16u)) - 0.5;
+}
+
+float Luminance(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+float PowerHeuristic(float pdfF, float pdfG) {
+    float f2 = pdfF * pdfF;
+    float g2 = pdfG * pdfG;
+    return f2 / (f2 + g2 + 1e-5);
+}
+
+// =============================================================================
+// 2. Importance Sampling (Cosine Hemisphere & Heitz 2018 Smith-GGX VNDF)
+// =============================================================================
+
+vec3 CosineWeightedHemisphere(vec3 normal, float u1, float u2) {
+    float phi = 2.0 * PI * u1;
+    float cosTheta = sqrt(max(0.0, 1.0 - u2));
+    float sinTheta = sqrt(max(0.0, u2));
+
+    vec3 w = normalize(normal);
+    vec3 tangent = abs(w.x) > 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 u = normalize(cross(tangent, w));
+    vec3 v = cross(w, u);
+
+    return normalize(u * (cos(phi) * sinTheta) + v * (sin(phi) * sinTheta) + w * cosTheta);
+}
+
+vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
+    vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(up, N));
+    vec3 B = cross(N, T);
+
+    vec3 Ve = vec3(dot(V, T), dot(V, B), dot(V, N));
+    if (Ve.z < 0.0) {
+        Ve = -Ve;
+    }
+
+    float alpha = max(0.0001, roughness * roughness);
+    vec3 Vh = normalize(vec3(alpha * Ve.x, alpha * Ve.y, Ve.z));
+
+    float lensq = Vh.x * Vh.x + Vh.y * Vh.y;
+    vec3 T1 = (lensq > 0.0) ? vec3(-Vh.y, Vh.x, 0.0) * inversesqrt(lensq) : vec3(1.0, 0.0, 0.0);
+    vec3 T2 = cross(Vh, T1);
+
+    float r = sqrt(clamp(u1, 0.0, 0.999999));
+    float phi = 2.0 * PI * u2;
+    float t1 = r * cos(phi);
+    float t2 = r * sin(phi);
+    float s = 0.5 * (1.0 + Vh.z);
+    t2 = (1.0 - s) * sqrt(max(0.0, 1.0 - t1 * t1)) + s * t2;
+
+    vec3 Nh = t1 * T1 + t2 * T2 + sqrt(max(0.0, 1.0 - t1 * t1 - t2 * t2)) * Vh;
+    vec3 Ne = normalize(vec3(alpha * Nh.x, alpha * Nh.y, max(0.0, Nh.z)));
+    vec3 H = normalize(Ne.x * T + Ne.y * B + Ne.z * N);
+
+    return normalize(reflect(-V, H));
+}
+
+// =============================================================================
+// 3. Primary RayGen & Iterative Multi-Bounce Path Tracer
+// =============================================================================
+
+void main() {
+    const ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+    const vec2 size = vec2(gl_LaunchSizeEXT.xy);
+    const uint frameIdx = camera.screenDim.z;
+
+    bool fmcaa = isFmcaaEnabled();
+    vec2 unjitteredCenter = vec2(pixel) + vec2(0.5);
+    vec2 unjitteredUV = unjitteredCenter / size;
+    vec2 unjitteredD = unjitteredUV * 2.0 - 1.0;
+
+    // Futuristic Multi-Complex AA (FMCAA: FOVAA + RSSAA + SOSAA) primary subpixel placement
+    float radialNorm = clamp(length(unjitteredD) * 0.70710678, 0.0, 1.0);
+    float foveaMask = mix(1.0, 0.48, radialNorm * radialNorm);
+    float tanHalfFov = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
+    float fovTightness = clamp(0.75 / tanHalfFov, 0.65, 1.35);
+    float fovaaScale = clamp(foveaMask * fovTightness, 0.45, 1.30);
+
+    vec2 radialDir = normalize(unjitteredD + vec2(1e-4, -1e-4));
+    float parity = ((pixel.x + pixel.y + int(frameIdx)) & 1) == 0 ? 1.0 : -1.0;
+    vec2 rssaaShift = radialDir * (0.08 * parity * fovaaScale);
+    vec2 sosaaShift = (((pixel.x ^ int(frameIdx)) & 1) == 0)
+    ? vec2(0.07 * parity, 0.0)
+    : vec2(0.0, 0.07 * parity);
+
+    // Subtle subpixel jitter so 1K KTX2 textures remain razor-sharp and locked while stationary or moving
+    vec2 subJitter = fmcaa
+    ? clamp((HaltonJitter(frameIdx) * 0.14 + rssaaShift * 0.45 + sosaaShift * 0.45) * fovaaScale, vec2(-0.18), vec2(0.18))
+    : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0));
+    vec2 jitteredCenter = vec2(pixel) + vec2(0.5) + subJitter;
+
+    vec2 inUV = jitteredCenter / size;
+    vec2 d = inUV * 2.0 - 1.0;
+
+    vec4 origin = camera.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);
+
+    vec4 target = camera.projInverse * vec4(d.x, d.y, 1.0, 1.0);
+    vec4 direction = camera.viewInverse * vec4(normalize(target.xyz / target.w), 0.0);
+
+    vec4 unjitTarget = camera.projInverse * vec4(unjitteredD.x, unjitteredD.y, 1.0, 1.0);
+    vec4 unjitDir = camera.viewInverse * vec4(normalize(unjitTarget.xyz / unjitTarget.w), 0.0);
+
+    uint pixelIdx = uint(pixel.y) * max(1u, camera.screenDim.x) + uint(pixel.x);
+    uint rngSeed = PCGHash(pixelIdx ^ PCGHash(frameIdx * 747796405u + 131071u));
+
+    vec3 primaryNormal = vec3(0.0);
+    float primaryHitT = push.rayMaxDist;
+    float primarySkyLightOut = 1.0;
+    vec3 primaryAlbedo = vec3(0.0);
+    float primaryRoughness = 1.0;
+    vec3 primaryWorldPos = origin.xyz + normalize(unjitDir.xyz) * 512.0;
+    float primaryEmissiveMask = 0.0;
+    bool recordedHwrtZ = false;
+    float hwrtDepthZ = 1.0;
+
+    vec3 radianceAccum = vec3(0.0);
+    vec3 throughput = vec3(1.0);
+    vec3 rayOrigin = origin.xyz;
+    vec3 rayDir = normalize(direction.xyz);
+
+    uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), 4u) : 0u;
+    uint maxTrans = getMaxTransBounces();
+    uint spp = clamp(push.samplesPerPixel, 1u, 4u);
+    uint rgssMode = getRgssMode();
+    uint rgssCount = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
+    uint totalSamples = rgssCount * spp;
+    uint dynSamples = totalSamples;
+    vec3 sunDirNorm = normalize(camera.sunDirection.xyz);
+    bool rtSpecReflOn = isRtSpecReflEnabled();
+    uint anisoMode = getAnisoGlareMode();
+    bool antitheticOn = isAntitheticGiEnabled();
+    float glassIor = getGlassIor();
+
+    for (uint s = 0u; s < dynSamples; s++) {
+        uint rgssIdx = s % rgssCount;
+        vec2 rgssOffset = vec2(0.0);
+        if (rgssMode == 1u) {
+            rgssOffset = (rgssIdx == 0u) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25);
+        } else if (rgssMode == 2u) {
+            if (rgssIdx == 0u) rgssOffset = vec2(0.375, 0.125);
+            else if (rgssIdx == 1u) rgssOffset = vec2(-0.125, 0.375);
+            else if (rgssIdx == 2u) rgssOffset = vec2(-0.375, -0.125);
+            else rgssOffset = vec2(0.125, -0.375);
+        }
+        vec2 activeSubOffset = (fmcaa && totalSamples == 1u && s == 1u)
+        ? clamp((-rssaaShift - sosaaShift * 0.65) * 1.15 * fovaaScale, vec2(-0.48), vec2(0.48))
+        : ((rgssMode > 0u) ? clamp(subJitter * 0.35 + rgssOffset, vec2(-0.49), vec2(0.49)) : (subJitter + rgssOffset));
+        vec2 sUV = (vec2(pixel) + vec2(0.5) + activeSubOffset) / size;
+        vec2 sD = sUV * 2.0 - 1.0;
+        vec4 sTarget = camera.projInverse * vec4(sD.x, sD.y, 1.0, 1.0);
+        vec3 sPrimaryDir = normalize((camera.viewInverse * vec4(normalize(sTarget.xyz / sTarget.w), 0.0)).xyz);
+
+        vec3 sampleRad = vec3(0.0);
+        vec3 sThroughput = vec3(1.0);
+        vec3 sOrigin = rayOrigin;
+        vec3 sDir = sPrimaryDir;
+        float sPrimaryHitT = push.rayMaxDist;
+        float sPrimarySkyLight = 1.0;
+        bool recordedPrimaryGbuf = false;
+        bool waterRefractActive = false;
+        vec3 waterBiomeColor = vec3(0.15, 0.45, 0.80);
+        float waterSurfaceSkyLight = 1.0;
+        float bounce1DirectScale = 1.0;
+
+        // Iterative Path Tracing Loop with DEDICATED transparent glass/water continuation budget (transDepth):
+        // Passing through clear glass, stained glass, ice, or water NEVER burns the opaque GI bounce budget
+        // and works 100% cleanly even when GI is disabled!
+        uint bounce = 0u;
+        uint transDepth = 0u;
+        uint maxIters = maxB + maxTrans + 2u;
+
+        for (uint iter = 0u; iter < maxIters; iter++) {
+            prd.radiance = vec3(0.0);
+            prd.hitT = push.rayMaxDist;
+            prd.normal = vec3(0.0, 1.0, 0.0);
+            prd.geomNormal = vec3(0.0, 1.0, 0.0);
+            prd.roughness = 1.0;
+            prd.albedo = vec3(0.0);
+            prd.metallic = 0.0;
+            prd.ao = 1.0;
+            prd.worldPos = sOrigin + sDir * push.rayMaxDist;
+            prd.hitKind = 0u;
+            prd.transmittanceTint = vec3(1.0);
+            prd.transmittance = 1.0;
+            prd.rngSeed = rngSeed ^ (bounce * 0x9E3779B9u) ^ (transDepth * 0x27D4EB2Du) ^ (s * 0x85EBCA6Bu);
+            prd.bounceIndex = bounce;
+            prd.skyLight = 1.0;
+            prd.sunVisibility = 0.0;
+            prd.transKind = 0u;
+            prd.hitAlpha = 1.0;
+            prd.waterColor = vec3(1.0);
+            prd.emissiveMask = 0.0;
+            prd.blockLight = 0.0;
+
+            uint rayFlags = gl_RayFlagsNoneEXT;
+            float tMin = (bounce == 0u && transDepth == 0u) ? push.rayMinDist : 0.006;
+            JZ_TRACE_RADIANCE(rayFlags, sOrigin, tMin, sDir, push.rayMaxDist);
+
+            if (prd.hitKind == 0u) {
+                vec3 sky = prd.radiance;
+                if (bounce == 0u) {
+                    if (!recordedPrimaryGbuf) {
+                        sPrimaryHitT = push.rayMaxDist;
+                        sPrimarySkyLight = 1.0;
+                        if (s == 0u) {
+                            primaryNormal = vec3(0.0);
+                            primaryHitT = push.rayMaxDist;
+                            primarySkyLightOut = 1.0;
+                            primaryAlbedo = vec3(0.0);
+                            primaryRoughness = 1.0;
+                            primaryWorldPos = origin.xyz + normalize(unjitDir.xyz) * 512.0;
+                        }
+                    }
+                    if (waterRefractActive) {
+                        vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
+                        vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
+                        sky *= exp(-sigmaWater * 24.0);
+                        waterRefractActive = false;
+                    }
+                    sampleRad += sThroughput * sky;
+                } else {
+                    if (waterRefractActive) {
+                        vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
+                        vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
+                        sky *= exp(-sigmaWater * 24.0);
+                        waterRefractActive = false;
+                    }
+                    float maxSky = max(sky.r, max(sky.g, sky.b));
+                    if (maxSky > 4.0) {
+                        sky *= (4.0 / maxSky);
+                    }
+                    float skyBounceScale = (bounce == 1u) ? bounce1DirectScale : 1.0;
+                    sampleRad += sThroughput * sky * skyBounceScale;
+                }
+                break;
+            }
+
+            if (bounce == 0u && !recordedPrimaryGbuf) {
+                recordedPrimaryGbuf = true;
+                sPrimaryHitT = prd.hitT;
+                sPrimarySkyLight = prd.skyLight;
+                if (s == 0u) {
+                    primaryNormal = prd.normal;
+                    primaryHitT = prd.hitT;
+                    primarySkyLightOut = prd.skyLight;
+                    // For translucent glass/water, keep neutral albedo & mirror roughness (<0.10) in G-Buffer so
+                    // SVGF temporal demodulation & A-Trous spatial blur NEVER smear or distort the refracted world behind glass!
+                    primaryAlbedo = (prd.hitKind == 2u) ? vec3(1.0) : prd.albedo;
+                    primaryRoughness = (prd.hitKind == 2u) ? min(prd.roughness, 0.04) : prd.roughness;
+                    primaryWorldPos = prd.worldPos;
+                    primaryEmissiveMask = prd.emissiveMask;
+                }
+            }
+
+            if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u) {
+                recordedHwrtZ = true;
+                vec4 clipZ = camera.currViewProj * vec4(prd.worldPos, 1.0);
+                if (abs(clipZ.w) > 1e-5) {
+                    hwrtDepthZ = clamp((clipZ.z / clipZ.w) * 0.5 + 0.5, 0.0, 1.0);
+                }
+            }
+
+            // Underwater Beer-Lambert depth absorption & sunlit caustic shimmer on refracted seafloor hits
+            if (waterRefractActive) {
+                float waterDepth = clamp(prd.hitT, 0.0, 64.0);
+                vec3 biomeAbsorb = (vec3(1.0) - clamp(waterBiomeColor, vec3(0.08), vec3(0.92))) * 0.32;
+                vec3 sigmaWater = (vec3(0.28, 0.095, 0.055) + biomeAbsorb) / getLiquidWaterClarity();
+                vec3 beerTint = exp(-sigmaWater * waterDepth);
+
+                float sunElev = smoothstep(-0.04, 0.12, sunDirNorm.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
+                float causticStr = getLiquidCausticsStrength();
+                float causticGate = prd.sunVisibility * sunElev * smoothstep(0.05, 0.40, waterSurfaceSkyLight) * causticStr;
+                if (causticGate > 0.005) {
+                    float caustic = evaluateWaterCaustics(prd.worldPos, sunDirNorm, waterDepth, camera.camPos.w);
+                    float nDotS = max(0.0, dot(normalize(prd.normal), sunDirNorm));
+                    float sunTw = exp(-pow((sunDirNorm.y - 0.04) / 0.16, 2.0));
+                    vec3 sunCausticCol = mix(vec3(2.35, 2.25, 2.05), vec3(2.55, 0.85, 0.30), clamp(sunTw * 1.15, 0.0, 1.0));
+                    prd.radiance += prd.albedo * sunCausticCol * caustic * causticGate * nDotS * 1.15;
+                }
+
+                float dayWaterGlow = mix(0.05, 1.0, smoothstep(-0.18, 0.22, sunDirNorm.y));
+                vec3 waterScatter = waterBiomeColor * vec3(0.06, 0.16, 0.22) * dayWaterGlow
+                * smoothstep(0.05, 0.45, waterSurfaceSkyLight);
+                sampleRad += sThroughput * waterScatter * (vec3(1.0) - beerTint);
+
+                sThroughput *= beerTint;
+                waterRefractActive = false;
+            }
+
+            vec3 contrib = sThroughput * prd.radiance;
+            if (bounce >= 1u) {
+                float giClamp = mix(5.0, 18.0, prd.emissiveMask);
+                float cLum = Luminance(contrib);
+                if (cLum > giClamp) {
+                    contrib *= (giClamp / cLum);
+                }
+                if (bounce == 1u) {
+                    contrib *= bounce1DirectScale;
+                }
+            }
+            sampleRad += contrib;
+
+            vec3 geomN = normalize(prd.geomNormal);
+            vec3 shadingN = normalize(prd.normal);
+            vec3 V = normalize(-sDir);
+            if (dot(V, geomN) < 0.0) {
+                geomN = -geomN;
+            }
+            if (dot(shadingN, geomN) < 0.0) {
+                shadingN = geomN;
+            }
+
+            // =========================================================================
+            // REAL TRANSPARENCY: GLASS, COLORED STAINED GLASS, ICE & WATER TRANSMISSION
+            // Runs BEFORE the GI bounce termination check so glass is ALWAYS crystal
+            // see-through (front + back faces + multi-pane) with colored refraction!
+            // =========================================================================
+            if (prd.hitKind == 2u && transDepth < maxTrans) {
+                vec3 hitWorldPos = prd.worldPos;
+                uint hitTransKind = prd.transKind;
+                float hitSurfRough = prd.roughness;
+                vec3 hitAlbedo = prd.albedo;
+                float hitAlpha = prd.hitAlpha;
+                vec3 hitWaterCol = prd.waterColor;
+                float hitSkyLight = prd.skyLight;
+
+                bool isWaterEnter = (hitTransKind == 1u);
+                bool isWaterExit = (hitTransKind == 3u);
+                bool isGlassEnter = (hitTransKind == 2u);
+                bool isGlassExit = (hitTransKind == 5u);
+
+                float NdotV = clamp(dot(shadingN, V), 0.001, 1.0);
+                float r0Glass = (glassIor - 1.0) / (glassIor + 1.0);
+                float F0_scalar = (isWaterEnter || isWaterExit) ? 0.02 : (r0Glass * r0Glass);
+                float fresnelS = F0_scalar + (1.0 - F0_scalar) * pow(1.0 - NdotV, 5.0);
+
+                // Analyze glass optical class from empirical KTX2 RGBA:
+                //   - Clear glass:            alpha ~ 0.015 (<0.12), low saturation -> crystal transparent
+                //   - Chromatic stained glass: sat >= 0.08 (red/blue/green/yellow/etc.) -> vivid colored transmission + tinted reflection
+                //   - Achromatic tinted glass: alpha >= 0.12, sat < 0.08 (black/gray/white stained glass) -> smoked/frosted Beer-Lambert filter
+                float maxC = max(hitAlbedo.r, max(hitAlbedo.g, hitAlbedo.b));
+                float minC = min(hitAlbedo.r, min(hitAlbedo.g, hitAlbedo.b));
+                float glassSat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+                vec3 glassHue = clamp(hitAlbedo / max(maxC, 0.06), vec3(0.05), vec3(1.0));
+                bool isColoredGlass = (isGlassEnter || isGlassExit) && (glassSat >= 0.08);
+                bool isAchromaticGlass = (isGlassEnter || isGlassExit) && (!isColoredGlass) && (hitAlpha >= 0.12);
+                // Any residual semi-opaque bezel edge below the 0.90 rchit opaque cutoff
+                float frameOpacity = (isGlassEnter && !isColoredGlass && !isAchromaticGlass) ? smoothstep(0.72, 0.92, hitAlpha) : 0.0;
+
+                // Physical Snell refraction:
+                //   Water: air->water 1/1.333, water->air 1.333
+                //   Glass: air->glass 1/ior (gentle thin-pane stabilization), glass->air ior
+                float effGlassIor = mix(1.0, glassIor, 0.35); // Authentic optical bending without severe block-edge clipping
+                float eta = isWaterEnter ? (1.0 / 1.333)
+                : (isWaterExit ? 1.333
+                : (isGlassEnter ? (1.0 / effGlassIor) : effGlassIor));
+
+                bool isAnyGlass = isGlassEnter || isGlassExit;
+                vec3 refracted = refract(sDir, shadingN, eta);
+                bool rawTir = (dot(refracted, refracted) <= 0.001);
+                bool totalInternalRefl = (!isAnyGlass) && rawTir;
+                if (isAnyGlass) {
+                    fresnelS = min(fresnelS, 0.82);
+                }
+                if (rawTir) {
+                    if (isAnyGlass) {
+                        refracted = sDir;
+                    } else {
+                        fresnelS = 1.0;
+                    }
+                } else if (dot(refracted, geomN) > -0.01) {
+                    vec3 safeRefr = refract(sDir, geomN, eta);
+                    refracted = (dot(safeRefr, safeRefr) > 0.001) ? safeRefr : sDir;
+                }
+
+                // Trace crisp Fresnel specular reflection ray on primary front translucent hit (water OR glass!)
+                bool tracedFrontRefl = false;
+                if (bounce == 0u && transDepth == 0u && (isWaterEnter || isWaterExit || isGlassEnter)) {
+                    tracedFrontRefl = true;
+                    vec2 sobol0 = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
+                    float reflRough = (isWaterEnter || isWaterExit)
+                    ? clamp(hitSurfRough, 0.015, 0.06)
+                    : clamp(hitSurfRough, 0.015, 0.08);
+                    vec3 reflDir = SampleGGXVNDF(shadingN, V, reflRough, sobol0.x, sobol0.y);
+                    if (dot(reflDir, geomN) <= 0.001) {
+                        reflDir = reflect(sDir, geomN);
+                    }
+                    reflDir = normalize(reflDir);
+
+                    prd.radiance = vec3(0.0);
+                    prd.hitT = push.rayMaxDist;
+                    prd.normal = vec3(0.0, 1.0, 0.0);
+                    prd.geomNormal = vec3(0.0, 1.0, 0.0);
+                    prd.roughness = reflRough;
+                    prd.albedo = vec3(0.0);
+                    prd.metallic = 0.0;
+                    prd.ao = 1.0;
+                    prd.worldPos = hitWorldPos + reflDir * push.rayMaxDist;
+                    prd.hitKind = 0u;
+                    prd.transmittanceTint = vec3(1.0);
+                    prd.transmittance = 1.0;
+                    prd.rngSeed = rngSeed ^ 0xA511E9B3u ^ (s * 0x85EBCA6Bu);
+                    prd.bounceIndex = 1u;
+                    prd.skyLight = 1.0;
+                    prd.sunVisibility = 0.0;
+                    prd.transKind = 4u; // Specular reflection ray (sharp sky + solar disc)
+                    prd.hitAlpha = 1.0;
+                    prd.waterColor = vec3(1.0);
+                    prd.emissiveMask = 0.0;
+                    prd.blockLight = 0.0;
+
+                    JZ_TRACE_RADIANCE(gl_RayFlagsNoneEXT,
+                    hitWorldPos + geomN * 0.012, 0.008, reflDir, push.rayMaxDist);
+
+                    vec3 reflRad = prd.radiance;
+                    if (prd.hitKind != 0u && !isWaterExit) {
+                        reflRad = applyVolumetricAerialPerspective(
+                            reflRad, hitWorldPos, reflDir, prd.hitT, push.rayMaxDist,
+                            sunDirNorm, prd.skyLight
+                        );
+                    }
+                    float rLum = Luminance(reflRad);
+                    if (rLum > 42.0) {
+                        reflRad *= (42.0 / rLum);
+                    }
+                    // Colored stained glass gives grazing reflection a vivid chromatic dielectric sheen!
+                    vec3 reflTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.32)
+                    : (isAchromaticGlass ? mix(vec3(0.85), clamp(hitAlbedo, vec3(0.25), vec3(1.0)), 0.35) : vec3(1.0));
+                    sampleRad += sThroughput * fresnelS * reflTint * reflRad;
+                }
+
+                // True Total Internal Reflection (TIR): bounce internally instead of breaking to pure black!
+                if (totalInternalRefl || fresnelS >= 0.995) {
+                    if (tracedFrontRefl) {
+                        break;
+                    }
+                    vec3 tirDir = reflect(sDir, shadingN);
+                    if (dot(tirDir, geomN) <= 0.001) {
+                        tirDir = reflect(sDir, geomN);
+                    }
+                    vec3 tirTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.22) : vec3(0.96);
+                    sThroughput *= tirTint;
+                    sOrigin = hitWorldPos + geomN * 0.008;
+                    sDir = normalize(tirDir);
+                    transDepth++;
+                    continue;
+                }
+                if (frameOpacity >= 0.95) {
+                    break;
+                }
+
+                if (isWaterEnter) {
+                    waterRefractActive = true;
+                    waterBiomeColor = hitWaterCol;
+                    waterSurfaceSkyLight = hitSkyLight;
+                    sThroughput *= (1.0 - fresnelS);
+                } else if (isWaterExit) {
+                    sThroughput *= (1.0 - fresnelS);
+                } else if (isGlassEnter) {
+                    // Entering glass: crystal clear, vivid colored stained glass, or smoked/frosted achromatic glass!
+                    vec3 transFilter;
+                    if (isColoredGlass) {
+                        float tintAmt = clamp(0.62 + hitAlpha * 0.34, 0.62, 0.94);
+                        transFilter = mix(vec3(1.0), glassHue, tintAmt) * mix(0.94, 0.78, clamp(hitAlpha * 0.5, 0.0, 1.0));
+                    } else if (isAchromaticGlass) {
+                        // Black/gray/white stained glass: Beer-Lambert smoked darkening or soft frosted white veil
+                        float smokeAmt = clamp(0.45 + hitAlpha * 0.70, 0.45, 0.86);
+                        vec3 targetTint = clamp(hitAlbedo, vec3(0.08), vec3(0.96));
+                        transFilter = mix(vec3(1.0), targetTint, smokeAmt);
+                        // Subtle frosted milky scatter for light-colored white/light-gray stained glass
+                        float milky = smoothstep(0.55, 0.90, maxC) * clamp(hitAlpha * 0.32, 0.0, 0.22);
+                        sampleRad += sThroughput * hitAlbedo * (milky * 0.35);
+                    } else {
+                        // Clear glass: ~96% transparent with subtle optical greenish-white glass clarity
+                        transFilter = mix(vec3(0.96, 0.985, 0.975), hitAlbedo, frameOpacity * 0.5) * (1.0 - frameOpacity * 0.72);
+                    }
+                    sThroughput *= transFilter * (1.0 - fresnelS);
+                } else {
+                    // Exiting glass back-face: minimal second-surface Fresnel loss so double-faced glass blocks stay vivid & clear!
+                    vec3 exitTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.14)
+                    : (isAchromaticGlass ? mix(vec3(1.0), clamp(hitAlbedo, vec3(0.35), vec3(0.98)), 0.16) : vec3(0.98));
+                    sThroughput *= exitTint * (1.0 - fresnelS * 0.35);
+                }
+
+                sOrigin = hitWorldPos - geomN * 0.008;
+                sDir = normalize(refracted);
+                transDepth++;
+                continue;
+            }
+
+            if (push.enableGI == 0u || bounce >= maxB) {
+                break;
+            }
+
+            // Russian Roulette starting from bounce 1
+            if (bounce >= 1u) {
+                float maxT = max(sThroughput.r, max(sThroughput.g, sThroughput.b));
+                float survivalProb = clamp(maxT, 0.15, 0.95);
+                if (RandomFloat(rngSeed) > survivalProb) {
+                    break;
+                }
+                sThroughput /= survivalProb;
+            }
+
+            // Exact Materialize / Unity BRDF1_Unity_PBS Fresnel split (dielectric F0=0.04, metallic F0=albedo)
+            float NdotV_surf = max(0.08, dot(V, shadingN));
+            float surfPercepRough = clamp(prd.roughness, 0.045, 1.0);
+            float surfSmooth = 1.0 - surfPercepRough;
+            float oneMinusRefl = 0.96 * (1.0 - clamp(prd.metallic, 0.0, 1.0));
+            vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
+            float grazingIbl = clamp(surfSmooth + (1.0 - oneMinusRefl), 0.0, 1.0);
+            vec3 F_nv = mix(F0, vec3(grazingIbl), pow(1.0 - NdotV_surf, 5.0));
+            float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
+
+            float rtSpecW = computeRtSpecBlend(surfPercepRough, prd.metallic);
+            bool tracedPrimaryDeterministicSpec = false;
+            // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
+            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.005) {
+                vec3 savedHitPos = prd.worldPos;
+                vec3 savedAlbedo = prd.albedo;
+                float savedRough = surfPercepRough;
+                float savedSmooth = surfSmooth;
+                float savedMetal = clamp(prd.metallic, 0.0, 1.0);
+                float savedAo = prd.ao;
+                float savedBlockLight = prd.blockLight;
+                vec3 rawSurfT = prd.waterColor;
+                vec3 orthoSurfT = rawSurfT - shadingN * dot(rawSurfT, shadingN);
+                if (dot(orthoSurfT, orthoSurfT) < 1e-4) {
+                    vec3 altA = abs(shadingN.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+                    orthoSurfT = cross(altA, shadingN);
+                }
+                vec3 surfT = normalize(orthoSurfT);
+                vec3 surfB = normalize(cross(shadingN, surfT));
+
+                vec2 specSobol = OwenScrambledSobol(uvec2(pixel) + uvec2(53u, 97u), s, frameIdx);
+                vec3 specDir = SampleGGXVNDF(shadingN, V, savedRough, specSobol.x, specSobol.y);
+                if (dot(specDir, geomN) <= 0.001) {
+                    specDir = reflect(sDir, geomN);
+                }
+                specDir = normalize(specDir);
+
+                if (dot(specDir, geomN) > 0.001) {
+                    vec3 H = normalize(V + specDir);
+                    float VdotH = clamp(dot(V, H), 0.0, 1.0);
+                    float NdotL_spec = max(0.05, dot(shadingN, specDir));
+                    vec3 specF0 = mix(vec3(0.04), savedAlbedo, savedMetal);
+                    float specGrazing = clamp(savedSmooth + (1.0 - 0.96 * (1.0 - savedMetal)), 0.0, 1.0);
+                    vec3 F_vh = mix(specF0, vec3(specGrazing), pow(1.0 - VdotH, 5.0));
+                    float alpha = savedRough * savedRough;
+                    float a2 = alpha * alpha;
+                    float surfRed = 1.0 / (a2 + 1.0);
+                    float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
+                    vec3 specWeight = F_vh * g1L * surfRed * savedAo * rtSpecW;
+
+                    bool foundEmitFace = false;
+                    vec3 foundEmitCenter = vec3(0.0);
+
+                    if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.008) {
+                        prd.radiance = vec3(0.0);
+                        prd.hitT = push.rayMaxDist;
+                        prd.normal = vec3(0.0, 1.0, 0.0);
+                        prd.geomNormal = vec3(0.0, 1.0, 0.0);
+                        prd.roughness = savedRough;
+                        prd.albedo = vec3(0.0);
+                        prd.metallic = 0.0;
+                        prd.ao = 1.0;
+                        prd.worldPos = savedHitPos + specDir * push.rayMaxDist;
+                        prd.hitKind = 0u;
+                        prd.transmittanceTint = vec3(1.0);
+                        prd.transmittance = 1.0;
+                        prd.rngSeed = rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu);
+                        prd.bounceIndex = 1u;
+                        prd.skyLight = 1.0;
+                        prd.sunVisibility = 0.0;
+                        prd.transKind = 4u;
+                        prd.hitAlpha = 1.0;
+                        prd.waterColor = vec3(0.0);
+                        prd.emissiveMask = 0.0;
+                        prd.blockLight = 0.0;
+
+                        JZ_TRACE_RADIANCE(gl_RayFlagsNoneEXT,
+                        savedHitPos + geomN * 0.012, 0.008, specDir, push.rayMaxDist);
+
+                        vec3 specRad = prd.radiance;
+                        if (prd.hitKind != 0u) {
+                            specRad = applyVolumetricAerialPerspective(
+                                specRad, savedHitPos, specDir, prd.hitT, push.rayMaxDist,
+                                sunDirNorm, prd.skyLight
+                            );
+                            if (anisoMode > 0u && prd.emissiveMask > 0.01 && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.01) {
+                                vec3 emitN = normalize(prd.geomNormal);
+                                vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
+                                vec3 toEmit = emitCenter - savedHitPos;
+                                float distEmit = max(0.35, length(toEmit));
+                                vec3 L_emit = toEmit / distEmit;
+                                float areaRad = clamp(0.45 / distEmit, 0.02, 0.28);
+                                float distAtten = 1.0 / (1.0 + 0.055 * distEmit * distEmit);
+                                vec3 anisoEmit = evaluateCrossAnisotropicGlareBRDF(
+                                    shadingN, surfT, surfB, V, L_emit,
+                                    savedAlbedo, savedRough, savedMetal, areaRad)
+                                * prd.waterColor * distAtten * 2.0;
+                                sampleRad += sThroughput * anisoEmit;
+                                foundEmitFace = true;
+                                foundEmitCenter = emitCenter;
+                            }
+                        }
+                        float sLum = Luminance(specRad);
+                        if (sLum > 24.0) {
+                            specRad *= (24.0 / sLum);
+                        }
+                        sampleRad += sThroughput * specWeight * specRad;
+                    }
+
+                    // 3D Anisotropic Microfacet Arm Probes for nearby emissive blocks:
+                    //   anisoMode == 1: 1 temporally-rotated arm per frame (4x faster, SVGF-accumulated!)
+                    //   anisoMode == 2: full 4-arm synchronous probes
+                    if (anisoMode > 0u && !foundEmitFace && savedBlockLight > 0.02 && savedSmooth > 0.22) {
+                        vec3 armAxes[4] = vec3[4](surfT, -surfT, surfB, -surfB);
+                        float armTilt = mix(0.30, 0.18, savedRough);
+                        int kStart = (anisoMode == 1u) ? int((frameIdx + pixelIdx) & 3u) : 0;
+                        int kEnd = (anisoMode == 1u) ? (kStart + 1) : 4;
+                        float armGain = (anisoMode == 1u) ? 2.8 : 2.0;
+                        for (int k = kStart; k < kEnd; ++k) {
+                            vec3 tiltedH = normalize(shadingN + armAxes[k] * armTilt);
+                            vec3 probeDir = reflect(-V, tiltedH);
+                            if (dot(probeDir, geomN) <= 0.02) {
+                                continue;
+                            }
+                            prd.radiance = vec3(0.0);
+                            prd.hitT = 14.0;
+                            prd.normal = vec3(0.0, 1.0, 0.0);
+                            prd.geomNormal = vec3(0.0, 1.0, 0.0);
+                            prd.roughness = savedRough;
+                            prd.albedo = vec3(0.0);
+                            prd.metallic = 0.0;
+                            prd.ao = 1.0;
+                            prd.worldPos = savedHitPos + probeDir * 14.0;
+                            prd.hitKind = 0u;
+                            prd.transmittanceTint = vec3(1.0);
+                            prd.transmittance = 1.0;
+                            prd.rngSeed = rngSeed ^ (0x2F6E2B1u * uint(k + 1));
+                            prd.bounceIndex = 1u;
+                            prd.skyLight = 1.0;
+                            prd.sunVisibility = 0.0;
+                            prd.transKind = 4u;
+                            prd.hitAlpha = 1.0;
+                            prd.waterColor = vec3(0.0);
+                            prd.emissiveMask = 0.0;
+                            prd.blockLight = 0.0;
+
+                            traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                                        savedHitPos + geomN * 0.012, 0.01, probeDir, 14.0, 0);
+
+                            if (prd.hitKind != 0u && prd.emissiveMask > 0.01
+                            && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.01) {
+                                vec3 emitN = normalize(prd.geomNormal);
+                                vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
+                                if (!foundEmitFace || distance(emitCenter, foundEmitCenter) > 0.55) {
+                                    vec3 toEmit = emitCenter - savedHitPos;
+                                    float distEmit = max(0.35, length(toEmit));
+                                    vec3 L_emit = toEmit / distEmit;
+                                    float areaRad = clamp(0.45 / distEmit, 0.02, 0.28);
+                                    float distAtten = 1.0 / (1.0 + 0.055 * distEmit * distEmit);
+                                    vec3 anisoEmit = evaluateCrossAnisotropicGlareBRDF(
+                                        shadingN, surfT, surfB, V, L_emit,
+                                        savedAlbedo, savedRough, savedMetal, areaRad)
+                                    * prd.waterColor * distAtten * armGain;
+                                    sampleRad += sThroughput * anisoEmit;
+                                    foundEmitFace = true;
+                                    foundEmitCenter = emitCenter;
+                                }
+                            }
+                        }
+                    }
+
+                    // Restore primary hit surface properties for subsequent diffuse GI bounce
+                    prd.worldPos = savedHitPos;
+                    prd.albedo = savedAlbedo;
+                    prd.roughness = savedRough;
+                    prd.metallic = savedMetal;
+                    prd.ao = savedAo;
+                    prd.blockLight = savedBlockLight;
+                    prd.hitKind = 1u;
+                    tracedPrimaryDeterministicSpec = true;
+                }
+            }
+
+            // Fresnel specular vs diffuse GI bounce split matching Materialize BRDF1_Unity_PBS
+            // 0.12 probability floor prevents 50x inverse-PDF grazing fireflies on rough dielectrics
+            bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.04) && (surfSmooth > 0.28 || prd.metallic > 0.15);
+            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.12, 0.92) : 0.0;
+
+            float uBranch;
+            float u1;
+            float u2;
+            if (bounce == 0u) {
+                vec2 sobol = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
+                uBranch = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 29u);
+                u1 = sobol.x;
+                u2 = sobol.y;
+            } else {
+                vec2 sobolB = OwenScrambledSobol(uvec2(pixel) + uvec2(bounce * 37u, bounce * 71u), s + bounce * 3u, frameIdx);
+                uBranch = SpatiotemporalBlueNoise(uvec2(pixel) + uvec2(bounce * 17u, bounce * 43u), frameIdx + s * 29u + bounce * 11u);
+                u1 = sobolB.x;
+                u2 = sobolB.y;
+            }
+
+            vec3 nextDir;
+            if (uBranch < specChance) {
+                float effRough = clamp(prd.roughness, 0.045, 1.0);
+                nextDir = SampleGGXVNDF(shadingN, V, effRough, u1, u2);
+                if (dot(nextDir, geomN) <= 0.001) {
+                    break;
+                }
+                vec3 H = normalize(V + nextDir);
+                float VdotH = clamp(dot(V, H), 0.0, 1.0);
+                float NdotL_spec = max(0.05, dot(shadingN, nextDir));
+                vec3 F_vh = mix(F0, vec3(grazingIbl), pow(1.0 - VdotH, 5.0));
+                float alpha = effRough * effRough;
+                float a2 = alpha * alpha;
+                float surfRed = 1.0 / (a2 + 1.0);
+                float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
+                vec3 specFactor = min((F_vh * g1L * surfRed) / specChance, vec3(3.5));
+                sThroughput *= specFactor;
+                sOrigin = prd.worldPos + geomN * 0.010;
+            } else {
+                vec3 kD = allowStochasticSpec ? ((1.0 - F_nv) / max(1e-3, 1.0 - specChance)) : (1.0 - F_nv);
+                vec3 diffThroughput = prd.albedo * kD * (1.0 - prd.metallic) * prd.ao;
+                vec3 savedHitPosGi = prd.worldPos;
+                float savedBlockL = prd.blockLight;
+
+                if (antitheticOn && bounce == 0u && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
+                    vec3 probeDir = CosineWeightedHemisphere(shadingN, fract(u1 + 0.5), fract(u2 + 0.5));
+                    if (dot(probeDir, geomN) > 0.001) {
+                        prd.radiance = vec3(0.0);
+                        prd.hitT = push.rayMaxDist;
+                        prd.normal = vec3(0.0, 1.0, 0.0);
+                        prd.geomNormal = vec3(0.0, 1.0, 0.0);
+                        prd.roughness = 1.0;
+                        prd.albedo = vec3(0.0);
+                        prd.metallic = 0.0;
+                        prd.ao = 1.0;
+                        prd.worldPos = savedHitPosGi + probeDir * push.rayMaxDist;
+                        prd.hitKind = 0u;
+                        prd.transmittanceTint = vec3(1.0);
+                        prd.transmittance = 1.0;
+                        prd.rngSeed = rngSeed ^ 0x3C6EF372u ^ (s * 0x85EBCA6Bu);
+                        prd.bounceIndex = 1u;
+                        prd.skyLight = 1.0;
+                        prd.sunVisibility = 0.0;
+                        prd.transKind = 0u;
+                        prd.hitAlpha = 1.0;
+                        prd.waterColor = vec3(1.0);
+                        prd.emissiveMask = 0.0;
+                        prd.blockLight = 0.0;
+
+                        traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                                    savedHitPosGi + geomN * 0.010, 0.008, probeDir, push.rayMaxDist, 0);
+
+                        vec3 probeRad = prd.radiance;
+                        if (prd.hitKind == 0u) {
+                            float maxP = max(probeRad.r, max(probeRad.g, probeRad.b));
+                            if (maxP > 4.0) {
+                                probeRad *= (4.0 / maxP);
+                            }
+                        }
+                        vec3 pContrib = sThroughput * diffThroughput * probeRad;
+                        float pCap = mix(5.0, 18.0, prd.emissiveMask);
+                        float pLum = Luminance(pContrib);
+                        if (pLum > pCap) {
+                            pContrib *= (pCap / pLum);
+                        }
+                        sampleRad += pContrib * 0.5;
+                        bounce1DirectScale = 0.5;
+                    }
+                }
+
+                nextDir = CosineWeightedHemisphere(shadingN, u1, u2);
+                if (dot(nextDir, geomN) <= 0.001) {
+                    nextDir = CosineWeightedHemisphere(geomN, RandomFloat(rngSeed), RandomFloat(rngSeed));
+                }
+                sThroughput *= diffThroughput;
+                sOrigin = savedHitPosGi + geomN * 0.010;
+            }
+
+            sDir = normalize(nextDir);
+            bounce++;
+        }
+
+        // Apply Volumetric Aerial Perspective, Height Fog & Subtle Mie Scattering on primary terrain/water hits
+        if (sPrimaryHitT < push.rayMaxDist) {
+            sampleRad = applyVolumetricAerialPerspective(
+                sampleRad, rayOrigin, sPrimaryDir, sPrimaryHitT, push.rayMaxDist,
+                sunDirNorm, sPrimarySkyLight
+            );
+        }
+
+        radianceAccum += sampleRad;
+
+        if (fmcaa && !isTaaEnabled() && totalSamples == 1u && s == 0u && primaryHitT < push.rayMaxDist) {
+            vec4 hPrevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+            float hMotionPx = 0.0;
+            if (abs(hPrevClip.w) > 1e-5) {
+                vec2 hPrevUV = (hPrevClip.xy / hPrevClip.w) * 0.5 + 0.5;
+                hMotionPx = length((unjitteredUV - hPrevUV) * size);
+            }
+            float grazing = 1.0 - clamp(abs(dot(-normalize(unjitDir.xyz), primaryNormal)), 0.0, 1.0);
+            float angPrio = max(grazing * 1.15, clamp(hMotionPx * 0.14, 0.0, 1.0));
+            if ((hMotionPx >= 1.25 || grazing >= 0.62) && (angPrio * fovaaScale) >= 0.52) {
+                dynSamples = 2u;
+            }
+        }
+    }
+
+    // Real 3D Ray-Marched Volumetric Sun & Moon Crepuscular Light Shafts (dynamically controlled via CameraUBO!)
+    float volJitter = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx * 7u + 19u);
+    vec3 volShafts = evaluateVolumetricCelestialShafts(
+        rayOrigin, normalize(unjitDir.xyz), primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
+
+    vec3 finalColor = ((radianceAccum / float(dynSamples)) + volShafts) * push.exposure;
+    if (any(isnan(finalColor)) || any(isinf(finalColor))) {
+        finalColor = vec3(0.0);
+    }
+
+    // Reproject worldPos with unjittered prevViewProj to compute clean geometric motion vector
+    vec4 prevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+    vec2 motion = vec2(0.0);
+    if (abs(prevClip.w) > 1e-5) {
+        vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+        motion = unjitteredUV - prevUV;
+    }
+
+    imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + primaryEmissiveMask * 8.0));
+    imageStore(imgNormalDepth, pixel, vec4(primaryNormal, primaryHitT));
+    imageStore(imgHwrtDepth, pixel, vec4(hwrtDepthZ, 0.0, 0.0, 0.0));
+    imageStore(imgMotionVector, pixel, vec4(motion, 0.0, 0.0));
+    // Encode albedo perceptually (sqrt) in R8G8B8A8_UNORM so dark block textures keep 10x shadow precision
+    imageStore(imgAlbedoRoughness, pixel, vec4(sqrt(clamp(primaryAlbedo, vec3(0.0), vec3(1.0))), primaryRoughness));
+}

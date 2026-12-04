@@ -1100,8 +1100,11 @@ public final class ShaderSystem {
         Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
         this.rtPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
 
+        String raygenPath = VulkanContext.getInstance().isInvocationReorderEnabled()
+                ? "/shaders/vulkan/compiled/01_primary_raygen_ser.spv"
+                : "/shaders/vulkan/compiled/01_primary_raygen.spv";
         String[] individualPaths = {
-                "/shaders/vulkan/compiled/01_primary_raygen.spv",
+                raygenPath,
                 "/shaders/vulkan/compiled/02_sky_atmosphere.spv",
                 "/shaders/vulkan/compiled/03_shadow.spv",
                 "/shaders/vulkan/compiled/04_terrain_pbr.spv",
@@ -1140,6 +1143,11 @@ public final class ShaderSystem {
             }
             if (loaded == null || loaded.equals(MemorySegment.NULL)) {
                 loaded = loadShaderModule(device, individualPaths[i]);
+                entry = "main";
+            }
+            if ((loaded == null || loaded.equals(MemorySegment.NULL)) && i == 0
+                    && !"/shaders/vulkan/compiled/01_primary_raygen.spv".equals(individualPaths[0])) {
+                loaded = loadShaderModule(device, "/shaders/vulkan/compiled/01_primary_raygen.spv");
                 entry = "main";
             }
             if (loaded == null || loaded.equals(MemorySegment.NULL)) {

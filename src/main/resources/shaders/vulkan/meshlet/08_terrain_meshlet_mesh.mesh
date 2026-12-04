@@ -1,0 +1,73 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+struct MeshletDesc {
+    vec4 boundingSphere;
+    uint vertexOffset;
+    uint vertexCount;
+    uint primitiveOffset;
+    uint primitiveCount;
+};
+
+struct MeshletVertex {
+    vec4 posAndUvU; // xyz = world pos, w = u
+    vec4 normAndUvV; // xyz = normal, w = v
+    vec4 colorTint;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
+    MeshletDesc meshlets[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer MeshletVertices {
+    MeshletVertex vertices[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer MeshletPrimitives {
+    uint packedIndices[]; // 3 bytes (v0, v1, v2) packed into uint32
+};
+
+layout(push_constant) uniform MeshletPush {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    uint meshletCount;
+} push;
+
+struct MeshletTaskPayload {
+    uint meshletIndices[32];
+};
+
+taskPayloadSharedEXT MeshletTaskPayload payload;
+
+layout(location = 0) out vec3 outNormal[];
+layout(location = 1) out vec2 outUv[];
+layout(location = 2) out vec4 outColor[];
+
+void main() {
+    uint meshletIdx = payload.meshletIndices[gl_WorkGroupID.x];
+    MeshletDesc desc = meshlets[meshletIdx];
+
+    uint vCount = min(desc.vertexCount, 64u);
+    uint pCount = min(desc.primitiveCount, 124u);
+    SetMeshOutputsEXT(vCount, pCount);
+
+    for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
+        MeshletVertex v = vertices[desc.vertexOffset + i];
+        gl_MeshVerticesEXT[i].gl_Position = push.viewProj * vec4(v.posAndUvU.xyz, 1.0);
+        outNormal[i] = v.normAndUvV.xyz;
+        outUv[i]     = vec2(v.posAndUvU.w, v.normAndUvV.w);
+        outColor[i]  = v.colorTint;
+    }
+
+    for (uint p = gl_LocalInvocationIndex; p < pCount; p += 32u) {
+        uint packed = packedIndices[desc.primitiveOffset + p];
+        gl_PrimitiveTriangleIndicesEXT[p] = uvec3(
+            packed & 0xFFu,
+            (packed >> 8u) & 0xFFu,
+            (packed >> 16u) & 0xFFu
+        );
+    }
+}

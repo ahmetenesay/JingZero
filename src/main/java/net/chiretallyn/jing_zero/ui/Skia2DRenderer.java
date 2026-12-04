@@ -79,8 +79,8 @@ public final class Skia2DRenderer implements AutoCloseable {
     private MemorySegment cachedBlurMaskFilter = MemorySegment.NULL;
     private float cachedBlurSigma = Float.NaN;
     private MemorySegment cachedDropShadowFilter = MemorySegment.NULL;
-    private float cachedDropShadowSigma = Float.NaN;
-    private int cachedDropShadowColor = 0;
+    private final float cachedDropShadowSigma = Float.NaN;
+    private final int cachedDropShadowColor = 0;
     private SkiaSurface cachedChromeSurface = null;
     private MemorySegment cachedChromeSnapshot = MemorySegment.NULL;
     private String cachedChromeKey = "";
@@ -619,26 +619,9 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     private MemorySegment resolveDropShadowFilter(float dx, float dy, float sigma, int shadowColor) {
-        if (sigma <= 0.05f) return MemorySegment.NULL;
-        if (cachedDropShadowFilter != null && !cachedDropShadowFilter.equals(MemorySegment.NULL)
-                && Math.abs(cachedDropShadowSigma - sigma) < 0.01f
-                && cachedDropShadowColor == shadowColor) {
-            return cachedDropShadowFilter;
-        }
-        if (cachedDropShadowFilter != null && !cachedDropShadowFilter.equals(MemorySegment.NULL)) {
-            Skia.SkPaint_setImageFilter(vectorFillPaint, MemorySegment.NULL);
-            SkiaFastCanvas.refCntUnref(cachedDropShadowFilter.address());
-            cachedDropShadowFilter = MemorySegment.NULL;
-        }
-        try {
-            cachedDropShadowFilter = Skia.SkImageFilters_DropShadow_2(
-                    dx, dy, sigma, sigma, shadowColor, MemorySegment.NULL, MemorySegment.NULL);
-            cachedDropShadowSigma = sigma;
-            cachedDropShadowColor = shadowColor;
-        } catch (Throwable ignored) {
-            cachedDropShadowFilter = MemorySegment.NULL;
-        }
-        return cachedDropShadowFilter;
+        // SkImageFilters_DropShadow_2 in skia_java_bridge.dll dereferences non-null CropRect/input wrappers;
+        // return NULL so drawVectorCard uses native SkMaskFilter_MakeBlur (resolveGaussianBlurFilter) safely.
+        return MemorySegment.NULL;
     }
 
     public void drawVectorLine(float x0, float y0, float x1, float y1, int argb, float strokeWidth) {
