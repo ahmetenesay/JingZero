@@ -915,7 +915,9 @@ public final class MiniaudioAudioEngine {
                                 env.meanFreePathBlocks(),
                                 fluidActive && env.listenerUnderwater(),
                                 fluidActive && env.listenerUnderLava(),
-                                cfg.maMaterialEqEnabled
+                                cfg.maMaterialEqEnabled,
+                                cfg.maLfsEnabled,
+                                cfg.maHfsEnabled
                         );
                     } else if (cfg.maBuiltInDspEnabled) {
                         busRack.updateSmooth(
@@ -939,7 +941,9 @@ public final class MiniaudioAudioEngine {
                                 24.0f,
                                 false,
                                 false,
-                                cfg.maMaterialEqEnabled
+                                cfg.maMaterialEqEnabled,
+                                cfg.maLfsEnabled,
+                                cfg.maHfsEnabled
                         );
                     } else {
                         busRack.updateSmooth(20.0f, 0.05f, 0.10f, 0.50f, 0.50f, Math.min(1.0f, dt * 8.0f));
@@ -956,7 +960,9 @@ public final class MiniaudioAudioEngine {
                                 24.0f,
                                 false,
                                 false,
-                                cfg.maMaterialEqEnabled
+                                cfg.maMaterialEqEnabled,
+                                cfg.maLfsEnabled,
+                                cfg.maHfsEnabled
                         );
                     }
                 }
@@ -986,6 +992,26 @@ public final class MiniaudioAudioEngine {
         if (acquireNativeReadLock()) {
             try {
                 applyListenerConeNativeLocked(cfg);
+                if (busRack != null) {
+                    float hpf = (!cfg.embreeArtEnabled && cfg.maBuiltInDspEnabled) ? cfg.maManualHpfCutoffHz : 20.0f;
+                    busRack.updateSpectralFilters(
+                            hpf,
+                            cfg.maEqLowGainDb,
+                            cfg.maEqMidGainDb,
+                            cfg.maEqHighGainDb,
+                            0.0f,
+                            0.0f,
+                            1200.0f,
+                            0.0f,
+                            0.0f,
+                            24.0f,
+                            false,
+                            false,
+                            cfg.maMaterialEqEnabled,
+                            cfg.maLfsEnabled,
+                            cfg.maHfsEnabled
+                    );
+                }
             } finally {
                 releaseNativeReadLock();
             }

@@ -61,6 +61,8 @@ public final class JZAudioConfig {
     public float maEqLowGainDb = 0.0f;             // -12.0 .. +12.0 dB master bass offset
     public float maEqMidGainDb = 0.0f;             // -12.0 .. +12.0 dB master mid offset
     public float maEqHighGainDb = 0.0f;            // -12.0 .. +12.0 dB master treble offset
+    public boolean maLfsEnabled = true;            // LFS: Play extreme low-frequency sub-bass (< 65 Hz & LFE)
+    public boolean maHfsEnabled = true;            // HFS: Play extreme high-frequency air/brilliance (> 11.5 kHz)
     public boolean maMasterLimiterEnabled = true;  // Zero-clipping true-peak soft-knee master limiter + dBFS meter
     public boolean maBuiltInDspEnabled = false;    // Static/Manual Miniaudio DSP when Embree ART is OFF
     public float maManualLpfCutoffHz = 20000.0f;   // 400 .. 20000 Hz (Active when ART OFF + Built-in DSP ON)
@@ -199,6 +201,8 @@ public final class JZAudioConfig {
         maEqLowGainDb = 0.0f;
         maEqMidGainDb = 0.0f;
         maEqHighGainDb = 0.0f;
+        maLfsEnabled = true;
+        maHfsEnabled = true;
         maMasterLimiterEnabled = true;
         maBuiltInDspEnabled = false;
         maManualLpfCutoffHz = 20000.0f;
@@ -254,6 +258,8 @@ public final class JZAudioConfig {
             maEqLowGainDb = clampFloat(p.getProperty("maEqLowGainDb"), -12.0f, 12.0f, maEqLowGainDb);
             maEqMidGainDb = clampFloat(p.getProperty("maEqMidGainDb"), -12.0f, 12.0f, maEqMidGainDb);
             maEqHighGainDb = clampFloat(p.getProperty("maEqHighGainDb"), -12.0f, 12.0f, maEqHighGainDb);
+            maLfsEnabled = parseBool(p.getProperty("maLfsEnabled"), maLfsEnabled);
+            maHfsEnabled = parseBool(p.getProperty("maHfsEnabled"), maHfsEnabled);
             maMasterLimiterEnabled = parseBool(p.getProperty("maMasterLimiterEnabled"), maMasterLimiterEnabled);
             maBuiltInDspEnabled = parseBool(p.getProperty("maBuiltInDspEnabled"), maBuiltInDspEnabled);
             maManualLpfCutoffHz = clampFloat(p.getProperty("maManualLpfCutoffHz"), 400.0f, 20000.0f, maManualLpfCutoffHz);
@@ -314,6 +320,8 @@ public final class JZAudioConfig {
         p.setProperty("maEqLowGainDb", Float.toString(maEqLowGainDb));
         p.setProperty("maEqMidGainDb", Float.toString(maEqMidGainDb));
         p.setProperty("maEqHighGainDb", Float.toString(maEqHighGainDb));
+        p.setProperty("maLfsEnabled", Boolean.toString(maLfsEnabled));
+        p.setProperty("maHfsEnabled", Boolean.toString(maHfsEnabled));
         p.setProperty("maMasterLimiterEnabled", Boolean.toString(maMasterLimiterEnabled));
         p.setProperty("maBuiltInDspEnabled", Boolean.toString(maBuiltInDspEnabled));
         p.setProperty("maManualLpfCutoffHz", Float.toString(maManualLpfCutoffHz));

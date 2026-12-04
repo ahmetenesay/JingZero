@@ -99,6 +99,10 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 MiniaudioAndEmbreeArtVerificationTest::testFluidImmersionAndRangeInvariants);
         runTest("MKL DFTI Partitioned Streaming Convolver, RIR Spectrum & Concurrent Topology Reload Stress",
                 MiniaudioAndEmbreeArtVerificationTest::testMklPartitionedConvolverAndConcurrentReloadStress);
+        runTest("Multi-Material Bounce Spectrum (Metal -> Stone -> Wood -> Wool RT60 & Spectral Shift)",
+                MiniaudioAndEmbreeArtVerificationTest::testMultiMaterialBounceSpectrum);
+        runTest("LFS (<65Hz) & HFS (>11.5kHz) Extreme Frequency Gating Toggles",
+                MiniaudioAndEmbreeArtVerificationTest::testLfsAndHfsFrequencyGating);
 
         System.out.println("================================================================================");
         System.out.printf("  AUDIO & EMBREE ART RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -1277,11 +1281,17 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
             float[] left = new float[captureFrames];
             float[] right = new float[captureFrames];
             try (Arena a = TbbArena.ofConfined()) {
-                MemorySegment pcm = a.allocate((long) captureFrames * 2L * Float.BYTES, 16L);
-                long read = eng.readOfflineFrames(pcm, captureFrames);
-                for (int f = 0; f < (int) read; f++) {
-                    left[f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L);
-                    right[f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L + 1L);
+                int chunk = 256;
+                MemorySegment pcm = a.allocate((long) chunk * 2L * Float.BYTES, 16L);
+                int offset = 0;
+                while (offset < captureFrames) {
+                    long read = eng.readOfflineFrames(pcm, Math.min(chunk, captureFrames - offset));
+                    if (read <= 0) break;
+                    for (int f = 0; f < (int) read; f++) {
+                        left[offset + f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L);
+                        right[offset + f] = pcm.getAtIndex(ValueLayout.JAVA_FLOAT, (long) f * 2L + 1L);
+                    }
+                    offset += (int) read;
                 }
             }
             // Cross-correlate Left(t + lag) with Right(t) for lag in [0..60] to measure exact Left-ear delay in samples!
@@ -1573,6 +1583,12 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
     // -------------------------------------------------------------------------
 
     private static RoomMesh buildBoxRoomMesh(float x0, float y0, float z0, float x1, float y1, float z1, byte matOrd) {
+        return buildMixedRoom(x0, y0, z0, x1, y1, z1, matOrd, matOrd, matOrd, matOrd);
+    }
+
+    private static RoomMesh buildMixedRoom(
+            float x0, float y0, float z0, float x1, float y1, float z1,
+            byte floorMat, byte ceilingMat, byte ewMat, byte nsMat) {
         float t = 1.0f;
         // 6 slabs enclosing interior [x0..x1, y0..y1, z0..z1]
         float[] b = {
@@ -1583,8 +1599,122 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 x0, y0, z0 - t, x1, y1, z0,     // North wall
                 x0, y0, z1, x1, y1, z1 + t  // South wall
         };
-        byte[] m = {matOrd, matOrd, matOrd, matOrd, matOrd, matOrd};
+        byte[] m = {floorMat, ceilingMat, ewMat, ewMat, nsMat, nsMat};
         return new RoomMesh(b, m, 6);
+    }
+
+    private static void testMultiMaterialBounceSpectrum() {
+        byte metal = (byte) AcousticCategory.METAL.ordinal();
+        byte stone = (byte) AcousticCategory.STONE.ordinal();
+        byte wood = (byte) AcousticCategory.WOOD.ordinal();
+        byte wool = (byte) AcousticCategory.WOOL_SOFT.ordinal();
+
+        RoomMesh metalBox = buildBoxRoomMesh(-6, 0, -6, 6, 5, 6, metal);
+        RoomMesh metalStoneBox = buildMixedRoom(-6, 0, -6, 6, 5, 6, stone, metal, metal, stone);
+        RoomMesh metalWoodBox = buildMixedRoom(-6, 0, -6, 6, 5, 6, wood, metal, wood, stone);
+        RoomMesh stoneWoolBox = buildMixedRoom(-6, 0, -6, 6, 5, 6, wool, stone, wool, stone);
+
+        try (AcousticScene sMetal = new AcousticScene(0, 0, 0, metalBox.bounds, metalBox.mats, metalBox.count);
+             AcousticScene sMetalStone = new AcousticScene(0, 0, 0, metalStoneBox.bounds, metalStoneBox.mats, metalStoneBox.count);
+             AcousticScene sMetalWood = new AcousticScene(0, 0, 0, metalWoodBox.bounds, metalWoodBox.mats, metalWoodBox.count);
+             AcousticScene sStoneWool = new AcousticScene(0, 0, 0, stoneWoolBox.bounds, stoneWoolBox.mats, stoneWoolBox.count)) {
+
+            EnvironmentMetrics mMetal = EmbreeAcousticRayTracer.traceEnvironment(
+                    sMetal, 0, 1.6, 0, 7, 10, 64.0f, false, AcousticCategory.AIR);
+            EnvironmentMetrics mMetalStone = EmbreeAcousticRayTracer.traceEnvironment(
+                    sMetalStone, 0, 1.6, 0, 7, 10, 64.0f, false, AcousticCategory.AIR);
+            EnvironmentMetrics mMetalWood = EmbreeAcousticRayTracer.traceEnvironment(
+                    sMetalWood, 0, 1.6, 0, 7, 10, 64.0f, false, AcousticCategory.AIR);
+            EnvironmentMetrics mStoneWool = EmbreeAcousticRayTracer.traceEnvironment(
+                    sStoneWool, 0, 1.6, 0, 7, 10, 64.0f, false, AcousticCategory.AIR);
+
+            assertTrue(mMetal.estimatedRt60Seconds() > mMetalStone.estimatedRt60Seconds()
+                            && mMetalStone.estimatedRt60Seconds() > mMetalWood.estimatedRt60Seconds()
+                            && mMetalWood.estimatedRt60Seconds() > mStoneWool.estimatedRt60Seconds(),
+                    String.format("Multi-bounce RT60 must decay cleanly across Metal(%.2fs) > Metal+Stone(%.2fs) > Metal+Wood(%.2fs) > Stone+Wool(%.2fs)",
+                            mMetal.estimatedRt60Seconds(), mMetalStone.estimatedRt60Seconds(),
+                            mMetalWood.estimatedRt60Seconds(), mStoneWool.estimatedRt60Seconds()));
+            assertTrue(mMetal.materialEqHighDb() > mStoneWool.materialEqHighDb() + 0.8f,
+                    String.format("Metal multi-bounce must retain brighter HF shelf than Stone+Wool (metal=%.2fdB vs wool=%.2fdB)",
+                            mMetal.materialEqHighDb(), mStoneWool.materialEqHighDb()));
+            assertTrue(mStoneWool.reverbDamping() > mMetal.reverbDamping(),
+                    String.format("Stone+Wool multi-bounce must yield higher HF damping than Metal (wool=%.2f vs metal=%.2f)",
+                            mStoneWool.reverbDamping(), mMetal.reverbDamping()));
+        }
+    }
+
+    private static void testLfsAndHfsFrequencyGating() {
+        MiniaudioAudioEngine eng = MiniaudioAudioEngine.getInstance();
+        JZAudioConfig cfg = JZAudioConfig.getInstance();
+        boolean prevArt = cfg.embreeArtEnabled;
+        boolean prevDsp = cfg.maBuiltInDspEnabled;
+        boolean prevLfs = cfg.maLfsEnabled;
+        boolean prevHfs = cfg.maHfsEnabled;
+        try {
+            cfg.embreeArtEnabled = false;
+            cfg.maBuiltInDspEnabled = false;
+            cfg.maLfsEnabled = true;
+            cfg.maHfsEnabled = true;
+
+            assertTrue(eng.initializeOffline(2, 48000), "Offline 48kHz engine initialized for LFS/HFS gating");
+            assertTrue(eng.getBusRack() != null, "Acoustic bus rack ready");
+
+            // 1. LFS (Low-Frequency Sound < 65 Hz): 35 Hz sub-bass tone
+            MiniaudioSoundBuffer sub35 = createMonoSineBuffer(48000, 12000, 35.0);
+            MiniaudioVoice vSub = eng.acquireVoice(false);
+            vSub.setRelative(true);
+            vSub.disableAttenuation();
+            vSub.attachStaticBuffer(sub35);
+            vSub.play();
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float lfsOnEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 4096));
+
+            cfg.maLfsEnabled = false;
+            eng.onConfigChanged(cfg);
+            assertTrue(eng.getBusRack().getAppliedMasterHpfHz() >= 64.0f,
+                    "Disabling LFS must raise master HPF to >= 65 Hz (got " + eng.getBusRack().getAppliedMasterHpfHz() + ")");
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float lfsOffEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 4096));
+            eng.releaseVoice(vSub);
+            sub35.release();
+
+            assertTrue(lfsOnEnergy > lfsOffEnergy * 4.0f,
+                    String.format("LFS toggle OFF must strongly attenuate 35Hz sub-bass (on=%.4f vs off=%.4f)", lfsOnEnergy, lfsOffEnergy));
+
+            // 2. HFS (High-Frequency Sound > 11.5 kHz): 16 kHz ultrasonic-edge tone
+            cfg.maLfsEnabled = true;
+            cfg.maHfsEnabled = true;
+            eng.onConfigChanged(cfg);
+
+            MiniaudioSoundBuffer hi16k = createMonoSineBuffer(48000, 12000, 16000.0);
+            MiniaudioVoice vHi = eng.acquireVoice(false);
+            vHi.setRelative(true);
+            vHi.disableAttenuation();
+            vHi.attachStaticBuffer(hi16k);
+            vHi.play();
+            eng.tick();
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float hfsOnEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 4096));
+
+            cfg.maHfsEnabled = false;
+            eng.onConfigChanged(cfg);
+            assertTrue(eng.getBusRack().getAppliedHfsCutoffHz() <= 12000.0f,
+                    "Disabling HFS must lower master LPF to <= 11.5 kHz (got " + eng.getBusRack().getAppliedHfsCutoffHz() + ")");
+            renderAndMeasureChannelEnergies(eng, 2, 1024);
+            float hfsOffEnergy = totalEnergy(renderAndMeasureChannelEnergies(eng, 2, 4096));
+            eng.releaseVoice(vHi);
+            hi16k.release();
+
+            assertTrue(hfsOnEnergy > hfsOffEnergy * 3.0f,
+                    String.format("HFS toggle OFF must strongly attenuate 16kHz highs (on=%.4f vs off=%.4f)", hfsOnEnergy, hfsOffEnergy));
+        } finally {
+            cfg.embreeArtEnabled = prevArt;
+            cfg.maBuiltInDspEnabled = prevDsp;
+            cfg.maLfsEnabled = prevLfs;
+            cfg.maHfsEnabled = prevHfs;
+            eng.shutdown();
+        }
     }
 
     private static MiniaudioSoundBuffer createMonoSineBuffer(int sr, int frames, double freqHz) {

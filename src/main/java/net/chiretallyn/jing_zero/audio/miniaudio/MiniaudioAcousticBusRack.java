@@ -60,6 +60,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     private final MemorySegment masterLowShelfNode;
     private final MemorySegment masterPeakNode;
     private final MemorySegment masterHighShelfNode;
+    private final MemorySegment masterHfsLpfNode;
     private MemorySegment lfeCrossoverLpf;
     private final MemorySegment dryOutputTarget;
     // Early reflections rack (5-tap delay -> material color peak -> dryOutputTarget)
@@ -100,6 +101,8 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     private double appliedNotchQ = 12.0;
     private float appliedFluidBpfFreqHz = 420.0f;
     private float appliedFluidGain = 0.0f;
+    private float appliedHfsCutoffHz;
+    private boolean appliedLfsEnabled = true;
 
     public MiniaudioAcousticBusRack(MemorySegment nodeGraph, MemorySegment endpoint, int channels, int sampleRate) {
         this.channels = Math.max(1, channels);
@@ -135,9 +138,18 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                     MemorySegment.NULL, hiNode), "masterHighShelfInit");
             this.masterHighShelfNode = hiNode;
 
+            double initHfsCutoff = Math.min(20000.0, this.sampleRate * 0.45);
+            this.appliedHfsCutoffHz = (float) initHfsCutoff;
+            MemorySegment hfsLpf = arena.allocate(ma_lpf_node.layout());
+            checkRc(Miniaudio.ma_lpf_node_init(
+                    nodeGraph, Miniaudio.ma_lpf_node_config_init(arena, this.eqChannels, this.sampleRate, initHfsCutoff, 2),
+                    MemorySegment.NULL, hfsLpf), "masterHfsLpfInit");
+            this.masterHfsLpfNode = hfsLpf;
+
             checkRc(Miniaudio.ma_node_attach_output_bus(hpfNode, 0, loNode, 0), "masterHpf->loShelf");
             checkRc(Miniaudio.ma_node_attach_output_bus(loNode, 0, midNode, 0), "loShelf->midPeak");
             checkRc(Miniaudio.ma_node_attach_output_bus(midNode, 0, hiNode, 0), "midPeak->hiShelf");
+            checkRc(Miniaudio.ma_node_attach_output_bus(hiNode, 0, hfsLpf, 0), "hiShelf->hfsLpf");
 
             if (this.channels >= 6) {
                 MemorySegment masterSep = arena.allocate(ma_channel_separator_node.layout());
@@ -182,11 +194,11 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                     }
                 }
                 checkRc(Miniaudio.ma_node_attach_output_bus(mainComb, 0, hpfNode, 0), "mainComb->masterHpf");
-                checkRc(Miniaudio.ma_node_attach_output_bus(hiNode, 0, mainSep, 0), "hiShelf->mainSep");
+                checkRc(Miniaudio.ma_node_attach_output_bus(hfsLpf, 0, mainSep, 0), "hfsLpf->mainSep");
                 checkRc(Miniaudio.ma_node_attach_output_bus(masterComb, 0, endpoint, 0), "masterComb->endpoint");
                 this.dryOutputTarget = masterSep;
             } else {
-                checkRc(Miniaudio.ma_node_attach_output_bus(hiNode, 0, endpoint, 0), "hiShelf->endpoint");
+                checkRc(Miniaudio.ma_node_attach_output_bus(hfsLpf, 0, endpoint, 0), "hfsLpf->endpoint");
                 this.dryOutputTarget = hpfNode;
             }
 
@@ -430,9 +442,34 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             float meanFreePathBlocks,
             boolean underwater, boolean underLava,
             boolean enableMaterialEq) {
+        updateSpectralFilters(
+                masterHpfHz, eqLowDb, eqMidDb, eqHighDb,
+                matLoShelfDb, matMidDb, matPeakFreqHz, matPeakGainDb, matHiShelfDb,
+                meanFreePathBlocks, underwater, underLava, enableMaterialEq,
+                true, true);
+    }
+
+    /**
+     * Updates Master 3-Band EQ, Master HPF/LFS, Master HFS LPF, 3-Band Material Reflection Coloring
+     * (LoShelf/Peak/HiShelf), Tunnel Standing-Wave Notch, and Fluid BPF Resonance via click-free
+     * Miniaudio {@code *_node_reinit} downcalls.
+     */
+    public void updateSpectralFilters(
+            float masterHpfHz,
+            float eqLowDb, float eqMidDb, float eqHighDb,
+            float matLoShelfDb, float matMidDb,
+            float matPeakFreqHz, float matPeakGainDb, float matHiShelfDb,
+            float meanFreePathBlocks,
+            boolean underwater, boolean underLava,
+            boolean enableMaterialEq,
+            boolean lfsEnabled, boolean hfsEnabled) {
         if (closed.get()) return;
 
-        float safeHpf = clamp(masterHpfHz, 15.0f, Math.min(1200.0f, sampleRate * 0.25f));
+        float lfsFloorHz = lfsEnabled ? 15.0f : 65.0f;
+        float safeHpf = clamp(Math.max(masterHpfHz, lfsFloorHz), lfsFloorHz, Math.min(1200.0f, sampleRate * 0.25f));
+        float targetHfsHz = hfsEnabled
+                ? Math.min(20000.0f, sampleRate * 0.45f)
+                : Math.min(11500.0f, sampleRate * 0.40f);
         float safeLo = enableMaterialEq ? clamp(eqLowDb, -12.0f, 12.0f) : 0.0f;
         float safeMid = enableMaterialEq ? clamp(eqMidDb, -12.0f, 12.0f) : 0.0f;
         float safeHi = enableMaterialEq ? clamp(eqHighDb, -12.0f, 12.0f) : 0.0f;
@@ -455,6 +492,18 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                 MemorySegment c = Miniaudio.ma_hpf_config_init(tmp, Miniaudio.ma_format_f32(), eqChannels, sampleRate, safeHpf, 2);
                 if (Miniaudio.ma_hpf_node_reinit(c, masterHpfNode) == Miniaudio.MA_SUCCESS()) {
                     appliedMasterHpfHz = safeHpf;
+                }
+            }
+            if (lfsEnabled != appliedLfsEnabled) {
+                if (lfeCrossoverLpf != null) {
+                    Miniaudio.ma_node_set_output_bus_volume(lfeCrossoverLpf, 0, lfsEnabled ? 0.25f : 0.0f);
+                }
+                appliedLfsEnabled = lfsEnabled;
+            }
+            if (Math.abs(targetHfsHz - appliedHfsCutoffHz) / Math.max(1000.0f, appliedHfsCutoffHz) > 0.05f) {
+                MemorySegment c = Miniaudio.ma_lpf_config_init(tmp, Miniaudio.ma_format_f32(), eqChannels, sampleRate, targetHfsHz, 2);
+                if (Miniaudio.ma_lpf_node_reinit(c, masterHfsLpfNode) == Miniaudio.MA_SUCCESS()) {
+                    appliedHfsCutoffHz = targetHfsHz;
                 }
             }
             if (Math.abs(safeLo - appliedEqLowDb) > 0.25f) {
@@ -612,6 +661,14 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
         return appliedFluidGain;
     }
 
+    public float getAppliedHfsCutoffHz() {
+        return appliedHfsCutoffHz;
+    }
+
+    public boolean isLfsActive() {
+        return appliedLfsEnabled;
+    }
+
     @Override
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
@@ -631,6 +688,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             if (masterLowShelfNode != null) Miniaudio.ma_node_detach_all_output_buses(masterLowShelfNode);
             if (masterPeakNode != null) Miniaudio.ma_node_detach_all_output_buses(masterPeakNode);
             if (masterHighShelfNode != null) Miniaudio.ma_node_detach_all_output_buses(masterHighShelfNode);
+            if (masterHfsLpfNode != null) Miniaudio.ma_node_detach_all_output_buses(masterHfsLpfNode);
             if (lfeCrossoverLpf != null) Miniaudio.ma_node_detach_all_output_buses(lfeCrossoverLpf);
             for (MemorySegment n : helperSeparators) Miniaudio.ma_node_detach_all_output_buses(n);
             for (MemorySegment n : helperCombiners) Miniaudio.ma_node_detach_all_output_buses(n);
@@ -651,6 +709,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
             if (masterLowShelfNode != null) Miniaudio.ma_loshelf_node_uninit(masterLowShelfNode, MemorySegment.NULL);
             if (masterPeakNode != null) Miniaudio.ma_peak_node_uninit(masterPeakNode, MemorySegment.NULL);
             if (masterHighShelfNode != null) Miniaudio.ma_hishelf_node_uninit(masterHighShelfNode, MemorySegment.NULL);
+            if (masterHfsLpfNode != null) Miniaudio.ma_lpf_node_uninit(masterHfsLpfNode, MemorySegment.NULL);
             if (lfeCrossoverLpf != null) Miniaudio.ma_lpf_node_uninit(lfeCrossoverLpf, MemorySegment.NULL);
             for (MemorySegment n : reverbNodes) Miniaudio.ma_reverb_node_uninit(n, MemorySegment.NULL);
             for (MemorySegment n : helperCombiners) Miniaudio.ma_channel_combiner_node_uninit(n, MemorySegment.NULL);

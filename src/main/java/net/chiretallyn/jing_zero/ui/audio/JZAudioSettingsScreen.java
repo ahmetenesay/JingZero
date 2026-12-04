@@ -596,6 +596,28 @@ public class JZAudioSettingsScreen extends Screen {
                             ),
                             y -> new CyberSwitchWidget(
                                     childLeft, y, childWidth, 20,
+                                    Component.literal("LFS: Alt Uç Frekanslar (< 65 Hz)"),
+                                    cfg.maLfsEnabled,
+                                    val -> {
+                                        cfg.maLfsEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Açıkken 65 Hz altı derin bas ve LFE subwoofer uç frekansları çalınır; kapatıldığında yüksek geçiren süzgeçle temizlenir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("HFS: Üst Uç Frekanslar (> 11.5 kHz)"),
+                                    cfg.maHfsEnabled,
+                                    val -> {
+                                        cfg.maHfsEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Açıkken 11.5 kHz üstü keskin tiz ve hava harmonikleri çalınır; kapatıldığında alçak geçiren süzgeçle yumuşatılır.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
                                     Component.literal("Master True-Peak Soft Limiter"),
                                     cfg.maMasterLimiterEnabled,
                                     val -> {
