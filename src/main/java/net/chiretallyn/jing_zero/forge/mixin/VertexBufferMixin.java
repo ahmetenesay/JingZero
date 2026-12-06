@@ -325,18 +325,33 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
 
             if (!skipChunkInRt && !skipVanillaSkyInRt) {
                 VulkanDrawBridge drawBridge = VulkanDrawBridge.getInstance();
-                drawBridge.setRecordingVertexBuffer(true);
-                try {
-                    drawBridge.recordRawMesh(
+                boolean dispatchedMeshlets = false;
+                if (isChunkMesh && !rtReady
+                        && shader != net.minecraft.client.renderer.GameRenderer.getRendertypeTranslucentShader()
+                        && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+                    dispatchedMeshlets = drawBridge.submitTerrainMeshlets(
                             this.jingZero$bakedVertices,
                             this.jingZero$bakedVertexCount,
                             this.jingZero$bakedIndices,
                             this.jingZero$bakedIndexCount,
                             mvp,
                             textureId
-                    );
-                } finally {
-                    drawBridge.setRecordingVertexBuffer(false);
+                    ) > 0;
+                }
+                if (!dispatchedMeshlets) {
+                    drawBridge.setRecordingVertexBuffer(true);
+                    try {
+                        drawBridge.recordRawMesh(
+                                this.jingZero$bakedVertices,
+                                this.jingZero$bakedVertexCount,
+                                this.jingZero$bakedIndices,
+                                this.jingZero$bakedIndexCount,
+                                mvp,
+                                textureId
+                        );
+                    } finally {
+                        drawBridge.setRecordingVertexBuffer(false);
+                    }
                 }
             }
         } catch (Throwable t) {

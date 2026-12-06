@@ -789,18 +789,29 @@ public final class VulkanDrawBridge {
         currentIndexOffset += indexCount;
     }
 
-    public synchronized void submitTerrainMeshlets(
+    public synchronized int submitTerrainMeshlets(
             MemorySegment srcVertices,
             int vertexCount,
             MemorySegment srcIndices,
             int indexCount,
             Matrix4f mvp) {
+        return submitTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mvp, 0);
+    }
+
+    public synchronized int submitTerrainMeshlets(
+            MemorySegment srcVertices,
+            int vertexCount,
+            MemorySegment srcIndices,
+            int indexCount,
+            Matrix4f mvp,
+            int textureId) {
         if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || mvp == null) {
-            return;
+            return 0;
         }
         float[] mat = new float[16];
         mvp.get(mat);
-        VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mat);
+        return VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(
+                srcVertices, vertexCount, srcIndices, indexCount, mat, textureId);
     }
 
     /**

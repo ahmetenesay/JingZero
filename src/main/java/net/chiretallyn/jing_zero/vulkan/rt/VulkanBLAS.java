@@ -23,6 +23,11 @@ public final class VulkanBLAS {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-BLAS");
 
     private long ommIndexBufferAddress = 0L;
+    private MemorySegment ommMicromap = MemorySegment.NULL;
+    private long ommDataDeviceAddr = 0L;
+    private long ommTriDeviceAddr = 0L;
+    private long ommMicromapScratchBytes = 0L;
+    private int ommCutoutCount = 0;
 
     private final MemorySegment device;
     private MemorySegment accelerationStructure = MemorySegment.NULL;
@@ -33,6 +38,9 @@ public final class VulkanBLAS {
     private long indexBufferAddress = 0L;
     private long vertexBufferAddress = 0L;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuOmmIndexCarrier = null;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuOmmStorageCarrier = null;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuOmmDataCarrier = null;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuOmmTriCarrier = null;
     private int builtVertexCount = 0;
     private int builtVertexStride = 0;
     private int builtTriangleCount = 0;
@@ -308,32 +316,138 @@ public final class VulkanBLAS {
                 mappedP.set(ValueLayout.JAVA_INT, dstOff + 24L, packedRgba);
                 mappedP.set(ValueLayout.JAVA_INT, dstOff + 28L, packedLightAndFlags);
             }
-            // Classify per-triangle Opacity Micromap (OMM) special indices when VK_EXT_opacity_micromap is enabled:
-            // solid opaque blocks get FULLY_OPAQUE (-2) to skip AnyHit shader in hardware, while cutout/translucent
-            // triangles get FULLY_UNKNOWN_OPAQUE (-4) so 06_translucent_alpha / 07_shadow_alpha run per-texel alpha.
+            // Classify per-triangle Opacity Micromap (OMM):
+            // - Solid opaque blocks -> SPECIAL_INDEX_FULLY_OPAQUE_EXT (-2) to skip AnyHit in hardware
+            // - Cutout blocks -> real 4-state VkMicromapEXT (indices 0..cutoutTris-1) baked via vkCmdBuildMicromapsEXT
+            // - Translucent glass/water -> SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT (-4)
             long ommGpuAddr = 0L;
             MemorySegment hostOmmIndices = null;
+            MemorySegment hostOmmData = null;
+            MemorySegment hostOmmTris = null;
             long ommBytes = 0L;
+            long ommDataBytes = 0L;
+            long ommTriBytes = 0L;
+            MemorySegment bakedMicromap = MemorySegment.NULL;
+            long mmDataAddr = 0L;
+            long mmTriAddr = 0L;
+            long mmScratchBytes = 0L;
+            int bakedCutoutCount = 0;
+
             if (ctx.isOpacityMicromapEnabled() && triangleCount > 0) {
                 int opaqueTris = 0;
                 int cutoutTris = 0;
+                int translucentTris = 0;
                 for (int t = 0; t < triangleCount; t++) {
-                    if ((triPbrFlags[t] & (1024 /* ALPHA_CUTOUT */ | 2048 /* TRANSLUCENT */)) != 0) {
+                    int pf = triPbrFlags[t];
+                    if ((pf & 1024 /* ALPHA_CUTOUT */) != 0) {
                         cutoutTris++;
+                    } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                        translucentTris++;
                     } else {
                         opaqueTris++;
                     }
                 }
-                if (opaqueTris > 0 && cutoutTris > 0) {
+                MemorySegment pfnGetMmSizes = ctx.getDeviceProc("vkGetMicromapBuildSizesEXT");
+                MemorySegment pfnCreateMm = ctx.getDeviceProc("vkCreateMicromapEXT");
+                MemorySegment pfnBuildMm = ctx.getDeviceProc("vkCmdBuildMicromapsEXT");
+                boolean useRealMicromap = (cutoutTris > 0 && cutoutTris <= 65530)
+                        && !pfnGetMmSizes.equals(MemorySegment.NULL)
+                        && !pfnCreateMm.equals(MemorySegment.NULL)
+                        && !pfnBuildMm.equals(MemorySegment.NULL);
+
+                if (useRealMicromap || (opaqueTris > 0 && (cutoutTris + translucentTris) > 0)) {
                     ommBytes = Math.max(4L, ((long) triangleCount * 2L + 3L) & ~3L);
                     hostOmmIndices = arena.allocate(ommBytes, 4L);
-                    for (int t = 0; t < triangleCount; t++) {
-                        boolean isCutoutOrTranslucent = (triPbrFlags[t] & (1024 | 2048)) != 0;
-                        short specialIdx = isCutoutOrTranslucent
-                                ? (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT()
-                                : (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT();
-                        hostOmmIndices.set(ValueLayout.JAVA_SHORT, (long) t * 2L, specialIdx);
+
+                    if (useRealMicromap) {
+                        bakedCutoutCount = cutoutTris;
+                        ommDataBytes = Math.max(4L, (long) cutoutTris * 4L); // 4-state subDiv=2 -> 16 micro-tris * 2 bits = 4B/tri
+                        ommTriBytes = Math.max(8L, (long) cutoutTris * VkMicromapTriangleEXT.layout().byteSize());
+                        hostOmmData = arena.allocate(ommDataBytes, 4L);
+                        hostOmmTris = arena.allocate(ommTriBytes, 8L);
+
+                        int cIdx = 0;
+                        for (int t = 0; t < triangleCount; t++) {
+                            int pf = triPbrFlags[t];
+                            short idxVal;
+                            if ((pf & 1024 /* ALPHA_CUTOUT */) != 0 && cIdx < 65530) {
+                                hostOmmData.set(ValueLayout.JAVA_INT, (long) cIdx * 4L, 0xFFFFFFFF); // 4-state 11 = Unknown-Opaque
+                                MemorySegment mt = VkMicromapTriangleEXT.asSlice(hostOmmTris, cIdx);
+                                VkMicromapTriangleEXT.dataOffset(mt, cIdx * 4);
+                                VkMicromapTriangleEXT.subdivisionLevel(mt, (short) 2);
+                                VkMicromapTriangleEXT.format(mt, (short) Vulkan.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT());
+                                idxVal = (short) cIdx;
+                                cIdx++;
+                            } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                                idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT();
+                            } else {
+                                idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT();
+                            }
+                            hostOmmIndices.set(ValueLayout.JAVA_SHORT, (long) t * 2L, idxVal);
+                        }
+
+                        MemorySegment mmUsage = VkMicromapUsageEXT.allocate(arena);
+                        VkMicromapUsageEXT.count(mmUsage, cutoutTris);
+                        VkMicromapUsageEXT.subdivisionLevel(mmUsage, 2);
+                        VkMicromapUsageEXT.format(mmUsage, Vulkan.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT());
+
+                        MemorySegment mmBuildInfo = VkMicromapBuildInfoEXT.allocate(arena);
+                        mmBuildInfo.fill((byte) 0);
+                        VkMicromapBuildInfoEXT.sType(mmBuildInfo, Vulkan.VK_STRUCTURE_TYPE_MICROMAP_BUILD_INFO_EXT());
+                        VkMicromapBuildInfoEXT.type(mmBuildInfo, Vulkan.VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT());
+                        VkMicromapBuildInfoEXT.flags(mmBuildInfo, Vulkan.VK_BUILD_MICROMAP_PREFER_FAST_TRACE_BIT_EXT());
+                        VkMicromapBuildInfoEXT.mode(mmBuildInfo, Vulkan.VK_BUILD_MICROMAP_MODE_BUILD_EXT());
+                        VkMicromapBuildInfoEXT.usageCountsCount(mmBuildInfo, 1);
+                        VkMicromapBuildInfoEXT.pUsageCounts(mmBuildInfo, mmUsage);
+                        VkMicromapBuildInfoEXT.triangleArrayStride(mmBuildInfo, VkMicromapTriangleEXT.layout().byteSize());
+
+                        MemorySegment mmSizes = VkMicromapBuildSizesInfoEXT.allocate(arena);
+                        mmSizes.fill((byte) 0);
+                        VkMicromapBuildSizesInfoEXT.sType(mmSizes, Vulkan.VK_STRUCTURE_TYPE_MICROMAP_BUILD_SIZES_INFO_EXT());
+                        PFN_vkGetMicromapBuildSizesEXT.invoke(
+                                pfnGetMmSizes, device, 1 /* DEVICE */, mmBuildInfo, mmSizes);
+
+                        long mmStorageSize = Math.max(256L, VkMicromapBuildSizesInfoEXT.micromapSize(mmSizes));
+                        mmScratchBytes = Math.max(256L, VkMicromapBuildSizesInfoEXT.buildScratchSize(mmSizes));
+
+                        int mmStorageUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT() | 0x00020000;
+                        int mmInputUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT() | 0x00020000 | 0x2;
+                        this.gpuOmmStorageCarrier = ctx.allocateBuffer(mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */);
+
+                        MemorySegment mmCreate = VkMicromapCreateInfoEXT.allocate(arena);
+                        mmCreate.fill((byte) 0);
+                        VkMicromapCreateInfoEXT.sType(mmCreate, Vulkan.VK_STRUCTURE_TYPE_MICROMAP_CREATE_INFO_EXT());
+                        VkMicromapCreateInfoEXT.buffer(mmCreate, this.gpuOmmStorageCarrier.buffer());
+                        VkMicromapCreateInfoEXT.offset(mmCreate, 0L);
+                        VkMicromapCreateInfoEXT.size(mmCreate, mmStorageSize);
+                        VkMicromapCreateInfoEXT.type(mmCreate, Vulkan.VK_MICROMAP_TYPE_OPACITY_MICROMAP_EXT());
+
+                        MemorySegment pMm = arena.allocate(Vulkan.C_POINTER);
+                        if (PFN_vkCreateMicromapEXT.invoke(pfnCreateMm, device, mmCreate, MemorySegment.NULL, pMm) == Vulkan.VK_SUCCESS()) {
+                            bakedMicromap = MemorySegment.ofAddress(pMm.get(ValueLayout.JAVA_LONG, 0L));
+                            if (deviceLocalDma) {
+                                var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+                                this.gpuOmmDataCarrier = slab.allocateDeviceBuffer(ctx, device, ommDataBytes, mmInputUsage, 1, true);
+                                this.gpuOmmTriCarrier = slab.allocateDeviceBuffer(ctx, device, ommTriBytes, mmInputUsage, 1, true);
+                            } else {
+                                this.gpuOmmDataCarrier = ctx.allocateBuffer(ommDataBytes, mmInputUsage, 2 | 4);
+                                this.gpuOmmTriCarrier = ctx.allocateBuffer(ommTriBytes, mmInputUsage, 2 | 4);
+                                copyHostToMapped(device, this.gpuOmmDataCarrier.memory(), hostOmmData, ommDataBytes, arena);
+                                copyHostToMapped(device, this.gpuOmmTriCarrier.memory(), hostOmmTris, ommTriBytes, arena);
+                            }
+                            mmDataAddr = ctx.getBufferDeviceAddress(this.gpuOmmDataCarrier.buffer());
+                            mmTriAddr = ctx.getBufferDeviceAddress(this.gpuOmmTriCarrier.buffer());
+                        }
+                    } else {
+                        for (int t = 0; t < triangleCount; t++) {
+                            boolean isCutoutOrTranslucent = (triPbrFlags[t] & (1024 | 2048)) != 0;
+                            short specialIdx = isCutoutOrTranslucent
+                                    ? (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT()
+                                    : (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT();
+                            hostOmmIndices.set(ValueLayout.JAVA_SHORT, (long) t * 2L, specialIdx);
+                        }
                     }
+
                     int ommUsageFlags = 0x00080000 | 0x00020000 | 0x2; // AS_BUILD_INPUT_READ_ONLY | SHADER_DEVICE_ADDRESS | TRANSFER_DST
                     if (deviceLocalDma) {
                         var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
@@ -349,12 +463,16 @@ public final class VulkanBLAS {
             }
 
             if (deviceLocalDma) {
-                java.util.List<net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice> slices = new java.util.ArrayList<>(4);
+                java.util.List<net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice> slices = new java.util.ArrayList<>(6);
                 slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hVert, gpuVertexCarrier.buffer(), 0L, vertBytes));
                 slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hIdx, gpuIndexCarrier.buffer(), 0L, idxBytes));
                 slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(mappedP, gpuPacked16Carrier.buffer(), 0L, packed32Bytes));
                 if (this.gpuOmmIndexCarrier != null && hostOmmIndices != null && ommBytes > 0L) {
                     slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hostOmmIndices, this.gpuOmmIndexCarrier.buffer(), 0L, ommBytes));
+                }
+                if (!bakedMicromap.equals(MemorySegment.NULL) && this.gpuOmmDataCarrier != null && this.gpuOmmTriCarrier != null) {
+                    slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hostOmmData, this.gpuOmmDataCarrier.buffer(), 0L, ommDataBytes));
+                    slices.add(new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hostOmmTris, this.gpuOmmTriCarrier.buffer(), 0L, ommTriBytes));
                 }
                 long dmaTicket = dma.uploadBuffersBatch(ctx, slices, false);
                 VulkanBlasBatchManager.getInstance().trackPendingDmaTimeline(dmaTicket);
@@ -369,6 +487,11 @@ public final class VulkanBLAS {
             this.packedVertexBufferAddress = ctx.getBufferDeviceAddress(gpuPacked16Carrier.buffer());
             this.indexBufferAddress = iGpuAddr;
             this.ommIndexBufferAddress = ommGpuAddr;
+            this.ommMicromap = bakedMicromap;
+            this.ommDataDeviceAddr = mmDataAddr;
+            this.ommTriDeviceAddr = mmTriAddr;
+            this.ommMicromapScratchBytes = mmScratchBytes;
+            this.ommCutoutCount = bakedCutoutCount;
 
             buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, vertexStride, iGpuAddr, triangleCount,
                     BuildProfile.STATIC_TERRAIN, totalMeshBytes, arena);
@@ -507,10 +630,13 @@ public final class VulkanBLAS {
         MemorySegment triPNext = MemorySegment.NULL;
         long ommAddr = this.ommIndexBufferAddress;
         if (ommAddr != 0L && triangleCount > 0) {
+            boolean hasRealMm = !this.ommMicromap.equals(MemorySegment.NULL) && this.ommCutoutCount > 0;
             MemorySegment ommUsage = VkMicromapUsageEXT.allocate(arena);
-            VkMicromapUsageEXT.count(ommUsage, triangleCount);
-            VkMicromapUsageEXT.subdivisionLevel(ommUsage, 0);
-            VkMicromapUsageEXT.format(ommUsage, Vulkan.VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT());
+            VkMicromapUsageEXT.count(ommUsage, hasRealMm ? this.ommCutoutCount : triangleCount);
+            VkMicromapUsageEXT.subdivisionLevel(ommUsage, hasRealMm ? 2 : 0);
+            VkMicromapUsageEXT.format(ommUsage, hasRealMm
+                    ? Vulkan.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT()
+                    : Vulkan.VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT());
 
             MemorySegment ommExt = VkAccelerationStructureTrianglesOpacityMicromapEXT.allocate(arena);
             VkAccelerationStructureTrianglesOpacityMicromapEXT.sType(
@@ -524,7 +650,8 @@ public final class VulkanBLAS {
             VkAccelerationStructureTrianglesOpacityMicromapEXT.usageCountsCount(ommExt, 1);
             VkAccelerationStructureTrianglesOpacityMicromapEXT.pUsageCounts(ommExt, ommUsage);
             VkAccelerationStructureTrianglesOpacityMicromapEXT.ppUsageCounts(ommExt, MemorySegment.NULL);
-            VkAccelerationStructureTrianglesOpacityMicromapEXT.micromap(ommExt, MemorySegment.NULL);
+            VkAccelerationStructureTrianglesOpacityMicromapEXT.micromap(ommExt,
+                    hasRealMm ? this.ommMicromap : MemorySegment.NULL);
             triPNext = ommExt;
         }
 
@@ -618,7 +745,12 @@ public final class VulkanBLAS {
                 asSize,
                 profile.compactable,
                 totalUploadedBytes,
-                ommAddr
+                ommAddr,
+                this.ommMicromap,
+                this.ommDataDeviceAddr,
+                this.ommTriDeviceAddr,
+                this.ommMicromapScratchBytes,
+                this.ommCutoutCount
         ));
     }
 
@@ -836,7 +968,21 @@ public final class VulkanBLAS {
             gpuOmmIndexCarrier.close();
             gpuOmmIndexCarrier = null;
         }
+        if (gpuOmmDataCarrier != null) {
+            gpuOmmDataCarrier.close();
+            gpuOmmDataCarrier = null;
+        }
+        if (gpuOmmTriCarrier != null) {
+            gpuOmmTriCarrier.close();
+            gpuOmmTriCarrier = null;
+        }
+        if (gpuOmmStorageCarrier != null) {
+            gpuOmmStorageCarrier.close();
+            gpuOmmStorageCarrier = null;
+        }
         this.ommIndexBufferAddress = 0L;
+        this.ommDataDeviceAddr = 0L;
+        this.ommTriDeviceAddr = 0L;
         if (releaseBytes > 0L) {
             dma.releaseRebar(releaseBytes);
         }
@@ -957,6 +1103,16 @@ public final class VulkanBLAS {
         this.destroyed = true;
         this.pendingGpuBuild = false;
         if (!built && accelerationStructure.equals(MemorySegment.NULL)) {
+            if (!ommMicromap.equals(MemorySegment.NULL)) {
+                MemorySegment oldMm = ommMicromap;
+                ommMicromap = MemorySegment.NULL;
+                MemorySegment pfnDestroyMm = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDeviceProc("vkDestroyMicromapEXT");
+                if (!pfnDestroyMm.equals(MemorySegment.NULL)) {
+                    final MemorySegment dev = this.device;
+                    net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().deferCleanup(() ->
+                            PFN_vkDestroyMicromapEXT.invoke(pfnDestroyMm, dev, oldMm, MemorySegment.NULL));
+                }
+            }
             closeCarriersAndReleaseRebar(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine(), reservedRebarBytes);
             return;
         }
@@ -968,6 +1124,16 @@ public final class VulkanBLAS {
                 final MemorySegment dev = this.device;
                 net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().deferCleanup(() ->
                         PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, dev, oldAs, MemorySegment.NULL));
+            }
+        }
+        if (!ommMicromap.equals(MemorySegment.NULL)) {
+            MemorySegment oldMm = ommMicromap;
+            ommMicromap = MemorySegment.NULL;
+            MemorySegment pfnDestroyMm = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDeviceProc("vkDestroyMicromapEXT");
+            if (!pfnDestroyMm.equals(MemorySegment.NULL)) {
+                final MemorySegment dev = this.device;
+                net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().deferCleanup(() ->
+                        PFN_vkDestroyMicromapEXT.invoke(pfnDestroyMm, dev, oldMm, MemorySegment.NULL));
             }
         }
         closeCarriersAndReleaseRebar(net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getDmaEngine(), reservedRebarBytes);

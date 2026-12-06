@@ -78,6 +78,7 @@ public final class VulkanGraphicsPipeline {
     private int queuedMeshletCount = 0;
     private int queuedMeshletVertCount = 0;
     private int queuedMeshletPrimCount = 0;
+    private int queuedMeshletTextureId = 0;
 
     private MemorySegment depthImage = MemorySegment.NULL;
     private MemorySegment depthMemory = MemorySegment.NULL;
@@ -934,6 +935,7 @@ public final class VulkanGraphicsPipeline {
         queuedMeshletCount = 0;
         queuedMeshletVertCount = 0;
         queuedMeshletPrimCount = 0;
+        queuedMeshletTextureId = 0;
     }
 
     private void initMeshletPipeline(int compileMode, Arena arena, MemorySegment vkAlloc) {
@@ -980,7 +982,12 @@ public final class VulkanGraphicsPipeline {
             }
 
             if (meshletPipelineLayout.equals(MemorySegment.NULL)) {
-                MemorySegment pSetLayouts = arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSetLayout.address());
+                MemorySegment texSetLayout = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
+                        .getInstance().getDescriptorSetLayout();
+                boolean hasTexSet = texSetLayout != null && !texSetLayout.equals(MemorySegment.NULL);
+                MemorySegment pSetLayouts = hasTexSet
+                        ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSetLayout.address(), texSetLayout.address())
+                        : arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSetLayout.address());
                 MemorySegment pushRange = VkPushConstantRange.allocate(arena);
                 VkPushConstantRange.stageFlags(pushRange, MESHLET_STAGE_BITS);
                 VkPushConstantRange.offset(pushRange, 0);
@@ -990,7 +997,7 @@ public final class VulkanGraphicsPipeline {
                 VkPipelineLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
                 VkPipelineLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
                 VkPipelineLayoutCreateInfo.flags(layoutInfo, 0);
-                VkPipelineLayoutCreateInfo.setLayoutCount(layoutInfo, 1);
+                VkPipelineLayoutCreateInfo.setLayoutCount(layoutInfo, hasTexSet ? 2 : 1);
                 VkPipelineLayoutCreateInfo.pSetLayouts(layoutInfo, pSetLayouts);
                 VkPipelineLayoutCreateInfo.pushConstantRangeCount(layoutInfo, 1);
                 VkPipelineLayoutCreateInfo.pPushConstantRanges(layoutInfo, pushRange);
@@ -1230,12 +1237,25 @@ public final class VulkanGraphicsPipeline {
             MemorySegment srcIndices32,
             int indexCount,
             float[] viewProj16) {
+        return queueTerrainMeshlets(srcVertices36B, vertexCount, srcIndices32, indexCount, viewProj16, 0);
+    }
+
+    public synchronized int queueTerrainMeshlets(
+            MemorySegment srcVertices36B,
+            int vertexCount,
+            MemorySegment srcIndices32,
+            int indexCount,
+            float[] viewProj16,
+            int textureId) {
         if (!isMeshletPipelineReady() || srcVertices36B == null || srcIndices32 == null
                 || vertexCount <= 0 || indexCount < 3 || !ensureMeshletStorageBuffers()) {
             return 0;
         }
         if (viewProj16 != null && viewProj16.length >= 16) {
             System.arraycopy(viewProj16, 0, queuedMeshletViewProj16, 0, 16);
+        }
+        if (textureId > 0) {
+            queuedMeshletTextureId = textureId;
         }
 
         int triCount = indexCount / 3;
@@ -1253,9 +1273,9 @@ public final class VulkanGraphicsPipeline {
             int pStart = queuedMeshletPrimCount;
 
             while (triCursor < triCount && mPrimCount < 124) {
-                int i0 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (triCursor * 3L) * 4L);
-                int i1 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (triCursor * 3L + 1) * 4L);
-                int i2 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, (long) (triCursor * 3L + 2) * 4L);
+                int i0 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, triCursor * 3L * 4L);
+                int i1 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, (triCursor * 3L + 1) * 4L);
+                int i2 = srcIndices32.get(ValueLayout.JAVA_INT_UNALIGNED, (triCursor * 3L + 2) * 4L);
                 if (i0 < 0 || i0 >= vertexCount || i1 < 0 || i1 >= vertexCount || i2 < 0 || i2 >= vertexCount) {
                     triCursor++;
                     continue;
@@ -1396,8 +1416,15 @@ public final class VulkanGraphicsPipeline {
         long cmdAddr = cmd.address();
         VulkanFastCmd.cmdBindPipeline(cmdAddr, 0 /* VK_PIPELINE_BIND_POINT_GRAPHICS */, meshletPipeline.address());
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment pSet = arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSet.address());
-            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0, 1, pSet.address(), 0, 0L);
+            var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+            MemorySegment texSet = (queuedMeshletTextureId > 0 && texMgr.hasTexture(queuedMeshletTextureId))
+                    ? texMgr.getDescriptorSet(queuedMeshletTextureId)
+                    : texMgr.getDefaultDescriptorSet();
+            boolean bindTex = texSet != null && !texSet.equals(MemorySegment.NULL);
+            MemorySegment pSets = bindTex
+                    ? arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSet.address(), texSet.address())
+                    : arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSet.address());
+            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0, bindTex ? 2 : 1, pSets.address(), 0, 0L);
         }
         if (pushConstants164 != null && !pushConstants164.equals(MemorySegment.NULL)) {
             VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, pushConstants164.address());
