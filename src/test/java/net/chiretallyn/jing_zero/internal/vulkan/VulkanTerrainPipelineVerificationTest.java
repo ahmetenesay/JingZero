@@ -38,6 +38,7 @@ public class VulkanTerrainPipelineVerificationTest {
         runTest("Monotonic Frame Ring & Swapchain Synchronization Invariants", VulkanTerrainPipelineVerificationTest::testFrameRingSyncInvariants);
         runTest("Vulkan 1.2-1.4 Capability Gate & PhysicalDeviceInfo Backwards Compatibility", VulkanTerrainPipelineVerificationTest::testVulkan12To14CapabilityLadder);
         runTest("Optional ReBAR Safe Budget & Uninitialized Fallback Invariants", VulkanTerrainPipelineVerificationTest::testOptionalRebarBudgetAndFallback);
+        runTest("Zero-LWJGL Bytecode Audit & PanamaGlfwBridge Coverage", VulkanTerrainPipelineVerificationTest::testZeroLwjglBytecodeAndPanamaGlfw);
 
         System.out.println("================================================================================");
         System.out.printf("  TERRAIN & HWRT TEST RESULTS: Passed: %d | Failed: %d%n", testsPassed, testsFailed);
@@ -356,5 +357,53 @@ public class VulkanTerrainPipelineVerificationTest {
         assertTrue(!uninitDma.hasRebarBudget(), "Uninitialized DMA engine reports no ReBAR budget");
         assertTrue(!uninitDma.tryReserveRebar(4096L), "Uninitialized DMA engine must cleanly reject ReBAR reserve without crashing");
         uninitDma.releaseRebar(4096L);
+    }
+
+    private static void testZeroLwjglBytecodeAndPanamaGlfw() {
+        java.nio.file.Path root = java.nio.file.Path.of("build/classes/java/main/net/chiretallyn/jing_zero");
+        assertTrue(java.nio.file.Files.isDirectory(root), "Compiled JingZero classes directory must exist");
+
+        java.lang.classfile.ClassFile cf = java.lang.classfile.ClassFile.of();
+        java.util.List<String> violations = new java.util.ArrayList<>();
+        int scanned = 0;
+
+        try (var stream = java.nio.file.Files.walk(root)) {
+            for (java.nio.file.Path p : stream.filter(f -> f.toString().endsWith(".class")).toList()) {
+                String rel = root.relativize(p).toString().replace('\\', '/');
+                if (rel.equals("vulkan/PanamaGlfwBridge.class") || rel.startsWith("vulkan/PanamaGlfwBridge$")) {
+                    continue;
+                }
+                scanned++;
+                java.lang.classfile.ClassModel model = cf.parse(java.nio.file.Files.readAllBytes(p));
+                for (java.lang.classfile.MethodModel m : model.methods()) {
+                    m.code().ifPresent(code -> {
+                        for (java.lang.classfile.CodeElement ce : code) {
+                            if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                                String owner = inv.owner().asInternalName();
+                                if (owner.startsWith("org/lwjgl/glfw/")
+                                        || owner.startsWith("org/lwjgl/opengl/")
+                                        || owner.startsWith("org/lwjgl/openal/")
+                                        || owner.startsWith("org/lwjgl/stb/")) {
+                                    violations.add(rel + "#" + m.methodName().stringValue() + " -> " + owner + "." + inv.name().stringValue());
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        } catch (java.io.IOException e) {
+            throw new RuntimeException(e);
+        }
+
+        assertTrue(scanned > 50, "Expected >50 compiled JingZero classes, scanned=" + scanned);
+        assertTrue(violations.isEmpty(), "Found direct LWJGL calls in JingZero bytecode: " + violations);
+
+        assertTrue(PanamaGlfwBridge.supports("glfwInit", "()Z"), "PanamaGlfwBridge must support glfwInit");
+        assertTrue(PanamaGlfwBridge.supports("glfwCreateWindow", "(IILjava/lang/CharSequence;JJ)J"), "PanamaGlfwBridge must support glfwCreateWindow");
+        assertTrue(PanamaGlfwBridge.supports("glfwPollEvents", "()V"), "PanamaGlfwBridge must support glfwPollEvents");
+        assertTrue(PanamaGlfwBridge.supports("glfwGetTime", "()D"), "PanamaGlfwBridge must support glfwGetTime");
+        assertTrue(PanamaGlfwBridge.supports("glfwFreeCallbacks", "(J)V"), "PanamaGlfwBridge must support glfwFreeCallbacks");
+        assertEquals(0L, net.chiretallyn.jing_zero.memory.LwjglZeroGuard.getUnexpectedLwjglCallCount(),
+                "Zero unexpected LWJGL calls during test suite");
     }
 }

@@ -1396,9 +1396,10 @@ public final class VulkanContext {
             long totalFrames = currentFrameIndex.getAndIncrement();
             slotSubmittedFrame[currentFrame] = totalFrames;
             if (totalFrames > 0 && totalFrames % 300 == 0) {
-                LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%).",
+                LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%) | {}.",
                         totalFrames, windowWidth, windowHeight,
-                        String.format("%.3f", lastGpuFrameTimeMs), String.format("%.1f", engineGpuOverheadPercent));
+                        String.format("%.3f", lastGpuFrameTimeMs), String.format("%.1f", engineGpuOverheadPercent),
+                        net.chiretallyn.jing_zero.memory.LwjglZeroGuard.summary());
             }
             currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
         }

@@ -79,7 +79,7 @@ public final class SkiaVulkanContext {
                     vkDevice,
                     vkQueue,
                     graphicsQueueFamilyIndex,
-                    Vulkan.VK_API_VERSION_1_4(),
+                    Vulkan.VK_API_VERSION_1_3(),
                     stub,
                     false
             );

@@ -60,6 +60,7 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
             if (loaded != null) {
                 System.setProperty("org.lwjgl.glfw.libname", loaded.toAbsolutePath().toString());
             }
+            net.chiretallyn.jing_zero.memory.JvmNativeTbbHook.install();
         } catch (Throwable ignored) {
         }
     }

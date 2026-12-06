@@ -688,6 +688,9 @@ public final class JvmNativeTbbHook {
             // 7. Install ClassFileTransformer for any runtime native allocator classes (MemoryUtil, JEmallocAllocator, LibSTB)
             installAllocatorTransformer(inst);
 
+            // 8. Install Panama GLFW redirector & 0-LWJGL runtime call guard before Minecraft/Blaze3D loads
+            LwjglZeroGuard.install(inst);
+
             installed = true;
             LOGGER.info("[JvmNativeTbbHook] 100% JVM Native Heap & Off-Heap hooked -> Intel oneTBB tbbmalloc "
                     + "(Unsafe + SegmentFactories + DirectByteBuffer + Native Allocator Transformer active).");

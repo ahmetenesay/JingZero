@@ -363,7 +363,7 @@ public final class JZTelemetryController {
      * Handles left mouse click when Alt cursor mode is active inside F3. Returns true if consumed.
      */
     public static boolean handleMousePress(int button, int action) {
-        if (!altCursorUnlocked || action != GLFW.GLFW_PRESS || button != GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+        if (!altCursorUnlocked || action != GLFW.GLFW_PRESS() || button != GLFW.GLFW_MOUSE_BUTTON_LEFT()) {
             return altCursorUnlocked;
         }
         float x = cursorPhysX;
