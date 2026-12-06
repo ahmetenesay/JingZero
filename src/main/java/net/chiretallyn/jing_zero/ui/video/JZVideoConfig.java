@@ -327,19 +327,19 @@ public final class JZVideoConfig {
                 case 0 -> 1.0f;  // Kalite: native crispness until temporal ML upscaler is active
                 case 1 -> 0.85f; // Dengeli
                 case 2 -> 0.85f; // Otomatik
-                case 3 -> 0.72f; // Performans
-                default -> 0.58f; // Ultra Performans
+                case 3 -> 0.55f; // Performans
+                default -> 0.45f; // Ultra Performans
             };
         };
 
-        int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 2) : maxBounces);
-        int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 2) : samplesPerPixel);
-        int effectiveRgss = ultraPerf ? 0 : rgssMode;
-        int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 2) : denoiserPasses;
-        int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 3) : maxTransBounces;
-        boolean effectiveRtSkyIbl = !ultraPerf && rtSkyIbl;
-        boolean effectiveAntitheticGi = !ultraPerf && antitheticGi;
-        int effectivePomQuality = ultraPerf ? 1 : pomQuality;
+        int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 1) : maxBounces);
+        int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 1) : samplesPerPixel);
+        int effectiveRgss = perfProfile ? 0 : rgssMode;
+        int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 1) : (perfProfile ? Math.min(denoiserPasses, 2) : denoiserPasses);
+        int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 2) : (perfProfile ? Math.min(maxTransBounces, 3) : maxTransBounces);
+        boolean effectiveRtSkyIbl = !perfProfile && rtSkyIbl;
+        boolean effectiveAntitheticGi = !perfProfile && antitheticGi;
+        int effectivePomQuality = ultraPerf ? 0 : (perfProfile ? Math.min(pomQuality, 1) : pomQuality);
 
         ShaderSystem ss = ShaderSystem.getInstance();
         ss.applyRenderScale(rtRenderScale);
