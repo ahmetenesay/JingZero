@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.Tesselator;
 import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.skia.SkiaSurface;
 import net.minecraft.resources.ResourceLocation;
@@ -14,6 +15,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.foreign.MemorySegment;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * <h1>RenderSystemMixin</h1>
@@ -30,7 +32,36 @@ public abstract class RenderSystemMixin {
     private static String apiDescription;
 
     @Shadow
-    private static void pollEvents() {}
+    private static double lastDrawTime;
+
+    @Shadow
+    private static AtomicLong pollEventsWaitStart;
+
+    /**
+     * @author JingZero
+     * @reason Poll window/input events directly via Panama GLFW
+     */
+    @Overwrite
+    private static void pollEvents() {
+        pollEventsWaitStart.set(System.currentTimeMillis());
+        PanamaGlfwBridge.glfwPollEvents();
+        pollEventsWaitStart.set(0L);
+    }
+
+    /**
+     * @author JingZero
+     * @reason Frame pacing wait loop directly via Panama GLFW
+     */
+    @Overwrite
+    public static void limitDisplayFPS(int fps) {
+        double target = lastDrawTime + 1.0D / (double) fps;
+        double now = PanamaGlfwBridge.glfwGetTime();
+        while (now < target) {
+            PanamaGlfwBridge.glfwWaitEventsTimeout(target - now);
+            now = PanamaGlfwBridge.glfwGetTime();
+        }
+        lastDrawTime = now;
+    }
 
     /**
      * @author JingZero

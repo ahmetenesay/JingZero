@@ -188,6 +188,11 @@ public final class PanamaGlfwBridge {
         // Vulkan backend: no OpenGL context binding.
     }
 
+    public static long glfwGetCurrentContext() {
+        PANAMA_CALL_COUNT.increment();
+        return 0L;
+    }
+
     public static void glfwSwapBuffers(long window) {
         PANAMA_CALL_COUNT.increment();
         // Vulkan backend: presentation is handled by VulkanSwapchain.
@@ -378,6 +383,27 @@ public final class PanamaGlfwBridge {
         return GLFWVidMode.create(mode.address());
     }
 
+    public static int getVideoModeRefreshRate(long monitor) {
+        GLFWVidMode mode = glfwGetVideoMode(monitor);
+        return mode == null ? 60 : mode.refreshRate();
+    }
+
+    public static int getVideoModeBufferLimit(GLFWVidMode.Buffer buffer) {
+        return buffer == null ? 0 : buffer.limit();
+    }
+
+    public static void positionVideoModeBuffer(GLFWVidMode.Buffer buffer, int index) {
+        if (buffer != null) {
+            buffer.position(index);
+        }
+    }
+
+    public static void closeErrorCallback(GLFWErrorCallback cb) {
+        if (cb != null) {
+            cb.close();
+        }
+    }
+
     public static int glfwGetInputMode(long window, int mode) {
         ensureGlfw();
         return window == 0L ? 0 : GLFW.glfwGetInputMode(ptr(window), mode);
@@ -450,6 +476,27 @@ public final class PanamaGlfwBridge {
         ensureGlfw();
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment cStr = string == null ? MemorySegment.NULL : arena.allocateFrom(string.toString());
+            GLFW.glfwSetClipboardString(ptr(window), cStr);
+        }
+    }
+
+    public static void glfwSetClipboardString(long window, java.nio.ByteBuffer string) {
+        ensureGlfw();
+        if (string == null) {
+            GLFW.glfwSetClipboardString(ptr(window), MemorySegment.NULL);
+            return;
+        }
+        int len = string.remaining();
+        byte[] bytes = new byte[len];
+        int pos = string.position();
+        string.get(bytes);
+        string.position(pos);
+        int nulIdx = 0;
+        while (nulIdx < len && bytes[nulIdx] != 0) nulIdx++;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cStr = arena.allocate(nulIdx + 1L);
+            MemorySegment.copy(bytes, 0, cStr, ValueLayout.JAVA_BYTE, 0L, nulIdx);
+            cStr.set(ValueLayout.JAVA_BYTE, nulIdx, (byte) 0);
             GLFW.glfwSetClipboardString(ptr(window), cStr);
         }
     }

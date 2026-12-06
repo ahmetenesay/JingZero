@@ -227,4 +227,9 @@ public final class SkiaFontSystem {
         } catch (Throwable ignored) {}
         return null;
     }
+
+    public static MemorySegment getFontMgrHandle() {
+        init();
+        return fontMgrHandle;
+    }
 }

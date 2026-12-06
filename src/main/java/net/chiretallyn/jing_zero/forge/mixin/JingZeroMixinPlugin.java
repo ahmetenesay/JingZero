@@ -23,9 +23,13 @@ import java.util.Set;
 public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
 
     private static final String WINDOW_CLASS = "com.mojang.blaze3d.platform.Window";
+    private static final String SCREEN_MANAGER_CLASS = "com.mojang.blaze3d.platform.ScreenManager";
+    private static final String TRUETYPE_PROVIDER_CLASS = "com.mojang.blaze3d.font.TrueTypeGlyphProvider";
     private static final String BOOTSTRAP_OWNER = "net/chiretallyn/jing_zero/vulkan/VulkanWindowBootstrap";
+    private static final String PANAMA_GLFW_OWNER = "net/chiretallyn/jing_zero/vulkan/PanamaGlfwBridge";
+    private static final String PANAMA_STB_OWNER = "net/chiretallyn/jing_zero/ui/PanamaStbSkiaBridge";
 
-    private static void rewriteWindowConstructors(ClassNode targetClass) {
+    private static void rewriteConstructors(String targetClassName, ClassNode targetClass) {
         if (targetClass.methods == null) {
             return;
         }
@@ -37,16 +41,31 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
                 if (insn.getOpcode() != Opcodes.INVOKESTATIC || !(insn instanceof MethodInsnNode m)) {
                     continue;
                 }
-                if ("org/lwjgl/glfw/GLFW".equals(m.owner) && "glfwWindowHint".equals(m.name) && "(II)V".equals(m.desc)) {
-                    m.owner = BOOTSTRAP_OWNER;
-                    m.name = "onWindowHint";
-                } else if ("org/lwjgl/glfw/GLFW".equals(m.owner) && "glfwMakeContextCurrent".equals(m.name) && "(J)V".equals(m.desc)) {
-                    m.owner = BOOTSTRAP_OWNER;
-                    m.name = "suppressMakeContextCurrent";
-                } else if ("org/lwjgl/opengl/GL".equals(m.owner) && "createCapabilities".equals(m.name)
-                        && "()Lorg/lwjgl/opengl/GLCapabilities;".equals(m.desc)) {
-                    m.owner = BOOTSTRAP_OWNER;
-                    m.name = "suppressCreateCapabilities";
+                if (WINDOW_CLASS.equals(targetClassName)) {
+                    if ("org/lwjgl/glfw/GLFW".equals(m.owner) && "glfwWindowHint".equals(m.name) && "(II)V".equals(m.desc)) {
+                        m.owner = BOOTSTRAP_OWNER;
+                        m.name = "onWindowHint";
+                    } else if ("org/lwjgl/glfw/GLFW".equals(m.owner) && "glfwMakeContextCurrent".equals(m.name) && "(J)V".equals(m.desc)) {
+                        m.owner = BOOTSTRAP_OWNER;
+                        m.name = "suppressMakeContextCurrent";
+                    } else if ("org/lwjgl/opengl/GL".equals(m.owner) && "createCapabilities".equals(m.name)
+                            && "()Lorg/lwjgl/opengl/GLCapabilities;".equals(m.desc)) {
+                        m.owner = BOOTSTRAP_OWNER;
+                        m.name = "suppressCreateCapabilities";
+                    } else if ("org/lwjgl/glfw/GLFW".equals(m.owner)
+                            && net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge.supports(m.name, m.desc)) {
+                        m.owner = PANAMA_GLFW_OWNER;
+                    }
+                } else if (SCREEN_MANAGER_CLASS.equals(targetClassName)) {
+                    if ("org/lwjgl/glfw/GLFW".equals(m.owner)
+                            && net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge.supports(m.name, m.desc)) {
+                        m.owner = PANAMA_GLFW_OWNER;
+                    }
+                } else if (TRUETYPE_PROVIDER_CLASS.equals(targetClassName)) {
+                    if ("org/lwjgl/stb/STBTruetype".equals(m.owner)
+                            && ("stbtt_ScaleForPixelHeight".equals(m.name) || "stbtt_GetFontVMetrics".equals(m.name))) {
+                        m.owner = PANAMA_STB_OWNER;
+                    }
                 }
             }
         }
@@ -86,10 +105,14 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
-        if (!WINDOW_CLASS.equals(targetClassName) || targetClass == null || mixinClassName == null || !mixinClassName.endsWith(".WindowMixin")) {
+        if (targetClass == null || mixinClassName == null) {
             return;
         }
-        rewriteWindowConstructors(targetClass);
+        if ((WINDOW_CLASS.equals(targetClassName) && mixinClassName.endsWith(".WindowMixin"))
+                || (SCREEN_MANAGER_CLASS.equals(targetClassName) && mixinClassName.endsWith(".ScreenManagerMixin"))
+                || (TRUETYPE_PROVIDER_CLASS.equals(targetClassName) && mixinClassName.endsWith(".TrueTypeGlyphProviderMixin"))) {
+            rewriteConstructors(targetClassName, targetClass);
+        }
     }
 
     @Override

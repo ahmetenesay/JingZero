@@ -3,8 +3,22 @@ package net.chiretallyn.jing_zero.forge.mixin;
 import com.mojang.blaze3d.platform.Window;
 import net.chiretallyn.glfw.GLFW;
 import net.chiretallyn.glfw.GlfwLoader;
+import com.mojang.blaze3d.platform.IconSet;
+import com.mojang.blaze3d.platform.Monitor;
+import com.mojang.blaze3d.platform.ScreenManager;
+import com.mojang.blaze3d.platform.VideoMode;
+import com.mojang.blaze3d.platform.Window;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
+import net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.minecraft.server.packs.PackResources;
+import org.lwjgl.PointerBuffer;
+import org.lwjgl.glfw.GLFWErrorCallback;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
+import org.spongepowered.asm.mixin.Final;
+
+import java.util.Optional;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.spongepowered.asm.mixin.Mixin;
@@ -73,7 +87,60 @@ public abstract class WindowMixin {
         } catch (Throwable ignored) {}
     }
 
-    @Inject(method = "close", at = @At("HEAD"))
+    @Shadow
+    @Final
+    private long window;
+    @Shadow
+    @Final
+    private GLFWErrorCallback defaultErrorCallback;
+    @Shadow
+    @Final
+    private ScreenManager screenManager;
+    @Shadow
+    private int windowedX;
+    @Shadow
+    private int windowedY;
+    @Shadow
+    private int windowedWidth;
+    @Shadow
+    private int windowedHeight;
+    @Shadow
+    private Optional<VideoMode> preferredFullscreenVideoMode;
+    @Shadow
+    private boolean fullscreen;
+    @Shadow
+    private boolean actuallyFullscreen;
+    @Shadow
+    private int x;
+    @Shadow
+    private int y;
+    @Shadow
+    private int width;
+    @Shadow
+    private int height;
+    @Shadow
+    private int framebufferWidth;
+    @Shadow
+    private int framebufferHeight;
+    @Shadow
+    private boolean vsync;
+
+    /**
+     * @author JingZero
+     * @reason Report GLFW boot crash directly via Panama GLFW
+     */
+    @Overwrite(aliases = {"m_85412_"})
+    private static void bootCrash(int error, long description) {
+        String msg = "GLFW error " + error + ": " + (description != 0L ? MemoryUtil.memUTF8(description) : "");
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer pb = stack.mallocPointer(1);
+            PanamaGlfwBridge.glfwGetError(pb);
+        } catch (Throwable ignored) {
+        }
+        throw new IllegalStateException(msg);
+    }
+
+    @Inject(method = "close", at = @At("HEAD"), cancellable = true)
     private void onWindowClose(CallbackInfo ci) {
         try {
             LOGGER.info("[WindowMixin] Minecraft Window closing. Releasing Vulkan resources...");
@@ -81,5 +148,92 @@ public abstract class WindowMixin {
         } catch (Throwable t) {
             LOGGER.error("[WindowMixin] Error during Vulkan context shutdown:", t);
         }
+        try {
+            PanamaGlfwBridge.glfwFreeCallbacks(this.window);
+            PanamaGlfwBridge.closeErrorCallback(this.defaultErrorCallback);
+            PanamaGlfwBridge.glfwDestroyWindow(this.window);
+            PanamaGlfwBridge.glfwTerminate();
+        } catch (Throwable ignored) {
+        }
+        ci.cancel();
+    }
+
+    /**
+     * @author JingZero
+     * @reason Skip LWJGL GLFWImage struct allocation for taskbar icon in pure Panama mode
+     */
+    @Overwrite(aliases = {"m_85386_"})
+    public void setIcon(PackResources resources, IconSet iconSet) {
+        // Pure Vulkan / Panama GLFW window
+    }
+
+    /**
+     * @author JingZero
+     * @reason Route VSync updates through Panama GLFW / VulkanSwapchain
+     */
+    @Overwrite(aliases = {"m_85409_"})
+    public void updateVsync(boolean vsync) {
+        this.vsync = vsync;
+        PanamaGlfwBridge.glfwSwapInterval(vsync ? 1 : 0);
+    }
+
+    /**
+     * @author JingZero
+     * @reason Query framebuffer dimensions directly via Panama GLFW
+     */
+    @Overwrite(aliases = {"m_85436_"})
+    private void refreshFramebufferSize() {
+        int[] aw = new int[1];
+        int[] ah = new int[1];
+        PanamaGlfwBridge.glfwGetFramebufferSize(this.window, aw, ah);
+        this.framebufferWidth = aw[0] > 0 ? aw[0] : 1;
+        this.framebufferHeight = ah[0] > 0 ? ah[0] : 1;
+    }
+
+    /**
+     * @author JingZero
+     * @reason Switch fullscreen / windowed mode directly via Panama GLFW
+     */
+    @Overwrite(aliases = {"m_85440_"})
+    private void setMode() {
+        boolean wasFullscreen = PanamaGlfwBridge.glfwGetWindowMonitor(this.window) != 0L;
+        if (this.fullscreen) {
+            Monitor monitor = this.screenManager.findBestMonitor((Window) (Object) this);
+            if (monitor == null) {
+                this.fullscreen = false;
+                this.actuallyFullscreen = false;
+            } else {
+                VideoMode mode = monitor.getPreferredVidMode(this.preferredFullscreenVideoMode);
+                if (!wasFullscreen) {
+                    this.windowedX = this.x;
+                    this.windowedY = this.y;
+                    this.windowedWidth = this.width;
+                    this.windowedHeight = this.height;
+                }
+                this.x = 0;
+                this.y = 0;
+                this.width = mode.getWidth();
+                this.height = mode.getHeight();
+                PanamaGlfwBridge.glfwSetWindowMonitor(
+                        this.window, monitor.getMonitor(), this.x, this.y, this.width, this.height, mode.getRefreshRate());
+                this.actuallyFullscreen = true;
+            }
+        } else {
+            this.x = this.windowedX;
+            this.y = this.windowedY;
+            this.width = this.windowedWidth;
+            this.height = this.windowedHeight;
+            PanamaGlfwBridge.glfwSetWindowMonitor(this.window, 0L, this.x, this.y, this.width, this.height, -1);
+            this.actuallyFullscreen = false;
+        }
+    }
+
+    /**
+     * @author JingZero
+     * @reason Set window title directly via Panama GLFW
+     */
+    @Overwrite(aliases = {"m_85422_"})
+    public void setTitle(String title) {
+        PanamaGlfwBridge.glfwSetWindowTitle(this.window, title);
     }
 }

@@ -2,17 +2,22 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
+import net.chiretallyn.jing_zero.ui.PanamaStbSkiaBridge;
+import org.lwjgl.stb.STBTTFontinfo;
+import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Coerce;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.gen.Invoker;
 
+import javax.annotation.Nullable;
+import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.IntBuffer;
 
 /**
  * Direct bare-metal TBBMalloc memory management and Skia contrast enhancement for NativeImage.
@@ -28,6 +33,42 @@ public abstract class NativeImageMixin {
     @Shadow(aliases = {"f_84960_", "format"})
     @Final
     private NativeImage.Format format;
+
+    @Invoker("<init>")
+    private static NativeImage jingZero$construct(NativeImage.Format format, int width, int height, boolean useStbFree, long pixels) {
+        throw new AssertionError();
+    }
+
+    /**
+     * @author JingZero
+     * @reason Decode image buffers through PanamaStbSkiaBridge + TBBMalloc (zero lwjgl_stb)
+     */
+    @Overwrite(aliases = {"m_85062_"})
+    public static NativeImage read(@Nullable NativeImage.Format expectedFormat, ByteBuffer buf) throws IOException {
+        if (expectedFormat != null && !expectedFormat.supportedByStb()) {
+            throw new UnsupportedOperationException("Don't know how to read format " + expectedFormat);
+        }
+        if (MemoryUtil.memAddress(buf) == 0L) {
+            throw new IllegalArgumentException("Invalid buffer");
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            IntBuffer w = stack.mallocInt(1);
+            IntBuffer h = stack.mallocInt(1);
+            IntBuffer c = stack.mallocInt(1);
+            ByteBuffer decoded = PanamaStbSkiaBridge.stbi_load_from_memory(
+                    buf, w, h, c, expectedFormat == null ? 0 : expectedFormat.components());
+            if (decoded == null) {
+                throw new IOException("Could not load image: " + PanamaStbSkiaBridge.stbi_failure_reason());
+            }
+            NativeImage.Format fmt = expectedFormat != null ? expectedFormat : switch (c.get(0)) {
+                case 1 -> NativeImage.Format.LUMINANCE;
+                case 2 -> NativeImage.Format.LUMINANCE_ALPHA;
+                case 3 -> NativeImage.Format.RGB;
+                default -> NativeImage.Format.RGBA;
+            };
+            return jingZero$construct(fmt, w.get(0), h.get(0), true, MemoryUtil.memAddress(decoded));
+        }
+    }
 
     /**
      * @author JingZero
@@ -69,14 +110,24 @@ public abstract class NativeImageMixin {
         }
     }
 
-    @Inject(method = {"copyFromFont", "m_85068_"}, at = @At("TAIL"))
-    private void onCopyFromFont(@Coerce Object fontInfo, int glyphIndex, int width, int height,
-                                float scaleX, float scaleY, float shiftX, float shiftY,
-                                int x, int y, CallbackInfo ci) {
-        if (this.pixels == 0 || width <= 0 || height <= 0) return;
+    /**
+     * @author JingZero
+     * @reason Rasterize TrueType font glyphs via Skia and apply Skia adaptive contrast calibration
+     */
+    @Overwrite(aliases = {"m_85068_"})
+    public void copyFromFont(STBTTFontinfo info, int glyphIndex, int width, int height,
+                             float scaleX, float scaleY, float shiftX, float shiftY,
+                             int x, int y) {
+        if (this.pixels == 0L || width <= 0 || height <= 0) return;
+        if (this.format.components() != 1) {
+            throw new UnsupportedOperationException("Can only copy font glyphs into single-channel LUMINANCE image");
+        }
+        int stride = this.getWidth();
+        long dstAddr = this.pixels + (long) y * stride + x;
+        PanamaStbSkiaBridge.copyFromFont(
+                info, dstAddr, width, height, stride, scaleX, scaleY, shiftX, shiftY, glyphIndex);
 
         try {
-            int stride = this.getWidth();
             MemorySegment seg = MemorySegment.ofAddress(this.pixels)
                 .reinterpret((long) stride * (y + height));
 

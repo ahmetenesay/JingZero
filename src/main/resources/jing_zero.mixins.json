@@ -100,7 +100,15 @@
       "SoundEngineMixin",
       "SoundOptionsScreenMixin",
       "MouseHandlerMixin",
-      "KeyboardHandlerMixin"
+      "KeyboardHandlerMixin",
+      "TrueTypeGlyphProviderDefinitionMixin",
+      "TrueTypeGlyphProviderMixin",
+      "GlxMixin",
+      "Blaze3DMixin",
+      "MonitorMixin",
+      "ScreenManagerMixin",
+      "InputConstantsMixin",
+      "ClipboardManagerMixin"
     ],
     "injectors": {
         "defaultRequire": 1
