@@ -523,10 +523,20 @@ public final class VulkanTextureManager {
         uploadSubImage(textureId, level, xOffset, yOffset, width, height, 6408 /* GL_RGBA */, pPixels);
     }
 
+    private void resetUnpackState() {
+        this.unpackRowLength = 0;
+        this.unpackSkipPixels = 0;
+        this.unpackSkipRows = 0;
+        this.unpackAlignment = 4;
+    }
+
     public synchronized void uploadSubImage(int textureId, int level, int xOffset, int yOffset, int width, int height, int glFormat, long pPixels) {
-        if (!initialized || textureId <= 0 || pPixels == 0 || width <= 0 || height <= 0) return;
-        // Skip mipmap sub-levels (levels > 0) to avoid redundant transfers for 2D UI
-        if (level > 0) return;
+        if (!initialized || textureId <= 0 || pPixels == 0 || width <= 0 || height <= 0 || level > 0) {
+            // Always clear GL_UNPACK_* state even on skipped mipmap levels (>0) so stale skipRows/rowLength
+            // never leak into the next level-0 or Skia overlay upload and cause out-of-bounds reads!
+            resetUnpackState();
+            return;
+        }
 
         TextureEntry entry = textures.get(textureId);
         int targetW = Math.max(width, xOffset + width);
@@ -541,7 +551,10 @@ public final class VulkanTextureManager {
             int allocH = exactSkia ? targetH : Math.max(targetH, 256);
             prepareTexture(textureId, allocW, allocH);
             entry = textures.get(textureId);
-            if (entry == null) return;
+            if (entry == null) {
+                resetUnpackState();
+                return;
+            }
         }
 
         int srcComponents = switch (glFormat) {
@@ -603,10 +616,7 @@ public final class VulkanTextureManager {
                     uploadMappedStaging[activeUploadSlot], alignedCursor,
                     width, height, srcComponents, glFormat);
         } finally {
-            this.unpackRowLength = 0;
-            this.unpackSkipPixels = 0;
-            this.unpackSkipRows = 0;
-            this.unpackAlignment = 4;
+            resetUnpackState();
         }
 
         pendingUploads.add(new PendingSubImageCopy(
