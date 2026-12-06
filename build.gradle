@@ -402,7 +402,7 @@ java {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.fork = true
-    options.forkOptions.memoryMaximumSize = '2g'
+    options.forkOptions.memoryMaximumSize = '8g'
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
     // --release is handled by the toolchain above; --enable-preview is still needed.
