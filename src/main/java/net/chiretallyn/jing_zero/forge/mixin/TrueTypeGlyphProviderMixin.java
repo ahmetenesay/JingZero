@@ -1,12 +1,9 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.font.GlyphInfo;
-import com.mojang.blaze3d.font.SheetGlyphInfo;
 import com.mojang.blaze3d.font.TrueTypeGlyphProvider;
-import com.mojang.blaze3d.platform.NativeImage;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import net.chiretallyn.jing_zero.ui.PanamaStbSkiaBridge;
-import net.minecraft.client.gui.font.glyphs.BakedGlyph;
 import org.lwjgl.stb.STBTTFontinfo;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
@@ -18,19 +15,25 @@ import org.spongepowered.asm.mixin.Shadow;
 import javax.annotation.Nullable;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
-import java.util.function.Function;
 
 /**
  * Pure {@code @Overwrite} Mixin routing {@link TrueTypeGlyphProvider}
  * directly to {@link PanamaStbSkiaBridge} (Skia {@code SkFont} metrics, glyph lookup,
- * bounds, and rasterization).
+ * bounds, and rasterization) without any Mixin inner classes.
  */
 @Mixin(value = TrueTypeGlyphProvider.class, remap = false)
 public abstract class TrueTypeGlyphProviderMixin {
 
     @Shadow
+    private ByteBuffer fontMemory;
+    @Shadow
+    private STBTTFontinfo font;
+    @Shadow
     @Final
     float oversample;
+    @Shadow
+    @Final
+    private IntSet skip;
     @Shadow
     @Final
     float shiftX;
@@ -43,13 +46,6 @@ public abstract class TrueTypeGlyphProviderMixin {
     @Shadow
     @Final
     float ascent;
-    @Shadow
-    private ByteBuffer fontMemory;
-    @Shadow
-    private STBTTFontinfo font;
-    @Shadow
-    @Final
-    private IntSet skip;
 
     @Shadow
     abstract STBTTFontinfo validateFontOpen();
@@ -86,60 +82,10 @@ public abstract class TrueTypeGlyphProviderMixin {
             if (width <= 0 || height <= 0) {
                 return (GlyphInfo.SpaceGlyphInfo) () -> advance;
             }
-            int x0 = ix0.get(0);
-            int y0 = iy0.get(0);
-            float ox = this.shiftX;
-            float oy = this.shiftY;
-            float ov = this.oversample;
-            float asc = this.ascent;
-            return new GlyphInfo() {
-                @Override
-                public float getAdvance() {
-                    return advance;
-                }
-
-                @Override
-                public BakedGlyph bake(Function<SheetGlyphInfo, BakedGlyph> glyphBaker) {
-                    return glyphBaker.apply(new SheetGlyphInfo() {
-                        @Override
-                        public int getPixelWidth() {
-                            return width;
-                        }
-
-                        @Override
-                        public int getPixelHeight() {
-                            return height;
-                        }
-
-                        @Override
-                        public float getOversample() {
-                            return ov;
-                        }
-
-                        @Override
-                        public float getBearingX() {
-                            return (float) x0 / ov + ox / ov;
-                        }
-
-                        @Override
-                        public float getBearingY() {
-                            return asc + (float) y0 / ov + oy / ov;
-                        }
-
-                        @Override
-                        public void upload(int xOffset, int yOffset) {
-                            NativeImage img = new NativeImage(NativeImage.Format.LUMINANCE, width, height, false);
-                            img.copyFromFont(fontInfo, glyphIndex, width, height, scale, scale, ox, oy, 0, 0);
-                            img.upload(0, xOffset, yOffset, 0, 0, width, height, false, true);
-                        }
-
-                        @Override
-                        public boolean isColored() {
-                            return false;
-                        }
-                    });
-                }
-            };
+            return PanamaStbSkiaBridge.createTrueTypeGlyph(
+                    fontInfo, glyphIndex, width, height,
+                    ix0.get(0), iy0.get(0), scale,
+                    this.shiftX, this.shiftY, this.oversample, this.ascent, advance);
         }
     }
 

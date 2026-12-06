@@ -1,6 +1,10 @@
 package net.chiretallyn.jing_zero.ui;
 
+import com.mojang.blaze3d.font.GlyphInfo;
+import com.mojang.blaze3d.font.SheetGlyphInfo;
+import com.mojang.blaze3d.platform.NativeImage;
 import net.chiretallyn.jing_zero.font.SkiaFontSystem;
+import net.minecraft.client.gui.font.glyphs.BakedGlyph;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.skia.Skia;
 import net.chiretallyn.skia.SkiaFastCanvas;
@@ -26,6 +30,7 @@ import java.nio.IntBuffer;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.function.Function;
 import java.util.zip.Inflater;
 
 /**
@@ -317,6 +322,60 @@ public final class PanamaStbSkiaBridge {
     public static int stbtt_GetGlyphKernAdvance(STBTTFontinfo info, int g1, int g2) {
         SKIA_FONT_CALLS.increment();
         return 0;
+    }
+
+    public static GlyphInfo createTrueTypeGlyph(
+            STBTTFontinfo fontInfo, int glyphIndex, int width, int height,
+            int x0, int y0, float scale, float shiftX, float shiftY,
+            float oversample, float ascent, float advance) {
+        return new GlyphInfo() {
+            @Override
+            public float getAdvance() {
+                return advance;
+            }
+
+            @Override
+            public BakedGlyph bake(Function<SheetGlyphInfo, BakedGlyph> glyphBaker) {
+                return glyphBaker.apply(new SheetGlyphInfo() {
+                    @Override
+                    public int getPixelWidth() {
+                        return width;
+                    }
+
+                    @Override
+                    public int getPixelHeight() {
+                        return height;
+                    }
+
+                    @Override
+                    public float getOversample() {
+                        return oversample;
+                    }
+
+                    @Override
+                    public float getBearingX() {
+                        return (float) x0 / oversample + shiftX / oversample;
+                    }
+
+                    @Override
+                    public float getBearingY() {
+                        return ascent + (float) y0 / oversample + shiftY / oversample;
+                    }
+
+                    @Override
+                    public void upload(int xOffset, int yOffset) {
+                        NativeImage img = new NativeImage(NativeImage.Format.LUMINANCE, width, height, false);
+                        img.copyFromFont(fontInfo, glyphIndex, width, height, scale, scale, shiftX, shiftY, 0, 0);
+                        img.upload(0, xOffset, yOffset, 0, 0, width, height, false, true);
+                    }
+
+                    @Override
+                    public boolean isColored() {
+                        return false;
+                    }
+                });
+            }
+        };
     }
 
     public static String stbi_failure_reason() {
