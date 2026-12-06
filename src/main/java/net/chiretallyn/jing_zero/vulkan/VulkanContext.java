@@ -225,6 +225,20 @@ public final class VulkanContext {
             );
             VulkanDrawBridge.getInstance().init(this.device, this.physicalDeviceInfo.device());
 
+            // 11. Initialize Skia Ganesh Vulkan Context sharing live VkInstance / VkDevice / VkQueue and wrap swapchain images
+            int gfxQueueFamily = this.swapchain.getGraphicsQueueFamily();
+            if (net.chiretallyn.skia.SkiaVulkanContext.initFromVulkan(
+                    this.instance, this.physicalDeviceInfo.device(), this.device, this.graphicsQueue, gfxQueueFamily)) {
+                net.chiretallyn.skia.SkiaVulkanContext.wrapSwapchainTargets(
+                        this.swapchain.getImages(),
+                        this.swapchain.getWidth(),
+                        this.swapchain.getHeight(),
+                        this.swapchain.getImageFormat(),
+                        this.swapchain.getImageUsageFlags(),
+                        gfxQueueFamily
+                );
+            }
+
             this.initialized = true;
             LOGGER.info("[VulkanContext] Vulkan 1.4 Bare-Metal Engine successfully active and rendering ready!");
             LOGGER.info("[VulkanContext] ========================================================");
@@ -1102,6 +1116,16 @@ public final class VulkanContext {
                         sh
                 );
                 ShaderSystem.getInstance().onResize(sw, sh);
+                if (net.chiretallyn.skia.SkiaVulkanContext.isAvailable()) {
+                    net.chiretallyn.skia.SkiaVulkanContext.wrapSwapchainTargets(
+                            swapchain.getImages(),
+                            sw,
+                            sh,
+                            swapchain.getImageFormat(),
+                            swapchain.getImageUsageFlags(),
+                            swapchain.getGraphicsQueueFamily()
+                    );
+                }
                 return -1;
             }
 
@@ -1305,6 +1329,20 @@ public final class VulkanContext {
                     slotHasPendingTimestamps[currentFrame] = true;
                 }
                 prevSubmitWallNs = submitNowNs;
+
+                // Direct Ganesh GPU Skia swapchain composite when GPU-backed Skia overlay is pending
+                net.chiretallyn.skia.SkiaSurface skiaOverlay = net.chiretallyn.skia.SkiaVulkanContext.consumePendingSwapchainOverlay();
+                if (skiaOverlay != null && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(imageIndex)) {
+                    MemorySegment pInFlight = arena.allocateFrom(ValueLayout.JAVA_LONG, inFlightFences[currentFrame].address());
+                    Vulkan.vkWaitForFences(device, 1, pInFlight, Vulkan.VK_TRUE(), -1L);
+                    boolean drewSkia;
+                    synchronized (QUEUE_LOCK) {
+                        drewSkia = net.chiretallyn.skia.SkiaVulkanContext.compositeSwapchainFrame(imageIndex, skiaOverlay);
+                    }
+                    if (drewSkia) {
+                        transitionSwapchainImageToPresent(swapchain.getImage(imageIndex));
+                    }
+                }
             }
 
             // Present frame
@@ -1325,6 +1363,16 @@ public final class VulkanContext {
                         sh
                 );
                 ShaderSystem.getInstance().onResize(sw, sh);
+                if (net.chiretallyn.skia.SkiaVulkanContext.isAvailable()) {
+                    net.chiretallyn.skia.SkiaVulkanContext.wrapSwapchainTargets(
+                            swapchain.getImages(),
+                            sw,
+                            sh,
+                            swapchain.getImageFormat(),
+                            swapchain.getImageUsageFlags(),
+                            swapchain.getGraphicsQueueFamily()
+                    );
+                }
             }
 
             long totalFrames = currentFrameIndex.getAndIncrement();
@@ -1398,6 +1446,8 @@ public final class VulkanContext {
             Vulkan.vkDestroyCommandPool(device, commandPool, vkAlloc);
             commandPool = MemorySegment.NULL;
         }
+
+        net.chiretallyn.skia.SkiaVulkanContext.destroy();
 
         if (swapchain != null) {
             swapchain.destroy();
@@ -1811,6 +1861,40 @@ public final class VulkanContext {
     }
     public MemorySegment getCommandPool() { return commandPool; }
     public VulkanSwapchain getSwapchain() { return swapchain; }
+
+    public int getSwapchainFormat() {
+        return swapchain != null ? swapchain.getImageFormat() : 44 /* VK_FORMAT_B8G8R8A8_UNORM */;
+    }
+
+    private void transitionSwapchainImageToPresent(MemorySegment vkImage) {
+        if (vkImage == null || vkImage.equals(MemorySegment.NULL)) return;
+        submitOneShotCommand((cmd, arena) -> {
+            MemorySegment barrier = VkImageMemoryBarrier.allocate(arena);
+            VkImageMemoryBarrier.sType(barrier, Vulkan.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER());
+            VkImageMemoryBarrier.pNext(barrier, MemorySegment.NULL);
+            VkImageMemoryBarrier.oldLayout(barrier, 2 /* VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL */);
+            VkImageMemoryBarrier.newLayout(barrier, 1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */);
+            VkImageMemoryBarrier.srcAccessMask(barrier, 0x00000100 /* VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT */);
+            VkImageMemoryBarrier.dstAccessMask(barrier, 0);
+            VkImageMemoryBarrier.srcQueueFamilyIndex(barrier, -1 /* VK_QUEUE_FAMILY_IGNORED */);
+            VkImageMemoryBarrier.dstQueueFamilyIndex(barrier, -1 /* VK_QUEUE_FAMILY_IGNORED */);
+            VkImageMemoryBarrier.image(barrier, vkImage);
+
+            MemorySegment subres = VkImageMemoryBarrier.subresourceRange(barrier);
+            VkImageSubresourceRange.aspectMask(subres, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+            VkImageSubresourceRange.baseMipLevel(subres, 0);
+            VkImageSubresourceRange.levelCount(subres, 1);
+            VkImageSubresourceRange.baseArrayLayer(subres, 0);
+            VkImageSubresourceRange.layerCount(subres, 1);
+
+            VulkanFastCmd.cmdPipelineBarrier(
+                    cmd.address(),
+                    Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                    Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
+                    0, 0, 0L, 0, 0L, 1, barrier.address()
+            );
+        });
+    }
     public VulkanDeviceSelector.PhysicalDeviceInfo getPhysicalDeviceInfo() { return physicalDeviceInfo; }
 
     public MemorySegment createFence(boolean signaled) {

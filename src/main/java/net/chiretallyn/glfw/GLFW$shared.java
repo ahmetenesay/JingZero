@@ -2,6 +2,9 @@
 
 package net.chiretallyn.glfw;
 
+import net.chiretallyn.glfw.callbacks.*;
+import net.chiretallyn.glfw.types.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;
@@ -30,16 +33,16 @@ public class GLFW$shared {
     public static final ValueLayout.OfInt C_LONG = (ValueLayout.OfInt) Linker.nativeLinker().canonicalLayouts().get("long");
     public static final ValueLayout.OfDouble C_LONG_DOUBLE = (ValueLayout.OfDouble) Linker.nativeLinker().canonicalLayouts().get("double");
 
-    static final boolean TRACE_DOWNCALLS = Boolean.getBoolean("jextract.trace.downcalls");
+    public static final boolean TRACE_DOWNCALLS = Boolean.getBoolean("jextract.trace.downcalls");
 
-    static void traceDowncall(String name, Object... args) {
+    public static void traceDowncall(String name, Object... args) {
         String traceArgs = Arrays.stream(args)
                 .map(Object::toString)
                 .collect(Collectors.joining(", "));
         System.out.printf("%s(%s)\n", name, traceArgs);
     }
 
-    static MethodHandle upcallHandle(Class<?> fi, String name, FunctionDescriptor fdesc) {
+    public static MethodHandle upcallHandle(Class<?> fi, String name, FunctionDescriptor fdesc) {
         try {
             return MethodHandles.lookup().findVirtual(fi, name, fdesc.toMethodType());
         } catch (ReflectiveOperationException ex) {
@@ -47,7 +50,7 @@ public class GLFW$shared {
         }
     }
 
-    static MemoryLayout align(MemoryLayout layout, long align) {
+    public static MemoryLayout align(MemoryLayout layout, long align) {
         return switch (layout) {
             case PaddingLayout p -> p;
             case ValueLayout v -> v.withByteAlignment(align);

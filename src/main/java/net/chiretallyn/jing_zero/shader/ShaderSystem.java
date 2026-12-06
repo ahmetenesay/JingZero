@@ -1195,10 +1195,13 @@ public final class ShaderSystem {
             VkRayTracingShaderGroupCreateInfoKHR.pShaderGroupCaptureReplayHandle(g, MemorySegment.NULL);
         }
 
+        VulkanContext ctx = VulkanContext.getInstance();
+        boolean ommEnabled = ctx.isOpacityMicromapEnabled();
         MemorySegment rtInfo = VkRayTracingPipelineCreateInfoKHR.allocate(arena);
         VkRayTracingPipelineCreateInfoKHR.sType(rtInfo, Vulkan.VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR());
         VkRayTracingPipelineCreateInfoKHR.pNext(rtInfo, MemorySegment.NULL);
-        VkRayTracingPipelineCreateInfoKHR.flags(rtInfo, 0);
+        VkRayTracingPipelineCreateInfoKHR.flags(rtInfo,
+                ommEnabled ? Vulkan.VK_PIPELINE_CREATE_RAY_TRACING_OPACITY_MICROMAP_BIT_EXT() : 0);
         VkRayTracingPipelineCreateInfoKHR.stageCount(rtInfo, 6);
         VkRayTracingPipelineCreateInfoKHR.pStages(rtInfo, stages);
         VkRayTracingPipelineCreateInfoKHR.groupCount(rtInfo, 7);
@@ -1211,9 +1214,11 @@ public final class ShaderSystem {
         VkRayTracingPipelineCreateInfoKHR.basePipelineHandle(rtInfo, MemorySegment.NULL);
         VkRayTracingPipelineCreateInfoKHR.basePipelineIndex(rtInfo, -1);
 
-        VulkanContext ctx = VulkanContext.getInstance();
         MemorySegment pfnCreateRt = ctx.getDeviceProc("vkCreateRayTracingPipelinesKHR");
         MemorySegment pfnGetHandles = ctx.getDeviceProc("vkGetRayTracingShaderGroupHandlesKHR");
+        if (ommEnabled) {
+            LOGGER.info("[ShaderSystem] VK_EXT_opacity_micromap enabled on HWRT pipeline (cutout HitGroup 2/3 AnyHit bypass for opaque terrain).");
+        }
 
         MemorySegment pPipeline = arena.allocate(Vulkan.C_POINTER);
         int res = PFN_vkCreateRayTracingPipelinesKHR.invoke(pfnCreateRt, device, MemorySegment.NULL, MemorySegment.NULL, 1, rtInfo, vkAlloc, pPipeline);

@@ -51,152 +51,6 @@ public final class VulkanBlasBatchManager {
     private static final int VK_COPY_AS_MODE_COMPACT_KHR = 1;
     private static final long MIN_SCRATCH_POOL_BYTES = 16L * 1024L * 1024L; // 16 MB shared scratch pool
 
-    public record PendingBlasBuild(
-            VulkanBLAS owner,
-            MemorySegment accelerationStructure,
-            long vertexDeviceAddr,
-            int vertexCount,
-            int vertexStride,
-            long indexDeviceAddr,
-            int triangleCount,
-            int buildFlags,
-            int buildMode,
-            long scratchSizeBytes,
-            long originalAsSizeBytes,
-            boolean eligibleForCompaction,
-            long totalUploadedBytes
-    ) {}
-
-    private record PendingCompactionQuery(
-            VulkanBLAS owner,
-            MemorySegment srcAs,
-            long originalAsSize,
-            int querySlot,
-            long submittedFrameId
-    ) {}
-
-    private final ArrayDeque<PendingBlasBuild> buildQueue = new ArrayDeque<>(128);
-    private final ArrayDeque<PendingCompactionQuery> compactionQueue = new ArrayDeque<>(128);
-    private final boolean[] querySlotInUse = new boolean[COMPACTION_QUERY_POOL_SIZE];
-    private int queryCursor = 0;
-
-    private MemorySegment device = MemorySegment.NULL;
-    private MemorySegment compactionQueryPool = MemorySegment.NULL;
-    private VulkanVramCleaner.VulkanBufferCarrier sharedScratchCarrier = null;
-    private long sharedScratchCap = 0L;
-    private long sharedScratchDeviceAddr = 0L;
-    private long minScratchAlignment = 256L;
-    private long pendingDmaTimelineValue = 0L;
-    // Dedicated 2 MB pre-allocated tbb::fixed_pool for zero-syscall BLAS descriptor staging (O(1) reset per batch)
-    private volatile net.chiretallyn.jing_zero.memory.TbbMemoryPool fixedBlasPool = null;
-
-    // Telemetry counters
-    private volatile long totalBatchedBuilds = 0L;
-    private volatile long totalCompactionsCompleted = 0L;
-    private volatile long totalCompactionBytesSaved = 0L;
-
-    private VulkanBlasBatchManager() {}
-
-    private static long queryMinScratchAlignment(VulkanContext ctx, Arena arena) {
-        try {
-            var phys = ctx.getPhysicalDeviceInfo();
-            if (phys == null || phys.device() == null || phys.device().equals(MemorySegment.NULL)) {
-                return 256L;
-            }
-            MemorySegment asProps = VkPhysicalDeviceAccelerationStructurePropertiesKHR.allocate(arena);
-            VkPhysicalDeviceAccelerationStructurePropertiesKHR.sType(asProps,
-                    Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR());
-            VkPhysicalDeviceAccelerationStructurePropertiesKHR.pNext(asProps, MemorySegment.NULL);
-
-            MemorySegment props2 = VkPhysicalDeviceProperties2.allocate(arena);
-            VkPhysicalDeviceProperties2.sType(props2, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2());
-            VkPhysicalDeviceProperties2.pNext(props2, asProps);
-
-            Vulkan.vkGetPhysicalDeviceProperties2(phys.device(), props2);
-            long queried = Integer.toUnsignedLong(
-                    VkPhysicalDeviceAccelerationStructurePropertiesKHR.minAccelerationStructureScratchOffsetAlignment(asProps));
-            // Round up to power of two >= 256
-            long aligned = Math.max(256L, queried);
-            if ((aligned & (aligned - 1L)) != 0L) {
-                aligned = Long.highestOneBit(aligned) << 1;
-            }
-            return aligned;
-        } catch (Throwable ignored) {
-            return 256L;
-        }
-    }
-
-    public synchronized void enqueueBuild(PendingBlasBuild job) {
-        if (job == null || job.owner() == null) return;
-        buildQueue.addLast(job);
-    }
-
-    public synchronized int getPendingBuildCount() {
-        return buildQueue.size();
-    }
-
-    public synchronized int getPendingCompactionCount() {
-        return compactionQueue.size();
-    }
-
-    public long getTotalBatchedBuilds() { return totalBatchedBuilds; }
-    public long getTotalCompactionsCompleted() { return totalCompactionsCompleted; }
-    public long getTotalCompactionBytesSaved() { return totalCompactionBytesSaved; }
-
-    public synchronized void trackPendingDmaTimeline(long timelineValue) {
-        if (timelineValue > this.pendingDmaTimelineValue) {
-            this.pendingDmaTimelineValue = timelineValue;
-        }
-    }
-
-    private void ensureResources(VulkanContext ctx, long requiredScratchBytes, Arena arena) {
-        MemorySegment dev = ctx.getDevice();
-        if (dev == null || dev.equals(MemorySegment.NULL)) return;
-        if (!this.device.equals(dev)) {
-            destroy();
-            this.device = dev;
-            this.minScratchAlignment = queryMinScratchAlignment(ctx, arena);
-        }
-        if (compactionQueryPool.equals(MemorySegment.NULL)) {
-            MemorySegment qInfo = VkQueryPoolCreateInfo.allocate(arena);
-            VkQueryPoolCreateInfo.sType(qInfo, Vulkan.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO());
-            VkQueryPoolCreateInfo.pNext(qInfo, MemorySegment.NULL);
-            VkQueryPoolCreateInfo.flags(qInfo, 0);
-            VkQueryPoolCreateInfo.queryType(qInfo, VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR);
-            VkQueryPoolCreateInfo.queryCount(qInfo, COMPACTION_QUERY_POOL_SIZE);
-            VkQueryPoolCreateInfo.pipelineStatistics(qInfo, 0);
-            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
-            if (Vulkan.vkCreateQueryPool(device, qInfo, TbbVulkanCallbacks.callbacksSegment(), pPool) == Vulkan.VK_SUCCESS()) {
-                this.compactionQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
-            }
-        }
-        // Reserve extra alignment headroom so base address can be aligned to minScratchAlignment
-        long align = Math.max(256L, this.minScratchAlignment);
-        long targetScratch = Math.max(MIN_SCRATCH_POOL_BYTES, requiredScratchBytes + align);
-        if (sharedScratchCarrier == null || sharedScratchCap < targetScratch) {
-            if (sharedScratchCarrier != null) {
-                var old = sharedScratchCarrier;
-                ctx.deferCleanup(old::close);
-            }
-            long allocSize = Math.max(targetScratch, sharedScratchCap * 2L);
-            this.sharedScratchCarrier = ctx.allocateBuffer(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */);
-            this.sharedScratchCap = allocSize;
-            this.sharedScratchDeviceAddr = ctx.getBufferDeviceAddress(sharedScratchCarrier.buffer());
-        }
-    }
-
-    private int allocateQuerySlot() {
-        for (int probe = 0; probe < COMPACTION_QUERY_POOL_SIZE; probe++) {
-            int idx = (queryCursor + probe) % COMPACTION_QUERY_POOL_SIZE;
-            if (!querySlotInUse[idx]) {
-                querySlotInUse[idx] = true;
-                queryCursor = (idx + 1) % COMPACTION_QUERY_POOL_SIZE;
-                return idx;
-            }
-        }
-        return -1;
-    }
-
     /**
      * Records a budgeted batch of pending BLAS builds (ONE {@code vkCmdBuildAccelerationStructuresKHR} call!)
      * and processes ready async BLAS compactions onto the active frame command buffer BEFORE TLAS &amp; RT.
@@ -275,13 +129,39 @@ public final class VulkanBlasBatchManager {
                 MemorySegment buildInfoArray = VkAccelerationStructureBuildGeometryInfoKHR.allocateArray(n, batchAlloc);
                 MemorySegment rangeArray = VkAccelerationStructureBuildRangeInfoKHR.allocateArray(n, batchAlloc);
                 MemorySegment ppRanges = batchAlloc.allocate(MemoryLayout.sequenceLayout(n, ValueLayout.JAVA_LONG));
+                MemorySegment ommArray = VkAccelerationStructureTrianglesOpacityMicromapEXT.allocateArray(n, batchAlloc);
+                MemorySegment ommUsageArray = VkMicromapUsageEXT.allocateArray(n, batchAlloc);
 
                 long scratchCursor = 0L;
                 for (int i = 0; i < n; i++) {
                     PendingBlasBuild job = batch.get(i);
+                    MemorySegment triPNext = MemorySegment.NULL;
+                    if (job.ommIndexBufferAddr() != 0L && job.triangleCount() > 0) {
+                        MemorySegment ommUsage = VkMicromapUsageEXT.asSlice(ommUsageArray, i);
+                        VkMicromapUsageEXT.count(ommUsage, job.triangleCount());
+                        VkMicromapUsageEXT.subdivisionLevel(ommUsage, 0);
+                        VkMicromapUsageEXT.format(ommUsage, Vulkan.VK_OPACITY_MICROMAP_FORMAT_2_STATE_EXT());
+
+                        MemorySegment ommExt = VkAccelerationStructureTrianglesOpacityMicromapEXT.asSlice(ommArray, i);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.sType(
+                                ommExt, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_TRIANGLES_OPACITY_MICROMAP_EXT());
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.pNext(ommExt, MemorySegment.NULL);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.indexType(ommExt, Vulkan.VK_INDEX_TYPE_UINT16());
+                        VkDeviceOrHostAddressConstKHR.deviceAddress(
+                                VkAccelerationStructureTrianglesOpacityMicromapEXT.indexBuffer(ommExt),
+                                job.ommIndexBufferAddr());
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.indexStride(ommExt, 2L);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.baseTriangle(ommExt, 0);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.usageCountsCount(ommExt, 1);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.pUsageCounts(ommExt, ommUsage);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.ppUsageCounts(ommExt, MemorySegment.NULL);
+                        VkAccelerationStructureTrianglesOpacityMicromapEXT.micromap(ommExt, MemorySegment.NULL);
+                        triPNext = ommExt;
+                    }
+
                     MemorySegment tri = VkAccelerationStructureGeometryTrianglesDataKHR.asSlice(triArray, i);
                     VkAccelerationStructureGeometryTrianglesDataKHR.sType(tri, 1000150005);
-                    VkAccelerationStructureGeometryTrianglesDataKHR.pNext(tri, MemorySegment.NULL);
+                    VkAccelerationStructureGeometryTrianglesDataKHR.pNext(tri, triPNext);
                     VkAccelerationStructureGeometryTrianglesDataKHR.vertexFormat(tri, 106 /* R32G32B32_SFLOAT */);
                     VkAccelerationStructureGeometryTrianglesDataKHR.vertexStride(tri, job.vertexStride());
                     VkAccelerationStructureGeometryTrianglesDataKHR.maxVertex(tri, Math.max(0, job.vertexCount() - 1));
@@ -476,6 +356,153 @@ public final class VulkanBlasBatchManager {
         }
         return builtCount + compactedCount;
     }
+
+    private record PendingCompactionQuery(
+            VulkanBLAS owner,
+            MemorySegment srcAs,
+            long originalAsSize,
+            int querySlot,
+            long submittedFrameId
+    ) {}
+
+    private final ArrayDeque<PendingBlasBuild> buildQueue = new ArrayDeque<>(128);
+    private final ArrayDeque<PendingCompactionQuery> compactionQueue = new ArrayDeque<>(128);
+    private final boolean[] querySlotInUse = new boolean[COMPACTION_QUERY_POOL_SIZE];
+    private int queryCursor = 0;
+
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment compactionQueryPool = MemorySegment.NULL;
+    private VulkanVramCleaner.VulkanBufferCarrier sharedScratchCarrier = null;
+    private long sharedScratchCap = 0L;
+    private long sharedScratchDeviceAddr = 0L;
+    private long minScratchAlignment = 256L;
+    private long pendingDmaTimelineValue = 0L;
+    // Dedicated 2 MB pre-allocated tbb::fixed_pool for zero-syscall BLAS descriptor staging (O(1) reset per batch)
+    private volatile net.chiretallyn.jing_zero.memory.TbbMemoryPool fixedBlasPool = null;
+
+    // Telemetry counters
+    private volatile long totalBatchedBuilds = 0L;
+    private volatile long totalCompactionsCompleted = 0L;
+    private volatile long totalCompactionBytesSaved = 0L;
+
+    private VulkanBlasBatchManager() {}
+
+    private static long queryMinScratchAlignment(VulkanContext ctx, Arena arena) {
+        try {
+            var phys = ctx.getPhysicalDeviceInfo();
+            if (phys == null || phys.device() == null || phys.device().equals(MemorySegment.NULL)) {
+                return 256L;
+            }
+            MemorySegment asProps = VkPhysicalDeviceAccelerationStructurePropertiesKHR.allocate(arena);
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR.sType(asProps,
+                    Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR());
+            VkPhysicalDeviceAccelerationStructurePropertiesKHR.pNext(asProps, MemorySegment.NULL);
+
+            MemorySegment props2 = VkPhysicalDeviceProperties2.allocate(arena);
+            VkPhysicalDeviceProperties2.sType(props2, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2());
+            VkPhysicalDeviceProperties2.pNext(props2, asProps);
+
+            Vulkan.vkGetPhysicalDeviceProperties2(phys.device(), props2);
+            long queried = Integer.toUnsignedLong(
+                    VkPhysicalDeviceAccelerationStructurePropertiesKHR.minAccelerationStructureScratchOffsetAlignment(asProps));
+            // Round up to power of two >= 256
+            long aligned = Math.max(256L, queried);
+            if ((aligned & (aligned - 1L)) != 0L) {
+                aligned = Long.highestOneBit(aligned) << 1;
+            }
+            return aligned;
+        } catch (Throwable ignored) {
+            return 256L;
+        }
+    }
+
+    public synchronized void enqueueBuild(PendingBlasBuild job) {
+        if (job == null || job.owner() == null) return;
+        buildQueue.addLast(job);
+    }
+
+    public synchronized int getPendingBuildCount() {
+        return buildQueue.size();
+    }
+
+    public synchronized int getPendingCompactionCount() {
+        return compactionQueue.size();
+    }
+
+    public long getTotalBatchedBuilds() { return totalBatchedBuilds; }
+    public long getTotalCompactionsCompleted() { return totalCompactionsCompleted; }
+    public long getTotalCompactionBytesSaved() { return totalCompactionBytesSaved; }
+
+    public synchronized void trackPendingDmaTimeline(long timelineValue) {
+        if (timelineValue > this.pendingDmaTimelineValue) {
+            this.pendingDmaTimelineValue = timelineValue;
+        }
+    }
+
+    private void ensureResources(VulkanContext ctx, long requiredScratchBytes, Arena arena) {
+        MemorySegment dev = ctx.getDevice();
+        if (dev == null || dev.equals(MemorySegment.NULL)) return;
+        if (!this.device.equals(dev)) {
+            destroy();
+            this.device = dev;
+            this.minScratchAlignment = queryMinScratchAlignment(ctx, arena);
+        }
+        if (compactionQueryPool.equals(MemorySegment.NULL)) {
+            MemorySegment qInfo = VkQueryPoolCreateInfo.allocate(arena);
+            VkQueryPoolCreateInfo.sType(qInfo, Vulkan.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO());
+            VkQueryPoolCreateInfo.pNext(qInfo, MemorySegment.NULL);
+            VkQueryPoolCreateInfo.flags(qInfo, 0);
+            VkQueryPoolCreateInfo.queryType(qInfo, VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR);
+            VkQueryPoolCreateInfo.queryCount(qInfo, COMPACTION_QUERY_POOL_SIZE);
+            VkQueryPoolCreateInfo.pipelineStatistics(qInfo, 0);
+            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkCreateQueryPool(device, qInfo, TbbVulkanCallbacks.callbacksSegment(), pPool) == Vulkan.VK_SUCCESS()) {
+                this.compactionQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+            }
+        }
+        // Reserve extra alignment headroom so base address can be aligned to minScratchAlignment
+        long align = Math.max(256L, this.minScratchAlignment);
+        long targetScratch = Math.max(MIN_SCRATCH_POOL_BYTES, requiredScratchBytes + align);
+        if (sharedScratchCarrier == null || sharedScratchCap < targetScratch) {
+            if (sharedScratchCarrier != null) {
+                var old = sharedScratchCarrier;
+                ctx.deferCleanup(old::close);
+            }
+            long allocSize = Math.max(targetScratch, sharedScratchCap * 2L);
+            this.sharedScratchCarrier = ctx.allocateBuffer(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */);
+            this.sharedScratchCap = allocSize;
+            this.sharedScratchDeviceAddr = ctx.getBufferDeviceAddress(sharedScratchCarrier.buffer());
+        }
+    }
+
+    private int allocateQuerySlot() {
+        for (int probe = 0; probe < COMPACTION_QUERY_POOL_SIZE; probe++) {
+            int idx = (queryCursor + probe) % COMPACTION_QUERY_POOL_SIZE;
+            if (!querySlotInUse[idx]) {
+                querySlotInUse[idx] = true;
+                queryCursor = (idx + 1) % COMPACTION_QUERY_POOL_SIZE;
+                return idx;
+            }
+        }
+        return -1;
+    }
+
+    public record PendingBlasBuild(
+            VulkanBLAS owner,
+            MemorySegment accelerationStructure,
+            long vertexDeviceAddr,
+            int vertexCount,
+            int vertexStride,
+            long indexDeviceAddr,
+            int triangleCount,
+            int buildFlags,
+            int buildMode,
+            long scratchSizeBytes,
+            long originalAsSizeBytes,
+            boolean eligibleForCompaction,
+            long totalUploadedBytes,
+            long ommIndexBufferAddr
+    ) {}
 
     /**
      * Clears pending BLAS build &amp; compaction queues on dimension change or world unload

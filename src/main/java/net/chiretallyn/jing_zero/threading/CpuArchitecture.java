@@ -139,6 +139,17 @@ public final class CpuArchitecture {
     private static final boolean IS_DUAL_COMPUTE_TILE;
     private static final int COMPUTE_TILE_COUNT;
     private static final int L3_CLUSTER_COUNT;
+    private static final long TOTAL_L1_DATA_BYTES;
+    private static final long TOTAL_L1_INST_BYTES;
+    private static final long TOTAL_L1_UNIFIED_BYTES;
+    private static final long TOTAL_L2_CACHE_BYTES;
+    private static final int L1D_WAYS;
+    private static final int L1I_WAYS;
+    private static final int L2_WAYS;
+    private static final int L3_WAYS;
+    private static final String SRAM_L1_DETAIL;
+    private static final String SRAM_L2_DETAIL;
+    private static final String SRAM_L3_DETAIL;
     private static final long TOTAL_L3_CACHE_BYTES;
     private static final long MAX_L3_CLUSTER_BYTES;
     private static final long MIN_L3_CLUSTER_BYTES;
@@ -330,10 +341,21 @@ public final class CpuArchitecture {
         IS_DUAL_COMPUTE_TILE = (computeTiles >= 2) || (IS_NOVA_LAKE && LOGICAL_CORES >= 32);
         COMPUTE_TILE_COUNT = computeTiles;
         L3_CLUSTER_COUNT = l3Clusters;
+        TOTAL_L1_DATA_BYTES = osProbe.totalL1DataBytes;
+        TOTAL_L1_INST_BYTES = osProbe.totalL1InstBytes;
+        TOTAL_L1_UNIFIED_BYTES = osProbe.totalL1UnifiedBytes;
+        TOTAL_L2_CACHE_BYTES = osProbe.totalL2Bytes;
+        L1D_WAYS = osProbe.l1dWays;
+        L1I_WAYS = osProbe.l1iWays;
+        L2_WAYS = osProbe.l2Ways;
+        L3_WAYS = osProbe.l3Ways;
         TOTAL_L3_CACHE_BYTES = totalL3;
         MAX_L3_CLUSTER_BYTES = maxL3;
         MIN_L3_CLUSTER_BYTES = minL3;
         L3_CACHE_LINE_SIZE = (osProbe.l3LineSize > 0) ? osProbe.l3LineSize : CACHE_LINE_SIZE;
+        SRAM_L1_DETAIL = buildSramL1Detail(osProbe);
+        SRAM_L2_DETAIL = buildSramL2Detail(osProbe);
+        SRAM_L3_DETAIL = buildSramL3Detail(totalL3, l3Clusters, osProbe.l3Ways, L3_CACHE_LINE_SIZE);
 
         // AMD 3D V-Cache (X3D): hardware L3 probe (>= 96 MB per CCD) OR model name
         boolean x3d = (IS_AMD && maxL3 >= BIG_LLC_CLUSTER_THRESHOLD_BYTES)
@@ -544,7 +566,7 @@ public final class CpuArchitecture {
                 }
             }
 
-            // 2. RelationCache (2): exact L3 / bLLC / 3D V-Cache sizes & cluster affinity masks
+            // 2. RelationCache (2): exact L1d/L1i/L2/L3/bLLC/3D V-Cache sizes, associativity & cluster affinity masks
             MemorySegment cacheBuf = queryWinLpiBuffer(getLpiEx, REL_CACHE, arena);
             if (cacheBuf != null) {
                 long off = 0L;
@@ -555,23 +577,44 @@ public final class CpuArchitecture {
                     if (size <= 0 || off + size > len) break;
                     if (rel == REL_CACHE) {
                         int level = cacheBuf.get(ValueLayout.JAVA_BYTE, off + 8L) & 0xFF;
+                        int assoc = cacheBuf.get(ValueLayout.JAVA_BYTE, off + 9L) & 0xFF;
                         int lineSize = cacheBuf.get(ValueLayout.JAVA_SHORT_UNALIGNED, off + 10L) & 0xFFFF;
                         long cacheBytes = Integer.toUnsignedLong(cacheBuf.get(ValueLayout.JAVA_INT_UNALIGNED, off + 12L));
+                        int cacheType = cacheBuf.get(ValueLayout.JAVA_INT_UNALIGNED, off + 16L); // 0=Unified, 1=Inst, 2=Data
                         long mask = cacheBuf.get(ValueLayout.JAVA_LONG_UNALIGNED, off + 40L);
-                        if (level == 3 && cacheBytes > 0L) {
-                            res.l3ClusterCount++;
-                            res.totalL3Bytes += cacheBytes;
-                            if (cacheBytes > res.maxL3Bytes) {
-                                res.maxL3Bytes = cacheBytes;
-                                res.bllcMask = mask;
-                            } else if (cacheBytes == res.maxL3Bytes) {
-                                res.bllcMask |= mask;
-                            }
-                            if (cacheBytes < res.minL3Bytes) {
-                                res.minL3Bytes = cacheBytes;
-                            }
-                            if (lineSize > 0) {
-                                res.l3LineSize = lineSize;
+                        if (cacheBytes > 0L) {
+                            if (level == 1) {
+                                if (cacheType == 2) {
+                                    res.totalL1DataBytes += cacheBytes;
+                                    res.l1dWays = Math.max(res.l1dWays, assoc);
+                                    res.l1dSliceBytes.merge(cacheBytes, 1, Integer::sum);
+                                } else if (cacheType == 1) {
+                                    res.totalL1InstBytes += cacheBytes;
+                                    res.l1iWays = Math.max(res.l1iWays, assoc);
+                                    res.l1iSliceBytes.merge(cacheBytes, 1, Integer::sum);
+                                } else {
+                                    res.totalL1UnifiedBytes += cacheBytes;
+                                }
+                            } else if (level == 2) {
+                                res.totalL2Bytes += cacheBytes;
+                                res.l2Ways = Math.max(res.l2Ways, assoc);
+                                res.l2SliceBytes.merge(cacheBytes, 1, Integer::sum);
+                            } else if (level == 3) {
+                                res.l3ClusterCount++;
+                                res.totalL3Bytes += cacheBytes;
+                                res.l3Ways = Math.max(res.l3Ways, assoc);
+                                if (cacheBytes > res.maxL3Bytes) {
+                                    res.maxL3Bytes = cacheBytes;
+                                    res.bllcMask = mask;
+                                } else if (cacheBytes == res.maxL3Bytes) {
+                                    res.bllcMask |= mask;
+                                }
+                                if (cacheBytes < res.minL3Bytes) {
+                                    res.minL3Bytes = cacheBytes;
+                                }
+                                if (lineSize > 0) {
+                                    res.l3LineSize = lineSize;
+                                }
                             }
                         }
                     }
@@ -994,34 +1037,8 @@ public final class CpuArchitecture {
         return ((E_CORE_AFFINITY_MASK | LPE_CORE_AFFINITY_MASK) & (1L << cpuId)) != 0L;
     }
 
-    private static final class NativeTopologyProbe {
-        boolean valid = false;
-        int physicalCores = 0;
-        int pCores = 0;
-        int eCores = 0;
-        int lpeCores = 0;
-        int distinctEfficiencyClasses = 0;
-        boolean smtDetected = false;
-        int dieCount = 0;
-        int l3ClusterCount = 0;
-        long totalL3Bytes = 0L;
-        long maxL3Bytes = 0L;
-        long minL3Bytes = Long.MAX_VALUE;
-        int l3LineSize = CACHE_LINE_SIZE;
-        long allMask = 0L;
-        long pMask = 0L;
-        long pPrimaryMask = 0L;
-        long pSiblingMask = 0L;
-        long eMask = 0L;
-        long lpeMask = 0L;
-        long bllcMask = 0L;
-        int[] pCpuSets = new int[0];
-        int[] pPrimaryCpuSets = new int[0];
-        int[] eCpuSets = new int[0];
-        int[] lpeCpuSets = new int[0];
-        int[] bllcPrimaryCpuSets = new int[0];
-        int[] nonBllcCpuSets = new int[0];
-        int[] allCpuSets = new int[0];
+    public static long getTotalL1DataBytes() {
+        return TOTAL_L1_DATA_BYTES;
     }
 
     public static int getNumaNodesCount() { return NUMA_NODES_COUNT; }
@@ -1078,6 +1095,154 @@ public final class CpuArchitecture {
     public static boolean supportsAvx10_2() { return ISA_CAPABILITIES.supportsAvx10_2(); }
     public static boolean supportsApx() { return ISA_CAPABILITIES.supportsApx(); }
     public static boolean supportsUnifiedHybridAvx10() { return ISA_CAPABILITIES.supportsUnifiedHybridAvx10(); }
+
+    public static long getTotalL1InstBytes() {
+        return TOTAL_L1_INST_BYTES;
+    }
+
+    public static long getTotalL1CacheBytes() {
+        return TOTAL_L1_DATA_BYTES + TOTAL_L1_INST_BYTES + TOTAL_L1_UNIFIED_BYTES;
+    }
+
+    public static long getTotalL2CacheBytes() {
+        return TOTAL_L2_CACHE_BYTES;
+    }
+
+    public static int getL1dWays() {
+        return L1D_WAYS;
+    }
+
+    public static int getL1iWays() {
+        return L1I_WAYS;
+    }
+
+    public static int getL2Ways() {
+        return L2_WAYS;
+    }
+
+    public static int getL3Ways() {
+        return L3_WAYS;
+    }
+
+    public static String getSramL1Detail() {
+        return SRAM_L1_DETAIL;
+    }
+
+    public static String getSramL2Detail() {
+        return SRAM_L2_DETAIL;
+    }
+
+    public static String getSramL3Detail() {
+        return SRAM_L3_DETAIL;
+    }
+
+    public static String getCoreTopologySummary() {
+        if (HAS_LPE_ISLAND && LPE_CORE_COUNT > 0) {
+            return String.format("%dP + %dE + %dLP-E", P_CORE_COUNT, E_CORE_COUNT, LPE_CORE_COUNT);
+        }
+        if (HAS_HYBRID_CORE_TYPES && E_CORE_COUNT > 0) {
+            return String.format("%dP + %dE Hibrit", P_CORE_COUNT, E_CORE_COUNT);
+        }
+        return HAS_SMT
+                ? String.format("%d Çekirdek / %d İzlek (SMT)", PHYSICAL_CORES, LOGICAL_CORES)
+                : String.format("%d Fiziksel Çekirdek", PHYSICAL_CORES);
+    }
+
+    public static String getIsaListFormatted() {
+        String raw = ISA_CAPABILITIES.formatSummary();
+        if (raw == null || raw.isBlank()) return ISA_CAPABILITIES.bestTier().displayName();
+        return raw.replace("_", "-");
+    }
+
+    private static String buildSramL1Detail(NativeTopologyProbe p) {
+        long tot = p.totalL1DataBytes + p.totalL1InstBytes + p.totalL1UnifiedBytes;
+        if (tot <= 0L) return "--";
+        if (p.totalL1DataBytes > 0L && p.totalL1InstBytes > 0L) {
+            return String.format("%s (%s D + %s I)",
+                    formatBytesCompact(tot),
+                    formatBytesCompact(p.totalL1DataBytes),
+                    formatBytesCompact(p.totalL1InstBytes));
+        }
+        return formatBytesCompact(tot);
+    }
+
+    private static String buildSramL2Detail(NativeTopologyProbe p) {
+        if (p.totalL2Bytes <= 0L) return "--";
+        if (!p.l2SliceBytes.isEmpty()) {
+            StringBuilder parts = new StringBuilder();
+            for (var e : p.l2SliceBytes.entrySet()) {
+                if (!parts.isEmpty()) parts.append(" + ");
+                parts.append(e.getValue()).append("×").append(formatBytesCompact(e.getKey()));
+            }
+            return formatBytesCompact(p.totalL2Bytes) + " (" + parts + ")";
+        }
+        return formatBytesCompact(p.totalL2Bytes);
+    }
+
+    private static String buildSramL3Detail(long totalL3, int clusters, int ways, int lineSize) {
+        if (totalL3 <= 0L) return "--";
+        String base = formatBytesCompact(totalL3);
+        if (clusters > 1) {
+            base += " (" + clusters + " Küme)";
+        } else if (ways > 0 && ways < 255) {
+            base += " (" + ways + "-yol, " + lineSize + "B)";
+        } else {
+            base += " (" + lineSize + "B hat)";
+        }
+        return base;
+    }
+
+    private static String formatBytesCompact(long bytes) {
+        if (bytes >= 1024L * 1024L) {
+            double mb = bytes / (1024.0 * 1024.0);
+            if (Math.abs(mb - Math.rint(mb)) < 0.05) {
+                return String.format(Locale.US, "%.1f MB", mb);
+            }
+            return String.format(Locale.US, "%.1f MB", mb);
+        }
+        return (bytes / 1024L) + " KB";
+    }
+
+    private static final class NativeTopologyProbe {
+        boolean valid = false;
+        int physicalCores = 0;
+        int pCores = 0;
+        int eCores = 0;
+        int lpeCores = 0;
+        int distinctEfficiencyClasses = 0;
+        boolean smtDetected = false;
+        int dieCount = 0;
+        final Map<Long, Integer> l1dSliceBytes = new LinkedHashMap<>();
+        final Map<Long, Integer> l1iSliceBytes = new LinkedHashMap<>();
+        final Map<Long, Integer> l2SliceBytes = new LinkedHashMap<>();
+        long totalL1DataBytes = 0L;
+        long totalL1InstBytes = 0L;
+        long totalL1UnifiedBytes = 0L;
+        long totalL2Bytes = 0L;
+        int l1dWays = 0;
+        int l1iWays = 0;
+        int l2Ways = 0;
+        int l3Ways = 0;
+        int l3ClusterCount = 0;
+        long totalL3Bytes = 0L;
+        long maxL3Bytes = 0L;
+        long minL3Bytes = Long.MAX_VALUE;
+        int l3LineSize = CACHE_LINE_SIZE;
+        long allMask = 0L;
+        long pMask = 0L;
+        long pPrimaryMask = 0L;
+        long pSiblingMask = 0L;
+        long eMask = 0L;
+        long lpeMask = 0L;
+        long bllcMask = 0L;
+        int[] pCpuSets = new int[0];
+        int[] pPrimaryCpuSets = new int[0];
+        int[] eCpuSets = new int[0];
+        int[] lpeCpuSets = new int[0];
+        int[] bllcPrimaryCpuSets = new int[0];
+        int[] nonBllcCpuSets = new int[0];
+        int[] allCpuSets = new int[0];
+    }
     public static boolean supportsSha() { return ISA_CAPABILITIES.supportsSha(); }
     public static boolean supportsAes() { return ISA_CAPABILITIES.supportsAes(); }
     public static boolean supportsArmSimd() {

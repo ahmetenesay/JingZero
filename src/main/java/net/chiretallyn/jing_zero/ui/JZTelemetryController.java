@@ -8,7 +8,7 @@ import java.nio.DoubleBuffer;
 /**
  * Coordinates the interactive CRT F3 Telemetry Overlay:
  * <ul>
- *   <li>Bottom-to-top CRT frame slide + inverse-fade glass ease-in ({@link #getCrtSlideProgress()}, {@link #getGlassFadeInAlpha()}).</li>
+ *   <li>Top-to-bottom CRT frame slide + inverse-fade glass ease-in ({@link #getCrtSlideProgress()}, {@link #getGlassFadeInAlpha()}).</li>
  *   <li>Hold-{@code Alt} cursor unlock inside F3 without disturbing camera look or world interaction.</li>
  *   <li>Hitboxes &amp; two-phase transitions for expanding the 4 top-right hardware graphs into Task-Manager detail views.</li>
  *   <li>{@code ESC} close back to main F3 overlay with smooth fade-out.</li>
@@ -25,6 +25,10 @@ public final class JZTelemetryController {
     private static final float[] pill0Bounds = new float[4];
     private static final float[] pill1Bounds = new float[4];
     private static final float[] backPillBounds = new float[4];
+    private static final float[][] gpuEngineBounds = new float[4][4];
+    private static final boolean[] gpuEngineBoundsActive = new boolean[4];
+    private static final float[][] gpuSubPillBounds = new float[5][4];
+    private static final boolean[] gpuSubPillActive = new boolean[5];
     private static volatile boolean targetF3Open = false;
     private static volatile float f3OpenProgress = 0.0f; // 0 = closed, 1 = open
     private static volatile int selectedCardIndex = -1;
@@ -33,12 +37,15 @@ public final class JZTelemetryController {
     // View modes: CPU (default = Mantiksal Cekirdekler), GPU (default = Coklu Motorlar)
     private static volatile boolean cpuLogicalCoresMode = true;
     private static volatile boolean gpuMultiEngineMode = true;
+    private static volatile int selectedGpuEngineIndex = -1; // -1 = all 4 engines (2x2), 0..3 = solo engine
     // Cursor release state while holding Alt in F3
     private static volatile boolean altCursorUnlocked = false;
     private static volatile float cursorPhysX = -1f;
     private static volatile float cursorPhysY = -1f;
     private static volatile int hoveredCardIndex = -1;
     private static volatile int hoveredPillIndex = -1; // 0 = mode0, 1 = mode1, 2 = back
+    private static volatile int hoveredGpuEngineIndex = -1; // 0..3 engine card
+    private static volatile int hoveredGpuSubPillIndex = -1; // 0..4 sub-tab (-1 = none)
     private static volatile boolean pill0Active = false;
     private static volatile boolean pill1Active = false;
     private static volatile boolean backPillActive = false;
@@ -131,10 +138,14 @@ public final class JZTelemetryController {
             cursorPhysY = -1f;
             hoveredCardIndex = -1;
             hoveredPillIndex = -1;
+            hoveredGpuEngineIndex = -1;
+            hoveredGpuSubPillIndex = -1;
         }
     }
 
     private static void updateHoverState(float x, float y) {
+        hoveredGpuEngineIndex = -1;
+        hoveredGpuSubPillIndex = -1;
         if (!targetDetailOpen && detailProgress <= 0.05f) {
             int found = -1;
             for (int i = 0; i < 4; i++) {
@@ -145,7 +156,7 @@ public final class JZTelemetryController {
             }
             hoveredCardIndex = found;
             hoveredPillIndex = -1;
-        } else if (targetDetailOpen && detailProgress >= 0.55f) {
+        } else if (targetDetailOpen && detailProgress >= 0.35f) {
             hoveredCardIndex = -1;
             if (backPillActive && contains(backPillBounds, x, y)) {
                 hoveredPillIndex = 2;
@@ -155,6 +166,22 @@ public final class JZTelemetryController {
                 hoveredPillIndex = 1;
             } else {
                 hoveredPillIndex = -1;
+                if (selectedCardIndex == CARD_GPU && gpuMultiEngineMode) {
+                    for (int s = 0; s < 5; s++) {
+                        if (gpuSubPillActive[s] && contains(gpuSubPillBounds[s], x, y)) {
+                            hoveredGpuSubPillIndex = s;
+                            break;
+                        }
+                    }
+                    if (hoveredGpuSubPillIndex < 0) {
+                        for (int e = 0; e < 4; e++) {
+                            if (gpuEngineBoundsActive[e] && contains(gpuEngineBounds[e], x, y)) {
+                                hoveredGpuEngineIndex = e;
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         } else {
             hoveredCardIndex = -1;
@@ -175,7 +202,7 @@ public final class JZTelemetryController {
     }
 
     /**
-     * Bottom-to-top frame slide curve: smooth cubic ease-out.
+     * Top-to-bottom frame slide curve: smooth cubic ease-out.
      */
     public static float getCrtSlideProgress() {
         return easeOutCubic(f3OpenProgress);
@@ -243,6 +270,18 @@ public final class JZTelemetryController {
         return gpuMultiEngineMode;
     }
 
+    public static int getSelectedGpuEngineIndex() {
+        return selectedGpuEngineIndex;
+    }
+
+    public static int getHoveredGpuEngineIndex() {
+        return hoveredGpuEngineIndex;
+    }
+
+    public static int getHoveredGpuSubPillIndex() {
+        return hoveredGpuSubPillIndex;
+    }
+
     public static int getHoveredCardIndex() {
         return hoveredCardIndex;
     }
@@ -263,26 +302,47 @@ public final class JZTelemetryController {
         pill0Active = false;
         pill1Active = false;
         backPillActive = false;
+        for (int i = 0; i < 4; i++) gpuEngineBoundsActive[i] = false;
+        for (int i = 0; i < 5; i++) gpuSubPillActive[i] = false;
+    }
+
+    public static void setGpuEngineBounds(int engineIdx, float left, float top, float right, float bottom) {
+        if (engineIdx < 0 || engineIdx >= 4) return;
+        gpuEngineBounds[engineIdx][0] = left;
+        gpuEngineBounds[engineIdx][1] = top;
+        gpuEngineBounds[engineIdx][2] = right;
+        gpuEngineBounds[engineIdx][3] = bottom;
+        gpuEngineBoundsActive[engineIdx] = true;
+    }
+
+    public static void setGpuSubPillBounds(int subIdx, float left, float top, float right, float bottom) {
+        if (subIdx < 0 || subIdx >= 5) return;
+        gpuSubPillBounds[subIdx][0] = left - 2f;
+        gpuSubPillBounds[subIdx][1] = top - 2f;
+        gpuSubPillBounds[subIdx][2] = right + 2f;
+        gpuSubPillBounds[subIdx][3] = bottom + 2f;
+        gpuSubPillActive[subIdx] = true;
     }
 
     public static void setPillBounds(int pillIdx, float left, float top, float right, float bottom) {
+        float pad = 3.0f;
         if (pillIdx == 0) {
-            pill0Bounds[0] = left;
-            pill0Bounds[1] = top;
-            pill0Bounds[2] = right;
-            pill0Bounds[3] = bottom;
+            pill0Bounds[0] = left - pad;
+            pill0Bounds[1] = top - pad;
+            pill0Bounds[2] = right + pad;
+            pill0Bounds[3] = bottom + pad;
             pill0Active = true;
         } else if (pillIdx == 1) {
-            pill1Bounds[0] = left;
-            pill1Bounds[1] = top;
-            pill1Bounds[2] = right;
-            pill1Bounds[3] = bottom;
+            pill1Bounds[0] = left - pad;
+            pill1Bounds[1] = top - pad;
+            pill1Bounds[2] = right + pad;
+            pill1Bounds[3] = bottom + pad;
             pill1Active = true;
         } else if (pillIdx == 2) {
-            backPillBounds[0] = left;
-            backPillBounds[1] = top;
-            backPillBounds[2] = right;
-            backPillBounds[3] = bottom;
+            backPillBounds[0] = left - pad;
+            backPillBounds[1] = top - pad;
+            backPillBounds[2] = right + pad;
+            backPillBounds[3] = bottom + pad;
             backPillActive = true;
         }
     }
@@ -304,7 +364,7 @@ public final class JZTelemetryController {
                     return true;
                 }
             }
-        } else if (targetDetailOpen && detailProgress >= 0.45f) {
+        } else if (targetDetailOpen && detailProgress >= 0.35f) {
             if (backPillActive && contains(backPillBounds, x, y)) {
                 targetDetailOpen = false;
                 return true;
@@ -321,11 +381,27 @@ public final class JZTelemetryController {
             } else if (selectedCardIndex == CARD_GPU) {
                 if (pill0Active && contains(pill0Bounds, x, y)) {
                     gpuMultiEngineMode = false;
+                    selectedGpuEngineIndex = -1;
                     return true;
                 }
                 if (pill1Active && contains(pill1Bounds, x, y)) {
                     gpuMultiEngineMode = true;
+                    selectedGpuEngineIndex = -1;
                     return true;
+                }
+                if (gpuMultiEngineMode) {
+                    for (int s = 0; s < 5; s++) {
+                        if (gpuSubPillActive[s] && contains(gpuSubPillBounds[s], x, y)) {
+                            selectedGpuEngineIndex = s - 1; // 0 -> -1 (All), 1..4 -> 0..3
+                            return true;
+                        }
+                    }
+                    for (int e = 0; e < 4; e++) {
+                        if (gpuEngineBoundsActive[e] && contains(gpuEngineBounds[e], x, y)) {
+                            selectedGpuEngineIndex = (selectedGpuEngineIndex == e) ? -1 : e;
+                            return true;
+                        }
+                    }
                 }
             }
         }

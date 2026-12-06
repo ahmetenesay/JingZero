@@ -2,6 +2,9 @@
 
 package net.chiretallyn.glfw;
 
+import net.chiretallyn.glfw.callbacks.*;
+import net.chiretallyn.glfw.types.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;

@@ -89,20 +89,26 @@ public abstract class RenderSystemMixin {
             return;
         }
 
-        // 2. Upload Skia 2D vector UI / typography buffer into Vulkan overlay texture when dirty
+        // 2. Route Skia 2D overlay either directly through Ganesh GPU Swapchain compositing or raster fallback
         SkiaSurface rootToClear = null;
         try {
             Skia2DRenderer skiaUi = Skia2DRenderer.getInstance();
             SkiaSurface root = skiaUi.getRootSurface();
             if (root != null && skiaUi.consumeDirtyFrame()) {
-                MemorySegment pixels = root.getPixelBuffer();
-                var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
-                if (pixels != null && !pixels.equals(MemorySegment.NULL)
-                        && vkReady && texMgr.isInitialized()) {
-                    texMgr.uploadSubImage(
-                            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
-                            0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
-                    net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
+                if (vkReady && root.isGpuBacked()
+                        && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(acquiredImage)) {
+                    net.chiretallyn.skia.SkiaVulkanContext.setPendingSwapchainOverlay(root);
+                    net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(false);
+                } else {
+                    MemorySegment pixels = root.getPixelBuffer();
+                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                    if (pixels != null && !pixels.equals(MemorySegment.NULL)
+                            && vkReady && texMgr.isInitialized()) {
+                        texMgr.uploadSubImage(
+                                net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
+                                0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
+                        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
+                    }
                 }
                 rootToClear = root;
             }

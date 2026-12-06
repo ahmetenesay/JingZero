@@ -31,6 +31,7 @@ public final class VulkanSwapchain {
     private MemorySegment swapchain = MemorySegment.NULL;
     private int imageFormat;
     private int imageColorSpace;
+    private int imageUsageFlags;
     private int width;
     private int height;
     private final List<MemorySegment> swapchainImages = new ArrayList<>();
@@ -114,9 +115,16 @@ public final class VulkanSwapchain {
             VkSwapchainCreateInfoKHR.imageArrayLayers(createInfo, 1);
             int usage = Vulkan.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT();
             int supportedUsage = VkSurfaceCapabilitiesKHR.supportedUsageFlags(capabilities);
+            if ((supportedUsage & 1 /* VK_IMAGE_USAGE_TRANSFER_SRC_BIT */) != 0) {
+                usage |= 1;
+            }
             if ((supportedUsage & 2 /* VK_IMAGE_USAGE_TRANSFER_DST_BIT */) != 0) {
                 usage |= 2;
             }
+            if ((supportedUsage & 4 /* VK_IMAGE_USAGE_SAMPLED_BIT */) != 0) {
+                usage |= 4;
+            }
+            this.imageUsageFlags = usage;
             VkSwapchainCreateInfoKHR.imageUsage(createInfo, usage);
 
             if (graphicsQueueFamily != presentQueueFamily) {
@@ -335,8 +343,20 @@ public final class VulkanSwapchain {
 
     public MemorySegment getSwapchain() { return swapchain; }
     public int getImageFormat() { return imageFormat; }
+
+    public int getImageUsageFlags() {
+        return imageUsageFlags;
+    }
+
+    public int getGraphicsQueueFamily() {
+        return graphicsQueueFamily;
+    }
     public int getWidth() { return width; }
     public int getHeight() { return height; }
     public List<MemorySegment> getImageViews() { return swapchainImageViews; }
     public List<MemorySegment> getImages() { return swapchainImages; }
+
+    public MemorySegment getImage(int index) {
+        return (index >= 0 && index < swapchainImages.size()) ? swapchainImages.get(index) : MemorySegment.NULL;
+    }
 }

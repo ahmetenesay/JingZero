@@ -364,8 +364,8 @@ public class TelemetryOverlay implements AutoCloseable {
             if (prebakedFrameSurface != null && shiftRows < height) {
                 long copyRows = height - shiftRows;
                 long rowBytes = (long) width * 4L;
-                MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), 0L,
-                        surface.getPixelBuffer(), (long) shiftRows * rowBytes, copyRows * rowBytes);
+                MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), (long) shiftRows * rowBytes,
+                        surface.getPixelBuffer(), 0L, copyRows * rowBytes);
             }
         }
 
@@ -375,7 +375,7 @@ public class TelemetryOverlay implements AutoCloseable {
 
         canvas.save();
         if (shiftRows != 0) {
-            canvas.translate(0.0f, (float) shiftRows);
+            canvas.translate(0.0f, -(float) shiftRows);
         }
         if (glassFade < 0.998f) {
             saveLayerAlpha(glassFade);
@@ -383,14 +383,14 @@ public class TelemetryOverlay implements AutoCloseable {
 
         drawF3MenuPanel(data);
 
-        // Subtle CRT phosphor horizontal sweep accent during opening transition
+        // Subtle CRT phosphor horizontal sweep accent sweeping top-to-bottom during opening transition
         float openP = JZTelemetryController.getF3OpenProgress();
         if (openP > 0.04f && openP < 0.88f) {
             float gLeft = data.screenWidth * 0.0288f;
             float gRight = data.screenWidth * 0.9710f;
             float gTop = data.screenHeight * 0.0465f;
             float gBot = data.screenHeight * 0.7890f;
-            float sweepY = gBot - (gBot - gTop) * slide;
+            float sweepY = gTop + (gBot - gTop) * slide;
             int sweepAlpha = (int) (180.0f * (1.0f - openP));
             setPaintColor(dynStrokePaint, (sweepAlpha << 24) | 0x00E5FF);
             SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.2f * uiScale);
@@ -645,7 +645,8 @@ public class TelemetryOverlay implements AutoCloseable {
         col1Lines.add("Topology:\t§f" + HardwareMonitor.cpuCores + " Cores §7/§r §f" + HardwareMonitor.cpuLogicalCores + " Threads§r");
         col1Lines.add("CPU Clock:\t§e" + String.format("%.2f GHz§r §7(Base %.2f GHz)§r", HardwareMonitor.cpuFreqMhz / 1000f, HardwareMonitor.cpuBaseFreqGhz));
         String cpuTempColor = HardwareMonitor.cpuTemp > 80 ? "§c§l" : (HardwareMonitor.cpuTemp > 65 ? "§6" : "§a");
-        col1Lines.add("CPU Temp:\t" + cpuTempColor + String.format("%.1f°C§r", HardwareMonitor.cpuTemp));
+        String cpuTempStr = HardwareMonitor.cpuTemp > 1.0f ? String.format("%.1f°C", HardwareMonitor.cpuTemp) : "--";
+        col1Lines.add("CPU Temp:\t" + (HardwareMonitor.cpuTemp > 1.0f ? cpuTempColor : "§7") + cpuTempStr + "§r");
         col1Lines.add("CPU Load:\t§e" + String.format("%.0f%%§r §7(Overhead §6%.1f%%§7)§r", HardwareMonitor.cpuUsagePercent, HardwareMonitor.gameCpuOverhead));
         col1Lines.add("Threads:\t§f" + HardwareMonitor.cpuThreads + " §7active JVM/OS threads§r");
         col1Lines.add("RAM Speed:\t§d" + HardwareMonitor.ramSpeed + "§r");
@@ -936,7 +937,8 @@ public class TelemetryOverlay implements AutoCloseable {
                 text = "CPU 0\n" + truncateString(HardwareMonitor.cpuName, 26) + "\n\n" +
                        "Temel:\t§f" + String.format("%.2fGHz§r", HardwareMonitor.cpuBaseFreqGhz) + "\n" +
                        "Çekrdk:\t§f" + HardwareMonitor.cpuCores + "C/" + HardwareMonitor.cpuLogicalCores + "T§r\n" +
-                       "Sıcaklık:\t§" + (HardwareMonitor.cpuTemp > 80 ? "c§l" : (HardwareMonitor.cpuTemp > 65 ? "6" : "a")) + String.format("%.1f°C§r", HardwareMonitor.cpuTemp) + "\n" +
+                        "Sıcaklık:\t§" + (HardwareMonitor.cpuTemp > 80 ? "c§l" : (HardwareMonitor.cpuTemp > 65 ? "6" : (HardwareMonitor.cpuTemp > 1.0f ? "a" : "7")))
+                        + (HardwareMonitor.cpuTemp > 1.0f ? String.format("%.1f°C§r", HardwareMonitor.cpuTemp) : "--§r") + "\n" +
                        "Kullanım:\t§e" + String.format("%.0f%%§r", HardwareMonitor.cpuUsagePercent) + "\n" +
                        "İş Parç:\t§f" + HardwareMonitor.cpuThreads + "§r\n" +
                        "Oyun:\t§b" + String.format("%.1f%%§r", HardwareMonitor.gameCpuOverhead);
@@ -1892,10 +1894,15 @@ public class TelemetryOverlay implements AutoCloseable {
             x = x + (92f * uiScale - w);
         }
         boolean hovered = JZTelemetryController.isAltCursorUnlocked() && JZTelemetryController.getHoveredPillIndex() == pillIdx;
-        setPaintColor(pillBgPaint, active ? ((0xD8 << 24) | (accentCol & 0x00FFFFFF)) : (hovered ? 0xD0243248 : 0xC8101622));
+        if (hovered && !active) {
+            setPaintColor(hoverGlowPaint, (0x66 << 24) | (accentCol & 0x00FFFFFF));
+            canvas.drawRoundRect(x - 1.5f * uiScale, y - 1.5f * uiScale, x + w + 1.5f * uiScale, y + h + 1.5f * uiScale,
+                    5.0f * uiScale, 5.0f * uiScale, hoverGlowPaint);
+        }
+        setPaintColor(pillBgPaint, active ? ((0xE8 << 24) | (accentCol & 0x00FFFFFF)) : (hovered ? 0xE026354C : 0xD00D131D));
         canvas.drawRoundRect(x, y, x + w, y + h, 4.0f * uiScale, 4.0f * uiScale, pillBgPaint);
         setPaintColor(dynStrokePaint, (active || hovered) ? accentCol : 0xFF808080);
-        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), (active ? 1.4f : 1.0f) * uiScale);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), ((active || hovered) ? 1.5f : 1.0f) * uiScale);
         canvas.drawRoundRect(x, y, x + w, y + h, 4.0f * uiScale, 4.0f * uiScale, dynStrokePaint);
         setPaintColor(formatPaint, active ? 0xFF040812 : 0xFFFFFFFF);
         drawText(label, fontKey, x + 8f * uiScale, y + h - 4.5f * uiScale, formatPaint, !active);
@@ -1903,15 +1910,32 @@ public class TelemetryOverlay implements AutoCloseable {
         return w;
     }
 
+    private float drawGpuEngineSubPill(int subIdx, String label, float x, float y, float h, boolean active, int accentCol) {
+        float textW = measureTextWidth(label, fontLight);
+        float w = textW + 14f * uiScale;
+        boolean hovered = JZTelemetryController.isAltCursorUnlocked() && JZTelemetryController.getHoveredGpuSubPillIndex() == subIdx;
+        setPaintColor(pillBgPaint, active ? ((0xD8 << 24) | (accentCol & 0x00FFFFFF)) : (hovered ? 0xE02B1638 : 0xCC0D101A));
+        canvas.drawRoundRect(x, y, x + w, y + h, 3.5f * uiScale, 3.5f * uiScale, pillBgPaint);
+        setPaintColor(dynStrokePaint, (active || hovered) ? accentCol : 0xFF6A6A7A);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), ((active || hovered) ? 1.3f : 0.9f) * uiScale);
+        canvas.drawRoundRect(x, y, x + w, y + h, 3.5f * uiScale, 3.5f * uiScale, dynStrokePaint);
+        setPaintColor(formatPaint, active ? 0xFF040812 : 0xFFEAEAF5);
+        drawText(label, fontLight, x + 7f * uiScale, y + h - 4.0f * uiScale, formatPaint, !active);
+        JZTelemetryController.setGpuSubPillBounds(subIdx, x, y, x + w, y + h);
+        return w;
+    }
+
     private void drawCpuDetailScreen(RawRectF body) {
         boolean logicalMode = JZTelemetryController.isCpuLogicalCoresMode();
-        float footerH = 82.0f * uiScale;
-        float graphTop = body.top + 12.0f * uiScale;
+        float footerH = 128.0f * uiScale;
+        float graphTop = body.top + 13.0f * uiScale;
         float graphBot = body.bottom - footerH - 8.0f * uiScale;
         float graphH = graphBot - graphTop;
 
-        drawText(logicalMode ? "Mantıksal işlemci başına % kullanım" : "30 saniyeden fazla kullanım yüzdesi",
-                fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
+        String leftHdr = logicalMode
+                ? "Mantıksal işlemci başına % kullanım · Kesikli: Çekirdek (Kernel) süresi"
+                : "Son 60 örnek kullanım yüzdesi · Kesikli: Çekirdek (Kernel) süresi";
+        drawText(leftHdr, fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
         String topScale = "%100";
         drawText(topScale, fontLight, body.right - measureTextWidth(topScale, fontLight), body.top + 8f * uiScale, whitePaint, true);
 
@@ -1926,7 +1950,7 @@ public class TelemetryOverlay implements AutoCloseable {
                     kernSamples = HardwareMonitor.cpuKernelHistory.toArray(new Float[0]);
                 }
                 drawSmoothAreaGraph(body.left, graphTop, body.width(), graphH, samples, 100f,
-                        0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 10, 5, true, kernSamples, cpuPeakPaint);
+                        0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 12, 5, true, kernSamples, cpuPeakPaint);
             } else {
                 int cores = HardwareMonitor.MAX_LOGICAL_CORES;
                 int cols = cores >= 10 ? 5 : (cores >= 5 ? 4 : Math.max(1, cores));
@@ -1949,53 +1973,114 @@ public class TelemetryOverlay implements AutoCloseable {
                     }
                     drawSmoothAreaGraph(cx, cy, cellW, cellH, cSamples, 100f,
                             0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 5, 4, true, kSamples, cpuPeakPaint);
-                    String cLbl = String.format("CPU %d · %.0f%%", c, HardwareMonitor.perCoreCpuPercent[c]);
-                    setPaintColor(formatPaint, CPU_TEXT_COLOR);
-                    drawText(cLbl, fontLight, cx + 4f * uiScale, cy + 9f * uiScale, formatPaint, true);
+                    String tierTag = "";
+                    try {
+                        if (net.chiretallyn.jing_zero.threading.CpuArchitecture.hasHybridCoreTypes()) {
+                            tierTag = net.chiretallyn.jing_zero.threading.CpuArchitecture.isPCoreLogicalId(c) ? " P"
+                                    : (net.chiretallyn.jing_zero.threading.CpuArchitecture.isECoreLogicalId(c) ? " E" : "");
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    String cLbl = String.format("CPU %d%s · %.0f%%", c, tierTag, HardwareMonitor.perCoreCpuPercent[c]);
+                    drawText(cLbl, fontLight, cx + 4f * uiScale, cy + 9f * uiScale, whitePaint, true);
                 }
             }
         }
 
-        // Bottom KPIs & Architecture Specs (exact Task-Manager structure in JingZero theme)
-        float footTop = graphBot + 10.0f * uiScale;
-        drawKpiPair("Kullanım", String.format("%.0f%%", HardwareMonitor.cpuUsagePercent), body.left, footTop, CPU_TEXT_COLOR);
-        drawKpiPair("Hız", String.format("%.2f GHz", HardwareMonitor.cpuFreqMhz / 1000f), body.left + 78f * uiScale, footTop, 0xFFFFFFFF);
-        drawKpiPair("Sıcaklık", String.format("%.1f°C", HardwareMonitor.cpuTemp), body.left + 158f * uiScale, footTop, 0xFFFFFFFF);
+        // Bottom Structured 3-Card Footer: KPIs | Architecture & SRAM Topology | ISA Vector Matrix
+        float footTop = graphBot + 8.0f * uiScale;
+        float footBot = body.bottom;
+        float boxGap = 8.0f * uiScale;
+        float col1W = body.width() * 0.30f;
+        float col2W = body.width() * 0.38f;
+        float col3W = body.width() - col1W - col2W - 2f * boxGap;
 
-        float row2Y = footTop + 34.0f * uiScale;
-        drawKpiPair("İşlemler", String.valueOf(HardwareMonitor.osProcessCount), body.left, row2Y, 0xFFFFFFFF);
-        drawKpiPair("İş Parçacığı", String.valueOf(Math.max(HardwareMonitor.osThreadCount, HardwareMonitor.cpuThreads)),
-                body.left + 78f * uiScale, row2Y, 0xFFFFFFFF);
-        drawKpiPair("Tanıtıcılar", String.valueOf(HardwareMonitor.osHandleCount), body.left + 158f * uiScale, row2Y, 0xFFFFFFFF);
-        drawKpiPair("Çalışma zamanı", formatUptime(HardwareMonitor.systemUptimeSeconds), body.left + 238f * uiScale, row2Y, 0xFFFFFFFF);
+        float x1 = body.left;
+        float x2 = x1 + col1W + boxGap;
+        float x3 = x2 + col2W + boxGap;
 
-        float specX = body.left + Math.max(335f * uiScale, body.width() * 0.42f);
-        String[] keys = {"Temel hız:", "Yuvalar:", "Çekirdekler:", "Mantıksal işlemciler:"};
-        String[] vals = {
-                String.format("%.2f GHz", HardwareMonitor.cpuBaseFreqGhz),
-                String.valueOf(HardwareMonitor.cpuSockets),
-                String.valueOf(HardwareMonitor.cpuCores),
-                String.valueOf(HardwareMonitor.cpuLogicalCores)
+        // Card 1: Live CPU & OS Telemetry KPIs
+        RawRectF kpiBox = drawFooterSectionBox(x1, footTop, x1 + col1W, footBot, "CANLI CPU TELEMETRİSİ", 0xFF00FFFF);
+        float c1A = kpiBox.left;
+        float c1B = kpiBox.left + kpiBox.width() * 0.34f;
+        float c1C = kpiBox.left + kpiBox.width() * 0.67f;
+        float row1Y = kpiBox.top + 2f * uiScale;
+        drawKpiPair("Kullanım", String.format("%.0f%%", HardwareMonitor.cpuUsagePercent), c1A, row1Y, CPU_TEXT_COLOR);
+        drawKpiPair("Anlık Hız", String.format("%.2f GHz", HardwareMonitor.cpuFreqMhz / 1000f), c1B, row1Y, 0xFFFFFFFF);
+        int tCol = HardwareMonitor.cpuTemp > 80f ? 0xFFFF5555 : (HardwareMonitor.cpuTemp > 65f ? 0xFFFFAA00 : 0xFF55FF88);
+        String tempValStr = HardwareMonitor.cpuTemp > 1.0f ? String.format("%.1f°C", HardwareMonitor.cpuTemp) : "--";
+        String tempLbl = (HardwareMonitor.cpuTempSource != null && !HardwareMonitor.cpuTempSource.isBlank()
+                && !"Acquiring".equals(HardwareMonitor.cpuTempSource))
+                ? ("Sıcaklık (" + truncateString(HardwareMonitor.cpuTempSource, 8) + ")")
+                : "Sıcaklık";
+        drawKpiPair(tempLbl, tempValStr, c1C, row1Y, tCol);
+
+        float div1Y = row1Y + 29f * uiScale;
+        setPaintColor(dynStrokePaint, 0x3000FFFF);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.8f * uiScale);
+        canvas.drawLine(kpiBox.left, div1Y, kpiBox.right, div1Y, dynStrokePaint);
+
+        float row2Y = div1Y + 5f * uiScale;
+        drawKpiPair("İşlemler", String.valueOf(HardwareMonitor.osProcessCount), c1A, row2Y, 0xFFFFFFFF);
+        drawKpiPair("İş Parçacığı", String.valueOf(Math.max(HardwareMonitor.osThreadCount, HardwareMonitor.cpuThreads)), c1B, row2Y, 0xFFFFFFFF);
+        drawKpiPair("Tanıtıcılar", String.valueOf(HardwareMonitor.osHandleCount), c1C, row2Y, 0xFFFFFFFF);
+
+        float div2Y = row2Y + 29f * uiScale;
+        canvas.drawLine(kpiBox.left, div2Y, kpiBox.right, div2Y, dynStrokePaint);
+        float row3Y = div2Y + 6f * uiScale;
+        setPaintColor(formatPaint, 0xFFB0BEC5);
+        drawText("Çalışma zamanı:", fontLight, c1A, row3Y + 7f * uiScale, formatPaint, true);
+        drawText(formatUptime(HardwareMonitor.systemUptimeSeconds), fontKey, c1B, row3Y + 7f * uiScale, whitePaint, true);
+
+        // Card 2: Architecture & Detailed SRAM Topology
+        RawRectF sramBox = drawFooterSectionBox(x2, footTop, x2 + col2W, footBot, "MİMARİ & SRAM TOPOLOJİSİ", 0xFF00FFFF);
+        String[] sramKeys = {
+                "Mimari / Yuva:",
+                "Çekirdek / Mantıksal:",
+                "Temel / Sanallaştırma:",
+                "L1 SRAM:",
+                "L2 SRAM:",
+                "L3 SRAM:"
         };
-        drawSpecColumn(specX, footTop + 10f * uiScale, 120f * uiScale, keys, vals);
-
-        String[] keys2 = {"Sanallaştırma:", "L1 önbelleği:", "L2 önbelleği:", "L3 önbelleği:"};
-        String[] vals2 = {
-                HardwareMonitor.cpuVirtualizationEnabled ? "Etkin" : "Devre dışı",
-                HardwareMonitor.cpuL1CacheStr,
-                HardwareMonitor.cpuL2CacheStr,
-                HardwareMonitor.cpuL3CacheStr
+        String[] sramVals = {
+                HardwareMonitor.cpuArchTopologyStr + " · " + HardwareMonitor.cpuSockets + " Yuva",
+                HardwareMonitor.cpuCores + " / " + HardwareMonitor.cpuLogicalCores,
+                String.format("%.2f GHz · %s", HardwareMonitor.cpuBaseFreqGhz, HardwareMonitor.cpuVirtualizationEnabled ? "Etkin" : "Devre dışı"),
+                HardwareMonitor.cpuSramL1DetailStr,
+                HardwareMonitor.cpuSramL2DetailStr,
+                HardwareMonitor.cpuSramL3DetailStr
         };
-        drawSpecColumn(specX + 210f * uiScale, footTop + 10f * uiScale, 100f * uiScale, keys2, vals2);
+        drawAlignedSpecRows(sramBox.left, sramBox.top, sramBox.width(), sramBox.height(), sramKeys, sramVals, 0x2600FFFF);
+
+        // Card 3: ISA Extensions & SIMD Execution Topology
+        RawRectF isaBox = drawFooterSectionBox(x3, footTop, x3 + col3W, footBot, "ISA KOMUT SETİ & VEKTÖR", 0xFF00FFFF);
+        setPaintColor(formatPaint, 0xFFB0BEC5);
+        drawText("SIMD Katmanı:", fontLight, isaBox.left, isaBox.top + 8f * uiScale, formatPaint, true);
+        setPaintColor(formatPaint, CPU_TEXT_COLOR);
+        drawText(HardwareMonitor.cpuSimdTierStr, fontKey, isaBox.left + 68f * uiScale, isaBox.top + 8f * uiScale, formatPaint, true);
+        float isaLineY = isaBox.top + 14f * uiScale;
+        setPaintColor(dynStrokePaint, 0x2800FFFF);
+        canvas.drawLine(isaBox.left, isaLineY, isaBox.right, isaLineY, dynStrokePaint);
+
+        String cacheAlignInfo = String.format("Hat: %dB · Prefetch: %dB · %d-bit F32×%d",
+                net.chiretallyn.jing_zero.threading.CpuArchitecture.getL3CacheLineSize(),
+                net.chiretallyn.jing_zero.threading.CpuArchitecture.PREFETCH_CACHE_LINE_SIZE,
+                net.chiretallyn.jing_zero.threading.CpuArchitecture.getPreferredSimdAlignment() * 8,
+                net.chiretallyn.jing_zero.threading.CpuArchitecture.getPreferredVectorLanesFloat());
+        setPaintColor(formatPaint, 0xFF80DEEA);
+        drawText(cacheAlignInfo, fontLight, isaBox.left, isaLineY + 11f * uiScale, formatPaint, true);
+
+        drawWrappedTextBlock("ISA: " + HardwareMonitor.cpuIsaListStr,
+                fontLight, isaBox.left, isaLineY + 23f * uiScale, isaBox.width(), isaBox.bottom, 10.5f * uiScale, 0xFFE8F7FA);
     }
 
     private void drawMemoryDetailScreen(RawRectF body, float contentW) {
         boolean hasDiscreteVram = HardwareMonitor.isDiscreteGpu && HardwareMonitor.gpuVramTotalGb > 0.1f;
 
         if (!hasDiscreteVram) {
-            // iGPU mode: 100% height RAM graph + composition bar + detailed OS RAM specs (ZERO VRAM chart)
-            float footerH = 92.0f * uiScale;
-            float compH = 28.0f * uiScale;
+            // iGPU mode: 100% height RAM graph + thick gradient composition bar + boxed OS RAM specs
+            float footerH = 104.0f * uiScale;
+            float compH = 26.0f * uiScale;
             float graphTop = body.top + 12.0f * uiScale;
             float graphBot = body.bottom - footerH - compH - 14.0f * uiScale;
             drawText("Bellek kullanımı", fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
@@ -2009,24 +2094,22 @@ public class TelemetryOverlay implements AutoCloseable {
             drawSmoothAreaGraph(body.left, graphTop, body.width(), Math.max(40f, graphBot - graphTop),
                     ramSamples, 100f, 0xFF171717, 0xFFA6A6A6, ramPeakPaint, 12, 6, true);
 
-            float compTop = graphBot + 16.0f * uiScale;
-            drawText("Bellek bileşimi", fontLight, body.left, compTop - 4f * uiScale, whitePaint, true);
+            float compTop = graphBot + 14.0f * uiScale;
+            drawText("Bellek bileşimi", fontLight, body.left, compTop - 3f * uiScale, whitePaint, true);
             float tot = Math.max(0.1f, HardwareMonitor.ramTotalGb);
             float inUseFrac = Math.min(1f, HardwareMonitor.ramUsedGb / tot);
-            float cachedFrac = Math.min(Math.max(0f, 1f - inUseFrac), HardwareMonitor.ramCachedGb / tot);
-            float freeFrac = Math.max(0f, 1f - inUseFrac - cachedFrac);
-            drawSegmentedBar(body.left, compTop, body.width(), 16.0f * uiScale,
-                    new float[]{inUseFrac, cachedFrac, freeFrac},
-                    new int[]{0xFF6A88A8, 0xFF3A4556, 0xFF141923}, 0xFF808080);
+            drawGradientMemoryBar(body.left, compTop, body.width(), 16.0f * uiScale,
+                    inUseFrac, 0xFF404040, 0xFFD0D0D0, 0xFF141820, 0xFF808080, 10);
 
-            drawMemoryStatsFooter(body.left, compTop + 26.0f * uiScale, contentW);
+            drawMemoryStatsFooter(body.left, compTop + 24.0f * uiScale, contentW, body.bottom);
         } else {
             // dGPU mode: Top half = Sistem RAM, Bottom half = Adanmış Video Belleği (dGPU VRAM)
             float gap = 10.0f * uiScale;
             float halfH = (body.height() - gap) * 0.5f;
 
             // --- TOP HALF: RAM ---
-            float ramGraphH = Math.max(36f, halfH - 56.0f * uiScale);
+            float ramFooterH = 78.0f * uiScale;
+            float ramGraphH = Math.max(36f, halfH - ramFooterH - 18.0f * uiScale);
             drawText("Sistem Belleği (RAM)", fontSubTitle, body.left, body.top + 9f * uiScale, whitePaint, true);
             String rCap = String.format("%.1f / %.1f GB (%s)", HardwareMonitor.ramUsedGb, HardwareMonitor.ramTotalGb, HardwareMonitor.ramSpeed);
             drawText(rCap, fontLight, body.right - measureTextWidth(rCap, fontLight), body.top + 9f * uiScale, whitePaint, true);
@@ -2037,8 +2120,8 @@ public class TelemetryOverlay implements AutoCloseable {
             drawSmoothAreaGraph(body.left, body.top + 13f * uiScale, body.width(), ramGraphH,
                     ramSamples, 100f, 0xFF171717, 0xFFA6A6A6, ramPeakPaint, 12, 4, true);
 
-            float ramFootY = body.top + 13f * uiScale + ramGraphH + 14.0f * uiScale;
-            drawMemoryStatsFooter(body.left, ramFootY, contentW);
+            float ramFootTop = body.top + 13f * uiScale + ramGraphH + 6.0f * uiScale;
+            drawMemoryStatsFooter(body.left, ramFootTop, contentW, body.top + halfH);
 
             // --- BOTTOM HALF: dGPU VRAM ---
             float vTop = body.top + halfH + gap;
@@ -2048,7 +2131,8 @@ public class TelemetryOverlay implements AutoCloseable {
             String vCap = String.format("%.2f / %.1f GB · %s", HardwareMonitor.gpuVramUsedGb, HardwareMonitor.gpuVramTotalGb, HardwareMonitor.gpuName);
             drawText(vCap, fontLight, body.right - measureTextWidth(vCap, fontLight), vTop + 9f * uiScale, whitePaint, true);
 
-            float vramGraphH = Math.max(36f, halfH - 56.0f * uiScale);
+            float vramFooterH = 58.0f * uiScale;
+            float vramGraphH = Math.max(36f, halfH - vramFooterH - 18.0f * uiScale);
             Float[] vramSamples;
             synchronized (HardwareMonitor.gpuVramHistory) {
                 vramSamples = HardwareMonitor.gpuVramHistory.toArray(new Float[0]);
@@ -2056,130 +2140,205 @@ public class TelemetryOverlay implements AutoCloseable {
             drawSmoothAreaGraph(body.left, vTop + 13f * uiScale, body.width(), vramGraphH,
                     vramSamples, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 12, 4, true);
 
-            float vFootY = vTop + 13f * uiScale + vramGraphH + 12.0f * uiScale;
+            float vFootTop = vTop + 13f * uiScale + vramGraphH + 6.0f * uiScale;
+            RawRectF vBox = drawFooterSectionBox(body.left, vFootTop, body.right, body.bottom, "VRAM & VERİYOLU ÖZELLİKLERİ", 0xFFFF00FF);
+            float colW = vBox.width() / 4f;
             drawKpiPair("Adanmış VRAM", String.format("%.2f / %.1f GB", HardwareMonitor.gpuVramUsedGb, HardwareMonitor.gpuVramTotalGb),
-                    body.left, vFootY, GPU_TEXT_COLOR);
+                    vBox.left, vBox.top, GPU_TEXT_COLOR);
             drawKpiPair("Paylaşılan GPU", String.format("%.2f / %.1f GB", HardwareMonitor.gpuSharedUsedGb, HardwareMonitor.gpuSharedTotalGb),
-                    body.left + 130f * uiScale, vFootY, 0xFFFFFFFF);
-            drawKpiPair("VRAM Saat / PCIe", String.format("%.0f MHz · x%d G%d",
+                    vBox.left + colW, vBox.top, 0xFFFFFFFF);
+            drawKpiPair("VRAM Saat / PCIe", String.format("%.0f MHz · x%d Gen%d",
                             HardwareMonitor.gpuMemoryClock, HardwareMonitor.gpuPcieWidth, HardwareMonitor.gpuPcieGen),
-                    body.left + 265f * uiScale, vFootY, 0xFFFFFFFF);
+                    vBox.left + colW * 2f, vBox.top, 0xFFFFFFFF);
             drawKpiPair("Sürücü / API", HardwareMonitor.gpuDriver + " (" + HardwareMonitor.gpuApiVersionStr + ")",
-                    body.left + 420f * uiScale, vFootY, 0xFFFFFFFF);
+                    vBox.left + colW * 3f, vBox.top, 0xFFFFFFFF);
         }
     }
 
-    private void drawMemoryStatsFooter(float x, float y, float width) {
-        drawKpiPair("Kullanılan", String.format("%.1f GB", HardwareMonitor.ramUsedGb), x, y, RAM_TEXT_COLOR);
-        drawKpiPair("Kullanılabilir", String.format("%.1f GB", HardwareMonitor.ramAvailableGb), x + 82f * uiScale, y, 0xFFFFFFFF);
+    private void drawMemoryStatsFooter(float x, float y, float width, float bottom) {
+        float boxGap = 8.0f * uiScale;
+        float leftW = width * 0.52f;
+        float rightW = width - leftW - boxGap;
+        RawRectF kBox = drawFooterSectionBox(x, y, x + leftW, bottom, "SİSTEM BELLEĞİ KULLANIMI", 0xFFA6A6A6);
+        float cW = kBox.width() / 4f;
+        drawKpiPair("Kullanılan", String.format("%.1f GB", HardwareMonitor.ramUsedGb), kBox.left, kBox.top, RAM_TEXT_COLOR);
+        drawKpiPair("Kullanılabilir", String.format("%.1f GB", HardwareMonitor.ramAvailableGb), kBox.left + cW, kBox.top, 0xFFFFFFFF);
         drawKpiPair("Tamamlanan", String.format("%.1f / %.1f GB", HardwareMonitor.ramCommittedGb, HardwareMonitor.ramCommitLimitGb),
-                x + 170f * uiScale, y, 0xFFFFFFFF);
-        drawKpiPair("Önbelleğe alınmış", String.format("%.1f GB", HardwareMonitor.ramCachedGb), x + 280f * uiScale, y, 0xFFFFFFFF);
+                kBox.left + cW * 2f, kBox.top, 0xFFFFFFFF);
+        drawKpiPair("Önbelleğe Alınmış", String.format("%.1f GB", HardwareMonitor.ramCachedGb), kBox.left + cW * 3f, kBox.top, 0xFFFFFFFF);
 
-        float specX = x + Math.max(385f * uiScale, width * 0.56f);
-        String[] keys = {"Hız:", "Kullanılan yuvalar:", "Form faktörü:", "Disk belleği / Dışı:"};
+        RawRectF sBox = drawFooterSectionBox(x + leftW + boxGap, y, x + width, bottom, "MODÜL & HAVUZ DETAYI", 0xFFA6A6A6);
+        String[] keys = {"Hız:", "Yuvalar:", "Form faktörü:", "Sayfalanmış / Dışı:"};
         String[] vals = {
                 HardwareMonitor.ramSpeed,
                 (HardwareMonitor.ramSlotsTotal > 0 ? (HardwareMonitor.ramSlotsUsed + " / " + HardwareMonitor.ramSlotsTotal) : "--"),
                 HardwareMonitor.ramFormFactor,
                 String.format("%.1f GB / %.1f GB", HardwareMonitor.ramPagedPoolGb, HardwareMonitor.ramNonPagedPoolGb)
         };
-        drawSpecColumn(specX, y + 6f * uiScale, 122f * uiScale, keys, vals);
+        drawAlignedSpecRows(sBox.left, sBox.top, sBox.width(), sBox.height(), keys, vals, 0x26A6A6A6);
     }
 
     private void drawGpuDetailScreen(RawRectF body) {
         boolean multiMode = JZTelemetryController.isGpuMultiEngineMode();
+        int selEngine = JZTelemetryController.getSelectedGpuEngineIndex();
         boolean hasDiscreteVram = HardwareMonitor.isDiscreteGpu && HardwareMonitor.gpuVramTotalGb > 0.1f;
-        float footerH = 82.0f * uiScale;
-        float memBarsH = hasDiscreteVram ? 52.0f * uiScale : 28.0f * uiScale;
+        float footerH = 104.0f * uiScale;
+        float memBarsH = hasDiscreteVram ? 74.0f * uiScale : 38.0f * uiScale;
         float enginesBot = body.bottom - footerH - memBarsH - 10.0f * uiScale;
-        float enginesH = Math.max(40f, enginesBot - body.top);
+
+        String[] engNames = {"3D / HWRT Ray Tracing", "Copy / DMA Transfer", "Compute / DIBSS Async", "Video / Present"};
+        String[] engShort = {"Tümü (2×2)", "3D / HWRT", "Copy / DMA", "Compute / DIBSS", "Video / Present"};
+        @SuppressWarnings("unchecked")
+        List<Float>[] engLists = new List[]{
+                HardwareMonitor.gpuEngine3dHistory, HardwareMonitor.gpuEngineCopyHistory,
+                HardwareMonitor.gpuEngineComputeHistory, HardwareMonitor.gpuEngineVideoHistory};
+        float[] engPcts = {
+                Math.max(HardwareMonitor.gpuUsage, HardwareMonitor.gpuEngine3dPct),
+                HardwareMonitor.gpuEngineCopyPct,
+                HardwareMonitor.gpuEngineComputePct,
+                HardwareMonitor.gpuEngineVideoPct
+        };
 
         if (!multiMode) {
+            float enginesH = Math.max(40f, enginesBot - body.top);
             drawText("Genel GPU kullanımı (%100)", fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
             Float[] samples;
             synchronized (HardwareMonitor.gpuHistory) {
                 samples = HardwareMonitor.gpuHistory.toArray(new Float[0]);
             }
             drawSmoothAreaGraph(body.left, body.top + 12f * uiScale, body.width(), Math.max(35f, enginesH - 12f * uiScale),
-                    samples, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 10, 5, true);
+                    samples, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 12, 5, true);
         } else {
-            String[] engNames = {"3D / HWRT Ray Tracing", "Copy / DMA Transfer", "Compute / DIBSS Async", "Video / Present"};
-            @SuppressWarnings("unchecked")
-            List<Float>[] engLists = new List[]{
-                    HardwareMonitor.gpuEngine3dHistory, HardwareMonitor.gpuEngineCopyHistory,
-                    HardwareMonitor.gpuEngineComputeHistory, HardwareMonitor.gpuEngineVideoHistory};
-            float[] engPcts = {
-                    Math.max(HardwareMonitor.gpuUsage, HardwareMonitor.gpuEngine3dPct),
-                    HardwareMonitor.gpuEngineCopyPct,
-                    HardwareMonitor.gpuEngineComputePct,
-                    HardwareMonitor.gpuEngineVideoPct
-            };
-            float gap = 8.0f * uiScale;
-            float cellW = (body.width() - gap) * 0.5f;
-            float cellH = (enginesH - gap) * 0.5f;
-            for (int e = 0; e < 4; e++) {
-                int col = e % 2;
-                int row = e / 2;
-                float cx = body.left + col * (cellW + gap);
-                float cy = body.top + row * (cellH + gap);
-                drawText(engNames[e], fontLight, cx, cy + 8f * uiScale, whitePaint, true);
-                String pStr = String.format("%.0f%%", engPcts[e]);
-                drawText(pStr, fontLight, cx + cellW - measureTextWidth(pStr, fontLight), cy + 8f * uiScale, whitePaint, true);
+            // Interactive GPU Engine / Infrastructure selector strip (ALT + Click any sub-tab or engine graph)
+            float stripTop = body.top;
+            float stripH = 14.5f * uiScale;
+            float sx = body.left;
+            for (int s = 0; s < 5; s++) {
+                boolean activeSub = (s - 1 == selEngine);
+                float sw = drawGpuEngineSubPill(s, engShort[s], sx, stripTop, stripH, activeSub, 0xFFFF00FF);
+                sx += sw + 5f * uiScale;
+            }
+            String hint = JZTelemetryController.isAltCursorUnlocked()
+                    ? "Motor seçmek/büyütmek için tıklayın"
+                    : "Altyapı seçimi: ALT basılı + Tıkla";
+            setPaintColor(formatPaint, 0xFFB0BEC5);
+            drawText(hint, fontLight, body.right - measureTextWidth(hint, fontLight), stripTop + 10f * uiScale, formatPaint, true);
+
+            float gridTop = stripTop + stripH + 6.0f * uiScale;
+            float enginesH = Math.max(40f, enginesBot - gridTop);
+
+            if (selEngine >= 0 && selEngine < 4) {
+                // Solo zoomed GPU Engine graph
+                drawText(engNames[selEngine] + " (Odak Görünümü)", fontSubTitle, body.left, gridTop + 9f * uiScale, whitePaint, true);
+                String pStr = String.format("%.0f%%", engPcts[selEngine]);
+                setPaintColor(formatPaint, GPU_TEXT_COLOR);
+                drawText(pStr, fontSubTitle, body.right - measureTextWidth(pStr, fontSubTitle), gridTop + 9f * uiScale, formatPaint, true);
                 Float[] sArr;
-                synchronized (engLists[e]) {
-                    sArr = engLists[e].toArray(new Float[0]);
+                synchronized (engLists[selEngine]) {
+                    sArr = engLists[selEngine].toArray(new Float[0]);
                 }
-                drawSmoothAreaGraph(cx, cy + 12f * uiScale, cellW, Math.max(20f, cellH - 12f * uiScale),
-                        sArr, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 6, 4, true);
+                float gx = body.left;
+                float gy = gridTop + 13f * uiScale;
+                float gw = body.width();
+                float gh = Math.max(35f, enginesH - 13f * uiScale);
+                drawSmoothAreaGraph(gx, gy, gw, gh, sArr, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 12, 5, true);
+                JZTelemetryController.setGpuEngineBounds(selEngine, gx, gy, gx + gw, gy + gh);
+            } else {
+                // Interactive 2x2 Engine Grid
+                float gap = 8.0f * uiScale;
+                float cellW = (body.width() - gap) * 0.5f;
+                float cellH = (enginesH - gap) * 0.5f;
+                int hoveredEng = JZTelemetryController.isAltCursorUnlocked() ? JZTelemetryController.getHoveredGpuEngineIndex() : -1;
+                for (int e = 0; e < 4; e++) {
+                    int col = e % 2;
+                    int row = e / 2;
+                    float cx = body.left + col * (cellW + gap);
+                    float cy = gridTop + row * (cellH + gap);
+                    boolean eHover = (hoveredEng == e);
+                    setPaintColor(formatPaint, eHover ? 0xFFFF80FF : 0xFFFFFFFF);
+                    drawText(engNames[e], fontLight, cx, cy + 8f * uiScale, formatPaint, true);
+                    String pStr = String.format("%.0f%%", engPcts[e]);
+                    drawText(pStr, fontLight, cx + cellW - measureTextWidth(pStr, fontLight), cy + 8f * uiScale, whitePaint, true);
+                    Float[] sArr;
+                    synchronized (engLists[e]) {
+                        sArr = engLists[e].toArray(new Float[0]);
+                    }
+                    float gx = cx;
+                    float gy = cy + 12f * uiScale;
+                    float gh = Math.max(20f, cellH - 12f * uiScale);
+                    drawSmoothAreaGraph(gx, gy, cellW, gh,
+                            sArr, 100f, 0xFFFF0000, 0xFFFF00FF, gpuPeakPaint, 6, 4, true);
+                    if (eHover) {
+                        setPaintColor(dynStrokePaint, 0xFFFF00FF);
+                        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.6f * uiScale);
+                        canvas.drawRoundRect(gx, gy, gx + cellW, gy + gh, 3.0f * uiScale, 3.0f * uiScale, dynStrokePaint);
+                    }
+                    JZTelemetryController.setGpuEngineBounds(e, cx, cy, cx + cellW, cy + cellH);
+                }
             }
         }
 
-        // Memory bar(s) below engines — iGPU hides Dedicated GPU Memory cleanly!
+        // Thicker Gridded Gradient Memory Bars below engines
         float barY = enginesBot + 14.0f * uiScale;
+        float barThickH = 17.0f * uiScale;
         if (hasDiscreteVram) {
             drawText("Adanmış GPU belleği", fontLight, body.left, barY - 3f * uiScale, whitePaint, true);
-            String vMax = String.format("%.1f GB", HardwareMonitor.gpuVramTotalGb);
+            String vMax = String.format("%.1f / %.1f GB", HardwareMonitor.gpuVramUsedGb, HardwareMonitor.gpuVramTotalGb);
             drawText(vMax, fontLight, body.right - measureTextWidth(vMax, fontLight), barY - 3f * uiScale, whitePaint, true);
             float usedF = Math.min(1f, HardwareMonitor.gpuVramUsedGb / Math.max(0.1f, HardwareMonitor.gpuVramTotalGb));
-            drawSegmentedBar(body.left, barY, body.width(), 10.0f * uiScale,
-                    new float[]{usedF, 1f - usedF}, new int[]{0xFFFF00FF, 0xFF1A0A22}, 0xFF808080);
-            barY += 24.0f * uiScale;
+            drawGradientMemoryBar(body.left, barY, body.width(), barThickH,
+                    usedF, 0xFFFF0000, 0xFFFF00FF, 0xFF1A0822, 0xFF808080, 10);
+            barY += barThickH + 17.0f * uiScale;
         }
         drawText("Paylaşılan GPU belleği", fontLight, body.left, barY - 3f * uiScale, whitePaint, true);
-        String sMax = String.format("%.1f GB", HardwareMonitor.gpuSharedTotalGb);
+        String sMax = String.format("%.1f / %.1f GB", HardwareMonitor.gpuSharedUsedGb, HardwareMonitor.gpuSharedTotalGb);
         drawText(sMax, fontLight, body.right - measureTextWidth(sMax, fontLight), barY - 3f * uiScale, whitePaint, true);
         float shF = Math.min(1f, HardwareMonitor.gpuSharedUsedGb / Math.max(0.1f, HardwareMonitor.gpuSharedTotalGb));
-        drawSegmentedBar(body.left, barY, body.width(), 10.0f * uiScale,
-                new float[]{shF, 1f - shF}, new int[]{0xFFAA44CC, 0xFF141822}, 0xFF808080);
+        drawGradientMemoryBar(body.left, barY, body.width(), barThickH,
+                shF, 0xFF7B00FF, 0xFFFF66FF, 0xFF121020, 0xFF808080, 10);
 
-        // Footer Stats
-        float footY = barY + 18.0f * uiScale;
-        drawKpiPair("Kullanım", String.format("%.0f%%", HardwareMonitor.gpuUsage), body.left, footY, GPU_TEXT_COLOR);
+        // Structured 2-Box GPU Footer
+        float footY = barY + barThickH + 8.0f * uiScale;
+        float boxGap = 8.0f * uiScale;
+        float leftW = body.width() * 0.52f;
+        RawRectF kBox = drawFooterSectionBox(body.left, footY, body.left + leftW, body.bottom, "GPU TELEMETRİSİ", 0xFFFF00FF);
+        float cW = kBox.width() / 3f;
+        drawKpiPair("Kullanım", String.format("%.0f%%", HardwareMonitor.gpuUsage), kBox.left, kBox.top, GPU_TEXT_COLOR);
+        drawKpiPair("Çekirdek / VRAM Saat", String.format("%.0f / %.0f MHz", HardwareMonitor.gpuCoreClock, HardwareMonitor.gpuMemoryClock),
+                kBox.left + cW, kBox.top, 0xFFFFFFFF);
+        int gTCol = HardwareMonitor.gpuTemp > 82f ? 0xFFFF5555 : (HardwareMonitor.gpuTemp > 68f ? 0xFFFFAA00 : 0xFF55FF88);
+        drawKpiPair("Sıcaklık", String.format("%.0f°C", HardwareMonitor.gpuTemp), kBox.left + cW * 2f, kBox.top, gTCol);
+
+        float divY = kBox.top + 29f * uiScale;
+        setPaintColor(dynStrokePaint, 0x30FF00FF);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.8f * uiScale);
+        canvas.drawLine(kBox.left, divY, kBox.right, divY, dynStrokePaint);
+        float r2Y = divY + 5f * uiScale;
         if (hasDiscreteVram) {
-            drawKpiPair("Adanmış GPU belleği", String.format("%.1f / %.1f GB", HardwareMonitor.gpuVramUsedGb, HardwareMonitor.gpuVramTotalGb),
-                    body.left + 75f * uiScale, footY, 0xFFFFFFFF);
+            drawKpiPair("Adanmış VRAM", String.format("%.1f / %.1f GB", HardwareMonitor.gpuVramUsedGb, HardwareMonitor.gpuVramTotalGb),
+                    kBox.left, r2Y, 0xFFFFFFFF);
         }
-        drawKpiPair("Sıcaklık", String.format("%.0f°C", HardwareMonitor.gpuTemp), body.left, footY + 34f * uiScale, 0xFFFFFFFF);
-        drawKpiPair("Paylaşılan GPU belleği", String.format("%.1f / %.1f GB", HardwareMonitor.gpuSharedUsedGb, HardwareMonitor.gpuSharedTotalGb),
-                body.left + 75f * uiScale, footY + 34f * uiScale, 0xFFFFFFFF);
+        drawKpiPair("Paylaşılan Bellek", String.format("%.1f / %.1f GB", HardwareMonitor.gpuSharedUsedGb, HardwareMonitor.gpuSharedTotalGb),
+                kBox.left + (hasDiscreteVram ? cW : 0f), r2Y, 0xFFFFFFFF);
+        drawKpiPair("PCIe Bağlantısı", String.format("x%d Gen%d", HardwareMonitor.gpuPcieWidth, HardwareMonitor.gpuPcieGen),
+                kBox.left + cW * 2f, r2Y, 0xFFFFFFFF);
 
-        float specX = body.left + Math.max(245f * uiScale, body.width() * 0.34f);
-        String[] keys = {"Sürücü sürümü:", "Sürücü tarihi:", "API sürümü:", "Fiziksel konum:"};
+        RawRectF sBox = drawFooterSectionBox(body.left + leftW + boxGap, footY, body.right, body.bottom, "SÜRÜCÜ & DONANIM", 0xFFFF00FF);
+        String[] keys = {"Sürücü sürümü:", "Sürücü tarihi:", "Grafik API:", "Fiziksel konum:"};
         String[] vals = {
                 HardwareMonitor.gpuDriver,
                 HardwareMonitor.gpuDriverDate.isEmpty() ? "--" : HardwareMonitor.gpuDriverDate,
                 HardwareMonitor.gpuApiVersionStr,
                 HardwareMonitor.gpuPciLocation
         };
-        drawSpecColumn(specX, footY + 10f * uiScale, 105f * uiScale, keys, vals);
+        drawAlignedSpecRows(sBox.left, sBox.top, sBox.width(), sBox.height(), keys, vals, 0x26FF00FF);
     }
 
     private void drawDiskDetailScreen(RawRectF body) {
-        float footerH = 82.0f * uiScale;
-        float transferH = 62.0f * uiScale;
-        float topGraphTop = body.top + 12.0f * uiScale;
-        float topGraphBot = body.bottom - footerH - transferH - 24.0f * uiScale;
+        float footerH = 104.0f * uiScale;
+        float transferH = 68.0f * uiScale;
+        float topGraphTop = body.top + 13.0f * uiScale;
+        float topGraphBot = body.bottom - footerH - transferH - 26.0f * uiScale;
 
         drawText("Etkinlik süresi", fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
         drawText("%100", fontLight, body.right - measureTextWidth("%100", fontLight), body.top + 8f * uiScale, whitePaint, true);
@@ -2188,10 +2347,10 @@ public class TelemetryOverlay implements AutoCloseable {
             ssdSamples = HardwareMonitor.ssdHistory.toArray(new Float[0]);
         }
         drawSmoothAreaGraph(body.left, topGraphTop, body.width(), Math.max(40f, topGraphBot - topGraphTop),
-                ssdSamples, 100f, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 10, 5, true);
+                ssdSamples, 100f, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 12, 5, true);
 
         float trLabelY = topGraphBot + 14.0f * uiScale;
-        drawText("Disk aktarım hızı", fontLight, body.left, trLabelY, whitePaint, true);
+        drawText("Disk aktarım hızı (Dolu: Okuma · Kesikli: Yazma)", fontLight, body.left, trLabelY, whitePaint, true);
         Float[] readS, writeS;
         synchronized (HardwareMonitor.diskReadHistory) {
             readS = HardwareMonitor.diskReadHistory.toArray(new Float[0]);
@@ -2207,23 +2366,32 @@ public class TelemetryOverlay implements AutoCloseable {
         drawText(rScale, fontLight, body.right - measureTextWidth(rScale, fontLight), trLabelY, whitePaint, true);
 
         drawSmoothAreaGraph(body.left, trLabelY + 4f * uiScale, body.width(), transferH,
-                readS, scaleCap, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 10, 2, true, writeS, ssdPeakPaint);
+                readS, scaleCap, 0xFF00FF00, 0xFFFFFF00, ssdPeakPaint, 12, 3, true, writeS, ssdPeakPaint);
 
-        float footY = trLabelY + transferH + 14.0f * uiScale;
-        drawKpiPair("Etkinlik süresi", String.format("%.0f%%", HardwareMonitor.ssdUsage), body.left, footY, SSD_TEXT_COLOR);
-        drawKpiPair("Ortalama yanıt", String.format("%.1f ms", HardwareMonitor.diskAvgResponseMs), body.left + 95f * uiScale, footY, 0xFFFFFFFF);
-        drawKpiPair("Okuma hızı", String.format("%.1f MB/sn", HardwareMonitor.diskReadSpeedMb), body.left, footY + 34f * uiScale, 0xFF80FF80);
-        drawKpiPair("Yazma hızı", String.format("%.1f MB/sn", HardwareMonitor.diskWriteSpeedMb), body.left + 95f * uiScale, footY + 34f * uiScale, 0xFFFFFF80);
+        float footY = trLabelY + transferH + 10.0f * uiScale;
+        float boxGap = 8.0f * uiScale;
+        float leftW = body.width() * 0.48f;
+        RawRectF kBox = drawFooterSectionBox(body.left, footY, body.left + leftW, body.bottom, "DİSK PERFORMANSI", 0xFFFFFF00);
+        float cW = kBox.width() * 0.5f;
+        drawKpiPair("Etkinlik Süresi", String.format("%.0f%%", HardwareMonitor.ssdUsage), kBox.left, kBox.top, SSD_TEXT_COLOR);
+        drawKpiPair("Ortalama Yanıt", String.format("%.1f ms", HardwareMonitor.diskAvgResponseMs), kBox.left + cW, kBox.top, 0xFFFFFFFF);
+        float divY = kBox.top + 29f * uiScale;
+        setPaintColor(dynStrokePaint, 0x30FFFF00);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.8f * uiScale);
+        canvas.drawLine(kBox.left, divY, kBox.right, divY, dynStrokePaint);
+        float r2Y = divY + 5f * uiScale;
+        drawKpiPair("Okuma Hızı", String.format("%.1f MB/sn", HardwareMonitor.diskReadSpeedMb), kBox.left, r2Y, 0xFF80FF80);
+        drawKpiPair("Yazma Hızı", String.format("%.1f MB/sn", HardwareMonitor.diskWriteSpeedMb), kBox.left + cW, r2Y, 0xFFFFFF80);
 
-        float specX = body.left + Math.max(220f * uiScale, body.width() * 0.34f);
-        String[] keys = {"Kapasite:", "Kullanılan / Boş:", "Sistem diski:", "Tür:"};
+        RawRectF sBox = drawFooterSectionBox(body.left + leftW + boxGap, footY, body.right, body.bottom, "DEPOLAMA ÖZELLİKLERİ", 0xFFFFFF00);
+        String[] keys = {"Kapasite:", "Kullanılan / Boş:", "Sistem / Sayfa:", "Tür / Model:"};
         String[] vals = {
                 HardwareMonitor.diskTotalGb + " GB",
                 (HardwareMonitor.diskTotalGb - HardwareMonitor.diskFreeGb) + " / " + HardwareMonitor.diskFreeGb + " GB",
-                HardwareMonitor.diskIsSystem ? "Evet" : "Hayır",
-                HardwareMonitor.diskType
+                (HardwareMonitor.diskIsSystem ? "Evet" : "Hayır") + " · " + (HardwareMonitor.diskHasPageFile ? "Var" : "Yok"),
+                HardwareMonitor.diskType + " · " + truncateString(HardwareMonitor.diskModel, 26)
         };
-        drawSpecColumn(specX, footY + 10f * uiScale, 110f * uiScale, keys, vals);
+        drawAlignedSpecRows(sBox.left, sBox.top, sBox.width(), sBox.height(), keys, vals, 0x26FFFF00);
     }
 
     private void drawSmoothAreaGraph(
@@ -2242,7 +2410,8 @@ public class TelemetryOverlay implements AutoCloseable {
             int gridCols, int gridRows, boolean drawBorder,
             Float[] dashedOverlaySamples, MemorySegment dashedPaint) {
         if (w <= 6f || h <= 6f) return;
-        canvas.drawRoundRect(x, y, x + w, y + h, 3.0f * uiScale, 3.0f * uiScale, subBgPaint);
+        float cornerR = 3.0f * uiScale;
+        canvas.drawRoundRect(x, y, x + w, y + h, cornerR, cornerR, subBgPaint);
         for (int c = 1; c < gridCols; c++) {
             float gx = x + (w * c) / gridCols;
             canvas.drawLine(gx, y, gx, y + h, gridLinePaint);
@@ -2253,100 +2422,281 @@ public class TelemetryOverlay implements AutoCloseable {
         }
         if (samples != null && samples.length >= 2) {
             float invMax = 1.0f / Math.max(0.001f, maxVal);
-            canvas.save();
-            canvas.clipRect(x + 1f, y + 1f, x + w - 1f, y + h - 1f, true);
-            float plotW = w - 2f;
-            float bottomY = y + h - 1f;
-            float plotH = h - 2f;
-            int N = samples.length;
-            float step = Math.max(1.0f, plotW / 240.0f);
-            float v0 = Math.max(0f, Math.min(maxVal, samples[0])) * invMax;
-            float prevY = bottomY - v0 * plotH;
-            float prevX = x + 1f;
-            for (float px = prevX + step; px <= x + 1f + plotW + 0.5f; px += step) {
-                float curX = Math.min(x + 1f + plotW, px);
-                float norm = ((curX - (x + 1f)) / plotW) * (N - 1);
-                int i0 = (int) norm;
-                float frac = norm - i0;
-                float val = catmullRom(
-                        samples[Math.max(0, i0 - 1)], samples[i0],
-                        samples[Math.min(N - 1, i0 + 1)], samples[Math.min(N - 1, i0 + 2)], frac);
-                float normV = Math.max(0f, Math.min(1f, val * invMax));
-                float curY = bottomY - normV * plotH;
-                float colH = bottomY - curY;
-                if (colH > 0.5f) {
-                    int fillCol = lerpColor(bottomColor, topColor, normV * 0.85f);
-                    setPaintColor(dynFillPaint, (0x88 << 24) | (fillCol & 0x00FFFFFF));
-                    canvas.drawRect(prevX, curY, curX, bottomY, dynFillPaint);
-                }
-                canvas.drawLine(prevX, prevY, curX, curY, peakPaint);
-                prevX = curX;
-                prevY = curY;
-            }
-            // Dashed secondary curve (e.g. CPU Kernel Times / Disk Write MB/s) in identical outline paint
-            if (dashedOverlaySamples != null && dashedOverlaySamples.length >= 2
-                    && dashedPaint != null && !dashedPaint.equals(MemorySegment.NULL)) {
-                int kn = dashedOverlaySamples.length;
-                float kv0 = Math.max(0f, Math.min(maxVal, dashedOverlaySamples[0])) * invMax;
-                float kPrevY = bottomY - kv0 * plotH;
-                float kPrevX = x + 1f;
-                int segIndex = 0;
-                float dashStep = Math.max(2.0f * uiScale, plotW / 140.0f);
-                for (float px = kPrevX + dashStep; px <= x + 1f + plotW + 0.5f; px += dashStep) {
-                    float curX = Math.min(x + 1f + plotW, px);
-                    float norm = ((curX - (x + 1f)) / plotW) * (kn - 1);
+            float padX = uiScale;
+            float padTop = 1.5f * uiScale;
+            float padBot = uiScale;
+            float plotX = x + padX;
+            float plotW = w - (2.0f * padX);
+            float plotY = y + padTop;
+            float plotH = h - padTop - padBot;
+            float bottomY = plotY + plotH;
+            if (plotW > 4f && plotH > 4f) {
+                canvas.save();
+                canvas.clipRect(plotX - 0.5f, plotY - 1.5f * uiScale, plotX + plotW + 0.5f, bottomY + 1.0f, true);
+
+                int N = samples.length;
+                float innerR = 2.5f * uiScale;
+                float vInit = Math.max(0f, Math.min(1f, catmullRom(samples[0], samples[0], samples[1], samples[Math.min(N - 1, 2)], 0f) * invMax));
+                float prevColY = bottomY - vInit * plotH;
+                float prevPx = plotX;
+
+                // Ensure round cap & join for peak contour so steep transitions look 1:1 silky-smooth
+                SkiaFastCanvas.paintSetStrokeCap(peakPaint.address(), 1);
+                SkiaFastCanvas.paintSetStrokeJoin(peakPaint.address(), 1);
+
+                // 1:1 with main F3 mini-graph: 1px continuous Catmull-Rom columns with 100% opaque 255-hue vertical gradient
+                float sliceGranularity = Math.max(2.0f * uiScale, plotH / 36.0f);
+                for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
+                    float curPx = Math.min(plotX + plotW, px);
+                    float norm = ((curPx - plotX) / plotW) * (N - 1);
                     int i0 = (int) norm;
                     float frac = norm - i0;
                     float val = catmullRom(
-                            dashedOverlaySamples[Math.max(0, i0 - 1)], dashedOverlaySamples[i0],
-                            dashedOverlaySamples[Math.min(kn - 1, i0 + 1)], dashedOverlaySamples[Math.min(kn - 1, i0 + 2)], frac);
+                            samples[Math.max(0, i0 - 1)], samples[i0],
+                            samples[Math.min(N - 1, i0 + 1)], samples[Math.min(N - 1, i0 + 2)], frac);
                     float normV = Math.max(0f, Math.min(1f, val * invMax));
-                    float curY = bottomY - normV * plotH;
-                    if ((segIndex & 1) == 0) {
-                        canvas.drawLine(kPrevX, kPrevY, curX, curY, dashedPaint);
+                    float colY = bottomY - normV * plotH;
+
+                    float colBotY = bottomY;
+                    float midX = (curPx + prevPx) * 0.5f;
+                    float distFromLeft = midX - plotX;
+                    float distFromRight = (plotX + plotW) - midX;
+                    if (distFromLeft < innerR) {
+                        float dx = innerR - distFromLeft;
+                        float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                        colBotY = (bottomY - innerR) + dy;
+                    } else if (distFromRight < innerR) {
+                        float dx = innerR - distFromRight;
+                        float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                        colBotY = (bottomY - innerR) + dy;
                     }
-                    kPrevX = curX;
-                    kPrevY = curY;
-                    segIndex++;
+
+                    float colH = colBotY - colY;
+                    if (colH > 0.5f) {
+                        int slices = Math.max(1, (int) (colH / sliceGranularity));
+                        float sliceH = colH / (float) slices;
+                        for (int s = 0; s < slices; s++) {
+                            float sTop = colY + s * sliceH;
+                            float sBot = (s == slices - 1) ? colBotY : (sTop + sliceH);
+                            float mid = (sTop + sBot) * 0.5f;
+                            float tGrad = (bottomY - mid) / plotH;
+                            int col = lerpColor(bottomColor, topColor, tGrad);
+                            setPaintColor(dynFillPaint, (0xFF << 24) | (col & 0x00FFFFFF));
+                            canvas.drawRect(prevPx, sTop, curPx, sBot, dynFillPaint);
+                        }
+                    }
+
+                    canvas.drawLine(prevPx, prevColY, curPx, colY, peakPaint);
+                    prevPx = curPx;
+                    prevColY = colY;
                 }
+
+                // Subtle translucent overlay grid so Task-Manager grid cells stay visible over 100% opaque gradient fills
+                setPaintColor(dynStrokePaint, 0x22FFFFFF);
+                SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), Math.max(0.6f, 0.65f * uiScale));
+                for (int c = 1; c < gridCols; c++) {
+                    float gx = x + (w * c) / gridCols;
+                    canvas.drawLine(gx, plotY, gx, bottomY, dynStrokePaint);
+                }
+                for (int r = 1; r < gridRows; r++) {
+                    float gy = y + (h * r) / gridRows;
+                    canvas.drawLine(plotX, gy, plotX + plotW, gy, dynStrokePaint);
+                }
+
+                // True Euclidean arc-length dashed secondary curve (Kernel Times / Disk Write) — never broken on spikes
+                if (dashedOverlaySamples != null && dashedOverlaySamples.length >= 2
+                        && dashedPaint != null && !dashedPaint.equals(MemorySegment.NULL)) {
+                    drawArcLengthDashedWaveform(plotX, plotW, bottomY, plotH, invMax, maxVal,
+                            dashedOverlaySamples, Math.max(4.5f, 5.0f * uiScale), Math.max(3.5f, 3.8f * uiScale),
+                            topColor);
+                }
+
+                canvas.restore();
             }
-            canvas.restore();
         }
         if (drawBorder) {
-            canvas.drawRoundRect(x, y, x + w, y + h, 3.0f * uiScale, 3.0f * uiScale, subBorderPaint);
+            canvas.drawRoundRect(x, y, x + w, y + h, cornerR, cornerR, subBorderPaint);
         }
     }
 
-    private void drawSegmentedBar(float x, float y, float w, float h, float[] fracs, int[] colors, int borderCol) {
-        float curX = x;
-        for (int i = 0; i < fracs.length; i++) {
-            float segW = Math.max(0f, fracs[i]) * w;
-            if (segW >= 0.5f) {
-                setPaintColor(dynFillPaint, colors[i]);
-                canvas.drawRect(curX, y, Math.min(x + w, curX + segW), y + h, dynFillPaint);
-                curX += segW;
+    private void drawArcLengthDashedWaveform(
+            float plotX, float plotW, float bottomY, float plotH,
+            float invMax, float maxVal, Float[] samples,
+            float dashLen, float gapLen, int hueTintColor) {
+        int kn = samples.length;
+        float kv0 = Math.max(0f, Math.min(maxVal, samples[0])) * invMax;
+        float prevY = bottomY - kv0 * plotH;
+        float prevX = plotX;
+
+        float cycle = dashLen + gapLen;
+        float distInCycle = 0f;
+        int dashColor = (0xFF << 24) | (lerpColor(hueTintColor, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF);
+
+        for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
+            float curX = Math.min(plotX + plotW, px);
+            float norm = ((curX - plotX) / plotW) * (kn - 1);
+            int i0 = (int) norm;
+            float frac = norm - i0;
+            float val = catmullRom(
+                    samples[Math.max(0, i0 - 1)], samples[i0],
+                    samples[Math.min(kn - 1, i0 + 1)], samples[Math.min(kn - 1, i0 + 2)], frac);
+            float normV = Math.max(0f, Math.min(1f, val * invMax));
+            float curY = bottomY - normV * plotH;
+
+            float dx = curX - prevX;
+            float dy = curY - prevY;
+            float segLen = (float) Math.hypot(dx, dy);
+            if (segLen > 0.01f) {
+                float covered = 0f;
+                while (covered < segLen - 0.001f) {
+                    float remInSeg = segLen - covered;
+                    if (distInCycle < dashLen) {
+                        float drawStep = Math.min(remInSeg, dashLen - distInCycle);
+                        float t0 = covered / segLen;
+                        float t1 = (covered + drawStep) / segLen;
+                        float sx0 = prevX + dx * t0;
+                        float sy0 = prevY + dy * t0;
+                        float sx1 = prevX + dx * t1;
+                        float sy1 = prevY + dy * t1;
+
+                        // Subtle dark contrast backing so dashed line stands out over opaque full-255 gradients
+                        setPaintColor(dynStrokePaint, 0x99040C18);
+                        SkiaFastCanvas.paintSetStrokeCap(dynStrokePaint.address(), 1);
+                        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.1f * uiScale);
+                        canvas.drawLine(sx0, sy0, sx1, sy1, dynStrokePaint);
+
+                        setPaintColor(dynStrokePaint, dashColor);
+                        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.25f * uiScale);
+                        canvas.drawLine(sx0, sy0, sx1, sy1, dynStrokePaint);
+
+                        covered += drawStep;
+                        distInCycle += drawStep;
+                    } else {
+                        float gapStep = Math.min(remInSeg, cycle - distInCycle);
+                        covered += gapStep;
+                        distInCycle += gapStep;
+                        if (distInCycle >= cycle - 0.001f) {
+                            distInCycle = 0f;
+                        }
+                    }
+                }
             }
+            prevX = curX;
+            prevY = curY;
         }
+        SkiaFastCanvas.paintSetStrokeCap(dynStrokePaint.address(), 0);
+    }
+
+    private void drawGradientMemoryBar(
+            float x, float y, float w, float h,
+            float usedFrac, int leftCol, int rightCol, int trackCol, int borderCol, int gridCols) {
+        float frac = Math.max(0f, Math.min(1f, usedFrac));
+        float r = 3.0f * uiScale;
+        setPaintColor(dynFillPaint, trackCol);
+        canvas.drawRoundRect(x, y, x + w, y + h, r, r, dynFillPaint);
+
+        float fillW = frac * w;
+        if (fillW > 1.0f) {
+            canvas.save();
+            canvas.clipRect(x + 1f, y + 1f, Math.min(x + w - 1f, x + fillW), y + h - 1f, true);
+            int strips = Math.max(8, (int) (fillW / Math.max(2.0f * uiScale, w / 64.0f)));
+            float sW = fillW / (float) strips;
+            for (int s = 0; s < strips; s++) {
+                float sx0 = x + s * sW;
+                float sx1 = (s == strips - 1) ? (x + fillW) : (sx0 + sW + 0.5f);
+                float t = ((sx0 + sx1) * 0.5f - x) / Math.max(1f, w);
+                int col = lerpColor(leftCol, rightCol, t);
+                setPaintColor(dynFillPaint, (0xFF << 24) | (col & 0x00FFFFFF));
+                canvas.drawRect(sx0, y + 1f, sx1, y + h - 1f, dynFillPaint);
+            }
+            canvas.restore();
+
+            // Crisp right edge peak marker
+            setPaintColor(dynStrokePaint, 0xFFFFCCFF);
+            SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.5f * uiScale);
+            float capX = Math.min(x + w - 1.5f, x + fillW);
+            canvas.drawLine(capX, y + 1f, capX, y + h - 1f, dynStrokePaint);
+        }
+
+        // Task-Manager 10% column gridlines across entire bar
+        setPaintColor(dynStrokePaint, 0x45FFFFFF);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), Math.max(0.7f, 0.7f * uiScale));
+        for (int c = 1; c < gridCols; c++) {
+            float gx = x + (w * c) / gridCols;
+            canvas.drawLine(gx, y + 1f, gx, y + h - 1f, dynStrokePaint);
+        }
+
         setPaintColor(dynStrokePaint, borderCol);
         SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), uiScale);
-        canvas.drawRect(x, y, x + w, y + h, dynStrokePaint);
+        canvas.drawRoundRect(x, y, x + w, y + h, r, r, dynStrokePaint);
+    }
+
+    private RawRectF drawFooterSectionBox(float l, float t, float r, float b, String headerTitle, int accentCol) {
+        float radius = 5.0f * uiScale;
+        setPaintColor(dynFillPaint, 0xCC090D15);
+        canvas.drawRoundRect(l, t, r, b, radius, radius, dynFillPaint);
+        setPaintColor(dynStrokePaint, (0x55 << 24) | (accentCol & 0x00FFFFFF));
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.0f * uiScale);
+        canvas.drawRoundRect(l, t, r, b, radius, radius, dynStrokePaint);
+
+        float hdrH = 15.0f * uiScale;
+        setPaintColor(formatPaint, (0xFF << 24) | lerpColor(accentCol, 0xFFFFFFFF, 0.35f));
+        drawText(headerTitle, fontLight, l + 8f * uiScale, t + 11f * uiScale, formatPaint, true);
+        setPaintColor(dynStrokePaint, (0x40 << 24) | (accentCol & 0x00FFFFFF));
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.8f * uiScale);
+        canvas.drawLine(l + 6f * uiScale, t + hdrH, r - 6f * uiScale, t + hdrH, dynStrokePaint);
+
+        return new RawRectF(l + 8f * uiScale, t + hdrH + 5f * uiScale, r - 8f * uiScale, b - 6f * uiScale);
+    }
+
+    private void drawAlignedSpecRows(float x, float y, float width, float availH, String[] keys, String[] vals, int dividerColor) {
+        int n = keys.length;
+        if (n == 0) return;
+        float rowH = Math.min(16.0f * uiScale, Math.max(12.0f * uiScale, availH / n));
+        float valX = x + Math.min(width * 0.48f, Math.max(95f * uiScale, width * 0.42f));
+        for (int i = 0; i < n; i++) {
+            float ry = y + 9f * uiScale + i * rowH;
+            setPaintColor(formatPaint, 0xFFAAB8C4);
+            drawText(keys[i], fontKey, x, ry, formatPaint, true);
+            drawText(vals[i], fontRegular, valX, ry, whitePaint, true);
+            if (i < n - 1) {
+                float ly = ry + rowH * 0.34f;
+                setPaintColor(dynStrokePaint, dividerColor);
+                SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.65f * uiScale);
+                canvas.drawLine(x, ly, x + width, ly, dynStrokePaint);
+            }
+        }
+    }
+
+    private void drawWrappedTextBlock(String text, MemorySegment font, float x, float startY, float maxW, float maxBot, float lineH, int color) {
+        if (text == null || text.isBlank()) return;
+        setPaintColor(formatPaint, color);
+        String[] tokens = text.split("\\s+");
+        StringBuilder line = new StringBuilder();
+        float curY = startY;
+        for (String tok : tokens) {
+            String candidate = line.isEmpty() ? tok : (line + " " + tok);
+            if (measureTextWidth(candidate, font) > maxW && !line.isEmpty()) {
+                drawText(line.toString(), font, x, curY, formatPaint, true);
+                curY += lineH;
+                if (curY > maxBot - 2f * uiScale) return;
+                line.setLength(0);
+                line.append(tok);
+            } else {
+                line.setLength(0);
+                line.append(candidate);
+            }
+        }
+        if (!line.isEmpty() && curY <= maxBot) {
+            drawText(line.toString(), font, x, curY, formatPaint, true);
+        }
     }
 
     private void drawKpiPair(String label, String value, float x, float y, int valueColor) {
-        setPaintColor(formatPaint, 0xFFB0BEC5);
-        drawText(label, fontLight, x, y + 8f * uiScale, formatPaint, true);
+        setPaintColor(formatPaint, 0xFFAAB8C4);
+        drawText(label, fontLight, x, y + 7.5f * uiScale, formatPaint, true);
         setPaintColor(formatPaint, valueColor);
-        drawText(value, fontCardHeader, x, y + 23f * uiScale, formatPaint, true);
-    }
-
-    private void drawSpecColumn(float x, float y, float valueOffset, String[] keys, String[] vals) {
-        float lh = 13.5f * uiScale;
-        for (int i = 0; i < keys.length; i++) {
-            float ry = y + i * lh;
-            setPaintColor(formatPaint, 0xFFB0BEC5);
-            drawText(keys[i], fontKey, x, ry, formatPaint, true);
-            drawText(vals[i], fontRegular, x + valueOffset, ry, whitePaint, true);
-        }
+        drawText(value, fontCardHeader, x, y + 21.5f * uiScale, formatPaint, true);
     }
 
     private static String truncateString(String s, int maxLen) {

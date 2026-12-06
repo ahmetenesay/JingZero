@@ -245,16 +245,26 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public synchronized void ensureRootSurface(int width, int height) {
-        if (rootSurface == null || rootWidth != width || rootHeight != height) {
+        int clampedW = Math.max(1, width);
+        int clampedH = Math.max(1, height);
+        boolean wantGpu = net.chiretallyn.skia.SkiaVulkanContext.isAvailable()
+                && net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized();
+        boolean needsUpgrade = (rootSurface != null && wantGpu && !rootSurface.isGpuBacked());
+        if (rootSurface == null || rootWidth != clampedW || rootHeight != clampedH || needsUpgrade) {
             if (rootSurface != null) {
                 try {
                     rootSurface.close();
                 } catch (Throwable ignored) {
                 }
             }
-            this.rootWidth = Math.max(1, width);
-            this.rootHeight = Math.max(1, height);
-            this.rootSurface = new SkiaSurface(this.rootWidth, this.rootHeight);
+            this.rootWidth = clampedW;
+            this.rootHeight = clampedH;
+            SkiaSurface created = null;
+            if (wantGpu) {
+                int vkFormat = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getSwapchainFormat();
+                created = SkiaSurface.createVulkanRenderTarget(this.rootWidth, this.rootHeight, vkFormat);
+            }
+            this.rootSurface = (created != null) ? created : new SkiaSurface(this.rootWidth, this.rootHeight);
             this.rootCanvas = this.rootSurface.getCanvas();
             if (this.rootCanvas != null) {
                 this.rootCanvas.clear(0x00000000);

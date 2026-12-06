@@ -18,6 +18,7 @@ public class SkiaSurface implements AutoCloseable {
     private final MemorySegment pixelBuffer;
     private final long rowBytes;
     private final SkiaCanvas canvas;
+    private final boolean gpuBacked;
     private final java.lang.ref.Cleaner.Cleanable cleanable;
     private final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean(false);
 
@@ -30,6 +31,7 @@ public class SkiaSurface implements AutoCloseable {
         this.width = width;
         this.height = height;
         this.rowBytes = (long) width * 4L;
+        this.gpuBacked = false;
 
         if (sharedBuffer != null && !sharedBuffer.equals(MemorySegment.NULL)) {
             this.arena = null;
@@ -52,6 +54,52 @@ public class SkiaSurface implements AutoCloseable {
         // Bind surface C++ handle and backing memory to Shenandoah GC Cleaner
         this.cleanable = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.registerSurface(
                 this, this.surfaceHandle, this.arena, (long) width * height * 4L);
+    }
+
+    private SkiaSurface(int width, int height, MemorySegment imageInfo, MemorySegment surfaceHandle, boolean gpuBacked) {
+        this.width = width;
+        this.height = height;
+        this.arena = null;
+        this.imageInfo = imageInfo;
+        this.surfaceHandle = surfaceHandle;
+        this.pixelBuffer = MemorySegment.NULL;
+        this.rowBytes = (long) width * 4L;
+        this.gpuBacked = gpuBacked;
+        MemorySegment canvasHandle = Skia.SkSurface_getCanvas(surfaceHandle);
+        this.canvas = new SkiaCanvas(canvasHandle);
+        this.cleanable = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.registerSurface(
+                this, this.surfaceHandle, null, (long) width * height * 4L);
+    }
+
+    /**
+     * Creates a Ganesh Vulkan GPU-backed Skia render target surface directly in VRAM.
+     * Returns null if Ganesh is unavailable or allocation fails so callers can fall back cleanly.
+     */
+    public static SkiaSurface createVulkanRenderTarget(int width, int height, int vkColorFormat) {
+        if (!SkiaVulkanContext.isAvailable() || width <= 0 || height <= 0) {
+            return null;
+        }
+        try {
+            SkiaLoader.load();
+            int colorType = SkiaVulkanContext.mapVkFormatToSkColorType(vkColorFormat);
+            MemorySegment info = SkImageInfo_Make_local(width, height, colorType, 3 /* kPremul_SkAlphaType */);
+            MemorySegment surf = Skia.SkSurfaces_RenderTarget(
+                    SkiaVulkanContext.getGrDirectContext(),
+                    1 /* skgpu::Budgeted::kYes */,
+                    info,
+                    1 /* sampleCount */,
+                    0 /* kTopLeft_GrSurfaceOrigin */,
+                    MemorySegment.NULL,
+                    false,
+                    false
+            );
+            if (surf == null || surf.equals(MemorySegment.NULL)) {
+                return null;
+            }
+            return new SkiaSurface(width, height, info, surf, true);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static MemorySegment SkImageInfo_Make_local(int width, int height, int colorType, int alphaType) {
@@ -84,6 +132,10 @@ public class SkiaSurface implements AutoCloseable {
 
     public long getRowBytes() {
         return rowBytes;
+    }
+
+    public boolean isGpuBacked() {
+        return gpuBacked;
     }
 
     public MemorySegment makeImageSnapshot() {

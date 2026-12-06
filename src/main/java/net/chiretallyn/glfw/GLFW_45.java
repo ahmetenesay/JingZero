@@ -2,6 +2,9 @@
 
 package net.chiretallyn.glfw;
 
+import net.chiretallyn.glfw.callbacks.*;
+import net.chiretallyn.glfw.types.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;
@@ -18,10 +21,16 @@ class GLFW_45 extends GLFW$shared {
         // Should not be called directly
     }
 
-    static final Arena LIBRARY_ARENA = Arena.ofAuto();
+    public static final Arena LIBRARY_ARENA = Arena.ofAuto();
 
-    static final SymbolLookup SYMBOL_LOOKUP = SymbolLookup.loaderLookup()
-            .or(Linker.nativeLinker().defaultLookup());
+    public static final SymbolLookup SYMBOL_LOOKUP;
+
+    static {
+        GlfwLoader.ensureLoaded();
+        SYMBOL_LOOKUP = GlfwLoader.getLookup()
+                .or(SymbolLookup.loaderLookup())
+                .or(Linker.nativeLinker().defaultLookup());
+    }
 
     private static final int _VCRT_COMPILER_PREPROCESSOR = (int) 1L;
 

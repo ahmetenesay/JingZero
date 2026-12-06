@@ -24,7 +24,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
             .or(Linker.nativeLinker().defaultLookup());
 
     private static final int _VCRT_COMPILER_PREPROCESSOR = (int) 1L;
-
     /**
      * {@snippet lang = c:
      * #define _VCRT_COMPILER_PREPROCESSOR 1
@@ -35,7 +34,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _SAL_VERSION = (int) 20L;
-
     /**
      * {@snippet lang = c:
      * #define _SAL_VERSION 20
@@ -46,7 +44,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int __SAL_H_VERSION = (int) 180000000L;
-
     /**
      * {@snippet lang = c:
      * #define __SAL_H_VERSION 180000000
@@ -57,7 +54,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _USE_DECLSPECS_FOR_SAL = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _USE_DECLSPECS_FOR_SAL 0
@@ -68,7 +64,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _USE_ATTRIBUTES_FOR_SAL = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _USE_ATTRIBUTES_FOR_SAL 0
@@ -79,7 +74,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _CRT_PACKING = (int) 8L;
-
     /**
      * {@snippet lang = c:
      * #define _CRT_PACKING 8
@@ -90,7 +84,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _HAS_EXCEPTIONS = (int) 1L;
-
     /**
      * {@snippet lang = c:
      * #define _HAS_EXCEPTIONS 1
@@ -101,7 +94,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _HAS_CXX17 = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _HAS_CXX17 0
@@ -112,7 +104,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _HAS_CXX20 = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _HAS_CXX20 0
@@ -123,7 +114,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _HAS_CXX23 = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _HAS_CXX23 0
@@ -134,7 +124,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _HAS_CXX26 = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define _HAS_CXX26 0
@@ -145,7 +134,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int WCHAR_MIN = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define WCHAR_MIN 0
@@ -156,7 +144,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int WCHAR_MAX = (int) 65535L;
-
     /**
      * {@snippet lang = c:
      * #define WCHAR_MAX 65535
@@ -167,7 +154,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int WINT_MIN = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define WINT_MIN 0
@@ -178,7 +164,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int WINT_MAX = (int) 65535L;
-
     /**
      * {@snippet lang = c:
      * #define WINT_MAX 65535
@@ -189,7 +174,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int true_ = (int) 1L;
-
     /**
      * {@snippet lang = c:
      * #define true 1
@@ -200,7 +184,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int false_ = (int) 0L;
-
     /**
      * {@snippet lang = c:
      * #define false 0
@@ -211,7 +194,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int __bool_true_false_are_defined = (int) 1L;
-
     /**
      * {@snippet lang = c:
      * #define __bool_true_false_are_defined 1
@@ -220,7 +202,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int __bool_true_false_are_defined() {
         return __bool_true_false_are_defined;
     }
-
     /**
      * {@snippet lang = c:
      * typedef unsigned long long uintptr_t
@@ -304,7 +285,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
             }
         }
     }
-
     /**
      * {@snippet lang = c:
      * typedef unsigned long long size_t
@@ -555,7 +535,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static void __security_cookie(long varValue) {
         __security_cookie$constants.SEGMENT.set(__security_cookie$constants.LAYOUT, 0L, varValue);
     }
-
     /**
      * {@snippet lang = c:
      * typedef signed char int8_t
@@ -834,6 +813,65 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
         }
     }
 
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void *GrDirectContexts_MakeVulkan_C(void *instance, void *physicalDevice, void *device, void *queue, uint32_t graphicsQueueIndex, uint32_t maxApiVersion, SkVulkanGetProcFn getProc, _Bool isProtected)
+     *}
+     */
+    public static FunctionDescriptor GrDirectContexts_MakeVulkan_C$descriptor() {
+        return GrDirectContexts_MakeVulkan_C.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void *GrDirectContexts_MakeVulkan_C(void *instance, void *physicalDevice, void *device, void *queue, uint32_t graphicsQueueIndex, uint32_t maxApiVersion, SkVulkanGetProcFn getProc, _Bool isProtected)
+     *}
+     */
+    public static MethodHandle GrDirectContexts_MakeVulkan_C$handle() {
+        return GrDirectContexts_MakeVulkan_C.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void *GrDirectContexts_MakeVulkan_C(void *instance, void *physicalDevice, void *device, void *queue, uint32_t graphicsQueueIndex, uint32_t maxApiVersion, SkVulkanGetProcFn getProc, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrDirectContexts_MakeVulkan_C$address() {
+        return GrDirectContexts_MakeVulkan_C.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void *GrDirectContexts_MakeVulkan_C(void *instance, void *physicalDevice, void *device, void *queue, uint32_t graphicsQueueIndex, uint32_t maxApiVersion, SkVulkanGetProcFn getProc, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrDirectContexts_MakeVulkan_C(MemorySegment instance, MemorySegment physicalDevice, MemorySegment device, MemorySegment queue, int graphicsQueueIndex, int maxApiVersion, MemorySegment getProc, boolean isProtected) {
+        var mh$ = GrDirectContexts_MakeVulkan_C.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("GrDirectContexts_MakeVulkan_C", instance, physicalDevice, device, queue, graphicsQueueIndex, maxApiVersion, getProc, isProtected);
+            }
+            return (MemorySegment) mh$.invokeExact(instance, physicalDevice, device, queue, graphicsQueueIndex, maxApiVersion, getProc, isProtected);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void *GrBackendTextures_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static FunctionDescriptor GrBackendTextures_MakeVk_C$descriptor() {
+        return GrBackendTextures_MakeVk_C.DESC;
+    }
+
     private static class GrBackendTextures_MakeVk {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
                 SkVulkanBridge.C_POINTER,
@@ -894,6 +932,65 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
         } catch (Throwable ex$) {
             throw new AssertionError("should not reach here", ex$);
         }
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void *GrBackendTextures_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MethodHandle GrBackendTextures_MakeVk_C$handle() {
+        return GrBackendTextures_MakeVk_C.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void *GrBackendTextures_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrBackendTextures_MakeVk_C$address() {
+        return GrBackendTextures_MakeVk_C.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void *GrBackendTextures_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrBackendTextures_MakeVk_C(int width, int height, long vkImage, int imageTiling, int imageLayout, int format, int imageUsageFlags, int sampleCount, int levelCount, int currentQueueFamily, boolean isProtected) {
+        var mh$ = GrBackendTextures_MakeVk_C.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("GrBackendTextures_MakeVk_C", width, height, vkImage, imageTiling, imageLayout, format, imageUsageFlags, sampleCount, levelCount, currentQueueFamily, isProtected);
+            }
+            return (MemorySegment) mh$.invokeExact(width, height, vkImage, imageTiling, imageLayout, format, imageUsageFlags, sampleCount, levelCount, currentQueueFamily, isProtected);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void *GrBackendRenderTargets_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static FunctionDescriptor GrBackendRenderTargets_MakeVk_C$descriptor() {
+        return GrBackendRenderTargets_MakeVk_C.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void *GrBackendRenderTargets_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MethodHandle GrBackendRenderTargets_MakeVk_C$handle() {
+        return GrBackendRenderTargets_MakeVk_C.HANDLE;
     }
 
     private static class GrBackendRenderTargets_MakeVk {
@@ -958,6 +1055,65 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
         }
     }
 
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void *GrBackendRenderTargets_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrBackendRenderTargets_MakeVk_C$address() {
+        return GrBackendRenderTargets_MakeVk_C.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void *GrBackendRenderTargets_MakeVk_C(int32_t width, int32_t height, uint64_t vkImage, int32_t imageTiling, int32_t imageLayout, int32_t format, uint32_t imageUsageFlags, uint32_t sampleCount, uint32_t levelCount, uint32_t currentQueueFamily, _Bool isProtected)
+     *}
+     */
+    public static MemorySegment GrBackendRenderTargets_MakeVk_C(int width, int height, long vkImage, int imageTiling, int imageLayout, int format, int imageUsageFlags, int sampleCount, int levelCount, int currentQueueFamily, boolean isProtected) {
+        var mh$ = GrBackendRenderTargets_MakeVk_C.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("GrBackendRenderTargets_MakeVk_C", width, height, vkImage, imageTiling, imageLayout, format, imageUsageFlags, sampleCount, levelCount, currentQueueFamily, isProtected);
+            }
+            return (MemorySegment) mh$.invokeExact(width, height, vkImage, imageTiling, imageLayout, format, imageUsageFlags, sampleCount, levelCount, currentQueueFamily, isProtected);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Texture(void *tex)
+     *}
+     */
+    public static FunctionDescriptor SkBackendSurface_delete_Texture$descriptor() {
+        return SkBackendSurface_delete_Texture.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Texture(void *tex)
+     *}
+     */
+    public static MethodHandle SkBackendSurface_delete_Texture$handle() {
+        return SkBackendSurface_delete_Texture.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Texture(void *tex)
+     *}
+     */
+    public static MemorySegment SkBackendSurface_delete_Texture$address() {
+        return SkBackendSurface_delete_Texture.ADDR;
+    }
+
     private static class GrBackendFormats_MakeVk {
         public static final FunctionDescriptor DESC = FunctionDescriptor.of(
                 SkVulkanBridge.C_POINTER,
@@ -1017,6 +1173,213 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
         } catch (Throwable ex$) {
             throw new AssertionError("should not reach here", ex$);
         }
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Texture(void *tex)
+     *}
+     */
+    public static void SkBackendSurface_delete_Texture(MemorySegment tex) {
+        var mh$ = SkBackendSurface_delete_Texture.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBackendSurface_delete_Texture", tex);
+            }
+            mh$.invokeExact(tex);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_RenderTarget(void *rt)
+     *}
+     */
+    public static FunctionDescriptor SkBackendSurface_delete_RenderTarget$descriptor() {
+        return SkBackendSurface_delete_RenderTarget.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_RenderTarget(void *rt)
+     *}
+     */
+    public static MethodHandle SkBackendSurface_delete_RenderTarget$handle() {
+        return SkBackendSurface_delete_RenderTarget.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_RenderTarget(void *rt)
+     *}
+     */
+    public static MemorySegment SkBackendSurface_delete_RenderTarget$address() {
+        return SkBackendSurface_delete_RenderTarget.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_RenderTarget(void *rt)
+     *}
+     */
+    public static void SkBackendSurface_delete_RenderTarget(MemorySegment rt) {
+        var mh$ = SkBackendSurface_delete_RenderTarget.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBackendSurface_delete_RenderTarget", rt);
+            }
+            mh$.invokeExact(rt);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    /**
+     * Function descriptor for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Format(void *fmt)
+     *}
+     */
+    public static FunctionDescriptor SkBackendSurface_delete_Format$descriptor() {
+        return SkBackendSurface_delete_Format.DESC;
+    }
+
+    /**
+     * Downcall method handle for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Format(void *fmt)
+     *}
+     */
+    public static MethodHandle SkBackendSurface_delete_Format$handle() {
+        return SkBackendSurface_delete_Format.HANDLE;
+    }
+
+    /**
+     * Address for:
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Format(void *fmt)
+     *}
+     */
+    public static MemorySegment SkBackendSurface_delete_Format$address() {
+        return SkBackendSurface_delete_Format.ADDR;
+    }
+
+    /**
+     * {@snippet lang = c:
+     * void SkBackendSurface_delete_Format(void *fmt)
+     *}
+     */
+    public static void SkBackendSurface_delete_Format(MemorySegment fmt) {
+        var mh$ = SkBackendSurface_delete_Format.HANDLE;
+        try {
+            if (TRACE_DOWNCALLS) {
+                traceDowncall("SkBackendSurface_delete_Format", fmt);
+            }
+            mh$.invokeExact(fmt);
+        } catch (Error | RuntimeException ex) {
+            throw ex;
+        } catch (Throwable ex$) {
+            throw new AssertionError("should not reach here", ex$);
+        }
+    }
+
+    private static class GrDirectContexts_MakeVulkan_C {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_BOOL
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("GrDirectContexts_MakeVulkan_C");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class GrBackendTextures_MakeVk_C {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_LONG_LONG,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_BOOL
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("GrBackendTextures_MakeVk_C");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class GrBackendRenderTargets_MakeVk_C {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.of(
+                SkVulkanBridge.C_POINTER,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_LONG_LONG,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_INT,
+                SkVulkanBridge.C_BOOL
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("GrBackendRenderTargets_MakeVk_C");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class SkBackendSurface_delete_Texture {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                SkVulkanBridge.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBackendSurface_delete_Texture");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class SkBackendSurface_delete_RenderTarget {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                SkVulkanBridge.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBackendSurface_delete_RenderTarget");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
+    }
+
+    private static class SkBackendSurface_delete_Format {
+        public static final FunctionDescriptor DESC = FunctionDescriptor.ofVoid(
+                SkVulkanBridge.C_POINTER
+        );
+
+        public static final MemorySegment ADDR = SYMBOL_LOOKUP.findOrThrow("SkBackendSurface_delete_Format");
+
+        public static final MethodHandle HANDLE = Linker.nativeLinker().downcallHandle(ADDR, DESC);
     }
 
     private static class skgpu_graphite_ContextFactory_MakeVulkan {
@@ -1212,7 +1575,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int _VCRUNTIME_DISABLED_WARNINGS = (int) 4514L;
-
     /**
      * {@snippet lang = c:
      * #define _VCRUNTIME_DISABLED_WARNINGS 4514
@@ -1221,9 +1583,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int _VCRUNTIME_DISABLED_WARNINGS() {
         return _VCRUNTIME_DISABLED_WARNINGS;
     }
-
     private static final MemorySegment NULL = MemorySegment.ofAddress(0L);
-
     /**
      * {@snippet lang = c:
      * #define NULL (void*) 0
@@ -1234,7 +1594,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT8_MIN = (int) -128L;
-
     /**
      * {@snippet lang = c:
      * #define INT8_MIN -128
@@ -1245,7 +1604,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT16_MIN = (int) -32768L;
-
     /**
      * {@snippet lang = c:
      * #define INT16_MIN -32768
@@ -1256,7 +1614,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT32_MIN = (int) -2147483648L;
-
     /**
      * {@snippet lang = c:
      * #define INT32_MIN -2147483648
@@ -1265,9 +1622,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT32_MIN() {
         return INT32_MIN;
     }
-
     private static final long INT64_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define INT64_MIN -9223372036854775808
@@ -1278,7 +1633,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte INT8_MAX = (byte) 127L;
-
     /**
      * {@snippet lang = c:
      * #define INT8_MAX 127
@@ -1289,7 +1643,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final short INT16_MAX = (short) 32767L;
-
     /**
      * {@snippet lang = c:
      * #define INT16_MAX 32767
@@ -1300,7 +1653,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT32_MAX = (int) 2147483647L;
-
     /**
      * {@snippet lang = c:
      * #define INT32_MAX 2147483647
@@ -1309,9 +1661,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT32_MAX() {
         return INT32_MAX;
     }
-
     private static final long INT64_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define INT64_MAX 9223372036854775807
@@ -1322,7 +1672,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte UINT8_MAX = (byte) 255L;
-
     /**
      * {@snippet lang = c:
      * #define UINT8_MAX 255
@@ -1333,7 +1682,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final short UINT16_MAX = (short) 65535L;
-
     /**
      * {@snippet lang = c:
      * #define UINT16_MAX 65535
@@ -1344,7 +1692,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int UINT32_MAX = (int) 4294967295L;
-
     /**
      * {@snippet lang = c:
      * #define UINT32_MAX 4294967295
@@ -1353,9 +1700,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int UINT32_MAX() {
         return UINT32_MAX;
     }
-
     private static final long UINT64_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define UINT64_MAX -1
@@ -1366,7 +1711,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_LEAST8_MIN = (int) -128L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST8_MIN -128
@@ -1377,7 +1721,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_LEAST16_MIN = (int) -32768L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST16_MIN -32768
@@ -1388,7 +1731,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_LEAST32_MIN = (int) -2147483648L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST32_MIN -2147483648
@@ -1397,9 +1739,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT_LEAST32_MIN() {
         return INT_LEAST32_MIN;
     }
-
     private static final long INT_LEAST64_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST64_MIN -9223372036854775808
@@ -1410,7 +1750,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte INT_LEAST8_MAX = (byte) 127L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST8_MAX 127
@@ -1421,7 +1760,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final short INT_LEAST16_MAX = (short) 32767L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST16_MAX 32767
@@ -1432,7 +1770,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_LEAST32_MAX = (int) 2147483647L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST32_MAX 2147483647
@@ -1441,9 +1778,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT_LEAST32_MAX() {
         return INT_LEAST32_MAX;
     }
-
     private static final long INT_LEAST64_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define INT_LEAST64_MAX 9223372036854775807
@@ -1454,7 +1789,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte UINT_LEAST8_MAX = (byte) 255L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_LEAST8_MAX 255
@@ -1465,7 +1799,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final short UINT_LEAST16_MAX = (short) 65535L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_LEAST16_MAX 65535
@@ -1476,7 +1809,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int UINT_LEAST32_MAX = (int) 4294967295L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_LEAST32_MAX 4294967295
@@ -1485,9 +1817,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int UINT_LEAST32_MAX() {
         return UINT_LEAST32_MAX;
     }
-
     private static final long UINT_LEAST64_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_LEAST64_MAX -1
@@ -1498,7 +1828,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_FAST8_MIN = (int) -128L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST8_MIN -128
@@ -1509,7 +1838,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_FAST16_MIN = (int) -2147483648L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST16_MIN -2147483648
@@ -1520,7 +1848,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_FAST32_MIN = (int) -2147483648L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST32_MIN -2147483648
@@ -1529,9 +1856,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT_FAST32_MIN() {
         return INT_FAST32_MIN;
     }
-
     private static final long INT_FAST64_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST64_MIN -9223372036854775808
@@ -1542,7 +1867,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte INT_FAST8_MAX = (byte) 127L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST8_MAX 127
@@ -1553,7 +1877,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_FAST16_MAX = (int) 2147483647L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST16_MAX 2147483647
@@ -1564,7 +1887,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int INT_FAST32_MAX = (int) 2147483647L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST32_MAX 2147483647
@@ -1573,9 +1895,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int INT_FAST32_MAX() {
         return INT_FAST32_MAX;
     }
-
     private static final long INT_FAST64_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define INT_FAST64_MAX 9223372036854775807
@@ -1586,7 +1906,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final byte UINT_FAST8_MAX = (byte) 255L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_FAST8_MAX 255
@@ -1597,7 +1916,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int UINT_FAST16_MAX = (int) 4294967295L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_FAST16_MAX 4294967295
@@ -1608,7 +1926,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int UINT_FAST32_MAX = (int) 4294967295L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_FAST32_MAX 4294967295
@@ -1617,9 +1934,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static int UINT_FAST32_MAX() {
         return UINT_FAST32_MAX;
     }
-
     private static final long UINT_FAST64_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define UINT_FAST64_MAX -1
@@ -1628,9 +1943,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long UINT_FAST64_MAX() {
         return UINT_FAST64_MAX;
     }
-
     private static final long INTPTR_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define INTPTR_MIN -9223372036854775808
@@ -1639,9 +1952,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long INTPTR_MIN() {
         return INTPTR_MIN;
     }
-
     private static final long INTPTR_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define INTPTR_MAX 9223372036854775807
@@ -1650,9 +1961,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long INTPTR_MAX() {
         return INTPTR_MAX;
     }
-
     private static final long UINTPTR_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define UINTPTR_MAX -1
@@ -1661,9 +1970,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long UINTPTR_MAX() {
         return UINTPTR_MAX;
     }
-
     private static final long INTMAX_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define INTMAX_MIN -9223372036854775808
@@ -1672,9 +1979,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long INTMAX_MIN() {
         return INTMAX_MIN;
     }
-
     private static final long INTMAX_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define INTMAX_MAX 9223372036854775807
@@ -1683,9 +1988,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long INTMAX_MAX() {
         return INTMAX_MAX;
     }
-
     private static final long UINTMAX_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define UINTMAX_MAX -1
@@ -1694,9 +1997,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long UINTMAX_MAX() {
         return UINTMAX_MAX;
     }
-
     private static final long PTRDIFF_MIN = -9223372036854775808L;
-
     /**
      * {@snippet lang = c:
      * #define PTRDIFF_MIN -9223372036854775808
@@ -1705,9 +2006,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long PTRDIFF_MIN() {
         return PTRDIFF_MIN;
     }
-
     private static final long PTRDIFF_MAX = 9223372036854775807L;
-
     /**
      * {@snippet lang = c:
      * #define PTRDIFF_MAX 9223372036854775807
@@ -1716,9 +2015,7 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     public static long PTRDIFF_MAX() {
         return PTRDIFF_MAX;
     }
-
     private static final long SIZE_MAX = -1L;
-
     /**
      * {@snippet lang = c:
      * #define SIZE_MAX -1
@@ -1729,7 +2026,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int SIG_ATOMIC_MIN = (int) -2147483648L;
-
     /**
      * {@snippet lang = c:
      * #define SIG_ATOMIC_MIN -2147483648
@@ -1740,7 +2036,6 @@ public class SkVulkanBridge extends SkVulkanBridge$shared {
     }
 
     private static final int SIG_ATOMIC_MAX = (int) 2147483647L;
-
     /**
      * {@snippet lang = c:
      * #define SIG_ATOMIC_MAX 2147483647

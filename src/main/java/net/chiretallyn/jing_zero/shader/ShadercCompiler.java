@@ -406,12 +406,14 @@ public final class ShadercCompiler {
         if (base.contains("/shaders/vulkan/compiled/")) {
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/main/"));
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/fluid/"));
+            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/meshlet/"));
         } else if (base.startsWith("shaders/vulkan/compiled/")) {
             String tail = base.substring("shaders/vulkan/compiled/".length());
             baseCandidates.add("shaders/vulkan/main/" + tail);
             baseCandidates.add("shaders/vulkan/fluid/" + tail);
+            baseCandidates.add("shaders/vulkan/meshlet/" + tail);
         }
-        String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".comp", ".vert", ".frag", ".glsl"};
+        String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".task", ".mesh", ".comp", ".vert", ".frag", ".glsl"};
         for (String baseCand : baseCandidates) {
             for (String ext : exts) {
                 String candidate = baseCand + ext;
@@ -435,6 +437,8 @@ public final class ShadercCompiler {
         if (p.endsWith(".rmiss")) return Shaderc.shaderc_miss_shader();
         if (p.endsWith(".rchit")) return Shaderc.shaderc_closesthit_shader();
         if (p.endsWith(".rahit")) return Shaderc.shaderc_anyhit_shader();
+        if (p.endsWith(".task")) return Shaderc.shaderc_task_shader();
+        if (p.endsWith(".mesh")) return Shaderc.shaderc_mesh_shader();
         if (p.endsWith(".comp")) return Shaderc.shaderc_compute_shader();
         if (p.endsWith(".vert") || p.contains("vert")) return Shaderc.shaderc_vertex_shader();
         if (p.endsWith(".frag") || p.contains("frag")) return Shaderc.shaderc_fragment_shader();

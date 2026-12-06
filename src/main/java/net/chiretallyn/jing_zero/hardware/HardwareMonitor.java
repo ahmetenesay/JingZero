@@ -74,7 +74,15 @@ public class HardwareMonitor {
     // Live Dynamic Metrics
     public static volatile float cpuUsagePercent = 0f;
     public static volatile float cpuFreqMhz = 3200f;
-    public static volatile float cpuTemp = 40f;
+    public static volatile float cpuTemp = 0f;
+    public static volatile String cpuTempSource = "Acquiring";
+    public static volatile String cpuArchTopologyStr = "--";
+    public static volatile String cpuSramL1DetailStr = "--";
+    public static volatile String cpuSramL2DetailStr = "--";
+    public static volatile String cpuSramL3DetailStr = "--";
+    public static volatile String cpuSimdTierStr = "--";
+    public static volatile String cpuIsaListStr = "--";
+    private static volatile boolean archSpecsSynced = false;
     public static volatile int cpuThreads = Runtime.getRuntime().availableProcessors();
     public static volatile float gameCpuOverhead = 0f;
     public static volatile float gameGpuOverhead = 0f;
@@ -580,6 +588,7 @@ public class HardwareMonitor {
                 }
             }
             p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS);
+            syncCpuArchitectureTelemetry();
         } catch (Throwable ignored) {
         }
     }
@@ -713,6 +722,138 @@ public class HardwareMonitor {
         monitorThread.setPriority(Thread.MIN_PRIORITY);
         monitorThread.setDaemon(true);
         monitorThread.start();
+        startThermalSensorDaemon();
+    }
+
+    private static void startThermalSensorDaemon() {
+        Thread thermalThread = new Thread(() -> {
+            if (IS_WINDOWS) {
+                runWindowsThermalLoop();
+            } else if (IS_LINUX) {
+                runLinuxThermalLoop();
+            }
+        }, "JingZero-ThermalSensor");
+        thermalThread.setPriority(Thread.MIN_PRIORITY);
+        thermalThread.setDaemon(true);
+        thermalThread.start();
+    }
+
+    private static void runWindowsThermalLoop() {
+        long pid = 0L;
+        try {
+            pid = ProcessHandle.current().pid();
+        } catch (Throwable ignored) {
+        }
+        String psScript =
+                "$ErrorActionPreference='SilentlyContinue'; " +
+                        "$parentPid=" + pid + "; " +
+                        "while ($true) { " +
+                        "  if ($parentPid -gt 0 -and -not (Get-Process -Id $parentPid)) { break }; " +
+                        "  $t = $null; $src = ''; " +
+                        "  $lhm = Get-CimInstance -Namespace root\\LibreHardwareMonitor -ClassName Sensor -Filter \"SensorType='Temperature'\" | " +
+                        "    Where-Object { $_.Name -match 'Package|Core Max|Tctl|Tdie|CPU' -and $_.Value -gt 5 -and $_.Value -lt 130 } | Sort-Object Value -Descending | Select-Object -First 1; " +
+                        "  if ($lhm) { $t = [double]$lhm.Value; $src = 'LHM' }; " +
+                        "  if ($null -eq $t) { " +
+                        "    $ohm = Get-CimInstance -Namespace root\\OpenHardwareMonitor -ClassName Sensor -Filter \"SensorType='Temperature'\" | " +
+                        "      Where-Object { $_.Name -match 'Package|CPU' -and $_.Value -gt 5 -and $_.Value -lt 130 } | Sort-Object Value -Descending | Select-Object -First 1; " +
+                        "    if ($ohm) { $t = [double]$ohm.Value; $src = 'OHM' }; " +
+                        "  }; " +
+                        "  if ($null -eq $t) { " +
+                        "    $acpi = Get-CimInstance -Namespace root\\WMI -ClassName MSAcpi_ThermalZoneTemperature | Select-Object -ExpandProperty CurrentTemperature | Sort-Object -Descending | Select-Object -First 1; " +
+                        "    if ($acpi -gt 2000) { $t = ($acpi - 2731.5) / 10.0; $src = 'ACPI WMI' }; " +
+                        "  }; " +
+                        "  if ($null -eq $t) { " +
+                        "    $tz = Get-CimInstance -Namespace root\\CIMV2 -ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation | Select-Object -First 1; " +
+                        "    if ($tz -and $tz.HighPrecisionTemperature -gt 2000) { $t = ($tz.HighPrecisionTemperature - 2731.5) / 10.0; $src = ($tz.Name -replace '^\\\\_TZ\\.','') }; " +
+                        "    elseif ($tz -and $tz.Temperature -gt 200) { $t = $tz.Temperature - 273.15; $src = ($tz.Name -replace '^\\\\_TZ\\.','') }; " +
+                        "  }; " +
+                        "  if ($null -ne $t) { [Console]::WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, 'CPUTEMP={0:F1}|{1}', $t, $src)); [Console]::Out.Flush() }; " +
+                        "  Start-Sleep -Milliseconds 2000; " +
+                        "}";
+        while (running) {
+            Process p = null;
+            try {
+                p = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
+                        .redirectErrorStream(true)
+                        .start();
+                final Process procRef = p;
+                Runtime.getRuntime().addShutdownHook(new Thread(procRef::destroyForcibly, "JingZero-ThermalShutdown"));
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                    String line;
+                    while (running && (line = r.readLine()) != null) {
+                        if (line.startsWith("CPUTEMP=")) {
+                            String[] parts = line.substring(8).split("\\|", 2);
+                            float val = Float.parseFloat(parts[0].trim());
+                            if (val > 5.0f && val < 130.0f) {
+                                cpuTemp = val;
+                                cpuTempSource = (parts.length > 1 && !parts[1].isBlank()) ? parts[1].trim() : "ACPI";
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (p != null) {
+                    try {
+                        p.destroyForcibly();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            try {
+                Thread.sleep(4000);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
+    }
+
+    private static void runLinuxThermalLoop() {
+        while (running) {
+            try {
+                float bestC = -1f;
+                String bestSrc = "sysfs";
+                Path hwmonRoot = Path.of("/sys/class/hwmon");
+                if (Files.isDirectory(hwmonRoot)) {
+                    try (var stream = Files.list(hwmonRoot)) {
+                        for (Path hDir : stream.toList()) {
+                            Path nameFile = hDir.resolve("name");
+                            String devName = Files.exists(nameFile) ? Files.readString(nameFile).trim().toLowerCase(Locale.ROOT) : "";
+                            if (devName.contains("coretemp") || devName.contains("k10temp") || devName.contains("zenpower") || devName.contains("acpitz")) {
+                                Path t1 = hDir.resolve("temp1_input");
+                                if (Files.exists(t1)) {
+                                    float c = Float.parseFloat(Files.readString(t1).trim()) / 1000.0f;
+                                    if (c > bestC && c < 130.0f) {
+                                        bestC = c;
+                                        bestSrc = devName;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (bestC <= 0f) {
+                    Path tz0 = Path.of("/sys/class/thermal/thermal_zone0/temp");
+                    if (Files.exists(tz0)) {
+                        float c = Float.parseFloat(Files.readString(tz0).trim()) / 1000.0f;
+                        if (c > 0f && c < 130.0f) {
+                            bestC = c;
+                            bestSrc = "TZ0";
+                        }
+                    }
+                }
+                if (bestC > 0f) {
+                    cpuTemp = bestC;
+                    cpuTempSource = bestSrc;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                break;
+            }
+        }
     }
 
     private static void pollLoop() {
@@ -922,12 +1063,43 @@ public class HardwareMonitor {
         if (cpuFreqMhz <= 0f) {
             cpuFreqMhz = cpuBaseFreqGhz * 1000.0f;
         }
-        if (cpuTemp <= 0f) {
-            cpuTemp = 40.0f;
+        if (!archSpecsSynced) {
+            syncCpuArchitectureTelemetry();
         }
         try {
             cpuThreads = ManagementFactory.getThreadMXBean().getThreadCount();
         } catch (Throwable ignored) {}
+    }
+
+    private static void syncCpuArchitectureTelemetry() {
+        try {
+            long l1 = net.chiretallyn.jing_zero.threading.CpuArchitecture.getTotalL1CacheBytes();
+            long l2 = net.chiretallyn.jing_zero.threading.CpuArchitecture.getTotalL2CacheBytes();
+            long l3 = net.chiretallyn.jing_zero.threading.CpuArchitecture.getTotalL3CacheBytes();
+            if (l1 > 0L) {
+                cpuL1CacheStr = l1 >= (1024L * 1024L)
+                        ? String.format("%.1f MB", l1 / (1024f * 1024f))
+                        : ((l1 / 1024L) + " KB");
+            }
+            if (l2 > 0L) {
+                cpuL2CacheStr = l2 >= (1024L * 1024L)
+                        ? String.format("%.1f MB", l2 / (1024f * 1024f))
+                        : ((l2 / 1024L) + " KB");
+            }
+            if (l3 > 0L) {
+                cpuL3CacheStr = l3 >= (1024L * 1024L)
+                        ? String.format("%.1f MB", l3 / (1024f * 1024f))
+                        : ((l3 / 1024L) + " KB");
+            }
+            cpuArchTopologyStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getCoreTopologySummary();
+            cpuSramL1DetailStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getSramL1Detail();
+            cpuSramL2DetailStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getSramL2Detail();
+            cpuSramL3DetailStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getSramL3Detail();
+            cpuSimdTierStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getSimdTier().displayName();
+            cpuIsaListStr = net.chiretallyn.jing_zero.threading.CpuArchitecture.getIsaListFormatted();
+            archSpecsSynced = true;
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void pollRam(com.sun.management.OperatingSystemMXBean osBean) {

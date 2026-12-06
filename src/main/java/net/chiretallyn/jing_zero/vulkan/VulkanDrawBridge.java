@@ -782,6 +782,20 @@ public final class VulkanDrawBridge {
         currentIndexOffset += indexCount;
     }
 
+    public synchronized void submitTerrainMeshlets(
+            MemorySegment srcVertices,
+            int vertexCount,
+            MemorySegment srcIndices,
+            int indexCount,
+            Matrix4f mvp) {
+        if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || mvp == null) {
+            return;
+        }
+        float[] mat = new float[16];
+        mvp.get(mat);
+        VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mat);
+    }
+
     /**
      * Flushes all recorded draw batches inside a native VkRenderPass and transitions swapchain image to PRESENT.
      */
@@ -818,12 +832,16 @@ public final class VulkanDrawBridge {
             VkExtent2D.width(VkRect2D.extent(crRect), width);
             VkExtent2D.height(VkRect2D.extent(crRect), height);
 
-            // 3. Render Coalesced Batches
+            // 3. Render Coalesced Batches + Terrain Meshlets
             boolean rtActive = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().didRtProduceFrame();
             boolean skiaActive = this.skiaOverlayActive;
+            boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
             int emittedDrawCalls = 0;
 
-            if (batchCount > 0 || rtActive || skiaActive) {
+            if (batchCount > 0 || rtActive || skiaActive || meshletActive) {
+                if (meshletActive) {
+                    emittedDrawCalls += pipe.flushQueuedMeshlets(cmd);
+                }
                 long currentPipelineAddr = 0L;
                 long pipeLayoutAddr = pipe.getPipelineLayout().address();
 
