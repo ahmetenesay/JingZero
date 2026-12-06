@@ -127,6 +127,24 @@ public abstract class WindowMixin {
 
     /**
      * @author JingZero
+     * @reason Route boot error callback directly via Panama GLFW
+     */
+    @Overwrite(aliases = {"m_85374_"})
+    private void setBootErrorCallback() {
+        PanamaGlfwBridge.glfwSetErrorCallback(WindowMixin::bootCrash);
+    }
+
+    /**
+     * @author JingZero
+     * @reason Route default error callback directly via Panama GLFW (never LWJGL Callback.get)
+     */
+    @Overwrite(aliases = {"m_85408_"})
+    public void setDefaultErrorCallback() {
+        PanamaGlfwBridge.glfwSetErrorCallback(this.defaultErrorCallback);
+    }
+
+    /**
+     * @author JingZero
      * @reason Report GLFW boot crash directly via Panama GLFW
      */
     @Overwrite(aliases = {"m_85412_"})
