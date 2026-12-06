@@ -316,35 +316,30 @@ public final class JZVideoConfig {
         boolean effectiveGi = giEnabled && (shaderCategory != 2);
         boolean gpuDenoiser = true; // Keep Vulkan SVGF 2.0 active until Intel OIDN phase is connected
 
-        // Performance profile & upscaling scaling discipline:
-        // qualityImprovementMode == 2 ("Keskin Performans") or upscalingMode >= 3 ("Performans"/"Ultra Performans")
-        boolean perfProfile = (qualityImprovementMode == 2) || (upscalingMode >= 3);
-        boolean ultraPerf = (upscalingMode == 4);
+        // Only apply aggressive perfProfile overrides when upscaling is actually enabled at Performans/Ultra Performans
+        // or the user explicitly picked presetMode == 1 (Performans). Never downscale when upscalingType == 5 (Kapali).
+        boolean perfProfile = (upscalingType != 5 && upscalingMode >= 3);
+        boolean ultraPerf = (upscalingType != 5 && upscalingMode == 4);
 
         float rtRenderScale = switch (upscalingType) {
-            case 5 -> { // Upscaling Off — still honor explicit Performans/Ultra Performans/Keskin Performans targets
-                if (upscalingMode == 4) yield 0.45f;
-                if (upscalingMode == 3) yield 0.55f;
-                if (upscalingMode == 2 && qualityImprovementMode == 2) yield 0.67f;
-                yield 1.0f;
-            }
+            case 5 -> 1.0f; // Upscaling Off: always full native 1.0x resolution
             default -> switch (upscalingMode) { // DLSS / XeSS / NIS / FSR / Yerel Algoritma
-                case 0 -> 0.77f; // Kalite
-                case 1 -> 0.67f; // Dengeli
-                case 2 -> (qualityImprovementMode == 2) ? 0.55f : 0.72f; // Otomatik
-                case 3 -> 0.50f; // Performans
-                default -> 0.38f; // Ultra Performans
+                case 0 -> 1.0f;  // Kalite: native crispness until temporal ML upscaler is active
+                case 1 -> 0.85f; // Dengeli
+                case 2 -> 0.85f; // Otomatik
+                case 3 -> 0.72f; // Performans
+                default -> 0.58f; // Ultra Performans
             };
         };
 
-        int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 1) : maxBounces);
-        int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 1) : samplesPerPixel);
-        int effectiveRgss = perfProfile ? 0 : rgssMode;
-        int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 1) : (perfProfile ? Math.min(denoiserPasses, 2) : denoiserPasses);
-        int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 2) : (perfProfile ? Math.min(maxTransBounces, 3) : maxTransBounces);
-        boolean effectiveRtSkyIbl = !perfProfile && rtSkyIbl;
-        boolean effectiveAntitheticGi = !perfProfile && antitheticGi;
-        int effectivePomQuality = ultraPerf ? 0 : (perfProfile ? Math.min(pomQuality, 1) : pomQuality);
+        int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 2) : maxBounces);
+        int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 2) : samplesPerPixel);
+        int effectiveRgss = ultraPerf ? 0 : rgssMode;
+        int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 2) : denoiserPasses;
+        int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 3) : maxTransBounces;
+        boolean effectiveRtSkyIbl = !ultraPerf && rtSkyIbl;
+        boolean effectiveAntitheticGi = !ultraPerf && antitheticGi;
+        int effectivePomQuality = ultraPerf ? 1 : pomQuality;
 
         ShaderSystem ss = ShaderSystem.getInstance();
         ss.applyRenderScale(rtRenderScale);

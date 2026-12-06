@@ -64,7 +64,6 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
     float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
     vec3  demodCenterAlb = centerIsEmissive ? vec3(1.0) : mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
-    float warpMaxLum = subgroupMax((centerIsSky || centerIsEmissive) ? 0.0 : luminance(center / demodCenterAlb));
 
     // Temporally stabilize volumetric sun/moon god-rays seen against the sky while keeping sun/moon/stars crisp
     if (centerIsSky) {
@@ -185,7 +184,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         float nStd  = sqrt(nVar);
         if (lumCenter > 1e-4) {
             float statCap = (nMean + 2.2 * nStd + 0.35) * glossFireflyScale;
-            float neighborCap = min(max(nMaxLum, warpMaxLum * 0.65) * 1.45 + 0.30, max(1.35, nMean * 2.4 + 0.55)) * glossFireflyScale;
+            float neighborCap = min(nMaxLum * 1.45 + 0.30, max(1.35, nMean * 2.4 + 0.55)) * glossFireflyScale;
             float fireflyCap = max(statCap, neighborCap);
             if (lumCenter > fireflyCap) {
                 centerIrr *= (fireflyCap / lumCenter);
