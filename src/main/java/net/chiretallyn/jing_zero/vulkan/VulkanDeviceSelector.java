@@ -114,10 +114,18 @@ public final class VulkanDeviceSelector {
                 boolean hasSwapchain = checkDeviceExtensionSupport(device, arena);
                 long rebarHeapBytes = probeRebarHeapBytes(device, arena);
 
-                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" (Vulkan {}.{}) | Discrete: {} | GraphicsQ: {} | PresentQ: {} | ComputeQ: {} (Dedicated={}) | TransferQ: {} (Dedicated={}) | ReBAR: {} MB | Swapchain: {}",
+                boolean meetsVulkan14 = isVulkan14OrHigher(apiMajor, apiMinor);
+
+                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" (Vulkan {}.{}) | Discrete: {} | GraphicsQ: {} | PresentQ: {} | ComputeQ: {} (Dedicated={}) | TransferQ: {} (Dedicated={}) | ReBAR: {} MB | Swapchain: {} | MinVk1.4: {}",
                         i, name, apiMajor, apiMinor, isDiscrete, graphicsFamily, presentFamily,
                         computeFamily, dedicatedCompute, transferFamily, dedicatedTransfer,
-                        rebarHeapBytes / (1024L * 1024L), hasSwapchain);
+                        rebarHeapBytes / (1024L * 1024L), hasSwapchain, meetsVulkan14);
+
+                if (!meetsVulkan14) {
+                    LOGGER.warn("[VulkanDeviceSelector] Rejecting GPU [{}] \"{}\": Vulkan {}.{} is below JingZero's minimum required Vulkan 1.4.",
+                            i, name, apiMajor, apiMinor);
+                    continue;
+                }
 
                 if (graphicsFamily != -1 && presentFamily != -1 && hasSwapchain) {
                     candidates.add(new PhysicalDeviceInfo(
@@ -130,7 +138,7 @@ public final class VulkanDeviceSelector {
             }
 
             if (candidates.isEmpty()) {
-                throw new IllegalStateException("[VulkanDeviceSelector] No GPU meets the requirements (Graphics + Present + Swapchain)!");
+                throw new IllegalStateException("[VulkanDeviceSelector] No GPU meets the minimum JingZero requirements (Vulkan >= 1.4 + Graphics + Present + Swapchain)!");
             }
 
             // Prefer discrete GPUs over integrated, then unified queue family over split, then dedicated transfer
@@ -154,6 +162,10 @@ public final class VulkanDeviceSelector {
 
     private VulkanDeviceSelector() {}
 
+    public static boolean isVulkan14OrHigher(int apiMajor, int apiMinor) {
+        return apiMajor > 1 || (apiMajor == 1 && apiMinor >= 4);
+    }
+
     public record PhysicalDeviceInfo(
             MemorySegment device,
             String name,
@@ -175,7 +187,7 @@ public final class VulkanDeviceSelector {
                                   boolean isDiscrete, boolean supportsAnisotropy) {
             this(device, name, type, graphicsQueueFamily, presentQueueFamily,
                     graphicsQueueFamily, false, graphicsQueueFamily, false,
-                    0L, 1, 2, isDiscrete, supportsAnisotropy);
+                    0L, 1, 4, isDiscrete, supportsAnisotropy);
         }
 
         public PhysicalDeviceInfo(MemorySegment device, String name, int type,

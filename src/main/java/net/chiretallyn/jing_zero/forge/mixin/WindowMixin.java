@@ -1,11 +1,12 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.platform.Window;
+import net.chiretallyn.glfw.GLFW;
+import net.chiretallyn.glfw.GlfwLoader;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Shadow;
@@ -37,8 +38,10 @@ public abstract class WindowMixin {
             LOGGER.info("[WindowMixin] Minecraft Window created (GLFW: 0x{}, Viewport: {}x{}). Linking Vulkan Bare-Metal Context...",
                     Long.toHexString(handle), w, h);
 
-            GLFW.glfwShowWindow(handle);
-            GLFW.glfwFocusWindow(handle);
+            GlfwLoader.ensureLoaded();
+            java.lang.foreign.MemorySegment winSeg = java.lang.foreign.MemorySegment.ofAddress(handle);
+            GLFW.glfwShowWindow(winSeg);
+            GLFW.glfwFocusWindow(winSeg);
 
             VulkanContext.getInstance().init(handle, w, h);
         } catch (Throwable t) {

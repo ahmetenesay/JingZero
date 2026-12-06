@@ -81,18 +81,21 @@ public class SkiaSurface implements AutoCloseable {
         }
         try {
             SkiaLoader.load();
-            int colorType = SkiaVulkanContext.mapVkFormatToSkColorType(vkColorFormat);
-            MemorySegment info = SkImageInfo_Make_local(width, height, colorType, 3 /* kPremul_SkAlphaType */);
-            MemorySegment surf = Skia.SkSurfaces_RenderTarget(
+            MemorySegment info = SkImageInfo_h.SkImageInfo_MakeN32Premul(width, height);
+            MemorySegment surf = net.chiretallyn.skia.gpu.ganesh.SkSurfaceGanesh_h.SkSurfaces_RenderTarget_2(
                     SkiaVulkanContext.getGrDirectContext(),
                     1 /* skgpu::Budgeted::kYes */,
                     info,
                     1 /* sampleCount */,
-                    0 /* kTopLeft_GrSurfaceOrigin */,
-                    MemorySegment.NULL,
-                    false,
-                    false
+                    MemorySegment.NULL
             );
+            if (surf == null || surf.equals(MemorySegment.NULL)) {
+                surf = net.chiretallyn.skia.gpu.ganesh.SkSurfaceGanesh_h.SkSurfaces_RenderTarget_3(
+                        SkiaVulkanContext.getGrDirectContext(),
+                        1 /* skgpu::Budgeted::kYes */,
+                        info
+                );
+            }
             if (surf == null || surf.equals(MemorySegment.NULL)) {
                 return null;
             }

@@ -259,24 +259,26 @@ public final class VulkanContext {
             VkApplicationInfo.applicationVersion(appInfo, 1);
             VkApplicationInfo.pEngineName(appInfo, arena.allocateFrom("JingZero Panama Bare-Metal"));
             VkApplicationInfo.engineVersion(appInfo, 1);
-            
-            // Adaptively negotiate Vulkan 1.2 - 1.4 based on host loader and driver capabilities
+
+            // Enforce Vulkan 1.4 runtime target (only allow 1.3 system loader if GPU itself passes Vulkan >= 1.4 check)
             int targetApiVersion = Vulkan.VK_API_VERSION_1_4();
-            try {
-                MemorySegment pApi = arena.allocate(Vulkan.C_INT);
-                int verRes = Vulkan.vkEnumerateInstanceVersion(pApi);
-                if (verRes == Vulkan.VK_SUCCESS()) {
-                    int driverVersion = pApi.get(ValueLayout.JAVA_INT, 0);
-                    if (driverVersion < targetApiVersion) {
-                        targetApiVersion = driverVersion;
-                    }
-                    int maj = (targetApiVersion >> 22) & 0x7F;
-                    int min = (targetApiVersion >> 12) & 0x3FF;
-                    LOGGER.info("[VulkanContext] Negotiated Instance API Version: {}.{}", maj, min);
-                }
-            } catch (Throwable t) {
-                targetApiVersion = Vulkan.VK_API_VERSION_1_1();
-                LOGGER.info("[VulkanContext] Legacy loader detected, falling back to Vulkan 1.1");
+            MemorySegment pApi = arena.allocate(Vulkan.C_INT);
+            int verRes = Vulkan.vkEnumerateInstanceVersion(pApi);
+            if (verRes != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanContext] vkEnumerateInstanceVersion failed (" + verRes + "); minimum Vulkan 1.4 GPU is required.");
+            }
+            int loaderVersion = pApi.get(ValueLayout.JAVA_INT, 0);
+            int lMaj = (loaderVersion >> 22) & 0x7F;
+            int lMin = (loaderVersion >> 12) & 0x3FF;
+            if (loaderVersion < Vulkan.VK_API_VERSION_1_3()) {
+                throw new IllegalStateException("[VulkanContext] Host Vulkan loader is " + lMaj + "." + lMin + "; JingZero requires a Vulkan 1.4 capable driver.");
+            }
+            if (loaderVersion < targetApiVersion) {
+                targetApiVersion = loaderVersion;
+                LOGGER.info("[VulkanContext] Host Vulkan loader reports {}.{}: requesting Instance {}.{} and enforcing PhysicalDevice >= Vulkan 1.4.",
+                        lMaj, lMin, lMaj, lMin);
+            } else {
+                LOGGER.info("[VulkanContext] Instance API Version: {}.{} (Vulkan 1.4 Core)", lMaj, lMin);
             }
             VkApplicationInfo.apiVersion(appInfo, targetApiVersion);
 
@@ -456,28 +458,24 @@ public final class VulkanContext {
                 VkPhysicalDeviceFeatures.samplerAnisotropy(deviceFeatures, Vulkan.VK_TRUE());
             }
 
-            boolean supportsVk12 = VulkanCapabilityLadder.supportsVulkan12Core(
-                    physicalDeviceInfo.apiMajor(), physicalDeviceInfo.apiMinor());
-            boolean supportsVk13 = physicalDeviceInfo.apiMajor() > 1
-                    || (physicalDeviceInfo.apiMajor() == 1 && physicalDeviceInfo.apiMinor() >= 3);
-            boolean hasDynRendExt = !supportsVk13 && supportedExts.contains("VK_KHR_dynamic_rendering");
+            if (!VulkanDeviceSelector.isVulkan14OrHigher(physicalDeviceInfo.apiMajor(), physicalDeviceInfo.apiMinor())) {
+                throw new IllegalStateException("[VulkanContext] Selected GPU '" + physicalDeviceInfo.name()
+                        + "' is Vulkan " + physicalDeviceInfo.apiMajor() + "." + physicalDeviceInfo.apiMinor()
+                        + "; JingZero strictly requires minimum Vulkan 1.4.");
+            }
+            boolean supportsVk12 = true;
+            boolean supportsVk13 = true;
+            boolean hasDynRendExt = false;
             boolean hasSerExt = hasRT && supportedExts.contains("VK_NV_ray_tracing_invocation_reorder");
             boolean hasOmmExt = hasRT && supportedExts.contains("VK_EXT_opacity_micromap");
             boolean hasMeshExt = supportedExts.contains("VK_EXT_mesh_shader");
 
-            if (hasDynRendExt) extNames.add(arena.allocateFrom("VK_KHR_dynamic_rendering"));
             if (hasSerExt) extNames.add(Vulkan.VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME());
             if (hasOmmExt) {
                 extNames.add(Vulkan.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME());
-                if (!supportsVk13 && supportedExts.contains("VK_KHR_synchronization2")) {
-                    extNames.add(arena.allocateFrom("VK_KHR_synchronization2"));
-                }
             }
             if (hasMeshExt) {
                 extNames.add(Vulkan.VK_EXT_MESH_SHADER_EXTENSION_NAME());
-                if (!supportsVk12 && supportedExts.contains("VK_KHR_spirv_1_4")) {
-                    extNames.add(arena.allocateFrom("VK_KHR_spirv_1_4"));
-                }
             }
 
             pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
@@ -567,13 +565,15 @@ public final class VulkanContext {
                     queryTail = vk12Query;
                 }
 
-                MemorySegment vk13Query = MemorySegment.NULL;
-                if (supportsVk13) {
-                    vk13Query = VkPhysicalDeviceVulkan13Features.allocate(arena);
-                    VkPhysicalDeviceVulkan13Features.sType(vk13Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
-                    VkPhysicalDeviceVulkan13Features.pNext(vk13Query, queryTail);
-                    queryTail = vk13Query;
-                }
+                MemorySegment vk13Query = VkPhysicalDeviceVulkan13Features.allocate(arena);
+                VkPhysicalDeviceVulkan13Features.sType(vk13Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
+                VkPhysicalDeviceVulkan13Features.pNext(vk13Query, queryTail);
+                queryTail = vk13Query;
+
+                MemorySegment vk14Query = VkPhysicalDeviceVulkan14Features.allocate(arena);
+                VkPhysicalDeviceVulkan14Features.sType(vk14Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES());
+                VkPhysicalDeviceVulkan14Features.pNext(vk14Query, queryTail);
+                queryTail = vk14Query;
 
                 MemorySegment features2Query = VkPhysicalDeviceFeatures2.allocate(arena);
                 VkPhysicalDeviceFeatures2.sType(features2Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR());
@@ -651,31 +651,37 @@ public final class VulkanContext {
                     enableTail = vk12Features;
                 }
 
-                if (supportsVk13) {
-                    MemorySegment vk13Features = VkPhysicalDeviceVulkan13Features.allocate(arena);
-                    VkPhysicalDeviceVulkan13Features.sType(vk13Features, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
-                    VkPhysicalDeviceVulkan13Features.pNext(vk13Features, enableTail);
-                    if (VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Query) != 0) {
-                        VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Features, Vulkan.VK_TRUE());
-                    }
-                    if (VkPhysicalDeviceVulkan13Features.synchronization2(vk13Query) != 0) {
-                        VkPhysicalDeviceVulkan13Features.synchronization2(vk13Features, Vulkan.VK_TRUE());
-                    }
-                    if (VkPhysicalDeviceVulkan13Features.dynamicRendering(vk13Query) != 0) {
-                        VkPhysicalDeviceVulkan13Features.dynamicRendering(vk13Features, Vulkan.VK_TRUE());
-                        this.dynamicRenderingEnabled = true;
-                    }
-                    enableTail = vk13Features;
-                } else if (hasDynRendExt && dynRendQuery != null
-                        && VkPhysicalDeviceDynamicRenderingFeatures.dynamicRendering(dynRendQuery) != 0) {
-                    MemorySegment drFeatures = VkPhysicalDeviceDynamicRenderingFeatures.allocate(arena);
-                    VkPhysicalDeviceDynamicRenderingFeatures.sType(drFeatures,
-                            Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES());
-                    VkPhysicalDeviceDynamicRenderingFeatures.pNext(drFeatures, enableTail);
-                    VkPhysicalDeviceDynamicRenderingFeatures.dynamicRendering(drFeatures, Vulkan.VK_TRUE());
-                    this.dynamicRenderingEnabled = true;
-                    enableTail = drFeatures;
+                MemorySegment vk13Features = VkPhysicalDeviceVulkan13Features.allocate(arena);
+                VkPhysicalDeviceVulkan13Features.sType(vk13Features, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES());
+                VkPhysicalDeviceVulkan13Features.pNext(vk13Features, enableTail);
+                if (VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Query) != 0) {
+                    VkPhysicalDeviceVulkan13Features.shaderDemoteToHelperInvocation(vk13Features, Vulkan.VK_TRUE());
                 }
+                if (VkPhysicalDeviceVulkan13Features.synchronization2(vk13Query) != 0) {
+                    VkPhysicalDeviceVulkan13Features.synchronization2(vk13Features, Vulkan.VK_TRUE());
+                }
+                if (VkPhysicalDeviceVulkan13Features.dynamicRendering(vk13Query) != 0) {
+                    VkPhysicalDeviceVulkan13Features.dynamicRendering(vk13Features, Vulkan.VK_TRUE());
+                    this.dynamicRenderingEnabled = true;
+                }
+                enableTail = vk13Features;
+
+                MemorySegment vk14Features = VkPhysicalDeviceVulkan14Features.allocate(arena);
+                VkPhysicalDeviceVulkan14Features.sType(vk14Features, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES());
+                VkPhysicalDeviceVulkan14Features.pNext(vk14Features, enableTail);
+                if (VkPhysicalDeviceVulkan14Features.dynamicRenderingLocalRead(vk14Query) != 0) {
+                    VkPhysicalDeviceVulkan14Features.dynamicRenderingLocalRead(vk14Features, Vulkan.VK_TRUE());
+                }
+                if (VkPhysicalDeviceVulkan14Features.maintenance5(vk14Query) != 0) {
+                    VkPhysicalDeviceVulkan14Features.maintenance5(vk14Features, Vulkan.VK_TRUE());
+                }
+                if (VkPhysicalDeviceVulkan14Features.maintenance6(vk14Query) != 0) {
+                    VkPhysicalDeviceVulkan14Features.maintenance6(vk14Features, Vulkan.VK_TRUE());
+                }
+                if (VkPhysicalDeviceVulkan14Features.indexTypeUint8(vk14Query) != 0) {
+                    VkPhysicalDeviceVulkan14Features.indexTypeUint8(vk14Features, Vulkan.VK_TRUE());
+                }
+                enableTail = vk14Features;
                 if (hasSerExt && serQuery != null
                         && VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.rayTracingInvocationReorder(serQuery) != 0) {
                     MemorySegment serFeatures = VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.allocate(arena);
@@ -1331,17 +1337,29 @@ public final class VulkanContext {
                 prevSubmitWallNs = submitNowNs;
 
                 // Direct Ganesh GPU Skia swapchain composite when GPU-backed Skia overlay is pending
+                boolean leftColorAtt = VulkanDrawBridge.getInstance().consumeLeftSwapchainInColorAttachment();
                 net.chiretallyn.skia.SkiaSurface skiaOverlay = net.chiretallyn.skia.SkiaVulkanContext.consumePendingSwapchainOverlay();
                 if (skiaOverlay != null && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(imageIndex)) {
                     MemorySegment pInFlight = arena.allocateFrom(ValueLayout.JAVA_LONG, inFlightFences[currentFrame].address());
                     Vulkan.vkWaitForFences(device, 1, pInFlight, Vulkan.VK_TRUE(), -1L);
+                    MemorySegment swapImg = swapchain.getImage(imageIndex);
+                    if (!leftColorAtt) {
+                        transitionSwapchainImage(swapImg, 1000001002 /* PRESENT_SRC_KHR */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                                0, 0x00000100 | 0x00000080 /* WRITE | READ */,
+                                Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                                Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT());
+                    }
                     boolean drewSkia;
                     synchronized (QUEUE_LOCK) {
                         drewSkia = net.chiretallyn.skia.SkiaVulkanContext.compositeSwapchainFrame(imageIndex, skiaOverlay);
                     }
-                    if (drewSkia) {
-                        transitionSwapchainImageToPresent(swapchain.getImage(imageIndex));
+                    if (drewSkia || leftColorAtt) {
+                        transitionSwapchainImageToPresent(swapImg);
                     }
+                } else if (leftColorAtt) {
+                    MemorySegment pInFlight = arena.allocateFrom(ValueLayout.JAVA_LONG, inFlightFences[currentFrame].address());
+                    Vulkan.vkWaitForFences(device, 1, pInFlight, Vulkan.VK_TRUE(), -1L);
+                    transitionSwapchainImageToPresent(swapchain.getImage(imageIndex));
                 }
             }
 
@@ -1866,16 +1884,28 @@ public final class VulkanContext {
         return swapchain != null ? swapchain.getImageFormat() : 44 /* VK_FORMAT_B8G8R8A8_UNORM */;
     }
 
+    public MemorySegment getSwapchainImage(int imageIndex) {
+        return (swapchain != null) ? swapchain.getImage(imageIndex) : MemorySegment.NULL;
+    }
+
     private void transitionSwapchainImageToPresent(MemorySegment vkImage) {
+        transitionSwapchainImage(vkImage, 2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
+                0x00000100 /* COLOR_ATTACHMENT_WRITE */, 0,
+                Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT());
+    }
+
+    private void transitionSwapchainImage(MemorySegment vkImage, int oldLayout, int newLayout,
+                                          int srcAccess, int dstAccess, int srcStage, int dstStage) {
         if (vkImage == null || vkImage.equals(MemorySegment.NULL)) return;
         submitOneShotCommand((cmd, arena) -> {
             MemorySegment barrier = VkImageMemoryBarrier.allocate(arena);
             VkImageMemoryBarrier.sType(barrier, Vulkan.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER());
             VkImageMemoryBarrier.pNext(barrier, MemorySegment.NULL);
-            VkImageMemoryBarrier.oldLayout(barrier, 2 /* VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL */);
-            VkImageMemoryBarrier.newLayout(barrier, 1000001002 /* VK_IMAGE_LAYOUT_PRESENT_SRC_KHR */);
-            VkImageMemoryBarrier.srcAccessMask(barrier, 0x00000100 /* VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT */);
-            VkImageMemoryBarrier.dstAccessMask(barrier, 0);
+            VkImageMemoryBarrier.oldLayout(barrier, oldLayout);
+            VkImageMemoryBarrier.newLayout(barrier, newLayout);
+            VkImageMemoryBarrier.srcAccessMask(barrier, srcAccess);
+            VkImageMemoryBarrier.dstAccessMask(barrier, dstAccess);
             VkImageMemoryBarrier.srcQueueFamilyIndex(barrier, -1 /* VK_QUEUE_FAMILY_IGNORED */);
             VkImageMemoryBarrier.dstQueueFamilyIndex(barrier, -1 /* VK_QUEUE_FAMILY_IGNORED */);
             VkImageMemoryBarrier.image(barrier, vkImage);
@@ -1889,8 +1919,8 @@ public final class VulkanContext {
 
             VulkanFastCmd.cmdPipelineBarrier(
                     cmd.address(),
-                    Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
-                    Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
+                    srcStage,
+                    dstStage,
                     0, 0, 0L, 0, 0L, 1, barrier.address()
             );
         });

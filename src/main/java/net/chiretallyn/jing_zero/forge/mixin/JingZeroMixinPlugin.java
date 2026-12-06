@@ -54,6 +54,14 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void onLoad(String mixinPackage) {
+        try {
+            net.chiretallyn.glfw.GlfwLoader.ensureLoaded();
+            java.nio.file.Path loaded = net.chiretallyn.glfw.GlfwLoader.getLoadedPath();
+            if (loaded != null) {
+                System.setProperty("org.lwjgl.glfw.libname", loaded.toAbsolutePath().toString());
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override

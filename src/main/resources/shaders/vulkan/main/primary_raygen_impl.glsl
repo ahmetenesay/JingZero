@@ -371,7 +371,7 @@ void main() {
     uint spp = clamp(push.samplesPerPixel, 1u, 4u);
     uint rgssMode = getRgssMode();
     uint rgssCount = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
-    uint totalSamples = rgssCount * spp;
+    uint totalSamples = clamp(max(rgssCount, spp), 1u, 4u);
     uint dynSamples = totalSamples;
     vec3 sunDirNorm = normalize(camera.sunDirection.xyz);
     bool rtSpecReflOn = isRtSpecReflEnabled();

@@ -15,83 +15,15 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Adaptive Vulkan Capability Ladder & Downward-Scanning Fallback Engine.
+ * Vulkan 1.4 Capability Ladder & Hardware Tier Evaluator.
  * <p>
- * Evaluates hardware capabilities across Vulkan 1.1 to 1.4 for the entire
- * Minecraft player base, modeling strict hardware/extension dependency chains
- * (e.g. HWRT requiring Buffer Device Address & Acceleration Structures).
- * Gracefully cascades down from Tier 4 (Cutting-edge HWRT + Meshlets) to Tier 1
- * (Universal Legacy / Intel HD compatibility).
+ * Strictly requires Vulkan 1.4+ GPUs and models hardware/extension dependency chains
+ * (e.g. HWRT requiring Buffer Device Address &amp; Acceleration Structures), selecting between
+ * Tier 4 (Vulkan 1.4 + HWRT + Meshlets) and Tier 3 (Vulkan 1.4 Core Raster &amp; Compute).
  */
 public final class VulkanCapabilityLadder {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-Ladder");
-
-    public enum HardwareTier {
-        /**
-         * Tier 4: Ultra Modern Hardware Ray Tracing (RTX 20/30/40/50, RX 6000/7000/9000, Intel Arc).
-         * Vulkan 1.2–1.4 Core + HWRT (SBT/Inline) + Bindless + 64-bit BDA + Async Timeline DMA (+ optional Mesh Shaders / ReBAR).
-         */
-        TIER_4_ULTRA_MODERN(4, "Tier 4: Ultra Modern (Vulkan 1.2-1.4 + HWRT + Async DMA)"),
-
-        /**
-         * Tier 3: High-End Compute & Raster (GTX 10/16, RX 580/Vega/RDNA 1, Apple Silicon, Steam Deck).
-         * Vulkan 1.2–1.4 Core, Software Ray Marching (Hi-Z SSR, SSGI, GTAO, PCSS), Compute Culling, FSR/TAAU.
-         */
-        TIER_3_HIGH_END_RASTER(3, "Tier 3: High-End Raster & Compute (Vulkan 1.2-1.4 Core)"),
-
-        /**
-         * Tier 2: Standard Desktop & Modern Integrated (Intel Iris Xe, GTX 900, Radeon Vega APUs).
-         * Vulkan 1.2 Core, SSAO, Prefiltered IBL, PCF Shadow Maps, Traditional RenderPasses.
-         */
-        TIER_2_STANDARD_DESKTOP(2, "Tier 2: Standard Desktop / Modern Integrated (Vulkan 1.2)"),
-
-        /**
-         * Tier 1: Universal Baseline Compatibility (Intel HD 520/620, Mobile GPUs, Legacy PCs).
-         * Vulkan 1.1, Fast Forward Passes, FXAA/SMAA, Low-overhead Blinn-Phong/Lambert.
-         */
-        TIER_1_BASELINE_COMPATIBILITY(1, "Tier 1: Baseline Compatibility (Vulkan 1.1)");
-
-        private final int level;
-        private final String description;
-
-        HardwareTier(int level, String description) {
-            this.level = level;
-            this.description = description;
-        }
-
-        public int getLevel() {
-            return level;
-        }
-
-        public String getDescription() {
-            return description;
-        }
-    }
-
-    public record CapabilityReport(
-            int apiVersionMajor,
-            int apiVersionMinor,
-            int apiVersionPatch,
-            HardwareTier activeTier,
-            boolean hasBufferDeviceAddress,
-            boolean hasAccelerationStructure,
-            boolean hasRayTracingPipeline,
-            boolean hasRayQuery,
-            boolean hasMeshShader,
-            boolean hasDynamicRendering,
-            boolean hasDescriptorIndexing,
-            boolean hasSynchronization2,
-            boolean hasFloat16,
-            boolean hasTimelineSemaphore,
-            long rebarHeapBytes,
-            List<String> eliminationReasons,
-            List<String> activeShaderMacros
-    ) {}
-
-    private static CapabilityReport activeReport = null;
-
-    private VulkanCapabilityLadder() {}
 
     /**
      * Probes the physical device properties and extensions, enforces the dependency DAG,
@@ -99,21 +31,25 @@ public final class VulkanCapabilityLadder {
      */
     public static synchronized CapabilityReport evaluate(MemorySegment physicalDevice) {
         if (physicalDevice == null || physicalDevice.equals(MemorySegment.NULL)) {
-            LOGGER.warn("[VulkanCapabilityLadder] Null physical device provided, defaulting to Tier 1.");
-            return createFallbackReport(1, 1, 0, HardwareTier.TIER_1_BASELINE_COMPATIBILITY);
+            throw new IllegalStateException("[VulkanCapabilityLadder] Null physical device provided; minimum Vulkan 1.4 GPU is required.");
         }
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            // 1. Query API Version
+            // 1. Query API Version and enforce strict Vulkan 1.4 minimum
             MemorySegment props = VkPhysicalDeviceProperties.allocate(arena);
             Vulkan.vkGetPhysicalDeviceProperties(physicalDevice, props);
+            String gpuName = VkPhysicalDeviceProperties.deviceName(props).getString(0);
             int apiVersion = VkPhysicalDeviceProperties.apiVersion(props);
             int major = (apiVersion >> 22) & 0x7F;
             int minor = (apiVersion >> 12) & 0x3FF;
             int patch = apiVersion & 0xFFF;
 
             LOGGER.info("[VulkanCapabilityLadder] Probing GPU: {} (Driver Vulkan Version: {}.{}.{})",
-                    VkPhysicalDeviceProperties.deviceName(props).getString(0), major, minor, patch);
+                    gpuName, major, minor, patch);
+            if (!supportsVulkan14Core(major, minor)) {
+                throw new IllegalStateException("[VulkanCapabilityLadder] GPU '" + gpuName + "' reports Vulkan "
+                        + major + "." + minor + "." + patch + "; minimum Vulkan 1.4 is required by JingZero.");
+            }
 
             // 2. Query Available Device Extensions
             MemorySegment pCount = arena.allocate(Vulkan.C_INT);
@@ -132,33 +68,18 @@ public final class VulkanCapabilityLadder {
 
             List<String> eliminationReasons = new ArrayList<>();
 
-            // 3. Evaluate Atomic Capabilities (Considering Vulkan Core promotions)
-            boolean v13OrHigher = (major > 1) || (major == 1 && minor >= 3);
-            boolean v12OrHigher = (major > 1) || (major == 1 && minor >= 2);
-
-            // Buffer Device Address (Prerequisite for HWRT)
-            boolean rawBDA = v12OrHigher || supportedExts.contains("VK_KHR_buffer_device_address") || supportedExts.contains("VK_EXT_buffer_device_address");
-            // Acceleration Structure
+            // 3. Evaluate Atomic Capabilities (Vulkan 1.4 Core features are guaranteed)
+            boolean rawBDA = true;
             boolean rawAS = supportedExts.contains("VK_KHR_acceleration_structure");
-            // Deferred Host Operations
             boolean rawDHO = supportedExts.contains("VK_KHR_deferred_host_operations");
-            // Ray Tracing Pipeline (SBT)
             boolean rawRTPipeline = supportedExts.contains("VK_KHR_ray_tracing_pipeline");
-            // Ray Query (Inline RT)
             boolean rawRayQuery = supportedExts.contains("VK_KHR_ray_query");
-            // Mesh Shading
             boolean rawMeshShader = supportedExts.contains("VK_EXT_mesh_shader") || supportedExts.contains("VK_NV_mesh_shader");
-            // Dynamic Rendering (Vulkan 1.3 Core or Ext)
-            boolean rawDynRender = v13OrHigher || supportedExts.contains("VK_KHR_dynamic_rendering");
-            // Descriptor Indexing / Bindless (Vulkan 1.2 Core or Ext)
-            boolean rawBindless = v12OrHigher || supportedExts.contains("VK_EXT_descriptor_indexing");
-            // Synchronization2 (Vulkan 1.3 Core or Ext)
-            boolean rawSync2 = v13OrHigher || supportedExts.contains("VK_KHR_synchronization2");
-            // Float16 / Half precision (Vulkan 1.2 Core)
-            boolean rawFloat16 = v12OrHigher || supportedExts.contains("VK_KHR_shader_float16_int8");
-            // Timeline Semaphores (Vulkan 1.2 Core or Ext) for Async DMA Transfers
-            boolean rawTimeline = v12OrHigher || supportedExts.contains("VK_KHR_timeline_semaphore");
-            // Optional Resizable BAR / Direct Host-Visible VRAM aperture
+            boolean rawDynRender = true;
+            boolean rawBindless = true;
+            boolean rawSync2 = true;
+            boolean rawFloat16 = true;
+            boolean rawTimeline = true;
             long rebarHeapBytes = VulkanDeviceSelector.probeRebarHeapBytes(physicalDevice, arena);
 
             // =========================================================================
@@ -205,24 +126,15 @@ public final class VulkanCapabilityLadder {
                 eliminationReasons.add("ReBAR inactive or BIOS-disabled: Using Async Staging Ring DMA -> DEVICE_LOCAL fallback");
             }
 
-            // =========================================================================
-            // 5. Downward-Scanning Adaptive Tier Selection (Vulkan 1.2 - 1.4 Full Span)
-            // =========================================================================
-            HardwareTier selectedTier;
-            if (v12OrHigher && finalHWRT && rawBindless) {
-                selectedTier = HardwareTier.TIER_4_ULTRA_MODERN;
-            } else if (v12OrHigher && rawBindless) {
-                selectedTier = HardwareTier.TIER_3_HIGH_END_RASTER;
-            } else if (v12OrHigher) {
-                selectedTier = HardwareTier.TIER_2_STANDARD_DESKTOP;
-            } else {
-                selectedTier = HardwareTier.TIER_1_BASELINE_COMPATIBILITY;
-            }
+            // 5. Vulkan 1.4 Hardware Tier Selection (HWRT Tier 4 vs Raster+Compute Tier 3)
+            HardwareTier selectedTier = finalHWRT
+                    ? HardwareTier.TIER_4_ULTRA_MODERN
+                    : HardwareTier.TIER_3_HIGH_END_RASTER;
 
-            LOGGER.info("[VulkanCapabilityLadder] >>> SELECTED RENDER TIER: {} (ReBAR: {} MB, TimelineDMA={}) <<<",
-                    selectedTier.getDescription(), rebarHeapBytes / (1024L * 1024L), rawTimeline);
+            LOGGER.info("[VulkanCapabilityLadder] >>> SELECTED RENDER TIER: {} (ReBAR: {} MB, TimelineDMA=true) <<<",
+                    selectedTier.getDescription(), rebarHeapBytes / (1024L * 1024L));
             for (String reason : eliminationReasons) {
-                LOGGER.info("[VulkanCapabilityLadder]   [Fallback] {}", reason);
+                LOGGER.info("[VulkanCapabilityLadder]   [Info] {}", reason);
             }
 
             // 6. Generate Active GLSL Shader Macros
@@ -238,70 +150,106 @@ public final class VulkanCapabilityLadder {
                 macros.add("-DSUPPORT_RAY_QUERY=" + (finalRayQuery ? 1 : 0));
                 macros.add("-DSUPPORT_MESH_SHADER=" + (finalMeshShader ? 1 : 0));
                 macros.add("-DSUPPORT_BINDLESS=1");
-                macros.add("-DSUPPORT_DYNAMIC_RENDERING=" + (finalDynRender ? 1 : 0));
-            } else if (selectedTier == HardwareTier.TIER_3_HIGH_END_RASTER) {
+                macros.add("-DSUPPORT_DYNAMIC_RENDERING=1");
+            } else {
                 macros.add("-DTIER_3_HIGH_END_RASTER=1");
                 macros.add("-DFALLBACK_SOFTWARE_RAYMARCH=1");
                 macros.add("-DFALLBACK_HIZ_SSR=1");
                 macros.add("-DFALLBACK_SSGI=1");
                 macros.add("-DFALLBACK_VERTEX_INDIRECT=1");
-                macros.add("-DSUPPORT_BINDLESS=" + (rawBindless ? 1 : 0));
-                macros.add("-DSUPPORT_DYNAMIC_RENDERING=" + (finalDynRender ? 1 : 0));
-            } else if (selectedTier == HardwareTier.TIER_2_STANDARD_DESKTOP) {
-                macros.add("-DTIER_2_STANDARD_DESKTOP=1");
-                macros.add("-DFALLBACK_SSAO=1");
-                macros.add("-DFALLBACK_PREFILTERED_IBL=1");
-                macros.add("-DFALLBACK_PCF_SHADOWS=1");
-                macros.add("-DFALLBACK_STATIC_DESCRIPTORS=1");
-            } else {
-                macros.add("-DTIER_1_BASELINE_COMPATIBILITY=1");
-                macros.add("-DFALLBACK_FORWARD_PASS=1");
-                macros.add("-DFALLBACK_FXAA=1");
-                macros.add("-DFALLBACK_VANILLA_LIGHTMAP=1");
+                macros.add("-DSUPPORT_BINDLESS=1");
+                macros.add("-DSUPPORT_DYNAMIC_RENDERING=1");
             }
 
-            if (rawFloat16) macros.add("-DSUPPORT_FLOAT16=1");
-            if (rawSync2) macros.add("-DSUPPORT_SYNC2=1");
-            if (rawTimeline) macros.add("-DSUPPORT_TIMELINE_DMA=1");
+            macros.add("-DSUPPORT_FLOAT16=1");
+            macros.add("-DSUPPORT_SYNC2=1");
+            macros.add("-DSUPPORT_TIMELINE_DMA=1");
             if (rebarHeapBytes > 0L) macros.add("-DSUPPORT_REBAR=1");
 
             activeReport = new CapabilityReport(
                     major, minor, patch,
                     selectedTier,
-                    rawBDA, rawAS, finalHWRT, finalRayQuery,
-                    finalMeshShader, finalDynRender, rawBindless,
-                    rawSync2, rawFloat16, rawTimeline, rebarHeapBytes,
+                    true, rawAS, finalHWRT, finalRayQuery,
+                    finalMeshShader, true, true,
+                    true, true, true, rebarHeapBytes,
                     eliminationReasons, macros
             );
 
             return activeReport;
+        } catch (IllegalStateException ise) {
+            throw ise;
         } catch (Throwable t) {
-            LOGGER.error("[VulkanCapabilityLadder] Probing failed, falling back to Tier 1:", t);
-            return createFallbackReport(1, 1, 0, HardwareTier.TIER_1_BASELINE_COMPATIBILITY);
+            throw new IllegalStateException("[VulkanCapabilityLadder] Vulkan 1.4 capability probe failed: " + t.getMessage(), t);
         }
+    }
+
+    public record CapabilityReport(
+            int apiVersionMajor,
+            int apiVersionMinor,
+            int apiVersionPatch,
+            HardwareTier activeTier,
+            boolean hasBufferDeviceAddress,
+            boolean hasAccelerationStructure,
+            boolean hasRayTracingPipeline,
+            boolean hasRayQuery,
+            boolean hasMeshShader,
+            boolean hasDynamicRendering,
+            boolean hasDescriptorIndexing,
+            boolean hasSynchronization2,
+            boolean hasFloat16,
+            boolean hasTimelineSemaphore,
+            long rebarHeapBytes,
+            List<String> eliminationReasons,
+            List<String> activeShaderMacros
+    ) {}
+
+    private static CapabilityReport activeReport = null;
+
+    private VulkanCapabilityLadder() {}
+
+    public static HardwareTier getActiveTier() {
+        return (activeReport != null) ? activeReport.activeTier() : HardwareTier.TIER_3_HIGH_END_RASTER;
     }
 
     public static CapabilityReport getActiveReport() {
         return activeReport;
     }
 
-    public static HardwareTier getActiveTier() {
-        return (activeReport != null) ? activeReport.activeTier() : HardwareTier.TIER_1_BASELINE_COMPATIBILITY;
+    public static boolean supportsVulkan14Core(int major, int minor) {
+        return (major > 1) || (major == 1 && minor >= 4);
     }
 
     public static boolean supportsVulkan12Core(int major, int minor) {
         return (major > 1) || (major == 1 && minor >= 2);
     }
 
-    private static CapabilityReport createFallbackReport(int major, int minor, int patch, HardwareTier tier) {
-        List<String> macros = List.of("-DVULKAN_VERSION_MAJOR=1", "-DVULKAN_VERSION_MINOR=1", "-DVULKAN_TIER=1", "-DTIER_1_BASELINE_COMPATIBILITY=1");
-        activeReport = new CapabilityReport(
-                major, minor, patch, tier,
-                false, false, false, false,
-                false, false, false, false, false, false, 0L,
-                List.of("Fallback due to probe initialization failure"),
-                macros
-        );
-        return activeReport;
+    public enum HardwareTier {
+        /**
+         * Tier 4: Ultra Modern Hardware Ray Tracing (RTX 20/30/40/50, RX 6000/7000/9000, Intel Arc).
+         * Vulkan 1.4 Core + HWRT (SBT/Inline) + Bindless + 64-bit BDA + Async Timeline DMA (+ optional Mesh Shaders / ReBAR).
+         */
+        TIER_4_ULTRA_MODERN(4, "Tier 4: Ultra Modern (Vulkan 1.4 + HWRT + Async DMA)"),
+
+        /**
+         * Tier 3: High-End Compute & Raster (GT 1030 / GTX 10 / 16+, RDNA+, modern iGPUs on Vulkan 1.4 drivers).
+         * Vulkan 1.4 Core, Software Ray Marching (Hi-Z SSR, SSGI, GTAO, PCSS), Compute Culling, Dynamic Rendering.
+         */
+        TIER_3_HIGH_END_RASTER(3, "Tier 3: High-End Raster & Compute (Vulkan 1.4 Core)");
+
+        private final int level;
+        private final String description;
+
+        HardwareTier(int level, String description) {
+            this.level = level;
+            this.description = description;
+        }
+
+        public int getLevel() {
+            return level;
+        }
+
+        public String getDescription() {
+            return description;
+        }
     }
 }

@@ -95,6 +95,7 @@ public final class VulkanDrawBridge {
     private volatile boolean recordingVertexBuffer = false;
     private volatile boolean skiaOverlayActive = false;
     private volatile boolean guiItemPbrActive = false;
+    private volatile boolean leftSwapchainInColorAttachment = false;
 
     // Persistent TBBMalloc-backed command recording structs (ZERO per-frame Arena allocation in flush()!)
     private final Arena persistentFlushArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
@@ -119,6 +120,12 @@ public final class VulkanDrawBridge {
 
     public void setGuiItemPbrActive(boolean active) {
         this.guiItemPbrActive = active;
+    }
+
+    public boolean consumeLeftSwapchainInColorAttachment() {
+        boolean val = this.leftSwapchainInColorAttachment;
+        this.leftSwapchainInColorAttachment = false;
+        return val;
     }
 
     private VulkanDrawBridge() {
@@ -797,26 +804,60 @@ public final class VulkanDrawBridge {
     }
 
     /**
-     * Flushes all recorded draw batches inside a native VkRenderPass and transitions swapchain image to PRESENT.
+     * Flushes all recorded draw batches using Vulkan 1.4 Dynamic Rendering (or legacy VkRenderPass fallback)
+     * and transitions the swapchain image layout cleanly for Skia Ganesh or presentation.
      */
     public synchronized void flush(MemorySegment cmd, int imageIndex, int width, int height) {
         VulkanGraphicsPipeline pipe = VulkanGraphicsPipeline.getInstance();
-        if (!pipe.isInitialized() || pipe.getFramebuffer(imageIndex).equals(MemorySegment.NULL)) {
+        VulkanContext ctx = VulkanContext.getInstance();
+        boolean useDynamicRendering = ctx.isDynamicRenderingEnabled();
+        MemorySegment colorView = pipe.getColorImageView(imageIndex);
+        MemorySegment swapImage = ctx.getSwapchainImage(imageIndex);
+        if (!pipe.isInitialized()
+                || (useDynamicRendering
+                ? (colorView.equals(MemorySegment.NULL) || swapImage.equals(MemorySegment.NULL))
+                : pipe.getFramebuffer(imageIndex).equals(MemorySegment.NULL))) {
             return;
         }
 
         try {
-            // 1. Begin Render Pass using persistent TBBMalloc structs (ZERO per-frame Arena allocation!)
-            VkRenderPassBeginInfo.renderPass(pRenderPassBegin, pipe.getRenderPass());
-            VkRenderPassBeginInfo.framebuffer(pRenderPassBegin, pipe.getFramebuffer(imageIndex));
-            MemorySegment renderArea = VkRenderPassBeginInfo.renderArea(pRenderPassBegin);
-            VkOffset2D.x(VkRect2D.offset(renderArea), 0);
-            VkOffset2D.y(VkRect2D.offset(renderArea), 0);
-            VkExtent2D.width(VkRect2D.extent(renderArea), width);
-            VkExtent2D.height(VkRect2D.extent(renderArea), height);
-
             long cmdAddr = cmd.address();
-            VulkanFastCmd.cmdBeginRenderPass(cmdAddr, pRenderPassBegin.address(), 0 /* VK_SUBPASS_CONTENTS_INLINE */);
+            if (useDynamicRendering) {
+                // Transition swapchain color (UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL) + depth (UNDEFINED -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+                MemorySegment bars = sched.borrowImageBarrierArray(2);
+                VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
+                        0 /* UNDEFINED */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                        0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT(),
+                        1 /* COLOR */, 0, 1, 0, 1);
+                MemorySegment depthImg = pipe.getDepthImage();
+                int barCount = 1;
+                if (depthImg != null && !depthImg.equals(MemorySegment.NULL)) {
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, 1, depthImg.address(),
+                            0 /* UNDEFINED */, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */,
+                            0, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(),
+                            2 /* DEPTH */, 0, 1, 0, 1);
+                    barCount = 2;
+                }
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                        0, 0, 0L, 0, 0L, barCount, bars.address());
+                sched.recordBarrierBatch(barCount);
+
+                pipe.beginDynamicRendering(cmd, colorView, pipe.getDepthImageView(),
+                        width, height, true, 0.058f, 0.066f, 0.102f, 1.0f, true);
+            } else {
+                // Fallback Legacy Render Pass
+                VkRenderPassBeginInfo.renderPass(pRenderPassBegin, pipe.getRenderPass());
+                VkRenderPassBeginInfo.framebuffer(pRenderPassBegin, pipe.getFramebuffer(imageIndex));
+                MemorySegment renderArea = VkRenderPassBeginInfo.renderArea(pRenderPassBegin);
+                VkOffset2D.x(VkRect2D.offset(renderArea), 0);
+                VkOffset2D.y(VkRect2D.offset(renderArea), 0);
+                VkExtent2D.width(VkRect2D.extent(renderArea), width);
+                VkExtent2D.height(VkRect2D.extent(renderArea), height);
+                VulkanFastCmd.cmdBeginRenderPass(cmdAddr, pRenderPassBegin.address(), 0 /* VK_SUBPASS_CONTENTS_INLINE */);
+            }
 
             // 2. Set Dynamic Viewport & Scissor
             VkViewport.y(pViewport, (float) height);
@@ -951,8 +992,31 @@ public final class VulkanDrawBridge {
                     rawRecordedDrawsThisFrame, emittedDrawCalls,
                     currentVertexOffset * 36L + currentIndexOffset * 4L);
 
-            // 4. End Render Pass
-            VulkanFastCmd.cmdEndRenderPass(cmdAddr);
+            // 4. End Render Pass / Dynamic Rendering & transition swapchain image layout
+            if (useDynamicRendering) {
+                pipe.endDynamicRendering(cmd);
+                boolean skiaGaneshPending = net.chiretallyn.skia.SkiaVulkanContext.hasPendingSwapchainOverlay()
+                        && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(imageIndex);
+                if (skiaGaneshPending) {
+                    this.leftSwapchainInColorAttachment = true;
+                } else {
+                    VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+                    MemorySegment bar = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, swapImage.address(),
+                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 0,
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
+                            0, 0, 0L, 0, 0L, 1, bar.address());
+                    sched.recordBarrierBatch(1);
+                    this.leftSwapchainInColorAttachment = false;
+                }
+            } else {
+                VulkanFastCmd.cmdEndRenderPass(cmdAddr);
+                this.leftSwapchainInColorAttachment = false;
+            }
         } finally {
             // 5. Reset frame state and advance double-buffered streaming slot
             currentVertexOffset = 0L;

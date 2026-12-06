@@ -1,9 +1,13 @@
 package net.chiretallyn.jing_zero.ui;
 
+import net.chiretallyn.glfw.GLFW;
+import net.chiretallyn.glfw.GlfwLoader;
+import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.minecraft.client.Minecraft;
-import org.lwjgl.glfw.GLFW;
 
-import java.nio.DoubleBuffer;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 
 /**
  * Coordinates the interactive CRT F3 Telemetry Overlay:
@@ -109,29 +113,37 @@ public final class JZTelemetryController {
         long winHandle = mc.getWindow().getWindow();
         if (winHandle == 0L) return;
 
-        boolean altPressed = GLFW.glfwGetKey(winHandle, GLFW.GLFW_KEY_LEFT_ALT) == GLFW.GLFW_PRESS
-                || GLFW.glfwGetKey(winHandle, GLFW.GLFW_KEY_RIGHT_ALT) == GLFW.GLFW_PRESS;
+        GlfwLoader.ensureLoaded();
+        MemorySegment winSeg = MemorySegment.ofAddress(winHandle);
+        boolean altPressed = GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_LEFT_ALT()) == GLFW.GLFW_PRESS()
+                || GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_RIGHT_ALT()) == GLFW.GLFW_PRESS();
         boolean wantUnlock = mc.screen == null && mc.level != null && targetF3Open && altPressed;
 
         if (wantUnlock != altCursorUnlocked) {
             altCursorUnlocked = wantUnlock;
             if (wantUnlock) {
-                GLFW.glfwSetInputMode(winHandle, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_NORMAL);
+                GLFW.glfwSetInputMode(winSeg, GLFW.GLFW_CURSOR(), GLFW.GLFW_CURSOR_NORMAL());
             } else if (mc.screen == null && mc.level != null && mc.mouseHandler != null) {
                 mc.mouseHandler.grabMouse();
             }
         }
 
         if (altCursorUnlocked) {
-            double[] px = new double[1];
-            double[] py = new double[1];
-            GLFW.glfwGetCursorPos(winHandle, px, py);
+            double cursorX = 0.0;
+            double cursorY = 0.0;
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment px = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                MemorySegment py = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                GLFW.glfwGetCursorPos(winSeg, px, py);
+                cursorX = px.get(ValueLayout.JAVA_DOUBLE, 0);
+                cursorY = py.get(ValueLayout.JAVA_DOUBLE, 0);
+            }
             int winW = Math.max(1, mc.getWindow().getScreenWidth());
             int winH = Math.max(1, mc.getWindow().getScreenHeight());
             int fbW = Math.max(1, mc.getWindow().getWidth());
             int fbH = Math.max(1, mc.getWindow().getHeight());
-            cursorPhysX = (float) (px[0] * ((double) fbW / (double) winW));
-            cursorPhysY = (float) (py[0] * ((double) fbH / (double) winH));
+            cursorPhysX = (float) (cursorX * ((double) fbW / (double) winW));
+            cursorPhysY = (float) (cursorY * ((double) fbH / (double) winH));
             updateHoverState(cursorPhysX, cursorPhysY);
         } else {
             cursorPhysX = -1f;

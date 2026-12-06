@@ -1,8 +1,8 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import net.chiretallyn.glfw.GLFW;
 import net.chiretallyn.jing_zero.ui.JZTelemetryController;
 import net.minecraft.client.KeyboardHandler;
-import org.lwjgl.glfw.GLFW;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -17,7 +17,7 @@ public class KeyboardHandlerMixin {
 
     @Inject(method = {"keyPress", "m_90893_"}, at = @At("HEAD"), cancellable = true)
     private void onKeyPress(long windowPointer, int key, int scanCode, int action, int modifiers, CallbackInfo ci) {
-        if (key == GLFW.GLFW_KEY_ESCAPE && action == GLFW.GLFW_PRESS) {
+        if (key == GLFW.GLFW_KEY_ESCAPE() && action == GLFW.GLFW_PRESS()) {
             if (JZTelemetryController.handleEscapeKey()) {
                 ci.cancel();
             }

@@ -320,13 +320,17 @@ public class VulkanTerrainPipelineVerificationTest {
         assertTrue(VulkanCapabilityLadder.supportsVulkan12Core(1, 3), "Vulkan 1.3 must enable 1.2 core");
         assertTrue(VulkanCapabilityLadder.supportsVulkan12Core(1, 4), "Vulkan 1.4 must enable 1.2 core");
 
+        assertTrue(!VulkanCapabilityLadder.supportsVulkan14Core(1, 3), "Vulkan 1.3 must not pass Vulkan 1.4 minimum");
+        assertTrue(VulkanCapabilityLadder.supportsVulkan14Core(1, 4), "Vulkan 1.4 must satisfy Vulkan 1.4 minimum");
+        assertTrue(VulkanCapabilityLadder.supportsVulkan14Core(2, 0), "Vulkan 2.0 must satisfy Vulkan 1.4 minimum");
+
         var legacyInfo = new VulkanDeviceSelector.PhysicalDeviceInfo(
-                MemorySegment.NULL, "Legacy GPU", 2, 0, 0, true, true);
+                MemorySegment.NULL, "Baseline Vk1.4 GPU", 2, 0, 0, true, true);
         assertEquals(0, legacyInfo.transferQueueFamily(), "7-arg constructor falls back transfer queue to graphics");
         assertTrue(!legacyInfo.dedicatedTransferQueue(), "7-arg constructor disables dedicated transfer flag");
         assertEquals(0L, legacyInfo.rebarHeapBytes(), "7-arg constructor defaults ReBAR heap to 0");
         assertEquals(1, legacyInfo.apiMajor(), "7-arg constructor apiMajor");
-        assertEquals(2, legacyInfo.apiMinor(), "7-arg constructor apiMinor");
+        assertEquals(4, legacyInfo.apiMinor(), "7-arg constructor apiMinor");
     }
 
     /**

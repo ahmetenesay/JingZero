@@ -21,6 +21,8 @@ public final class SkiaVulkanContext {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-SkiaVk");
     private static final int VK_IMAGE_TILING_OPTIMAL = 0;
+    private static final int VK_IMAGE_LAYOUT_UNDEFINED = 0;
+    private static final int VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
     private static final int VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
     private static final int K_TOP_LEFT_GR_SURFACE_ORIGIN = 0;
     private static final int K_RGBA_8888_SK_COLOR_TYPE = 4;
@@ -77,7 +79,7 @@ public final class SkiaVulkanContext {
                     vkDevice,
                     vkQueue,
                     graphicsQueueFamilyIndex,
-                    Vulkan.VK_API_VERSION_1_3(),
+                    Vulkan.VK_API_VERSION_1_4(),
                     stub,
                     false
             );
@@ -143,7 +145,7 @@ public final class SkiaVulkanContext {
                 MemorySegment rt = SkVulkanBridge.GrBackendRenderTargets_MakeVk_C(
                         width, height, probeImg.address(),
                         VK_IMAGE_TILING_OPTIMAL,
-                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         vkFormat,
                         vkImageUsage,
                         sc, 1,
@@ -171,7 +173,7 @@ public final class SkiaVulkanContext {
                 MemorySegment tex = SkVulkanBridge.GrBackendTextures_MakeVk_C(
                         width, height, probeImg.address(),
                         VK_IMAGE_TILING_OPTIMAL,
-                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_IMAGE_LAYOUT_UNDEFINED,
                         vkFormat,
                         vkImageUsage,
                         1, 1,
@@ -231,6 +233,10 @@ public final class SkiaVulkanContext {
                 && imgs[imageIndex] != null && !imgs[imageIndex].equals(MemorySegment.NULL);
     }
 
+    public static boolean hasPendingSwapchainOverlay() {
+        return pendingSwapchainOverlay != null;
+    }
+
     public static void setPendingSwapchainOverlay(SkiaSurface overlay) {
         pendingSwapchainOverlay = overlay;
     }
@@ -264,7 +270,7 @@ public final class SkiaVulkanContext {
                 backendObj = SkVulkanBridge.GrBackendTextures_MakeVk_C(
                         swapchainWidth, swapchainHeight, vkImage.address(),
                         VK_IMAGE_TILING_OPTIMAL,
-                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         swapchainFormat,
                         swapchainUsage,
                         1, 1,
@@ -287,7 +293,7 @@ public final class SkiaVulkanContext {
                 backendObj = SkVulkanBridge.GrBackendRenderTargets_MakeVk_C(
                         swapchainWidth, swapchainHeight, vkImage.address(),
                         VK_IMAGE_TILING_OPTIMAL,
-                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                         swapchainFormat,
                         swapchainUsage,
                         swapchainSampleCount, 1,

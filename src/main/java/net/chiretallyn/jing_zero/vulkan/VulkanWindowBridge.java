@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.vulkan;
 
+import net.chiretallyn.glfw.GLFW;
+import net.chiretallyn.glfw.GlfwLoader;
 import net.chiretallyn.vulkan.VkWin32SurfaceCreateInfoKHR;
 import net.chiretallyn.vulkan.Vulkan;
 import org.apache.logging.log4j.LogManager;
@@ -10,13 +12,11 @@ import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Bare-Metal Window & Native Surface Bridge across Windows, Linux, and macOS (100% Panama FFM, Zero LWJGL).
- * <p>
- * Resolves native OS and GLFW C-ABI symbols directly from loaded process libraries
- * ({@code kernel32.dll}/{@code user32.dll}/{@code glfw.dll} on Windows, {@code libdl}/{@code libglfw}
- * X11/Wayland on Linux, Cocoa/Metal {@code libglfw} on macOS) via Project Panama FFM downcalls.
+ * Cross-Platform Bare-Metal Window & Native Surface Bridge across Windows, Linux, and macOS
+ * (100% Panama FFM via {@link GLFW} + {@link GlfwLoader}, Zero LWJGL).
  */
 public final class VulkanWindowBridge {
 
@@ -24,13 +24,11 @@ public final class VulkanWindowBridge {
 
     private static final Linker LINKER = Linker.nativeLinker();
     private static final SymbolLookup LOADER_LOOKUP = SymbolLookup.loaderLookup();
+    private static final ConcurrentHashMap<Long, Long> HWND_CACHE = new ConcurrentHashMap<>();
 
-    // Native downcall handles resolved via pure Panama FFM (zero org.lwjgl Java bindings)
-    private static MethodHandle glfwGetWin32WindowHandle = null;
-    private static MethodHandle glfwWindowHintHandle = null;
+    // Vulkan+GLFW glue downcalls resolved from GlfwLoader (since jextract omits Vulkan-gated headers by default)
     private static MethodHandle glfwInitVulkanLoaderHandle = null;
     private static MethodHandle glfwCreateWindowSurfaceHandle = null;
-    private static MethodHandle glfwGetRequiredInstanceExtensionsHandle = null;
     private static volatile boolean glfwLoaderBound = false;
 
     // Win32 Kernel32 / User32 downcalls
@@ -82,18 +80,25 @@ public final class VulkanWindowBridge {
                             FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_INT)));
         }
 
-        glfwGetWin32WindowHandle = bindGlfw("glfwGetWin32Window",
-                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        glfwWindowHintHandle = bindGlfw("glfwWindowHint",
-                FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        try {
+            GlfwLoader.ensureLoaded();
+        } catch (Throwable ignored) {
+        }
+
         glfwCreateWindowSurfaceHandle = bindGlfw("glfwCreateWindowSurface",
                 FunctionDescriptor.of(ValueLayout.JAVA_INT,
                         ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        glfwGetRequiredInstanceExtensionsHandle = bindGlfw("glfwGetRequiredInstanceExtensions",
-                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     }
 
     private static MemorySegment findGlfwSymbol(String name) {
+        try {
+            GlfwLoader.ensureLoaded();
+            var glfwOpt = GlfwLoader.getLookup().find(name);
+            if (glfwOpt.isPresent()) {
+                return glfwOpt.get();
+            }
+        } catch (Throwable ignored) {
+        }
         var opt = LOADER_LOOKUP.find(name);
         if (opt.isPresent()) {
             return opt.get();
@@ -153,26 +158,14 @@ public final class VulkanWindowBridge {
      * before the window is even created.
      */
     public static void configureBareMetalWindowHints() {
-        if (glfwWindowHintHandle == null) {
-            LOADER_LOOKUP.find("glfwWindowHint").ifPresent(addr ->
-                    glfwWindowHintHandle = LINKER.downcallHandle(addr,
-                            FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)));
-        }
-
-        if (glfwWindowHintHandle != null) {
-            try {
-                // 0x00022001 = GLFW_CLIENT_API, 0 = GLFW_NO_API
-                glfwWindowHintHandle.invokeExact(0x00022001, 0);
-                // 0x00020003 = GLFW_RESIZABLE, 1 = true
-                glfwWindowHintHandle.invokeExact(0x00020003, 1);
-                // 0x00020004 = GLFW_VISIBLE, 1 = true
-                glfwWindowHintHandle.invokeExact(0x00020004, 1);
-                LOGGER.info("[VulkanWindowBridge] Bare-metal Vulkan window hints applied (GLFW_CLIENT_API=GLFW_NO_API, RESIZABLE=1, VISIBLE=1).");
-            } catch (Throwable t) {
-                LOGGER.warn("[VulkanWindowBridge] Could not set GLFW_NO_API hint: {}", t.getMessage());
-            }
-        } else {
-            LOGGER.debug("[VulkanWindowBridge] glfwWindowHint downcall handle not yet resolved.");
+        try {
+            GlfwLoader.ensureLoaded();
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API(), GLFW.GLFW_NO_API());
+            GLFW.glfwWindowHint(GLFW.GLFW_RESIZABLE(), GLFW.GLFW_TRUE());
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE(), GLFW.GLFW_TRUE());
+            LOGGER.info("[VulkanWindowBridge] Bare-metal Vulkan window hints applied via Panama GLFW (NO_API, RESIZABLE=1, VISIBLE=1).");
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanWindowBridge] Could not set GLFW_NO_API hint via Panama GLFW: {}", t.getMessage());
         }
     }
 
@@ -196,22 +189,16 @@ public final class VulkanWindowBridge {
     }
 
     /**
-     * Queries native GLFW (via pure Panama FFM) for the authoritative instance extensions required
+     * Queries native Panama {@link GLFW} for the authoritative instance extensions required
      * to create surfaces on the active display backend (Win32, Linux X11/Wayland, or macOS Metal).
      */
     public static List<String> getRequiredGlfwInstanceExtensions() {
         ensureGlfwVulkanLoaderBound();
         List<String> result = new ArrayList<>();
-        if (glfwGetRequiredInstanceExtensionsHandle == null) {
-            glfwGetRequiredInstanceExtensionsHandle = bindGlfw("glfwGetRequiredInstanceExtensions",
-                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        }
-        if (glfwGetRequiredInstanceExtensionsHandle == null) {
-            return result;
-        }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            GlfwLoader.ensureLoaded();
             MemorySegment pCount = arena.allocate(ValueLayout.JAVA_INT);
-            MemorySegment extArrayPtr = (MemorySegment) glfwGetRequiredInstanceExtensionsHandle.invokeExact(pCount);
+            MemorySegment extArrayPtr = GLFW.glfwGetRequiredInstanceExtensions(pCount);
             int count = pCount.get(ValueLayout.JAVA_INT, 0);
             if (count > 0 && extArrayPtr != null && !extArrayPtr.equals(MemorySegment.NULL)) {
                 MemorySegment ptrs = extArrayPtr.reinterpret((long) count * ValueLayout.ADDRESS.byteSize());
@@ -313,49 +300,54 @@ public final class VulkanWindowBridge {
     }
 
     /**
-     * Resolves Win32 HWND directly via Panama FFM (Zero LWJGL).
+     * Resolves Win32 HWND directly via Panama {@link GLFW#glfwGetWin32Window} with per-window caching.
      */
     public static long getWin32Window(long windowHandle) {
-        if (windowHandle == 0L) return 0L;
+        if (windowHandle == 0L || !IS_WINDOWS) return 0L;
 
-        // 1. Direct Panama FFM downcall to native glfwGetWin32Window(window)
-        if (glfwGetWin32WindowHandle == null) {
-            glfwGetWin32WindowHandle = bindGlfw("glfwGetWin32Window",
-                    FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        Long cached = HWND_CACHE.get(windowHandle);
+        if (cached != null && cached != 0L && isValidWindow(MemorySegment.ofAddress(cached))) {
+            return cached;
         }
-        if (glfwGetWin32WindowHandle != null) {
-            try {
-                MemorySegment hwndSeg = (MemorySegment) glfwGetWin32WindowHandle.invokeExact(MemorySegment.ofAddress(windowHandle));
-                if (isValidWindow(hwndSeg)) {
-                    LOGGER.info("[VulkanWindowBridge] Resolved Win32 HWND via Panama glfwGetWin32Window: 0x{} (GLFW: 0x{})",
-                            Long.toHexString(hwndSeg.address()), Long.toHexString(windowHandle));
-                    return hwndSeg.address();
-                }
-            } catch (Throwable t) {
-                LOGGER.debug("[VulkanWindowBridge] Panama glfwGetWin32Window notice: {}", t.getMessage());
+
+        try {
+            GlfwLoader.ensureLoaded();
+            MemorySegment hwndSeg = GLFW.glfwGetWin32Window(MemorySegment.ofAddress(windowHandle));
+            if (isValidWindow(hwndSeg)) {
+                long addr = hwndSeg.address();
+                HWND_CACHE.put(windowHandle, addr);
+                LOGGER.info("[VulkanWindowBridge] Resolved Win32 HWND via Panama GLFW.glfwGetWin32Window: 0x{} (GLFW: 0x{})",
+                        Long.toHexString(addr), Long.toHexString(windowHandle));
+                return addr;
             }
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanWindowBridge] Panama GLFW.glfwGetWin32Window notice: {}", t.getMessage());
         }
 
-        // 2. Win32 User32 GetActiveWindow via Panama FFM (Fallback only)
+        // Win32 User32 GetActiveWindow via Panama FFM (Fallback only)
         if (getActiveWindowHandle != null) {
             try {
                 MemorySegment active = (MemorySegment) getActiveWindowHandle.invokeExact();
                 if (isValidWindow(active)) {
+                    long addr = active.address();
+                    HWND_CACHE.put(windowHandle, addr);
                     LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetActiveWindow fallback: 0x{}",
-                            Long.toHexString(active.address()));
-                    return active.address();
+                            Long.toHexString(addr));
+                    return addr;
                 }
             } catch (Throwable ignored) {}
         }
 
-        // 4. Win32 User32 GetForegroundWindow via Panama FFM (Fallback only)
+        // Win32 User32 GetForegroundWindow via Panama FFM (Fallback only)
         if (getForegroundWindowHandle != null) {
             try {
                 MemorySegment foreground = (MemorySegment) getForegroundWindowHandle.invokeExact();
                 if (isValidWindow(foreground)) {
+                    long addr = foreground.address();
+                    HWND_CACHE.put(windowHandle, addr);
                     LOGGER.info("[VulkanWindowBridge] Resolved HWND via Panama Win32 GetForegroundWindow fallback: 0x{}",
-                            Long.toHexString(foreground.address()));
-                    return foreground.address();
+                            Long.toHexString(addr));
+                    return addr;
                 }
             } catch (Throwable ignored) {}
         }

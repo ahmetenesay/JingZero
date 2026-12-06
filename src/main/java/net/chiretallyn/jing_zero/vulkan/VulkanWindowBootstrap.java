@@ -1,8 +1,9 @@
 package net.chiretallyn.jing_zero.vulkan;
 
+import net.chiretallyn.glfw.GLFW;
+import net.chiretallyn.glfw.GlfwLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.lwjgl.glfw.GLFW;
 import org.lwjgl.opengl.GLCapabilities;
 
 /**
@@ -19,20 +20,22 @@ public final class VulkanWindowBootstrap {
     }
 
     /**
-     * Enforces {@code GLFW_NO_API} and suppresses OpenGL context-creation hints during GLFW window setup.
+     * Enforces {@code GLFW_NO_API} and suppresses OpenGL context-creation hints during GLFW window setup
+     * using cross-platform Panama FFM {@link GLFW} bindings.
      */
     public static void onWindowHint(int hint, int value) {
-        if (hint == GLFW.GLFW_CLIENT_API) {
-            LOGGER.info("[VulkanWindowBootstrap] Setting GLFW_CLIENT_API ({}) -> GLFW_NO_API for 100% Pure Bare-Metal Vulkan Window.", value);
-            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API, GLFW.GLFW_NO_API);
-            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE, GLFW.GLFW_TRUE);
+        GlfwLoader.ensureLoaded();
+        if (hint == GLFW.GLFW_CLIENT_API()) {
+            LOGGER.info("[VulkanWindowBootstrap] Setting GLFW_CLIENT_API ({}) -> GLFW_NO_API for 100% Pure Bare-Metal Vulkan Window (Panama GLFW).", value);
+            GLFW.glfwWindowHint(GLFW.GLFW_CLIENT_API(), GLFW.GLFW_NO_API());
+            GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE(), GLFW.GLFW_TRUE());
             return;
         }
-        if (hint == GLFW.GLFW_OPENGL_PROFILE
-                || hint == GLFW.GLFW_OPENGL_FORWARD_COMPAT
-                || hint == GLFW.GLFW_CONTEXT_VERSION_MAJOR
-                || hint == GLFW.GLFW_CONTEXT_VERSION_MINOR
-                || hint == GLFW.GLFW_CONTEXT_CREATION_API) {
+        if (hint == GLFW.GLFW_OPENGL_PROFILE()
+                || hint == GLFW.GLFW_OPENGL_FORWARD_COMPAT()
+                || hint == GLFW.GLFW_CONTEXT_VERSION_MAJOR()
+                || hint == GLFW.GLFW_CONTEXT_VERSION_MINOR()
+                || hint == GLFW.GLFW_CONTEXT_CREATION_API()) {
             return;
         }
         GLFW.glfwWindowHint(hint, value);
