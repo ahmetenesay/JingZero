@@ -91,6 +91,7 @@ public final class VulkanTextureManager {
 
     private TextureEntry defaultWhiteTexture = null;
     private final Map<Integer, TextureEntry> textures = new ConcurrentHashMap<>();
+    private final Map<Integer, Integer> offscreenTexFormats = new ConcurrentHashMap<>();
     private volatile int currentBoundTexture = 0;
 
     // Celestial texture tracking for solar/lunar shader rays & black-key transparency
@@ -464,7 +465,9 @@ public final class VulkanTextureManager {
         if (!initialized || textureId <= 0 || width <= 0 || height <= 0) return;
         TextureEntry existing = textures.get(textureId);
         int targetFmt = Math.max(37, net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().getColorFormat());
-        if (existing != null && existing.width() == width && existing.height() == height) {
+        Integer existingOffFmt = offscreenTexFormats.get(textureId);
+        if (existing != null && existingOffFmt != null && existingOffFmt == targetFmt
+                && existing.width() == width && existing.height() == height) {
             return;
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
@@ -501,6 +504,7 @@ public final class VulkanTextureManager {
                 }
             });
             textures.put(textureId, newEntry);
+            offscreenTexFormats.put(textureId, targetFmt);
         }
     }
 
@@ -532,7 +536,7 @@ public final class VulkanTextureManager {
         if (!initialized || cmd == null || cmd.equals(MemorySegment.NULL)) return;
         TextureEntry src = textures.get(srcTexId);
         TextureEntry dst = textures.get(dstTexId);
-        if (src == null || dst == null) return;
+        if (src == null || dst == null || sx0 == sx1 || sy0 == sy1 || dx0 == dx1 || dy0 == dy1) return;
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             var sched = net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.getInstance();
             MemorySegment pre = sched.borrowImageBarrierArray(2);
@@ -556,8 +560,8 @@ public final class VulkanTextureManager {
             VkOffset3D.x(VkImageBlit.srcOffsets(blit, 0), Math.max(0, Math.min(src.width(), sx0)));
             VkOffset3D.y(VkImageBlit.srcOffsets(blit, 0), Math.max(0, Math.min(src.height(), sy0)));
             VkOffset3D.z(VkImageBlit.srcOffsets(blit, 0), 0);
-            VkOffset3D.x(VkImageBlit.srcOffsets(blit, 1), Math.max(1, Math.min(src.width(), sx1)));
-            VkOffset3D.y(VkImageBlit.srcOffsets(blit, 1), Math.max(1, Math.min(src.height(), sy1)));
+            VkOffset3D.x(VkImageBlit.srcOffsets(blit, 1), Math.max(0, Math.min(src.width(), sx1)));
+            VkOffset3D.y(VkImageBlit.srcOffsets(blit, 1), Math.max(0, Math.min(src.height(), sy1)));
             VkOffset3D.z(VkImageBlit.srcOffsets(blit, 1), 1);
 
             MemorySegment ds = VkImageBlit.dstSubresource(blit);
@@ -568,8 +572,8 @@ public final class VulkanTextureManager {
             VkOffset3D.x(VkImageBlit.dstOffsets(blit, 0), Math.max(0, Math.min(dst.width(), dx0)));
             VkOffset3D.y(VkImageBlit.dstOffsets(blit, 0), Math.max(0, Math.min(dst.height(), dy0)));
             VkOffset3D.z(VkImageBlit.dstOffsets(blit, 0), 0);
-            VkOffset3D.x(VkImageBlit.dstOffsets(blit, 1), Math.max(1, Math.min(dst.width(), dx1)));
-            VkOffset3D.y(VkImageBlit.dstOffsets(blit, 1), Math.max(1, Math.min(dst.height(), dy1)));
+            VkOffset3D.x(VkImageBlit.dstOffsets(blit, 1), Math.max(0, Math.min(dst.width(), dx1)));
+            VkOffset3D.y(VkImageBlit.dstOffsets(blit, 1), Math.max(0, Math.min(dst.height(), dy1)));
             VkOffset3D.z(VkImageBlit.dstOffsets(blit, 1), 1);
 
             Vulkan.vkCmdBlitImage(cmd, src.image(), 6, dst.image(), 7, 1, blit,
@@ -604,6 +608,7 @@ public final class VulkanTextureManager {
                 // Defer destruction safely so GPU in-flight frames don't crash with DEVICE_LOST
                 final TextureEntry toDelete = existing;
                 VulkanContext.getInstance().deferCleanup(() -> destroyTextureEntry(toDelete));
+                offscreenTexFormats.remove(textureId);
             }
             TextureEntry newEntry = allocateTextureEntry(textureId, width, height, arena);
 
@@ -1011,6 +1016,7 @@ public final class VulkanTextureManager {
 
     public synchronized void deleteTexture(int textureId) {
         TextureEntry entry = textures.remove(textureId);
+        offscreenTexFormats.remove(textureId);
         if (entry != null) {
             final TextureEntry toDelete = entry;
             VulkanContext.getInstance().deferCleanup(() -> destroyTextureEntry(toDelete));
@@ -1458,6 +1464,7 @@ public final class VulkanTextureManager {
                 destroyTextureEntry(entry);
             }
             textures.clear();
+            offscreenTexFormats.clear();
 
             if (defaultWhiteTexture != null) {
                 destroyTextureEntry(defaultWhiteTexture);

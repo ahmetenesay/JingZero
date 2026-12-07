@@ -261,6 +261,21 @@ public final class TerrainRenderEngine {
         dirtyMacroColumns.add(packColumnKey2D(chunkX, chunkZ));
     }
 
+    public void markColumnAndLoadedNeighborsDirty(int chunkX, int chunkZ) {
+        markColumnDirty(chunkX, chunkZ);
+        long[] neighbors = {
+                packColumnKey2D(chunkX - 1, chunkZ),
+                packColumnKey2D(chunkX + 1, chunkZ),
+                packColumnKey2D(chunkX, chunkZ - 1),
+                packColumnKey2D(chunkX, chunkZ + 1)
+        };
+        for (long nk : neighbors) {
+            if (macroColumns.containsKey(nk)) {
+                dirtyMacroColumns.add(nk);
+            }
+        }
+    }
+
     public void markColumnBlockDirty(net.minecraft.core.BlockPos pos) {
         if (pos == null) return;
         int cx = pos.getX() >> 4;

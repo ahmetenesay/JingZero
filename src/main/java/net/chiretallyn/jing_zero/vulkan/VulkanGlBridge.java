@@ -33,6 +33,7 @@ public final class VulkanGlBridge {
     private static final Map<Integer, float[]> UNIFORM_FLOATS = new ConcurrentHashMap<>();
 
     private static final AtomicInteger ID_GENERATOR = new AtomicInteger(100);
+    private static final AtomicInteger OFFSCREEN_OP_SEQ = new AtomicInteger(0);
     private static final Map<Integer, int[]> UNIFORM_INTS = new ConcurrentHashMap<>();
     private static final List<PendingOffscreenClear> PENDING_CLEARS = new ArrayList<>();
     private static final List<PendingOffscreenBlit> PENDING_BLITS = new ArrayList<>();
@@ -190,11 +191,16 @@ public final class VulkanGlBridge {
         return clearDepth;
     }
 
+    public static int nextOffscreenOpSeq() {
+        return OFFSCREEN_OP_SEQ.getAndIncrement();
+    }
+
     public static void recordColorClearIfOffscreen() {
         int texId = getActiveOffscreenColorTexId();
         if (texId > 0) {
+            int seq = OFFSCREEN_OP_SEQ.getAndIncrement();
             synchronized (PENDING_CLEARS) {
-                PENDING_CLEARS.add(new PendingOffscreenClear(texId, clearR, clearG, clearB, clearA));
+                PENDING_CLEARS.add(new PendingOffscreenClear(seq, texId, clearR, clearG, clearB, clearA));
             }
         }
     }
@@ -219,8 +225,10 @@ public final class VulkanGlBridge {
             int dh = Math.max(1, Math.max(dstFb.height, Math.abs(dstY1 - dstY0)));
             tm.prepareOffscreenRenderTargetTexture(dstTexId, dw, dh);
         }
+        int seq = OFFSCREEN_OP_SEQ.getAndIncrement();
         synchronized (PENDING_BLITS) {
             PENDING_BLITS.add(new PendingOffscreenBlit(
+                    seq,
                     srcFb.colorTexId, srcX0, srcY0, srcX1, srcY1,
                     dstTexId, dstX0, dstY0, dstX1, dstY1,
                     filter == GL_LINEAR, toMain));
@@ -282,6 +290,7 @@ public final class VulkanGlBridge {
         synchronized (PENDING_BLITS) {
             PENDING_BLITS.clear();
         }
+        OFFSCREEN_OP_SEQ.set(0);
     }
 
     public static void useProgram(int program) {
@@ -360,12 +369,13 @@ public final class VulkanGlBridge {
     }
 
     public record PendingOffscreenBlit(
+            int opSeq,
             int srcTexId, int sx0, int sy0, int sx1, int sy1,
             int dstTexId, int dx0, int dy0, int dx1, int dy1,
             boolean linearFilter, boolean toMainScreen
     ) {
     }
 
-    public record PendingOffscreenClear(int texId, float r, float g, float b, float a) {
+    public record PendingOffscreenClear(int opSeq, int texId, float r, float g, float b, float a) {
     }
 }

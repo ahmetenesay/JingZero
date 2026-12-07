@@ -52,6 +52,6 @@ public abstract class ClientChunkCacheMixin {
             mgr.invalidateChunk(chunkX, chunkZ);
         }
         EmbreeAcousticEngine.getInstance().invalidateChunk(this.level, chunkX, chunkZ);
-        net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnDirty(chunkX, chunkZ);
+        net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnAndLoadedNeighborsDirty(chunkX, chunkZ);
     }
 }

@@ -408,6 +408,7 @@ public final class ShadercCompiler {
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/fluid/"));
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/meshlet/"));
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/post/"));
+            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/hiz/"));
             baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/terrain/"));
         } else if (base.startsWith("shaders/vulkan/compiled/")) {
             String tail = base.substring("shaders/vulkan/compiled/".length());
@@ -415,6 +416,7 @@ public final class ShadercCompiler {
             baseCandidates.add("shaders/vulkan/fluid/" + tail);
             baseCandidates.add("shaders/vulkan/meshlet/" + tail);
             baseCandidates.add("shaders/vulkan/post/" + tail);
+            baseCandidates.add("shaders/vulkan/hiz/" + tail);
             baseCandidates.add("shaders/vulkan/terrain/" + tail);
         }
         String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".task", ".mesh", ".comp", ".vert", ".frag", ".glsl"};

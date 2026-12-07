@@ -551,7 +551,7 @@ public abstract class LevelRendererMixin {
                 }
             }
             if (mcCol != null && mcCol.level != null && staticBudgetRemaining > 2) {
-                int loadedRadBlocks = (mcCol.options != null) ? (mcCol.options.renderDistance().get() * 16) : 192;
+                int loadedRadBlocks = (mcCol.options != null) ? Math.min(288, mcCol.options.renderDistance().get() * 16) : 192;
                 net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance().updateAndRegister(
                         mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId);
             }

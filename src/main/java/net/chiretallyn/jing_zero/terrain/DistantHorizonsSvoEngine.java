@@ -79,20 +79,46 @@ public final class DistantHorizonsSvoEngine {
     }
 
     private static void generateCpuSeedFallback(
-            int originX, int originZ, long seed, int seaLevel, int dimFlags, int minBuildY, int[] outCells) {
+            int originX, int originZ, int cellSizeBlocks, long seed, int seaLevel, int dimFlags, int minBuildY, int[] outCells) {
         for (int gz = 0; gz < GRID_SIDE; gz++) {
             for (int gx = 0; gx < GRID_SIDE; gx++) {
-                float wx = originX + (gx + 0.5f) * CELL_SIZE_BLOCKS;
-                float wz = originZ + (gz + 0.5f) * CELL_SIZE_BLOCKS;
+                float wx = originX + (gx + 0.5f) * cellSizeBlocks;
+                float wz = originZ + (gz + 0.5f) * cellSizeBlocks;
                 double n = Math.sin(wx * 0.008 + seed * 1e-6) * Math.cos(wz * 0.008 - seed * 1e-6);
-                float h = (dimFlags == 2) ? 54f : ((dimFlags == 1) ? 48f : (float) Math.max(seaLevel, seaLevel + 8.0 + n * 24.0));
-                int rgba = (h <= seaLevel) ? 0xD8C7753D : 0xFF56AD70;
-                int matTag = (h <= seaLevel) ? 0 : 1;
+                float h;
+                int matTag;
+                int rgba;
+                int svoMask;
+                if (dimFlags == 2) {
+                    double r = Math.hypot(wx, wz);
+                    double island = 0.5 + 0.5 * n;
+                    if (r < 96.0 || island > 0.56) {
+                        h = (float) (48.0 + (island - 0.45) * 32.0);
+                        matTag = 6;
+                        rgba = 0xFFB8E0DB;
+                        svoMask = 0x0E;
+                    } else {
+                        h = -32.0f;
+                        matTag = 6;
+                        rgba = 0xFFB8E0DB;
+                        svoMask = 0x00;
+                    }
+                } else if (dimFlags == 1) {
+                    h = (float) (48.0 + n * 20.0);
+                    matTag = 5;
+                    rgba = 0xFF33388C;
+                    svoMask = 0x0F;
+                } else {
+                    h = (float) Math.max(seaLevel, seaLevel + 8.0 + n * 24.0);
+                    matTag = (h <= seaLevel) ? 0 : 1;
+                    rgba = (h <= seaLevel) ? 0xD8C7753D : 0xFF56AD70;
+                    svoMask = 0x07;
+                }
                 int idx = (gz * GRID_SIDE + gx) * 4;
                 outCells[idx] = Float.floatToRawIntBits(h);
                 outCells[idx + 1] = rgba;
                 outCells[idx + 2] = (matTag & 0xFFFF) | ((Math.max(minBuildY, (int) h - 12) & 0xFFFF) << 16);
-                outCells[idx + 3] = 0x0F;
+                outCells[idx + 3] = svoMask;
             }
         }
     }
@@ -223,12 +249,14 @@ public final class DistantHorizonsSvoEngine {
             return;
         }
 
-        int halfSpan = (GRID_SIDE * CELL_SIZE_BLOCKS) / 2;
+        int innerCutBlocks = Math.max(96, loadedRadiusBlocks - 16);
+        int outerCutBlocks = innerCutBlocks + radiusChunks * 16;
+        int cellSizeBlocks = Math.max(CELL_SIZE_BLOCKS, ((outerCutBlocks * 2 + GRID_SIDE - 1) / GRID_SIDE + 15) & ~15);
+        int halfSpan = (GRID_SIDE * cellSizeBlocks) / 2;
         int snapX = ((int) Math.floor(camX / SNAP_BLOCKS)) * SNAP_BLOCKS - halfSpan;
         int snapZ = ((int) Math.floor(camZ / SNAP_BLOCKS)) * SNAP_BLOCKS - halfSpan;
         int dimFlags = resolveDimFlags(level);
         long seed = resolveWorldSeed(level, dimFlags);
-        int innerCutBlocks = Math.max(96, loadedRadiusBlocks - 16);
 
         boolean needsRebuild = (snapX != lastOriginX || snapZ != lastOriginZ
                 || seed != lastSeed || dimFlags != lastDimFlags
@@ -236,7 +264,7 @@ public final class DistantHorizonsSvoEngine {
                 || lodDevice != lastDeviceMode || radiusChunks != lastRadiusChunks);
 
         if (needsRebuild) {
-            rebuildLodRing(ctx, level, snapX, snapZ, seed, dimFlags, innerCutBlocks, camX, camZ);
+            rebuildLodRing(ctx, level, snapX, snapZ, cellSizeBlocks, seed, dimFlags, innerCutBlocks, outerCutBlocks, camX, camZ);
             lastOriginX = snapX;
             lastOriginZ = snapZ;
             lastSeed = seed;
@@ -265,19 +293,19 @@ public final class DistantHorizonsSvoEngine {
 
     private void rebuildLodRing(
             VulkanContext ctx, Level level,
-            int originX, int originZ, long seed, int dimFlags,
-            int innerCutBlocks, double camX, double camZ) {
+            int originX, int originZ, int cellSizeBlocks, long seed, int dimFlags,
+            int innerCutBlocks, int outerCutBlocks, double camX, double camZ) {
         int cellCount = GRID_SIDE * GRID_SIDE;
         int[] rawCells = new int[cellCount * 4];
 
         if (lodDevice == 1 && ensureGpuPipeline(ctx)) {
-            dispatchComputeLod(ctx, originX, originZ, seed, level.getSeaLevel(), dimFlags, level.getMinBuildHeight(), rawCells);
+            dispatchComputeLod(ctx, originX, originZ, cellSizeBlocks, seed, level.getSeaLevel(), dimFlags, level.getMinBuildHeight(), rawCells);
         } else {
-            generateCpuSeedFallback(originX, originZ, seed, level.getSeaLevel(), dimFlags, level.getMinBuildHeight(), rawCells);
+            generateCpuSeedFallback(originX, originZ, cellSizeBlocks, seed, level.getSeaLevel(), dimFlags, level.getMinBuildHeight(), rawCells);
         }
 
-        buildMeshFromLodGrid(ctx, originX, originZ, innerCutBlocks,
-                innerCutBlocks + radiusChunks * 16, camX, camZ, rawCells);
+        buildMeshFromLodGrid(ctx, originX, originZ, cellSizeBlocks, innerCutBlocks,
+                outerCutBlocks, camX, camZ, rawCells);
     }
 
     private boolean ensureGpuPipeline(VulkanContext ctx) {
@@ -446,7 +474,7 @@ public final class DistantHorizonsSvoEngine {
     }
 
     private void dispatchComputeLod(
-            VulkanContext ctx, int originX, int originZ, long seed,
+            VulkanContext ctx, int originX, int originZ, int cellSizeBlocks, long seed,
             int seaLevel, int dimFlags, int minBuildY, int[] outCells) {
         ctx.submitOneShotCommand((cmd, arena) -> {
             Vulkan.vkCmdBindPipeline(cmd, 1 /* COMPUTE */, computePipeline);
@@ -455,7 +483,7 @@ public final class DistantHorizonsSvoEngine {
 
             MemorySegment pushBuf = arena.allocate(48, 4);
             ByteBuffer bb = pushBuf.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
-            bb.putInt(originX).putInt(originZ).putInt(CELL_SIZE_BLOCKS).putInt(GRID_SIDE);
+            bb.putInt(originX).putInt(originZ).putInt(cellSizeBlocks).putInt(GRID_SIDE);
             bb.putInt((int) seed).putInt((int) (seed >>> 32)).putInt(seaLevel).putInt(dimFlags);
             bb.putFloat((float) minBuildY).putFloat(1.0f).putFloat(0f).putFloat(0f);
 
@@ -474,7 +502,7 @@ public final class DistantHorizonsSvoEngine {
     }
 
     private void buildMeshFromLodGrid(
-            VulkanContext ctx, int originX, int originZ,
+            VulkanContext ctx, int originX, int originZ, int cellSizeBlocks,
             int innerCutBlocks, int outerCutBlocks,
             double camX, double camZ, int[] cells) {
         releaseLodBlases();
@@ -520,18 +548,20 @@ public final class DistantHorizonsSvoEngine {
         int wV = 0, wI = 0;
 
         final int fullDayLight = (240 << 16);
-        final float tileRepeat = (float) CELL_SIZE_BLOCKS * 0.25f;
+        final float tileRepeat = (float) cellSizeBlocks * 0.25f;
 
         for (int gz = 0; gz < GRID_SIDE; gz++) {
             for (int gx = 0; gx < GRID_SIDE; gx++) {
-                float cxWorld = originX + (gx + 0.5f) * CELL_SIZE_BLOCKS;
-                float czWorld = originZ + (gz + 0.5f) * CELL_SIZE_BLOCKS;
+                float cxWorld = originX + (gx + 0.5f) * cellSizeBlocks;
+                float czWorld = originZ + (gz + 0.5f) * cellSizeBlocks;
                 double distCheb = Math.max(Math.abs(cxWorld - camX), Math.abs(czWorld - camZ));
                 if (distCheb < innerCutBlocks || distCheb > outerCutBlocks) {
                     continue;
                 }
 
                 int cOff = (gz * GRID_SIDE + gx) * 4;
+                int svoMask = cells[cOff + 3];
+                if (svoMask == 0) continue;
                 float topY = Float.intBitsToFloat(cells[cOff]);
                 if (topY < -60.0f) continue;
 
@@ -540,10 +570,10 @@ public final class DistantHorizonsSvoEngine {
                 int matTag = Math.max(0, Math.min(tagSlices.length - 1, meta & 0xFFFF));
                 float minNeighY = (short) ((meta >>> 16) & 0xFFFF);
 
-                float x0 = gx * CELL_SIZE_BLOCKS;
-                float x1 = x0 + CELL_SIZE_BLOCKS;
-                float z0 = gz * CELL_SIZE_BLOCKS;
-                float z1 = z0 + CELL_SIZE_BLOCKS;
+                float x0 = gx * cellSizeBlocks;
+                float x1 = x0 + cellSizeBlocks;
+                float z0 = gz * cellSizeBlocks;
+                float z1 = z0 + cellSizeBlocks;
 
                 if (matTag == 0) {
                     wI = appendQuad(wPos, wNorm, wUv, wRgba, wLight, wSlice, wPhys, wFlags, wIdx, wV, wI,

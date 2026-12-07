@@ -648,11 +648,57 @@ public final class JZVideoConfig {
                 .configure(dhLodEnabled, dhLodDevice, dhLodRadiusChunks);
     }
 
+    private static int hsbToRgb(float hue, float saturation, float brightness) {
+        float h = (hue - (float) Math.floor(hue)) * 6.0f;
+        int sector = (int) Math.floor(h);
+        float f = h - sector;
+        float p = brightness * (1.0f - saturation);
+        float q = brightness * (1.0f - saturation * f);
+        float t = brightness * (1.0f - saturation * (1.0f - f));
+        float r, g, b;
+        switch (sector % 6) {
+            case 0 -> {
+                r = brightness;
+                g = t;
+                b = p;
+            }
+            case 1 -> {
+                r = q;
+                g = brightness;
+                b = p;
+            }
+            case 2 -> {
+                r = p;
+                g = brightness;
+                b = t;
+            }
+            case 3 -> {
+                r = p;
+                g = q;
+                b = brightness;
+            }
+            case 4 -> {
+                r = t;
+                g = p;
+                b = brightness;
+            }
+            default -> {
+                r = brightness;
+                g = p;
+                b = q;
+            }
+        }
+        int ri = Math.max(0, Math.min(255, Math.round(r * 255.0f)));
+        int gi = Math.max(0, Math.min(255, Math.round(g * 255.0f)));
+        int bi = Math.max(0, Math.min(255, Math.round(b * 255.0f)));
+        return (ri << 16) | (gi << 8) | bi;
+    }
+
     public int resolveBlockOutlineRgba() {
         int a = Math.max(0, Math.min(255, Math.round(blockOutlineAlpha * 255.0f)));
         if (blockOutlineMode == 1) {
             float hue = (float) (((System.nanoTime() * 1e-9) * blockOutlineRgbSpeed * 0.25) % 1.0);
-            int rgb = java.awt.Color.HSBtoRGB(hue < 0 ? hue + 1.0f : hue, 0.92f, 1.0f) & 0xFFFFFF;
+            int rgb = hsbToRgb(hue < 0 ? hue + 1.0f : hue, 0.92f, 1.0f);
             return (a << 24) | rgb;
         }
         int rgb = parseHexRgb(blockOutlineHex, 0x00E5FF);

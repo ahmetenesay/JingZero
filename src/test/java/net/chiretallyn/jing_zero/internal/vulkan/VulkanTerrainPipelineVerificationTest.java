@@ -39,6 +39,7 @@ public class VulkanTerrainPipelineVerificationTest {
         runTest("Vulkan 1.2-1.4 Capability Gate & PhysicalDeviceInfo Backwards Compatibility", VulkanTerrainPipelineVerificationTest::testVulkan12To14CapabilityLadder);
         runTest("Optional ReBAR Safe Budget & Uninitialized Fallback Invariants", VulkanTerrainPipelineVerificationTest::testOptionalRebarBudgetAndFallback);
         runTest("Zero-LWJGL Bytecode Audit & PanamaGlfwBridge Coverage", VulkanTerrainPipelineVerificationTest::testZeroLwjglBytecodeAndPanamaGlfw);
+        runTest("Pure GPU Pipeline Extensions (GL Offscreen Ordering, VideoConfig RGB, DH/Hi-Z SPVs)", VulkanTerrainPipelineVerificationTest::testPureGpuExtensionsAndSpvs);
 
         System.out.println("================================================================================");
         System.out.printf("  TERRAIN & HWRT TEST RESULTS: Passed: %d | Failed: %d%n", testsPassed, testsFailed);
@@ -411,5 +412,80 @@ public class VulkanTerrainPipelineVerificationTest {
         assertTrue(PanamaGlfwBridge.supports("glfwFreeCallbacks", "(J)V"), "PanamaGlfwBridge must support glfwFreeCallbacks");
         assertTrue(net.chiretallyn.jing_zero.memory.LwjglZeroGuard.summary().contains("ZeroLwjglTelemetry"),
                 "LwjglZeroGuard telemetry summary must be active");
+    }
+
+    private static void testPureGpuExtensionsAndSpvs() {
+        // 1. JZVideoConfig pure-Java HSB->RGB block outline & DH LOD settings
+        var cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+        int origMode = cfg.blockOutlineMode;
+        String origHex = cfg.blockOutlineHex;
+        float origAlpha = cfg.blockOutlineAlpha;
+        try {
+            cfg.blockOutlineAlpha = 1.0f;
+            cfg.blockOutlineMode = 2;
+            cfg.blockOutlineHex = "#112233";
+            assertEquals(0xFF112233, cfg.resolveBlockOutlineRgba(), "Static hex outline color");
+            cfg.blockOutlineMode = 1;
+            int rgbColor = cfg.resolveBlockOutlineRgba();
+            assertEquals(0xFF, (rgbColor >>> 24) & 0xFF, "RGB outline alpha byte");
+        } finally {
+            cfg.blockOutlineMode = origMode;
+            cfg.blockOutlineHex = origHex;
+            cfg.blockOutlineAlpha = origAlpha;
+        }
+
+        // 2. VulkanGlBridge ordered offscreen clear / blit opSeq & uniform/program state
+        VulkanGlBridge.discardPendingOffscreenOps();
+        int fboA = VulkanGlBridge.genFramebuffer();
+        int fboB = VulkanGlBridge.genFramebuffer();
+        VulkanGlBridge.bindFramebuffer(0x8D40, fboA);
+        assertEquals(fboA, VulkanGlBridge.getBoundFramebuffer(), "Bound draw FBO must track fboA");
+        int seq0 = VulkanGlBridge.nextOffscreenOpSeq();
+        int seq1 = VulkanGlBridge.nextOffscreenOpSeq();
+        assertTrue(seq1 > seq0, "Offscreen opSeq must be strictly monotonic");
+        VulkanGlBridge.useProgram(42);
+        assertEquals(42, VulkanGlBridge.getActiveProgram(), "Active shader program tracking");
+        int uLoc = VulkanGlBridge.getUniformLocation(42, "uTest");
+        VulkanGlBridge.setUniform1i(uLoc, 7);
+        assertEquals(7, VulkanGlBridge.getUniformInts(uLoc)[0], "Uniform 1i state retention");
+        VulkanGlBridge.deleteProgram(42);
+        VulkanGlBridge.deleteFramebuffer(fboA);
+        VulkanGlBridge.deleteFramebuffer(fboB);
+        VulkanGlBridge.discardPendingOffscreenOps();
+
+        // 3. Macro-column 2D key packing & DH SVO engine configuration
+        long kPos = TerrainRenderEngine.packColumnKey2D(12, -7);
+        long kNeg = TerrainRenderEngine.packColumnKey2D(-12, 7);
+        assertTrue(kPos != kNeg, "2D macro column keys must stay distinct for signed coords");
+        var dh = net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance();
+        dh.configure(true, 1, 64);
+
+        // 4. Verify all compiled SPIR-V binaries exist and start with valid SPIR-V magic (0x07230203)
+        String[] requiredSpvs = {
+                "01_primary_raygen.spv",
+                "01_primary_raygen_ser.spv",
+                "04_terrain_pbr.spv",
+                "08_terrain_meshlet_task.spv",
+                "08_terrain_meshlet_mesh.spv",
+                "09_terrain_meshlet_frag.spv",
+                "post_effects.spv",
+                "hiz_downsample.spv",
+                "lod_svo_gen.spv",
+                "stage_rmiss.spv",
+                "stage_rahit.spv"
+        };
+        for (String name : requiredSpvs) {
+            java.nio.file.Path spvPath = java.nio.file.Path.of("src/main/resources/shaders/vulkan/compiled", name);
+            assertTrue(java.nio.file.Files.isRegularFile(spvPath), "Missing compiled SPIR-V: " + spvPath);
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(spvPath);
+                assertTrue(bytes.length >= 20, "SPIR-V too small: " + name);
+                int magic = (bytes[0] & 0xFF) | ((bytes[1] & 0xFF) << 8)
+                        | ((bytes[2] & 0xFF) << 16) | ((bytes[3] & 0xFF) << 24);
+                assertEquals(0x07230203, magic, "Invalid SPIR-V magic in " + name);
+            } catch (java.io.IOException e) {
+                throw new RuntimeException(e);
+            }
+        }
     }
 }

@@ -310,7 +310,7 @@ vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
 struct RestirReservoir {
     vec3 lightPos;
     vec3 lightColor;
-    float weightSum;
+    float W;
     float M;
 };
 
@@ -319,24 +319,28 @@ RestirReservoir unpackReservoir(uvec4 raw) {
     r.lightPos = vec3(uintBitsToFloat(raw.x), uintBitsToFloat(raw.y), uintBitsToFloat(raw.z));
     vec4 cw = unpackUnorm4x8(raw.w);
     r.lightColor = cw.rgb * 12.0;
-    uint wBits = (raw.w >> 24u) & 0xFFu;
-    r.weightSum = (wBits > 0u) ? (exp2(float(wBits) / 32.0) - 1.0) : 0.0;
-    r.M = (wBits > 0u) ? clamp(float((raw.w >> 24u) & 0xFFu) * 0.0625, 1.0, 12.0) : 0.0;
+    uint meta = (raw.w >> 24u) & 0xFFu;
+    uint wBits = meta & 0x1Fu;
+    uint mBits = (meta >> 5u) & 0x7u;
+    r.W = (wBits > 0u) ? (pow(float(wBits) / 31.0, 2.0) * 8.0) : 0.0;
+    r.M = (wBits > 0u) ? float(mBits + 1u) : 0.0;
     return r;
 }
 
-uvec4 packReservoir(vec3 lightPos, vec3 lightColor, float weightSum) {
-    if (weightSum <= 1e-5 || max(lightColor.r, max(lightColor.g, lightColor.b)) <= 1e-4) {
+uvec4 packReservoir(vec3 lightPos, vec3 lightColor, float W, float M) {
+    if (W <= 1e-5 || M <= 0.0 || max(lightColor.r, max(lightColor.g, lightColor.b)) <= 1e-4) {
         return uvec4(0u);
     }
     vec3 normC = clamp(lightColor / 12.0, vec3(0.0), vec3(1.0));
-    uint wByte = uint(clamp(round(log2(clamp(weightSum, 0.0, 250.0) + 1.0) * 32.0), 1.0, 255.0));
+    uint wBits = uint(clamp(round(sqrt(clamp(W, 0.0, 8.0) / 8.0) * 31.0), 1.0, 31.0));
+    uint mBits = uint(clamp(round(M), 1.0, 8.0)) - 1u;
+    uint meta = (wBits & 0x1Fu) | ((mBits & 0x7u) << 5u);
     uint packedRgb = packUnorm4x8(vec4(normC, 0.0)) & 0x00FFFFFFu;
     return uvec4(
     floatBitsToUint(lightPos.x),
     floatBitsToUint(lightPos.y),
     floatBitsToUint(lightPos.z),
-    packedRgb | (wByte << 24u)
+    packedRgb | (meta << 24u)
     );
 }
 
@@ -1005,13 +1009,13 @@ void main() {
             }
 
             // ReSTIR DI Spatiotemporal Emissive Reservoir Resampling on primary surfaces (zero CPU light lists)
+            vec3 rWinPos = vec3(0.0);
+            vec3 rWinCol = vec3(0.0);
+            float rWeightSum = 0.0;
+            float rWinTarget = 0.0;
+            float rM = 0.0;
+            float rEffW = 0.0;
             if (s == 0u && bounce == 0u && prd.hitKind == 1u) {
-                vec3 rWinPos = vec3(0.0);
-                vec3 rWinCol = vec3(0.0);
-                float rWeightSum = 0.0;
-                float rWinTarget = 0.0;
-                float rM = 0.0;
-
                 if (hasRestirCand) {
                     float pHat = evalRestirTargetPdf(prd.worldPos, shadingN, restirCandPos, restirCandCol);
                     if (pHat > 1e-4) {
@@ -1037,13 +1041,13 @@ void main() {
                 );
                 for (int ti = 0; ti < 3; ti++) {
                     RestirReservoir nb = unpackReservoir(loadPrevRestirReservoir(taps[ti], frameIdx));
-                    if (nb.weightSum > 1e-4) {
+                    if (nb.W > 1e-4 && nb.M > 0.0) {
                         float pHat = evalRestirTargetPdf(prd.worldPos, shadingN, nb.lightPos, nb.lightColor);
-                        float decay = (ti == 0) ? 0.85 : 0.65;
-                        float wi = pHat * clamp(nb.weightSum * decay, 0.0, 32.0);
+                        float mCap = min(nb.M, (ti == 0) ? 6.0 : 2.0);
+                        float wi = pHat * nb.W * mCap;
                         if (wi > 1e-5) {
                             rWeightSum += wi;
-                            rM += 1.0;
+                            rM += mCap;
                             if (RandomFloat(rngSeed) * rWeightSum < wi) {
                                 rWinPos = nb.lightPos;
                                 rWinCol = nb.lightColor;
@@ -1054,6 +1058,7 @@ void main() {
                 }
 
                 if (rWinTarget > 1e-4 && rM > 0.0) {
+                    rEffW = clamp(rWeightSum / max(rWinTarget * rM, 1e-4), 0.0, 8.0);
                     vec3 toLight = rWinPos - prd.worldPos;
                     float distL = length(toLight);
                     vec3 L_res = toLight / max(distL, 1e-4);
@@ -1064,13 +1069,15 @@ void main() {
                                     prd.worldPos + geomN * 0.015, 0.004, L_res, distL - 0.06, 1);
                         float vis = shadowPrd.visibility;
                         if (vis > 0.02) {
-                            float effW = clamp(rWeightSum / max(rWinTarget * max(rM, 1.0), 1e-4), 0.0, 3.0);
                             float ndl = max(0.0, dot(shadingN, L_res));
                             vec3 directDiff = prd.albedo * oneMinusRefl * rWinCol * (ndl / max(0.40, distL * distL));
-                            sampleRad += sThroughput * directDiff * effW * vis * shadowPrd.shadowColorTint * 0.28;
+                            sampleRad += sThroughput * directDiff * min(rEffW, 3.0) * vis * shadowPrd.shadowColorTint * 0.28;
+                        } else {
+                            rEffW = 0.0;
+                            rWeightSum = 0.0;
                         }
                     }
-                    storeCurrRestirReservoir(pixel, frameIdx, packReservoir(rWinPos, rWinCol, min(rWeightSum, 24.0)));
+                    storeCurrRestirReservoir(pixel, frameIdx, packReservoir(rWinPos, rWinCol, rEffW, min(rM, 8.0)));
                 } else {
                     storeCurrRestirReservoir(pixel, frameIdx, uvec4(0u));
                 }
@@ -1155,7 +1162,17 @@ void main() {
                             vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
                             float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, emitCenter, prd.waterColor);
                             if (pProbe > 1e-4) {
-                                storeCurrRestirReservoir(pixel, frameIdx, packReservoir(emitCenter, prd.waterColor, pProbe));
+                                rWeightSum += pProbe;
+                                rM += 1.0;
+                                if (RandomFloat(rngSeed) * rWeightSum < pProbe) {
+                                    rWinPos = emitCenter;
+                                    rWinCol = prd.waterColor;
+                                    rWinTarget = pProbe;
+                                }
+                                float mergedW = (rWinTarget > 1e-4 && rM > 0.0)
+                                ? clamp(rWeightSum / max(rWinTarget * rM, 1e-4), 0.0, 8.0)
+                                : 0.0;
+                                storeCurrRestirReservoir(pixel, frameIdx, packReservoir(rWinPos, rWinCol, mergedW, min(rM, 8.0)));
                             }
                         }
                         if (prd.hitKind == 0u) {

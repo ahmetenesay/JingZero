@@ -448,6 +448,64 @@ public final class FullColumnGreedyMesher {
                     bx + 1f, by + h, bz + 1f, 1f, 1f,
                     bx, by + h, bz + 1f, 0f, 1f,
                     0f, 1f, 0f, tint, light, rUp.faceSlice(), rUp.sharedPhysicsSlice(), rUp.pbrFlags());
+            // Emit exposed axial side faces for flowing waterfalls/streams
+            BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
+            for (Direction side : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+                np.setWithOffset(pos, side);
+                BlockState ns = level.getBlockState(np);
+                if (!ns.getFluidState().isEmpty() || (ns.isCollisionShapeFullBlock(level, np) && ns.canOcclude())) {
+                    continue;
+                }
+                var rSide = pbrMgr.resolveBlockStateFaceMaterial(st, side);
+                switch (side) {
+                    case SOUTH -> lb.emitQuad(bx, by + h, bz + 1f, 0f, 0f, bx + 1f, by + h, bz + 1f, 1f, 0f,
+                            bx + 1f, by, bz + 1f, 1f, h, bx, by, bz + 1f, 0f, h,
+                            0f, 0f, 1f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
+                    case NORTH -> lb.emitQuad(bx + 1f, by + h, bz, 0f, 0f, bx, by + h, bz, 1f, 0f,
+                            bx, by, bz, 1f, h, bx + 1f, by, bz, 0f, h,
+                            0f, 0f, -1f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
+                    case EAST -> lb.emitQuad(bx + 1f, by + h, bz + 1f, 0f, 0f, bx + 1f, by + h, bz, 1f, 0f,
+                            bx + 1f, by, bz, 1f, h, bx + 1f, by, bz + 1f, 0f, h,
+                            1f, 0f, 0f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
+                    case WEST -> lb.emitQuad(bx, by + h, bz, 0f, 0f, bx, by + h, bz + 1f, 1f, 0f,
+                            bx, by, bz + 1f, 1f, h, bx, by, bz, 0f, h,
+                            -1f, 0f, 0f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
+                    default -> {
+                    }
+                }
+            }
+            return;
+        }
+
+        if (st.getRenderShape() != net.minecraft.world.level.block.RenderShape.MODEL) {
+            return;
+        }
+
+        float bx = pos.getX() - minBlockX;
+        float by = pos.getY() - minY;
+        float bz = pos.getZ() - minBlockZ;
+        int light = samplePackedLight(level, pos);
+
+        // Cross-plant foliage (tall grass, ferns, flowers, saplings, cobwebs, sugar cane, crops) -> clean crossed X-quads
+        net.minecraft.world.level.block.Block blk = st.getBlock();
+        if (blk instanceof net.minecraft.world.level.block.BushBlock
+                || blk instanceof net.minecraft.world.level.block.WebBlock
+                || blk instanceof net.minecraft.world.level.block.SugarCaneBlock) {
+            var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
+            int tint = resolveTintColor(mc, level, st, pos, res);
+            int crossFlags = res.pbrFlags() | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+            float h = 0.88f;
+            float invSqrt2 = 0.70710677f;
+            cutout.emitQuad(bx + 0.15f, by + h, bz + 0.15f, 0f, 0f,
+                    bx + 0.85f, by + h, bz + 0.85f, 1f, 0f,
+                    bx + 0.85f, by, bz + 0.85f, 1f, 1f,
+                    bx + 0.15f, by, bz + 0.15f, 0f, 1f,
+                    invSqrt2, 0f, -invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
+            cutout.emitQuad(bx + 0.85f, by + h, bz + 0.15f, 0f, 0f,
+                    bx + 0.15f, by + h, bz + 0.85f, 1f, 0f,
+                    bx + 0.15f, by, bz + 0.85f, 1f, 1f,
+                    bx + 0.85f, by, bz + 0.15f, 0f, 1f,
+                    invSqrt2, 0f, invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
             return;
         }
 
@@ -455,37 +513,36 @@ public final class FullColumnGreedyMesher {
         if (shape.isEmpty()) {
             return;
         }
-        float bx = pos.getX() - minBlockX;
-        float by = pos.getY() - minY;
-        float bz = pos.getZ() - minBlockZ;
-        int light = samplePackedLight(level, pos);
 
         for (AABB box : shape.toAabbs()) {
             float x0 = bx + (float) box.minX, x1 = bx + (float) box.maxX;
             float y0 = by + (float) box.minY, y1 = by + (float) box.maxY;
             float z0 = bz + (float) box.minZ, z1 = bz + (float) box.maxZ;
+            float uX0 = (float) box.minX, uX1 = (float) box.maxX;
+            float uY0 = 1.0f - (float) box.maxY, uY1 = 1.0f - (float) box.minY;
+            float uZ0 = (float) box.minZ, uZ1 = (float) box.maxZ;
             for (Direction dir : Direction.values()) {
                 var res = pbrMgr.resolveBlockStateFaceMaterial(st, dir);
                 int tint = resolveTintColor(mc, level, st, pos, res);
                 LayerBuilder lb = res.isTranslucent() ? translucent : (res.isCutout() ? cutout : opaque);
                 switch (dir) {
                     case UP ->
-                            lb.emitQuad(x0, y1, z0, 0f, 0f, x1, y1, z0, 1f, 0f, x1, y1, z1, 1f, 1f, x0, y1, z1, 0f, 1f,
+                            lb.emitQuad(x0, y1, z0, uX0, uZ0, x1, y1, z0, uX1, uZ0, x1, y1, z1, uX1, uZ1, x0, y1, z1, uX0, uZ1,
                                     0f, 1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                     case DOWN ->
-                            lb.emitQuad(x0, y0, z1, 0f, 0f, x1, y0, z1, 1f, 0f, x1, y0, z0, 1f, 1f, x0, y0, z0, 0f, 1f,
+                            lb.emitQuad(x0, y0, z1, uX0, uZ0, x1, y0, z1, uX1, uZ0, x1, y0, z0, uX1, uZ1, x0, y0, z0, uX0, uZ1,
                                     0f, -1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                     case SOUTH ->
-                            lb.emitQuad(x0, y1, z1, 0f, 0f, x1, y1, z1, 1f, 0f, x1, y0, z1, 1f, 1f, x0, y0, z1, 0f, 1f,
+                            lb.emitQuad(x0, y1, z1, uX0, uY0, x1, y1, z1, uX1, uY0, x1, y0, z1, uX1, uY1, x0, y0, z1, uX0, uY1,
                                     0f, 0f, 1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                     case NORTH ->
-                            lb.emitQuad(x1, y1, z0, 0f, 0f, x0, y1, z0, 1f, 0f, x0, y0, z0, 1f, 1f, x1, y0, z0, 0f, 1f,
+                            lb.emitQuad(x1, y1, z0, 1.0f - uX1, uY0, x0, y1, z0, 1.0f - uX0, uY0, x0, y0, z0, 1.0f - uX0, uY1, x1, y0, z0, 1.0f - uX1, uY1,
                                     0f, 0f, -1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                     case EAST ->
-                            lb.emitQuad(x1, y1, z1, 0f, 0f, x1, y1, z0, 1f, 0f, x1, y0, z0, 1f, 1f, x1, y0, z1, 0f, 1f,
+                            lb.emitQuad(x1, y1, z1, 1.0f - uZ1, uY0, x1, y1, z0, 1.0f - uZ0, uY0, x1, y0, z0, 1.0f - uZ0, uY1, x1, y0, z1, 1.0f - uZ1, uY1,
                                     1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                     case WEST ->
-                            lb.emitQuad(x0, y1, z0, 0f, 0f, x0, y1, z1, 1f, 0f, x0, y0, z1, 1f, 1f, x0, y0, z0, 0f, 1f,
+                            lb.emitQuad(x0, y1, z0, uZ0, uY0, x0, y1, z1, uZ1, uY0, x0, y0, z1, uZ1, uY1, x0, y0, z0, uZ0, uY1,
                                     -1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
                 }
             }

@@ -1001,10 +1001,9 @@ public final class VulkanPbrMaterialManager {
         if (state.getLightEmission() > 0 || isEmissiveBlockName(key)) {
             flags |= PBR_FLAG_EMISSIVE;
         }
-        if (isLeaves || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.UP
-                && effectiveDir != net.minecraft.core.Direction.DOWN)
-                || state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
-                || key.contains("grass") || key.contains("fern") || key.contains("vine") || key.contains("lily_pad")) {
+        if (isLeaves || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.DOWN)
+                || (!state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                && (key.contains("grass") || key.contains("fern") || key.contains("vine") || key.contains("lily_pad")))) {
             flags |= PBR_FLAG_FOLIAGE_TINT;
         }
 

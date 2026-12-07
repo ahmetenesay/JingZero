@@ -492,11 +492,13 @@ tasks.register('compileShaders') {
                 include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
                 exclude '**/unified/**', '**/compiled/**'
             }
+            def mainIncludeFiles = file('src/main/resources/shaders/vulkan/main').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
             rtAndCompTree.each { File shaderFile ->
                 String ext = shaderFile.name.substring(shaderFile.name.lastIndexOf('.') + 1).toLowerCase()
                 String baseName = shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.'))
                 def spvTarget = new File(compiledSpvDir, baseName + '.spv')
-                def includeFiles = shaderFile.parentFile.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
+                def localIncludes = shaderFile.parentFile.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
+                def includeFiles = (localIncludes + mainIncludeFiles).unique()
                 shaderJobs << [src: shaderFile, dst: spvTarget, baseName: baseName, stageExt: ext, stage: null, includes: includeFiles]
             }
 

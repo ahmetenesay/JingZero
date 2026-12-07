@@ -1383,7 +1383,7 @@ void main() {
         ivec3 hitVoxel = ivec3(floor(worldPos - geomNormal * 0.001));
         bool isTargetBlock = all(equal(hitVoxel, camera.targetedBlockPos.xyz));
         if (isTargetBlock) {
-            vec2 faceLocal = fract(vec2(dot(worldPos, mat.worldTangent), dot(worldPos, mat.worldBitangent)));
+            vec2 faceLocal = fract(vec2(dot(worldPos, vec3(surf16.tangent16)), dot(worldPos, vec3(surf16.bitangent16))));
             float edgeDist = min(min(faceLocal.x, 1.0 - faceLocal.x), min(faceLocal.y, 1.0 - faceLocal.y));
             float rimMask = 1.0 - smoothstep(0.006, 0.024, edgeDist);
             finalRadiance = finalRadiance * 1.12 + vec3(0.18, 0.85, 0.96) * rimMask * 0.42;
