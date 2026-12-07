@@ -21,7 +21,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.invoke.MethodHandle;
@@ -170,68 +169,64 @@ public abstract class LevelRendererMixin {
         }
     }
 
-    @ModifyVariable(
+    @Shadow(aliases = {"f_109465_", "level"})
+    private net.minecraft.client.multiplayer.ClientLevel level;
+
+    @Inject(
             method = {"renderHitOutline", "m_109637_"},
             at = @At("HEAD"),
-            argsOnly = true
+            cancellable = true
     )
-    private com.mojang.blaze3d.vertex.VertexConsumer jingZero$wrapHitOutlineConsumer(
-            com.mojang.blaze3d.vertex.VertexConsumer delegate) {
+    private void jingZero$onRenderHitOutlineHead(
+            PoseStack poseStack,
+            com.mojang.blaze3d.vertex.VertexConsumer consumer,
+            net.minecraft.world.entity.Entity entity,
+            double camX,
+            double camY,
+            double camZ,
+            net.minecraft.core.BlockPos pos,
+            net.minecraft.world.level.block.state.BlockState state,
+            CallbackInfo ci) {
         net.chiretallyn.jing_zero.ui.video.JZVideoConfig cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
-        if (cfg.blockOutlineMode == 0 || delegate == null) {
-            return delegate;
+        if (cfg.blockOutlineMode == 0 || consumer == null) {
+            return;
+        }
+        net.minecraft.client.multiplayer.ClientLevel lvl = (this.level != null) ? this.level : net.minecraft.client.Minecraft.getInstance().level;
+        if (lvl == null) {
+            return;
         }
         int rgba = cfg.resolveBlockOutlineRgba();
         int cr = (rgba >>> 16) & 0xFF;
         int cg = (rgba >>> 8) & 0xFF;
         int cb = rgba & 0xFF;
         int ca = (rgba >>> 24) & 0xFF;
-        return new com.mojang.blaze3d.vertex.VertexConsumer() {
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer vertex(double x, double y, double z) {
-                return delegate.vertex(x, y, z);
-            }
 
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer color(int r, int g, int b, int a) {
-                return delegate.color(cr, cg, cb, ca);
+        net.minecraft.world.phys.shapes.VoxelShape shape = state.getShape(
+                lvl, pos, net.minecraft.world.phys.shapes.CollisionContext.of(entity));
+        double ox = (double) pos.getX() - camX;
+        double oy = (double) pos.getY() - camY;
+        double oz = (double) pos.getZ() - camZ;
+        PoseStack.Pose pose = poseStack.last();
+        shape.forAllEdges((x1, y1, z1, x2, y2, z2) -> {
+            float dx = (float) (x2 - x1);
+            float dy = (float) (y2 - y1);
+            float dz = (float) (z2 - z1);
+            float len = net.minecraft.util.Mth.sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1e-6f) {
+                dx /= len;
+                dy /= len;
+                dz /= len;
             }
-
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer uv(float u, float v) {
-                return delegate.uv(u, v);
-            }
-
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer overlayCoords(int u, int v) {
-                return delegate.overlayCoords(u, v);
-            }
-
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer uv2(int u, int v) {
-                return delegate.uv2(u, v);
-            }
-
-            @Override
-            public com.mojang.blaze3d.vertex.VertexConsumer normal(float x, float y, float z) {
-                return delegate.normal(x, y, z);
-            }
-
-            @Override
-            public void endVertex() {
-                delegate.endVertex();
-            }
-
-            @Override
-            public void defaultColor(int r, int g, int b, int a) {
-                delegate.defaultColor(cr, cg, cb, ca);
-            }
-
-            @Override
-            public void unsetDefaultColor() {
-                delegate.unsetDefaultColor();
-            }
-        };
+            consumer.vertex(pose.pose(), (float) (x1 + ox), (float) (y1 + oy), (float) (z1 + oz))
+                    .color(cr, cg, cb, ca)
+                    .normal(pose.normal(), dx, dy, dz)
+                    .endVertex();
+            consumer.vertex(pose.pose(), (float) (x2 + ox), (float) (y2 + oy), (float) (z2 + oz))
+                    .color(cr, cg, cb, ca)
+                    .normal(pose.normal(), dx, dy, dz)
+                    .endVertex();
+        });
+        ci.cancel();
     }
 
     /**
