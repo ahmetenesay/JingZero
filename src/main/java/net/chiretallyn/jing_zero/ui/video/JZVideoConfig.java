@@ -110,19 +110,35 @@ public final class JZVideoConfig {
     public boolean highResTextureEnhance = true;
 
     // Kategori 2b: Opsiyonel Yaratıcı Post-Process Efektler (post_effects.comp)
-    public int postPresetMode = 0;            // 0=Özel/Kapalı, 1=Retro 16-Bit, 2=Tüplü TV (CRT), 3=Griölçek Noir, 4=Korku Oyunu, 5=VHS Kaset, 6=Gece Görüşü, 7=Sepia
+    public int postPresetMode = 0;            // 0..11
     public float postRetroStrength = 0.0f;    // 0.0 .. 1.0
-    public float postRetroPixelSize = 3.0f;   // 1.0 .. 10.0 px
+    public float postRetroPixelSize = 3.0f;   // 1.0 .. 16.0 px
+    public float postRetroColorLevels = 10.0f;// 2.0 .. 32.0
     public float postCrtStrength = 0.0f;      // 0.0 .. 1.0
+    public float postCrtCurvature = 0.60f;    // 0.0 .. 1.0
+    public float postCrtScanline = 0.75f;     // 0.0 .. 1.0
     public float postGrayscaleAmount = 0.0f;  // 0.0 .. 1.0
     public float postSepiaAmount = 0.0f;      // 0.0 .. 1.0
     public float postHorrorIntensity = 0.0f;  // 0.0 .. 1.0
+    public float postHorrorVignette = 0.75f;  // 0.0 .. 1.0
     public float postChromaticAberration = 0.0f; // 0.0 .. 1.0
     public float postFilmGrain = 0.0f;        // 0.0 .. 1.0
+    public float postFilmGrainSize = 1.0f;    // 1.0 .. 4.0 px
     public float postNightVision = 0.0f;      // 0.0 .. 1.0
+    public float postNightVisionGain = 3.2f;  // 1.0 .. 6.0
     public float postCelOutline = 0.0f;       // 0.0 .. 1.0
+    public float postCelThreshold = 0.60f;    // 0.1 .. 1.5
     public float postVhsGlitch = 0.0f;        // 0.0 .. 1.0
+    public float postThermalVision = 0.0f;    // 0.0 .. 1.0
+    public float postGameBoyMode = 0.0f;      // 0.0 .. 1.0
+    public float postDreamGlow = 0.0f;        // 0.0 .. 1.0
+    public float postPosterizeLevels = 0.0f;  // 0.0 .. 1.0
+    public float postRadialBlur = 0.0f;       // 0.0 .. 1.0
+    public float postLetterboxAmount = 0.0f;  // 0.0 .. 1.0
+    public float postInvertColors = 0.0f;     // 0.0 .. 1.0
+    public float postColorTemp = 0.0f;        // -1.0 .. +1.0
     public float postSaturation = 1.0f;       // 0.0 .. 2.0
+    public float postHalftones = 0.0f;        // 0.0 .. 1.0
 
     // Kategori 2c: Blok Seçim Çerçevesi (Outline) RGB Slide & Hex Rengi
     public int blockOutlineMode = 0;          // 0=Vanilla, 1=RGB Gökkuşağı Slide, 2=Özel Hex (#RRGGBB)
@@ -242,19 +258,35 @@ public final class JZVideoConfig {
             qualityImprovementMode = clampInt(p.getProperty("qualityImprovementMode"), 0, 3, qualityImprovementMode);
             highResTextureEnhance = parseBool(p.getProperty("highResTextureEnhance"), highResTextureEnhance);
 
-            postPresetMode = clampInt(p.getProperty("postPresetMode"), 0, 7, postPresetMode);
+            postPresetMode = clampInt(p.getProperty("postPresetMode"), 0, 11, postPresetMode);
             postRetroStrength = clampFloat(p.getProperty("postRetroStrength"), 0.0f, 1.0f, postRetroStrength);
-            postRetroPixelSize = clampFloat(p.getProperty("postRetroPixelSize"), 1.0f, 10.0f, postRetroPixelSize);
+            postRetroPixelSize = clampFloat(p.getProperty("postRetroPixelSize"), 1.0f, 16.0f, postRetroPixelSize);
+            postRetroColorLevels = clampFloat(p.getProperty("postRetroColorLevels"), 2.0f, 32.0f, postRetroColorLevels);
             postCrtStrength = clampFloat(p.getProperty("postCrtStrength"), 0.0f, 1.0f, postCrtStrength);
+            postCrtCurvature = clampFloat(p.getProperty("postCrtCurvature"), 0.0f, 1.0f, postCrtCurvature);
+            postCrtScanline = clampFloat(p.getProperty("postCrtScanline"), 0.0f, 1.0f, postCrtScanline);
             postGrayscaleAmount = clampFloat(p.getProperty("postGrayscaleAmount"), 0.0f, 1.0f, postGrayscaleAmount);
             postSepiaAmount = clampFloat(p.getProperty("postSepiaAmount"), 0.0f, 1.0f, postSepiaAmount);
             postHorrorIntensity = clampFloat(p.getProperty("postHorrorIntensity"), 0.0f, 1.0f, postHorrorIntensity);
+            postHorrorVignette = clampFloat(p.getProperty("postHorrorVignette"), 0.0f, 1.0f, postHorrorVignette);
             postChromaticAberration = clampFloat(p.getProperty("postChromaticAberration"), 0.0f, 1.0f, postChromaticAberration);
             postFilmGrain = clampFloat(p.getProperty("postFilmGrain"), 0.0f, 1.0f, postFilmGrain);
+            postFilmGrainSize = clampFloat(p.getProperty("postFilmGrainSize"), 1.0f, 4.0f, postFilmGrainSize);
             postNightVision = clampFloat(p.getProperty("postNightVision"), 0.0f, 1.0f, postNightVision);
+            postNightVisionGain = clampFloat(p.getProperty("postNightVisionGain"), 1.0f, 6.0f, postNightVisionGain);
             postCelOutline = clampFloat(p.getProperty("postCelOutline"), 0.0f, 1.0f, postCelOutline);
+            postCelThreshold = clampFloat(p.getProperty("postCelThreshold"), 0.1f, 1.5f, postCelThreshold);
             postVhsGlitch = clampFloat(p.getProperty("postVhsGlitch"), 0.0f, 1.0f, postVhsGlitch);
+            postThermalVision = clampFloat(p.getProperty("postThermalVision"), 0.0f, 1.0f, postThermalVision);
+            postGameBoyMode = clampFloat(p.getProperty("postGameBoyMode"), 0.0f, 1.0f, postGameBoyMode);
+            postDreamGlow = clampFloat(p.getProperty("postDreamGlow"), 0.0f, 1.0f, postDreamGlow);
+            postPosterizeLevels = clampFloat(p.getProperty("postPosterizeLevels"), 0.0f, 1.0f, postPosterizeLevels);
+            postRadialBlur = clampFloat(p.getProperty("postRadialBlur"), 0.0f, 1.0f, postRadialBlur);
+            postLetterboxAmount = clampFloat(p.getProperty("postLetterboxAmount"), 0.0f, 1.0f, postLetterboxAmount);
+            postInvertColors = clampFloat(p.getProperty("postInvertColors"), 0.0f, 1.0f, postInvertColors);
+            postColorTemp = clampFloat(p.getProperty("postColorTemp"), -1.0f, 1.0f, postColorTemp);
             postSaturation = clampFloat(p.getProperty("postSaturation"), 0.0f, 2.0f, postSaturation);
+            postHalftones = clampFloat(p.getProperty("postHalftones"), 0.0f, 1.0f, postHalftones);
 
             blockOutlineMode = clampInt(p.getProperty("blockOutlineMode"), 0, 2, blockOutlineMode);
             blockOutlineRgbSpeed = clampFloat(p.getProperty("blockOutlineRgbSpeed"), 0.1f, 5.0f, blockOutlineRgbSpeed);
@@ -370,16 +402,32 @@ public final class JZVideoConfig {
         p.setProperty("postPresetMode", Integer.toString(postPresetMode));
         p.setProperty("postRetroStrength", Float.toString(postRetroStrength));
         p.setProperty("postRetroPixelSize", Float.toString(postRetroPixelSize));
+        p.setProperty("postRetroColorLevels", Float.toString(postRetroColorLevels));
         p.setProperty("postCrtStrength", Float.toString(postCrtStrength));
+        p.setProperty("postCrtCurvature", Float.toString(postCrtCurvature));
+        p.setProperty("postCrtScanline", Float.toString(postCrtScanline));
         p.setProperty("postGrayscaleAmount", Float.toString(postGrayscaleAmount));
         p.setProperty("postSepiaAmount", Float.toString(postSepiaAmount));
         p.setProperty("postHorrorIntensity", Float.toString(postHorrorIntensity));
+        p.setProperty("postHorrorVignette", Float.toString(postHorrorVignette));
         p.setProperty("postChromaticAberration", Float.toString(postChromaticAberration));
         p.setProperty("postFilmGrain", Float.toString(postFilmGrain));
+        p.setProperty("postFilmGrainSize", Float.toString(postFilmGrainSize));
         p.setProperty("postNightVision", Float.toString(postNightVision));
+        p.setProperty("postNightVisionGain", Float.toString(postNightVisionGain));
         p.setProperty("postCelOutline", Float.toString(postCelOutline));
+        p.setProperty("postCelThreshold", Float.toString(postCelThreshold));
         p.setProperty("postVhsGlitch", Float.toString(postVhsGlitch));
+        p.setProperty("postThermalVision", Float.toString(postThermalVision));
+        p.setProperty("postGameBoyMode", Float.toString(postGameBoyMode));
+        p.setProperty("postDreamGlow", Float.toString(postDreamGlow));
+        p.setProperty("postPosterizeLevels", Float.toString(postPosterizeLevels));
+        p.setProperty("postRadialBlur", Float.toString(postRadialBlur));
+        p.setProperty("postLetterboxAmount", Float.toString(postLetterboxAmount));
+        p.setProperty("postInvertColors", Float.toString(postInvertColors));
+        p.setProperty("postColorTemp", Float.toString(postColorTemp));
         p.setProperty("postSaturation", Float.toString(postSaturation));
+        p.setProperty("postHalftones", Float.toString(postHalftones));
 
         p.setProperty("blockOutlineMode", Integer.toString(blockOutlineMode));
         p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
@@ -549,16 +597,32 @@ public final class JZVideoConfig {
                 postPresetMode,
                 postRetroStrength,
                 postRetroPixelSize,
+                postRetroColorLevels,
                 postCrtStrength,
+                postCrtCurvature,
+                postCrtScanline,
                 postGrayscaleAmount,
                 postSepiaAmount,
                 postHorrorIntensity,
+                postHorrorVignette,
                 postChromaticAberration,
                 postFilmGrain,
+                postFilmGrainSize,
                 postNightVision,
+                postNightVisionGain,
                 postCelOutline,
+                postCelThreshold,
                 postVhsGlitch,
-                postSaturation
+                postThermalVision,
+                postGameBoyMode,
+                postDreamGlow,
+                postPosterizeLevels,
+                postRadialBlur,
+                postLetterboxAmount,
+                postInvertColors,
+                postColorTemp,
+                postSaturation,
+                postHalftones
         );
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)

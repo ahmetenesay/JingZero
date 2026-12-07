@@ -970,8 +970,8 @@ public class JZVideoSettingsScreen extends Screen {
                             )
                     ));
 
-            addTreeGroup("cat2_post_effects", "Yaratıcı Post-Effects (Retro / CRT / Korku / Noir)", false,
-                    "Tek dosyalı GPU post_effects.comp shader'ı ile Retro, Tüplü TV, Griölçek, Korku, VHS ve Gece Görüşü filtreleri.",
+            addTreeGroup("cat2_post_effects", "Yaratıcı Post-Effects (Retro / CRT / Korku / Termal / Sinema)", false,
+                    "Tek dosyalı GPU post_effects.comp shader'ı ile 11 önayar ve 25'ten fazla ince ayarlanabilir görsel efekt.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
@@ -984,50 +984,114 @@ public class JZVideoSettingsScreen extends Screen {
                                             "Korku Oyunu",
                                             "VHS Kaset",
                                             "Gece Görüşü (NVG)",
-                                            "Nostaljik Sepia"
+                                            "Nostaljik Sepia",
+                                            "Termal Kamera",
+                                            "GameBoy DMG 4-Ton",
+                                            "Rüya / Pastel Sis",
+                                            "Siberpunk Neon"
                                     ),
                                     cfg.postPresetMode,
                                     idx -> {
                                         cfg.postPresetMode = idx;
                                         cfg.applyToEngine();
                                     },
-                                    "Hazır görsel stil önayarını seçer veya Özel modda aşağıdaki kaydırıcıları serbestçe karıştırmanızı sağlar.",
+                                    "Hazır görsel stil önayarını seçer veya Özel modda aşağıdaki her parametreyi serbestçe karıştırır.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Retro Filtre & Dithering",
+                                    "Retro Filtre Gücü",
                                     cfg.postRetroStrength,
                                     v -> "%" + ((int) Math.round(v * 100.0)),
                                     v -> {
                                         cfg.postRetroStrength = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "4x4 Bayer ordered dithering, renk kuantizasyonu ve pikselizasyon şiddeti.",
+                                    "4x4 Bayer ordered dithering, pikselizasyon ve palet sıkıştırma şiddeti.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
                                     "Retro Piksel Boyutu",
-                                    (cfg.postRetroPixelSize - 1.0) / 9.0,
-                                    v -> ((int) Math.round(1.0 + v * 9.0)) + " px",
+                                    (cfg.postRetroPixelSize - 1.0) / 15.0,
+                                    v -> ((int) Math.round(1.0 + v * 15.0)) + " px",
                                     v -> {
-                                        cfg.postRetroPixelSize = (float) Math.round(1.0 + v * 9.0);
+                                        cfg.postRetroPixelSize = (float) Math.round(1.0 + v * 15.0);
                                         cfg.applyToEngine();
                                     },
-                                    "Retro filtre aktifken piksel örnekleme blok boyutunu (1-10 px) ayarlar.",
+                                    "Retro veya GameBoy aktifken piksel blok boyutunu (1-16 px) belirler.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Tüplü TV (CRT) Efekti",
+                                    "Retro Renk Seviyesi",
+                                    (cfg.postRetroColorLevels - 2.0) / 30.0,
+                                    v -> ((int) Math.round(2.0 + v * 30.0)) + " Ton",
+                                    v -> {
+                                        cfg.postRetroColorLevels = (float) Math.round(2.0 + v * 30.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Kanal başına kuantize renk basamağı (düşük = sert 8-bit, yüksek = yumuşak 16-bit).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Tüplü TV (CRT) Gücü",
                                     cfg.postCrtStrength,
                                     v -> "%" + ((int) Math.round(v * 100.0)),
                                     v -> {
                                         cfg.postCrtStrength = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Kavisli tüplü ekran geometrisi, tarama çizgileri (scanlines) ve RGB fosfor ızgarası.",
+                                    "RGB fosfor ızgarası, tarama çizgileri ve CRT tüp efekti genel şiddeti.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "CRT Ekran Bombesi",
+                                    cfg.postCrtCurvature,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postCrtCurvature = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Tüplü ekran camının kenarlara doğru kavislenme (barrel distortion) miktarı.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "CRT Tarama Çizgisi (Scanline)",
+                                    cfg.postCrtScanline,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postCrtScanline = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Yatay katot tarama çizgilerinin koyuluk ve belirginlik şiddeti.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Korku Oyunu Gücü",
+                                    cfg.postHorrorIntensity,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postHorrorIntensity = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Soğuk solgun renkler, karanlık ezmesi ve gerilim titremesi şiddeti.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Korku Vinyet Darlığı",
+                                    cfg.postHorrorVignette,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postHorrorVignette = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Korku modunda nabız gibi atan dar tünel vinyetinin kapanma oranını ayarlar.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1039,7 +1103,7 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.postGrayscaleAmount = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Görüntüyü Rec.709 algısal parlaklık ağırlıklarıyla siyah-beyaz tona çevirir.",
+                                    "Görüntüyü algısal Rec.709 siyah-beyaz tona çevirir.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1056,14 +1120,50 @@ public class JZVideoSettingsScreen extends Screen {
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Korku Oyunu Atmosferi",
-                                    cfg.postHorrorIntensity,
+                                    "Termal Kamera (Kızılötesi)",
+                                    cfg.postThermalVision,
                                     v -> "%" + ((int) Math.round(v * 100.0)),
                                     v -> {
-                                        cfg.postHorrorIntensity = v.floatValue();
+                                        cfg.postThermalVision = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Soğuk solgun renkler, karanlık ezmesi, nabız atan dar vinyet ve gerilim titremesi ekler.",
+                                    "Işık ve yakınlık derinliğine göre Ironbow ısı haritası termal kamera görüntüsü.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "GameBoy DMG 4-Ton",
+                                    cfg.postGameBoyMode,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postGameBoyMode = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Klasik 4 tonlu yeşil GameBoy LCD paleti ve piksel ızgarası.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Gece Görüşü (NVG) Gücü",
+                                    cfg.postNightVision,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postNightVision = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Yeşil fosfor gece görüşü dürbünü filtresi şiddeti.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Gece Görüşü Kazancı (Gain)",
+                                    (cfg.postNightVisionGain - 1.0) / 5.0,
+                                    v -> String.format(java.util.Locale.ROOT, "%.1fx", 1.0 + v * 5.0),
+                                    v -> {
+                                        cfg.postNightVisionGain = (float) (1.0 + v * 5.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "NVG ışık yükseltme kazancını ayarlar (1.0x .. 6.0x).",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1075,19 +1175,19 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.postVhsGlitch = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Analog VHS yatay izleme (tracking) dalgalanması, kaset karıncalanması ve yırtılma efekti.",
+                                    "Analog VHS yatay izleme dalgalanması ve karıncalanma yırtılması.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Kromatik Sapma",
+                                    "Kromatik Sapma (RGB Kayma)",
                                     cfg.postChromaticAberration,
                                     v -> "%" + ((int) Math.round(v * 100.0)),
                                     v -> {
                                         cfg.postChromaticAberration = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Ekran kenarlarına doğru Kırmızı/Yeşil/Mavi renk kanallarını optik mercek gibi ayrıştırır.",
+                                    "Kenarlara doğru RGB renk kanallarını mercek sapması gibi ayrıştırır.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1099,19 +1199,31 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.postFilmGrain = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "Zamansal sinematik film greni ve analog gürültü dokusu ekler.",
+                                    "Zamansal sinematik film greni şiddeti.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Gece Görüşü (NVG)",
-                                    cfg.postNightVision,
-                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    "Film Grain Tane Boyutu",
+                                    (cfg.postFilmGrainSize - 1.0) / 3.0,
+                                    v -> String.format(java.util.Locale.ROOT, "%.1f px", 1.0 + v * 3.0),
                                     v -> {
-                                        cfg.postNightVision = v.floatValue();
+                                        cfg.postFilmGrainSize = (float) (1.0 + v * 3.0);
                                         cfg.applyToEngine();
                                     },
-                                    "Yeşil fosfor ışık yükseltme ve dürbün kenar maskesi ile gece görüşü modu.",
+                                    "Film greni taneciklerinin piksel genişliğini (1-4 px) ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Rüya / Orton Soft Parıltı",
+                                    cfg.postDreamGlow,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postDreamGlow = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Pastel rüya atmosferi ve yumuşak sinematik Orton ışık yayılımı.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1123,7 +1235,94 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.postCelOutline = v.floatValue();
                                         cfg.applyToEngine();
                                     },
-                                    "G-Buffer derinlik ve normal haritası üzerinden blok kenarlarına mürekkep konturu çizer.",
+                                    "Derinlik ve normal haritasından blok kenarlarına mürekkep konturu çizer.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Cel Kenar Hassasiyeti",
+                                    (cfg.postCelThreshold - 0.1) / 1.4,
+                                    v -> String.format(java.util.Locale.ROOT, "%.2f", 0.1 + v * 1.4),
+                                    v -> {
+                                        cfg.postCelThreshold = (float) (0.1 + v * 1.4);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Cel kenar algılama eşiğini ayarlar (düşük = çok detaylı çizgi, yüksek = sadece ana hatlar).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Pop-Art Posterizasyon",
+                                    cfg.postPosterizeLevels,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postPosterizeLevels = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Renk geçişlerini çizgi roman / afiş tarzı keskin katmanlara ayırır.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Manga / Gazete Halftone",
+                                    cfg.postHalftones,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postHalftones = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Gölgelere basılı dergi / manga nokta deseni uygular.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Radyal Hız Bulanıklığı",
+                                    cfg.postRadialBlur,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postRadialBlur = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Merkezden kenarlara aksiyon/sprint hız hissi veren radyal zoom bulanıklığı.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Sinematik Letterbox (2.39:1)",
+                                    cfg.postLetterboxAmount,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postLetterboxAmount = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Üst ve alt kenara sinemaskop siyah film şeritleri ekler.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Negatif / X-Ray Ters Renk",
+                                    cfg.postInvertColors,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> {
+                                        cfg.postInvertColors = v.floatValue();
+                                        cfg.applyToEngine();
+                                    },
+                                    "Sahne renklerini fotoğraf negatifi gibi tersine çevirir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Renk Sıcaklığı (Soğuk <-> Sıcak)",
+                                    (cfg.postColorTemp + 1.0) / 2.0,
+                                    v -> {
+                                        int pct = (int) Math.round((v * 2.0 - 1.0) * 100.0);
+                                        return pct == 0 ? "Nötr (0%)" : (pct > 0 ? "+" + pct + "% Sıcak" : pct + "% Soğuk");
+                                    },
+                                    v -> {
+                                        cfg.postColorTemp = (float) (v * 2.0 - 1.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Görüntü beyaz dengesini buz mavisi (-%100) ile gün batımı kehribarı (+%100) arasında kaydırır.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
