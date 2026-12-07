@@ -1490,9 +1490,12 @@ public final class VulkanContext {
 
         VulkanDrawBridge.getInstance().destroyBuffers();
         net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().destroy();
+        net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance().destroy();
         ShaderSystem.getInstance().destroy(device);
         net.chiretallyn.jing_zero.shader.ShadercCompiler.shutdown();
         VulkanGraphicsPipeline.getInstance().destroy();
+        VulkanHiZPyramid.getInstance().destroy();
+        VulkanPipelineCacheManager.getInstance().saveAndDestroy(device);
         net.chiretallyn.jing_zero.ui.SkiaImagePipeline.getInstance().clearCaches();
         net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
         Vulkan2DRenderer.getInstance().destroyBuffer();

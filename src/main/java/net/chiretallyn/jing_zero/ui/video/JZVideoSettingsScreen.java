@@ -1438,6 +1438,41 @@ public class JZVideoSettingsScreen extends Screen {
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
+                                    "DH LOD Oluşturma Aygıtı",
+                                    List.of("Embree", "Shader"),
+                                    cfg.dhLodDevice,
+                                    idx -> {
+                                        cfg.dhLodDevice = idx;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Seed tabanlı Distant Horizons SVO/LOD ufuk geometrisini Embree veya Saf GPU Compute Shader üzerinden üretir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Distant Horizons SVO LOD"),
+                                    cfg.dhLodEnabled,
+                                    val -> {
+                                        cfg.dhLodEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Aktif chunk menzili ötesinde seed tabanlı uzak ufuk SVO/LOD arazi katmanını etkinleştirir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH Ufuk LOD Menzili",
+                                    Math.max(0.0, Math.min(1.0, (cfg.dhLodRadiusChunks - 8.0) / 88.0)),
+                                    v -> (8 + (int) Math.round(v * 88.0)) + " Chunk",
+                                    v -> {
+                                        cfg.dhLodRadiusChunks = 8 + (int) Math.round(v * 88.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Seed tabanlı uzak LOD halkasının aktif chunkların ötesindeki yarıçapını (8..96 chunk) ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
                                     "Shader Derleme Modu",
                                     List.of("Sabit SPIR-V Binary Yükle", "Yerinde JIT Derleme"),
                                     cfg.shaderCompileType,

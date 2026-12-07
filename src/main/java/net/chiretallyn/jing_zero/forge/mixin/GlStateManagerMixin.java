@@ -193,7 +193,7 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static int glGenFramebuffers() {
-        return VulkanGlBridge.nextId();
+        return VulkanGlBridge.genFramebuffer();
     }
 
     /**
@@ -202,7 +202,7 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static int glGenRenderbuffers() {
-        return VulkanGlBridge.nextId();
+        return VulkanGlBridge.genRenderbuffer();
     }
 
     /**
@@ -210,49 +210,63 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _glBindFramebuffer(int target, int framebuffer) {}
+    public static void _glBindFramebuffer(int target, int framebuffer) {
+        VulkanGlBridge.bindFramebuffer(target, framebuffer);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glBlitFrameBuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {}
+    public static void _glBlitFrameBuffer(int srcX0, int srcY0, int srcX1, int srcY1, int dstX0, int dstY0, int dstX1, int dstY1, int mask, int filter) {
+        VulkanGlBridge.blitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glBindRenderbuffer(int target, int renderbuffer) {}
+    public static void _glBindRenderbuffer(int target, int renderbuffer) {
+        VulkanGlBridge.bindRenderbuffer(target, renderbuffer);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glDeleteRenderbuffers(int renderbuffer) {}
+    public static void _glDeleteRenderbuffers(int renderbuffer) {
+        VulkanGlBridge.deleteRenderbuffer(renderbuffer);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glDeleteFramebuffers(int framebuffer) {}
+    public static void _glDeleteFramebuffers(int framebuffer) {
+        VulkanGlBridge.deleteFramebuffer(framebuffer);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glRenderbufferStorage(int target, int internalformat, int width, int height) {}
+    public static void _glRenderbufferStorage(int target, int internalformat, int width, int height) {
+        VulkanGlBridge.renderbufferStorage(target, internalformat, width, height);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glFramebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {}
+    public static void _glFramebufferRenderbuffer(int target, int attachment, int renderbuffertarget, int renderbuffer) {
+        VulkanGlBridge.framebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+    }
 
     /**
      * @author
@@ -268,7 +282,9 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) {}
+    public static void _glFramebufferTexture2D(int target, int attachment, int textarget, int texture, int level) {
+        VulkanGlBridge.framebufferTexture2D(target, attachment, textarget, texture, level);
+    }
 
     /**
      * @author
@@ -276,7 +292,7 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static int getBoundFramebuffer() {
-        return 1;
+        return VulkanGlBridge.getBoundFramebuffer();
     }
 
     // =========================================================================
@@ -343,7 +359,9 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void glDeleteProgram(int program) {}
+    public static void glDeleteProgram(int program) {
+        VulkanGlBridge.deleteProgram(program);
+    }
 
     /**
      * @author
@@ -366,15 +384,8 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _glUseProgram(int program) {}
-
-    /**
-     * @author
-     * @reason
-     */
-    @Overwrite
-    public static int _glGetUniformLocation(int program, CharSequence name) {
-        return VulkanGlBridge.nextId();
+    public static void _glUseProgram(int program) {
+        VulkanGlBridge.useProgram(program);
     }
 
     /**
@@ -382,84 +393,117 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _glUniform1(int location, IntBuffer values) {}
+    public static int _glGetUniformLocation(int program, CharSequence name) {
+        return VulkanGlBridge.getUniformLocation(program, name);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform1i(int location, int value) {}
+    public static void _glUniform1(int location, IntBuffer values) {
+        VulkanGlBridge.setUniformInts(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform1(int location, FloatBuffer values) {}
+    public static void _glUniform1i(int location, int value) {
+        VulkanGlBridge.setUniform1i(location, value);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform2(int location, IntBuffer values) {}
+    public static void _glUniform1(int location, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform2(int location, FloatBuffer values) {}
+    public static void _glUniform2(int location, IntBuffer values) {
+        VulkanGlBridge.setUniformInts(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform3(int location, IntBuffer values) {}
+    public static void _glUniform2(int location, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform3(int location, FloatBuffer values) {}
+    public static void _glUniform3(int location, IntBuffer values) {
+        VulkanGlBridge.setUniformInts(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform4(int location, IntBuffer values) {}
+    public static void _glUniform3(int location, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniform4(int location, FloatBuffer values) {}
+    public static void _glUniform4(int location, IntBuffer values) {
+        VulkanGlBridge.setUniformInts(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniformMatrix2(int location, boolean transpose, FloatBuffer values) {}
+    public static void _glUniform4(int location, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniformMatrix3(int location, boolean transpose, FloatBuffer values) {}
+    public static void _glUniformMatrix2(int location, boolean transpose, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _glUniformMatrix4(int location, boolean transpose, FloatBuffer values) {}
+    public static void _glUniformMatrix3(int location, boolean transpose, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
+
+    /**
+     * @author
+     * @reason
+     */
+    @Overwrite
+    public static void _glUniformMatrix4(int location, boolean transpose, FloatBuffer values) {
+        VulkanGlBridge.setUniformFloats(location, values);
+    }
 
     /**
      * @author
@@ -795,7 +839,9 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _viewport(int x, int y, int width, int height) {}
+    public static void _viewport(int x, int y, int width, int height) {
+        VulkanGlBridge.viewport(x, y, width, height);
+    }
 
     /**
      * @author
@@ -830,14 +876,18 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _clearDepth(double depth) {}
+    public static void _clearDepth(double depth) {
+        VulkanGlBridge.clearDepth(depth);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _clearColor(float red, float green, float blue, float alpha) {}
+    public static void _clearColor(float red, float green, float blue, float alpha) {
+        VulkanGlBridge.clearColor(red, green, blue, alpha);
+    }
 
     /**
      * @author
@@ -852,6 +902,9 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static void _clear(int mask, boolean checkError) {
+        if ((mask & 0x4000 /* GL_COLOR_BUFFER_BIT */) != 0) {
+            VulkanGlBridge.recordColorClearIfOffscreen();
+        }
         net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().recordClearMask(mask);
     }
 

@@ -329,13 +329,24 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 if (isChunkMesh && !rtReady
                         && shader != net.minecraft.client.renderer.GameRenderer.getRendertypeTranslucentShader()
                         && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+                    float offX = 0f, offY = 0f, offZ = 0f;
+                    if (shader.CHUNK_OFFSET != null) {
+                        java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
+                        if (coBuf != null && coBuf.capacity() >= 3) {
+                            offX = coBuf.get(0);
+                            offY = coBuf.get(1);
+                            offZ = coBuf.get(2);
+                        }
+                    }
+                    Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
                     dispatchedMeshlets = drawBridge.submitTerrainMeshlets(
                             this.jingZero$bakedVertices,
                             this.jingZero$bakedVertexCount,
                             this.jingZero$bakedIndices,
                             this.jingZero$bakedIndexCount,
-                            mvp,
-                            textureId
+                            camViewProj,
+                            textureId,
+                            offX, offY, offZ
                     ) > 0;
                 }
                 if (!dispatchedMeshlets) {

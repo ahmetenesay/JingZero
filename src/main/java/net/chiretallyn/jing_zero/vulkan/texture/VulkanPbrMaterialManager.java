@@ -925,6 +925,102 @@ public final class VulkanPbrMaterialManager {
                 || k.contains("copper_bulb_lit");
     }
 
+    public ResolvedBlockFace resolveBlockStateFaceMaterial(
+            net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.core.Direction dir) {
+        if (state == null || state.isAir()) {
+            return new ResolvedBlockFace(0, 0, PBR_FLAG_NONE, false, false, false);
+        }
+        net.minecraft.resources.ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(state.getBlock());
+        String key = (id != null) ? id.getPath().toLowerCase(Locale.ROOT) : "default";
+        PbrMaterialBinding binding = lookupRegistered5ChMaterial(key);
+        if (binding == null) {
+            binding = materialRegistry.get("minecraft:" + key);
+        }
+        if (binding == null) {
+            binding = materialRegistry.get("minecraft:default");
+        }
+
+        net.minecraft.core.Direction effectiveDir = dir;
+        if (state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.AXIS)) {
+            net.minecraft.core.Direction.Axis axis = state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.AXIS);
+            if (axis == net.minecraft.core.Direction.Axis.X) {
+                if (dir == net.minecraft.core.Direction.EAST || dir == net.minecraft.core.Direction.WEST) {
+                    effectiveDir = net.minecraft.core.Direction.UP;
+                } else {
+                    effectiveDir = net.minecraft.core.Direction.NORTH;
+                }
+            } else if (axis == net.minecraft.core.Direction.Axis.Z) {
+                if (dir == net.minecraft.core.Direction.NORTH || dir == net.minecraft.core.Direction.SOUTH) {
+                    effectiveDir = net.minecraft.core.Direction.UP;
+                } else {
+                    effectiveDir = net.minecraft.core.Direction.NORTH;
+                }
+            }
+        }
+
+        int slice = 0;
+        int sharedPhys = 0;
+        int flags = PBR_FLAG_NONE;
+        if (binding != null) {
+            slice = switch (effectiveDir) {
+                case UP -> binding.topSlice();
+                case DOWN -> binding.bottomSlice();
+                case NORTH -> binding.northSlice();
+                case SOUTH -> binding.southSlice();
+                case EAST -> binding.eastSlice();
+                case WEST -> binding.westSlice();
+            };
+            if (slice == 0) {
+                slice = binding.topSlice();
+            }
+            sharedPhys = binding.sharedPhysicsSlice();
+            flags = binding.pbrFlags();
+        }
+
+        boolean isWater = state.getFluidState().is(net.minecraft.tags.FluidTags.WATER)
+                || state.is(net.minecraft.world.level.block.Blocks.WATER);
+        boolean isLava = state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)
+                || state.is(net.minecraft.world.level.block.Blocks.LAVA);
+        boolean isLeaves = state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock;
+        boolean isTranslucent = isWater
+                || state.is(net.minecraft.world.level.block.Blocks.ICE)
+                || state.is(net.minecraft.world.level.block.Blocks.TINTED_GLASS)
+                || state.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock;
+        boolean isCutout = isLeaves
+                || (!state.canOcclude() && !isTranslucent && !isLava);
+
+        if (isLava) {
+            flags |= PBR_FLAG_LAVA | PBR_FLAG_EMISSIVE;
+        }
+        if (isTranslucent) {
+            flags |= PBR_FLAG_TRANSLUCENT;
+        } else if (isCutout) {
+            flags |= PBR_FLAG_ALPHA_CUTOUT;
+        }
+        if (state.getLightEmission() > 0 || isEmissiveBlockName(key)) {
+            flags |= PBR_FLAG_EMISSIVE;
+        }
+        if (isLeaves || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.UP
+                && effectiveDir != net.minecraft.core.Direction.DOWN)
+                || state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
+                || key.contains("grass") || key.contains("fern") || key.contains("vine") || key.contains("lily_pad")) {
+            flags |= PBR_FLAG_FOLIAGE_TINT;
+        }
+
+        return new ResolvedBlockFace(slice, sharedPhys, flags, isCutout, isTranslucent, isWater);
+    }
+
+    public record ResolvedBlockFace(
+            int faceSlice,
+            int sharedPhysicsSlice,
+            int pbrFlags,
+            boolean isCutout,
+            boolean isTranslucent,
+            boolean isWater
+    ) {
+    }
+
     private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
         if (name == null || name.isEmpty()) return null;
         String lower = name.toLowerCase(Locale.ROOT);

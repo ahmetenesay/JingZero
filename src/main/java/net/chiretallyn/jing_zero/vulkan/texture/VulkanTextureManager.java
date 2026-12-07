@@ -460,6 +460,134 @@ public final class VulkanTextureManager {
         return this.currentBoundTexture;
     }
 
+    public synchronized void prepareOffscreenRenderTargetTexture(int textureId, int width, int height) {
+        if (!initialized || textureId <= 0 || width <= 0 || height <= 0) return;
+        TextureEntry existing = textures.get(textureId);
+        int targetFmt = Math.max(37, net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().getColorFormat());
+        if (existing != null && existing.width() == width && existing.height() == height) {
+            return;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            if (existing != null) {
+                final TextureEntry toDelete = existing;
+                VulkanContext.getInstance().deferCleanup(() -> destroyTextureEntry(toDelete));
+            }
+            // TRANSFER_SRC (1) | TRANSFER_DST (2) | SAMPLED (4) | COLOR_ATTACHMENT (16)
+            int usage = 1 | 2 | 4 | 16;
+            TextureEntry newEntry = allocateTextureEntry(textureId, width, height, targetFmt, usage, arena);
+            executeSingleTimeCommands(cmd -> {
+                try (Arena cmdArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                    transitionImageLayout(cmd, newEntry.image(),
+                            0 /* UNDEFINED */, 7 /* TRANSFER_DST_OPTIMAL */,
+                            0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
+                            1 /* TOP_OF_PIPE */, 4096 /* TRANSFER_BIT */, cmdArena);
+                    MemorySegment clearColor = VkClearColorValue.allocate(cmdArena);
+                    VkClearColorValue.float32(clearColor, 0, 0.0f);
+                    VkClearColorValue.float32(clearColor, 1, 0.0f);
+                    VkClearColorValue.float32(clearColor, 2, 0.0f);
+                    VkClearColorValue.float32(clearColor, 3, 0.0f);
+                    MemorySegment clearRange = VkImageSubresourceRange.allocate(cmdArena);
+                    VkImageSubresourceRange.aspectMask(clearRange, 1);
+                    VkImageSubresourceRange.baseMipLevel(clearRange, 0);
+                    VkImageSubresourceRange.levelCount(clearRange, 1);
+                    VkImageSubresourceRange.baseArrayLayer(clearRange, 0);
+                    VkImageSubresourceRange.layerCount(clearRange, 1);
+                    VulkanFastCmd.cmdClearColorImage(cmd.address(), newEntry.image().address(),
+                            7, clearColor.address(), 1, clearRange.address());
+                    transitionImageLayout(cmd, newEntry.image(),
+                            7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                            Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            4096, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), cmdArena);
+                }
+            });
+            textures.put(textureId, newEntry);
+        }
+    }
+
+    public MemorySegment getTextureImage(int textureId) {
+        TextureEntry e = textures.get(textureId);
+        return (e != null) ? e.image() : MemorySegment.NULL;
+    }
+
+    public MemorySegment getTextureImageView(int textureId) {
+        TextureEntry e = textures.get(textureId);
+        return (e != null) ? e.imageView() : MemorySegment.NULL;
+    }
+
+    public int getTextureWidth(int textureId) {
+        TextureEntry e = textures.get(textureId);
+        return (e != null) ? e.width() : 0;
+    }
+
+    public int getTextureHeight(int textureId) {
+        TextureEntry e = textures.get(textureId);
+        return (e != null) ? e.height() : 0;
+    }
+
+    public void recordImageBlit(
+            MemorySegment cmd,
+            int srcTexId, int sx0, int sy0, int sx1, int sy1,
+            int dstTexId, int dx0, int dy0, int dx1, int dy1,
+            boolean linearFilter) {
+        if (!initialized || cmd == null || cmd.equals(MemorySegment.NULL)) return;
+        TextureEntry src = textures.get(srcTexId);
+        TextureEntry dst = textures.get(dstTexId);
+        if (src == null || dst == null) return;
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            var sched = net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.getInstance();
+            MemorySegment pre = sched.borrowImageBarrierArray(2);
+            net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
+                    pre, 0, src.image().address(), 5, 6 /* TRANSFER_SRC_OPTIMAL */,
+                    Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_TRANSFER_READ_BIT(), 1, 0, 1, 0, 1);
+            net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
+                    pre, 1, dst.image().address(), 5, 7 /* TRANSFER_DST_OPTIMAL */,
+                    Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), 1, 0, 1, 0, 1);
+            VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
+                    Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 4096 /* TRANSFER */,
+                    0, 0, 0L, 0, 0L, 2, pre.address());
+
+            MemorySegment blit = VkImageBlit.allocate(arena);
+            blit.fill((byte) 0);
+            MemorySegment ss = VkImageBlit.srcSubresource(blit);
+            VkImageSubresourceLayers.aspectMask(ss, 1);
+            VkImageSubresourceLayers.mipLevel(ss, 0);
+            VkImageSubresourceLayers.baseArrayLayer(ss, 0);
+            VkImageSubresourceLayers.layerCount(ss, 1);
+            VkOffset3D.x(VkImageBlit.srcOffsets(blit, 0), Math.max(0, Math.min(src.width(), sx0)));
+            VkOffset3D.y(VkImageBlit.srcOffsets(blit, 0), Math.max(0, Math.min(src.height(), sy0)));
+            VkOffset3D.z(VkImageBlit.srcOffsets(blit, 0), 0);
+            VkOffset3D.x(VkImageBlit.srcOffsets(blit, 1), Math.max(1, Math.min(src.width(), sx1)));
+            VkOffset3D.y(VkImageBlit.srcOffsets(blit, 1), Math.max(1, Math.min(src.height(), sy1)));
+            VkOffset3D.z(VkImageBlit.srcOffsets(blit, 1), 1);
+
+            MemorySegment ds = VkImageBlit.dstSubresource(blit);
+            VkImageSubresourceLayers.aspectMask(ds, 1);
+            VkImageSubresourceLayers.mipLevel(ds, 0);
+            VkImageSubresourceLayers.baseArrayLayer(ds, 0);
+            VkImageSubresourceLayers.layerCount(ds, 1);
+            VkOffset3D.x(VkImageBlit.dstOffsets(blit, 0), Math.max(0, Math.min(dst.width(), dx0)));
+            VkOffset3D.y(VkImageBlit.dstOffsets(blit, 0), Math.max(0, Math.min(dst.height(), dy0)));
+            VkOffset3D.z(VkImageBlit.dstOffsets(blit, 0), 0);
+            VkOffset3D.x(VkImageBlit.dstOffsets(blit, 1), Math.max(1, Math.min(dst.width(), dx1)));
+            VkOffset3D.y(VkImageBlit.dstOffsets(blit, 1), Math.max(1, Math.min(dst.height(), dy1)));
+            VkOffset3D.z(VkImageBlit.dstOffsets(blit, 1), 1);
+
+            Vulkan.vkCmdBlitImage(cmd, src.image(), 6, dst.image(), 7, 1, blit,
+                    linearFilter ? Vulkan.VK_FILTER_LINEAR() : 0);
+
+            MemorySegment post = sched.borrowImageBarrierArray(2);
+            net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
+                    post, 0, src.image().address(), 6, 5,
+                    Vulkan.VK_ACCESS_TRANSFER_READ_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
+                    post, 1, dst.image().address(), 7, 5,
+                    Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
+                    4096, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                    0, 0, 0L, 0, 0L, 2, post.address());
+        }
+    }
+
     public synchronized void prepareTexture(int textureId, int width, int height) {
         if (!initialized || textureId <= 0 || width <= 0 || height <= 0) return;
 
@@ -750,6 +878,10 @@ public final class VulkanTextureManager {
     }
 
     private TextureEntry allocateTextureEntry(int id, int width, int height, Arena arena) {
+        return allocateTextureEntry(id, width, height, 37 /* VK_FORMAT_R8G8B8A8_UNORM */, 2 | 4, arena);
+    }
+
+    private TextureEntry allocateTextureEntry(int id, int width, int height, int vkFormat, int usageFlags, Arena arena) {
         MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
 
         // 1. Create VkImage
@@ -758,7 +890,7 @@ public final class VulkanTextureManager {
         VkImageCreateInfo.pNext(imgInfo, MemorySegment.NULL);
         VkImageCreateInfo.flags(imgInfo, 0);
         VkImageCreateInfo.imageType(imgInfo, 1 /* VK_IMAGE_TYPE_2D */);
-        VkImageCreateInfo.format(imgInfo, 37 /* VK_FORMAT_R8G8B8A8_UNORM */);
+        VkImageCreateInfo.format(imgInfo, vkFormat);
 
         MemorySegment extent = VkImageCreateInfo.extent(imgInfo);
         VkExtent3D.width(extent, width);
@@ -769,7 +901,7 @@ public final class VulkanTextureManager {
         VkImageCreateInfo.arrayLayers(imgInfo, 1);
         VkImageCreateInfo.samples(imgInfo, 1 /* VK_SAMPLE_COUNT_1_BIT */);
         VkImageCreateInfo.tiling(imgInfo, 0 /* VK_IMAGE_TILING_OPTIMAL */);
-        VkImageCreateInfo.usage(imgInfo, 2 /* TRANSFER_DST */ | 4 /* SAMPLED */);
+        VkImageCreateInfo.usage(imgInfo, usageFlags);
         VkImageCreateInfo.sharingMode(imgInfo, 0 /* EXCLUSIVE */);
         VkImageCreateInfo.initialLayout(imgInfo, 0 /* VK_IMAGE_LAYOUT_UNDEFINED */);
 
@@ -806,7 +938,7 @@ public final class VulkanTextureManager {
         VkImageViewCreateInfo.flags(viewInfo, 0);
         VkImageViewCreateInfo.image(viewInfo, image);
         VkImageViewCreateInfo.viewType(viewInfo, 1 /* VK_IMAGE_VIEW_TYPE_2D */);
-        VkImageViewCreateInfo.format(viewInfo, 37 /* VK_FORMAT_R8G8B8A8_UNORM */);
+        VkImageViewCreateInfo.format(viewInfo, vkFormat);
 
         MemorySegment subresRange = VkImageViewCreateInfo.subresourceRange(viewInfo);
         VkImageSubresourceRange.aspectMask(subresRange, 1 /* COLOR */);

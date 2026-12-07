@@ -13,9 +13,10 @@ struct MeshletDesc {
 };
 
 struct MeshletVertex {
-    vec4 posAndUvU; // xyz = world pos, w = u
-    vec4 normAndUvV; // xyz = normal, w = v
-    vec4 colorTint;
+    vec4  posAndUvU;   // xyz = clip-input local pos, w = u
+    vec4  normAndUvV;  // xyz = geometric normal, w = v
+    vec4  colorTint;   // rgba tint
+    uvec4 meta;        // x = faceSlice[15:0] | sharedPhys[31:16], y = pbrFlags, z = packedWorldOriginOffsetOrUnused, w = reserved
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
@@ -27,8 +28,18 @@ layout(std430, set = 0, binding = 1) readonly buffer MeshletVertices {
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer MeshletPrimitives {
-    uint packedIndices[]; // 3 bytes (v0, v1, v2) packed into uint32
+    uint packedIndices[];
 };
+
+layout(std140, set = 0, binding = 3) uniform Tier3SceneUBO {
+    vec4 sunDirIntensity;
+    vec4 skyZenithFog;
+    vec4 skyHorizonAmbient;
+    vec4 camPosTime;
+    ivec4 targetedBlockPos;
+    vec4 mipAdaptiveParams;
+    vec4 dimFlags;
+} scene;
 
 layout(push_constant) uniform MeshletPush {
     mat4 viewProj;
@@ -45,6 +56,8 @@ taskPayloadSharedEXT MeshletTaskPayload payload;
 layout(location = 0) out vec3 outNormal[];
 layout(location = 1) out vec2 outUv[];
 layout(location = 2) out vec4 outColor[];
+layout(location = 3) out vec3 outWorldPos[];
+layout(location = 4) flat out uvec2 outSliceAndFlags[];
 
 void main() {
     uint meshletIdx = payload.meshletIndices[gl_WorkGroupID.x];
@@ -56,10 +69,13 @@ void main() {
 
     for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
         MeshletVertex v = vertices[desc.vertexOffset + i];
-        gl_MeshVerticesEXT[i].gl_Position = push.viewProj * vec4(v.posAndUvU.xyz, 1.0);
+        vec3 localPos = v.posAndUvU.xyz;
+        gl_MeshVerticesEXT[i].gl_Position = push.viewProj * vec4(localPos, 1.0);
         outNormal[i] = v.normAndUvV.xyz;
         outUv[i]     = vec2(v.posAndUvU.w, v.normAndUvV.w);
         outColor[i]  = v.colorTint;
+        outWorldPos[i] = localPos + scene.camPosTime.xyz;
+        outSliceAndFlags[i] = uvec2(v.meta.x, v.meta.y);
     }
 
     for (uint p = gl_LocalInvocationIndex; p < pCount; p += 32u) {

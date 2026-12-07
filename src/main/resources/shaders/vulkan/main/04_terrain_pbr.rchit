@@ -232,22 +232,26 @@ struct PbrMaterialSample {
     vec2  emissiveUv;
 };
 
-// Physically calibrated Ray Cone LOD (Ray Tracing Gems Ch. 20) driven by exact viewport pixel spread,
-// world hit distance, grazing incidence (NdotV), actual texture resolution (1K/2K/4K PBR or 16px atlas),
-// user-selected Base Mip Resolution (1024px..16px), and GI bounce.
+// Screen-Space Resolution-Adaptive Ray Cone LOD (Ray Tracing Gems Ch. 20 + FHD/QHD/UHD pixel footprint):
+// Dynamically scales mip pyramid utilization with active viewport resolution, FOV, grazing NdotV,
+// render distance, user Base Mip ceiling (1024px..16px), and bounce depth — zero fixed near cutoffs.
 float computeRayConeLod(float hitDist, float NdotV, float texelsPerBlock, float maxMipLod, uint bounceIndex) {
     float baseResMip = getBaseTextureMip();
-    float screenH = max(1.0, float(camera.screenDim.y));
-    float tanHalfFovY = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
-    float pixelSpreadAngle = (2.0 * tanHalfFovY) / screenH;
-    float coneFootprintWorld = (hitDist * pixelSpreadAngle) / max(0.20, NdotV);
+    float screenW = max(1.0, camera.mipAdaptiveParams.x > 1.0 ? camera.mipAdaptiveParams.x : float(camera.screenDim.x));
+    float screenH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
+    float renderDist = max(32.0, camera.mipAdaptiveParams.z);
+    float tanHalfFovY = clamp(camera.mipAdaptiveParams.w > 0.05 ? camera.mipAdaptiveParams.w : abs(camera.projInverse[1][1]), 0.25, 2.5);
+    float aspect = clamp(screenW / screenH, 0.5, 4.0);
+    float pixelPitchRad = (2.0 * tanHalfFovY) / sqrt(screenH * (screenW / aspect));
+    float coneFootprintWorld = (hitDist * pixelPitchRad) / max(0.18, NdotV);
     float effTexels = max(16.0, texelsPerBlock * exp2(-baseResMip));
-    float distLod = log2(max(1.0, coneFootprintWorld * effTexels));
+    float projectedLod = log2(max(1.0, coneFootprintWorld * effTexels));
+    float distPyramidRamp = clamp(hitDist / renderDist, 0.0, 1.0) * 1.25;
     float bounceBias = float(bounceIndex) * 1.5;
-    return clamp(baseResMip + distLod + bounceBias + getMipLodBias(), baseResMip, max(baseResMip, maxMipLod));
+    return clamp(baseResMip + projectedLod + distPyramidRamp + bounceBias + getMipLodBias(), baseResMip, max(baseResMip, maxMipLod));
 }
 
-// True Ray-Cone tangent-space differentials for hardware VkSampler Anisotropic Filtering (1x..16x) in HWRT
+// True Resolution-Adaptive Ray-Cone tangent-space differentials for hardware VkSampler Anisotropic Filtering
 void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, uint bounceIndex,
                              out vec2 dUVdx, out vec2 dUVdy) {
 #if JZ_ENABLE_AF == 0
@@ -255,16 +259,19 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(0.0);
     return;
 #endif
-    float screenH = max(1.0, float(camera.screenDim.y));
-    float tanHalfFovY = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
-    float coneRadius = hitDist * ((2.0 * tanHalfFovY) / screenH);
+    float screenW = max(1.0, camera.mipAdaptiveParams.x > 1.0 ? camera.mipAdaptiveParams.x : float(camera.screenDim.x));
+float screenH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
+float tanHalfFovY = clamp(camera.mipAdaptiveParams.w > 0.05 ? camera.mipAdaptiveParams.w : abs(camera.projInverse[1][1]), 0.25, 2.5);
+float resNorm = sqrt(max(1.0, screenW * screenH)) / sqrt(1920.0 * 1080.0);
+float coneRadius = hitDist * ((2.0 * tanHalfFovY) / screenH) * clamp(1.0 / max(0.5, sqrt(resNorm)), 0.65, 1.35);
     vec3 upRef = (abs(V.y) < 0.99) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 rx = normalize(cross(upRef, V));
     vec3 ry = normalize(cross(V, rx));
     float denom = max(0.12, abs(dot(V, geomN)));
     vec3 pX = (rx - V * (dot(rx, geomN) / denom)) * coneRadius;
     vec3 pY = (ry - V * (dot(ry, geomN) / denom)) * coneRadius;
-    float biasScale = exp2(clamp(getMipLodBias(), -1.5, 1.5) + float(bounceIndex) * 1.25);
+float distRampScale = 1.0 + clamp(hitDist / max(32.0, camera.mipAdaptiveParams.z), 0.0, 1.0) * 0.65;
+float biasScale = exp2(clamp(getMipLodBias(), -1.5, 1.5) + float(bounceIndex) * 1.25) * distRampScale;
     if (getTexFilterMode() == 0u) {
         biasScale *= 0.20;
     }
@@ -272,31 +279,29 @@ void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, 
     dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
 }
 
-// Clamps POM ray UVs strictly against exposed 90-degree cube corners (never wrapping to the opposite face edge)
-// while keeping flat coplanar neighbor seams 100% seamless & tileable!
-vec2 clampUvToExposedCorners(vec2 sampleUV, uint cornerEdgeMask) {
-    if ((cornerEdgeMask & 1u) != 0u) sampleUV.x = max(0.001, sampleUV.x);
-    if ((cornerEdgeMask & 2u) != 0u) sampleUV.x = min(0.999, sampleUV.x);
-    if ((cornerEdgeMask & 4u) != 0u) sampleUV.y = max(0.001, sampleUV.y);
-    if ((cornerEdgeMask & 8u) != 0u) sampleUV.y = min(0.999, sampleUV.y);
-    return sampleUV;
+// Clamps POM ray UVs strictly against exposed 90-degree cube corners within the unit block tile
+// so both 1x1 faces AND macro-greedy WxH tiled quads keep hardware REPEAT intact without stretching!
+vec2 clampUvToExposedCorners(vec2 sampleUV, vec2 tileBase, uint cornerEdgeMask) {
+    vec2 localUV = sampleUV - tileBase;
+    if ((cornerEdgeMask & 1u) != 0u) localUV.x = max(0.001, localUV.x);
+    if ((cornerEdgeMask & 2u) != 0u) localUV.x = min(0.999, localUV.x);
+    if ((cornerEdgeMask & 4u) != 0u) localUV.y = max(0.001, localUV.y);
+    if ((cornerEdgeMask & 8u) != 0u) localUV.y = min(0.999, localUV.y);
+    return tileBase + localUV;
 }
 
-// Samples the 50%-centered Materialize heightfield (RHGSBM.r) with watertight 90-degree cube-corner stitching:
-//   - On flat coplanar walls (cornerEdgeMask == 0): returns rawH unmodified (100% seamless tiling across blocks).
-//   - At exposed 90-degree block edges/corners: smoothly anchors both perpendicular faces to h = 0.50 (exact shared
-//     Minecraft block edge, displacement = 0) across a sculpted 3D bevel margin, eliminating all face-to-face cracks!
-float sampleStitchedHeight(vec2 sampleUV, float physicsSlice, float sampleMip, uint cornerEdgeMask, float bevelW) {
-    vec2 clampedUV = clampUvToExposedCorners(sampleUV, cornerEdgeMask);
+float sampleStitchedHeight(vec2 sampleUV, vec2 tileBase, float physicsSlice, float sampleMip, uint cornerEdgeMask, float bevelW) {
+    vec2 clampedUV = clampUvToExposedCorners(sampleUV, tileBase, cornerEdgeMask);
     float rawH = textureLod(BlockRHGSBMTextures, vec3(clampedUV, physicsSlice), sampleMip).r;
     if (cornerEdgeMask == 0u) {
         return rawH;
     }
+    vec2 localClamped = clampedUV - tileBase;
     float cornerDist = 1.0;
-    if ((cornerEdgeMask & 1u) != 0u) cornerDist = min(cornerDist, clamp(clampedUV.x, 0.0, 1.0));
-    if ((cornerEdgeMask & 2u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - clampedUV.x, 0.0, 1.0));
-    if ((cornerEdgeMask & 4u) != 0u) cornerDist = min(cornerDist, clamp(clampedUV.y, 0.0, 1.0));
-    if ((cornerEdgeMask & 8u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - clampedUV.y, 0.0, 1.0));
+    if ((cornerEdgeMask & 1u) != 0u) cornerDist = min(cornerDist, clamp(localClamped.x, 0.0, 1.0));
+    if ((cornerEdgeMask & 2u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - localClamped.x, 0.0, 1.0));
+    if ((cornerEdgeMask & 4u) != 0u) cornerDist = min(cornerDist, clamp(localClamped.y, 0.0, 1.0));
+    if ((cornerEdgeMask & 8u) != 0u) cornerDist = min(cornerDist, clamp(1.0 - localClamped.y, 0.0, 1.0));
     float edgeStitch = smoothstep(0.0, bevelW, cornerDist);
     return mix(0.5, rawH, edgeStitch);
 }
@@ -340,6 +345,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     // At t = 0.0 (h = 1.0, peak +0.5*depth ABOVE block face): uv = uv - 0.5 * dirUV (shifted toward camera -> outward protrusion!)
     // At t = 0.5 (h = 0.5, exact Minecraft block bounding box): uv = uv (ZERO shift!)
     // At t = 1.0 (h = 0.0, floor -0.5*depth BELOW block face): uv = uv + 0.5 * dirUV (shifted away from camera -> inward recession!)
+    vec2 tileBase = floor(uv);
     vec2 uvTop = uv - dirUV * 0.5;
 
     int linearSteps = (pomQual >= 3u) ? 28 : ((pomQual == 2u) ? 18 : 12);
@@ -349,7 +355,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     float dt    = 1.0 / float(linearSteps);
     float tPrev = 0.0;
     float tCurr = 0.0;
-    float hPrev = sampleStitchedHeight(uvTop, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hPrev = sampleStitchedHeight(uvTop, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hCurr = hPrev;
     bool  hit   = (hPrev >= 1.0 - 1e-4);
 
@@ -357,7 +363,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         for (int i = 1; i <= linearSteps; ++i) {
             tCurr = float(i) * dt;
             float rayH = 1.0 - tCurr;
-            hCurr = sampleStitchedHeight(uvTop + dirUV * tCurr, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+            hCurr = sampleStitchedHeight(uvTop + dirUV * tCurr, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             if (hCurr >= rayH) {
                 hit = true;
                 break;
@@ -377,7 +383,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         for (int b = 0; b < binarySteps; ++b) {
             float mid  = 0.5 * (lo + hi);
             float rayH = 1.0 - mid;
-            float hMid = sampleStitchedHeight(uvTop + dirUV * mid, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+            float hMid = sampleStitchedHeight(uvTop + dirUV * mid, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             if (hMid >= rayH) {
                 hi = mid;
                 hitH = hMid;
@@ -389,7 +395,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
         hitH = clamp(1.0 - tHit, 0.0, 1.0);
     }
 
-    vec2 pomUV = clampUvToExposedCorners(uvTop + dirUV * tHit, cornerEdgeMask);
+    vec2 pomUV = clampUvToExposedCorners(uvTop + dirUV * tHit, tileBase, cornerEdgeMask);
     // Signed 3D world offset relative to Minecraft block bounding box:
     //   h = 0.5 -> 0.0 (flush), h > 0.5 -> positive (protruding peak), h < 0.5 -> negative (sunken crevice)
     outWorldOffset = (hitH - 0.5) * heightDepth;
@@ -397,10 +403,10 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     // Compute smooth analytic stitched heightfield + 3D corner-bevel gradient normal at displaced UV
     ivec2 hDim = max(textureSize(BlockRHGSBMTextures, int(sampleMip)).xy, ivec2(16));
     vec2  texStep = 1.0 / vec2(hDim);
-    float hR = sampleStitchedHeight(pomUV + vec2(texStep.x, 0.0), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
-    float hL = sampleStitchedHeight(pomUV - vec2(texStep.x, 0.0), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
-    float hD = sampleStitchedHeight(pomUV + vec2(0.0, texStep.y), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
-    float hU = sampleStitchedHeight(pomUV - vec2(0.0, texStep.y), physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hR = sampleStitchedHeight(pomUV + vec2(texStep.x, 0.0), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hL = sampleStitchedHeight(pomUV - vec2(texStep.x, 0.0), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hD = sampleStitchedHeight(pomUV + vec2(0.0, texStep.y), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+    float hU = sampleStitchedHeight(pomUV - vec2(0.0, texStep.y), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float slopeScale = float(hDim.x) * heightDepth * 0.55;
     outPatchNormalTS = normalize(vec3(-(hR - hL) * slopeScale, -(hD - hU) * slopeScale, 1.0));
     outHitSteepWall = (abs(hitH - 0.5) > 0.015) || (length(outPatchNormalTS.xy) > 0.08);
@@ -413,7 +419,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
             float fracS = float(s) / float(shadowSteps);
             vec2  sUV   = pomUV + sunUVSpan * fracS;
             float rayH  = mix(hitH, 1.0, fracS);
-            float surfH = sampleStitchedHeight(sUV, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
+            float surfH = sampleStitchedHeight(sUV, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             float occ   = surfH - rayH;
             if (occ > 0.010) {
                 float penumbra = clamp(1.0 - (occ * 4.5) / max(fracS, 0.18), 0.15, 1.0);
@@ -1370,10 +1376,26 @@ void main() {
         }
     }
 
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight) * darkDamp + emissive) * prd.transmittanceTint;
+
+    // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
+    if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {
+        ivec3 hitVoxel = ivec3(floor(worldPos - geomNormal * 0.001));
+        bool isTargetBlock = all(equal(hitVoxel, camera.targetedBlockPos.xyz));
+        if (isTargetBlock) {
+            vec2 faceLocal = fract(vec2(dot(worldPos, mat.worldTangent), dot(worldPos, mat.worldBitangent)));
+            float edgeDist = min(min(faceLocal.x, 1.0 - faceLocal.x), min(faceLocal.y, 1.0 - faceLocal.y));
+            float rimMask = 1.0 - smoothstep(0.006, 0.024, edgeDist);
+            finalRadiance = finalRadiance * 1.12 + vec3(0.18, 0.85, 0.96) * rimMask * 0.42;
+        } else if ((camera.targetedBlockPos.w & 2) != 0) {
+            finalRadiance *= 0.22;
+        }
+    }
+
     prd.skyLight      = skyLightNorm;
     prd.blockLight    = blockLightNorm;
     prd.emissiveMask  = emissiveMask;
     prd.sunVisibility = savedSunVis;
     prd.rngSeed       = seed;
-    prd.radiance      = ((sunLight + moonLight + iblLight + caveFloor + torchLight) * darkDamp + emissive) * prd.transmittanceTint;
+    prd.radiance = finalRadiance;
 }

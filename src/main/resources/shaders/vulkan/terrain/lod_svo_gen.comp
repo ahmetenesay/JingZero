@@ -1,0 +1,162 @@
+#version 460
+
+layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout (push_constant) uniform LodPush {
+    ivec4 originAndGrid; // x = originBlockX, y = originBlockZ, z = cellSizeBlocks, w = gridSideCells
+    ivec4 seedAndDim;    // x = seedLow32, y = seedHigh32, z = seaLevel (63), w = dimFlags (bit0=nether, bit1=end)
+    vec4 baseAndScale;  // x = worldMinY (-64), y = terrainAmplitude, z = reserved, w = reserved
+} push;
+
+layout (std430, binding = 0) buffer LodCellsOut {
+    uvec4 cells[]; // x = floatBits(topY), y = packedColorRGBA8, z = matTag[15:0] | minNeighborY_i16[31:16], w = svoMask
+};
+
+uint hashU32(uint v) {
+    v ^= v >> 16;
+    v *= 0x7feb352du;
+    v ^= v >> 15;
+    v *= 0x846ca68bu;
+    v ^= v >> 16;
+    return v;
+}
+
+float hash21(vec2 p, uint seedMix) {
+    ivec2 ip = ivec2(floor(p));
+    uint h = hashU32(uint(ip.x) * 374761393u ^ uint(ip.y) * 668265263u ^ seedMix);
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
+float valueNoise2D(vec2 p, uint seedMix) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i, seedMix);
+    float b = hash21(i + vec2(1.0, 0.0), seedMix);
+    float c = hash21(i + vec2(0.0, 1.0), seedMix);
+    float d = hash21(i + vec2(1.0, 1.0), seedMix);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbm2D(vec2 p, uint seedMix, int octaves) {
+    float sum = 0.0;
+    float amp = 0.5;
+    float norm = 0.0;
+    for (int i = 0; i < octaves; i++) {
+        sum += amp * valueNoise2D(p, seedMix + uint(i) * 1013904223u);
+        norm += amp;
+        p = p * 2.03 + vec2(17.1, 31.7);
+        amp *= 0.5;
+    }
+    return sum / max(1e-4, norm);
+}
+
+uint packRgba8(vec4 c) {
+    uvec4 u = clamp(uvec4(round(c * 255.0)), uvec4(0u), uvec4(255u));
+    return u.r | (u.g << 8u) | (u.b << 16u) | (u.a << 24u);
+}
+
+void evalHeightAndMaterial(vec2 worldXZ, uint seedMix, float seaLevel, uint dimFlags,
+out float outHeight, out uint outMatTag, out vec4 outTint, out uint outSvoMask) {
+    if ((dimFlags & 2u) != 0u) {
+        // The End outer island rings
+        float r = length(worldXZ);
+        float island = fbm2D(worldXZ * 0.0085, seedMix, 4);
+        float ridge = fbm2D(worldXZ * 0.022, seedMix ^ 0x9E3779B9u, 3);
+        float h = (r < 96.0 || island > 0.54) ? (48.0 + (island - 0.45) * 44.0 + ridge * 12.0) : -32.0;
+        outHeight = h;
+        outMatTag = 6u; // end_stone
+        outTint = vec4(0.86, 0.88, 0.72, 1.0);
+        outSvoMask = (h > 0.0) ? 0x0Eu : 0x00u;
+        return;
+    }
+    if ((dimFlags & 1u) != 0u) {
+        // Nether basinal ceiling/floor horizon
+        float n = fbm2D(worldXZ * 0.006, seedMix, 4);
+        float h = 32.0 + n * 58.0;
+        outHeight = h;
+        outMatTag = 5u; // netherrack
+        outTint = vec4(0.55, 0.22, 0.20, 1.0);
+        outSvoMask = 0x0Fu;
+        return;
+    }
+
+    // Overworld multi-scale continentalness + mountain peaks + river erosion
+    float cont = fbm2D(worldXZ * 0.0018, seedMix, 4);
+    float hills = fbm2D(worldXZ * 0.0075, seedMix ^ 0x517cc1b7u, 4);
+    float peaks = abs(fbm2D(worldXZ * 0.015, seedMix ^ 0xA5A5A5A5u, 3) * 2.0 - 1.0);
+    float temp = fbm2D(worldXZ * 0.0022, seedMix ^ 0x13579BDFu, 3);
+
+    float elev = seaLevel - 18.0 + cont * 44.0 + (hills - 0.45) * 28.0;
+    if (cont > 0.56) {
+        elev += pow((cont - 0.56) * 2.2, 1.45) * 68.0 * (1.0 - peaks * 0.45);
+    }
+    elev = clamp(elev, push.baseAndScale.x + 8.0, 260.0);
+
+    if (elev <= seaLevel) {
+        outHeight = seaLevel;
+        outMatTag = 0u; // water
+        outTint = vec4(0.24, 0.46, 0.78, 0.85);
+    } else if (elev > 118.0 || (temp < 0.28 && elev > 76.0)) {
+        outHeight = floor(elev);
+        outMatTag = (elev > 134.0 || temp < 0.25) ? 4u : 3u; // snow : stone
+        outTint = (outMatTag == 4u) ? vec4(0.95, 0.97, 1.0, 1.0) : vec4(0.52, 0.53, 0.55, 1.0);
+    } else if (elev <= seaLevel + 2.5 || temp > 0.74) {
+        outHeight = floor(elev);
+        outMatTag = 2u; // sand
+        outTint = vec4(0.88, 0.84, 0.64, 1.0);
+    } else {
+        outHeight = floor(elev);
+        outMatTag = 1u; // grass
+        float lush = clamp(temp * 1.1, 0.2, 0.95);
+        outTint = mix(vec4(0.44, 0.68, 0.34, 1.0), vec4(0.32, 0.66, 0.25, 1.0), lush);
+    }
+
+    // 4-bit SVO vertical occupancy strata bitmask across [minY..256]
+    uint mask = 1u;
+    if (outHeight > 32.0)  mask |= 2u;
+    if (outHeight > 80.0)  mask |= 4u;
+    if (outHeight > 140.0) mask |= 8u;
+    outSvoMask = mask;
+}
+
+void main() {
+    uint gx = gl_GlobalInvocationID.x;
+    uint gz = gl_GlobalInvocationID.y;
+    uint side = uint(max(1, push.originAndGrid.w));
+    if (gx >= side || gz >= side) {
+        return;
+    }
+
+    float cellSize = float(max(1, push.originAndGrid.z));
+    vec2 cellCenterXZ = vec2(push.originAndGrid.xy) + (vec2(float(gx), float(gz)) + 0.5) * cellSize;
+    uint seedMix = hashU32(uint(push.seedAndDim.x) ^ (uint(push.seedAndDim.y) * 0x9E3779B9u));
+    float seaLevel = float(push.seedAndDim.z);
+    uint dimFlags = uint(push.seedAndDim.w);
+
+    float h;
+    uint matTag;
+    vec4 tint;
+    uint svoMask;
+    evalHeightAndMaterial(cellCenterXZ, seedMix, seaLevel, dimFlags, h, matTag, tint, svoMask);
+
+    // Sample 4 axial neighbors to determine exact cliff skirt depth for watertight LOD seams
+    float hN, hS, hW, hE;
+    uint dMat, dSvo;
+    vec4 dTint;
+    evalHeightAndMaterial(cellCenterXZ + vec2(0.0, -cellSize), seedMix, seaLevel, dimFlags, hN, dMat, dTint, dSvo);
+    evalHeightAndMaterial(cellCenterXZ + vec2(0.0, cellSize), seedMix, seaLevel, dimFlags, hS, dMat, dTint, dSvo);
+    evalHeightAndMaterial(cellCenterXZ + vec2(-cellSize, 0.0), seedMix, seaLevel, dimFlags, hW, dMat, dTint, dSvo);
+    evalHeightAndMaterial(cellCenterXZ + vec2(cellSize, 0.0), seedMix, seaLevel, dimFlags, hE, dMat, dTint, dSvo);
+
+    float minNeigh = min(min(hN, hS), min(hW, hE));
+    int minNeighClamped = clamp(int(floor(minNeigh)), -2048, 2048);
+
+    uint outIdx = gz * side + gx;
+    cells[outIdx] = uvec4(
+    floatBitsToUint(h),
+    packRgba8(tint),
+    (matTag & 0xFFFFu) | ((uint(minNeighClamped & 0xFFFF)) << 16u),
+    svoMask
+    );
+}

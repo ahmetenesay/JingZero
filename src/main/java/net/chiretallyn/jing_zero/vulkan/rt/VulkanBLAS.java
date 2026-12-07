@@ -530,6 +530,161 @@ public final class VulkanBLAS {
      * populates GPU Device Addresses ({@link #getPackedVertexBufferAddress()} / {@link #getIndexBufferAddress()}),
      * and builds a real hardware {@code VkAccelerationStructureKHR}.
      */
+    /**
+     * Direct pre-resolved 32B-packed BLAS builder for Full-Column Y-Axis Macro Greedy Meshing
+     * and Distant Horizons SVO LOD meshes. Preserves world-scale KTX2 REPEAT tiling UVs
+     * {@code (0..W, 0..H)} and explicit per-vertex slice/sharedPhys/flags without vanilla atlas clamping.
+     */
+    public synchronized void buildFromMacroColumnMesh(
+            MemorySegment hostPosFloat32,
+            MemorySegment hostNormalsFloat32,
+            MemorySegment hostUvFloat32,
+            MemorySegment hostRgbaInt32,
+            MemorySegment hostLightsInt32,
+            MemorySegment hostFaceSliceInt32,
+            MemorySegment hostSharedPhysInt32,
+            MemorySegment hostPbrFlagsInt32,
+            int vertexCount,
+            MemorySegment hostIndices32,
+            int triangleCount) {
+        if (destroyed || vertexCount <= 0 || triangleCount <= 0) {
+            return;
+        }
+        var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+            buildFromTriangles(hostPosFloat32.address(), vertexCount, 12, hostIndices32.address(), triangleCount);
+            return;
+        }
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            long posBytes = (long) vertexCount * 12L;
+            int idxCount = triangleCount * 3;
+            long idxBytes = (long) idxCount * 4L;
+            long packed32Bytes = (long) vertexCount * 32L;
+
+            var dma = ctx.getDmaEngine();
+            int inputUsage = 0x00080000 | 0x00020000 | 0x20 | 0x2;
+            int packedUsage = 0x00020000 | 0x20 | 0x2;
+            long totalMeshBytes = posBytes + idxBytes + packed32Bytes;
+
+            boolean directRebar = false;
+            boolean deviceLocalDma = false;
+            if (dma.isInitialized() && dma.hasFullRebar()
+                    && ctx.findMemoryType(-1, 1 | 2 | 4) != -1
+                    && dma.tryReserveRebar(totalMeshBytes)) {
+                try {
+                    this.gpuVertexCarrier = ctx.allocateBuffer(posBytes, inputUsage, 1 | 2 | 4);
+                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, 1 | 2 | 4);
+                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, 1 | 2 | 4);
+                    this.reservedRebarBytes = totalMeshBytes;
+                    directRebar = true;
+                } catch (Throwable fallback) {
+                    closeCarriersAndReleaseRebar(dma, totalMeshBytes);
+                }
+            }
+
+            if (!directRebar) {
+                if (dma.isInitialized()) {
+                    var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+                    this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, posBytes, inputUsage, 1, true);
+                    this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1, true);
+                    this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1, true);
+                    deviceLocalDma = true;
+                } else {
+                    int hostFlags = 2 | 4;
+                    this.gpuVertexCarrier = ctx.allocateBuffer(posBytes, inputUsage, hostFlags);
+                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, hostFlags);
+                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, hostFlags);
+                }
+            }
+
+            MemorySegment hPos = hostPosFloat32.reinterpret(posBytes);
+            MemorySegment hNorm = hostNormalsFloat32.reinterpret(posBytes);
+            MemorySegment hUv = hostUvFloat32.reinterpret((long) vertexCount * 8L);
+            MemorySegment hRgba = hostRgbaInt32.reinterpret((long) vertexCount * 4L);
+            MemorySegment hLight = hostLightsInt32.reinterpret((long) vertexCount * 4L);
+            MemorySegment hSlice = hostFaceSliceInt32.reinterpret((long) vertexCount * 4L);
+            MemorySegment hPhys = hostSharedPhysInt32.reinterpret((long) vertexCount * 4L);
+            MemorySegment hFlags = hostPbrFlagsInt32.reinterpret((long) vertexCount * 4L);
+            MemorySegment hIdx = hostIndices32.reinterpret(idxBytes);
+
+            MemorySegment mappedP;
+            if (deviceLocalDma) {
+                mappedP = arena.allocate(packed32Bytes, 16L);
+            } else {
+                MemorySegment pDst = arena.allocate(ValueLayout.ADDRESS);
+                net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.mapMemory(
+                        device.address(), gpuPacked16Carrier.memory().address(), 0L, packed32Bytes, 0, pDst.address());
+                mappedP = MemorySegment.ofAddress(pDst.get(ValueLayout.JAVA_LONG, 0)).reinterpret(packed32Bytes);
+            }
+
+            for (int v = 0; v < vertexCount; v++) {
+                long pOff = (long) v * 12L;
+                long uOff = (long) v * 8L;
+                long iOff = (long) v * 4L;
+                long dstOff = (long) v * 32L;
+
+                float px = hPos.get(ValueLayout.JAVA_FLOAT, pOff);
+                float py = hPos.get(ValueLayout.JAVA_FLOAT, pOff + 4L);
+                float pz = hPos.get(ValueLayout.JAVA_FLOAT, pOff + 8L);
+                float nx = hNorm.get(ValueLayout.JAVA_FLOAT, pOff);
+                float ny = hNorm.get(ValueLayout.JAVA_FLOAT, pOff + 4L);
+                float nz = hNorm.get(ValueLayout.JAVA_FLOAT, pOff + 8L);
+                float u = hUv.get(ValueLayout.JAVA_FLOAT, uOff);
+                float vv = hUv.get(ValueLayout.JAVA_FLOAT, uOff + 4L);
+
+                int slice = hSlice.get(ValueLayout.JAVA_INT, iOff);
+                int phys = hPhys.get(ValueLayout.JAVA_INT, iOff);
+                int rgba = (hRgba.get(ValueLayout.JAVA_INT, iOff) & 0x00FFFFFF) | (0xA0 << 24);
+                int rawLight = hLight.get(ValueLayout.JAVA_INT, iOff);
+                int blockL = Math.max(0, Math.min(240, rawLight & 0xFFFF));
+                int skyL = Math.max(0, Math.min(240, (rawLight >>> 16) & 0xFFFF));
+                int vFlags = hFlags.get(ValueLayout.JAVA_INT, iOff) & 0xFFFF;
+                int packedLightAndFlags = (blockL & 0xFF)
+                        | ((vFlags & 0xFF) << 8)
+                        | ((skyL & 0xFF) << 16)
+                        | (((vFlags >>> 8) & 0xFF) << 24);
+
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff, Float.floatToFloat16(px));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 2L, Float.floatToFloat16(py));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 4L, Float.floatToFloat16(pz));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 6L, Float.floatToFloat16((float) slice));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 8L, Float.floatToFloat16(nx));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 10L, Float.floatToFloat16(ny));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 12L, Float.floatToFloat16(nz));
+                mappedP.set(ValueLayout.JAVA_SHORT, dstOff + 14L, Float.floatToFloat16((float) phys));
+                mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 16L, u);
+                mappedP.set(ValueLayout.JAVA_FLOAT, dstOff + 20L, vv);
+                mappedP.set(ValueLayout.JAVA_INT, dstOff + 24L, rgba);
+                mappedP.set(ValueLayout.JAVA_INT, dstOff + 28L, packedLightAndFlags);
+            }
+
+            if (deviceLocalDma) {
+                long dmaTicket = dma.uploadBuffersBatch(ctx, java.util.List.of(
+                        new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hPos, gpuVertexCarrier.buffer(), 0L, posBytes),
+                        new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hIdx, gpuIndexCarrier.buffer(), 0L, idxBytes),
+                        new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(mappedP, gpuPacked16Carrier.buffer(), 0L, packed32Bytes)
+                ), false);
+                VulkanBlasBatchManager.getInstance().trackPendingDmaTimeline(dmaTicket);
+            } else {
+                copyHostToMapped(device, gpuVertexCarrier.memory(), hPos, posBytes, arena);
+                copyHostToMapped(device, gpuIndexCarrier.memory(), hIdx, idxBytes, arena);
+                net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.unmapMemory(device.address(), gpuPacked16Carrier.memory().address());
+            }
+
+            long vGpuAddr = ctx.getBufferDeviceAddress(gpuVertexCarrier.buffer());
+            long iGpuAddr = ctx.getBufferDeviceAddress(gpuIndexCarrier.buffer());
+            this.vertexBufferAddress = vGpuAddr;
+            this.packedVertexBufferAddress = ctx.getBufferDeviceAddress(gpuPacked16Carrier.buffer());
+            this.indexBufferAddress = iGpuAddr;
+
+            buildRealHardwareBlas(ctx, vGpuAddr, vertexCount, 12, iGpuAddr, triangleCount,
+                    BuildProfile.STATIC_TERRAIN, totalMeshBytes, arena);
+        } catch (Throwable t) {
+            LOGGER.error("[BLAS] Failed building macro column hardware BLAS:", t);
+        }
+    }
+
     public synchronized void buildEntityMeshFromHost(
             MemorySegment hostPosFloat32,
             MemorySegment hostPackedModel16,

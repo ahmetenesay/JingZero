@@ -97,6 +97,9 @@ public final class JZVideoConfig {
     public int volumetricDevice = 0;        // 0=GPU (Vulkan Hacimsel), 1=Hibrit (GPU + Open VKL), 2=CPU (Open VKL + TBB)
     public int computeMathDevice = 0;       // 0=Otomatik Hibrit (oneMKL + Vulkan), 1=Ağırlıklı CPU (oneMKL + TBB), 2=Ağırlıklı GPU (Vulkan Compute)
     public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Compute), 1=Kalite (Intel OIDN / Hazır)
+    public int dhLodDevice = 1;             // 0=Embree, 1=Shader (Vulkan Compute Seed-Based SVO LOD)
+    public boolean dhLodEnabled = true;
+    public int dhLodRadiusChunks = 32;
 
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
     public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
@@ -247,6 +250,9 @@ public final class JZVideoConfig {
             volumetricDevice = clampInt(p.getProperty("volumetricDevice"), 0, 2, volumetricDevice);
             computeMathDevice = clampInt(p.getProperty("computeMathDevice"), 0, 2, computeMathDevice);
             denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
+            dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 1, dhLodDevice);
+            dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
+            dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 96, dhLodRadiusChunks);
 
             aaMode = clampInt(p.getProperty("aaMode"), 0, 4, aaMode);
             rgssMode = clampInt(p.getProperty("rgssMode"), 0, 2, rgssMode);
@@ -388,6 +394,9 @@ public final class JZVideoConfig {
         p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
         p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
         p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
+        p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
+        p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
+        p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodRadiusChunks));
 
         p.setProperty("aaMode", Integer.toString(aaMode));
         p.setProperty("rgssMode", Integer.toString(rgssMode));
@@ -635,6 +644,8 @@ public final class JZVideoConfig {
         } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
+        net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance()
+                .configure(dhLodEnabled, dhLodDevice, dhLodRadiusChunks);
     }
 
     public int resolveBlockOutlineRgba() {

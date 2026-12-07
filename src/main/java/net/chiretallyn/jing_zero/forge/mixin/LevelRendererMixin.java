@@ -417,6 +417,16 @@ public abstract class LevelRendererMixin {
             final long frameSyncId = VulkanContext.getInstance().getSubmittedFrameCounter() + 1L;
             tlas.beginStaticSync(frameSyncId);
 
+            // Full-Column Y-Axis Macro Greedy Meshing (16 x fullWorldHeight x 16) + KTX2 REPEAT tiling:
+            // Process up to 3 column rebuilds per frame and prefer whole-column macro BLASes when ready.
+            net.minecraft.client.Minecraft mcCol = net.minecraft.client.Minecraft.getInstance();
+            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine terrainEngine =
+                    net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();
+            if (mcCol != null && mcCol.level != null) {
+                terrainEngine.processMacroColumnsForFrame(mcCol.level, 3);
+            }
+            java.util.HashSet<Long> macroCoveredColumns = new java.util.HashSet<>();
+
             // Two-ring pass: near 360-degree volume (<= 96 blocks, guaranteeing all cave roofs,
             // nearby trees & immediate shadow casters) first, then far horizon chunks (<= 288 blocks).
             double[] maxDistSqRings = {96.0 * 96.0, 288.0 * 288.0};
@@ -434,6 +444,64 @@ public abstract class LevelRendererMixin {
                     if (compiled == null || compiled == ChunkRenderDispatcher.CompiledChunk.UNCOMPILED) {
                         continue;
                     }
+
+                    net.minecraft.core.BlockPos origin = chunk.getOrigin();
+                    int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
+                    double dx = (ox + 8.0) - cx;
+                    double dy = (oy + 8.0) - cy;
+                    double dz = (oz + 8.0) - cz;
+                    double distSq = dx * dx + dy * dy + dz * dz;
+                    if (distSq < minD2 || distSq >= maxD2) {
+                        continue;
+                    }
+
+                    if (mcCol != null && mcCol.level != null) {
+                        int colX = ox >> 4;
+                        int colZ = oz >> 4;
+                        long colKey2D = net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.packColumnKey2D(colX, colZ);
+                        net.chiretallyn.jing_zero.terrain.FullColumnGreedyMesher.MacroColumnMesh macroCol =
+                                terrainEngine.getOrQueueMacroColumn(mcCol.level, colX, colZ);
+                        if (macroCol != null) {
+                            if (macroCoveredColumns.add(colKey2D)) {
+                                long colStaticBase = 0x8000000000000000L
+                                        | ((((long) colX & 0xFFFFFL) << 36)
+                                        | (((long) colZ & 0xFFFFFL) << 4));
+                                if (macroCol.opaqueBlas() != null && macroCol.opaqueBlas().isBuilt()
+                                        && !macroCol.opaqueBlas().getHandle().equals(java.lang.foreign.MemorySegment.NULL)
+                                        && staticBudgetRemaining > 0) {
+                                    tlas.touchStaticChunkInstance(
+                                            colStaticBase, macroCol.opaqueBlas(),
+                                            (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
+                                            0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE, 0, frameSyncId);
+                                    staticBudgetRemaining--;
+                                }
+                                if (macroCol.cutoutBlas() != null && macroCol.cutoutBlas().isBuilt()
+                                        && !macroCol.cutoutBlas().getHandle().equals(java.lang.foreign.MemorySegment.NULL)
+                                        && staticBudgetRemaining > 0) {
+                                    tlas.touchStaticChunkInstance(
+                                            colStaticBase | 1L, macroCol.cutoutBlas(),
+                                            (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
+                                            2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                                            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT,
+                                            frameSyncId);
+                                    staticBudgetRemaining--;
+                                }
+                                if (macroCol.translucentBlas() != null && macroCol.translucentBlas().isBuilt()
+                                        && !macroCol.translucentBlas().getHandle().equals(java.lang.foreign.MemorySegment.NULL)
+                                        && staticBudgetRemaining > 0) {
+                                    tlas.touchStaticChunkInstance(
+                                            colStaticBase | 2L, macroCol.translucentBlas(),
+                                            (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
+                                            2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                                            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT,
+                                            frameSyncId);
+                                    staticBudgetRemaining--;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
                     if (compiled.hasNoRenderableLayers()) {
                         // Chunk section became completely empty (all blocks broken) — release any stale BLAS VRAM immediately
                         for (net.minecraft.client.renderer.RenderType rt : layers) {
@@ -443,16 +511,6 @@ public abstract class LevelRendererMixin {
                                 acc.jingZero$releaseChunkBlas();
                             }
                         }
-                        continue;
-                    }
-
-                    net.minecraft.core.BlockPos origin = chunk.getOrigin();
-                    int ox = origin.getX(), oy = origin.getY(), oz = origin.getZ();
-                    double dx = (ox + 8.0) - cx;
-                    double dy = (oy + 8.0) - cy;
-                    double dz = (oz + 8.0) - cz;
-                    double distSq = dx * dx + dy * dy + dz * dz;
-                    if (distSq < minD2 || distSq >= maxD2) {
                         continue;
                     }
 
@@ -491,6 +549,11 @@ public abstract class LevelRendererMixin {
                         }
                     }
                 }
+            }
+            if (mcCol != null && mcCol.level != null && staticBudgetRemaining > 2) {
+                int loadedRadBlocks = (mcCol.options != null) ? (mcCol.options.renderDistance().get() * 16) : 192;
+                net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance().updateAndRegister(
+                        mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId);
             }
             // Automatically evicts chunks that unloaded or moved outside the 288-block open-world horizon
             tlas.endStaticSync(frameSyncId);

@@ -48,6 +48,7 @@ public abstract class LevelBlockChangeMixin {
         }
         if (level.isClientSide) {
             EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
+            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnBlockDirty(pos);
         }
     }
 
@@ -57,6 +58,7 @@ public abstract class LevelBlockChangeMixin {
         WorldSpatialManager.closeForLevel(level);
         if (level.isClientSide) {
             EmbreeAcousticEngine.getInstance().onLevelClose(level);
+            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().clearMacroColumns();
         }
     }
 }

@@ -86,6 +86,7 @@ public final class VulkanDrawBridge {
     private int[] batchShaderMode = new int[batchCapacity];
     private float[] batchAlphaCutout = new float[batchCapacity];
     private byte[] batchFlags = new byte[batchCapacity]; // bit 0 = isDepthClear, bit 1 = isVertexBufferBatch
+    private int[] batchTargetFboTexId = new int[batchCapacity]; // 0 = swapchain, >0 = offscreen RenderTarget color texId
 
     private static final byte BATCH_FLAG_DEPTH_CLEAR = 1;
     private static final byte BATCH_FLAG_VERTEX_BUFFER = 2;
@@ -189,6 +190,7 @@ public final class VulkanDrawBridge {
         batchShaderMode = java.util.Arrays.copyOf(batchShaderMode, newCap);
         batchAlphaCutout = java.util.Arrays.copyOf(batchAlphaCutout, newCap);
         batchFlags = java.util.Arrays.copyOf(batchFlags, newCap);
+        batchTargetFboTexId = java.util.Arrays.copyOf(batchTargetFboTexId, newCap);
         batchCapacity = newCap;
     }
 
@@ -292,6 +294,7 @@ public final class VulkanDrawBridge {
         stateDepthWrite = false;
         statePolygonOffset = false;
         worldRenderPhase = false;
+        VulkanGlBridge.discardPendingOffscreenOps();
         net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
     }
 
@@ -351,7 +354,7 @@ public final class VulkanDrawBridge {
         tempMvp[12] = 0f; tempMvp[13] = 0f; tempMvp[14] = 0f; tempMvp[15] = 1f;
         tempColorMod[0] = 1f; tempColorMod[1] = 1f; tempColorMod[2] = 1f; tempColorMod[3] = 1f;
 
-        appendOrCoalesceBatch(firstI, 6, 0, tempMvp, tempColorMod, textureId, stateKey, 0, 0.002f, (byte) 0);
+        appendOrCoalesceBatch(firstI, 6, 0, tempMvp, tempColorMod, textureId, stateKey, 0, 0.002f, (byte) 0, 0);
     }
 
     private void writeQuadVertex(int vertexIdx, float x, float y, float z, float u, float v) {
@@ -416,21 +419,19 @@ public final class VulkanDrawBridge {
                 blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp, statePolygonOffset
         );
         byte flags = recordingVertexBuffer ? BATCH_FLAG_VERTEX_BUFFER : (byte) 0;
+        int targetFboTex = VulkanGlBridge.getActiveOffscreenColorTexId();
         appendOrCoalesceBatch(firstIndex, indexCount, 0, tempMvp, tempColorMod,
-                effectiveTexId, stateKey, shaderMode, alphaCutout, flags);
+                effectiveTexId, stateKey, shaderMode, alphaCutout, flags, targetFboTex);
     }
 
-    /**
-     * Core BATCH CALL draw-coalescing engine: merges consecutive compatible draws sharing identical
-     * pipeline, texture, shader mode, alpha cutout, color modulator, MVP matrix, and contiguous index range
-     * into a SINGLE {@code vkCmdDrawIndexed} call!
-     */
     private void appendOrCoalesceBatch(int firstIndex, int indexCount, int vertexOffset,
                                        float[] mvp16, float[] colorMod4, int textureId,
-                                       int stateKey, int shaderMode, float alphaCutout, byte flags) {
+                                       int stateKey, int shaderMode, float alphaCutout, byte flags,
+                                       int targetFboTexId) {
         if (batchCount > 0) {
             int prev = batchCount - 1;
             if ((batchFlags[prev] & BATCH_FLAG_DEPTH_CLEAR) == 0
+                    && batchTargetFboTexId[prev] == targetFboTexId
                     && batchFlags[prev] == flags
                     && batchTextureId[prev] == textureId
                     && batchPipelineKey[prev] == stateKey
@@ -456,6 +457,7 @@ public final class VulkanDrawBridge {
         batchShaderMode[idx] = shaderMode;
         batchAlphaCutout[idx] = alphaCutout;
         batchFlags[idx] = flags;
+        batchTargetFboTexId[idx] = targetFboTexId;
     }
 
     private void selectSlot(int slot) {
@@ -809,13 +811,27 @@ public final class VulkanDrawBridge {
             int indexCount,
             Matrix4f mvp,
             int textureId) {
-        if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || mvp == null) {
+        return submitTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mvp, textureId, 0f, 0f, 0f);
+    }
+
+    public synchronized int submitTerrainMeshlets(
+            MemorySegment srcVertices,
+            int vertexCount,
+            MemorySegment srcIndices,
+            int indexCount,
+            Matrix4f camViewProj,
+            int textureId,
+            float relOffX,
+            float relOffY,
+            float relOffZ) {
+        if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || camViewProj == null) {
             return 0;
         }
+        VK_Z_REMAP.mul(camViewProj, tempZRemappedMvp);
         float[] mat = new float[16];
-        mvp.get(mat);
+        tempZRemappedMvp.get(mat);
         return VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(
-                srcVertices, vertexCount, srcIndices, indexCount, mat, textureId);
+                srcVertices, vertexCount, srcIndices, indexCount, mat, textureId, relOffX, relOffY, relOffZ);
     }
 
     /**
@@ -837,6 +853,17 @@ public final class VulkanDrawBridge {
 
         try {
             long cmdAddr = cmd.address();
+            var offscreenTexMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+            var offscreenClears = VulkanGlBridge.drainPendingClears();
+            var offscreenBlits = VulkanGlBridge.drainPendingBlits();
+            float offscreenTimeSec = (float) ((System.nanoTime() - startTimeNanos) * 1e-9);
+
+            // Execute offscreen RenderTarget clears, Dynamic Rendering FBO passes, and PostChain FBO->FBO blits
+            if (useDynamicRendering) {
+                executeOffscreenRenderTargets(cmd, cmdAddr, pipe, offscreenTexMgr,
+                        offscreenClears, offscreenBlits, offscreenTimeSec);
+            }
+
             if (useDynamicRendering) {
                 // Transition swapchain color (UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL) + depth (UNDEFINED -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
                 VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
@@ -894,10 +921,7 @@ public final class VulkanDrawBridge {
             boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
             int emittedDrawCalls = 0;
 
-            if (batchCount > 0 || rtActive || skiaActive || meshletActive) {
-                if (meshletActive) {
-                    emittedDrawCalls += pipe.flushQueuedMeshlets(cmd);
-                }
+            if (batchCount > 0 || rtActive || skiaActive || (!rtActive && meshletActive)) {
                 long currentPipelineAddr = 0L;
                 long pipeLayoutAddr = pipe.getPipelineLayout().address();
 
@@ -921,11 +945,20 @@ public final class VulkanDrawBridge {
                         currentBoundSetAddr = quadState[1].address();
                         emittedDrawCalls++;
                     }
+                } else if (meshletActive) {
+                    emittedDrawCalls += pipe.flushQueuedMeshlets(cmd);
+                    VulkanFastCmd.cmdBindVertexBuffers(cmdAddr, 0, 1, pVboBind.address(), pVboOffset.address());
+                    VulkanFastCmd.cmdBindIndexBuffer(cmdAddr, indexBuffer.address(), 0L, 1 /* VK_INDEX_TYPE_UINT32 */);
+                    currentPipelineAddr = 0L;
+                    currentBoundSetAddr = 0L;
                 }
 
                 int lastPushIdx = -1;
                 int lastHasTex = -1;
                 for (int b = 0; b < batchCount; b++) {
+                    if (batchTargetFboTexId[b] > 0) {
+                        continue;
+                    }
                     byte bFlags = batchFlags[b];
                     int sMode = batchShaderMode[b];
                     if (rtActive && ((bFlags & BATCH_FLAG_VERTEX_BUFFER) != 0 || sMode == 1 || sMode == 2)) {
@@ -993,6 +1026,16 @@ public final class VulkanDrawBridge {
                     emittedDrawCalls++;
                 }
 
+                // Composite any offscreen RenderTarget / PostChain blits targeted to main backbuffer
+                for (var blit : offscreenBlits) {
+                    if (blit.toMainScreen() && texMgr.hasTexture(blit.srcTexId())) {
+                        emitFullscreenQuad(
+                                cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
+                                blit.srcTexId(), VulkanGraphicsPipeline.BLEND_ALPHA, 0);
+                        emittedDrawCalls++;
+                    }
+                }
+
                 // Composite Skia 2D Vector UI Overlay cleanly on top of scene & GUI batches
                 if (skiaActive && texMgr.hasTexture(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID)) {
                     emitFullscreenQuad(
@@ -1049,6 +1092,153 @@ public final class VulkanDrawBridge {
             statePolygonOffset = false;
             worldRenderPhase = false;
             net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
+        }
+    }
+
+    private void executeOffscreenRenderTargets(
+            MemorySegment cmd,
+            long cmdAddr,
+            VulkanGraphicsPipeline pipe,
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager texMgr,
+            java.util.List<VulkanGlBridge.PendingOffscreenClear> clears,
+            java.util.List<VulkanGlBridge.PendingOffscreenBlit> blits,
+            float timeSec) {
+        if (clears.isEmpty() && blits.isEmpty()) {
+            boolean anyOffscreen = false;
+            for (int b = 0; b < batchCount; b++) {
+                if (batchTargetFboTexId[b] > 0) {
+                    anyOffscreen = true;
+                    break;
+                }
+            }
+            if (!anyOffscreen) return;
+        }
+
+        var sched = VulkanBatchCallScheduler.getInstance();
+        try (Arena tmpArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            for (var c : clears) {
+                MemorySegment img = texMgr.getTextureImage(c.texId());
+                if (img.equals(MemorySegment.NULL)) continue;
+                MemorySegment bar = sched.borrowImageBarrierArray(1);
+                VulkanBatchCallScheduler.writeImageBarrier(bar, 0, img.address(), 5, 7,
+                        Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), 1, 0, 1, 0, 1);
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 4096,
+                        0, 0, 0L, 0, 0L, 1, bar.address());
+
+                MemorySegment cv = VkClearColorValue.allocate(tmpArena);
+                VkClearColorValue.float32(cv, 0, c.r());
+                VkClearColorValue.float32(cv, 1, c.g());
+                VkClearColorValue.float32(cv, 2, c.b());
+                VkClearColorValue.float32(cv, 3, c.a());
+                MemorySegment rng = VkImageSubresourceRange.allocate(tmpArena);
+                VkImageSubresourceRange.aspectMask(rng, 1);
+                VkImageSubresourceRange.baseMipLevel(rng, 0);
+                VkImageSubresourceRange.levelCount(rng, 1);
+                VkImageSubresourceRange.baseArrayLayer(rng, 0);
+                VkImageSubresourceRange.layerCount(rng, 1);
+                VulkanFastCmd.cmdClearColorImage(cmdAddr, img.address(), 7, cv.address(), 1, rng.address());
+
+                VulkanBatchCallScheduler.writeImageBarrier(bar, 0, img.address(), 7, 5,
+                        Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        4096, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                        0, 0, 0L, 0, 0L, 1, bar.address());
+            }
+
+            java.util.LinkedHashSet<Integer> targetTexIds = new java.util.LinkedHashSet<>();
+            for (int b = 0; b < batchCount; b++) {
+                if (batchTargetFboTexId[b] > 0) targetTexIds.add(batchTargetFboTexId[b]);
+            }
+
+            if (!targetTexIds.isEmpty()) {
+                pVboBind.set(ValueLayout.JAVA_LONG, 0L, vertexBuffer.address());
+                VulkanFastCmd.cmdBindVertexBuffers(cmdAddr, 0, 1, pVboBind.address(), pVboOffset.address());
+                VulkanFastCmd.cmdBindIndexBuffer(cmdAddr, indexBuffer.address(), 0L, 1);
+                MemorySegment defaultSet = texMgr.getDefaultDescriptorSet();
+                long pipeLayoutAddr = pipe.getPipelineLayout().address();
+
+                for (int fboTexId : targetTexIds) {
+                    MemorySegment fboImg = texMgr.getTextureImage(fboTexId);
+                    MemorySegment fboView = texMgr.getTextureImageView(fboTexId);
+                    int fw = texMgr.getTextureWidth(fboTexId);
+                    int fh = texMgr.getTextureHeight(fboTexId);
+                    if (fboImg.equals(MemorySegment.NULL) || fboView.equals(MemorySegment.NULL) || fw <= 0 || fh <= 0) {
+                        continue;
+                    }
+
+                    MemorySegment bar = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, fboImg.address(), 5, 2,
+                            Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT(),
+                            1, 0, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            0, 0, 0L, 0, 0L, 1, bar.address());
+
+                    MemorySegment depthFit = (fw <= pipe.getWidth() && fh <= pipe.getHeight())
+                            ? pipe.getDepthImageView() : MemorySegment.NULL;
+                    pipe.beginDynamicRendering(cmd, fboView, depthFit, fw, fh, false, 0f, 0f, 0f, 0f, false);
+
+                    VkViewport.y(pViewport, (float) fh);
+                    VkViewport.width(pViewport, (float) fw);
+                    VkViewport.height(pViewport, -(float) fh);
+                    VulkanFastCmd.cmdSetViewport(cmdAddr, 0, 1, pViewport.address());
+                    VkExtent2D.width(VkRect2D.extent(pScissor), fw);
+                    VkExtent2D.height(VkRect2D.extent(pScissor), fh);
+                    VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, pScissor.address());
+
+                    long curPipe = 0L;
+                    long curSet = 0L;
+                    for (int b = 0; b < batchCount; b++) {
+                        if (batchTargetFboTexId[b] != fboTexId) continue;
+                        if ((batchFlags[b] & BATCH_FLAG_DEPTH_CLEAR) != 0) continue;
+
+                        MemorySegment tp = pipe.getOrCreatePipeline(batchPipelineKey[b]);
+                        long tpAddr = (tp != null) ? tp.address() : 0L;
+                        if (tpAddr != 0L && tpAddr != curPipe) {
+                            VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, tpAddr);
+                            curPipe = tpAddr;
+                        }
+                        int texId = batchTextureId[b];
+                        MemorySegment ts = (texId > 0 && texMgr.hasTexture(texId))
+                                ? texMgr.getDescriptorSet(texId) : defaultSet;
+                        int hasTex = (texId > 0) ? 1 : 0;
+                        long tsAddr = (ts != null) ? ts.address() : 0L;
+                        if (tsAddr != 0L && tsAddr != curSet) {
+                            pDescSetPtr.set(ValueLayout.JAVA_LONG, 0L, tsAddr);
+                            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, pipeLayoutAddr, 0, 1, pDescSetPtr.address(), 0, 0L);
+                            curSet = tsAddr;
+                        }
+                        MemorySegment.copy(batchMvp16, b * 16, pPushConstants, ValueLayout.JAVA_FLOAT, 0L, 16);
+                        MemorySegment.copy(batchColorMod4, b * 4, pPushConstants, ValueLayout.JAVA_FLOAT, 64L, 4);
+                        pPushConstants.setAtIndex(ValueLayout.JAVA_INT, 20, hasTex);
+                        pPushConstants.setAtIndex(ValueLayout.JAVA_INT, 21, batchShaderMode[b]);
+                        pPushConstants.setAtIndex(ValueLayout.JAVA_FLOAT, 22, timeSec);
+                        pPushConstants.setAtIndex(ValueLayout.JAVA_FLOAT, 23, batchAlphaCutout[b]);
+                        VulkanFastCmd.cmdPushConstants(cmdAddr, pipeLayoutAddr, 1 | 16, 0, 96, pPushConstants.address());
+                        VulkanFastCmd.cmdDrawIndexed(cmdAddr, batchIndexCount[b], 1, batchFirstIndex[b], batchVertexOffset[b], 0);
+                    }
+
+                    pipe.endDynamicRendering(cmd);
+
+                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, fboImg.address(), 2, 5,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            1, 0, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                            0, 0, 0L, 0, 0L, 1, bar.address());
+                }
+            }
+
+            for (var blit : blits) {
+                if (!blit.toMainScreen()) {
+                    texMgr.recordImageBlit(cmd, blit.srcTexId(), blit.sx0(), blit.sy0(), blit.sx1(), blit.sy1(),
+                            blit.dstTexId(), blit.dx0(), blit.dy0(), blit.dx1(), blit.dy1(), blit.linearFilter());
+                }
+            }
         }
     }
 

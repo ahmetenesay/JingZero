@@ -54,6 +54,9 @@ public final class TerrainRenderEngine {
     private final float[] viewProjectionMatrix = new float[16];
 
     private volatile boolean initialized = false;
+    private final ConcurrentHashMap<Long, FullColumnGreedyMesher.MacroColumnMesh> macroColumns = new ConcurrentHashMap<>();
+    private final java.util.Set<Long> dirtyMacroColumns = ConcurrentHashMap.newKeySet();
+    private volatile net.minecraft.world.level.Level activeClientLevel = null;
 
     private TerrainRenderEngine() {}
 
@@ -246,6 +249,95 @@ public final class TerrainRenderEngine {
             }
             if (offHeapCarrier != null) {
                 offHeapCarrier.close();
+            }
+        }
+    }
+
+    public static long packColumnKey2D(int chunkX, int chunkZ) {
+        return (((long) chunkX & 0xFFFFFFFFL) << 32) | ((long) chunkZ & 0xFFFFFFFFL);
+    }
+
+    public void markColumnDirty(int chunkX, int chunkZ) {
+        dirtyMacroColumns.add(packColumnKey2D(chunkX, chunkZ));
+    }
+
+    public void markColumnBlockDirty(net.minecraft.core.BlockPos pos) {
+        if (pos == null) return;
+        int cx = pos.getX() >> 4;
+        int cz = pos.getZ() >> 4;
+        markColumnDirty(cx, cz);
+        int lx = pos.getX() & 15;
+        int lz = pos.getZ() & 15;
+        if (lx == 0) markColumnDirty(cx - 1, cz);
+        else if (lx == 15) markColumnDirty(cx + 1, cz);
+        if (lz == 0) markColumnDirty(cx, cz - 1);
+        else if (lz == 15) markColumnDirty(cx, cz + 1);
+    }
+
+    public void unloadColumn(int chunkX, int chunkZ) {
+        long k = packColumnKey2D(chunkX, chunkZ);
+        dirtyMacroColumns.remove(k);
+        FullColumnGreedyMesher.MacroColumnMesh old = macroColumns.remove(k);
+        if (old != null) {
+            old.destroy();
+        }
+    }
+
+    public void clearMacroColumns() {
+        dirtyMacroColumns.clear();
+        for (FullColumnGreedyMesher.MacroColumnMesh m : macroColumns.values()) {
+            if (m != null) m.destroy();
+        }
+        macroColumns.clear();
+        activeClientLevel = null;
+    }
+
+    public FullColumnGreedyMesher.MacroColumnMesh getOrQueueMacroColumn(net.minecraft.world.level.Level level, int chunkX, int chunkZ) {
+        if (level == null) return null;
+        if (activeClientLevel != level) {
+            clearMacroColumns();
+            activeClientLevel = level;
+        }
+        long k = packColumnKey2D(chunkX, chunkZ);
+        FullColumnGreedyMesher.MacroColumnMesh existing = macroColumns.get(k);
+        if (existing == null) {
+            dirtyMacroColumns.add(k);
+        }
+        return existing;
+    }
+
+    public void processMacroColumnsForFrame(net.minecraft.world.level.Level level, int maxBuildsPerFrame) {
+        if (level == null || !VulkanContext.getInstance().isInitialized()
+                || !VulkanContext.getInstance().isRayTracingEnabled()) {
+            return;
+        }
+        if (activeClientLevel != level) {
+            clearMacroColumns();
+            activeClientLevel = level;
+        }
+        if (dirtyMacroColumns.isEmpty()) return;
+
+        int budget = Math.max(1, maxBuildsPerFrame);
+        int builtCount = 0;
+        var it = dirtyMacroColumns.iterator();
+        while (it.hasNext() && builtCount < budget) {
+            long key = it.next();
+            it.remove();
+            int cx = (int) (key >> 32);
+            int cz = (int) key;
+            var chunk = level.getChunkSource().getChunkNow(cx, cz);
+            if (chunk == null) {
+                FullColumnGreedyMesher.MacroColumnMesh old = macroColumns.remove(key);
+                if (old != null) old.destroy();
+                continue;
+            }
+            FullColumnGreedyMesher.MacroColumnMesh mesh = FullColumnGreedyMesher.buildColumnMesh(level, chunk);
+            if (mesh != null) {
+                FullColumnGreedyMesher.MacroColumnMesh prev = macroColumns.put(key, mesh);
+                if (prev != null) {
+                    prev.destroy();
+                }
+                builtCount++;
             }
         }
     }

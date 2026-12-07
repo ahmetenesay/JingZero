@@ -38,6 +38,7 @@ public abstract class ClientChunkCacheMixin {
             mgr.invalidateChunk(chunkX, chunkZ);
         }
         EmbreeAcousticEngine.getInstance().invalidateChunk(this.level, chunkX, chunkZ);
+        net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().unloadColumn(chunkX, chunkZ);
     }
 
     @Inject(method = {"replaceWithPacketData", "m_194116_"}, at = @At("RETURN"))
@@ -51,5 +52,6 @@ public abstract class ClientChunkCacheMixin {
             mgr.invalidateChunk(chunkX, chunkZ);
         }
         EmbreeAcousticEngine.getInstance().invalidateChunk(this.level, chunkX, chunkZ);
+        net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnDirty(chunkX, chunkZ);
     }
 }

@@ -203,6 +203,8 @@ struct CameraData {
     vec4 liquidParams0;// x = nsWaveStrength (0..2.5), y = causticsStrength (0..2.5), z = foamStrength (0..2.0), w = waterClarity (0.4..2.5)
     vec4 fluidDomain;  // x = worldOriginX, y = worldOriginZ, z = domainSizeMeters (64.0), w = rainStrength (0..1)
     vec4 cloudParams2; // x = dayTimeSec (monotonic 8-day wrap synced to DayTime), y = dayPhaseRad (0..2*PI), z = thunderStrength (0..1), w = reserved
+    ivec4 targetedBlockPos; // xyz = crosshair BlockHitResult coords, w = bit0 valid | bit1 isolateMode
+    vec4 mipAdaptiveParams; // x = active viewport width, y = active viewport height, z = renderDistanceBlocks, w = tanHalfFovY
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -307,6 +309,9 @@ layout (binding = 10, set = 0) uniform sampler2D skyboxEndSampler;
 layout (binding = 11, set = 0, r32f) uniform image2D imgHwrtDepth;
 // GPU Compute Visual Navier-Stokes Fluid Velocity/Height/Foam Field (Set 0, Binding 12)
 layout (binding = 12, set = 0) uniform sampler2D fluidSimSampler;
+// ReSTIR DI Spatiotemporal Emissive Reservoir Ping-Pong Buffers (Set 0, Bindings 13..14)
+layout (binding = 13, set = 0, rgba32ui) uniform uimage2D imgRestirReservoirA;
+layout (binding = 14, set = 0, rgba32ui) uniform uimage2D imgRestirReservoirB;
 
 // -----------------------------------------------------------------------------
 // Set 1: 5-Channel Auto-PBR Texture Array Suite (1K UASTC -> BC7 KTX2) + Bindless

@@ -6,7 +6,7 @@
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 struct MeshletDesc {
-    vec4 boundingSphere; // xyz = center, w = radius
+    vec4 boundingSphere; // xyz = local center, w = radius
     uint vertexOffset;
     uint vertexCount;
     uint primitiveOffset;
@@ -16,6 +16,16 @@ struct MeshletDesc {
 layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
     MeshletDesc meshlets[];
 };
+
+layout(std140, set = 0, binding = 3) uniform Tier3SceneUBO {
+    vec4 sunDirIntensity;
+    vec4 skyZenithFog;
+    vec4 skyHorizonAmbient;
+    vec4 camPosTime;
+    ivec4 targetedBlockPos;
+    vec4 mipAdaptiveParams;
+    vec4 dimFlags;
+} scene;
 
 layout(push_constant) uniform MeshletPush {
     mat4 viewProj;
@@ -30,6 +40,10 @@ struct MeshletTaskPayload {
 taskPayloadSharedEXT MeshletTaskPayload payload;
 
 bool isSphereVisible(vec4 sphere) {
+    float maxDrawDist = max(96.0, scene.mipAdaptiveParams.z + 48.0);
+    if (length(sphere.xyz) - sphere.w > maxDrawDist) {
+        return false;
+    }
     for (int i = 0; i < 6; i++) {
         if (dot(push.frustumPlanes[i].xyz, sphere.xyz) + push.frustumPlanes[i].w < -sphere.w) {
             return false;

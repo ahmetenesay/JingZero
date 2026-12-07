@@ -117,6 +117,40 @@ public final class DIBSSGpuPipeline {
         return lastIndirectCount;
     }
 
+    public MemorySegment getIndirectCmdBuffer(int slot) {
+        int s = Math.floorMod(slot, FRAME_SLOTS);
+        return (indirectCmdCarriers[s] != null) ? indirectCmdCarriers[s].buffer() : MemorySegment.NULL;
+    }
+
+    public MemorySegment getAtomicCounterBuffer(int slot) {
+        int s = Math.floorMod(slot, FRAME_SLOTS);
+        return (atomicCounterCarriers[s] != null) ? atomicCounterCarriers[s].buffer() : MemorySegment.NULL;
+    }
+
+    /**
+     * Records GPU-driven indirect indexed draws driven by DIBSS atomic visibility counters
+     * using {@code vkCmdDrawIndexedIndirectCount} (zero CPU readback).
+     */
+    public void recordIndirectDrawCount(MemorySegment cmd, int slot, int maxDrawCount) {
+        if (!initialized || cmd == null || cmd.equals(MemorySegment.NULL) || maxDrawCount <= 0) {
+            return;
+        }
+        int s = Math.floorMod(slot, FRAME_SLOTS);
+        MemorySegment cmdBuf = getIndirectCmdBuffer(s);
+        MemorySegment cntBuf = getAtomicCounterBuffer(s);
+        if (cmdBuf.equals(MemorySegment.NULL) || cntBuf.equals(MemorySegment.NULL)) {
+            return;
+        }
+        int clampedMax = Math.min(maxDrawCount, MAX_CANDIDATE_NODES);
+        MemorySegment pfn = VulkanContext.getInstance().getDeviceProc("vkCmdDrawIndexedIndirectCount");
+        if (pfn != null && !pfn.equals(MemorySegment.NULL)) {
+            PFN_vkCmdDrawIndexedIndirectCount.invoke(
+                    pfn, cmd, cmdBuf, 0L, cntBuf, 0L, clampedMax, (int) INDIRECT_CMD_BYTES);
+        } else {
+            VulkanFastCmd.cmdDrawIndexedIndirect(cmd.address(), cmdBuf.address(), 0L, clampedMax, (int) INDIRECT_CMD_BYTES);
+        }
+    }
+
     /**
      * Pure ring-slot selection helper: returns the index of the newest retired ring slot
      * ({@code currentFrame - slotFrameId >= frameSlots}) matching {@code expectedCount}, or {@code -1} if none.
@@ -404,7 +438,8 @@ public final class DIBSSGpuPipeline {
             VkComputePipelineCreateInfo.basePipelineIndex(compInfo, -1);
 
             MemorySegment pPipe = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkCreateComputePipelines(device, MemorySegment.NULL, 1, compInfo, vkAlloc, pPipe);
+            MemorySegment pipeCache = net.chiretallyn.jing_zero.vulkan.VulkanPipelineCacheManager.getInstance().getOrCreateCache(device);
+            res = Vulkan.vkCreateComputePipelines(device, pipeCache, 1, compInfo, vkAlloc, pPipe);
             if (res != Vulkan.VK_SUCCESS()) {
                 LOGGER.warn("[DIBSSGpuPipeline] vkCreateComputePipelines failed ({}); using TBB CPU fallback.", res);
                 initFailed = true;

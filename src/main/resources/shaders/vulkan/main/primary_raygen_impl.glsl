@@ -304,6 +304,68 @@ vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
 }
 
 // =============================================================================
+// 2.5 ReSTIR DI Spatiotemporal Emissive Reservoir Helpers
+// =============================================================================
+
+struct RestirReservoir {
+    vec3 lightPos;
+    vec3 lightColor;
+    float weightSum;
+    float M;
+};
+
+RestirReservoir unpackReservoir(uvec4 raw) {
+    RestirReservoir r;
+    r.lightPos = vec3(uintBitsToFloat(raw.x), uintBitsToFloat(raw.y), uintBitsToFloat(raw.z));
+    vec4 cw = unpackUnorm4x8(raw.w);
+    r.lightColor = cw.rgb * 12.0;
+    uint wBits = (raw.w >> 24u) & 0xFFu;
+    r.weightSum = (wBits > 0u) ? (exp2(float(wBits) / 32.0) - 1.0) : 0.0;
+    r.M = (wBits > 0u) ? clamp(float((raw.w >> 24u) & 0xFFu) * 0.0625, 1.0, 12.0) : 0.0;
+    return r;
+}
+
+uvec4 packReservoir(vec3 lightPos, vec3 lightColor, float weightSum) {
+    if (weightSum <= 1e-5 || max(lightColor.r, max(lightColor.g, lightColor.b)) <= 1e-4) {
+        return uvec4(0u);
+    }
+    vec3 normC = clamp(lightColor / 12.0, vec3(0.0), vec3(1.0));
+    uint wByte = uint(clamp(round(log2(clamp(weightSum, 0.0, 250.0) + 1.0) * 32.0), 1.0, 255.0));
+    uint packedRgb = packUnorm4x8(vec4(normC, 0.0)) & 0x00FFFFFFu;
+    return uvec4(
+    floatBitsToUint(lightPos.x),
+    floatBitsToUint(lightPos.y),
+    floatBitsToUint(lightPos.z),
+    packedRgb | (wByte << 24u)
+    );
+}
+
+uvec4 loadPrevRestirReservoir(ivec2 coord, uint frameIdx) {
+    if ((frameIdx & 1u) == 0u) {
+        return imageLoad(imgRestirReservoirB, coord);
+    } else {
+        return imageLoad(imgRestirReservoirA, coord);
+    }
+}
+
+void storeCurrRestirReservoir(ivec2 coord, uint frameIdx, uvec4 val) {
+    if ((frameIdx & 1u) == 0u) {
+        imageStore(imgRestirReservoirA, coord, val);
+    } else {
+        imageStore(imgRestirReservoirB, coord, val);
+    }
+}
+
+float evalRestirTargetPdf(vec3 surfPos, vec3 surfN, vec3 lightPos, vec3 lightColor) {
+    vec3 toL = lightPos - surfPos;
+    float d2 = max(0.35, dot(toL, toL));
+    if (d2 > 484.0) return 0.0; // 22m emissive reach
+    vec3 L = toL * inversesqrt(d2);
+    float ndl = max(0.0, dot(surfN, L));
+    return Luminance(lightColor) * ndl / d2;
+}
+
+// =============================================================================
 // 3. Primary RayGen & Iterative Multi-Bounce Path Tracer
 // =============================================================================
 
@@ -762,6 +824,9 @@ void main() {
 
             float rtSpecW = computeRtSpecBlend(surfPercepRough, prd.metallic);
             bool tracedPrimaryDeterministicSpec = false;
+            vec3 restirCandPos = vec3(0.0);
+            vec3 restirCandCol = vec3(0.0);
+            bool hasRestirCand = false;
             // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
             if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.005) {
                 vec3 savedHitPos = prd.worldPos;
@@ -850,6 +915,9 @@ void main() {
                                 sampleRad += sThroughput * anisoEmit;
                                 foundEmitFace = true;
                                 foundEmitCenter = emitCenter;
+                                restirCandPos = emitCenter;
+                                restirCandCol = prd.waterColor;
+                                hasRestirCand = true;
                             }
                         }
                         float sLum = Luminance(specRad);
@@ -916,6 +984,9 @@ void main() {
                                     sampleRad += sThroughput * anisoEmit;
                                     foundEmitFace = true;
                                     foundEmitCenter = emitCenter;
+                                    restirCandPos = emitCenter;
+                                    restirCandCol = prd.waterColor;
+                                    hasRestirCand = true;
                                 }
                             }
                         }
@@ -930,6 +1001,78 @@ void main() {
                     prd.blockLight = savedBlockLight;
                     prd.hitKind = 1u;
                     tracedPrimaryDeterministicSpec = true;
+                }
+            }
+
+            // ReSTIR DI Spatiotemporal Emissive Reservoir Resampling on primary surfaces (zero CPU light lists)
+            if (s == 0u && bounce == 0u && prd.hitKind == 1u) {
+                vec3 rWinPos = vec3(0.0);
+                vec3 rWinCol = vec3(0.0);
+                float rWeightSum = 0.0;
+                float rWinTarget = 0.0;
+                float rM = 0.0;
+
+                if (hasRestirCand) {
+                    float pHat = evalRestirTargetPdf(prd.worldPos, shadingN, restirCandPos, restirCandCol);
+                    if (pHat > 1e-4) {
+                        rWinPos = restirCandPos;
+                        rWinCol = restirCandCol;
+                        rWeightSum = pHat;
+                        rWinTarget = pHat;
+                        rM = 1.0;
+                    }
+                }
+
+                ivec2 maxPx = ivec2(size) - 1;
+                vec4 rPrevClip = camera.prevViewProj * vec4(prd.worldPos, 1.0);
+                ivec2 reprojPx = pixel;
+                if (abs(rPrevClip.w) > 1e-5) {
+                    vec2 rPrevUv = (rPrevClip.xy / rPrevClip.w) * 0.5 + 0.5;
+                    reprojPx = clamp(ivec2(floor(rPrevUv * size)), ivec2(0), maxPx);
+                }
+                ivec2 taps[3] = ivec2[3](
+                reprojPx,
+                clamp(pixel + ivec2((int(frameIdx & 1u) * 2 - 1) * 3, 2), ivec2(0), maxPx),
+                clamp(pixel + ivec2(2, (int((frameIdx >> 1u) & 1u) * 2 - 1) * 3), ivec2(0), maxPx)
+                );
+                for (int ti = 0; ti < 3; ti++) {
+                    RestirReservoir nb = unpackReservoir(loadPrevRestirReservoir(taps[ti], frameIdx));
+                    if (nb.weightSum > 1e-4) {
+                        float pHat = evalRestirTargetPdf(prd.worldPos, shadingN, nb.lightPos, nb.lightColor);
+                        float decay = (ti == 0) ? 0.85 : 0.65;
+                        float wi = pHat * clamp(nb.weightSum * decay, 0.0, 32.0);
+                        if (wi > 1e-5) {
+                            rWeightSum += wi;
+                            rM += 1.0;
+                            if (RandomFloat(rngSeed) * rWeightSum < wi) {
+                                rWinPos = nb.lightPos;
+                                rWinCol = nb.lightColor;
+                                rWinTarget = pHat;
+                            }
+                        }
+                    }
+                }
+
+                if (rWinTarget > 1e-4 && rM > 0.0) {
+                    vec3 toLight = rWinPos - prd.worldPos;
+                    float distL = length(toLight);
+                    vec3 L_res = toLight / max(distL, 1e-4);
+                    if (dot(geomN, L_res) > 0.01 && distL > 0.15 && distL < 22.0) {
+                        shadowPrd.visibility = 0.0;
+                        shadowPrd.shadowColorTint = vec3(1.0);
+                        traceRayEXT(topLevelAS, gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 1, 2, 1,
+                                    prd.worldPos + geomN * 0.015, 0.004, L_res, distL - 0.06, 1);
+                        float vis = shadowPrd.visibility;
+                        if (vis > 0.02) {
+                            float effW = clamp(rWeightSum / max(rWinTarget * max(rM, 1.0), 1e-4), 0.0, 3.0);
+                            float ndl = max(0.0, dot(shadingN, L_res));
+                            vec3 directDiff = prd.albedo * oneMinusRefl * rWinCol * (ndl / max(0.40, distL * distL));
+                            sampleRad += sThroughput * directDiff * effW * vis * shadowPrd.shadowColorTint * 0.28;
+                        }
+                    }
+                    storeCurrRestirReservoir(pixel, frameIdx, packReservoir(rWinPos, rWinCol, min(rWeightSum, 24.0)));
+                } else {
+                    storeCurrRestirReservoir(pixel, frameIdx, uvec4(0u));
                 }
             }
 
@@ -1006,6 +1149,15 @@ void main() {
                                     savedHitPosGi + geomN * 0.010, 0.008, probeDir, push.rayMaxDist, 0);
 
                         vec3 probeRad = prd.radiance;
+                        if (s == 0u && bounce == 0u && prd.hitKind != 0u && prd.emissiveMask > 0.05
+                        && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.02) {
+                            vec3 emitN = normalize(prd.geomNormal);
+                            vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
+                            float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, emitCenter, prd.waterColor);
+                            if (pProbe > 1e-4) {
+                                storeCurrRestirReservoir(pixel, frameIdx, packReservoir(emitCenter, prd.waterColor, pProbe));
+                            }
+                        }
                         if (prd.hitKind == 0u) {
                             float maxP = max(probeRad.r, max(probeRad.g, probeRad.b));
                             if (maxP > 4.0) {
