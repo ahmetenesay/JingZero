@@ -142,6 +142,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MethodHandle glfwSetWindowPos;
     private MethodHandle glfwMaximizeWindow;
     private MethodHandle glfwShowWindow;
+    private MethodHandle glfwFocusWindow;
     private MethodHandle glfwGetWindowSize;
     private MethodHandle glfwGetFramebufferSize;
     private MethodHandle glfwGetWindowPos;
@@ -180,6 +181,10 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MethodHandle skSurfaceGetCanvas;
     private MethodHandle skRefCntBaseUnref;
     private MethodHandle skCanvasClear;
+    private MethodHandle skCanvasSave;
+    private MethodHandle skCanvasRestore;
+    private MethodHandle skCanvasClipRect;
+    private MethodHandle skCanvasSaveLayer;
     private MethodHandle skCanvasDrawRect;
     private MethodHandle skCanvasDrawRoundRect;
     private MethodHandle skCanvasDrawLine;
@@ -191,6 +196,8 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MethodHandle skPaintSetStroke;
     private MethodHandle skPaintSetStrokeWidth;
     private MethodHandle skPaintSetStrokeCap;
+    private MethodHandle skPaintSetImageFilter;
+    private MethodHandle skImageFiltersBlur;
     private MethodHandle skFontSetTypeface;
     private MethodHandle skFontSetSize;
     private MethodHandle skFontSetScaleX;
@@ -213,11 +220,27 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MemorySegment scratchPaint;
     private MemorySegment scratchStrokePaint;
     private MemorySegment scratchTextPaint;
+    private MemorySegment blurLayerPaint;
+    private MemorySegment cachedBlurFilter = MemorySegment.NULL;
+    private float cachedBlurSigma = -1f;
     private MemorySegment fontTitle;
     private MemorySegment fontBody;
     private MemorySegment fontSmall;
+    private MemorySegment fontMicro;
     private MemorySegment typeface = MemorySegment.NULL;
     private float appliedFontScale = -1f;
+
+    // Live Forge log tailing & smooth auto-scroll state
+    private static final int MAX_LOG_ENTRIES = 240;
+    private final String[] logTags = new String[MAX_LOG_ENTRIES];
+    private final String[] logMsgs = new String[MAX_LOG_ENTRIES];
+    private int logHead = 0;
+    private int logCount = 0;
+    private long lastLogByteOffset = 0L;
+    private String partialLogLine = "";
+    private String lastStartupMsgSeen = "";
+    private long lastLogPollNs = 0L;
+    private float smoothLogScrollPx = 0f;
 
     public DisplayWindow() {
     }
@@ -330,6 +353,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
                 FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
         glfwMaximizeWindow = linker.downcallHandle(sym(glfw, "glfwMaximizeWindow"), FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
         glfwShowWindow = linker.downcallHandle(sym(glfw, "glfwShowWindow"), FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG));
+        glfw.find("glfwFocusWindow").ifPresent(s -> glfwFocusWindow = linker.downcallHandle(s, FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG)));
         glfwGetWindowSize = linker.downcallHandle(sym(glfw, "glfwGetWindowSize"),
                 FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         glfwGetFramebufferSize = linker.downcallHandle(sym(glfw, "glfwGetFramebufferSize"),
@@ -401,6 +425,14 @@ public class DisplayWindow implements ImmediateWindowProvider {
 
         skCanvasClear = linker.downcallHandle(sym(skia, "SkCanvas_clear"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        skCanvasSave = linker.downcallHandle(sym(skia, "SkCanvas_save"),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        skCanvasRestore = linker.downcallHandle(sym(skia, "SkCanvas_restore"),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
+        skCanvasClipRect = linker.downcallHandle(sym(skia, "SkCanvas_clipRect_3"),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
+        skCanvasSaveLayer = linker.downcallHandle(sym(skia, "SkCanvas_saveLayer"),
+                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skCanvasDrawRect = linker.downcallHandle(sym(skia, "SkCanvas_drawRect"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skCanvasDrawRoundRect = linker.downcallHandle(sym(skia, "SkCanvas_drawRoundRect"),
@@ -419,6 +451,10 @@ public class DisplayWindow implements ImmediateWindowProvider {
         skPaintSetStroke = linker.downcallHandle(sym(skia, "SkPaint_setStroke"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
         skPaintSetStrokeWidth = linker.downcallHandle(sym(skia, "SkPaint_setStrokeWidth"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT));
         skPaintSetStrokeCap = linker.downcallHandle(sym(skia, "SkPaint_setStrokeCap"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+        skPaintSetImageFilter = linker.downcallHandle(sym(skia, "SkPaint_setImageFilter"),
+                FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        skImageFiltersBlur = linker.downcallHandle(sym(skia, "SkImageFilters_Blur"),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
 
         skFontSetTypeface = linker.downcallHandle(sym(skia, "SkFont_setTypeface"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skFontSetSize = linker.downcallHandle(sym(skia, "SkFont_setSize"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT));
@@ -484,6 +520,9 @@ public class DisplayWindow implements ImmediateWindowProvider {
             glfwMaximizeWindow.invokeExact(win);
         }
         glfwShowWindow.invokeExact(win);
+        if (glfwFocusWindow != null) {
+            glfwFocusWindow.invokeExact(win);
+        }
 
         MemorySegment px = nativeArena.allocate(ValueLayout.JAVA_INT);
         MemorySegment py = nativeArena.allocate(ValueLayout.JAVA_INT);
@@ -510,6 +549,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
         this.scratchPaint = nativeArena.allocate(128L, 8L);
         this.scratchStrokePaint = nativeArena.allocate(128L, 8L);
         this.scratchTextPaint = nativeArena.allocate(128L, 8L);
+        this.blurLayerPaint = nativeArena.allocate(128L, 8L);
         skPaintReset.invokeExact(scratchPaint);
         skPaintSetAntiAlias.invokeExact(scratchPaint, true);
         skPaintReset.invokeExact(scratchStrokePaint);
@@ -518,6 +558,8 @@ public class DisplayWindow implements ImmediateWindowProvider {
         skPaintSetStrokeCap.invokeExact(scratchStrokePaint, 1); // Round cap
         skPaintReset.invokeExact(scratchTextPaint);
         skPaintSetAntiAlias.invokeExact(scratchTextPaint, true);
+        skPaintReset.invokeExact(blurLayerPaint);
+        skPaintSetARGB.invokeExact(blurLayerPaint, 255, 255, 255, 255);
 
         if (OS_KIND == OS_WINDOWS && skFontMgrNewDirectWrite != null && skFontMgrMatchFamily != null && skFontStyleSetCreateTypeface != null) {
             try {
@@ -536,6 +578,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
         this.fontTitle = nativeArena.allocate(64L, 8L);
         this.fontBody = nativeArena.allocate(64L, 8L);
         this.fontSmall = nativeArena.allocate(64L, 8L);
+        this.fontMicro = nativeArena.allocate(64L, 8L);
         updateFontScale(1.0f);
     }
 
@@ -545,6 +588,24 @@ public class DisplayWindow implements ImmediateWindowProvider {
         initFont(fontTitle, 17.0f * scale);
         initFont(fontBody, 12.5f * scale);
         initFont(fontSmall, 10.5f * scale);
+        initFont(fontMicro, 8.6f * scale);
+        updateEdgeBlurFilter(2.4f * scale);
+    }
+
+    private void updateEdgeBlurFilter(float sigma) throws Throwable {
+        if (Math.abs(sigma - cachedBlurSigma) < 0.05f || blurLayerPaint == null) return;
+        if (cachedBlurFilter != null && !cachedBlurFilter.equals(MemorySegment.NULL)) {
+            skPaintSetImageFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
+            skRefCntBaseUnref.invokeExact(cachedBlurFilter);
+            cachedBlurFilter = MemorySegment.NULL;
+        }
+        // tileMode 0 = kClamp
+        MemorySegment filter = (MemorySegment) skImageFiltersBlur.invokeExact(sigma, sigma, 0, MemorySegment.NULL, MemorySegment.NULL);
+        if (filter != null && !filter.equals(MemorySegment.NULL)) {
+            skPaintSetImageFilter.invokeExact(blurLayerPaint, filter);
+            cachedBlurFilter = filter;
+            cachedBlurSigma = sigma;
+        }
     }
 
     private void initFont(MemorySegment font, float size) throws Throwable {
@@ -658,6 +719,11 @@ public class DisplayWindow implements ImmediateWindowProvider {
                     heapCommittedMb = Math.max(heapUsedMb, heap.getCommitted() >>> 20);
                     heapMaxMb = Math.max(1L, heap.getMax() >>> 20);
                     heapPct = (float) heap.getUsed() * 100f / (float) Math.max(1L, heap.getMax());
+
+                    if (nowNs - lastLogPollNs >= 50_000_000L) {
+                        lastLogPollNs = nowNs;
+                        pollForgeLogs();
+                    }
                 } catch (Throwable ignored) {
                 }
                 LockSupport.parkNanos(SAMPLE_INTERVAL_NS);
@@ -788,6 +854,94 @@ public class DisplayWindow implements ImmediateWindowProvider {
         prevKernelTicks = kernel;
         prevTotalTicks = total;
         hasPrevCpuTicks = true;
+    }
+
+    private void pollForgeLogs() {
+        try {
+            List<StartupNotificationManager.AgeMessage> msgs = StartupNotificationManager.getMessages();
+            if (!msgs.isEmpty()) {
+                String latest = msgs.get(msgs.size() - 1).message().getText();
+                if (latest != null && !latest.isEmpty() && !latest.equals(lastStartupMsgSeen)) {
+                    lastStartupMsgSeen = latest;
+                    appendLogEntry("FML", latest);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        Path logPath = Path.of("logs", "debug.log");
+        if (!Files.isRegularFile(logPath)) {
+            logPath = Path.of("logs", "latest.log");
+        }
+        if (!Files.isRegularFile(logPath)) return;
+
+        try (var ch = Files.newByteChannel(logPath)) {
+            long fileSize = ch.size();
+            if (fileSize < lastLogByteOffset) {
+                lastLogByteOffset = 0L;
+                partialLogLine = "";
+            }
+            if (fileSize == lastLogByteOffset) return;
+            long toRead = Math.min(fileSize - lastLogByteOffset, 64L * 1024L);
+            if (fileSize - lastLogByteOffset > 64L * 1024L) {
+                lastLogByteOffset = fileSize - toRead;
+            }
+            ch.position(lastLogByteOffset);
+            var bb = java.nio.ByteBuffer.allocate((int) toRead);
+            int read = ch.read(bb);
+            if (read <= 0) return;
+            lastLogByteOffset += read;
+            String chunk = partialLogLine + new String(bb.array(), 0, read, StandardCharsets.UTF_8);
+            int lineStart = 0;
+            int len = chunk.length();
+            for (int i = 0; i < len; i++) {
+                if (chunk.charAt(i) == '\n') {
+                    String line = chunk.substring(lineStart, i).trim();
+                    lineStart = i + 1;
+                    ingestRawForgeLogLine(line);
+                }
+            }
+            partialLogLine = lineStart < len ? chunk.substring(lineStart) : "";
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void ingestRawForgeLogLine(String raw) {
+        if (raw == null || raw.isEmpty() || raw.charAt(0) != '[') return;
+        // Typical Forge format: [07Ara2026 12:01:18.035] [main/DEBUG] [cpw.mods.modlauncher.Class/CAT]: message
+        int colonSep = raw.indexOf("]: ");
+        if (colonSep < 0) return;
+        String msg = raw.substring(colonSep + 3).trim();
+        if (msg.isEmpty() || msg.startsWith("Adding transformer ")) return; // skip ultra-spammy per-target transform lines
+
+        String tag = "FORGE";
+        int lastLBracket = raw.lastIndexOf('[', colonSep);
+        if (lastLBracket >= 0) {
+            String loggerFull = raw.substring(lastLBracket + 1, colonSep);
+            int slash = loggerFull.lastIndexOf('/');
+            if (slash > 0 && slash + 1 < loggerFull.length()) {
+                tag = loggerFull.substring(slash + 1);
+            } else {
+                int dot = loggerFull.lastIndexOf('.');
+                tag = dot >= 0 && dot + 1 < loggerFull.length() ? loggerFull.substring(dot + 1) : loggerFull;
+            }
+            if (tag.length() > 10) tag = tag.substring(0, 10);
+        }
+        appendLogEntry(tag.toUpperCase(Locale.ROOT), msg);
+    }
+
+    private void appendLogEntry(String tag, String msg) {
+        synchronized (logTags) {
+            int idx = (logHead + logCount) % MAX_LOG_ENTRIES;
+            if (logCount == MAX_LOG_ENTRIES) {
+                idx = logHead;
+                logHead = (logHead + 1) % MAX_LOG_ENTRIES;
+            } else {
+                logCount++;
+            }
+            logTags[idx] = tag;
+            logMsgs[idx] = msg;
+        }
     }
 
     private void renderLoop() {
@@ -964,30 +1118,146 @@ public class DisplayWindow implements ImmediateWindowProvider {
             }
         }
 
-        // 5. Bottom Startup Log Stream + Version Footer
+        // 5. Bottom Multi-Column Forge Log Console (4-5 cols + top/bottom Gaussian blur + alpha fade)
+        float logL = 22f * s;
+        float logR = w - 22f * s;
         float logBot = h - 22f * s;
-        drawRoundRect(22f * s, logTop, w - 22f * s, logBot, 6f * s, OAK_TRACK, false, 0f);
-        drawRoundRect(22f * s, logTop, w - 22f * s, logBot, 6f * s, COPPER_DARK, true, 1.15f * s);
+        drawForgeLogConsole(logL, logTop, logR, logBot, w, s);
+    }
+
+    private void drawForgeLogConsole(float logL, float logTop, float logR, float logBot, int winW, float s) throws Throwable {
+        drawRoundRect(logL, logTop, logR, logBot, 6f * s, OAK_TRACK, false, 0f);
+        drawRoundRect(logL, logTop, logR, logBot, 6f * s, COPPER_DARK, true, 1.15f * s);
         setPaintColor(scratchPaint, COPPER_MAIN, 0f);
-        setRect(22f * s, logTop + 6f * s, 24.5f * s, logBot - 6f * s);
+        setRect(logL, logTop + 6f * s, logL + 2.5f * s, logBot - 6f * s);
         skCanvasDrawRect.invokeExact(skCanvas, scratchRect, scratchPaint);
 
-        List<StartupNotificationManager.AgeMessage> msgs = StartupNotificationManager.getMessages();
-        int maxLines = 6;
-        int lineIdx = 0;
-        for (int i = msgs.size() - 1; i >= 0 && lineIdx < maxLines; i--) {
-            StartupNotificationManager.AgeMessage am = msgs.get(i);
-            float fade = Math.max(0f, Math.min(1f, (4500f - am.age() - (i - 4) * 900f) / 4500f));
-            if (fade < 0.05f) continue;
-            int alpha = (int) (fade * 255f);
-            int col = (alpha << 24) | (TEXT_CREAM & 0x00FFFFFF);
-            drawText(am.message().getText(), fontSmall, 34f * s, logBot - 14f * s - lineIdx * 17f * s, col);
-            lineIdx++;
+        int cols = winW >= 1200 ? 5 : 4;
+        String[] snapTags;
+        String[] snapMsgs;
+        int n;
+        synchronized (logTags) {
+            n = logCount;
+            snapTags = new String[n];
+            snapMsgs = new String[n];
+            for (int i = 0; i < n; i++) {
+                int idx = (logHead + i) % MAX_LOG_ENTRIES;
+                snapTags[i] = logTags[idx];
+                snapMsgs[i] = logMsgs[idx];
+            }
         }
 
+        float innerL = logL + 8f * s;
+        float innerR = logR - 8f * s;
+        float innerTop = logTop + 6f * s;
+        float innerBot = logBot - 18f * s;
+        float innerW = Math.max(40f, innerR - innerL);
+        float innerH = Math.max(20f, innerBot - innerTop);
+        float colW = innerW / cols;
+        float rowH = 14.5f * s;
+
+        // Subtle column divider hairlines
+        setPaintColor(scratchStrokePaint, 0x2E9A5038, Math.max(0.75f, 0.8f * s));
+        for (int c = 1; c < cols; c++) {
+            float cx = innerL + c * colW;
+            skCanvasDrawLine.invokeExact(skCanvas, cx, logTop + 8f * s, cx, innerBot, scratchStrokePaint);
+        }
+
+        int totalRows = (n + cols - 1) / cols;
+        float totalContentH = totalRows * rowH;
+        float targetScroll = Math.max(0f, totalContentH - innerH + rowH * 0.4f);
+        smoothLogScrollPx += (targetScroll - smoothLogScrollPx) * 0.16f;
+        if (Math.abs(targetScroll - smoothLogScrollPx) < 0.25f) smoothLogScrollPx = targetScroll;
+
+        float edgeH = Math.min(22f * s, innerH * 0.22f);
+
+        // Pass A: Crisp scrolled multi-column logs in sharp center zone (no sharp overlap under blur edges)
+        int saveFull = (int) skCanvasSave.invokeExact(skCanvas);
+        setRect(innerL, innerTop + edgeH, innerR, innerBot - edgeH);
+        skCanvasClipRect.invokeExact(skCanvas, scratchRect, true);
+        drawLogRowsWindow(snapTags, snapMsgs, n, cols, innerL, innerTop, innerBot, colW, rowH, smoothLogScrollPx, s);
+        skCanvasRestore.invokeExact(skCanvas);
+
+        // Pass B: True Gaussian Blur + Transparency Feather on TOP and BOTTOM edges
+        if (edgeH > 4f) {
+            drawBlurredEdgeZone(snapTags, snapMsgs, n, cols, innerL, innerTop, innerR, innerTop + edgeH,
+                    innerTop, innerBot, colW, rowH, smoothLogScrollPx, true, s);
+            drawBlurredEdgeZone(snapTags, snapMsgs, n, cols, innerL, innerBot - edgeH, innerR, innerBot,
+                    innerTop, innerBot, colW, rowH, smoothLogScrollPx, false, s);
+        }
+
+        // Bottom console footer bar (column badge + entry count + telemetry badge)
+        String leftStat = String.format("FORGE LOG STREAM · %d LINES · %d COLUMNS", n, cols);
+        drawText(leftStat, fontMicro, logL + 10f * s, logBot - 6f * s, COPPER_TEXT);
         String badge = "JVMTI Pre-Forge Hook · 10ms Sampling";
-        float badgeW = measureText(badge, fontSmall);
-        drawText(badge, fontSmall, w - 30f * s - badgeW, logBot - 11f * s, COPPER_PEAK);
+        float badgeW = measureText(badge, fontMicro);
+        drawText(badge, fontMicro, logR - 10f * s - badgeW, logBot - 6f * s, COPPER_PEAK);
+    }
+
+    private void drawBlurredEdgeZone(String[] tags, String[] msgs, int n, int cols,
+                                     float zL, float zTop, float zR, float zBot,
+                                     float viewTop, float viewBot, float colW, float rowH,
+                                     float scrollY, boolean isTopEdge, float s) throws Throwable {
+        if (blurLayerPaint != null && cachedBlurFilter != null && !cachedBlurFilter.equals(MemorySegment.NULL)) {
+            int saveClip = (int) skCanvasSave.invokeExact(skCanvas);
+            setRect(zL, zTop, zR, zBot);
+            skCanvasClipRect.invokeExact(skCanvas, scratchRect, true);
+
+            // Overlay dark backing slightly then Gaussian-blur the scrolled rows inside this edge band
+            int saveLayer = (int) skCanvasSaveLayer.invokeExact(skCanvas, scratchRect, blurLayerPaint);
+            drawLogRowsWindow(tags, msgs, n, cols, zL, viewTop, viewBot, colW, rowH, scrollY, s);
+            skCanvasRestore.invokeExact(skCanvas);
+            skCanvasRestore.invokeExact(skCanvas);
+        }
+
+        // Smooth alpha feather overlay so edges dissolve cleanly into OAK_TRACK
+        int steps = 10;
+        float stepH = (zBot - zTop) / steps;
+        for (int i = 0; i < steps; i++) {
+            float frac = (i + 0.5f) / steps;
+            float alphaFrac = isTopEdge ? (1.0f - frac) : frac;
+            int alpha = Math.max(0, Math.min(242, (int) (alphaFrac * alphaFrac * 242f)));
+            int fadeCol = (alpha << 24) | (OAK_TRACK & 0x00FFFFFF);
+            setPaintColor(scratchPaint, fadeCol, 0f);
+            setRect(zL, zTop + i * stepH, zR, zTop + (i + 1) * stepH + 0.5f);
+            skCanvasDrawRect.invokeExact(skCanvas, scratchRect, scratchPaint);
+        }
+    }
+
+    private void drawLogRowsWindow(String[] tags, String[] msgs, int n, int cols,
+                                   float innerL, float innerTop, float innerBot,
+                                   float colW, float rowH, float scrollY, float s) throws Throwable {
+        if (n == 0) {
+            drawText("Waiting for Forge / ModLauncher boot stream...", fontMicro, innerL + 4f * s, innerTop + 12f * s, COPPER_TEXT);
+            return;
+        }
+        int totalRows = (n + cols - 1) / cols;
+        int firstVisRow = Math.max(0, (int) Math.floor(scrollY / rowH) - 1);
+        int lastVisRow = Math.min(totalRows - 1, (int) Math.ceil((scrollY + (innerBot - innerTop)) / rowH) + 1);
+        float tagPad = 4f * s;
+        float textPadRight = 6f * s;
+
+        for (int r = firstVisRow; r <= lastVisRow; r++) {
+            float baselineY = innerTop + (r * rowH - scrollY) + 11.2f * s;
+            for (int c = 0; c < cols; c++) {
+                int idx = r * cols + c;
+                if (idx >= n) break;
+                float cellL = innerL + c * colW + tagPad;
+                float cellR = innerL + (c + 1) * colW - textPadRight;
+                if (cellR <= cellL + 10f) continue;
+
+                int saveCell = (int) skCanvasSave.invokeExact(skCanvas);
+                setRect(cellL, baselineY - 11f * s, cellR, baselineY + 4f * s);
+                skCanvasClipRect.invokeExact(skCanvas, scratchRect, false);
+
+                String tagStr = "[" + tags[idx] + "] ";
+                float tagW = measureText(tagStr, fontMicro);
+                drawText(tagStr, fontMicro, cellL, baselineY, COPPER_PEAK);
+                drawText(msgs[idx], fontMicro, cellL + tagW, baselineY, TEXT_CREAM);
+
+                skCanvasRestore.invokeExact(skCanvas);
+            }
+        }
     }
 
     private void drawCopperRivets(float x, float y, float w, float h, float s) throws Throwable {
@@ -1376,6 +1646,13 @@ public class DisplayWindow implements ImmediateWindowProvider {
         } catch (Throwable ignored) {
         }
         try {
+            if (blurLayerPaint != null && skPaintSetImageFilter != null) {
+                skPaintSetImageFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
+            }
+            if (cachedBlurFilter != null && !cachedBlurFilter.equals(MemorySegment.NULL)) {
+                skRefCntBaseUnref.invokeExact(cachedBlurFilter);
+                cachedBlurFilter = MemorySegment.NULL;
+            }
             if (skSurface != null && !skSurface.equals(MemorySegment.NULL)) {
                 skRefCntBaseUnref.invokeExact(skSurface);
                 skSurface = MemorySegment.NULL;
