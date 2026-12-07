@@ -28,92 +28,11 @@ public final class TbbVulkanCallbacks {
     private static final LongAdder DRIVER_INTERNAL_BYTES = new LongAdder();
 
     static {
-        MemorySegment seg = MemorySegment.NULL;
-        if (TbbAllocator.isAvailable()) {
-            try {
-                Linker linker = Linker.nativeLinker();
-                Arena globalArena = Arena.global();
-                MethodHandles.Lookup lookup = MethodHandles.lookup();
-
-                // void* pfnAllocation(void* pUserData, size_t size, size_t alignment, int allocationScope)
-                MethodHandle mhAlloc = lookup.findStatic(
-                        TbbVulkanCallbacks.class,
-                        "vkAllocCallback",
-                        MethodType.methodType(long.class, long.class, long.class, long.class, int.class)
-                );
-                MemorySegment stubAlloc = linker.upcallStub(
-                        mhAlloc,
-                        FunctionDescriptor.of(ValueLayout.JAVA_LONG,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        globalArena
-                );
-
-                // void* pfnReallocation(void* pUserData, void* pOriginal, size_t size, size_t alignment, int allocationScope)
-                MethodHandle mhRealloc = lookup.findStatic(
-                        TbbVulkanCallbacks.class,
-                        "vkReallocCallback",
-                        MethodType.methodType(long.class, long.class, long.class, long.class, long.class, int.class)
-                );
-                MemorySegment stubRealloc = linker.upcallStub(
-                        mhRealloc,
-                        FunctionDescriptor.of(ValueLayout.JAVA_LONG,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        globalArena
-                );
-
-                // void pfnFree(void* pUserData, void* pMemory)
-                MethodHandle mhFree = lookup.findStatic(
-                        TbbVulkanCallbacks.class,
-                        "vkFreeCallback",
-                        MethodType.methodType(void.class, long.class, long.class)
-                );
-                MemorySegment stubFree = linker.upcallStub(
-                        mhFree,
-                        FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
-                        globalArena
-                );
-
-                // void pfnInternalAllocation(void* pUserData, size_t size, int allocationType, int allocationScope)
-                MethodHandle mhInternalAlloc = lookup.findStatic(
-                        TbbVulkanCallbacks.class,
-                        "vkInternalAllocNotification",
-                        MethodType.methodType(void.class, long.class, long.class, int.class, int.class)
-                );
-                MemorySegment stubInternalAlloc = linker.upcallStub(
-                        mhInternalAlloc,
-                        FunctionDescriptor.ofVoid(
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                        globalArena
-                );
-
-                // void pfnInternalFree(void* pUserData, size_t size, int allocationType, int allocationScope)
-                MethodHandle mhInternalFree = lookup.findStatic(
-                        TbbVulkanCallbacks.class,
-                        "vkInternalFreeNotification",
-                        MethodType.methodType(void.class, long.class, long.class, int.class, int.class)
-                );
-                MemorySegment stubInternalFree = linker.upcallStub(
-                        mhInternalFree,
-                        FunctionDescriptor.ofVoid(
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                        globalArena
-                );
-
-                long rawStructPtr = TbbAllocator.alignedMallocRaw(STRUCT_BYTES, 64L);
-                if (rawStructPtr != 0L) {
-                    seg = MemorySegment.ofAddress(rawStructPtr).reinterpret(STRUCT_BYTES);
-                    seg.set(ValueLayout.JAVA_LONG, 0L, 0L);                           // pUserData
-                    seg.set(ValueLayout.JAVA_LONG, 8L, stubAlloc.address());          // pfnAllocation
-                    seg.set(ValueLayout.JAVA_LONG, 16L, stubRealloc.address());       // pfnReallocation
-                    seg.set(ValueLayout.JAVA_LONG, 24L, stubFree.address());          // pfnFree
-                    seg.set(ValueLayout.JAVA_LONG, 32L, stubInternalAlloc.address()); // pfnInternalAllocation
-                    seg.set(ValueLayout.JAVA_LONG, 40L, stubInternalFree.address());  // pfnInternalFree
-                }
-            } catch (Throwable ignored) {
-                seg = MemorySegment.NULL;
-            }
-        }
-        CALLBACKS_SEGMENT = seg;
+        // NOTE: VulkanFastCmd and jextract Vulkan_3 bindings use Linker.Option.critical(false).
+        // OpenJDK Panama FFM strictly forbids invoking a Java upcallStub from inside a critical
+        // native downcall (upcallLinker.cpp:77: wrong thread state for upcall). Passing NULL
+        // lets the Vulkan ICD use its native C allocator safely with zero upcall overhead.
+        CALLBACKS_SEGMENT = MemorySegment.NULL;
     }
 
     private TbbVulkanCallbacks() {}
