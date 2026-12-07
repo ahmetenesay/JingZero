@@ -21,6 +21,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.lang.invoke.MethodHandle;
@@ -167,6 +168,70 @@ public abstract class LevelRendererMixin {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .error("[LevelRendererMixin] Error during frame preparation: ", t);
         }
+    }
+
+    @ModifyVariable(
+            method = {"renderHitOutline", "m_109637_"},
+            at = @At("HEAD"),
+            argsOnly = true
+    )
+    private com.mojang.blaze3d.vertex.VertexConsumer jingZero$wrapHitOutlineConsumer(
+            com.mojang.blaze3d.vertex.VertexConsumer delegate) {
+        net.chiretallyn.jing_zero.ui.video.JZVideoConfig cfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+        if (cfg.blockOutlineMode == 0 || delegate == null) {
+            return delegate;
+        }
+        int rgba = cfg.resolveBlockOutlineRgba();
+        int cr = (rgba >>> 16) & 0xFF;
+        int cg = (rgba >>> 8) & 0xFF;
+        int cb = rgba & 0xFF;
+        int ca = (rgba >>> 24) & 0xFF;
+        return new com.mojang.blaze3d.vertex.VertexConsumer() {
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer vertex(double x, double y, double z) {
+                return delegate.vertex(x, y, z);
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer color(int r, int g, int b, int a) {
+                return delegate.color(cr, cg, cb, ca);
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer uv(float u, float v) {
+                return delegate.uv(u, v);
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer overlayCoords(int u, int v) {
+                return delegate.overlayCoords(u, v);
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer uv2(int u, int v) {
+                return delegate.uv2(u, v);
+            }
+
+            @Override
+            public com.mojang.blaze3d.vertex.VertexConsumer normal(float x, float y, float z) {
+                return delegate.normal(x, y, z);
+            }
+
+            @Override
+            public void endVertex() {
+                delegate.endVertex();
+            }
+
+            @Override
+            public void defaultColor(int r, int g, int b, int a) {
+                delegate.defaultColor(cr, cg, cb, ca);
+            }
+
+            @Override
+            public void unsetDefaultColor() {
+                delegate.unsetDefaultColor();
+            }
+        };
     }
 
     /**

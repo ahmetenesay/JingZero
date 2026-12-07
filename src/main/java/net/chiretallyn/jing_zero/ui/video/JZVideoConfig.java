@@ -109,9 +109,55 @@ public final class JZVideoConfig {
     public int qualityImprovementMode = 0;  // 0=Matematik Katalog #01, 1=#02, 2=#03, 3=Standart
     public boolean highResTextureEnhance = true;
 
+    // Kategori 2b: Opsiyonel Yaratıcı Post-Process Efektler (post_effects.comp)
+    public int postPresetMode = 0;            // 0=Özel/Kapalı, 1=Retro 16-Bit, 2=Tüplü TV (CRT), 3=Griölçek Noir, 4=Korku Oyunu, 5=VHS Kaset, 6=Gece Görüşü, 7=Sepia
+    public float postRetroStrength = 0.0f;    // 0.0 .. 1.0
+    public float postRetroPixelSize = 3.0f;   // 1.0 .. 10.0 px
+    public float postCrtStrength = 0.0f;      // 0.0 .. 1.0
+    public float postGrayscaleAmount = 0.0f;  // 0.0 .. 1.0
+    public float postSepiaAmount = 0.0f;      // 0.0 .. 1.0
+    public float postHorrorIntensity = 0.0f;  // 0.0 .. 1.0
+    public float postChromaticAberration = 0.0f; // 0.0 .. 1.0
+    public float postFilmGrain = 0.0f;        // 0.0 .. 1.0
+    public float postNightVision = 0.0f;      // 0.0 .. 1.0
+    public float postCelOutline = 0.0f;       // 0.0 .. 1.0
+    public float postVhsGlitch = 0.0f;        // 0.0 .. 1.0
+    public float postSaturation = 1.0f;       // 0.0 .. 2.0
+
+    // Kategori 2c: Blok Seçim Çerçevesi (Outline) RGB Slide & Hex Rengi
+    public int blockOutlineMode = 0;          // 0=Vanilla, 1=RGB Gökkuşağı Slide, 2=Özel Hex (#RRGGBB)
+    public float blockOutlineRgbSpeed = 1.0f; // 0.1 .. 5.0 Hz
+    public String blockOutlineHex = "#00E5FF"; // #RRGGBB
+    public float blockOutlineAlpha = 0.78f;   // 0.10 .. 1.00
+
     private JZVideoConfig() {
         load();
         applyToEngine();
+    }
+
+    public static String normalizeHexColor(String raw, String fallback) {
+        if (raw == null) return fallback;
+        String clean = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if (clean.startsWith("#")) {
+            clean = clean.substring(1);
+        }
+        if (clean.length() != 6) return fallback;
+        for (int i = 0; i < 6; i++) {
+            char c = clean.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F');
+            if (!hex) return fallback;
+        }
+        return "#" + clean;
+    }
+
+    public static int parseHexRgb(String raw, int fallbackRgb) {
+        String norm = normalizeHexColor(raw, null);
+        if (norm == null) return fallbackRgb & 0xFFFFFF;
+        return Integer.parseInt(norm.substring(1), 16) & 0xFFFFFF;
+    }
+
+    public int getAnisotropyMultiplier() {
+        return 1 << Math.max(0, Math.min(4, anisotropyIndex)); // 1, 2, 4, 8, 16
     }
 
     public synchronized void load() {
@@ -195,10 +241,54 @@ public final class JZVideoConfig {
             upscalingMode = clampInt(p.getProperty("upscalingMode"), 0, 4, upscalingMode);
             qualityImprovementMode = clampInt(p.getProperty("qualityImprovementMode"), 0, 3, qualityImprovementMode);
             highResTextureEnhance = parseBool(p.getProperty("highResTextureEnhance"), highResTextureEnhance);
+
+            postPresetMode = clampInt(p.getProperty("postPresetMode"), 0, 7, postPresetMode);
+            postRetroStrength = clampFloat(p.getProperty("postRetroStrength"), 0.0f, 1.0f, postRetroStrength);
+            postRetroPixelSize = clampFloat(p.getProperty("postRetroPixelSize"), 1.0f, 10.0f, postRetroPixelSize);
+            postCrtStrength = clampFloat(p.getProperty("postCrtStrength"), 0.0f, 1.0f, postCrtStrength);
+            postGrayscaleAmount = clampFloat(p.getProperty("postGrayscaleAmount"), 0.0f, 1.0f, postGrayscaleAmount);
+            postSepiaAmount = clampFloat(p.getProperty("postSepiaAmount"), 0.0f, 1.0f, postSepiaAmount);
+            postHorrorIntensity = clampFloat(p.getProperty("postHorrorIntensity"), 0.0f, 1.0f, postHorrorIntensity);
+            postChromaticAberration = clampFloat(p.getProperty("postChromaticAberration"), 0.0f, 1.0f, postChromaticAberration);
+            postFilmGrain = clampFloat(p.getProperty("postFilmGrain"), 0.0f, 1.0f, postFilmGrain);
+            postNightVision = clampFloat(p.getProperty("postNightVision"), 0.0f, 1.0f, postNightVision);
+            postCelOutline = clampFloat(p.getProperty("postCelOutline"), 0.0f, 1.0f, postCelOutline);
+            postVhsGlitch = clampFloat(p.getProperty("postVhsGlitch"), 0.0f, 1.0f, postVhsGlitch);
+            postSaturation = clampFloat(p.getProperty("postSaturation"), 0.0f, 2.0f, postSaturation);
+
+            blockOutlineMode = clampInt(p.getProperty("blockOutlineMode"), 0, 2, blockOutlineMode);
+            blockOutlineRgbSpeed = clampFloat(p.getProperty("blockOutlineRgbSpeed"), 0.1f, 5.0f, blockOutlineRgbSpeed);
+            blockOutlineHex = normalizeHexColor(p.getProperty("blockOutlineHex"), blockOutlineHex);
+            blockOutlineAlpha = clampFloat(p.getProperty("blockOutlineAlpha"), 0.10f, 1.0f, blockOutlineAlpha);
         } catch (Throwable t) {
             LOGGER.warn("[JZVideoConfig] Failed reading {}: {}", CONFIG_PATH, t.getMessage());
         }
         applyToEngine();
+    }
+
+    private static int clampInt(String raw, int min, int max, int fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static float clampFloat(String raw, float min, float max, float fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isNaN(v)) return fallback;
+            return Math.max(min, Math.min(max, v));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean parseBool(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        return Boolean.parseBoolean(raw.trim());
     }
 
     public synchronized void save() {
@@ -277,6 +367,25 @@ public final class JZVideoConfig {
         p.setProperty("qualityImprovementMode", Integer.toString(qualityImprovementMode));
         p.setProperty("highResTextureEnhance", Boolean.toString(highResTextureEnhance));
 
+        p.setProperty("postPresetMode", Integer.toString(postPresetMode));
+        p.setProperty("postRetroStrength", Float.toString(postRetroStrength));
+        p.setProperty("postRetroPixelSize", Float.toString(postRetroPixelSize));
+        p.setProperty("postCrtStrength", Float.toString(postCrtStrength));
+        p.setProperty("postGrayscaleAmount", Float.toString(postGrayscaleAmount));
+        p.setProperty("postSepiaAmount", Float.toString(postSepiaAmount));
+        p.setProperty("postHorrorIntensity", Float.toString(postHorrorIntensity));
+        p.setProperty("postChromaticAberration", Float.toString(postChromaticAberration));
+        p.setProperty("postFilmGrain", Float.toString(postFilmGrain));
+        p.setProperty("postNightVision", Float.toString(postNightVision));
+        p.setProperty("postCelOutline", Float.toString(postCelOutline));
+        p.setProperty("postVhsGlitch", Float.toString(postVhsGlitch));
+        p.setProperty("postSaturation", Float.toString(postSaturation));
+
+        p.setProperty("blockOutlineMode", Integer.toString(blockOutlineMode));
+        p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
+        p.setProperty("blockOutlineHex", normalizeHexColor(blockOutlineHex, "#00E5FF"));
+        p.setProperty("blockOutlineAlpha", Float.toString(blockOutlineAlpha));
+
         try {
             if (CONFIG_PATH.getParent() != null) {
                 Files.createDirectories(CONFIG_PATH.getParent());
@@ -287,10 +396,6 @@ public final class JZVideoConfig {
         } catch (Throwable t) {
             LOGGER.warn("[JZVideoConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
         }
-    }
-
-    public int getAnisotropyMultiplier() {
-        return 1 << Math.max(0, Math.min(4, anisotropyIndex)); // 1, 2, 4, 8, 16
     }
 
     public synchronized void applyToEngine() {
@@ -440,6 +545,21 @@ public final class JZVideoConfig {
                 liquidFoamStrength,
                 liquidWaterClarity
         );
+        ss.applyPostEffectsConfig(
+                postPresetMode,
+                postRetroStrength,
+                postRetroPixelSize,
+                postCrtStrength,
+                postGrayscaleAmount,
+                postSepiaAmount,
+                postHorrorIntensity,
+                postChromaticAberration,
+                postFilmGrain,
+                postNightVision,
+                postCelOutline,
+                postVhsGlitch,
+                postSaturation
+        );
 
         // Drive REAL Vulkan hardware VkSampler parameters (Anisotropy 1x..16x, Nearest/Bilinear/Trilinear, MipBias, Base Mip Resolution)
         int aniso = getAnisotropyMultiplier();
@@ -453,28 +573,14 @@ public final class JZVideoConfig {
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
     }
 
-    private static int clampInt(String raw, int min, int max, int fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        try {
-            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
-        } catch (NumberFormatException e) {
-            return fallback;
+    public int resolveBlockOutlineRgba() {
+        int a = Math.max(0, Math.min(255, Math.round(blockOutlineAlpha * 255.0f)));
+        if (blockOutlineMode == 1) {
+            float hue = (float) (((System.nanoTime() * 1e-9) * blockOutlineRgbSpeed * 0.25) % 1.0);
+            int rgb = java.awt.Color.HSBtoRGB(hue < 0 ? hue + 1.0f : hue, 0.92f, 1.0f) & 0xFFFFFF;
+            return (a << 24) | rgb;
         }
-    }
-
-    private static float clampFloat(String raw, float min, float max, float fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        try {
-            float v = Float.parseFloat(raw.trim());
-            if (Float.isNaN(v)) return fallback;
-            return Math.max(min, Math.min(max, v));
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
-    }
-
-    private static boolean parseBool(String raw, boolean fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        return Boolean.parseBoolean(raw.trim());
+        int rgb = parseHexRgb(blockOutlineHex, 0x00E5FF);
+        return (a << 24) | rgb;
     }
 }

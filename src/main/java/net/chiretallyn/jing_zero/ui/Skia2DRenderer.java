@@ -277,6 +277,40 @@ public final class Skia2DRenderer implements AutoCloseable {
         return rootSurface;
     }
 
+    public boolean prepareOverlayForPresent(int acquiredImage, boolean vkReady) {
+        SkiaSurface root = this.rootSurface;
+        if (root == null || !consumeDirtyFrame()) {
+            return false;
+        }
+        if (vkReady && root.isGpuBacked()
+                && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(acquiredImage)) {
+            net.chiretallyn.skia.SkiaVulkanContext.setPendingSwapchainOverlay(root);
+            net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(false);
+        } else {
+            java.lang.foreign.MemorySegment pixels = root.getPixelBuffer();
+            var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+            if (pixels != null && !pixels.equals(java.lang.foreign.MemorySegment.NULL)
+                    && vkReady && texMgr.isInitialized()) {
+                texMgr.uploadSubImage(
+                        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
+                        0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
+                net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
+            }
+        }
+        return true;
+    }
+
+    public void clearOverlayAfterPresent() {
+        SkiaSurface root = this.rootSurface;
+        if (root != null && root.getCanvas() != null) {
+            if (root.getCanvas().getSaveCount() > 1) {
+                root.getCanvas().restoreToCount(1);
+            }
+            root.getCanvas().resetMatrix();
+            root.getCanvas().clear(0x00000000);
+        }
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Native Skia Anti-Aliased Vector UI Primitives
     // ─────────────────────────────────────────────────────────────────────────

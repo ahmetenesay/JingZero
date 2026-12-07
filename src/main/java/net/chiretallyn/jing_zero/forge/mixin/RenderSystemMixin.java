@@ -5,7 +5,6 @@ import com.mojang.blaze3d.vertex.Tesselator;
 import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
-import net.chiretallyn.skia.SkiaSurface;
 import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -121,28 +120,9 @@ public abstract class RenderSystemMixin {
         }
 
         // 2. Route Skia 2D overlay either directly through Ganesh GPU Swapchain compositing or raster fallback
-        SkiaSurface rootToClear = null;
+        boolean preparedOverlay = false;
         try {
-            Skia2DRenderer skiaUi = Skia2DRenderer.getInstance();
-            SkiaSurface root = skiaUi.getRootSurface();
-            if (root != null && skiaUi.consumeDirtyFrame()) {
-                if (vkReady && root.isGpuBacked()
-                        && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(acquiredImage)) {
-                    net.chiretallyn.skia.SkiaVulkanContext.setPendingSwapchainOverlay(root);
-                    net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(false);
-                } else {
-                    MemorySegment pixels = root.getPixelBuffer();
-                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
-                    if (pixels != null && !pixels.equals(MemorySegment.NULL)
-                            && vkReady && texMgr.isInitialized()) {
-                        texMgr.uploadSubImage(
-                                net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
-                                0, 0, 0, root.getWidth(), root.getHeight(), 6408 /* GL_RGBA */, pixels.address());
-                        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(true);
-                    }
-                }
-                rootToClear = root;
-            }
+            preparedOverlay = Skia2DRenderer.getInstance().prepareOverlayForPresent(acquiredImage, vkReady);
         } catch (Throwable ignored) {}
 
         // 3. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
@@ -153,12 +133,8 @@ public abstract class RenderSystemMixin {
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
         } finally {
-            if (rootToClear != null && rootToClear.getCanvas() != null) {
-                if (rootToClear.getCanvas().getSaveCount() > 1) {
-                    rootToClear.getCanvas().restoreToCount(1);
-                }
-                rootToClear.getCanvas().resetMatrix();
-                rootToClear.getCanvas().clear(0x00000000);
+            if (preparedOverlay) {
+                Skia2DRenderer.getInstance().clearOverlayAfterPresent();
             }
         }
 

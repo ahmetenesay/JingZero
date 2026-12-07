@@ -427,6 +427,38 @@ public final class ShaderSystem {
     private MemorySegment fluidSetLayout = MemorySegment.NULL;
     private MemorySegment fluidPipelineLayout = MemorySegment.NULL;
     private MemorySegment fluidPipeline = MemorySegment.NULL;
+    private final long postStartNanoTime = System.nanoTime();
+    private MemorySegment postEffectsPipelineLayout = MemorySegment.NULL;
+    private MemorySegment postEffectsPipeline = MemorySegment.NULL;
+    private volatile int cfgPostPresetMode = 0;
+    private volatile float cfgPostRetroStrength = 0.0f;
+    private volatile float cfgPostRetroPixelSize = 3.0f;
+    private volatile float cfgPostRetroColorLevels = 10.0f;
+    private volatile float cfgPostCrtStrength = 0.0f;
+    private volatile float cfgPostCrtCurvature = 0.60f;
+    private volatile float cfgPostCrtScanline = 0.75f;
+    private volatile float cfgPostGrayscaleAmount = 0.0f;
+    private volatile float cfgPostSepiaAmount = 0.0f;
+    private volatile float cfgPostHorrorIntensity = 0.0f;
+    private volatile float cfgPostHorrorVignette = 0.75f;
+    private volatile float cfgPostChromaticAberration = 0.0f;
+    private volatile float cfgPostFilmGrain = 0.0f;
+    private volatile float cfgPostFilmGrainSize = 1.0f;
+    private volatile float cfgPostNightVision = 0.0f;
+    private volatile float cfgPostNightVisionGain = 3.2f;
+    private volatile float cfgPostCelOutline = 0.0f;
+    private volatile float cfgPostCelThreshold = 0.60f;
+    private volatile float cfgPostVhsGlitch = 0.0f;
+    private volatile float cfgPostThermalVision = 0.0f;
+    private volatile float cfgPostGameBoyMode = 0.0f;
+    private volatile float cfgPostDreamGlow = 0.0f;
+    private volatile float cfgPostPosterizeLevels = 0.0f;
+    private volatile float cfgPostRadialBlur = 0.0f;
+    private volatile float cfgPostLetterboxAmount = 0.0f;
+    private volatile float cfgPostInvertColors = 0.0f;
+    private volatile float cfgPostColorTemp = 0.0f;
+    private volatile float cfgPostSaturation = 1.0f;
+    private volatile float cfgPostHalftones = 0.0f;
     private boolean fluidOriginInitialized = false;
     private int fluidOriginTexelX = 0;
     private int fluidOriginTexelZ = 0;
@@ -774,9 +806,10 @@ public final class ShaderSystem {
             }
             createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
 
-            // 6. Create Denoiser & Navier-Stokes Fluid Compute Pipelines
+            // 6. Create Denoiser, Navier-Stokes Fluid & Post-Effects Compute Pipelines
             createDenoiserPipeline(arena);
             createFluidPipeline(arena);
+            createPostEffectsPipeline(arena);
 
             // 7. Update static descriptors
             updateStaticDescriptors(arena);
@@ -1355,6 +1388,142 @@ public final class ShaderSystem {
         }
     }
 
+    public void applyPostEffectsConfig(
+            int presetMode,
+            float retroStrength,
+            float retroPixelSize,
+            float retroColorLevels,
+            float crtStrength,
+            float crtCurvature,
+            float crtScanline,
+            float grayscaleAmount,
+            float sepiaAmount,
+            float horrorIntensity,
+            float horrorVignette,
+            float chromaticAberration,
+            float filmGrain,
+            float filmGrainSize,
+            float nightVision,
+            float nightVisionGain,
+            float celOutline,
+            float celThreshold,
+            float vhsGlitch,
+            float thermalVision,
+            float gameBoyMode,
+            float dreamGlow,
+            float posterizeLevels,
+            float radialBlur,
+            float letterboxAmount,
+            float invertColors,
+            float colorTemp,
+            float saturation,
+            float halftones) {
+        this.cfgPostPresetMode = Math.max(0, Math.min(11, presetMode));
+        this.cfgPostRetroStrength = Math.max(0.0f, Math.min(1.0f, retroStrength));
+        this.cfgPostRetroPixelSize = Math.max(1.0f, Math.min(16.0f, retroPixelSize));
+        this.cfgPostRetroColorLevels = Math.max(2.0f, Math.min(32.0f, retroColorLevels));
+        this.cfgPostCrtStrength = Math.max(0.0f, Math.min(1.0f, crtStrength));
+        this.cfgPostCrtCurvature = Math.max(0.0f, Math.min(1.0f, crtCurvature));
+        this.cfgPostCrtScanline = Math.max(0.0f, Math.min(1.0f, crtScanline));
+        this.cfgPostGrayscaleAmount = Math.max(0.0f, Math.min(1.0f, grayscaleAmount));
+        this.cfgPostSepiaAmount = Math.max(0.0f, Math.min(1.0f, sepiaAmount));
+        this.cfgPostHorrorIntensity = Math.max(0.0f, Math.min(1.0f, horrorIntensity));
+        this.cfgPostHorrorVignette = Math.max(0.0f, Math.min(1.0f, horrorVignette));
+        this.cfgPostChromaticAberration = Math.max(0.0f, Math.min(1.0f, chromaticAberration));
+        this.cfgPostFilmGrain = Math.max(0.0f, Math.min(1.0f, filmGrain));
+        this.cfgPostFilmGrainSize = Math.max(1.0f, Math.min(4.0f, filmGrainSize));
+        this.cfgPostNightVision = Math.max(0.0f, Math.min(1.0f, nightVision));
+        this.cfgPostNightVisionGain = Math.max(1.0f, Math.min(6.0f, nightVisionGain));
+        this.cfgPostCelOutline = Math.max(0.0f, Math.min(1.0f, celOutline));
+        this.cfgPostCelThreshold = Math.max(0.1f, Math.min(1.5f, celThreshold));
+        this.cfgPostVhsGlitch = Math.max(0.0f, Math.min(1.0f, vhsGlitch));
+        this.cfgPostThermalVision = Math.max(0.0f, Math.min(1.0f, thermalVision));
+        this.cfgPostGameBoyMode = Math.max(0.0f, Math.min(1.0f, gameBoyMode));
+        this.cfgPostDreamGlow = Math.max(0.0f, Math.min(1.0f, dreamGlow));
+        this.cfgPostPosterizeLevels = Math.max(0.0f, Math.min(1.0f, posterizeLevels));
+        this.cfgPostRadialBlur = Math.max(0.0f, Math.min(1.0f, radialBlur));
+        this.cfgPostLetterboxAmount = Math.max(0.0f, Math.min(1.0f, letterboxAmount));
+        this.cfgPostInvertColors = Math.max(0.0f, Math.min(1.0f, invertColors));
+        this.cfgPostColorTemp = Math.max(-1.0f, Math.min(1.0f, colorTemp));
+        this.cfgPostSaturation = Math.max(0.0f, Math.min(2.0f, saturation));
+        this.cfgPostHalftones = Math.max(0.0f, Math.min(1.0f, halftones));
+    }
+
+    private boolean isAnyPostEffectActive() {
+        return cfgPostPresetMode != 0
+                || cfgPostRetroStrength > 0.001f
+                || cfgPostCrtStrength > 0.001f
+                || cfgPostGrayscaleAmount > 0.001f
+                || cfgPostSepiaAmount > 0.001f
+                || cfgPostHorrorIntensity > 0.001f
+                || cfgPostChromaticAberration > 0.001f
+                || cfgPostFilmGrain > 0.001f
+                || cfgPostNightVision > 0.001f
+                || cfgPostCelOutline > 0.001f
+                || cfgPostVhsGlitch > 0.001f
+                || cfgPostThermalVision > 0.001f
+                || cfgPostGameBoyMode > 0.001f
+                || cfgPostDreamGlow > 0.001f
+                || cfgPostPosterizeLevels > 0.001f
+                || cfgPostRadialBlur > 0.001f
+                || cfgPostLetterboxAmount > 0.001f
+                || cfgPostInvertColors > 0.001f
+                || Math.abs(cfgPostColorTemp) > 0.005f
+                || Math.abs(cfgPostSaturation - 1.0f) > 0.005f
+                || cfgPostHalftones > 0.001f;
+    }
+
+    private void createPostEffectsPipeline(Arena arena) {
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment pLayout = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserSetLayout.address());
+
+        MemorySegment pushRange = VkPushConstantRange.allocate(arena);
+        VkPushConstantRange.stageFlags(pushRange, 0x00000020 /* COMPUTE */);
+        VkPushConstantRange.offset(pushRange, 0);
+        VkPushConstantRange.size(pushRange, 128);
+
+        MemorySegment pipeLayoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
+        VkPipelineLayoutCreateInfo.sType(pipeLayoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
+        VkPipelineLayoutCreateInfo.pNext(pipeLayoutInfo, MemorySegment.NULL);
+        VkPipelineLayoutCreateInfo.flags(pipeLayoutInfo, 0);
+        VkPipelineLayoutCreateInfo.setLayoutCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pSetLayouts(pipeLayoutInfo, pLayout);
+        VkPipelineLayoutCreateInfo.pushConstantRangeCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pPushConstantRanges(pipeLayoutInfo, pushRange);
+
+        MemorySegment pPipeLayout = arena.allocate(Vulkan.C_POINTER);
+        Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout);
+        this.postEffectsPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/compiled/post_effects.spv");
+        if (compMod == null || compMod.equals(MemorySegment.NULL)) {
+            LOGGER.warn("[ShaderSystem] post_effects compute shader module unavailable; skipping optional post effects.");
+            return;
+        }
+        MemorySegment stage = VkPipelineShaderStageCreateInfo.allocate(arena);
+        VkPipelineShaderStageCreateInfo.sType(stage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+        VkPipelineShaderStageCreateInfo.pNext(stage, MemorySegment.NULL);
+        VkPipelineShaderStageCreateInfo.flags(stage, 0);
+        VkPipelineShaderStageCreateInfo.stage(stage, 0x00000020);
+        VkPipelineShaderStageCreateInfo.module(stage, compMod);
+        VkPipelineShaderStageCreateInfo.pName(stage, arena.allocateFrom("main"));
+        VkPipelineShaderStageCreateInfo.pSpecializationInfo(stage, MemorySegment.NULL);
+
+        MemorySegment compInfo = VkComputePipelineCreateInfo.allocate(arena);
+        VkComputePipelineCreateInfo.sType(compInfo, Vulkan.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO());
+        VkComputePipelineCreateInfo.pNext(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.flags(compInfo, 0);
+        VkComputePipelineCreateInfo.stage(compInfo, stage);
+        VkComputePipelineCreateInfo.layout(compInfo, postEffectsPipelineLayout);
+        VkComputePipelineCreateInfo.basePipelineHandle(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.basePipelineIndex(compInfo, -1);
+
+        MemorySegment pPipe = arena.allocate(Vulkan.C_POINTER);
+        if (Vulkan.vkCreateComputePipelines(device, MemorySegment.NULL, 1, compInfo, vkAlloc, pPipe) == Vulkan.VK_SUCCESS()) {
+            this.postEffectsPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+        }
+    }
+
     private void updateStaticDescriptors(Arena arena) {
         int writesPerSet0 = 12;
         int totalWrites = writesPerSet0 * FRAME_SLOTS + 16 + 4;
@@ -1673,6 +1842,7 @@ public final class ShaderSystem {
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
             dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
+            dispatchPostEffects(cmd, cmdAddr, width, height, arena);
         } else {
             // Even with denoiser disabled, copy mip 0 into imgDenoised and build the HDR mip pyramid for optical glare & bloom
             transitionImage(cmd, imgRadiance.image(), 1, 6 /* TRANSFER_SRC */, shaderWAccess, transferRAccess,
@@ -1685,6 +1855,7 @@ public final class ShaderSystem {
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     0x1000 /* TRANSFER */, arena);
             dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, false, arena);
+            dispatchPostEffects(cmd, cmdAddr, width, height, arena);
         }
 
         // Transition HWRT R32_SFLOAT depth buffer to SHADER_READ_ONLY_OPTIMAL for fragment composite Z-buffer write
@@ -1771,6 +1942,85 @@ public final class ShaderSystem {
         copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
         transitionImageSingleMip(cmd, imgDenoised.image(), 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */,
                 Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+    }
+
+    /**
+     * Dispatches optional creative HDR post-processing filters ({@code post_effects.comp}: Retro, CRT,
+     * Grayscale, Sepia, Horror, VHS, Night Vision, Cel-Outline, Film Grain, Chromatic Aberration).
+     * Zero GPU cost when all effects are disabled.
+     */
+    private void dispatchPostEffects(MemorySegment cmd, long cmdAddr, int width, int height, Arena arena) {
+        if (!isAnyPostEffectActive()
+                || postEffectsPipeline.equals(MemorySegment.NULL)
+                || postEffectsPipelineLayout.equals(MemorySegment.NULL)) {
+            return;
+        }
+        int shaderRead = Vulkan.VK_ACCESS_SHADER_READ_BIT();
+        int shaderWrite = Vulkan.VK_ACCESS_SHADER_WRITE_BIT();
+        int transferRead = Vulkan.VK_ACCESS_TRANSFER_READ_BIT();
+        int transferWrite = Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT();
+
+        transitionImageSingleMip(cmd, imgDenoised.image(), 5 /* SHADER_READ_ONLY */, 1 /* GENERAL */,
+                shaderRead, shaderRead,
+                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
+        transitionImage(cmd, imgRadiance.image(), 0 /* UNDEFINED */, 1 /* GENERAL */,
+                shaderWrite | transferRead, shaderWrite,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | 0x1000 /* TRANSFER */,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+
+        VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, postEffectsPipeline.address());
+        MemorySegment pSet = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserDescriptorSets[1].address());
+        VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, postEffectsPipelineLayout.address(), 0, 1, pSet.address(), 0, 0L);
+
+        float timeSec = (float) ((System.nanoTime() - postStartNanoTime) * 1e-9);
+        MemorySegment pc = arena.allocate(128);
+        pc.set(ValueLayout.JAVA_INT,   0,   width);
+        pc.set(ValueLayout.JAVA_INT,   4,   height);
+        pc.set(ValueLayout.JAVA_FLOAT, 8,   timeSec);
+        pc.set(ValueLayout.JAVA_INT,   12,  cfgPostPresetMode);
+        pc.set(ValueLayout.JAVA_FLOAT, 16,  cfgPostRetroStrength);
+        pc.set(ValueLayout.JAVA_FLOAT, 20,  cfgPostRetroPixelSize);
+        pc.set(ValueLayout.JAVA_FLOAT, 24,  cfgPostRetroColorLevels);
+        pc.set(ValueLayout.JAVA_FLOAT, 28,  cfgPostCrtStrength);
+        pc.set(ValueLayout.JAVA_FLOAT, 32,  cfgPostCrtCurvature);
+        pc.set(ValueLayout.JAVA_FLOAT, 36,  cfgPostCrtScanline);
+        pc.set(ValueLayout.JAVA_FLOAT, 40,  cfgPostGrayscaleAmount);
+        pc.set(ValueLayout.JAVA_FLOAT, 44,  cfgPostSepiaAmount);
+        pc.set(ValueLayout.JAVA_FLOAT, 48,  cfgPostHorrorIntensity);
+        pc.set(ValueLayout.JAVA_FLOAT, 52,  cfgPostHorrorVignette);
+        pc.set(ValueLayout.JAVA_FLOAT, 56,  cfgPostChromaticAberration);
+        pc.set(ValueLayout.JAVA_FLOAT, 60,  cfgPostFilmGrain);
+        pc.set(ValueLayout.JAVA_FLOAT, 64,  cfgPostFilmGrainSize);
+        pc.set(ValueLayout.JAVA_FLOAT, 68,  cfgPostNightVision);
+        pc.set(ValueLayout.JAVA_FLOAT, 72,  cfgPostNightVisionGain);
+        pc.set(ValueLayout.JAVA_FLOAT, 76,  cfgPostCelOutline);
+        pc.set(ValueLayout.JAVA_FLOAT, 80,  cfgPostCelThreshold);
+        pc.set(ValueLayout.JAVA_FLOAT, 84,  cfgPostVhsGlitch);
+        pc.set(ValueLayout.JAVA_FLOAT, 88,  cfgPostThermalVision);
+        pc.set(ValueLayout.JAVA_FLOAT, 92,  cfgPostGameBoyMode);
+        pc.set(ValueLayout.JAVA_FLOAT, 96,  cfgPostDreamGlow);
+        pc.set(ValueLayout.JAVA_FLOAT, 100, cfgPostPosterizeLevels);
+        pc.set(ValueLayout.JAVA_FLOAT, 104, cfgPostRadialBlur);
+        pc.set(ValueLayout.JAVA_FLOAT, 108, cfgPostLetterboxAmount);
+        pc.set(ValueLayout.JAVA_FLOAT, 112, cfgPostInvertColors);
+        pc.set(ValueLayout.JAVA_FLOAT, 116, cfgPostColorTemp);
+        pc.set(ValueLayout.JAVA_FLOAT, 120, cfgPostSaturation);
+        pc.set(ValueLayout.JAVA_FLOAT, 124, cfgPostHalftones);
+        VulkanFastCmd.cmdPushConstants(cmdAddr, postEffectsPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 128, pc.address());
+
+        VulkanFastCmd.cmdDispatch(cmdAddr, (width + 15) / 16, (height + 15) / 16, 1);
+
+        transitionImage(cmd, imgRadiance.image(), 1 /* GENERAL */, 6 /* TRANSFER_SRC */,
+                shaderWrite, transferRead,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 1, arena);
+        transitionImageSingleMip(cmd, imgDenoised.image(), 1 /* GENERAL */, 7 /* TRANSFER_DST */,
+                shaderRead, transferWrite,
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */, 0, 1, arena);
+        copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
+        transitionImageSingleMip(cmd, imgDenoised.image(), 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */,
+                transferWrite, shaderRead,
                 0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
     }
 
@@ -2300,6 +2550,14 @@ public final class ShaderSystem {
                 Vulkan.vkDestroyPipelineLayout(device, fluidPipelineLayout, vkAlloc);
                 fluidPipelineLayout = MemorySegment.NULL;
             }
+            if (!postEffectsPipeline.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyPipeline(device, postEffectsPipeline, vkAlloc);
+                postEffectsPipeline = MemorySegment.NULL;
+            }
+            if (!postEffectsPipelineLayout.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyPipelineLayout(device, postEffectsPipelineLayout, vkAlloc);
+                postEffectsPipelineLayout = MemorySegment.NULL;
+            }
             for (MemorySegment mod : loadedShaderModules.values()) {
                 if (mod != null && !mod.equals(MemorySegment.NULL)) {
                     Vulkan.vkDestroyShaderModule(device, mod, MemorySegment.NULL);
@@ -2313,6 +2571,7 @@ public final class ShaderSystem {
             createRtPipelineAndSbt(cachedRtHandleSize, cachedRtHandleAlign, cachedRtBaseAlign, arena);
             createDenoiserPipeline(arena);
             createFluidPipeline(arena);
+            createPostEffectsPipeline(arena);
             this.activeCompileMode = compileMode;
             this.activeMacroSignature = currentMacroSig;
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
@@ -2399,6 +2658,14 @@ public final class ShaderSystem {
         if (!fluidPipelineLayout.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyPipelineLayout(device, fluidPipelineLayout, vkAlloc);
             fluidPipelineLayout = MemorySegment.NULL;
+        }
+        if (!postEffectsPipeline.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipeline(device, postEffectsPipeline, vkAlloc);
+            postEffectsPipeline = MemorySegment.NULL;
+        }
+        if (!postEffectsPipelineLayout.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipelineLayout(device, postEffectsPipelineLayout, vkAlloc);
+            postEffectsPipelineLayout = MemorySegment.NULL;
         }
         if (!descriptorPool.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc); descriptorPool = MemorySegment.NULL; }
         java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
