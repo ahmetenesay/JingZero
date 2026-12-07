@@ -1150,6 +1150,17 @@ public class TelemetryOverlay implements AutoCloseable {
             prevColY = colY;
         }
 
+        if (idx == 0 && JZTelemetryController.isCpuKernelTimesEnabled()) {
+            Float[] kernSamples;
+            synchronized (HardwareMonitor.cpuKernelHistory) {
+                kernSamples = HardwareMonitor.cpuKernelHistory.toArray(new Float[0]);
+            }
+            if (kernSamples.length >= 2) {
+                drawArcLengthDashedWaveform(plotX, plotW, bottomY, plotH, 1.0f / 100f, 100f,
+                        kernSamples, Math.max(4.0f, 4.2f * uiScale), Math.max(3.0f, 3.2f * uiScale), topColor);
+            }
+        }
+
         canvas.restore();
     }
 
@@ -1863,8 +1874,10 @@ public class TelemetryOverlay implements AutoCloseable {
         float titleEndX = contentL + measureTextWidth(title, fontTitle) + 16f * uiScale;
         if (idx == 0) {
             boolean logicalMode = JZTelemetryController.isCpuLogicalCoresMode();
+            boolean kernelTimes = JZTelemetryController.isCpuKernelTimesEnabled();
             float w0 = drawViewModePill(0, "Genel Kullanım", titleEndX, pillTop, pillH, !logicalMode, accentCol);
-            drawViewModePill(1, "Mantıksal Çekirdekler", titleEndX + w0 + 6f * uiScale, pillTop, pillH, logicalMode, accentCol);
+            float w1 = drawViewModePill(1, "Mantıksal Çekirdekler", titleEndX + w0 + 6f * uiScale, pillTop, pillH, logicalMode, accentCol);
+            drawViewModePill(3, "Çekirdek Süreleri", titleEndX + w0 + w1 + 12f * uiScale, pillTop, pillH, kernelTimes, 0xFFFFB74D);
         } else if (idx == 2) {
             boolean multiMode = JZTelemetryController.isGpuMultiEngineMode();
             float w0 = drawViewModePill(0, "Genel Kullanım", titleEndX, pillTop, pillH, !multiMode, accentCol);
@@ -1927,14 +1940,19 @@ public class TelemetryOverlay implements AutoCloseable {
 
     private void drawCpuDetailScreen(RawRectF body) {
         boolean logicalMode = JZTelemetryController.isCpuLogicalCoresMode();
+        boolean kernelTimes = JZTelemetryController.isCpuKernelTimesEnabled();
         float footerH = 128.0f * uiScale;
         float graphTop = body.top + 13.0f * uiScale;
         float graphBot = body.bottom - footerH - 8.0f * uiScale;
         float graphH = graphBot - graphTop;
 
         String leftHdr = logicalMode
-                ? "Mantıksal işlemci başına % kullanım · Kesikli: Çekirdek (Kernel) süresi"
-                : "Son 60 örnek kullanım yüzdesi · Kesikli: Çekirdek (Kernel) süresi";
+                ? (kernelTimes
+                ? "Mantıksal işlemci başına % kullanım · Noktalı: Çekirdek (Kernel) süresi"
+                : "Mantıksal işlemci başına % kullanım")
+                : (kernelTimes
+                ? "Son 60 örnek kullanım yüzdesi · Noktalı: Çekirdek (Kernel) süresi"
+                : "Son 60 örnek kullanım yüzdesi");
         drawText(leftHdr, fontLight, body.left, body.top + 8f * uiScale, whitePaint, true);
         String topScale = "%100";
         drawText(topScale, fontLight, body.right - measureTextWidth(topScale, fontLight), body.top + 8f * uiScale, whitePaint, true);
@@ -1945,9 +1963,11 @@ public class TelemetryOverlay implements AutoCloseable {
                 synchronized (HardwareMonitor.cpuHistory) {
                     samples = HardwareMonitor.cpuHistory.toArray(new Float[0]);
                 }
-                Float[] kernSamples;
-                synchronized (HardwareMonitor.cpuKernelHistory) {
-                    kernSamples = HardwareMonitor.cpuKernelHistory.toArray(new Float[0]);
+                Float[] kernSamples = null;
+                if (kernelTimes) {
+                    synchronized (HardwareMonitor.cpuKernelHistory) {
+                        kernSamples = HardwareMonitor.cpuKernelHistory.toArray(new Float[0]);
+                    }
                 }
                 drawSmoothAreaGraph(body.left, graphTop, body.width(), graphH, samples, 100f,
                         0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 12, 5, true, kernSamples, cpuPeakPaint);
@@ -1967,9 +1987,11 @@ public class TelemetryOverlay implements AutoCloseable {
                     synchronized (HardwareMonitor.perCoreCpuHistory[c]) {
                         cSamples = HardwareMonitor.perCoreCpuHistory[c].toArray(new Float[0]);
                     }
-                    Float[] kSamples;
-                    synchronized (HardwareMonitor.perCoreCpuKernelHistory[c]) {
-                        kSamples = HardwareMonitor.perCoreCpuKernelHistory[c].toArray(new Float[0]);
+                    Float[] kSamples = null;
+                    if (kernelTimes) {
+                        synchronized (HardwareMonitor.perCoreCpuKernelHistory[c]) {
+                            kSamples = HardwareMonitor.perCoreCpuKernelHistory[c].toArray(new Float[0]);
+                        }
                     }
                     drawSmoothAreaGraph(cx, cy, cellW, cellH, cSamples, 100f,
                             0xFF0000FF, 0xFF00FFFF, cpuPeakPaint, 5, 4, true, kSamples, cpuPeakPaint);
@@ -2528,9 +2550,11 @@ public class TelemetryOverlay implements AutoCloseable {
         float prevY = bottomY - kv0 * plotH;
         float prevX = plotX;
 
-        float cycle = dashLen + gapLen;
-        float distInCycle = 0f;
-        int dashColor = (0xFF << 24) | (lerpColor(hueTintColor, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF);
+        float spacing = Math.max(3.6f, Math.min(dashLen, 4.2f * uiScale));
+        float distSinceDot = spacing; // start with dot at t=0
+        float outerR = Math.max(1.35f, 1.55f * uiScale);
+        float innerR = Math.max(0.85f, uiScale);
+        int dotColor = (0xFF << 24) | (lerpColor(hueTintColor, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF);
 
         for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
             float curX = Math.min(plotX + plotW, px);
@@ -2550,41 +2574,31 @@ public class TelemetryOverlay implements AutoCloseable {
                 float covered = 0f;
                 while (covered < segLen - 0.001f) {
                     float remInSeg = segLen - covered;
-                    if (distInCycle < dashLen) {
-                        float drawStep = Math.min(remInSeg, dashLen - distInCycle);
-                        float t0 = covered / segLen;
-                        float t1 = (covered + drawStep) / segLen;
-                        float sx0 = prevX + dx * t0;
-                        float sy0 = prevY + dy * t0;
-                        float sx1 = prevX + dx * t1;
-                        float sy1 = prevY + dy * t1;
+                    float need = spacing - distSinceDot;
+                    if (need <= remInSeg) {
+                        covered += Math.max(0f, need);
+                        float t = covered / segLen;
+                        float cx = prevX + dx * t;
+                        float cy = prevY + dy * t;
 
-                        // Subtle dark contrast backing so dashed line stands out over opaque full-255 gradients
-                        setPaintColor(dynStrokePaint, 0x99040C18);
-                        SkiaFastCanvas.paintSetStrokeCap(dynStrokePaint.address(), 1);
-                        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.1f * uiScale);
-                        canvas.drawLine(sx0, sy0, sx1, sy1, dynStrokePaint);
+                        setPaintColor(formatPaint, 0xA8040C18);
+                        canvas.drawCircle(cx, cy, outerR, formatPaint);
+                        setPaintColor(formatPaint, dotColor);
+                        canvas.drawCircle(cx, cy, innerR, formatPaint);
 
-                        setPaintColor(dynStrokePaint, dashColor);
-                        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.25f * uiScale);
-                        canvas.drawLine(sx0, sy0, sx1, sy1, dynStrokePaint);
-
-                        covered += drawStep;
-                        distInCycle += drawStep;
-                    } else {
-                        float gapStep = Math.min(remInSeg, cycle - distInCycle);
-                        covered += gapStep;
-                        distInCycle += gapStep;
-                        if (distInCycle >= cycle - 0.001f) {
-                            distInCycle = 0f;
+                        distSinceDot = 0f;
+                        if (need <= 0f) {
+                            covered += 0.01f;
                         }
+                    } else {
+                        distSinceDot += remInSeg;
+                        covered = segLen;
                     }
                 }
             }
             prevX = curX;
             prevY = curY;
         }
-        SkiaFastCanvas.paintSetStrokeCap(dynStrokePaint.address(), 0);
     }
 
     private void drawGradientMemoryBar(
@@ -2636,7 +2650,7 @@ public class TelemetryOverlay implements AutoCloseable {
         setPaintColor(dynFillPaint, 0xCC090D15);
         canvas.drawRoundRect(l, t, r, b, radius, radius, dynFillPaint);
         setPaintColor(dynStrokePaint, (0x55 << 24) | (accentCol & 0x00FFFFFF));
-        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 1.0f * uiScale);
+        SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), uiScale);
         canvas.drawRoundRect(l, t, r, b, radius, radius, dynStrokePaint);
 
         float hdrH = 15.0f * uiScale;

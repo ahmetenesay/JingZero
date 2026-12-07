@@ -54,37 +54,6 @@ if(BUILDING_SUBPROJECT)
         ${JDK_PLATFORM_DIR}
     )
 
-    # === TBB dependency (mandatory) ===
-    # TBB is a core, required dependency of this module.
-    # At build time: use Intel oneAPI headers and import libraries.
-    # At runtime: TbbLoader extracts TBB natives to Minecraft's natives folder.
-    # The import libraries (.lib/.so/.dylib) are only for linking; the actual DLLs/SOs/Dylibs
-    # are loaded at runtime by TbbLoader from the natives/tbb/ folder.
-
-    if(NOT TBB_INCLUDE_DIR)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set(TBB_INCLUDE_DIR "/opt/intel/oneapi/tbb/2023.2/include")
-        elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-            set(TBB_INCLUDE_DIR "/opt/intel/oneapi/tbb/2023.2/include")
-        else()
-            set(TBB_INCLUDE_DIR "C:/Program Files (x86)/Intel/oneAPI/tbb/2022.3/include")
-        endif()
-    endif()
-
-    if(NOT TBB_LIB_DIR)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            set(TBB_LIB_DIR "/opt/intel/oneapi/tbb/2023.2/lib")
-        elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
-            set(TBB_LIB_DIR "/opt/intel/oneapi/tbb/2023.2/lib")
-        else()
-            set(TBB_LIB_DIR "C:/Program Files (x86)/Intel/oneAPI/tbb/2022.3/lib")
-        endif()
-    endif()
-
-    target_include_directories(JZ_Native_JVM_Manipulator PRIVATE ${TBB_INCLUDE_DIR})
-    target_link_directories(JZ_Native_JVM_Manipulator PRIVATE ${TBB_LIB_DIR})
-    target_link_libraries(JZ_Native_JVM_Manipulator PRIVATE tbb tbbmalloc)
-
     set_target_properties(JZ_Native_JVM_Manipulator PROPERTIES
         OUTPUT_NAME "jz_jvm_manipulator-${TARGET_OS}-${TARGET_ARCH}"
         RUNTIME_OUTPUT_DIRECTORY "${DIST_DIR}"
@@ -146,19 +115,13 @@ endif()
 # === Platform-specific paths for ExternalProject cross-compilation ===
 set(LINUX_JDK_INCLUDE "/usr/lib/jvm/java-25-openjdk-amd64/include")
 set(LINUX_JDK_PLATFORM "/usr/lib/jvm/java-25-openjdk-amd64/include/linux")
-set(LINUX_TBB_INCLUDE "/opt/intel/oneapi/tbb/2023.2/include")
-set(LINUX_TBB_LIB "/opt/intel/oneapi/tbb/2023.2/lib")
 
 set(WIN_JDK_INCLUDE "C:/Program Files/Java/jdk-25/include")
 set(WIN_JDK_PLATFORM "C:/Program Files/Java/jdk-25/include/win32")
-set(WIN_TBB_INCLUDE "C:/Program Files (x86)/Intel/oneAPI/tbb/2022.3/include")
-set(WIN_TBB_LIB "C:/Program Files (x86)/Intel/oneAPI/tbb/2022.3/lib")
 
 # macOS paths — used when building on a Mac
 set(MACOS_JDK_INCLUDE "/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home/include")
 set(MACOS_JDK_PLATFORM "/Library/Java/JavaVirtualMachines/jdk-25.jdk/Contents/Home/include/darwin")
-set(MACOS_TBB_INCLUDE "/opt/intel/oneapi/tbb/2023.2/include")
-set(MACOS_TBB_LIB "/opt/intel/oneapi/tbb/2023.2/lib")
 
 # === Linux targets: Build inside WSL ===
 # Cross-compilation from Windows to Linux requires Linux runtime libraries (glibc, libstdc++).
@@ -227,8 +190,6 @@ ExternalProject_Add(build_win_x64
         -DCMAKE_CXX_FLAGS=--target=x86_64-pc-windows-msvc
         -DJDK_INCLUDE_DIR=${WIN_JDK_INCLUDE}
         -DJDK_PLATFORM_DIR=${WIN_JDK_PLATFORM}
-        -DTBB_INCLUDE_DIR=${WIN_TBB_INCLUDE}
-        -DTBB_LIB_DIR=${WIN_TBB_LIB}
     INSTALL_COMMAND   ""
 )
 
@@ -252,8 +213,6 @@ ExternalProject_Add(build_win_arm64
         -DCMAKE_CXX_FLAGS=--target=aarch64-pc-windows-msvc
         -DJDK_INCLUDE_DIR=${WIN_JDK_INCLUDE}
         -DJDK_PLATFORM_DIR=${WIN_JDK_PLATFORM}
-        -DTBB_INCLUDE_DIR=${WIN_TBB_INCLUDE}
-        -DTBB_LIB_DIR=${WIN_TBB_LIB}
     INSTALL_COMMAND   ""
 )
 

@@ -60,7 +60,7 @@ minecraft {
 
         client {
             property 'forge.enabledGameTestNamespaces', mod_id
-            property 'forge.earlywindow', 'false'
+            property 'forge.earlywindow', 'true'
             args '--username', 'B_engicisteer_Y'
 
             // Low-latency JVM execution profile:
@@ -70,7 +70,8 @@ minecraft {
             // 4. JEP 450: Compact Object Headers to reduce memory footprint and enhance cache locality.
             // 5. Module Reflection Overrides: Unlocks deep reflection and unrestricted native access for FFM/Panama bindings.
             jvmArgs(
-                    '-Dforge.earlywindow=false',
+                    '-Dforge.earlywindow=true',
+                    "-agentpath:${projectDir}/modules/JZNativeJVMManipulator/build/dist/jz_jvm_manipulator-windows-x64.dll=telemetry=10,earlydisplay=${projectDir}/build/earlydisplay/net/minecraftforge/fml/earlydisplay/DisplayWindow.class",
                     '-XX:+IgnoreUnrecognizedVMOptions',
                     '-Djdk.module.illegalAccess.silent=true',
                     '--add-modules', 'ALL-MODULE-PATH,jdk.incubator.vector',
@@ -407,6 +408,20 @@ tasks.withType(JavaCompile).configureEach {
     // targeting the Java 25 virtual machine bytecode spec.
     // --release is handled by the toolchain above; --enable-preview is still needed.
     options.compilerArgs.addAll(['--enable-preview', '--add-modules', 'jdk.incubator.vector'])
+}
+
+tasks.register('compileEarlyDisplay', JavaCompile) {
+    group = 'build'
+    description = 'Compiles the standalone Skia EarlyDisplay DisplayWindow replacement injected via JZNativeJVMManipulator.'
+    source = fileTree('src/earlydisplay/java')
+    classpath = sourceSets.main.compileClasspath
+    destinationDirectory = layout.buildDirectory.dir('earlydisplay')
+    options.encoding = 'UTF-8'
+    options.compilerArgs.addAll(['--enable-preview'])
+}
+
+tasks.named('classes') {
+    dependsOn 'compileEarlyDisplay'
 }
 
 // ==============================================================================

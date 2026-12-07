@@ -96,6 +96,7 @@
       "ChannelMixin",
       "ListenerMixin",
       "SoundBufferMixin",
+      "SoundBufferLibraryMixin",
       "OpenAlUtilMixin",
       "SoundEngineMixin",
       "SoundOptionsScreenMixin",

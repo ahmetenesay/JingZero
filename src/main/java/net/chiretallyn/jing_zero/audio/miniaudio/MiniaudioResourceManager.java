@@ -141,6 +141,154 @@ public final class MiniaudioResourceManager implements AutoCloseable {
     }
 
     /**
+     * Decodes an encoded WAV / FLAC / MP3 payload preserving its native channel count and sample rate
+     * as 16-bit signed little-endian PCM for {@link com.mojang.blaze3d.audio.SoundBuffer}.
+     */
+    @Nullable
+    public static DecodedPcm decodeMemoryNative(byte[] encodedBytes) {
+        if (encodedBytes == null || encodedBytes.length == 0) return null;
+        try (Arena tmp = TbbArena.ofConfined()) {
+            MemorySegment rawSeg = tmp.allocate(encodedBytes.length, 16L);
+            MemorySegment.copy(encodedBytes, 0, rawSeg, ValueLayout.JAVA_BYTE, 0L, encodedBytes.length);
+
+            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(tmp, Miniaudio.ma_format_s16(), 0, 0);
+            MemorySegment decoder = tmp.allocate(ma_decoder.layout());
+            if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, decCfg, decoder) != Miniaudio.MA_SUCCESS()) {
+                return null;
+            }
+            try {
+                int ch = Math.max(1, ma_decoder.outputChannels(decoder));
+                int sr = Math.max(8000, ma_decoder.outputSampleRate(decoder));
+                MemorySegment pLen = tmp.allocate(ValueLayout.JAVA_LONG);
+                long estFrames = 0L;
+                if (Miniaudio.ma_decoder_get_length_in_pcm_frames(decoder, pLen) == Miniaudio.MA_SUCCESS()) {
+                    estFrames = pLen.get(ValueLayout.JAVA_LONG, 0L);
+                }
+                int chunkFrames = (int) Math.max(1024L, Math.min(65536L, estFrames > 0 ? estFrames : 8192L));
+                long frameStride = (long) ch * 2L;
+                MemorySegment chunkBuf = tmp.allocate((long) chunkFrames * frameStride, 16L);
+                MemorySegment pRead = tmp.allocate(ValueLayout.JAVA_LONG);
+                java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream(
+                        (int) Math.min(8 * 1024 * 1024L, Math.max(4096L, estFrames * frameStride)));
+                byte[] copyTmp = new byte[(int) (chunkFrames * frameStride)];
+                while (true) {
+                    pRead.set(ValueLayout.JAVA_LONG, 0L, 0L);
+                    int rRc = Miniaudio.ma_decoder_read_pcm_frames(decoder, chunkBuf, chunkFrames, pRead);
+                    long got = pRead.get(ValueLayout.JAVA_LONG, 0L);
+                    if (got > 0) {
+                        int bytes = (int) (got * frameStride);
+                        MemorySegment.copy(chunkBuf, ValueLayout.JAVA_BYTE, 0L, copyTmp, 0, bytes);
+                        baos.write(copyTmp, 0, bytes);
+                    }
+                    if (rRc != Miniaudio.MA_SUCCESS() || got < chunkFrames) break;
+                }
+                byte[] pcmBytes = baos.toByteArray();
+                if (pcmBytes.length == 0) return null;
+                ByteBuffer direct = ByteBuffer.allocateDirect(pcmBytes.length).order(ByteOrder.LITTLE_ENDIAN);
+                direct.put(pcmBytes).flip();
+                return new DecodedPcm(direct, new AudioFormat((float) sr, 16, ch, true, false));
+            } finally {
+                Miniaudio.ma_decoder_uninit(decoder);
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[MiniaudioResourceManager] decodeMemoryNative failed: {}", t.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Opens a streaming {@link net.minecraft.client.sounds.AudioStream} over an in-memory
+     * WAV / FLAC / MP3 payload via {@code ma_decoder_init_memory} (zero full-track PCM allocation).
+     */
+    @Nullable
+    public static net.minecraft.client.sounds.AudioStream openStream(byte[] encodedBytes) {
+        if (encodedBytes == null || encodedBytes.length == 0) return null;
+        Arena arena = TbbArena.ofShared();
+        try {
+            MemorySegment rawSeg = arena.allocate(encodedBytes.length, 16L);
+            MemorySegment.copy(encodedBytes, 0, rawSeg, ValueLayout.JAVA_BYTE, 0L, encodedBytes.length);
+            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(arena, Miniaudio.ma_format_s16(), 0, 0);
+            MemorySegment decoder = arena.allocate(ma_decoder.layout());
+            if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, decCfg, decoder) != Miniaudio.MA_SUCCESS()) {
+                arena.close();
+                return null;
+            }
+            int ch = Math.max(1, ma_decoder.outputChannels(decoder));
+            int sr = Math.max(8000, ma_decoder.outputSampleRate(decoder));
+            AudioFormat fmt = new AudioFormat((float) sr, 16, ch, true, false);
+            return new MiniaudioDecodedStream(arena, decoder, fmt, ch);
+        } catch (Throwable t) {
+            try {
+                arena.close();
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+    }
+
+    public record DecodedPcm(ByteBuffer pcm, AudioFormat format) {
+    }
+
+    private static final class MiniaudioDecodedStream implements net.minecraft.client.sounds.AudioStream {
+        private final Arena arena;
+        private final MemorySegment decoder;
+        private final AudioFormat format;
+        private final int frameStride;
+        private final MemorySegment pRead;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+
+        MiniaudioDecodedStream(Arena arena, MemorySegment decoder, AudioFormat format, int channels) {
+            this.arena = arena;
+            this.decoder = decoder;
+            this.format = format;
+            this.frameStride = channels * 2;
+            this.pRead = arena.allocate(ValueLayout.JAVA_LONG);
+        }
+
+        @Override
+        public AudioFormat getFormat() {
+            return this.format;
+        }
+
+        @Override
+        public ByteBuffer read(int size) {
+            if (closed.get() || size <= 0) {
+                return ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN);
+            }
+            int frames = Math.max(1, size / frameStride);
+            try (Arena tmp = TbbArena.ofConfined()) {
+                MemorySegment buf = tmp.allocate((long) frames * frameStride, 16L);
+                pRead.set(ValueLayout.JAVA_LONG, 0L, 0L);
+                Miniaudio.ma_decoder_read_pcm_frames(decoder, buf, frames, pRead);
+                int gotFrames = (int) pRead.get(ValueLayout.JAVA_LONG, 0L);
+                int gotBytes = gotFrames * frameStride;
+                if (gotBytes <= 0) {
+                    return ByteBuffer.allocateDirect(0).order(ByteOrder.LITTLE_ENDIAN);
+                }
+                ByteBuffer out = ByteBuffer.allocateDirect(gotBytes).order(ByteOrder.LITTLE_ENDIAN);
+                byte[] tmpArr = new byte[gotBytes];
+                MemorySegment.copy(buf, ValueLayout.JAVA_BYTE, 0L, tmpArr, 0, gotBytes);
+                out.put(tmpArr).flip();
+                return out;
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed.compareAndSet(false, true)) {
+                try {
+                    Miniaudio.ma_decoder_uninit(decoder);
+                } catch (Throwable ignored) {
+                }
+                try {
+                    arena.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /**
      * Asynchronously decodes an in-memory encoded audio asset off the client thread.
      */
     public static CompletableFuture<MiniaudioSoundBuffer> decodeMemoryAsync(
