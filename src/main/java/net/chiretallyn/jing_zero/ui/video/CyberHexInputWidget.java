@@ -128,24 +128,30 @@ public class CyberHexInputWidget extends AbstractWidget {
         int rgb = JZVideoConfig.parseHexRgb(value, 0x00E5FF);
         int swatchArgb = 0xFF000000 | rgb;
 
-        int fill = focusedInput ? JZVideoPalette.PALETTE_071953 : (hover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_000B38);
+        int fill = focusedInput ? JZVideoPalette.PALETTE_071953 : (hover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E);
         int border = focusedInput ? JZVideoPalette.PALETTE_8D8477 : (hover ? JZVideoPalette.PALETTE_7B7368 : JZVideoPalette.PALETTE_696259);
         int labelCol = hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        String cursor = (focusedInput && ((System.currentTimeMillis() / 450L) % 2L == 0L)) ? "_" : "";
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
-        if (skia.isRenderingActive()) {
-            skia.drawVectorCard(boxX, y + 1, boxW, h - 2, 4.0f, fill, border, 1.15f, false);
+        if (skia.isVectorUiReady()) {
+            int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140);
+            int rowBorder = hover ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_000B45;
+            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f, false);
+            skia.drawVectorCard(boxX, y + 1.0f, boxW, h - 2.0f, 4.0f, fill, border, 1.15f, false);
             skia.drawVectorCard(swatchX, swatchY, swatchSize, swatchSize, 3.0f, swatchArgb, JZVideoPalette.PALETTE_8D8477, 1.0f, false);
-        } else {
-            guiGraphics.fill(boxX, y + 1, boxX + boxW, y + h - 1, fill);
-            guiGraphics.renderOutline(boxX, y + 1, boxW, h - 2, border);
-            guiGraphics.fill(swatchX, swatchY, swatchX + swatchSize, swatchY + swatchSize, swatchArgb);
+            float textY = y + (h - 8.0f) * 0.5f;
+            skia.drawText(label, x + 8.0f, textY, labelCol, hover, true);
+            skia.drawText(value + cursor, swatchX + swatchSize + 6.0f, textY, JZVideoPalette.PALETTE_8D8477, true, true);
+            return;
         }
 
+        guiGraphics.fill(boxX, y + 1, boxX + boxW, y + h - 1, fill);
+        guiGraphics.renderOutline(boxX, y + 1, boxW, h - 2, border);
+        guiGraphics.fill(swatchX, swatchY, swatchX + swatchSize, swatchY + swatchSize, swatchArgb);
         var font = Minecraft.getInstance().font;
         int ty = y + (h - font.lineHeight) / 2;
         guiGraphics.drawString(font, label, x + 4, ty, labelCol, false);
-        String cursor = (focusedInput && ((System.currentTimeMillis() / 450L) % 2L == 0L)) ? "_" : "";
         guiGraphics.drawString(font, value + cursor, swatchX + swatchSize + 6, ty, JZVideoPalette.PALETTE_8D8477, false);
     }
 
