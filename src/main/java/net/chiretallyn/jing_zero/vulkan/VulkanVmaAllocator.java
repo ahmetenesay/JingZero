@@ -82,7 +82,8 @@ public final class VulkanVmaAllocator {
                         bufferDeviceAddress ? Vma.VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT() : 0);
                 VmaAllocatorCreateInfo.physicalDevice(createInfo, physicalDevice);
                 VmaAllocatorCreateInfo.device(createInfo, device);
-                VmaAllocatorCreateInfo.preferredLargeHeapBlockSize(createInfo, 64L * 1024L * 1024L);
+                long vmaBlockBytes = VulkanVramCleaner.computeDynamicVmaBlockBytes();
+                VmaAllocatorCreateInfo.preferredLargeHeapBlockSize(createInfo, vmaBlockBytes);
                 VmaAllocatorCreateInfo.pAllocationCallbacks(createInfo, TbbVulkanCallbacks.callbacksSegment());
                 VmaAllocatorCreateInfo.pVulkanFunctions(createInfo, vkFuncs);
                 VmaAllocatorCreateInfo.instance(createInfo, instance);

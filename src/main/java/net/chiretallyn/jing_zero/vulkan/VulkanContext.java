@@ -151,12 +151,27 @@ public final class VulkanContext {
             boolean bdaSupported = VulkanCapabilityLadder.supportsVulkan12Core(
                     physicalDeviceInfo.apiMajor(), physicalDeviceInfo.apiMinor());
             int heapCount = 2;
+            long dedicatedLocalVramBytes = 0L;
+            long sharedSystemRamBytes = 0L;
             try (Arena hArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(hArena);
                 Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
                 heapCount = Math.max(1, VkPhysicalDeviceMemoryProperties.memoryHeapCount(memProps));
+                MemorySegment heaps = VkPhysicalDeviceMemoryProperties.memoryHeaps(memProps);
+                for (int h = 0; h < heapCount; h++) {
+                    MemorySegment heap = VkMemoryHeap.asSlice(heaps, h);
+                    long sz = VkMemoryHeap.size(heap);
+                    int fl = VkMemoryHeap.flags(heap);
+                    if ((fl & 1 /* VK_MEMORY_HEAP_DEVICE_LOCAL_BIT */) != 0) {
+                        dedicatedLocalVramBytes += sz;
+                    } else {
+                        sharedSystemRamBytes += sz;
+                    }
+                }
             } catch (Throwable ignored) {
             }
+            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.configureHardwareVramBudget(
+                    dedicatedLocalVramBytes, sharedSystemRamBytes);
             VulkanVmaAllocator.getInstance().init(
                     this.instance,
                     this.physicalDeviceInfo.device(),

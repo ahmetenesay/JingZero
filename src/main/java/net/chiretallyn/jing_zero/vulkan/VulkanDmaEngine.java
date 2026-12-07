@@ -76,6 +76,7 @@ public final class VulkanDmaEngine {
 
     private VulkanVramCleaner.VulkanBufferCarrier ringStagingCarrier = null;
     private MemorySegment ringMapped = MemorySegment.NULL;
+    private long ringStagingBytes = RING_STAGING_BYTES;
     private long ringWriteOffset = 0L;
 
     private long rebarHeapBytes = 0L;
@@ -171,22 +172,23 @@ public final class VulkanDmaEngine {
                 this.timelineSemaphore = MemorySegment.ofAddress(pSem.get(ValueLayout.JAVA_LONG, 0));
             }
 
-            // 4. Create Persistent Mapped 64 MB Ring Staging Buffer
+            // 4. Create Persistent Mapped Dynamic Ring Staging Buffer (64–256 MB scaled to GPU VRAM)
+            this.ringStagingBytes = VulkanVramCleaner.computeDynamicDmaRingBytes();
             this.ringStagingCarrier = ctx.createBufferCarrier(
-                    RING_STAGING_BYTES,
+                    ringStagingBytes,
                     1 /* VK_BUFFER_USAGE_TRANSFER_SRC_BIT */,
                     2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */
             );
             MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            res = Vulkan.vkMapMemory(device, ringStagingCarrier.memory(), 0L, RING_STAGING_BYTES, 0, pMap);
+            res = Vulkan.vkMapMemory(device, ringStagingCarrier.memory(), 0L, ringStagingBytes, 0, pMap);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanDmaEngine] Failed mapping 64MB DMA ring buffer: " + res);
+                throw new IllegalStateException("[VulkanDmaEngine] Failed mapping " + (ringStagingBytes / (1024L * 1024L)) + "MB DMA ring buffer: " + res);
             }
-            this.ringMapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(RING_STAGING_BYTES);
+            this.ringMapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(ringStagingBytes);
 
             this.initialized = true;
-            LOGGER.info("[VulkanDmaEngine] Armed | QueueFamily={} (Dedicated={}) | Ring=64MB | TimelineSemaphore={} | ReBAR Budget={} MB (Aperture={} MB)",
-                    transferQueueFamily, dedicatedTransferQueue, timelineEnabled,
+            LOGGER.info("[VulkanDmaEngine] Armed | QueueFamily={} (Dedicated={}) | Ring={}MB | TimelineSemaphore={} | ReBAR Budget={} MB (Aperture={} MB)",
+                    transferQueueFamily, dedicatedTransferQueue, ringStagingBytes / (1024L * 1024L), timelineEnabled,
                     rebarBudgetBytes / (1024L * 1024L), rebarHeapBytes / (1024L * 1024L));
         } catch (Throwable t) {
             LOGGER.error("[VulkanDmaEngine] Initialization failed:", t);
@@ -286,7 +288,7 @@ public final class VulkanDmaEngine {
         }
 
         // Oversized single batch fallback: use scoped staging carrier rather than blocking ring
-        if (totalAligned > RING_STAGING_BYTES) {
+        if (totalAligned > ringStagingBytes) {
             return uploadOversizedBatch(ctx, slices, totalAligned, alignedSizes);
         }
 
@@ -299,7 +301,7 @@ public final class VulkanDmaEngine {
             waitSlotFinished(slot);
 
             long start = ringWriteOffset;
-            if (start + totalAligned > RING_STAGING_BYTES) {
+            if (start + totalAligned > ringStagingBytes) {
                 start = 0L;
             }
             long end = start + totalAligned;

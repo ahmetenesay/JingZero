@@ -1640,7 +1640,7 @@ public final class PerformanceOptimizationVerificationTest {
     }
 
     private static void testRound4VulkanVramPressureAndDibssGpuPipelineInvariants() {
-        // 1. Trigger emergency VRAM pressure (>2.5 GB) and verify VH_LAST_GC_TIME mutates cleanly (no UnsupportedOperationException)
+        // 1. Trigger emergency VRAM pressure (>2.5 GB default) and verify VH_LAST_GC_TIME mutates cleanly (no UnsupportedOperationException)
         long pressureBytes = 2_800_000_000L;
         net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramAllocated(pressureBytes);
         try {
@@ -1648,6 +1648,33 @@ public final class PerformanceOptimizationVerificationTest {
                     "VRAM counter must reflect temporary pressure allocation");
         } finally {
             net.chiretallyn.jing_zero.memory.VulkanVramCleaner.onVramFreed(pressureBytes);
+        }
+
+        // 1b. Verify dynamic aggressive VRAM scaling on 12 GB GPU (no hardcoded 2.5 GB / 64 MB caps)
+        try {
+            long vram12Gb = 12L * 1024L * 1024L * 1024L;
+            long ram32Gb = 32L * 1024L * 1024L * 1024L;
+            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.configureHardwareVramBudget(vram12Gb, ram32Gb);
+            assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTargetAggressiveVramBudgetBytes() >= 10L * 1024L * 1024L * 1024L,
+                    "12 GB GPU aggressive VRAM target must scale >= 10 GB");
+            assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getVramPressureThresholdBytes() >= (long) (10.5 * 1024 * 1024 * 1024),
+                    "12 GB GPU emergency VRAM brake must scale >= 10.5 GB");
+            assertEquals(256L * 1024L * 1024L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicVmaBlockBytes(),
+                    "12 GB GPU VMA large block must scale to 256 MB");
+            assertEquals(256L * 1024L * 1024L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicSlabBytes(),
+                    "12 GB GPU slab size must scale to 256 MB");
+            assertEquals(256L * 1024L * 1024L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicDmaRingBytes(),
+                    "12 GB GPU DMA staging ring must scale to 256 MB");
+            assertEquals(256L * 1024L * 1024L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicDrawBridgeVertexBytes(),
+                    "12 GB GPU DrawBridge VBO must scale to 256 MB/slot");
+            assertEquals(64L * 1024L * 1024L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicDrawBridgeIndexBytes(),
+                    "12 GB GPU DrawBridge IBO must scale to 64 MB/slot");
+            assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicSkiaGaneshCacheBytes() >= 1400L * 1024L * 1024L,
+                    "12 GB GPU Skia Ganesh cache must scale >= 1400 MB");
+            assertTrue(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.shouldRetainWarmVramPool(),
+                    "Warm VRAM slab retention must stay active below aggressive budget");
+        } finally {
+            net.chiretallyn.jing_zero.memory.VulkanVramCleaner.configureHardwareVramBudget(0L, 0L);
         }
 
         // 2. Verify DIBSSGpuPipeline NODE_META_BYTES == 48 (matches std430 SPIR-V ArrayStride 48)

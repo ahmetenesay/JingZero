@@ -32,8 +32,10 @@ public final class VulkanDrawBridge {
         return INSTANCE;
     }
 
-    public static final long VERTEX_BUFFER_CAPACITY = 128L * 1024L * 1024L; // 128 MB per frame slot (256 MB total double-buffered)
-    public static final long INDEX_BUFFER_CAPACITY  = 32L * 1024L * 1024L;  // 32 MB per frame slot (64 MB total double-buffered)
+    public static final long VERTEX_BUFFER_CAPACITY = 128L * 1024L * 1024L; // Default baseline per frame slot
+    public static final long INDEX_BUFFER_CAPACITY = 32L * 1024L * 1024L;  // Default baseline per frame slot
+    private volatile long activeVertexBufferCapacity = VERTEX_BUFFER_CAPACITY;
+    private volatile long activeIndexBufferCapacity = INDEX_BUFFER_CAPACITY;
     private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
     private static final Matrix4f VK_Z_REMAP = new Matrix4f().translate(0.0f, 0.0f, 0.5f).scale(1.0f, 1.0f, 0.5f);
 
@@ -202,12 +204,14 @@ public final class VulkanDrawBridge {
     public synchronized void init(MemorySegment device, MemorySegment physicalDevice) {
         this.device = device;
         this.physicalDevice = physicalDevice;
+        this.activeVertexBufferCapacity = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicDrawBridgeVertexBytes();
+        this.activeIndexBufferCapacity = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicDrawBridgeIndexBytes();
 
         allocateBuffers();
         int rebarCount = 0;
         for (boolean r : slotUsedRebar) if (r) rebarCount++;
         LOGGER.info("[VulkanDrawBridge] Initialized {}x double-buffered streaming slots ({}MB VBO, {}MB IBO/slot, rebarSlots={}/{}).",
-                FRAME_SLOTS, VERTEX_BUFFER_CAPACITY / (1024L * 1024L), INDEX_BUFFER_CAPACITY / (1024L * 1024L),
+                FRAME_SLOTS, activeVertexBufferCapacity / (1024L * 1024L), activeIndexBufferCapacity / (1024L * 1024L),
                 rebarCount, FRAME_SLOTS);
     }
 
@@ -306,8 +310,8 @@ public final class VulkanDrawBridge {
                 return;
             }
         }
-        if ((currentVertexOffset + 4L) * 36L > VERTEX_BUFFER_CAPACITY
-                || (currentIndexOffset + 6L) * 4L > INDEX_BUFFER_CAPACITY) {
+        if ((currentVertexOffset + 4L) * 36L > activeVertexBufferCapacity
+                || (currentIndexOffset + 6L) * 4L > activeIndexBufferCapacity) {
             return;
         }
 
@@ -480,13 +484,13 @@ public final class VulkanDrawBridge {
         VulkanContext ctx = VulkanContext.getInstance();
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             for (int s = 0; s < FRAME_SLOTS; s++) {
-                var vboAlloc = ctx.allocateStreamingBuffer(VERTEX_BUFFER_CAPACITY, 128 /* VK_BUFFER_USAGE_VERTEX_BUFFER_BIT */);
+                var vboAlloc = ctx.allocateStreamingBuffer(activeVertexBufferCapacity, 128 /* VK_BUFFER_USAGE_VERTEX_BUFFER_BIT */);
                 vertexCarriers[s] = vboAlloc.carrier();
-                slotMappedVertices[s] = mapCarrier(vboAlloc.carrier(), VERTEX_BUFFER_CAPACITY, arena);
+                slotMappedVertices[s] = mapCarrier(vboAlloc.carrier(), activeVertexBufferCapacity, arena);
 
-                var iboAlloc = ctx.allocateStreamingBuffer(INDEX_BUFFER_CAPACITY, 64 /* VK_BUFFER_USAGE_INDEX_BUFFER_BIT */);
+                var iboAlloc = ctx.allocateStreamingBuffer(activeIndexBufferCapacity, 64 /* VK_BUFFER_USAGE_INDEX_BUFFER_BIT */);
                 indexCarriers[s] = iboAlloc.carrier();
-                slotMappedIndices[s] = mapCarrier(iboAlloc.carrier(), INDEX_BUFFER_CAPACITY, arena);
+                slotMappedIndices[s] = mapCarrier(iboAlloc.carrier(), activeIndexBufferCapacity, arena);
 
                 slotRebarBytes[s] = vboAlloc.reservedRebarBytes() + iboAlloc.reservedRebarBytes();
                 slotUsedRebar[s] = vboAlloc.usedRebar() || iboAlloc.usedRebar();
@@ -522,8 +526,8 @@ public final class VulkanDrawBridge {
         if (vertexCount <= 0) return;
 
         // Check buffer capacity
-        if ((currentVertexOffset + vertexCount) * 36L > VERTEX_BUFFER_CAPACITY ||
-            (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L)) * 4L > INDEX_BUFFER_CAPACITY) {
+        if ((currentVertexOffset + vertexCount) * 36L > activeVertexBufferCapacity ||
+                (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L)) * 4L > activeIndexBufferCapacity) {
             if ((++overflowSkipCount & 4095) == 1) {
                 LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered (skipped={}), skipping batch.", overflowSkipCount);
             }
@@ -754,8 +758,8 @@ public final class VulkanDrawBridge {
         long vertBytes = (long) vertexCount * 36L;
         long idxBytes = (long) indexCount * 4L;
 
-        if ((currentVertexOffset * 36L + vertBytes) > VERTEX_BUFFER_CAPACITY ||
-            (currentIndexOffset * 4L + idxBytes) > INDEX_BUFFER_CAPACITY) {
+        if ((currentVertexOffset * 36L + vertBytes) > activeVertexBufferCapacity ||
+                (currentIndexOffset * 4L + idxBytes) > activeIndexBufferCapacity) {
             if ((++overflowSkipCount & 4095) == 1) {
                 LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered for raw mesh (skipped={}), skipping.", overflowSkipCount);
             }
@@ -1058,8 +1062,8 @@ public final class VulkanDrawBridge {
             int textureId,
             int blendMode,
             int shaderMode) {
-        if ((currentVertexOffset * 36L + 144L) > VERTEX_BUFFER_CAPACITY
-                || (currentIndexOffset * 4L + 24L) > INDEX_BUFFER_CAPACITY) {
+        if ((currentVertexOffset * 36L + 144L) > activeVertexBufferCapacity
+                || (currentIndexOffset * 4L + 24L) > activeIndexBufferCapacity) {
             return null;
         }
         int baseV = (int) currentVertexOffset;

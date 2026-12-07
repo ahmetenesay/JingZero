@@ -58,9 +58,15 @@ public final class VulkanVramCleaner {
     private static final AtomicLong TOTAL_OFFHEAP_BYTES = new AtomicLong(0L);
     private static final AtomicInteger ACTIVE_OFFHEAP_ALLOCATIONS = new AtomicInteger(0);
 
-    // Adaptive Emergency Pressure Thresholds (Option 2 Fallback: >90% heap or >3.5 GB off-heap or >2.5 GB VRAM)
-    private static final long VRAM_PRESSURE_THRESHOLD_BYTES = (long) (2.5 * 1024 * 1024 * 1024); // 2.5 GB
-    private static final long OFFHEAP_PRESSURE_THRESHOLD_BYTES = (long) (3.5 * 1024 * 1024 * 1024); // 3.5 GB
+    // Dynamic Hardware-Adaptive Aggressive VRAM & Off-Heap Budgets
+    // Defaults apply only before Vulkan detects physical DEVICE_LOCAL VRAM (e.g., headless unit tests).
+    private static final long DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES = (long) (2.5 * 1024 * 1024 * 1024); // 2.5 GB fallback
+    private static final long DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES = (long) (3.5 * 1024 * 1024 * 1024); // 3.5 GB fallback
+    private static volatile long detectedDedicatedVramBytes = 0L;
+    private static volatile long detectedSharedSystemBytes = 0L;
+    private static volatile long targetAggressiveVramBudgetBytes = (long) (2.0 * 1024 * 1024 * 1024);
+    private static volatile long vramPressureThresholdBytes = DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES;
+    private static volatile long offHeapPressureThresholdBytes = DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES;
     @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_LAST_GC_TIME VarHandle
     private static volatile long lastGcSuggestionTime = 0L;
     private static final VarHandle VH_LAST_GC_TIME;
@@ -708,10 +714,11 @@ public final class VulkanVramCleaner {
         long usedHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         long maxHeap = Runtime.getRuntime().maxMemory();
         boolean heapPressure = maxHeap > 0 && usedHeap > (long) (maxHeap * 0.90);
+        long vramThreshold = vramPressureThresholdBytes;
         if (heapPressure) {
             triggerEmergencyGc("Critical Heap usage (>90%)", usedHeap, (long) (maxHeap * 0.90));
-        } else if (current > VRAM_PRESSURE_THRESHOLD_BYTES) {
-            triggerEmergencyGc("Critical VRAM usage", current, VRAM_PRESSURE_THRESHOLD_BYTES);
+        } else if (current > vramThreshold) {
+            triggerEmergencyGc("Critical VRAM usage", current, vramThreshold);
         }
     }
 
@@ -720,11 +727,119 @@ public final class VulkanVramCleaner {
         long usedHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
         long maxHeap = Runtime.getRuntime().maxMemory();
         boolean heapPressure = maxHeap > 0 && usedHeap > (long) (maxHeap * 0.90);
+        long offHeapThreshold = offHeapPressureThresholdBytes;
         if (heapPressure) {
             triggerEmergencyGc("Critical Heap usage (>90%)", usedHeap, (long) (maxHeap * 0.90));
-        } else if (current > OFFHEAP_PRESSURE_THRESHOLD_BYTES) {
-            triggerEmergencyGc("Critical off-heap usage", current, OFFHEAP_PRESSURE_THRESHOLD_BYTES);
+        } else if (current > offHeapThreshold) {
+            triggerEmergencyGc("Critical off-heap usage", current, offHeapThreshold);
         }
+    }
+
+    /**
+     * Dynamically scales JingZero's aggressive VRAM utilization budget, emergency pressure brakes,
+     * and subsystem pool sizes directly from the active GPU's physical {@code DEVICE_LOCAL} heap.
+     */
+    public static void configureHardwareVramBudget(long dedicatedLocalBytes, long sharedSystemBytes) {
+        if (dedicatedLocalBytes <= 0L) {
+            detectedDedicatedVramBytes = 0L;
+            detectedSharedSystemBytes = Math.max(0L, sharedSystemBytes);
+            targetAggressiveVramBudgetBytes = (long) (2.0 * 1024 * 1024 * 1024);
+            vramPressureThresholdBytes = DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES;
+            offHeapPressureThresholdBytes = DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES;
+            return;
+        }
+        detectedDedicatedVramBytes = dedicatedLocalBytes;
+        detectedSharedSystemBytes = Math.max(0L, sharedSystemBytes);
+
+        // Reserve safe OS/DWM/driver headroom while targeting aggressive 85% active / 90% emergency brake
+        long safetyReserve = dedicatedLocalBytes >= (16L * 1024L * 1024L * 1024L)
+                ? (1024L * 1024L * 1024L)
+                : (dedicatedLocalBytes >= (8L * 1024L * 1024L * 1024L) ? (768L * 1024L * 1024L) : (512L * 1024L * 1024L));
+        long maxSafe = Math.max(DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES, dedicatedLocalBytes - safetyReserve);
+        long aggressive85 = (long) (dedicatedLocalBytes * 0.85);
+        long emergency90 = (long) (dedicatedLocalBytes * 0.90);
+
+        targetAggressiveVramBudgetBytes = Math.max(2L * 1024L * 1024L * 1024L, Math.min(aggressive85, maxSafe));
+        vramPressureThresholdBytes = Math.max(DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES, Math.min(emergency90, maxSafe));
+
+        if (sharedSystemBytes > 0L) {
+            long dynamicOffHeap = (long) (sharedSystemBytes * 0.55);
+            offHeapPressureThresholdBytes = Math.max(DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES,
+                    Math.min(16L * 1024L * 1024L * 1024L, dynamicOffHeap));
+        } else {
+            offHeapPressureThresholdBytes = DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES;
+        }
+
+        LOGGER.info("[VulkanVramCleaner] Dynamic Aggressive VRAM Profile armed | Detected={} MB | Target85={} MB | EmergencyBrake={} MB | VMA/Slab={} MB | DMA Ring={} MB | Skia Ganesh Cache={} MB",
+                dedicatedLocalBytes / (1024L * 1024L),
+                targetAggressiveVramBudgetBytes / (1024L * 1024L),
+                vramPressureThresholdBytes / (1024L * 1024L),
+                computeDynamicSlabBytes() / (1024L * 1024L),
+                computeDynamicDmaRingBytes() / (1024L * 1024L),
+                computeDynamicSkiaGaneshCacheBytes() / (1024L * 1024L));
+    }
+
+    public static long getDetectedDedicatedVramBytes() {
+        return detectedDedicatedVramBytes;
+    }
+
+    public static long getTargetAggressiveVramBudgetBytes() {
+        return targetAggressiveVramBudgetBytes;
+    }
+
+    public static long getVramPressureThresholdBytes() {
+        return vramPressureThresholdBytes;
+    }
+
+    public static long getOffHeapPressureThresholdBytes() {
+        return offHeapPressureThresholdBytes;
+    }
+
+    /**
+     * Returns true while allocated VRAM is safely below the aggressive 85% budget so pools keep
+     * slabs/textures warm and resident instead of eagerly calling {@code vkFreeMemory}.
+     */
+    public static boolean shouldRetainWarmVramPool() {
+        return TOTAL_ALLOCATED_VRAM.get() < targetAggressiveVramBudgetBytes;
+    }
+
+    public static long computeDynamicVmaBlockBytes() {
+        long vram = detectedDedicatedVramBytes;
+        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
+        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
+        return 64L * 1024L * 1024L;
+    }
+
+    public static long computeDynamicSlabBytes() {
+        return computeDynamicVmaBlockBytes();
+    }
+
+    public static long computeDynamicDmaRingBytes() {
+        long vram = detectedDedicatedVramBytes;
+        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
+        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
+        return 64L * 1024L * 1024L;
+    }
+
+    public static long computeDynamicDrawBridgeVertexBytes() {
+        long vram = detectedDedicatedVramBytes;
+        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
+        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
+        return 64L * 1024L * 1024L;
+    }
+
+    public static long computeDynamicDrawBridgeIndexBytes() {
+        long vram = detectedDedicatedVramBytes;
+        if (vram >= 10L * 1024L * 1024L * 1024L) return 64L * 1024L * 1024L;
+        if (vram >= 6L * 1024L * 1024L * 1024L) return 32L * 1024L * 1024L;
+        return 16L * 1024L * 1024L;
+    }
+
+    public static long computeDynamicSkiaGaneshCacheBytes() {
+        long vram = detectedDedicatedVramBytes;
+        if (vram <= 0L) return 256L * 1024L * 1024L;
+        long target = (long) (vram * 0.12); // 12% of VRAM (~1.44 GB on 12 GB GPU vs 96 MB Skia default)
+        return Math.max(256L * 1024L * 1024L, Math.min(2048L * 1024L * 1024L, target));
     }
 
     private static void triggerEmergencyGc(String reason, long currentBytes, long threshold) {

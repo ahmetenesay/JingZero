@@ -184,7 +184,6 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MethodHandle skCanvasSave;
     private MethodHandle skCanvasRestore;
     private MethodHandle skCanvasClipRect;
-    private MethodHandle skCanvasSaveLayer;
     private MethodHandle skCanvasDrawRect;
     private MethodHandle skCanvasDrawRoundRect;
     private MethodHandle skCanvasDrawLine;
@@ -196,8 +195,8 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private MethodHandle skPaintSetStroke;
     private MethodHandle skPaintSetStrokeWidth;
     private MethodHandle skPaintSetStrokeCap;
-    private MethodHandle skPaintSetImageFilter;
-    private MethodHandle skImageFiltersBlur;
+    private MethodHandle skPaintSetMaskFilter;
+    private MethodHandle skMaskFilterMakeBlur;
     private MethodHandle skFontSetTypeface;
     private MethodHandle skFontSetSize;
     private MethodHandle skFontSetScaleX;
@@ -431,8 +430,6 @@ public class DisplayWindow implements ImmediateWindowProvider {
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
         skCanvasClipRect = linker.downcallHandle(sym(skia, "SkCanvas_clipRect_3"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
-        skCanvasSaveLayer = linker.downcallHandle(sym(skia, "SkCanvas_saveLayer"),
-                FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skCanvasDrawRect = linker.downcallHandle(sym(skia, "SkCanvas_drawRect"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skCanvasDrawRoundRect = linker.downcallHandle(sym(skia, "SkCanvas_drawRoundRect"),
@@ -451,10 +448,10 @@ public class DisplayWindow implements ImmediateWindowProvider {
         skPaintSetStroke = linker.downcallHandle(sym(skia, "SkPaint_setStroke"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_BOOLEAN));
         skPaintSetStrokeWidth = linker.downcallHandle(sym(skia, "SkPaint_setStrokeWidth"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT));
         skPaintSetStrokeCap = linker.downcallHandle(sym(skia, "SkPaint_setStrokeCap"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-        skPaintSetImageFilter = linker.downcallHandle(sym(skia, "SkPaint_setImageFilter"),
+        skPaintSetMaskFilter = linker.downcallHandle(sym(skia, "SkPaint_setMaskFilter"),
                 FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-        skImageFiltersBlur = linker.downcallHandle(sym(skia, "SkImageFilters_Blur"),
-                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+        skMaskFilterMakeBlur = linker.downcallHandle(sym(skia, "SkMaskFilter_MakeBlur"),
+                FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_BOOLEAN));
 
         skFontSetTypeface = linker.downcallHandle(sym(skia, "SkFont_setTypeface"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
         skFontSetSize = linker.downcallHandle(sym(skia, "SkFont_setSize"), FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT));
@@ -595,14 +592,14 @@ public class DisplayWindow implements ImmediateWindowProvider {
     private void updateEdgeBlurFilter(float sigma) throws Throwable {
         if (Math.abs(sigma - cachedBlurSigma) < 0.05f || blurLayerPaint == null) return;
         if (cachedBlurFilter != null && !cachedBlurFilter.equals(MemorySegment.NULL)) {
-            skPaintSetImageFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
+            skPaintSetMaskFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
             skRefCntBaseUnref.invokeExact(cachedBlurFilter);
             cachedBlurFilter = MemorySegment.NULL;
         }
-        // tileMode 0 = kClamp
-        MemorySegment filter = (MemorySegment) skImageFiltersBlur.invokeExact(sigma, sigma, 0, MemorySegment.NULL, MemorySegment.NULL);
+        // style 0 = kNormal_SkBlurStyle
+        MemorySegment filter = (MemorySegment) skMaskFilterMakeBlur.invokeExact(0, sigma, true);
         if (filter != null && !filter.equals(MemorySegment.NULL)) {
-            skPaintSetImageFilter.invokeExact(blurLayerPaint, filter);
+            skPaintSetMaskFilter.invokeExact(blurLayerPaint, filter);
             cachedBlurFilter = filter;
             cachedBlurSigma = sigma;
         }
@@ -1175,10 +1172,10 @@ public class DisplayWindow implements ImmediateWindowProvider {
         int saveFull = (int) skCanvasSave.invokeExact(skCanvas);
         setRect(innerL, innerTop + edgeH, innerR, innerBot - edgeH);
         skCanvasClipRect.invokeExact(skCanvas, scratchRect, true);
-        drawLogRowsWindow(snapTags, snapMsgs, n, cols, innerL, innerTop, innerBot, colW, rowH, smoothLogScrollPx, s);
+        drawLogRowsWindow(snapTags, snapMsgs, n, cols, innerL, innerTop, innerBot, colW, rowH, smoothLogScrollPx, false, s);
         skCanvasRestore.invokeExact(skCanvas);
 
-        // Pass B: True Gaussian Blur + Transparency Feather on TOP and BOTTOM edges
+        // Pass B: Gaussian-blurred (SkMaskFilter_MakeBlur) + translucent feather on TOP and BOTTOM edges
         if (edgeH > 4f) {
             drawBlurredEdgeZone(snapTags, snapMsgs, n, cols, innerL, innerTop, innerR, innerTop + edgeH,
                     innerTop, innerBot, colW, rowH, smoothLogScrollPx, true, s);
@@ -1202,11 +1199,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
             int saveClip = (int) skCanvasSave.invokeExact(skCanvas);
             setRect(zL, zTop, zR, zBot);
             skCanvasClipRect.invokeExact(skCanvas, scratchRect, true);
-
-            // Overlay dark backing slightly then Gaussian-blur the scrolled rows inside this edge band
-            int saveLayer = (int) skCanvasSaveLayer.invokeExact(skCanvas, scratchRect, blurLayerPaint);
-            drawLogRowsWindow(tags, msgs, n, cols, zL, viewTop, viewBot, colW, rowH, scrollY, s);
-            skCanvasRestore.invokeExact(skCanvas);
+            drawLogRowsWindow(tags, msgs, n, cols, zL, viewTop, viewBot, colW, rowH, scrollY, true, s);
             skCanvasRestore.invokeExact(skCanvas);
         }
 
@@ -1226,7 +1219,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
 
     private void drawLogRowsWindow(String[] tags, String[] msgs, int n, int cols,
                                    float innerL, float innerTop, float innerBot,
-                                   float colW, float rowH, float scrollY, float s) throws Throwable {
+                                   float colW, float rowH, float scrollY, boolean blurred, float s) throws Throwable {
         if (n == 0) {
             drawText("Waiting for Forge / ModLauncher boot stream...", fontMicro, innerL + 4f * s, innerTop + 12f * s, COPPER_TEXT);
             return;
@@ -1236,6 +1229,7 @@ public class DisplayWindow implements ImmediateWindowProvider {
         int lastVisRow = Math.min(totalRows - 1, (int) Math.ceil((scrollY + (innerBot - innerTop)) / rowH) + 1);
         float tagPad = 4f * s;
         float textPadRight = 6f * s;
+        MemorySegment paint = blurred && blurLayerPaint != null ? blurLayerPaint : scratchTextPaint;
 
         for (int r = firstVisRow; r <= lastVisRow; r++) {
             float baselineY = innerTop + (r * rowH - scrollY) + 11.2f * s;
@@ -1252,10 +1246,25 @@ public class DisplayWindow implements ImmediateWindowProvider {
 
                 String tagStr = "[" + tags[idx] + "] ";
                 float tagW = measureText(tagStr, fontMicro);
-                drawText(tagStr, fontMicro, cellL, baselineY, COPPER_PEAK);
-                drawText(msgs[idx], fontMicro, cellL + tagW, baselineY, TEXT_CREAM);
+                drawTextWithPaint(tagStr, fontMicro, cellL, baselineY, blurred ? 0xAAE3826C : COPPER_PEAK, paint);
+                drawTextWithPaint(msgs[idx], fontMicro, cellL + tagW, baselineY, blurred ? 0xAAFFF3EA : TEXT_CREAM, paint);
 
                 skCanvasRestore.invokeExact(skCanvas);
+            }
+        }
+    }
+
+    private void drawTextWithPaint(String text, MemorySegment font, float x, float y, int argb, MemorySegment paint) throws Throwable {
+        if (text == null || text.isEmpty()) return;
+        try (Arena tmp = Arena.ofConfined()) {
+            MemorySegment utf8 = tmp.allocateFrom(text, StandardCharsets.UTF_8);
+            MemorySegment blob = (MemorySegment) skTextBlobMakeFromString.invokeExact(utf8, font, 0);
+            if (blob != null && !blob.equals(MemorySegment.NULL)) {
+                setPaintColor(paint, argb, 0f);
+                skCanvasDrawTextBlob.invokeExact(skCanvas, blob, x, y, paint);
+                if (skTextBlobUnref != null) {
+                    skTextBlobUnref.invokeExact(blob);
+                }
             }
         }
     }
@@ -1646,8 +1655,8 @@ public class DisplayWindow implements ImmediateWindowProvider {
         } catch (Throwable ignored) {
         }
         try {
-            if (blurLayerPaint != null && skPaintSetImageFilter != null) {
-                skPaintSetImageFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
+            if (blurLayerPaint != null && skPaintSetMaskFilter != null) {
+                skPaintSetMaskFilter.invokeExact(blurLayerPaint, MemorySegment.NULL);
             }
             if (cachedBlurFilter != null && !cachedBlurFilter.equals(MemorySegment.NULL)) {
                 skRefCntBaseUnref.invokeExact(cachedBlurFilter);

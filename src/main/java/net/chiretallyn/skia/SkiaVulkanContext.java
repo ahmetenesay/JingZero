@@ -91,8 +91,13 @@ public final class SkiaVulkanContext {
             grDirectContext = ctx;
             contextArena = arena;
             getProcStub = stub;
-            LOGGER.info("[SkiaVulkanContext] Skia Ganesh Vulkan GrDirectContext active (shared VkDevice=0x{}, queueFamily={}).",
-                    Long.toHexString(vkDevice.address()), graphicsQueueFamilyIndex);
+            long skiaCacheBytes = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.computeDynamicSkiaGaneshCacheBytes();
+            try {
+                Skia.GrDirectContext_setResourceCacheLimit(grDirectContext, skiaCacheBytes);
+            } catch (Throwable ignored) {
+            }
+            LOGGER.info("[SkiaVulkanContext] Skia Ganesh Vulkan GrDirectContext active (shared VkDevice=0x{}, queueFamily={}, resourceCacheLimit={} MB).",
+                    Long.toHexString(vkDevice.address()), graphicsQueueFamilyIndex, skiaCacheBytes / (1024L * 1024L));
             return true;
         } catch (Throwable t) {
             if (arena != null) {

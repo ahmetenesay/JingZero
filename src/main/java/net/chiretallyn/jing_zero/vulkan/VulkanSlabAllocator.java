@@ -203,7 +203,8 @@ public final class VulkanSlabAllocator {
             }
 
             if (chosenSlab == null) {
-                long slabSize = Math.max(DEFAULT_SLAB_BYTES, (reqSize + alignment) & ~(alignment - 1L));
+                long dynamicSlabBytes = VulkanVramCleaner.computeDynamicSlabBytes();
+                long slabSize = Math.max(dynamicSlabBytes, (reqSize + alignment) & ~(alignment - 1L));
                 chosenSlab = allocateNewSlab(device, key, slabSize, arena, vkAlloc);
                 if (chosenSlab == null && slabSize > reqSize) {
                     // Driver tight on contiguous VRAM: fallback to exact-sized slab before failing
@@ -276,8 +277,10 @@ public final class VulkanSlabAllocator {
     private synchronized void releaseRegion(MemorySlab slab, long offset, long size) {
         if (slab == null || slab.destroyed) return;
         slab.freeRegion(offset, size);
-        // Immediately release oversized bespoke slabs when empty; keep 64 MB pools warm until shutdown or excess
-        if (slab.isCompletelyFree() && slab.totalSize > DEFAULT_SLAB_BYTES) {
+        // Keep slabs warm & resident in VRAM while safely inside aggressive 85% budget;
+        // only release completely empty oversized slabs immediately once approaching the budget ceiling.
+        if (slab.isCompletelyFree() && !VulkanVramCleaner.shouldRetainWarmVramPool()
+                && slab.totalSize > VulkanVramCleaner.computeDynamicSlabBytes()) {
             freeSlabNative(slab);
             List<MemorySlab> list = pools.get(slab.key);
             if (list != null) list.remove(slab);
