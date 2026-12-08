@@ -390,6 +390,7 @@ public final class ShaderSystem {
     private volatile float appliedRtRenderScale = 1.0f;
     private volatile boolean cfgXessEnabled = false;
     private volatile int cfgXessMode = 0;
+    private volatile boolean lastXessRan = false;
     private int width = 1;
     private int height = 1;
     private int frameCounter = 0;
@@ -902,7 +903,7 @@ public final class ShaderSystem {
         long compAddr = compositeView.address();
         long depthAddr = imgHwrtDepth.imageView().address();
         if (lastBoundRtCompositeViewAddr != compAddr || lastBoundRtDepthViewAddr != depthAddr) {
-            MemorySegment finalCompositeView = xessRan
+            MemorySegment finalCompositeView = (this.lastXessRan && imgXessOutput != null)
                     ? imgXessOutput.imageView()
                     : compositeView;
             VulkanTextureManager.getInstance().bindRtCompositeView(finalCompositeView, screenClampSampler, imgHwrtDepth.imageView());
@@ -1899,6 +1900,7 @@ public final class ShaderSystem {
                 }
             }
 
+            this.lastXessRan = xessRan;
             // Update imgPrevNormalDepth from current imgNormalDepth via batched 2-image barriers
             MemorySegment ndBars = batchSched.borrowImageBarrierArray(2);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(ndBars, 0, imgNormalDepth.image().address(), 1, 6, shaderRwAccess, transferRAccess, 1, 0, 1, 0, 1);
@@ -1945,7 +1947,7 @@ public final class ShaderSystem {
         long compAddr = compositeView.address();
         long depthAddr = imgHwrtDepth.imageView().address();
         if (lastBoundRtCompositeViewAddr != compAddr || lastBoundRtDepthViewAddr != depthAddr) {
-            MemorySegment finalCompositeView = xessRan
+            MemorySegment finalCompositeView = (this.lastXessRan && imgXessOutput != null)
                     ? imgXessOutput.imageView()
                     : compositeView;
             VulkanTextureManager.getInstance().bindRtCompositeView(finalCompositeView, screenClampSampler, imgHwrtDepth.imageView());
