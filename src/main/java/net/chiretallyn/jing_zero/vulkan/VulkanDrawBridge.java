@@ -678,15 +678,20 @@ public final class VulkanDrawBridge {
                 float u3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 28L);
                 float v3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 32L);
 
+                float minU = Math.min(Math.min(u0, u1), Math.min(u2, u3));
+                float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
+                float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
+                float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
+                if ((maxU - minU) > 0.45f || (maxV - minV) > 0.45f) {
+                    // Skip full-sheet / oversized vanilla block atlas quads (e.g. stale blitToScreen / PostPass sampler)
+                    continue;
+                }
+
                 float uMid = 0.25f * (u0 + u1 + u2 + u3);
                 float vMid = 0.25f * (v0 + v1 + v2 + v3);
 
                 int quadTexId = effectiveTexId;
                 var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
-                if (ktx2Entry == null && Math.abs(u2 - u0) > 0.9f && Math.abs(v2 - v0) > 0.9f) {
-                    // Skip full-sheet 16x vanilla block atlas fallback quads
-                    continue;
-                }
                 if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
                     // Compute actual quad geometric normal so 3D GUI items & particles resolve exact top/bottom/side faces
                     float px0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase);
@@ -746,6 +751,10 @@ public final class VulkanDrawBridge {
                 recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
             }
         } else {
+            if (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId && uvOffset >= 0
+                    && isFullSheetBlockAtlasSpan(currentVertexOffset, safeVertCount)) {
+                return;
+            }
             recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
         }
 
@@ -808,11 +817,34 @@ public final class VulkanDrawBridge {
         if (effectiveTexId <= 0) {
             effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
         }
+        int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
+        if (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
+                && isFullSheetBlockAtlasSpan(currentVertexOffset, vertexCount)) {
+            return;
+        }
 
         recordBatchInternal(batchFirstIndex, indexCount, mvp, effectiveTexId);
 
         currentVertexOffset += vertexCount;
         currentIndexOffset += indexCount;
+    }
+
+    private boolean isFullSheetBlockAtlasSpan(long baseVertexOffset, int vertexCount) {
+        if (vertexCount < 3 || vertexCount > 64) {
+            return false;
+        }
+        float minU = Float.POSITIVE_INFINITY, maxU = Float.NEGATIVE_INFINITY;
+        float minV = Float.POSITIVE_INFINITY, maxV = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < vertexCount; i++) {
+            long vBase = (baseVertexOffset + (long) i) * 36L;
+            float u = mappedVertices.get(ValueLayout.JAVA_FLOAT, vBase + 28L);
+            float v = mappedVertices.get(ValueLayout.JAVA_FLOAT, vBase + 32L);
+            if (u < minU) minU = u;
+            if (u > maxU) maxU = u;
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+        }
+        return (maxU - minU) > 0.45f || (maxV - minV) > 0.45f;
     }
 
     public synchronized int submitTerrainMeshlets(
@@ -1089,8 +1121,9 @@ public final class VulkanDrawBridge {
                 }
 
                 // Composite any offscreen RenderTarget / PostChain blits targeted to main backbuffer
+                int skipBlockAtlasId = texMgr.getBlockAtlasTextureId();
                 for (var blit : offscreenBlits) {
-                    if (blit.toMainScreen() && texMgr.hasTexture(blit.srcTexId())) {
+                    if (blit.toMainScreen() && blit.srcTexId() != skipBlockAtlasId && texMgr.hasTexture(blit.srcTexId())) {
                         emitFullscreenQuad(
                                 cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
                                 blit.srcTexId(), VulkanGraphicsPipeline.BLEND_ALPHA, 0);

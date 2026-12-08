@@ -1542,7 +1542,7 @@ public class JZVideoSettingsScreen extends Screen {
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Yeniden İşleme Tipi",
-                                    List.of("DLSS (Beklemede)", "XeSS (Beklemede)", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
+                                    List.of("DLSS (Beklemede)", "XeSS (Deneysel)", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
                                     cfg.upscalingType,
                                     idx -> { cfg.upscalingType = idx; cfg.applyToEngine(); },
                                     "Süper çözünürlük ölçekleme algoritmasını seçer.",
@@ -1551,7 +1551,7 @@ public class JZVideoSettingsScreen extends Screen {
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Yeniden İşleme Modu",
-                                    List.of("Kalite", "Dengeli", "Otomatik", "Performans", "Ultra Performans"),
+                                    List.of("Kalite", "Dengeli", "Otomatik", "Performans", "Ultra Performans", "Ultra Kalite", "XeAA (Native)"),
                                     cfg.upscalingMode,
                                     idx -> { cfg.upscalingMode = idx; cfg.applyToEngine(); },
                                     "Ölçekleme kalitesi ile FPS arasındaki hedef dengeyi ayarlar.",

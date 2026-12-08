@@ -954,6 +954,8 @@ public class DisplayWindow implements ImmediateWindowProvider {
                 System.out.println("[JingZero-EarlyDisplay] Dedicated Win32 Skia HWND open: 0x" + Long.toHexString(windowHandle)
                         + " (" + fbWidth + "x" + fbHeight + ")");
             }
+            final long framePeriodNs = 16_666_667L; // Exact 60 FPS target (10ms telemetry runs independently)
+            long nextFrameDeadline = System.nanoTime() + framePeriodNs;
             while (running.get()) {
                 try {
                     if (OS_KIND == OS_WINDOWS && glfwPollEvents != null) {
@@ -968,7 +970,14 @@ public class DisplayWindow implements ImmediateWindowProvider {
                         t.printStackTrace(System.err);
                     }
                 }
-                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(16L)); // ~60 FPS Skia UI
+                long nowNs = System.nanoTime();
+                long remainingNs = nextFrameDeadline - nowNs;
+                if (remainingNs > 0L) {
+                    LockSupport.parkNanos(remainingNs);
+                    nextFrameDeadline += framePeriodNs;
+                } else {
+                    nextFrameDeadline = nowNs + framePeriodNs;
+                }
             }
         } catch (Throwable t) {
             System.err.println("[JingZero-EarlyDisplay] Early render thread aborted: " + t);

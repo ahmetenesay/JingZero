@@ -485,7 +485,15 @@ public final class JZVideoConfig {
 
         float rtRenderScale = switch (upscalingType) {
             case 5 -> 1.0f; // Upscaling Off: always full native 1.0x resolution
-            default -> switch (upscalingMode) { // DLSS / XeSS / NIS / FSR / Yerel Algoritma
+            case 1 -> switch (upscalingMode) { // Intel XeSS (Deneysel)
+                case 0, 2 -> 0.67f; // Kalite / Otomatik (1.5x)
+                case 1 -> 0.59f; // Dengeli (1.7x)
+                case 3 -> 0.50f; // Performans (2.0x)
+                case 4 -> 0.43f; // Ultra Performans (2.3x)
+                case 5 -> 0.77f; // Ultra Kalite (1.3x)
+                default -> 1.0f; // XeAA (Native 1.0x)
+            };
+            default -> switch (upscalingMode) { // DLSS / NIS / FSR / Yerel Algoritma
                 case 0 -> 1.0f;  // Kalite: native crispness until temporal ML upscaler is active
                 case 1 -> 0.85f; // Dengeli
                 case 2 -> 0.85f; // Otomatik
@@ -504,6 +512,7 @@ public final class JZVideoConfig {
         int effectivePomQuality = ultraPerf ? 0 : (perfProfile ? Math.min(pomQuality, 1) : pomQuality);
 
         ShaderSystem ss = ShaderSystem.getInstance();
+        ss.setXessConfig(upscalingType == 1, upscalingMode);
         ss.applyRenderScale(rtRenderScale);
         ss.applyVideoConfig(
                 effectiveBounces,

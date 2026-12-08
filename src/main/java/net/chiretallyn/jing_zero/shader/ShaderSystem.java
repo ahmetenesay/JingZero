@@ -388,6 +388,8 @@ public final class ShaderSystem {
     private int displayHeight = 480;
     private volatile float cfgRtRenderScale = 1.0f;
     private volatile float appliedRtRenderScale = 1.0f;
+    private volatile boolean cfgXessEnabled = false;
+    private volatile int cfgXessMode = 0;
     private int width = 1;
     private int height = 1;
     private int frameCounter = 0;
@@ -416,6 +418,7 @@ public final class ShaderSystem {
     private VulkanVramCleaner.VulkanImageCarrier imgMotionVector;
     private VulkanVramCleaner.VulkanImageCarrier imgAlbedoRoughness;
     private VulkanVramCleaner.VulkanImageCarrier imgDenoised;
+    private VulkanVramCleaner.VulkanImageCarrier imgXessOutput;
     private MemorySegment imgDenoisedSampledView = MemorySegment.NULL;
     private int denoisedMipLevels = 1;
     private VulkanVramCleaner.VulkanImageCarrier imgHistory;
@@ -842,6 +845,9 @@ public final class ShaderSystem {
         imgDenoised        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1, denoisedMipLevels);
         imgHistory         = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgHwrtDepth = ctx.createImageCarrier(width, height, 100 /* R32_SFLOAT */, storageSampled, 1);
+        imgXessOutput = (displayWidth > 0 && displayHeight > 0)
+                ? ctx.createImageCarrier(displayWidth, displayHeight, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1)
+                : null;
         imgRestirReservoirA = ctx.createImageCarrier(width, height, 107 /* R32G32B32A32_UINT */, storageSampled, 1);
         imgRestirReservoirB = ctx.createImageCarrier(width, height, 107 /* R32G32B32A32_UINT */, storageSampled, 1);
         if (imgFluidSimA == null) {
@@ -896,7 +902,10 @@ public final class ShaderSystem {
         long compAddr = compositeView.address();
         long depthAddr = imgHwrtDepth.imageView().address();
         if (lastBoundRtCompositeViewAddr != compAddr || lastBoundRtDepthViewAddr != depthAddr) {
-            VulkanTextureManager.getInstance().bindRtCompositeView(compositeView, screenClampSampler, imgHwrtDepth.imageView());
+            MemorySegment finalCompositeView = xessRan
+                    ? imgXessOutput.imageView()
+                    : compositeView;
+            VulkanTextureManager.getInstance().bindRtCompositeView(finalCompositeView, screenClampSampler, imgHwrtDepth.imageView());
             lastBoundRtCompositeViewAddr = compAddr;
             lastBoundRtDepthViewAddr = depthAddr;
         }
@@ -945,6 +954,11 @@ public final class ShaderSystem {
         this.cfgRtRenderScale = Math.max(0.35f, Math.min(1.0f, renderScale));
     }
 
+    public void setXessConfig(boolean enabled, int mode) {
+        this.cfgXessEnabled = enabled;
+        this.cfgXessMode = mode;
+    }
+
     public int getCfgRgssMode() {
         return cfgRgssMode;
     }
@@ -973,6 +987,11 @@ public final class ShaderSystem {
         this.width = w;
         this.height = h;
         Vulkan.vkDeviceWaitIdle(device);
+        if (imgXessOutput != null) {
+            imgXessOutput.close();
+            imgXessOutput = null;
+        }
+        net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().destroy();
         if (!imgDenoisedSampledView.equals(MemorySegment.NULL)
                 && (imgDenoised == null || !imgDenoisedSampledView.equals(imgDenoised.imageView()))) {
             Vulkan.vkDestroyImageView(device, imgDenoisedSampledView, TbbVulkanCallbacks.callbacksSegment());
@@ -1858,6 +1877,28 @@ public final class ShaderSystem {
                         0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
             }
 
+            boolean xessRan = false;
+            if (cfgXessEnabled && imgXessOutput != null) {
+                VulkanContext vctx = VulkanContext.getInstance();
+                var xess = net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance();
+                if (xess.ensureInitialized(vctx.getVkInstance(), vctx.getPhysicalDeviceInfo().device(), device,
+                        displayWidth, displayHeight, cfgXessMode)) {
+                    transitionImage(cmd, imgXessOutput.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess,
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                    xessRan = xess.execute(
+                            cmd,
+                            imgDenoised.image(), imgDenoised.imageView(), width, height, 97,
+                            imgMotionVector.image(), imgMotionVector.imageView(), 83,
+                            imgHwrtDepth.image(), imgHwrtDepth.imageView(), 100,
+                            imgXessOutput.image(), imgXessOutput.imageView(), displayWidth, displayHeight, 97,
+                            0.0f, 0.0f, frameCounter <= 1);
+                    if (xessRan) {
+                        transitionImage(cmd, imgXessOutput.image(), 1, 5 /* SHADER_READ_ONLY */, shaderRwAccess, shaderRAccess,
+                                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
+                    }
+                }
+            }
+
             // Update imgPrevNormalDepth from current imgNormalDepth via batched 2-image barriers
             MemorySegment ndBars = batchSched.borrowImageBarrierArray(2);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(ndBars, 0, imgNormalDepth.image().address(), 1, 6, shaderRwAccess, transferRAccess, 1, 0, 1, 0, 1);
@@ -1904,7 +1945,10 @@ public final class ShaderSystem {
         long compAddr = compositeView.address();
         long depthAddr = imgHwrtDepth.imageView().address();
         if (lastBoundRtCompositeViewAddr != compAddr || lastBoundRtDepthViewAddr != depthAddr) {
-            VulkanTextureManager.getInstance().bindRtCompositeView(compositeView, screenClampSampler, imgHwrtDepth.imageView());
+            MemorySegment finalCompositeView = xessRan
+                    ? imgXessOutput.imageView()
+                    : compositeView;
+            VulkanTextureManager.getInstance().bindRtCompositeView(finalCompositeView, screenClampSampler, imgHwrtDepth.imageView());
             lastBoundRtCompositeViewAddr = compAddr;
             lastBoundRtDepthViewAddr = depthAddr;
         }
@@ -2691,6 +2735,11 @@ public final class ShaderSystem {
     public synchronized void destroy(MemorySegment device) {
         if (!initialized) return;
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        if (imgXessOutput != null) {
+            imgXessOutput.close();
+            imgXessOutput = null;
+        }
+        net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().destroy();
         if (!imgDenoisedSampledView.equals(MemorySegment.NULL)
                 && (imgDenoised == null || !imgDenoisedSampledView.equals(imgDenoised.imageView()))) {
             Vulkan.vkDestroyImageView(device, imgDenoisedSampledView, vkAlloc);
