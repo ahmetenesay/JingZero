@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.List;
 
-@Mixin(AccessibilityOptionsScreen.class)
+@Mixin(value = AccessibilityOptionsScreen.class, remap = false)
 public abstract class AccessibilityOptionsScreenMixin extends Screen {
 
     protected AccessibilityOptionsScreenMixin(Component title) {
