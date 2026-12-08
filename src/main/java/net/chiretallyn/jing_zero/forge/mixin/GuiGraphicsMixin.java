@@ -98,6 +98,24 @@ public abstract class GuiGraphicsMixin {
     @Overwrite(aliases = {"m_280444_", "innerBlit"})
     public void innerBlit(ResourceLocation atlasLocation, int x1, int x2, int y1, int y2, int blitOffset,
                           float minU, float maxU, float minV, float maxV) {
+        if (atlasLocation != null
+                && "minecraft".equals(atlasLocation.getNamespace())
+                && "textures/gui/widgets.png".equals(atlasLocation.getPath())
+                && maxU <= 0.79f && minV >= 0.17f && maxV <= 0.43f) {
+            int theme = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().genericButtonTheme;
+            if (theme == 0 || theme == 1) {
+                boolean hovered = minV >= 0.33f;
+                float bandV0 = hovered ? (86.0f / 256.0f) : (minV >= 0.25f ? (66.0f / 256.0f) : (46.0f / 256.0f));
+                float bandH = 20.0f / 256.0f;
+                atlasLocation = new ResourceLocation("jing_zero",
+                        theme == 1 ? "textures/button/spruce_copper_button.png" : "textures/button/acacia_diamond_button.png");
+                minU = Math.max(0.0f, Math.min(1.0f, minU * (256.0f / 200.0f)));
+                maxU = Math.max(0.0f, Math.min(1.0f, maxU * (256.0f / 200.0f)));
+                minV = Math.max(0.0f, Math.min(1.0f, (minV - bandV0) / bandH));
+                maxV = Math.max(0.0f, Math.min(1.0f, (maxV - bandV0) / bandH));
+            }
+        }
+
         SkiaImagePipeline skiaImg = SkiaImagePipeline.getInstance();
         if (skiaImg.isSkiaManagedGuiTexture(atlasLocation)) {
             GuiGraphics self = (GuiGraphics) (Object) this;
