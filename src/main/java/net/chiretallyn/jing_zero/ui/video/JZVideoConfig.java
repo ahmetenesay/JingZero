@@ -148,6 +148,7 @@ public final class JZVideoConfig {
     public float blockOutlineRgbSpeed = 1.0f; // 0.1 .. 5.0 Hz
     public String blockOutlineHex = "#00E5FF"; // #RRGGBB
     public float blockOutlineAlpha = 0.78f;   // 0.10 .. 1.00
+    public int genericButtonTheme = 0;        // 0=Acacia Diamond, 1=Spruce Copper, 2=Vanilla
 
     private JZVideoConfig() {
         load();
@@ -442,6 +443,7 @@ public final class JZVideoConfig {
         p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
         p.setProperty("blockOutlineHex", normalizeHexColor(blockOutlineHex, "#00E5FF"));
         p.setProperty("blockOutlineAlpha", Float.toString(blockOutlineAlpha));
+        p.setProperty("genericButtonTheme", Integer.toString(genericButtonTheme));
 
         try {
             if (CONFIG_PATH.getParent() != null) {

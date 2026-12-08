@@ -71,6 +71,7 @@
         "WindowMixin",
         "FaviconTextureMixin",
         "GuiGraphicsMixin",
+      "AccessibilityOptionsScreenMixin",
         "GuiMixin",
         "ScreenMixin",
         "LoadingOverlayMixin",
