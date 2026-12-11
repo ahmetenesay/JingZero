@@ -36,7 +36,6 @@ reserved.
 ## 3. Trademarks, Identity & Branding
 
 The names and marks:
-
 * **JingZero**
 * **Chiretallyn**
 
@@ -53,14 +52,12 @@ JingZero incorporates, ports, or interfaces with the following third-party open-
 Their respective copyright holders retain all rights to their intellectual property under their applicable licenses:
 
 ### A. Physics & Core Simulation
-
 * **`bepu` — BepuPhysics v2 (Extended Java Port):**
     * JingZero includes an extended, off-heap SIMD and hardware-accelerated Java 25 port of **BepuPhysics v2**,
       originally developed by Ross Nordby / Bepu Entertainment LLC and licensed under the **Apache License 2.0**.
       Original copyright notices and Apache-2.0 terms apply to the underlying upstream BepuPhysics v2 design.
 
 ### B. Graphics, Ray Tracing, Upscaling & UI
-
 * **`vulkan` — Vulkan API & Headers (Khronos Group):**
     * Licensed under the **Apache License 2.0**. *Vulkan* is a registered trademark of the Khronos Group Inc.
 * **`shaderc` — Google shaderc (`libshaderc`):**
@@ -80,7 +77,6 @@ Their respective copyright holders retain all rights to their intellectual prope
     * AI-enhanced upscaling SDK by Intel Corporation, governed by the **Intel XeSS SDK License**.
 
 ### C. Intel oneAPI & High-Performance Compute Kernels
-
 * **`embree` — Intel Embree 4:**
     * High-performance ray tracing kernel library by Intel Corporation, licensed under the **Apache License 2.0**.
 * **`mkl` — Intel oneMKL (oneAPI Math Kernel Library):**
@@ -98,7 +94,6 @@ Their respective copyright holders retain all rights to their intellectual prope
       Intel BSD / oneAPI licenses.
 
 ### D. Profiling, Audio & Compression
-
 * **`nvtx` — NVIDIA Tools Extension (NVTX):**
     * Performance profiling markers and range annotations by NVIDIA Corporation, licensed under the **Apache License
       2.0**.
