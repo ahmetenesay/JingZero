@@ -10,7 +10,7 @@
 
 [![Java 25](https://img.shields.io/badge/Java-25-%23ED8B00.svg?style=for-the-badge&logo=openjdk&logoColor=white)](#)
 [![Project Panama](https://img.shields.io/badge/FFM_API-Native-blue.svg?style=for-the-badge)](#)
-[![License: ARR](https://img.shields.io/badge/License-All_Rights_Reserved-critical.svg?style=for-the-badge)](#)
+[![License: ARR](https://img.shields.io/badge/License-All_rights_not_expressly_granted_are_reserved-critical.svg?style=for-the-badge)](#)
 
 **[ CORE NATIVE MODULES ]**<br>
 [![3D Render](https://img.shields.io/badge/3D_Pipeline-Vulkan_1.4_%7C_Geometry_%26_Compute_Shading-C41E3A.svg?style=for-the-badge&logo=vulkan)](#)
