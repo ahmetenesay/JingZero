@@ -1,129 +1,75 @@
-# JingZero — Architectural Notice & Legal Framework
+# JingZero — Architectural Notice & Third-Party Attributions
 
-**Copyright (c) 2026 Chiretallyn. All Rights Reserved (ARR).**
-
----
-
-## 1. Proprietary Statement & Core Philosophy
-
-**JingZero** (`jz`) is a next-generation, high-performance runtime engine and native hardware acceleration framework
-engineered specifically for high-load graphical, physical, and computational simulation environments.
-
-All original architectural designs, mathematical algorithms, native Java Panama FFM bindings, off-heap execution
-pipelines, and associated software artifacts contained within this repository are the proprietary intellectual property
-of **Chiretallyn**, protected under international copyright treaties, intellectual property conventions, and applicable
-statutory laws.
-
-Except as expressly authorized under the **JingZero Source-Available License (`LICENSE.md`)**, all rights are strictly
-reserved.
+**Copyright (c) 2026 Chiretallyn. Licensed under the JingZero Source-Available License (JZ-SAL v1.1). All rights not
+expressly granted are reserved.**
 
 ---
 
-## 2. Summary of Permitted & Prohibited Scope
+## 1. Proprietary Core (`jz`)
 
-| Action                         |    Status     | Conditions & Notes                                                                                 |
-|:-------------------------------|:-------------:|:---------------------------------------------------------------------------------------------------|
-| **Source Code Inspection**     | **PERMITTED** | For research, security auditing, and educational study.                                            |
-| **Non-Commercial Integration** | **PERMITTED** | Allowed inside or outside Minecraft with full attribution to Chiretallyn & JingZero.               |
-| **Mod Loader Porting**         | **PERMITTED** | Fabric, Quilt, etc. — **must** preserve exact logic flow, original name (`JingZero`), and license. |
-| **Repository Forking & PRs**   | **PERMITTED** | Strictly for testing and submitting compliant Pull Requests per `CONTRIBUTING.md`.                 |
-| **Commercial Exploitation**    | **FORBIDDEN** | No paid servers, commercial games, SaaS, or monetization without written consent.                  |
-| **Modified Redistribution**    | **FORBIDDEN** | Do not modify source code and republish as a standalone fork or renamed project.                   |
-| **Removing Attribution**       | **FORBIDDEN** | Original author notices, branding, and `NOTICE.md` must remain intact.                             |
+All original architectural designs, Java 25 Project Panama (FFM) bindings, rendering pipelines, engine orchestration,
+and software artifacts under `jz` are the original intellectual property of **Chiretallyn**, governed by the **JingZero
+Source-Available License (JZ-SAL v1.1)** (`LICENSE.md`).
 
 ---
 
-## 3. Trademarks, Identity & Branding
+## 2. Third-Party Libraries, Ports & Vendor SDK Attributions
 
-The names and marks:
-* **JingZero**
-* **Chiretallyn**
+JingZero incorporates, ports, or interfaces with the following third-party technologies. All respective owners retain
+full intellectual property rights over their components:
 
-alongside all associated logos, icons, styling, documentation formats, and brand identifiers are proprietary trademarks
-and trade dress of the author. Any permitted integration or mod loader port must clearly display:
+### A. Physics & Math Simulation
 
-> *"Powered by JingZero Engine — Original Architecture by Chiretallyn."*
+* **BepuPhysics v2 (`bepu`)**
+    * **Copyright:** Copyright (c) Ross Nordby / Bepu Entertainment LLC.
+    * **License:** Apache License 2.0.
+    * **Notice:** JingZero includes an extended, off-heap SIMD and hardware-accelerated Java 25 port of BepuPhysics v2,
+      integrating custom native acceleration hooks while preserving upstream physics logic.
 
----
+### B. Intel® oneAPI, Ray Tracing & Upscaling Technologies
 
-## 4. Third-Party Technologies, Libraries & Vendor SDKs
+* **Intel® Embree (`embree`)** — High-Performance Ray Tracing Kernels. Licensed under the Apache License 2.0.
+* **Intel® Open Volume Kernel Library (`vkl`)** — Volume Rendering & Sampling Kernels. Licensed under the Apache License
+  2.0.
+* **Intel® Open Image Denoise (`oidn`)** — AI-Accelerated Ray Tracing Denoising Filters. Licensed under the Apache
+  License 2.0.
+* **Intel® oneAPI Threading Building Blocks (`tbb`)** — Parallel Task Scheduling & Flow Graph Runtime. Licensed under
+  the Apache License 2.0.
+* **Intel® oneAPI Math Kernel Library (`mkl`)** — Vector & Matrix Math Routines. Governed by the Intel Simplified
+  Software License (ISSL).
+* **Intel® XeSS (`xess`)** — Xe Super Sampling Upscaling SDK. Governed by the Intel XeSS SDK License.
+* **Intel® Advisor (`advisor`) & Intel® VTune™ Profiler (`vtune`)** — Performance Analysis & Instrumentation APIs
+  (`ittnotify`). Licensed under the BSD 3-Clause / Apache License 2.0.
 
-JingZero incorporates, ports, or interfaces with the following third-party open-source libraries and industry SDKs.
-Their respective copyright holders retain all rights to their intellectual property under their applicable licenses:
+### C. NVIDIA® Technologies
 
-### A. Physics & Core Simulation
-* **`bepu` — BepuPhysics v2 (Extended Java Port):**
-    * JingZero includes an extended, off-heap SIMD and hardware-accelerated Java 25 port of **BepuPhysics v2**,
-      originally developed by Ross Nordby / Bepu Entertainment LLC and licensed under the **Apache License 2.0**.
-      Original copyright notices and Apache-2.0 terms apply to the underlying upstream BepuPhysics v2 design.
+* **NVIDIA® DLSS (`dlss`)** — Deep Learning Super Sampling SDK. Copyright (c) NVIDIA Corporation. Governed by the NVIDIA
+  RTX SDKs License Agreement.
+* **NVIDIA® Tools Extension (`nvtx`)** — Performance Profiling & Instrumentation Annotations. Copyright (c) NVIDIA
+  Corporation. Licensed under the Apache License 2.0.
 
-### B. Graphics, Ray Tracing, Upscaling & UI
-* **`vulkan` — Vulkan API & Headers (Khronos Group):**
-    * Licensed under the **Apache License 2.0**. *Vulkan* is a registered trademark of the Khronos Group Inc.
-* **`shaderc` — Google shaderc (`libshaderc`):**
-    * Runtime GLSL-to-SPIR-V shader compilation library by Google LLC, licensed under the **Apache License 2.0**.
-* **`ktx` — Khronos KTX Software (`libktx` / KTX2):**
-    * GPU texture container and transcoding library by the Khronos Group Inc., licensed under the **Apache License
-      2.0**.
-* **`glfw` — GLFW:**
-    * Multi-platform window, context, and input library, licensed under the **zlib/libpng License**.
-* **`skia` — Google Skia Graphics Library:**
-    * 2D hardware-accelerated graphics and vector rendering engine by Google LLC, licensed under the **BSD 3-Clause
-      License**.
-* **`dlss` — NVIDIA DLSS SDK:**
-    * Deep Learning Super Sampling technology by NVIDIA Corporation. Governed by the **NVIDIA DLSS SDK License
-      Agreement**. *NVIDIA* and *DLSS* are trademarks of NVIDIA Corporation.
-* **`xess` — Intel XeSS (Xe Super Sampling):**
-    * AI-enhanced upscaling SDK by Intel Corporation, governed by the **Intel XeSS SDK License**.
+### D. Graphics, Shaders, Windowing & UI
 
-### C. Intel oneAPI & High-Performance Compute Kernels
-* **`embree` — Intel Embree 4:**
-    * High-performance ray tracing kernel library by Intel Corporation, licensed under the **Apache License 2.0**.
-* **`mkl` — Intel oneMKL (oneAPI Math Kernel Library):**
-    * Optimized math and linear algebra routines by Intel Corporation, governed by the **Intel Simplified Software
-      License (ISSL)**.
-* **`tbb` — Intel oneTBB (oneAPI Threading Building Blocks):**
-    * Parallel task scheduling and concurrency library by Intel Corporation, licensed under the **Apache License 2.0**.
-* **`oidn` — Intel Open Image Denoise:**
-    * AI-based ray tracing denoising library by Intel Corporation, licensed under the **Apache License 2.0**.
-* **`vkl` — Intel Open VKL (Open Volume Kernel Library):**
-    * Volumetric computation and traversal kernel library by Intel Corporation, licensed under the **Apache License
-      2.0**.
-* **`advisor` & `vtune` — Intel Advisor & Intel VTune Profiler Instrumentation APIs:**
-    * Performance profiling and telemetry annotation headers/APIs by Intel Corporation, governed by their respective
-      Intel BSD / oneAPI licenses.
+* **Vulkan® (`vulkan`)** — Cross-Platform 3D Graphics and Compute API. Vulkan and the Vulkan logo are registered
+  trademarks of the Khronos Group Inc. Headers/bindings licensed under the Apache License 2.0.
+* **Google Shaderc (`shaderc`)** — Runtime GLSL/HLSL to SPIR-V Compiler (`libshaderc`). Copyright (c) The Shaderc
+  Authors / Google LLC. Licensed under the Apache License 2.0.
+* **KTX™ (`ktx`) — Khronos Texture (`libktx`)** — GPU Texture Container & Basis Universal Transcoding. Copyright (c) The
+  Khronos Group Inc. Licensed under the Apache License 2.0.
+* **GLFW (`glfw`)** — Multi-Platform Window, Context & Input Library. Copyright (c) Marcus Geelnard & Camilla Löwy.
+  Licensed under the zlib/libpng License.
+* **Skia (`skia`)** — 2D Graphics & UI Rendering Engine. Copyright (c) Google Inc. Licensed under the BSD 3-Clause
+  License.
 
-### D. Profiling, Audio & Compression
-* **`nvtx` — NVIDIA Tools Extension (NVTX):**
-    * Performance profiling markers and range annotations by NVIDIA Corporation, licensed under the **Apache License
-      2.0**.
-* **`miniaudio` — miniaudio:**
-    * Single-file audio playback, capture, and 3D spatial DSP library by David Reid, dual-licensed under **Public
-      Domain (Unlicense) / MIT-0**.
-* **`brotli` — Google Brotli:**
-    * Lossless data compression library by Google LLC, licensed under the **MIT License**.
-* **`zstd` — Zstandard (`libzstd`):**
-    * Fast real-time compression algorithm by Meta Platforms, Inc., dual-licensed under the **BSD 3-Clause License /
-      GPLv2** (used under BSD 3-Clause).
+### E. Audio & Compression
 
-### E. Ecosystem Disclaimer
+* **miniaudio (`miniaudio`)** — Single-File Audio Playback & Spatial DSP Engine. Copyright (c) David Reid. Licensed
+  under the MIT-0 (Public Domain Equivalent) License.
+* **Brotli (`brotli`)** — Lossless Compression Algorithm. Copyright (c) Google Inc. Licensed under the MIT License.
+* **Zstandard (`zstd`)** — Fast Real-Time Compression Algorithm. Copyright (c) Meta Platforms, Inc. and affiliates.
+  Licensed under the BSD 3-Clause License.
 
-* **Minecraft:** *Minecraft* is a registered trademark of Mojang AB / Microsoft Corporation. JingZero is an independent
-  community project and is not affiliated with, endorsed, or approved by Mojang or Microsoft.
+### F. Ecosystem Disclaimers
 
----
-
-## 5. Warranty Disclaimer & Limitation of Liability
-
-JINGZERO IS PROVIDED ON AN **"AS IS"** AND **"AS AVAILABLE"** BASIS, WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR IMPLIED,
-INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, AND
-NON-INFRINGEMENT.
-
-IN NO EVENT SHALL THE COPYRIGHT HOLDER (**CHIRETALLYN**) OR ANY CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
-INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES ARISING OUT OF THE USE OR INABILITY TO USE THIS SOFTWARE.
-
----
-
-**Author & Project Lead:** Chiretallyn  
-**Project:** JingZero Engine  
-**All Rights Reserved (ARR) © 2026**
+* **Minecraft** is a registered trademark of **Mojang AB / Microsoft Corporation**. JingZero is an independent project
+  and is not affiliated with, endorsed by, or approved by Mojang Studios or Microsoft Corporation.
