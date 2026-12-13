@@ -23,108 +23,110 @@ import org.joml.Matrix4f;
 
 /**
  * <h1>LeashRenderer3D</h1>
- * Renders BEPUphysics v2 simulated 3D leashes textured with JingZero's 1K 5-channel UASTC->BC7 KTX2
- * PBR assets ({@code assets/jing_zero/textures/entity/lead/lead_*.ktx2}).
+ * Renders BEPUphysics v2 simulated thick 3D cylindrical braided ropes textured with JingZero's
+ * 1K 5-channel UASTC->BC7 KTX2 PBR assets ({@code assets/jing_zero/textures/entity/lead/lead_*.ktx2}).
  * <p>
  * <ul>
- *   <li><b>Hardware Ray Tracing (Vulkan TLAS):</b> Submits instances of a pre-baked static tubular
- *       {@link BakedModelPart16} segment along parallel-transport Bishop frames for all simulated
+ *   <li><b>Hardware Ray Tracing (Vulkan TLAS):</b> Submits instances of a pre-baked 8-sided cylindrical
+ *       {@link BakedModelPart16} rope segment along parallel-transport Bishop frames for all simulated
  *       BEPU rope links, providing full 5-channel PBR (Diffuse, Normal, AO, Edge, RHGSBM), POM relief,
  *       and real-time shadows/reflections with zero per-frame BLAS rebuilds.</li>
- *   <li><b>Vulkan Rasterization Fallback:</b> Emits textured 3D prism quads sampled directly from the
- *       KTX2 BC7_SRGB 2D slice view when RT is inactive.</li>
+ *   <li><b>Vulkan Rasterization Fallback:</b> Emits thick 8-sided textured 3D cylinder quads sampled directly
+ *       from the KTX2 BC7_SRGB 2D slice view when RT is inactive.</li>
  * </ul>
  */
 public final class LeashRenderer3D {
 
-    private static final float ROPE_RADIUS = 0.026f;
+    /**
+     * Physical half-thickness (radius) of the thick braided 3D rope (~8.4 cm outer diameter).
+     */
+    public static final float ROPE_RADIUS = 0.042f;
+    private static final int CYLINDER_SIDES = 8;
+    private static volatile BakedModelPart16 unitRopeCylinder;
     private static final ThreadLocal<double[]> NODE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[BepuLeashChain.TOTAL_NODES * 3]);
-    private static volatile BakedModelPart16 unitRopePrism;
 
     private LeashRenderer3D() {
     }
 
     /**
-     * Bakes once (and caches forever) a unit 4-sided tubular prism spanning {@code [-1, 1]^3}
-     * with strictly orthogonal XY side normals and clamped {@code [0, 1]} UVs compatible with
-     * {@code PackedModelVertex16}.
+     * Bakes once (and caches forever) a unit 8-sided cylindrical rope prism spanning {@code [-1, 1]^3}
+     * with strictly orthogonal XY outward normals {@code (cos θ, sin θ, 0)} and clamped {@code [0, 1]} UVs
+     * compatible with {@code PackedModelVertex16}.
      */
-    private static BakedModelPart16 getOrBakeUnitRopePrism() {
-        BakedModelPart16 cached = unitRopePrism;
+    private static BakedModelPart16 getOrBakeUnitRopeCylinder() {
+        BakedModelPart16 cached = unitRopeCylinder;
         if (cached != null) return cached;
         synchronized (LeashRenderer3D.class) {
-            if (unitRopePrism != null) return unitRopePrism;
+            if (unitRopeCylinder != null) return unitRopeCylinder;
 
-            // 4 side quads around Z axis: each quad has 4 vertices -> 16 vertices, 24 indices
-            float[][] ring = {
-                    {1.0f, -1.0f},
-                    {1.0f, 1.0f},
-                    {-1.0f, 1.0f},
-                    {-1.0f, -1.0f}
-            };
-            float[][] sideNormals = {
-                    {1.0f, 0.0f, 0.0f},
-                    {0.0f, 1.0f, 0.0f},
-                    {-1.0f, 0.0f, 0.0f},
-                    {0.0f, -1.0f, 0.0f}
-            };
+            int vertexCount = CYLINDER_SIDES * 4; // 32 vertices
+            int indexCount = CYLINDER_SIDES * 6;  // 48 indices (16 triangles)
 
-            float[] posX = new float[16];
-            float[] posY = new float[16];
-            float[] posZ = new float[16];
-            float[] normX = new float[16];
-            float[] normY = new float[16];
-            float[] normZ = new float[16];
-            float[] uArr = new float[16];
-            float[] vArr = new float[16];
-            int[] indices = new int[24];
+            float[] posX = new float[vertexCount];
+            float[] posY = new float[vertexCount];
+            float[] posZ = new float[vertexCount];
+            float[] normX = new float[vertexCount];
+            float[] normY = new float[vertexCount];
+            float[] normZ = new float[vertexCount];
+            float[] uArr = new float[vertexCount];
+            float[] vArr = new float[vertexCount];
+            int[] indices = new int[indexCount];
 
             int v = 0;
             int idx = 0;
-            for (int f = 0; f < 4; f++) {
-                float xA = ring[f][0], yA = ring[f][1];
-                float xB = ring[(f + 1) & 3][0], yB = ring[(f + 1) & 3][1];
-                float nx = sideNormals[f][0], ny = sideNormals[f][1], nz = sideNormals[f][2];
+            for (int f = 0; f < CYLINDER_SIDES; f++) {
+                double a0 = (2.0 * Math.PI * f) / CYLINDER_SIDES;
+                double a1 = (2.0 * Math.PI * ((f + 1) % CYLINDER_SIDES)) / CYLINDER_SIDES;
+                double aMid = 0.5 * (a0 + a1);
+
+                float xA = (float) Math.cos(a0);
+                float yA = (float) Math.sin(a0);
+                float xB = (float) Math.cos(a1);
+                float yB = (float) Math.sin(a1);
+                // Normal strictly perpendicular to Z so radius/length scaling never skews shading normal
+                float nx = (float) Math.cos(aMid);
+                float ny = (float) Math.sin(aMid);
+
+                float v0 = (float) f / CYLINDER_SIDES;
+                float v1 = (float) (f + 1) / CYLINDER_SIDES;
 
                 int base = v;
-                // (z=-1, edgeA), (z=+1, edgeA), (z=+1, edgeB), (z=-1, edgeB)
                 posX[v] = xA;
                 posY[v] = yA;
                 posZ[v] = -1.0f;
                 uArr[v] = 0.0f;
-                vArr[v] = 0.0f;
+                vArr[v] = v0;
                 normX[v] = nx;
                 normY[v] = ny;
-                normZ[v] = nz;
+                normZ[v] = 0.0f;
                 v++;
                 posX[v] = xA;
                 posY[v] = yA;
                 posZ[v] = 1.0f;
                 uArr[v] = 1.0f;
-                vArr[v] = 0.0f;
+                vArr[v] = v0;
                 normX[v] = nx;
                 normY[v] = ny;
-                normZ[v] = nz;
+                normZ[v] = 0.0f;
                 v++;
                 posX[v] = xB;
                 posY[v] = yB;
                 posZ[v] = 1.0f;
                 uArr[v] = 1.0f;
-                vArr[v] = 1.0f;
+                vArr[v] = v1;
                 normX[v] = nx;
                 normY[v] = ny;
-                normZ[v] = nz;
+                normZ[v] = 0.0f;
                 v++;
                 posX[v] = xB;
                 posY[v] = yB;
                 posZ[v] = -1.0f;
                 uArr[v] = 0.0f;
-                vArr[v] = 1.0f;
+                vArr[v] = v1;
                 normX[v] = nx;
                 normY[v] = ny;
-                normZ[v] = nz;
-                v++;
+                normZ[v] = 0.0f; v++;
 
                 indices[idx++] = base;
                 indices[idx++] = base + 1;
@@ -134,14 +136,14 @@ public final class LeashRenderer3D {
                 indices[idx++] = base + 3;
             }
 
-            unitRopePrism = GpuEntityModelCompiler.getInstance().bakeRawGeometryToFp16(
-                    posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, 16, 24);
-            return unitRopePrism;
+            unitRopeCylinder = GpuEntityModelCompiler.getInstance().bakeRawGeometryToFp16(
+                    posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vertexCount, indexCount);
+            return unitRopeCylinder;
         }
     }
 
     /**
-     * Simulates &amp; renders the BEPUphysics leash using JingZero's {@code entity/lead} 5-channel KTX2 PBR textures.
+     * Simulates &amp; renders the thick BEPUphysics 3D rope using JingZero's {@code entity/lead} 5-channel KTX2 PBR textures.
      */
     public static <E extends Entity> void renderBepuLeash(
             Mob mob,
@@ -167,13 +169,13 @@ public final class LeashRenderer3D {
         int mobSkyLight = mob.level().getBrightness(LightLayer.SKY, mobBlock);
         int holderSkyLight = mob.level().getBrightness(LightLayer.SKY, holderBlock);
 
-        // 1. Hardware Ray Tracing path: submit per-segment static prism instances in world space
+        // 1. Hardware Ray Tracing path: submit per-segment 8-sided cylindrical instances in world space
         if (ShaderSystem.getInstance().isRtReady()
                 && GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive()
                 && leadBinding != null && leadBinding.has5ChannelArray()) {
-            BakedModelPart16 prism = getOrBakeUnitRopePrism();
-            if (prism != null && prism.getStaticBoneBlas() != null && prism.getStaticBoneBlas().isBuilt()) {
-                submitSegmentsToTlas(nodes, prism, leadBinding,
+            BakedModelPart16 cyl = getOrBakeUnitRopeCylinder();
+            if (cyl != null && cyl.getStaticBoneBlas() != null && cyl.getStaticBoneBlas().isBuilt()) {
+                submitSegmentsToTlas(nodes, cyl, leadBinding,
                         mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
                 if (GpuEntityModelCompiler.getInstance().isGpuDirectExclusiveMode()) {
                     return;
@@ -189,7 +191,7 @@ public final class LeashRenderer3D {
 
     private static void submitSegmentsToTlas(
             double[] nodes,
-            BakedModelPart16 prism,
+            BakedModelPart16 cyl,
             VulkanPbrMaterialManager.PbrMaterialBinding leadBinding,
             int mobBlockLight, int holderBlockLight,
             int mobSkyLight, int holderSkyLight) {
@@ -197,7 +199,6 @@ public final class LeashRenderer3D {
         float[] mat4 = new float[16];
         mat4[15] = 1.0f;
 
-        // Initial reference up vector for twist-free parallel transport along chain segments
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
         boolean initBasis = false;
 
@@ -217,14 +218,11 @@ public final class LeashRenderer3D {
             if (!initBasis) {
                 float refX = (Math.abs(ty) < 0.92f) ? 0.0f : 1.0f;
                 float refY = (Math.abs(ty) < 0.92f) ? 1.0f : 0.0f;
-                float refZ = 0.0f;
-                // right = normalize(cross(ref, T))
-                rx = refY * tz - refZ * ty;
-                ry = refZ * tx - refX * tz;
+                rx = refY * tz;
+                ry = -refX * tz;
                 rz = refX * ty - refY * tx;
                 initBasis = true;
             } else {
-                // Parallel transport: project previous right vector orthogonal to new tangent
                 float dot = rx * tx + ry * ty + rz * tz;
                 rx -= tx * dot;
                 ry -= ty * dot;
@@ -233,26 +231,22 @@ public final class LeashRenderer3D {
             float rLen = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
             if (rLen < 1e-4f) {
                 rx = 1.0f;
-                ry = 0.0f;
-                rz = 0.0f;
+                ry = 0.0f; rz = 0.0f;
                 rLen = 1.0f;
             }
             rx /= rLen;
-            ry /= rLen;
-            rz /= rLen;
+            ry /= rLen; rz /= rLen;
 
-            // up = cross(T, right)
             float ux = ty * rz - tz * ry;
             float uy = tz * rx - tx * rz;
             float uz = tx * ry - ty * rx;
 
-            // Slight overlap (1.06x) eliminates hair-thin seams at sharp bends
-            float halfLen = (float) (len * 0.5 * 1.06);
+            // Generous 10% longitudinal joint overlap keeps thick cylinder joints seamless across curved bends
+            float halfLen = (float) (len * 0.5 * 1.10);
             float midX = (float) ((nodes[i0] + nodes[i1]) * 0.5);
             float midY = (float) ((nodes[i0 + 1] + nodes[i1 + 1]) * 0.5);
             float midZ = (float) ((nodes[i0 + 2] + nodes[i1 + 2]) * 0.5);
 
-            // Column-major 4x4 affine transform mapping unit prism [-1, 1]^3 into world segment
             mat4[0] = rx * ROPE_RADIUS;
             mat4[1] = ry * ROPE_RADIUS;
             mat4[2] = rz * ROPE_RADIUS;
@@ -276,7 +270,7 @@ public final class LeashRenderer3D {
             int packedLight = ((sLight & 0xF) << 20) | ((bLight & 0xF) << 4);
 
             compiler.submitWorldPbrMeshInstance(
-                    prism, mat4, leadBinding, packedLight, OverlayTexture.NO_OVERLAY,
+                    cyl, mat4, leadBinding, packedLight, OverlayTexture.NO_OVERLAY,
                     1.0f, 1.0f, 1.0f, 1.0f);
         }
     }
@@ -347,30 +341,32 @@ public final class LeashRenderer3D {
                 rLen = 1.0f;
             }
             rx /= rLen;
-            ry /= rLen;
-            rz /= rLen;
+            ry /= rLen; rz /= rLen;
             float ux = ty * rz - tz * ry;
             float uy = tz * rx - tx * rz;
             float uz = tx * ry - ty * rx;
-
-            float ox = rx * ROPE_RADIUS, oy = ry * ROPE_RADIUS, oz = rz * ROPE_RADIUS;
-            float vx = ux * ROPE_RADIUS, vy = uy * ROPE_RADIUS, vz = uz * ROPE_RADIUS;
 
             float frac = (s + 0.5f) / BepuLeashChain.SEGMENT_COUNT;
             int bLight = (int) Mth.lerp(frac, (float) mobBlockLight, (float) holderBlockLight);
             int sLight = (int) Mth.lerp(frac, (float) mobSkyLight, (float) holderSkyLight);
             int uv2 = ((sLight & 0xF) << 20) | ((bLight & 0xF) << 4);
 
-            // Quad A: +/- right
-            bb.vertex(poseMat, x0 - ox, y0 - oy, z0 - oz).color(255, 255, 255, 255).uv(0.0f, 0.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x1 - ox, y1 - oy, z1 - oz).color(255, 255, 255, 255).uv(1.0f, 0.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x1 + ox, y1 + oy, z1 + oz).color(255, 255, 255, 255).uv(1.0f, 1.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x0 + ox, y0 + oy, z0 + oz).color(255, 255, 255, 255).uv(0.0f, 1.0f).uv2(uv2).endVertex();
-            // Quad B: +/- up
-            bb.vertex(poseMat, x0 - vx, y0 - vy, z0 - vz).color(255, 255, 255, 255).uv(0.0f, 0.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x1 - vx, y1 - vy, z1 - vz).color(255, 255, 255, 255).uv(1.0f, 0.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x1 + vx, y1 + vy, z1 + vz).color(255, 255, 255, 255).uv(1.0f, 1.0f).uv2(uv2).endVertex();
-            bb.vertex(poseMat, x0 + vx, y0 + vy, z0 + vz).color(255, 255, 255, 255).uv(0.0f, 1.0f).uv2(uv2).endVertex();
+            for (int f = 0; f < CYLINDER_SIDES; f++) {
+                double a0 = (2.0 * Math.PI * f) / CYLINDER_SIDES;
+                double a1 = (2.0 * Math.PI * ((f + 1) % CYLINDER_SIDES)) / CYLINDER_SIDES;
+                float c0 = (float) Math.cos(a0) * ROPE_RADIUS, s0 = (float) Math.sin(a0) * ROPE_RADIUS;
+                float c1 = (float) Math.cos(a1) * ROPE_RADIUS, s1 = (float) Math.sin(a1) * ROPE_RADIUS;
+
+                float ox0 = rx * c0 + ux * s0, oy0 = ry * c0 + uy * s0, oz0 = rz * c0 + uz * s0;
+                float ox1 = rx * c1 + ux * s1, oy1 = ry * c1 + uy * s1, oz1 = rz * c1 + uz * s1;
+                float v0 = (float) f / CYLINDER_SIDES;
+                float v1 = (float) (f + 1) / CYLINDER_SIDES;
+
+                bb.vertex(poseMat, x0 + ox0, y0 + oy0, z0 + oz0).color(255, 255, 255, 255).uv(0.0f, v0).uv2(uv2).endVertex();
+                bb.vertex(poseMat, x1 + ox0, y1 + oy0, z1 + oz0).color(255, 255, 255, 255).uv(1.0f, v0).uv2(uv2).endVertex();
+                bb.vertex(poseMat, x1 + ox1, y1 + oy1, z1 + oz1).color(255, 255, 255, 255).uv(1.0f, v1).uv2(uv2).endVertex();
+                bb.vertex(poseMat, x0 + ox1, y0 + oy1, z0 + oz1).color(255, 255, 255, 255).uv(0.0f, v1).uv2(uv2).endVertex();
+            }
         }
 
         BufferUploader.drawWithShader(bb.end());

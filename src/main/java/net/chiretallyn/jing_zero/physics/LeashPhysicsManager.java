@@ -127,8 +127,8 @@ public final class LeashPhysicsManager {
                 : (float) Math.max(1e-4, Math.min(0.05, (nowNanos - prevNanos) * 1e-9));
         // Step at frame cadence when time delta is non-zero; safe for multiple leashes rendered in the same frame
         if (dt > 0.001f || chain.getLastTickTimestamp() != nowTick) {
-            // Compute per-chain step time using exact tick interval if shared across multiple leashes in same frame
-            chain.step(level, Math.max(dt, 1.0f / 120.0f),
+            // Step BEPU leash against BOTH world blocks and nearby entities (excluding mob & holder)
+            chain.step(level, mob, holder, Math.max(dt, 1.0f / 120.0f),
                     mobAttach.x, mobAttach.y, mobAttach.z,
                     holderAttach.x, holderAttach.y, holderAttach.z,
                     nowTick);
@@ -183,7 +183,7 @@ public final class LeashPhysicsManager {
             }
         }
 
-        chain.step(level, 1.0f / 20.0f,
+        chain.step(level, mob, holder, 1.0f / 20.0f,
                 mobAttach.x, mobAttach.y, mobAttach.z,
                 holderAttach.x, holderAttach.y, holderAttach.z,
                 nowTick);
