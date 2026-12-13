@@ -27,11 +27,11 @@ import org.joml.Matrix4f;
  * 1K 5-channel UASTC->BC7 KTX2 PBR assets ({@code assets/jing_zero/textures/entity/lead/lead_*.ktx2}).
  * <p>
  * <ul>
- *   <li><b>Hardware Ray Tracing (Vulkan TLAS):</b> Submits instances of a pre-baked 8-sided cylindrical
+ *   <li><b>Hardware Ray Tracing (Vulkan TLAS):</b> Submits instances of a pre-baked 48-sided cylindrical
  *       {@link BakedModelPart16} rope segment along parallel-transport Bishop frames for all simulated
  *       BEPU rope links, providing full 5-channel PBR (Diffuse, Normal, AO, Edge, RHGSBM), POM relief,
  *       and real-time shadows/reflections with zero per-frame BLAS rebuilds.</li>
- *   <li><b>Vulkan Rasterization Fallback:</b> Emits thick 8-sided textured 3D cylinder quads sampled directly
+ *   <li><b>Vulkan Rasterization Fallback:</b> Emits thick 48-sided textured 3D cylinder quads sampled directly
  *       from the KTX2 BC7_SRGB 2D slice view when RT is inactive.</li>
  * </ul>
  */
@@ -41,7 +41,7 @@ public final class LeashRenderer3D {
      * Physical half-thickness (radius) of the thick braided 3D rope (~8.4 cm outer diameter).
      */
     public static final float ROPE_RADIUS = 0.042f;
-    private static final int CYLINDER_SIDES = 8;
+    private static final int CYLINDER_SIDES = 48;
     private static volatile BakedModelPart16 unitRopeCylinder;
     private static final ThreadLocal<double[]> NODE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[BepuLeashChain.TOTAL_NODES * 3]);
@@ -50,7 +50,7 @@ public final class LeashRenderer3D {
     }
 
     /**
-     * Bakes once (and caches forever) a unit 8-sided cylindrical rope prism spanning {@code [-1, 1]^3}
+     * Bakes once (and caches forever) a unit 48-sided cylindrical rope prism spanning {@code [-1, 1]^3}
      * with strictly orthogonal XY outward normals {@code (cos θ, sin θ, 0)} and clamped {@code [0, 1]} UVs
      * compatible with {@code PackedModelVertex16}.
      */
