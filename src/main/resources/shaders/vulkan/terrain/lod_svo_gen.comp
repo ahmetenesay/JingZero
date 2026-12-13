@@ -5,11 +5,20 @@ layout (local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout (push_constant) uniform LodPush {
     ivec4 originAndGrid; // x = originBlockX, y = originBlockZ, z = cellSizeBlocks, w = gridSideCells
     ivec4 seedAndDim;    // x = seedLow32, y = seedHigh32, z = seaLevel (63), w = dimFlags (bit0=nether, bit1=end)
-    vec4 baseAndScale;  // x = worldMinY (-64), y = terrainAmplitude, z = reserved, w = reserved
+    vec4 camAndDist;     // x = camX, y = camZ, z = worldMinY (-64), w = maxDistanceBlocks (up to 8192)
+    ivec4 lodParams;     // x = lodLevels (1..16), y = transitionThresholdMacro64 (1..16), z = textureMode (0=KTX2,1=PaletteNoise), w = geometryMode (0=Voxel,1=SmoothAAA)
 } push;
 
 layout (std430, binding = 0) buffer LodCellsOut {
-    uvec4 cells[]; // x = floatBits(topY), y = packedColorRGBA8, z = matTag[15:0] | minNeighborY_i16[31:16], w = svoMask
+    // x = floatBits(topY), y = packedColorRGBA8,
+    // z = matTag[7:0] | lodLevel[15:8] | minNeighborY_i16[31:16],
+    // w = svoMask[7:0] | packedNormalXZ_snorm8x2[23:8] | canopyHeight[31:24]
+    uvec4 cells[];
+};
+
+layout (std430, binding = 1) readonly buffer LoadedChunkMask {
+    ivec4 maskOriginAndDims; // x = minChunkX, y = minChunkZ, z = gridSideChunks (e.g. 64), w = reserved
+    uint bits[];             // 1 bit per 16x16 loaded chunk
 };
 
 uint hashU32(uint v) {
@@ -56,63 +65,121 @@ uint packRgba8(vec4 c) {
     return u.r | (u.g << 8u) | (u.b << 16u) | (u.a << 24u);
 }
 
+bool isChunkLoaded(int cx, int cz) {
+    int side = maskOriginAndDims.z;
+    if (side <= 0) return false;
+    int rx = cx - maskOriginAndDims.x;
+    int rz = cz - maskOriginAndDims.y;
+    if (rx < 0 || rz < 0 || rx >= side || rz >= side) return false;
+    uint bitIdx = uint(rz * side + rx);
+    return ((bits[bitIdx >> 5u] >> (bitIdx & 31u)) & 1u) != 0u;
+}
+
+bool cellOverlapsLoadedChunk(float x0, float z0, float cellSize) {
+    int cMinX = int(floor(x0 / 16.0));
+    int cMaxX = int(floor((x0 + cellSize - 0.01) / 16.0));
+    int cMinZ = int(floor(z0 / 16.0));
+    int cMaxZ = int(floor((z0 + cellSize - 0.01) / 16.0));
+    // Clamp scan span so giant outer cells remain O(1)
+    int spanX = min(cMaxX - cMinX, 8);
+    int spanZ = min(cMaxZ - cMinZ, 8);
+    for (int dz = 0; dz <= spanZ; dz++) {
+        for (int dx = 0; dx <= spanX; dx++) {
+            if (isChunkLoaded(cMinX + dx, cMinZ + dz)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void evalHeightAndMaterial(vec2 worldXZ, uint seedMix, float seaLevel, uint dimFlags,
-out float outHeight, out uint outMatTag, out vec4 outTint, out uint outSvoMask) {
+                           int lodLevel, int textureMode, int geometryMode,
+                           out float outHeight, out uint outMatTag, out vec4 outTint,
+                           out uint outSvoMask, out uint outCanopy) {
+    outCanopy = 0u;
     if ((dimFlags & 2u) != 0u) {
-        // The End outer island rings
         float r = length(worldXZ);
         float island = fbm2D(worldXZ * 0.0085, seedMix, 4);
         float ridge = fbm2D(worldXZ * 0.022, seedMix ^ 0x9E3779B9u, 3);
         float h = (r < 96.0 || island > 0.54) ? (48.0 + (island - 0.45) * 44.0 + ridge * 12.0) : -32.0;
-        outHeight = h;
+        outHeight = (geometryMode == 0) ? floor(h) : h;
         outMatTag = 6u; // end_stone
-        outTint = vec4(0.86, 0.88, 0.72, 1.0);
+        float micro = (textureMode == 1) ? (valueNoise2D(worldXZ * 0.09, seedMix ^ 0x41C64E6Du) - 0.5) * 0.14 : 0.0;
+        outTint = vec4(clamp(vec3(0.86, 0.88, 0.72) + micro, 0.05, 1.0), 1.0);
         outSvoMask = (h > 0.0) ? 0x0Eu : 0x00u;
         return;
     }
     if ((dimFlags & 1u) != 0u) {
-        // Nether basinal ceiling/floor horizon
         float n = fbm2D(worldXZ * 0.006, seedMix, 4);
-        float h = 32.0 + n * 58.0;
-        outHeight = h;
+        float detail = fbm2D(worldXZ * 0.025, seedMix ^ 0x7F4A7C15u, 2);
+        float h = 32.0 + n * 58.0 + detail * 8.0;
+        outHeight = (geometryMode == 0) ? floor(h) : h;
         outMatTag = 5u; // netherrack
-        outTint = vec4(0.55, 0.22, 0.20, 1.0);
+        float micro = (textureMode == 1) ? (valueNoise2D(worldXZ * 0.11, seedMix ^ 0x243F6A88u) - 0.5) * 0.16 : 0.0;
+        outTint = vec4(clamp(vec3(0.55, 0.22, 0.20) + micro, 0.05, 1.0), 1.0);
         outSvoMask = 0x0Fu;
         return;
     }
 
-    // Overworld multi-scale continentalness + mountain peaks + river erosion
-    float cont = fbm2D(worldXZ * 0.0018, seedMix, 4);
-    float hills = fbm2D(worldXZ * 0.0075, seedMix ^ 0x517cc1b7u, 4);
-    float peaks = abs(fbm2D(worldXZ * 0.015, seedMix ^ 0xA5A5A5A5u, 3) * 2.0 - 1.0);
-    float temp = fbm2D(worldXZ * 0.0022, seedMix ^ 0x13579BDFu, 3);
+    // Overworld multi-scale continentalness + ridged alpine mountains + river channels + biome moisture
+    int octBase = max(2, 5 - (lodLevel / 4));
+    float cont = fbm2D(worldXZ * 0.0016, seedMix, octBase);
+    float hills = fbm2D(worldXZ * 0.0072, seedMix ^ 0x517cc1b7u, octBase);
+    float ridgeRaw = 1.0 - abs(fbm2D(worldXZ * 0.014, seedMix ^ 0xA5A5A5A5u, max(2, octBase - 1)) * 2.0 - 1.0);
+    float ridge = ridgeRaw * ridgeRaw;
+    float temp = fbm2D(worldXZ * 0.0020, seedMix ^ 0x13579BDFu, 3);
+    float humid = fbm2D(worldXZ * 0.0024, seedMix ^ 0xCAFEBABEu, 3);
+    float river = abs(fbm2D(worldXZ * 0.0031, seedMix ^ 0x6C8E9CF5u, 3) * 2.0 - 1.0);
 
-    float elev = seaLevel - 18.0 + cont * 44.0 + (hills - 0.45) * 28.0;
-    if (cont > 0.56) {
-        elev += pow((cont - 0.56) * 2.2, 1.45) * 68.0 * (1.0 - peaks * 0.45);
+    float elev = seaLevel - 18.0 + cont * 44.0 + (hills - 0.45) * 30.0;
+    if (cont > 0.54) {
+        float mFactor = (cont - 0.54) * 2.25;
+        elev += (mFactor * mFactor) * (54.0 + ridge * 48.0);
     }
-    elev = clamp(elev, push.baseAndScale.x + 8.0, 260.0);
+    // Carve natural river valleys down toward sea level
+    float riverCut = smoothstep(0.065, 0.0, river) * smoothstep(seaLevel - 2.0, seaLevel + 28.0, elev);
+    elev = mix(elev, seaLevel - 2.5, riverCut * 0.85);
+    elev = clamp(elev, push.camAndDist.z + 8.0, 268.0);
+
+    float microNoise = (textureMode == 1)
+            ? (valueNoise2D(worldXZ * 0.125, seedMix ^ 0x9E3779B9u) - 0.5) * 0.18
+              + (valueNoise2D(worldXZ * 0.35, seedMix ^ 0x85EBCA6Bu) - 0.5) * 0.10
+            : 0.0;
 
     if (elev <= seaLevel) {
         outHeight = seaLevel;
         outMatTag = 0u; // water
-        outTint = vec4(0.24, 0.46, 0.78, 0.85);
+        float depthTint = clamp((seaLevel - elev) * 0.04, 0.0, 1.0);
+        vec3 shallowC = vec3(0.22, 0.56, 0.74);
+        vec3 deepC = vec3(0.11, 0.28, 0.58);
+        outTint = vec4(clamp(mix(shallowC, deepC, depthTint) + microNoise * 0.25, 0.04, 1.0), 0.86);
     } else if (elev > 118.0 || (temp < 0.28 && elev > 76.0)) {
-        outHeight = floor(elev);
-        outMatTag = (elev > 134.0 || temp < 0.25) ? 4u : 3u; // snow : stone
-        outTint = (outMatTag == 4u) ? vec4(0.95, 0.97, 1.0, 1.0) : vec4(0.52, 0.53, 0.55, 1.0);
-    } else if (elev <= seaLevel + 2.5 || temp > 0.74) {
-        outHeight = floor(elev);
-        outMatTag = 2u; // sand
-        outTint = vec4(0.88, 0.84, 0.64, 1.0);
+        outHeight = (geometryMode == 0) ? floor(elev) : elev;
+        outMatTag = (elev > 134.0 || temp < 0.25) ? 4u : 3u; // snow : alpine stone
+        vec3 baseCol = (outMatTag == 4u) ? vec3(0.93, 0.96, 1.0) : vec3(0.49, 0.51, 0.54);
+        outTint = vec4(clamp(baseCol + microNoise, 0.08, 1.0), 1.0);
+    } else if (elev <= seaLevel + 2.5 || (temp > 0.72 && humid < 0.45)) {
+        outHeight = (geometryMode == 0) ? floor(elev) : elev;
+        outMatTag = 2u; // sand / desert
+        outTint = vec4(clamp(vec3(0.86, 0.81, 0.61) + microNoise, 0.10, 1.0), 1.0);
     } else {
-        outHeight = floor(elev);
-        outMatTag = 1u; // grass
-        float lush = clamp(temp * 1.1, 0.2, 0.95);
-        outTint = mix(vec4(0.44, 0.68, 0.34, 1.0), vec4(0.32, 0.66, 0.25, 1.0), lush);
+        outHeight = (geometryMode == 0) ? floor(elev) : elev;
+        outMatTag = 1u; // grass / forest
+        float lush = clamp(humid * 1.15, 0.15, 0.98);
+        vec3 plainsC = vec3(0.47, 0.68, 0.34);
+        vec3 forestC = vec3(0.24, 0.52, 0.21);
+        vec3 col = mix(plainsC, forestC, lush);
+        // Forest canopy presence in humid temperate regions
+        float treeNoise = valueNoise2D(worldXZ * 0.06, seedMix ^ 0xDEADBEEFu);
+        if (humid > 0.52 && elev > seaLevel + 3.0 && elev < 108.0 && treeNoise > 0.56) {
+            outCanopy = uint(clamp(round(4.0 + (treeNoise - 0.56) * 14.0), 3.0, 10.0));
+            col = mix(col, vec3(0.18, 0.42, 0.16), 0.65);
+        }
+        outTint = vec4(clamp(col + microNoise, 0.08, 1.0), 1.0);
     }
 
-    // 4-bit SVO vertical occupancy strata bitmask across [minY..256]
+    // 4-bit SVO vertical occupancy strata bitmask across [minY..268]
     uint mask = 1u;
     if (outHeight > 32.0)  mask |= 2u;
     if (outHeight > 80.0)  mask |= 4u;
@@ -129,34 +196,77 @@ void main() {
     }
 
     float cellSize = float(max(1, push.originAndGrid.z));
-    vec2 cellCenterXZ = vec2(push.originAndGrid.xy) + (vec2(float(gx), float(gz)) + 0.5) * cellSize;
+    vec2 cellOriginXZ = vec2(push.originAndGrid.xy) + vec2(float(gx), float(gz)) * cellSize;
+    vec2 cellCenterXZ = cellOriginXZ + 0.5 * cellSize;
+    uint outIdx = gz * side + gx;
+
+    // 1. Strict outer horizon distance cutoff (up to 8192 blocks)
+    float distCheb = max(abs(cellCenterXZ.x - push.camAndDist.x), abs(cellCenterXZ.y - push.camAndDist.y));
+    if (distCheb > push.camAndDist.w) {
+        cells[outIdx] = uvec4(0u);
+        return;
+    }
+
+    // 2. Strict loaded-chunk exclusion: NEVER emit DH geometry overlapping any real 16x16 loaded chunk!
+    if (cellOverlapsLoadedChunk(cellOriginXZ.x, cellOriginXZ.y, cellSize)) {
+        cells[outIdx] = uvec4(0u);
+        return;
+    }
+
+    // 3. Linear 1..16 LOD progression keyed on 64x64 DH macro-chunk units & transition threshold
+    int lodLevels = clamp(push.lodParams.x, 1, 16);
+    int thresholdMacro = clamp(push.lodParams.y, 1, 16);
+    float distMacro64 = distCheb * (1.0 / 64.0);
+    int lodLevel = clamp(int(floor(distMacro64 / float(thresholdMacro))), 0, lodLevels - 1);
+    int textureMode = push.lodParams.z;
+    int geometryMode = push.lodParams.w;
+
     uint seedMix = hashU32(uint(push.seedAndDim.x) ^ (uint(push.seedAndDim.y) * 0x9E3779B9u));
     float seaLevel = float(push.seedAndDim.z);
     uint dimFlags = uint(push.seedAndDim.w);
+
+    // Linear LOD spatial quantization for voxel mode (coarser steps at higher linear LOD rings)
+    float lodSnap = (geometryMode == 0) ? max(1.0, float(1 + lodLevel) * 2.0) : 1.0;
+    vec2 sampleXZ = (geometryMode == 0) ? (floor(cellCenterXZ / lodSnap) * lodSnap + 0.5 * lodSnap) : cellCenterXZ;
 
     float h;
     uint matTag;
     vec4 tint;
     uint svoMask;
-    evalHeightAndMaterial(cellCenterXZ, seedMix, seaLevel, dimFlags, h, matTag, tint, svoMask);
+    uint canopy;
+    evalHeightAndMaterial(sampleXZ, seedMix, seaLevel, dimFlags, lodLevel, textureMode, geometryMode,
+                          h, matTag, tint, svoMask, canopy);
 
-    // Sample 4 axial neighbors to determine exact cliff skirt depth for watertight LOD seams
+    // Sample 4 axial neighbors to compute smooth terrain slope normals & watertight cliff skirts
     float hN, hS, hW, hE;
-    uint dMat, dSvo;
+    uint dMat, dSvo, dCan;
     vec4 dTint;
-    evalHeightAndMaterial(cellCenterXZ + vec2(0.0, -cellSize), seedMix, seaLevel, dimFlags, hN, dMat, dTint, dSvo);
-    evalHeightAndMaterial(cellCenterXZ + vec2(0.0, cellSize), seedMix, seaLevel, dimFlags, hS, dMat, dTint, dSvo);
-    evalHeightAndMaterial(cellCenterXZ + vec2(-cellSize, 0.0), seedMix, seaLevel, dimFlags, hW, dMat, dTint, dSvo);
-    evalHeightAndMaterial(cellCenterXZ + vec2(cellSize, 0.0), seedMix, seaLevel, dimFlags, hE, dMat, dTint, dSvo);
+    evalHeightAndMaterial(sampleXZ + vec2(0.0, -cellSize), seedMix, seaLevel, dimFlags, lodLevel, textureMode, geometryMode, hN, dMat, dTint, dSvo, dCan);
+    evalHeightAndMaterial(sampleXZ + vec2(0.0,  cellSize), seedMix, seaLevel, dimFlags, lodLevel, textureMode, geometryMode, hS, dMat, dTint, dSvo, dCan);
+    evalHeightAndMaterial(sampleXZ + vec2(-cellSize, 0.0), seedMix, seaLevel, dimFlags, lodLevel, textureMode, geometryMode, hW, dMat, dTint, dSvo, dCan);
+    evalHeightAndMaterial(sampleXZ + vec2( cellSize, 0.0), seedMix, seaLevel, dimFlags, lodLevel, textureMode, geometryMode, hE, dMat, dTint, dSvo, dCan);
 
     float minNeigh = min(min(hN, hS), min(hW, hE));
     int minNeighClamped = clamp(int(floor(minNeigh)), -2048, 2048);
 
-    uint outIdx = gz * side + gx;
+    // Compute smooth world normal for AAA terrain geometry mode and steep cliff rock classification
+    vec3 slopeN = normalize(vec3(hW - hE, max(2.0, 2.0 * cellSize), hN - hS));
+    if (matTag == 1u && slopeN.y < 0.68) {
+        // Exposed steep cliff face transitions naturally from grass to rocky stone!
+        matTag = 3u;
+        tint = vec4(0.46, 0.48, 0.50, 1.0);
+        canopy = 0u;
+    }
+
+    uint nxEnc = uint(clamp(int(round(slopeN.x * 127.0)) + 128, 0, 255));
+    uint nzEnc = uint(clamp(int(round(slopeN.z * 127.0)) + 128, 0, 255));
+    uint packedMetaZ = (matTag & 0xFFu) | ((uint(lodLevel) & 0xFFu) << 8u) | ((uint(minNeighClamped & 0xFFFF)) << 16u);
+    uint packedMetaW = (svoMask & 0xFFu) | (nxEnc << 8u) | (nzEnc << 16u) | ((canopy & 0xFFu) << 24u);
+
     cells[outIdx] = uvec4(
-    floatBitsToUint(h),
-    packRgba8(tint),
-    (matTag & 0xFFFFu) | ((uint(minNeighClamped & 0xFFFF)) << 16u),
-    svoMask
+            floatBitsToUint(h),
+            packRgba8(tint),
+            packedMetaZ,
+            packedMetaW
     );
 }

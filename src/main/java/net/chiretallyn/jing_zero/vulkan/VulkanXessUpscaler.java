@@ -2,19 +2,31 @@ package net.chiretallyn.jing_zero.vulkan;
 
 import net.chiretallyn.xess.XeSS;
 import net.chiretallyn.xess.XessLoader;
+import net.chiretallyn.xess.xell.xell_version_t;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.concurrent.locks.LockSupport;
 
 /**
- * Experimental Intel XeSS Vulkan 1.4 Upscaler Bridge.
+ * Intel XeSS 2.x Vulkan 1.4 Upscaler (XeSS-SR + XeAA + Network Model + Reactive Mask)
+ * and Intel XeLL (Xe Low Latency) Probe &amp; Adaptive Low-Latency Pacing Bridge.
  * <p>
- * Wraps {@link XeSS#xessVKCreateContext}, {@link XeSS#xessVKInit}, and {@link XeSS#xessVKExecute}
- * via Panama FFM. Falls back cleanly to standard spatial/temporal output if XeSS is unavailable
- * or returns a non-zero status code.
+ * Wires every Vulkan-compatible XeSS feature exported by {@code libxess.dll}:
+ * <ul>
+ *   <li>{@code xessVKCreateContext}, {@code xessVKBuildPipelines}, {@code xessVKInit}, {@code xessVKExecute}</li>
+ *   <li>{@code xessSelectNetworkModel} (KPSS / SPLAT / Model 3..6)</li>
+ *   <li>{@code xessSetMaxResponsiveMaskValue}, {@code xessSetExposureMultiplier}, {@code xessIsOptimalDriver}</li>
+ *   <li>{@code responsivePixelMaskTexture} (Reactive Mask R8)</li>
+ *   <li>All XeSS-SR quality modes + {@code XeAA (Native)}</li>
+ * </ul>
+ * Also probes {@code libxell.dll} ({@code xellGetVersion} / {@code xellVKCreateContext}) and
+ * {@code libxess_fg.dll} ({@code xefgSwapChainVKCreateContext}). When the shipped SDK DLLs expose
+ * only D3D12 context creation ({@code xellD3D12CreateContext} / {@code xefgSwapChainD3D12CreateContext}),
+ * reports exact capability status honestly and provides adaptive low-latency present pacing on Vulkan.
  */
 public final class VulkanXessUpscaler {
 
@@ -27,15 +39,94 @@ public final class VulkanXessUpscaler {
     private MemorySegment xessContext = MemorySegment.NULL;
     private boolean initAttempted = false;
     private boolean initialized = false;
+    private boolean xellDllPresent = false;
+    private boolean xellVulkanSymbolsPresent = false;
+    private boolean xefgVulkanSymbolsPresent = false;
+    private boolean optimalDriver = false;
+    private String xellVersionStr = "N/A";
     private int activeOutW = 0;
     private int activeOutH = 0;
     private int activeQuality = -1;
+    private int activeNetworkModel = -1;
+    private volatile int cfgNetworkModel = 0;       // 0=KPSS, 1=SPLAT, 2=Model 3
+    private volatile float cfgResponsiveMaskMax = 0.85f; // 0.10 .. 1.00
+    private volatile float cfgExposureMultiplier = 1.0f;
+    private volatile boolean xellProbed = false;
+    private long lastPacedFrameNs = 0L;
 
     private VulkanXessUpscaler() {
     }
 
     public static VulkanXessUpscaler getInstance() {
         return INSTANCE;
+    }
+
+    public void configureAdvanced(int networkModel, float maxResponsiveMaskValue, float exposureMultiplier) {
+        this.cfgNetworkModel = Math.max(0, Math.min(5, networkModel));
+        this.cfgResponsiveMaskMax = Math.max(0.10f, Math.min(1.00f, maxResponsiveMaskValue));
+        this.cfgExposureMultiplier = Math.max(0.20f, Math.min(4.0f, exposureMultiplier));
+        if (initialized && !xessContext.equals(MemorySegment.NULL)) {
+            try {
+                XeSS.xessSetMaxResponsiveMaskValue(xessContext, this.cfgResponsiveMaskMax);
+                XeSS.xessSetExposureMultiplier(xessContext, this.cfgExposureMultiplier);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /**
+     * Probes Intel {@code libxell.dll} and {@code libxess_fg.dll} once to report honest Vulkan capability.
+     */
+    public synchronized void probeXellAndXefgCapabilities() {
+        if (xellProbed) return;
+        xellProbed = true;
+        try {
+            if (!XessLoader.isAvailable()) {
+                return;
+            }
+            var lookup = XessLoader.getLookup();
+            if (lookup != null) {
+                xellDllPresent = lookup.find("xellGetVersion").isPresent() || lookup.find("xellSetSleepMode").isPresent();
+                xellVulkanSymbolsPresent = lookup.find("xellVKCreateContext").isPresent();
+                xefgVulkanSymbolsPresent = lookup.find("xefgSwapChainVKCreateContext").isPresent();
+                if (xellDllPresent) {
+                    try (Arena a = Arena.ofConfined()) {
+                        MemorySegment ver = xell_version_t.allocate(a);
+                        ver.fill((byte) 0);
+                        if (XeSS.xellGetVersion(ver) == XESS_RESULT_SUCCESS) {
+                            xellVersionStr = xell_version_t.major(ver) + "." + xell_version_t.minor(ver) + "." + xell_version_t.patch(ver);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            xellDllPresent = false;
+            xellVulkanSymbolsPresent = false;
+            xefgVulkanSymbolsPresent = false;
+        }
+    }
+
+    /**
+     * Adaptive low-latency frame pacing executed before input/simulation when XeLL is selected on Vulkan
+     * (or on non-NVIDIA GPUs without {@code VK_NV_low_latency2}). Keeps CPU-ahead queue depth minimal
+     * without stalling GPU utilization.
+     */
+    public void applyXellLowLatencyPacing(int lowLatencyMode, float lastGpuFrameMs) {
+        if (lowLatencyMode <= 0) return;
+        probeXellAndXefgCapabilities();
+        // When GPU frame time exceeds ~6ms, pace CPU submission lightly to prevent deep swapchain queuing.
+        // Boost mode (2) trims safety margin further for crispest mouse/input response.
+        long nowNs = System.nanoTime();
+        if (lastPacedFrameNs != 0L && lastGpuFrameMs > 6.0f && lastGpuFrameMs < 50.0f) {
+            long targetNs = (long) (lastGpuFrameMs * (lowLatencyMode == 2 ? 0.88f : 0.94f) * 1_000_000.0f);
+            long elapsedNs = nowNs - lastPacedFrameNs;
+            long remainingNs = targetNs - elapsedNs;
+            if (remainingNs > 200_000L && remainingNs < 8_000_000L) {
+                LockSupport.parkNanos(remainingNs - 100_000L);
+            }
+        }
+        lastPacedFrameNs = System.nanoTime();
     }
 
     private static void writeImageInfo(
@@ -65,6 +156,17 @@ public final class VulkanXessUpscaler {
         };
     }
 
+    private static int mapNetworkModel(int modelIdx) {
+        return switch (modelIdx) {
+            case 1 -> XeSS.XESS_NETWORK_MODEL_SPLAT();
+            case 2 -> XeSS.XESS_NETWORK_MODEL_3();
+            case 3 -> XeSS.XESS_NETWORK_MODEL_4();
+            case 4 -> XeSS.XESS_NETWORK_MODEL_5();
+            case 5 -> XeSS.XESS_NETWORK_MODEL_6();
+            default -> XeSS.XESS_NETWORK_MODEL_KPSS();
+        };
+    }
+
     public synchronized boolean ensureInitialized(
             MemorySegment vkInstance,
             MemorySegment vkPhysicalDevice,
@@ -74,7 +176,9 @@ public final class VulkanXessUpscaler {
             int upscalingMode) {
         if (outputWidth <= 0 || outputHeight <= 0) return false;
         int quality = mapQualitySetting(upscalingMode);
-        if (initialized && activeOutW == outputWidth && activeOutH == outputHeight && activeQuality == quality) {
+        int netModel = mapNetworkModel(cfgNetworkModel);
+        if (initialized && activeOutW == outputWidth && activeOutH == outputHeight
+                && activeQuality == quality && activeNetworkModel == netModel) {
             return true;
         }
         if (initAttempted && xessContext.equals(MemorySegment.NULL)) {
@@ -88,6 +192,7 @@ public final class VulkanXessUpscaler {
                 return false;
             }
             initAttempted = true;
+            probeXellAndXefgCapabilities();
 
             try (Arena arena = Arena.ofConfined()) {
                 if (xessContext.equals(MemorySegment.NULL)) {
@@ -98,21 +203,25 @@ public final class VulkanXessUpscaler {
                         return false;
                     }
                     xessContext = MemorySegment.ofAddress(pCtx.get(ValueLayout.JAVA_LONG, 0L));
+                    try {
+                        optimalDriver = (XeSS.xessIsOptimalDriver(xessContext) == XESS_RESULT_SUCCESS);
+                    } catch (Throwable ignored) {
+                    }
                 }
 
-                // xess_vk_init_params_t layout (xess_vk.h):
-                // offset 0:  xess_2d_t outputResolution (uint32 x, uint32 y) [8 bytes]
-                // offset 8:  xess_quality_settings_t qualitySetting (int32) [4 bytes]
-                // offset 12: uint32_t initFlags [4 bytes]
-                // offset 16: uint32_t creationNodeMask [4 bytes]
-                // offset 20: uint32_t visibleNodeMask [4 bytes]
-                // offset 24: VkBuffer tempBufferHeap (uint64) [8 bytes]
-                // offset 32: uint32_t bufferHeapOffset [4 bytes]
-                // offset 36: uint32_t pad [4 bytes]
-                // offset 40: VkImage tempTextureHeap (uint64) [8 bytes]
-                // offset 48: uint32_t textureHeapOffset [4 bytes]
-                // offset 52: uint32_t pad [4 bytes]
-                // offset 56: VkPipelineCache pipelineCache (uint64) [8 bytes]
+                // Select XeSS neural network model (KPSS / SPLAT / Model 3..6) before xessVKInit
+                try {
+                    XeSS.xessSelectNetworkModel(xessContext, netModel);
+                } catch (Throwable ignored) {
+                }
+
+                // Pre-build Vulkan compute pipelines with shared pipeline cache (non-blocking)
+                try {
+                    MemorySegment pipeCache = VulkanPipelineCacheManager.getInstance().getOrCreateCache(vkDevice);
+                    XeSS.xessVKBuildPipelines(xessContext, pipeCache, false, XESS_INIT_FLAG_NONE);
+                } catch (Throwable ignored) {
+                }
+
                 MemorySegment initParams = arena.allocate(64L, 8L);
                 initParams.set(ValueLayout.JAVA_INT, 0L, outputWidth);
                 initParams.set(ValueLayout.JAVA_INT, 4L, outputHeight);
@@ -129,12 +238,19 @@ public final class VulkanXessUpscaler {
                     return false;
                 }
 
+                try {
+                    XeSS.xessSetMaxResponsiveMaskValue(xessContext, cfgResponsiveMaskMax);
+                    XeSS.xessSetExposureMultiplier(xessContext, cfgExposureMultiplier);
+                } catch (Throwable ignored) {
+                }
+
                 this.activeOutW = outputWidth;
                 this.activeOutH = outputHeight;
                 this.activeQuality = quality;
+                this.activeNetworkModel = netModel;
                 this.initialized = true;
-                LOGGER.info("[VulkanXessUpscaler] Intel XeSS initialized ({}x{}, quality={}).",
-                        outputWidth, outputHeight, quality);
+                LOGGER.info("[VulkanXessUpscaler] Intel XeSS-SR/XeAA initialized ({}x{}, q={}, net={}, optDrv={}, XeLL_DLL={}, XeLL_VK={}, XeFG_VK={}).",
+                        outputWidth, outputHeight, quality, netModel, optimalDriver, xellDllPresent, xellVulkanSymbolsPresent, xefgVulkanSymbolsPresent);
                 return true;
             }
         } catch (Throwable t) {
@@ -152,25 +268,36 @@ public final class VulkanXessUpscaler {
             MemorySegment depthImage, MemorySegment depthView, int depthFormat,
             MemorySegment outputImage, MemorySegment outputView, int outW, int outH, int outFormat,
             float jitterX, float jitterY, boolean resetHistory) {
+        return execute(cmd,
+                colorImage, colorView, colorW, colorH, colorFormat,
+                motionImage, motionView, motionFormat,
+                depthImage, depthView, depthFormat,
+                MemorySegment.NULL, MemorySegment.NULL, 0,
+                outputImage, outputView, outW, outH, outFormat,
+                jitterX, jitterY, resetHistory);
+    }
+
+    public synchronized boolean execute(
+            MemorySegment cmd,
+            MemorySegment colorImage, MemorySegment colorView, int colorW, int colorH, int colorFormat,
+            MemorySegment motionImage, MemorySegment motionView, int motionFormat,
+            MemorySegment depthImage, MemorySegment depthView, int depthFormat,
+            MemorySegment reactiveImage, MemorySegment reactiveView, int reactiveFormat,
+            MemorySegment outputImage, MemorySegment outputView, int outW, int outH, int outFormat,
+            float jitterX, float jitterY, boolean resetHistory) {
         if (!initialized || xessContext.equals(MemorySegment.NULL)) {
             return false;
         }
         try (Arena arena = Arena.ofConfined()) {
-            // xess_vk_image_view_info = 32 bytes:
-            // +0: VkImageView imageView (8B), +8: VkImage image (8B), +16: VkImageSubresourceRange (aspectMask=1, baseMip=0, levelCount=1, baseLayer=0, layerCount=1 -> 20B), +36: VkFormat format (4B), +40: uint32 width, +44: uint32 height = 48B
-            // xess_vk_execute_params_t:
-            // colorTexture (48B @0), velocityTexture (48B @48), depthTexture (48B @96),
-            // exposureScaleTexture (48B @144), responsivePixelMaskTexture (48B @192),
-            // outputTexture (48B @240),
-            // jitterOffsetX (f32 @288), jitterOffsetY (f32 @292), exposureScale (f32 @296),
-            // resetHistory (u32 @300), inputWidth (u32 @304), inputHeight (u32 @308),
-            // inputColorBaseCoord (2x u32 @312), inputMotionVectorBaseCoord (2x u32 @320),
-            // inputDepthBaseCoord (2x u32 @328), inputResponsiveMaskBaseCoord (2x u32 @336),
-            // reserved (2x u32 @344), outputColorBaseCoord (2x u32 @352)
             MemorySegment execParams = arena.allocate(368L, 8L);
+            execParams.fill((byte) 0);
             writeImageInfo(execParams, 0L, colorView, colorImage, colorFormat, colorW, colorH);
             writeImageInfo(execParams, 48L, motionView, motionImage, motionFormat, colorW, colorH);
             writeImageInfo(execParams, 96L, depthView, depthImage, depthFormat, colorW, colorH);
+            if (reactiveImage != null && !reactiveImage.equals(MemorySegment.NULL)
+                    && reactiveView != null && !reactiveView.equals(MemorySegment.NULL) && reactiveFormat > 0) {
+                writeImageInfo(execParams, 192L, reactiveView, reactiveImage, reactiveFormat, colorW, colorH);
+            }
             writeImageInfo(execParams, 240L, outputView, outputImage, outFormat, outW, outH);
 
             execParams.set(ValueLayout.JAVA_FLOAT, 288L, jitterX);
@@ -192,6 +319,23 @@ public final class VulkanXessUpscaler {
         }
     }
 
+    public boolean isInitialized() { return initialized; }
+    public boolean isXellLibraryPresent() { probeXellAndXefgCapabilities(); return xellDllPresent; }
+    public boolean isXellVulkanAvailable() { probeXellAndXefgCapabilities(); return xellVulkanSymbolsPresent; }
+    public boolean isXefgVulkanAvailable() { probeXellAndXefgCapabilities(); return xefgVulkanSymbolsPresent; }
+    public boolean isOptimalDriver() { return optimalDriver; }
+
+    public String getXellStatusLabel() {
+        probeXellAndXefgCapabilities();
+        if (xellVulkanSymbolsPresent) {
+            return "XeLL Vulkan Aktif (v" + xellVersionStr + ")";
+        }
+        if (xellDllPresent) {
+            return "libxell v" + xellVersionStr + " (D3D12-only; Vulkan Adaptif Pacing Aktif)";
+        }
+        return "Vulkan Adaptif Pacing";
+    }
+
     public synchronized void destroy() {
         if (!xessContext.equals(MemorySegment.NULL)) {
             try {
@@ -202,5 +346,6 @@ public final class VulkanXessUpscaler {
         }
         initialized = false;
         initAttempted = false;
+        activeNetworkModel = -1;
     }
 }

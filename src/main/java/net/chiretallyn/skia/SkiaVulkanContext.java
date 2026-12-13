@@ -350,6 +350,118 @@ public final class SkiaVulkanContext {
         }
     }
 
+    /**
+     * Zero-Stall Pipelined Ganesh Offscreen Overlay Composite:
+     * Renders the GPU-backed Skia 2D UI surface into a double-buffered offscreen Vulkan VkImage
+     * (already in {@code VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}) and submits asynchronously to
+     * Queue 0 via {@code GrDirectContext_flushAndSubmit(ctx, 0 /* kNo_GrSyncCpu *\/)} BEFORE the
+     * main frame command buffer is submitted.
+     * <p>
+     * Eliminates post-submit {@code vkWaitForFences}, {@code syncCpu=1}, and one-shot swapchain
+     * layout transitions so full {@code MAX_FRAMES_IN_FLIGHT} CPU-GPU pipelining is preserved!
+     */
+    public static synchronized boolean compositeOffscreenFrame(
+            MemorySegment offscreenVkImage,
+            int width,
+            int height,
+            int vkFormat,
+            int vkImageUsage,
+            int queueFamily,
+            SkiaSurface overlaySurface) {
+        if (!isAvailable()
+                || offscreenVkImage == null || offscreenVkImage.equals(MemorySegment.NULL)
+                || width <= 0 || height <= 0
+                || overlaySurface == null
+                || overlaySurface.getSurfaceHandle() == null
+                || overlaySurface.getSurfaceHandle().equals(MemorySegment.NULL)) {
+            return false;
+        }
+        MemorySegment backendObj = MemorySegment.NULL;
+        MemorySegment targetSurf = MemorySegment.NULL;
+        boolean texWrap = useBackendTextureWrap;
+        int colorType = mapVkFormatToSkColorType(vkFormat);
+        try {
+            if (texWrap) {
+                backendObj = SkVulkanBridge.GrBackendTextures_MakeVk_C(
+                        width, height, offscreenVkImage.address(),
+                        VK_IMAGE_TILING_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        vkFormat,
+                        vkImageUsage,
+                        1, 1,
+                        queueFamily,
+                        false
+                );
+                if (backendObj == null || backendObj.equals(MemorySegment.NULL)) {
+                    return false;
+                }
+                targetSurf = SkVulkanBridge.SkSurfaces_WrapBackendTexture(
+                        grDirectContext,
+                        backendObj,
+                        K_TOP_LEFT_GR_SURFACE_ORIGIN,
+                        1,
+                        colorType,
+                        MemorySegment.NULL,
+                        MemorySegment.NULL
+                );
+            } else {
+                backendObj = SkVulkanBridge.GrBackendRenderTargets_MakeVk_C(
+                        width, height, offscreenVkImage.address(),
+                        VK_IMAGE_TILING_OPTIMAL,
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        vkFormat,
+                        vkImageUsage,
+                        swapchainSampleCount, 1,
+                        queueFamily,
+                        false
+                );
+                if (backendObj == null || backendObj.equals(MemorySegment.NULL)) {
+                    return false;
+                }
+                targetSurf = SkVulkanBridge.SkSurfaces_WrapBackendRenderTarget(
+                        grDirectContext,
+                        backendObj,
+                        K_TOP_LEFT_GR_SURFACE_ORIGIN,
+                        colorType,
+                        MemorySegment.NULL,
+                        MemorySegment.NULL
+                );
+            }
+            if (targetSurf == null || targetSurf.equals(MemorySegment.NULL)) {
+                return false;
+            }
+            MemorySegment targetCanvas = Skia.SkSurface_getCanvas(targetSurf);
+            if (targetCanvas == null || targetCanvas.equals(MemorySegment.NULL)) {
+                return false;
+            }
+            SkiaFastCanvas.clear(targetCanvas.address(), 0x00000000);
+            Skia.SkSurface_draw_2(overlaySurface.getSurfaceHandle(), targetCanvas, 0.0f, 0.0f, MemorySegment.NULL);
+            // Non-blocking GPU submit onto shared graphicsQueue (Queue 0) — ZERO CPU fence stall!
+            Skia.GrDirectContext_flushAndSubmit(grDirectContext, 0 /* kNo_GrSyncCpu */);
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("[SkiaVulkanContext] Ganesh offscreen overlay composite failed: {}", t.getMessage());
+            return false;
+        } finally {
+            if (targetSurf != null && !targetSurf.equals(MemorySegment.NULL)) {
+                try {
+                    Skia.SkRefCntBase_unref(targetSurf);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (backendObj != null && !backendObj.equals(MemorySegment.NULL)) {
+                try {
+                    if (texWrap) {
+                        SkVulkanBridge.SkBackendSurface_delete_Texture(backendObj);
+                    } else {
+                        SkVulkanBridge.SkBackendSurface_delete_RenderTarget(backendObj);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
     public static void flushAndSubmit(boolean syncCpu) {
         if (!grDirectContext.equals(MemorySegment.NULL)) {
             Skia.GrDirectContext_flushAndSubmit(grDirectContext, syncCpu ? 1 : 0);

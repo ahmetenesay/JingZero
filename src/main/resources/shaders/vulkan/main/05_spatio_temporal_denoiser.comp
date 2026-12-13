@@ -22,14 +22,19 @@ layout(binding = 4, set = 0, rgba16f) uniform writeonly image2D outDenoisedRadia
 layout(binding = 5, set = 0, rgba16f) uniform readonly  image2D inPrevNormalDepth;
 layout(binding = 6, set = 0, rgba8)   uniform readonly  image2D inAlbedoRoughness;
 layout(binding = 7, set = 0)          uniform sampler2D         inHdrMipPyramid;
+layout(binding = 8, set = 0, rgba16f) uniform           image2D imgFastHistoryRadiance;
+layout(binding = 9, set = 0, r8)      uniform readonly  image2D inReactiveMask;
+layout(binding = 10, set = 0, rgba16f) uniform readonly image2D inCurrentSpecular;
+layout(binding = 11, set = 0, rgba16f) uniform          image2D imgHistorySpecular;
 
 layout(push_constant) uniform DenoiserPush {
-    int   stepSize;        // 0 = Temporal + Firefly; 1,2,4,8 = A-Trous; -2 = Camera Auto-Exposure + Optical Glare
+    int   stepSize;        // 0 = Temporal + Dual-History; 1,2,4,8 = A-Trous; -2 = Auto-Exposure + FH5 Starburst Glare
     float phiColor;        // Color/variance sensitivity (or bloomScale when stepSize == -2)
     float phiNormal;       // Normal edge sensitivity (or frameCounter when stepSize == -2)
     float phiDepth;        // Depth edge sensitivity (or maxMipLevels when stepSize == -2)
     float autoExpKey;      // Optical sensor target middle-gray EV key (~0.24) when stepSize == -2
     float autoExpStrength; // 0.0 = Manual Exposure, 1.0 = Full Camera Auto-Exposure & Light Adaptation
+    int   glareArms;       // 0 = circular bloom only, 4 / 6 / 8 = FH5 directional starburst diffraction arms
 } push;
 
 float luminance(vec3 c) {
@@ -61,6 +66,10 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     vec3  centerAlbEnc   = centerAlbRough.rgb;
     vec3  centerAlbedo   = centerAlbEnc * centerAlbEnc;
     float centerRough    = centerAlbRough.a;
+    float reactiveMask   = clamp(imageLoad(inReactiveMask, pixel).r, 0.0, 1.0);
+    vec4  specRaw        = imageLoad(inCurrentSpecular, pixel);
+    vec3  currSpec       = (any(isnan(specRaw.rgb)) || any(isinf(specRaw.rgb))) ? vec3(0.0) : max(specRaw.rgb, vec3(0.0));
+    float centerMetal    = clamp(specRaw.a, 0.0, 1.0);
     // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
     float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
     vec3  demodCenterAlb = centerIsEmissive ? vec3(1.0) : mix(max(centerAlbedo, vec3(0.10)), vec3(1.0), specDom);
@@ -99,6 +108,8 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
             }
         }
         imageStore(imgHistoryRadiance, pixel, vec4(outSky, 1.0));
+        imageStore(imgFastHistoryRadiance, pixel, vec4(outSky, 1.0));
+        imageStore(imgHistorySpecular, pixel, vec4(0.0));
         imageStore(outDenoisedRadiance, pixel, vec4(outSky, 0.0));
         return;
     }
@@ -106,12 +117,15 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     // Preserve glowing HDR emissive pixels (magma cracks, glowstone, crying obsidian, sculk, lamps) without firefly crushing or A-Trous smear
     if (centerIsEmissive) {
         imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
+        imageStore(imgFastHistoryRadiance, pixel, vec4(center, 1.0));
+        imageStore(imgHistorySpecular, pixel, vec4(currSpec, 1.0));
         imageStore(outDenoisedRadiance, pixel, vec4(center, -1.0));
         return;
     }
 
-    // Demodulate primary albedo so 1024x1024 KTX2 block textures are never temporally smeared or spatially blurred
-    vec3 centerIrr   = center / demodCenterAlb;
+    // Diffuse / Specular Split: subtract separated sharp specular before diffuse GI demodulation
+    vec3 centerDiffOnly = max(center - currSpec, vec3(0.0));
+    vec3 centerIrr   = centerDiffOnly / demodCenterAlb;
     vec3 cMin        = centerIrr;
     vec3 cMax        = centerIrr;
     vec3 m1          = centerIrr;
@@ -174,10 +188,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
     // Clean SVGF 2.0 firefly + thermal salt-and-pepper suppressor on demodulated irradiance:
-    // Suppresses both isolated bright speckles AND isolated dark/cold single-pixel thermal dips
-    // on diffuse/rough surfaces while keeping mirrors (rough < 0.10) & 1K KTX2 textures 100% razor sharp!
-    bool  isMirror          = (centerRough < 0.10);
-    float glossFireflyScale = isMirror ? 8.0 : mix(1.0, 3.2, smoothstep(0.32, 0.10, centerRough));
+    // Preserves crisp metallic mirror peaks (rough < 0.16 or high metalness) so sun/sky metallic highlights ignite starburst glare!
+    bool  isMirror          = (centerRough < 0.10) || (centerMetal > 0.55 && centerRough < 0.28);
+    float glossFireflyScale = isMirror ? 16.0 : mix(1.0, 4.5, max(smoothstep(0.32, 0.10, centerRough), centerMetal * 0.85));
     if (nCount >= 1.0) {
         float nMean = nLumSum / nCount;
         float nVar  = max(0.0, nLum2Sum / nCount - nMean * nMean);
@@ -213,11 +226,13 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     ivec2 basePx   = ivec2(floor(prevCoord));
     vec2 frac      = clamp(prevCoord - vec2(basePx), 0.0, 1.0);
 
-    vec3  histAccum  = vec3(0.0);
-    float countAccum = 0.0;
-    float validW     = 0.0;
-    bool  isGlossy   = (centerRough < 0.25);
-    float minHistDot = isGlossy ? 0.94 : 0.86;
+    vec3  histAccum     = vec3(0.0);
+    vec3  fastHistAccum = vec3(0.0);
+    vec3  specHistAccum = vec3(0.0);
+    float countAccum    = 0.0;
+    float validW        = 0.0;
+    bool  isGlossy      = (centerRough < 0.25);
+    float minHistDot    = isGlossy ? 0.94 : 0.86;
 
     float bilinearW[4] = float[4](
         (1.0 - frac.x) * (1.0 - frac.y),
@@ -243,47 +258,76 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         vec4 histTap = imageLoad(imgHistoryRadiance, tapPx);
         if (any(isnan(histTap)) || any(isinf(histTap)) || histTap.a < 0.5) continue;
 
+        vec4 fastTap = imageLoad(imgFastHistoryRadiance, tapPx);
+        vec4 specTap = imageLoad(imgHistorySpecular, tapPx);
+        vec3 safeFast = (any(isnan(fastTap.rgb)) || any(isinf(fastTap.rgb))) ? histTap.rgb : fastTap.rgb;
+        vec3 safeSpec = (any(isnan(specTap.rgb)) || any(isinf(specTap.rgb))) ? currSpec : specTap.rgb;
+
         float w = bilinearW[i];
-        histAccum  += histTap.rgb * w;
-        countAccum += histTap.a   * w;
-        validW     += w;
+        histAccum     += histTap.rgb * w;
+        fastHistAccum += safeFast * w;
+        specHistAccum += safeSpec * w;
+        countAccum    += histTap.a   * w;
+        validW        += w;
     }
 
-    vec3  temporalIrr = centerIrr;
+    vec3  slowIrr     = centerIrr;
+    vec3  fastIrr     = centerIrr;
+    vec3  temporalSpec = currSpec;
     float localCount  = 1.0;
 
     if (validW > 0.05) {
-        vec3  prevIrr   = histAccum / validW;
+        vec3  prevSlow  = histAccum / validW;
+        vec3  prevFast  = fastHistAccum / validW;
+        vec3  prevSpec  = specHistAccum / validW;
         float prevCount = countAccum / validW;
 
-        // SVGF 2.0 Variance-Guided History Clamping on demodulated irradiance
+        // SVGF 2.0 Variance-Guided History Clamping on demodulated diffuse irradiance
         float gamma   = isGlossy ? 1.05 : 1.35;
         vec3 clipMin  = max(cMin * 0.88, m1 - gamma * stdDev);
         vec3 clipMax  = min(cMax * 1.12, m1 + gamma * stdDev);
-        prevIrr       = clamp(prevIrr, clipMin, clipMax);
+        prevSlow      = clamp(prevSlow, clipMin, clipMax);
+        prevFast      = clamp(prevFast, clipMin * 0.92, clipMax * 1.08 + vec3(0.02));
 
-        float maxHist = isGlossy ? 6.0 : 16.0;
+        float maxHist = isGlossy ? 6.0 : 18.0;
         localCount    = min(prevCount + 1.0, maxHist);
 
-        float lumNew  = luminance(centerIrr);
-        float lumOld  = luminance(prevIrr);
-        float lumDiff = abs(lumNew - lumOld) / max(lumNew, max(lumOld, 0.08));
-        if (lumDiff > (isGlossy ? 0.28 : 0.40)) {
-            localCount = max(1.0, localCount * 0.25);
+        // Fast History (3-4 frame EMA, alpha = 0.28..0.42) responds immediately to torch/door/block GI changes!
+        float fastAlpha = clamp(0.28 + reactiveMask * 0.35, 0.28, 0.82);
+        fastIrr = mix(prevFast, centerIrr, fastAlpha);
+
+        // Dual-History Divergence Detection: if Fast History diverges sharply from Slow History,
+        // lighting changed dynamically (block broken / door opened / torch placed) -> collapse slow lag cleanly!
+        float fastSlowDiff = abs(luminance(fastIrr) - luminance(prevSlow))
+                / max(max(luminance(fastIrr), luminance(prevSlow)), 0.08);
+        float dynamicLightChange = smoothstep(0.18, 0.55, fastSlowDiff);
+        float effectiveReact = clamp(max(reactiveMask, dynamicLightChange), 0.0, 1.0);
+        if (effectiveReact > 0.35) {
+            localCount = max(1.0, localCount * mix(1.0, 0.20, effectiveReact));
         }
 
         float motionPx = length(motion * vec2(size));
         float minAlpha = isMirror
-                ? clamp(0.62 + motionPx * 0.12, 0.62, 0.92)
-                : clamp((isGlossy ? 0.24 : 0.075) + motionPx * 0.04, 0.075, 0.55);
-        float alpha    = max(1.0 / localCount, minAlpha);
-        temporalIrr    = mix(prevIrr, centerIrr, alpha);
+                ? clamp(0.62 + motionPx * 0.12, 0.62, 0.94)
+                : clamp((isGlossy ? 0.22 : 0.070) + motionPx * 0.04 + effectiveReact * 0.35, 0.070, 0.88);
+        float slowAlpha = max(1.0 / localCount, minAlpha);
+        slowIrr = mix(prevSlow, centerIrr, slowAlpha);
+        // Blend Slow & Fast histories via reactiveMask so static scenes are noise-free while dynamic lighting has zero lag
+        slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.65);
+
+        // Separated Specular Temporal Stabilization: tight reactivity preserves mirror-sharp metallic/water reflections
+        float specLumDiff = abs(luminance(currSpec) - luminance(prevSpec))
+                / max(max(luminance(currSpec), luminance(prevSpec)), 0.12);
+        float specAlpha = clamp(0.35 + reactiveMask * 0.45 + specLumDiff * 0.50 + motionPx * 0.08, 0.35, 0.96);
+        temporalSpec = mix(prevSpec, currSpec, specAlpha);
     }
 
-    // Store demodulated irradiance in history buffer; re-modulate with exact current-frame 1K KTX2 albedo for output
-    imageStore(imgHistoryRadiance, pixel, vec4(temporalIrr, localCount));
+    // Store Dual-History (Slow + Fast) & Separated Specular History; re-modulate diffuse + add crisp specular
+    imageStore(imgHistoryRadiance, pixel, vec4(slowIrr, localCount));
+    imageStore(imgFastHistoryRadiance, pixel, vec4(fastIrr, 1.0));
+    imageStore(imgHistorySpecular, pixel, vec4(temporalSpec, 1.0));
 
-    vec3  temporalOut = temporalIrr * demodCenterAlb;
+    vec3  temporalOut = slowIrr * demodCenterAlb + temporalSpec;
     float disoccBoost = mix(2.2, 1.0, clamp((localCount - 1.0) / 6.0, 0.0, 1.0));
     float boundedVar  = min(lumVar * disoccBoost, max(0.25, meanLum * meanLum * 0.45));
     imageStore(outDenoisedRadiance, pixel, vec4(temporalOut, boundedVar));
@@ -318,8 +362,10 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     f16vec3 centerAlbEnc16 = centerAlbRough16.rgb;
     vec3 centerAlbedo = vec3(centerAlbEnc16 * centerAlbEnc16);
     float centerRough = float(centerAlbRough16.a);
-    // Preserve razor-sharp mirror reflections (diamond, gold, copper, obsidian, water) without spatial A-Trous smearing
-    if (centerRough < 0.10) {
+    vec4  centerSpecRaw = imageLoad(inCurrentSpecular, pixel);
+    float centerMetal = clamp(centerSpecRaw.a, 0.0, 1.0);
+    // Preserve razor-sharp mirror & polished metallic reflections (diamond, gold, copper, iron, water) without A-Trous smearing
+    if (centerRough < 0.10 || (centerMetal > 0.55 && centerRough < 0.22)) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
         return;
     }
@@ -519,9 +565,39 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
         bloom += extractGlareExcess(b1, 1.55, 1.24) * 0.068 * tightSpread;
         bloom += extractGlareExcess(b2, 1.35, 1.28) * 0.048 * photopicSpread;
         bloom += extractGlareExcess(b3, 1.15, 1.32) * 0.030 * (photopicSpread * photopicSpread);
+
+        // FH5-Style Screen-Space 4 / 6 / 8-Arm Optical Starburst Diffraction Glare (Zero Extra RT Rays!):
+        // Evaluates directional Kawase diffraction streaks with exponential decay & subtle prism dispersion
+        // directly from the HDR mip pyramid whenever metallic/solar/emissive specular peaks exceed threshold!
+        int arms = push.glareArms;
+        if (arms >= 4) {
+            int halfArms = (arms >= 8) ? 4 : ((arms >= 6) ? 3 : 2);
+            float baseTilt = 0.2617994; // 15 deg optical aperture blade tilt (signature FH5 starburst look)
+            float stepAngle = 3.14159265 / float(halfArms);
+            float streakLod = min(1.6, maxMip);
+            vec2 aspectStep = vec2(texel.x * 5.0, texel.y * 5.0);
+            vec3 starburst = vec3(0.0);
+            for (int a = 0; a < halfArms; a++) {
+                float ang = baseTilt + float(a) * stepAngle;
+                vec2 dir = vec2(cos(ang), sin(ang)) * aspectStep;
+                for (int k = 1; k <= 5; k++) {
+                    float fk = float(k);
+                    float falloff = exp(-fk * 0.44);
+                    vec2 off = dir * (fk * fk * 0.72);
+                    vec3 sPos = safePyramidLod(uv + off, uvMin, uvMax, streakLod) * adaptedExposure;
+                    vec3 sNeg = safePyramidLod(uv - off, uvMin, uvMax, streakLod) * adaptedExposure;
+                    vec3 ePos = extractGlareExcess(sPos, 1.95, 1.32);
+                    vec3 eNeg = extractGlareExcess(sNeg, 1.95, 1.32);
+                    // Subtle optical lens diffraction dispersion across arm tips
+                    vec3 prism = mix(vec3(1.06, 1.00, 0.92), vec3(0.90, 1.00, 1.10), fk * 0.18);
+                    starburst += (ePos + eNeg) * (falloff * 0.032) * prism;
+                }
+            }
+            bloom += starburst * tightSpread * (4.0 / float(halfArms * 2));
+        }
     }
 
-    // Soft highlight roll-off so HDR bloom stays rich and never clips flat white
+    // Soft highlight roll-off so HDR bloom & starburst stay crisp and never clip flat white
     bloom = bloom / (vec3(1.0) + bloom * 0.35);
 
     vec3 outHdr = adaptedBase + bloom * bloomScale;

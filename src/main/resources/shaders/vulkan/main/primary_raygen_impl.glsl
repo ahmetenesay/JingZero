@@ -4,16 +4,18 @@ layout (location = 0) rayPayloadEXT HitPayload prd;
 layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
 
 #ifdef JZ_ENABLE_SER
-#define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) do { \
+#define JZ_TRACE_RADIANCE_MASK(rFlags, rMask, rOrigin, rTMin, rDir, rTMax) do { \
     hitObjectNV jzHitObj; \
-    hitObjectTraceRayNV(jzHitObj, topLevelAS, (rFlags), 0xFF, 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
+    hitObjectTraceRayNV(jzHitObj, topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
     reorderThreadNV(jzHitObj); \
     hitObjectExecuteShaderNV(jzHitObj, 0); \
 } while (false)
 #else
-#define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) \
-    traceRayEXT(topLevelAS, (rFlags), 0xFF, 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0)
+#define JZ_TRACE_RADIANCE_MASK(rFlags, rMask, rOrigin, rTMin, rDir, rTMax) \
+    traceRayEXT(topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0)
 #endif
+#define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) \
+    JZ_TRACE_RADIANCE_MASK((rFlags), 0xFF, (rOrigin), (rTMin), (rDir), (rTMax))
 
 // Traces a fast hardware visibility ray from a 3D air point toward Sun/Moon (handles leaves & stained-glass shafts!)
 float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
@@ -154,7 +156,8 @@ vec3 evaluateVolumetricCelestialShafts(
             airDens = baseFog * exp(-hAboveSea / 145.0);
             mistDens = (0.00085 * mistBoost) * exp(-hAboveSea / 26.0);
         }
-        float sigmaS = airDens + mistDens;
+        float vklDens = sampleOpenVklAtmoDensity(samplePos);
+        float sigmaS = airDens + mistDens + vklDens * 0.0022;
 
         vec3 shadowTint;
         float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
@@ -383,14 +386,17 @@ void main() {
     vec2 unjitteredUV = unjitteredCenter / size;
     vec2 unjitteredD = unjitteredUV * 2.0 - 1.0;
 
-    // Futuristic Multi-Complex AA (FMCAA: FOVAA + RSSAA + SOSAA) primary subpixel placement
+    // Futuristic Multi-Complex AA (FMCAA: FOVAA + RSSAA + SOSAA) primary subpixel placement (NaN/Inf hardened)
     float radialNorm = clamp(length(unjitteredD) * 0.70710678, 0.0, 1.0);
     float foveaMask = mix(1.0, 0.48, radialNorm * radialNorm);
-    float tanHalfFov = clamp(abs(camera.projInverse[1][1]), 0.25, 2.5);
+    float rawProjY = abs(camera.projInverse[1][1]);
+    float tanHalfFov = (rawProjY == rawProjY && rawProjY > 1e-4) ? clamp(rawProjY, 0.25, 2.5) : 1.0;
     float fovTightness = clamp(0.75 / tanHalfFov, 0.65, 1.35);
     float fovaaScale = clamp(foveaMask * fovTightness, 0.45, 1.30);
 
-    vec2 radialDir = normalize(unjitteredD + vec2(1e-4, -1e-4));
+    vec2 radRaw = unjitteredD + vec2(1e-4, -1e-4);
+    float radLenSq = dot(radRaw, radRaw);
+    vec2 radialDir = (radLenSq > 1e-10) ? (radRaw * inversesqrt(radLenSq)) : vec2(1.0, 0.0);
     float parity = ((pixel.x + pixel.y + int(frameIdx)) & 1) == 0 ? 1.0 : -1.0;
     vec2 rssaaShift = radialDir * (0.08 * parity * fovaaScale);
     vec2 sosaaShift = (((pixel.x ^ int(frameIdx)) & 1) == 0)
@@ -401,6 +407,9 @@ void main() {
     vec2 subJitter = fmcaa
     ? clamp((HaltonJitter(frameIdx) * 0.14 + rssaaShift * 0.45 + sosaaShift * 0.45) * fovaaScale, vec2(-0.18), vec2(0.18))
     : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0));
+    if (any(isnan(subJitter)) || any(isinf(subJitter))) {
+        subJitter = vec2(0.0);
+    }
     vec2 jitteredCenter = vec2(pixel) + vec2(0.5) + subJitter;
 
     vec2 inUV = jitteredCenter / size;
@@ -422,8 +431,13 @@ void main() {
     float primarySkyLightOut = 1.0;
     vec3 primaryAlbedo = vec3(0.0);
     float primaryRoughness = 1.0;
+    float primaryMetallic = 0.0;
     vec3 primaryWorldPos = origin.xyz + normalize(unjitDir.xyz) * 512.0;
     float primaryEmissiveMask = 0.0;
+    bool primaryHitWasTranslucent = false;
+    bool usedHybridGbufMotion = false;
+    vec2 hybridGbufMotion = vec2(0.0);
+    vec3 primarySpecularAccum = vec3(0.0);
     bool recordedHwrtZ = false;
     float hwrtDepthZ = 1.0;
 
@@ -432,8 +446,9 @@ void main() {
     vec3 rayOrigin = origin.xyz;
     vec3 rayDir = normalize(direction.xyz);
 
-    uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), 4u) : 0u;
-    uint maxTrans = getMaxTransBounces();
+    bool swComputePt = isSoftwareComputePtMode();
+    uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), swComputePt ? 1u : 4u) : 0u;
+    uint maxTrans = swComputePt ? min(getMaxTransBounces(), 2u) : getMaxTransBounces();
     uint spp = clamp(push.samplesPerPixel, 1u, 4u);
     uint rgssMode = getRgssMode();
     uint rgssCount = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
@@ -508,7 +523,93 @@ void main() {
 
             uint rayFlags = gl_RayFlagsNoneEXT;
             float tMin = (bounce == 0u && transDepth == 0u) ? push.rayMinDist : 0.006;
-            JZ_TRACE_RADIANCE(rayFlags, sOrigin, tMin, sDir, push.rayMaxDist);
+
+            // Faz 2 Hybrid Meshlet Primary G-Buffer Fast-Path:
+            // When RTX rasterizers produced a valid opaque primary hit, test ONLY mask 0x02 (entities/water/glass/leaves)
+            // in front of the raster depth; if clear, skip primary solid-terrain BVH intersection completely!
+            bool usedHybridPrimaryHit = false;
+            if (bounce == 0u && transDepth == 0u && s == 0u && rgssMode == 0u && isHybridMeshletGbufferActive()) {
+                vec4 gPosValid = textureLod(gbufWorldPosValidSampler, unjitteredUV, 0.0);
+                if (gPosValid.w > 0.5 && !any(isnan(gPosValid.xyz)) && !any(isinf(gPosValid.xyz))) {
+                    vec3 gWorldPos = gPosValid.xyz;
+                    float gDist = length(gWorldPos - sOrigin);
+                    if (gDist > push.rayMinDist && gDist < push.rayMaxDist) {
+                        // Fast entity/translucent/cutout foreground check (mask 0x02 skips ALL static solid terrain BLASes!)
+                        if (gDist > 0.12) {
+                            JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, gDist - 0.04);
+                        }
+                        if (prd.hitKind == 0u) {
+                            vec4 gAlbAo = textureLod(gbufAlbedoAoSampler, unjitteredUV, 0.0);
+                            vec4 gNormR = textureLod(gbufNormalRoughSampler, unjitteredUV, 0.0);
+                            vec4 gMotM  = textureLod(gbufMotionMetalSampler, unjitteredUV, 0.0);
+                            vec3 gN = (dot(gNormR.xyz, gNormR.xyz) > 0.01) ? normalize(gNormR.xyz) : vec3(0.0, 1.0, 0.0);
+                            if (dot(gN, sDir) > 0.0) gN = -gN;
+
+                            prd.hitKind = 1u;
+                            prd.hitT = gDist;
+                            prd.worldPos = gWorldPos;
+                            prd.normal = gN;
+                            prd.geomNormal = gN;
+                            prd.albedo = clamp(gAlbAo.rgb, vec3(0.0), vec3(1.0));
+                            prd.ao = clamp(gAlbAo.a, 0.2, 1.0);
+                            prd.roughness = clamp(gNormR.a, 0.045, 1.0);
+                            prd.metallic = clamp(gMotM.b, 0.0, 1.0);
+                            prd.emissiveMask = clamp(gMotM.a, 0.0, 1.0);
+                            prd.skyLight = 1.0;
+                            prd.blockLight = prd.emissiveMask;
+
+                            // Direct Sun/Moon hardware shadow ray + Kulla-Conty PBR + Sky IBL + 3D Irradiance Brick Cache
+                            vec3 gV = normalize(-sDir);
+                            vec3 gDirect = vec3(0.0);
+                            float sunElev = smoothstep(-0.06, 0.10, sunDirNorm.y);
+                            if (!isNetherDimension() && !isEndDimension() && camera.sunDirection.w > 0.001 && sunElev > 0.001 && dot(gN, sunDirNorm) > 0.0) {
+                                vec3 shTint = vec3(1.0);
+                                float shVis = (push.enableShadows != 0u)
+                                        ? traceVolumetricVisibility(gWorldPos + gN * 0.02, sunDirNorm, shTint)
+                                        : 1.0;
+                                prd.sunVisibility = shVis;
+                                if (shVis > 0.01) {
+                                    float sunTw = exp(-pow((sunDirNorm.y - 0.04) / 0.16, 2.0));
+                                    vec3 sunCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(sunTw * 1.15, 0.0, 1.0))
+                                            * camera.sunDirection.w * sunElev * shTint;
+                                    vec3 H = normalize(gV + sunDirNorm);
+                                    float ndl = max(0.0, dot(gN, sunDirNorm));
+                                    float ndv = max(0.01, dot(gN, gV));
+                                    float ndh = max(0.0, dot(gN, H));
+                                    float vdh = max(0.0, dot(gV, H));
+                                    vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
+                                    vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - vdh, 5.0);
+                                    float a = prd.roughness * prd.roughness;
+                                    float a2 = max(1e-5, a * a);
+                                    float den = ndh * ndh * (a2 - 1.0) + 1.0;
+                                    float D = a2 / (PI * den * den + 1e-6);
+                                    float gV_t = ndl * sqrt((-ndv * a2 + ndv) * ndv + a2);
+                                    float gL_t = ndv * sqrt((-ndl * a2 + ndl) * ndl + a2);
+                                    float G = 0.5 / max(gV_t + gL_t, 1e-5);
+                                    vec3 spec = D * F * G;
+                                    vec3 diff = (vec3(1.0) - F) * 0.96 * (1.0 - prd.metallic) * (prd.albedo / PI);
+                                    gDirect = (diff + spec) * ndl * sunCol * shVis * mix(0.84, 1.0, prd.ao);
+                                    primarySpecularAccum += spec * ndl * sunCol * shVis;
+                                }
+                            }
+                            float gTwilight = 0.0;
+                            vec3 skyEnv = samplePanoramicSky(gN, sunDirNorm, 4.0, gTwilight);
+                            float gAmbScale = (push.enableGI != 0u) ? 0.34 : 0.85;
+                            vec3 brickIrr = queryIrradianceBrickCache(gWorldPos);
+                            vec3 gIbl = prd.albedo * (1.0 - prd.metallic) * (skyEnv * gAmbScale + brickIrr * 0.22) * prd.ao;
+                            vec3 gEmit = (prd.emissiveMask > 0.05) ? (prd.albedo * 2.4 * prd.emissiveMask) : vec3(0.0);
+                            prd.radiance = gDirect + gIbl + gEmit;
+
+                            usedHybridGbufMotion = true;
+                            hybridGbufMotion = -gMotM.rg;
+                            usedHybridPrimaryHit = true;
+                        }
+                    }
+                }
+            }
+            if (!usedHybridPrimaryHit) {
+                JZ_TRACE_RADIANCE(rayFlags, sOrigin, tMin, sDir, push.rayMaxDist);
+            }
 
             if (prd.hitKind == 0u) {
                 vec3 sky = prd.radiance;
@@ -561,6 +662,8 @@ void main() {
                     // SVGF temporal demodulation & A-Trous spatial blur NEVER smear or distort the refracted world behind glass!
                     primaryAlbedo = (prd.hitKind == 2u) ? vec3(1.0) : prd.albedo;
                     primaryRoughness = (prd.hitKind == 2u) ? min(prd.roughness, 0.04) : prd.roughness;
+                    primaryMetallic = (prd.hitKind == 2u) ? 0.0 : clamp(prd.metallic, 0.0, 1.0);
+                    primaryHitWasTranslucent = (prd.hitKind == 2u);
                     primaryWorldPos = prd.worldPos;
                     primaryEmissiveMask = prd.emissiveMask;
                 }
@@ -603,6 +706,14 @@ void main() {
 
             vec3 contrib = sThroughput * prd.radiance;
             if (bounce >= 1u) {
+                // Deposit 1st-bounce world-space indirect irradiance into 3D Toroidal Irradiance Brick Cache
+                if (bounce == 1u && s == 0u && prd.hitKind == 1u) {
+                    depositIrradianceBrickCache(prd.worldPos, prd.radiance);
+                } else if (bounce >= 2u && prd.hitKind == 1u) {
+                    // Multi-bounce tail acceleration: pull cached 3D irradiance on 2nd+ bounces!
+                    vec3 cachedTail = queryIrradianceBrickCache(prd.worldPos);
+                    contrib += sThroughput * prd.albedo * (1.0 - prd.metallic) * cachedTail * 0.25;
+                }
                 float giClamp = mix(5.0, 18.0, prd.emissiveMask);
                 float cLum = Luminance(contrib);
                 if (cLum > giClamp) {
@@ -924,11 +1035,18 @@ void main() {
                                 hasRestirCand = true;
                             }
                         }
+                        // Relax specular luminance clamp on crisp metallic surfaces so sun/sky metallic peaks
+                        // stay razor-sharp & ignite the FH5 screen-space starburst diffraction glare!
                         float sLum = Luminance(specRad);
-                        if (sLum > 24.0) {
-                            specRad *= (24.0 / sLum);
+                        float specPeakCap = mix(24.0, 96.0, savedMetal);
+                        if (sLum > specPeakCap) {
+                            specRad *= (specPeakCap / sLum);
                         }
-                        sampleRad += sThroughput * specWeight * specRad;
+                        vec3 specContrib = sThroughput * specWeight * specRad;
+                        sampleRad += specContrib;
+                        if (s == 0u) {
+                            primarySpecularAccum += specContrib;
+                        }
                     }
 
                     // 3D Anisotropic Microfacet Arm Probes for nearby emissive blocks:
@@ -1156,17 +1274,24 @@ void main() {
                                     savedHitPosGi + geomN * 0.010, 0.008, probeDir, push.rayMaxDist, 0);
 
                         vec3 probeRad = prd.radiance;
-                        if (s == 0u && bounce == 0u && prd.hitKind != 0u && prd.emissiveMask > 0.05
-                        && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.02) {
+                        // ReSTIR GI: feed BOTH emissive hits AND bright indirect bounce hits (sunlit walls/floors)
+                        // into the spatiotemporal ReSTIR reservoir so multi-bounce GI converges without extra rays!
+                        bool isBrightIndirectGi = (prd.hitKind == 1u && Luminance(probeRad) > 0.35);
+                        if (s == 0u && bounce == 0u && prd.hitKind != 0u
+                        && ((prd.emissiveMask > 0.05 && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.02)
+                            || isBrightIndirectGi)) {
                             vec3 emitN = normalize(prd.geomNormal);
-                            vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
-                            float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, emitCenter, prd.waterColor);
+                            vec3 candPos = (prd.emissiveMask > 0.05)
+                                    ? (floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5)
+                                    : (prd.worldPos + emitN * 0.04);
+                            vec3 candCol = (prd.emissiveMask > 0.05) ? prd.waterColor : min(probeRad * 0.65, vec3(6.0));
+                            float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, candPos, candCol);
                             if (pProbe > 1e-4) {
                                 rWeightSum += pProbe;
                                 rM += 1.0;
                                 if (RandomFloat(rngSeed) * rWeightSum < pProbe) {
-                                    rWinPos = emitCenter;
-                                    rWinCol = prd.waterColor;
+                                    rWinPos = candPos;
+                                    rWinCol = candCol;
                                     rWinTarget = pProbe;
                                 }
                                 float mergedW = (rWinTarget > 1e-4 && rM > 0.0)
@@ -1239,12 +1364,37 @@ void main() {
         finalColor = vec3(0.0);
     }
 
-    // Reproject worldPos with unjittered prevViewProj to compute clean geometric motion vector
-    vec4 prevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+    // Reproject worldPos with unjittered prevViewProj to compute clean geometric motion vector (hardened against NaN/teleport)
     vec2 motion = vec2(0.0);
-    if (abs(prevClip.w) > 1e-5) {
-        vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-        motion = unjitteredUV - prevUV;
+    if (usedHybridGbufMotion) {
+        motion = hybridGbufMotion;
+    } else {
+        vec4 prevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
+        if (abs(prevClip.w) > 1e-5) {
+            vec2 prevUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+            motion = unjitteredUV - prevUV;
+        }
+    }
+    if (any(isnan(motion)) || any(isinf(motion))) {
+        motion = vec2(0.0);
+    } else {
+        motion = clamp(motion, vec2(-1.0), vec2(1.0));
+    }
+
+    // Reactive Mask [0..1] for Dual-History Responsive GI & XeSS/DLSS:
+    // High reactivity on water/glass waves, glowing torches/emissives, crisp metallic highlights, and fast motion!
+    float motionMagPx = length(motion * size);
+    float specLum = Luminance(primarySpecularAccum * push.exposure);
+    float metallicPeakReact = smoothstep(0.35, 0.85, primaryMetallic) * smoothstep(0.6, 3.0, specLum);
+    float reactiveMask = clamp(
+            (primaryHitWasTranslucent ? 0.88 : 0.0)
+            + primaryEmissiveMask * 0.75
+            + metallicPeakReact * 0.82
+            + clamp(motionMagPx * 0.035, 0.0, 0.45),
+            0.0, 1.0);
+    vec3 finalSpec = primarySpecularAccum * push.exposure;
+    if (any(isnan(finalSpec)) || any(isinf(finalSpec))) {
+        finalSpec = vec3(0.0);
     }
 
     imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + primaryEmissiveMask * 8.0));
@@ -1253,4 +1403,6 @@ void main() {
     imageStore(imgMotionVector, pixel, vec4(motion, 0.0, 0.0));
     // Encode albedo perceptually (sqrt) in R8G8B8A8_UNORM so dark block textures keep 10x shadow precision
     imageStore(imgAlbedoRoughness, pixel, vec4(sqrt(clamp(primaryAlbedo, vec3(0.0), vec3(1.0))), primaryRoughness));
+    imageStore(imgReactiveMask, pixel, vec4(reactiveMask, 0.0, 0.0, 0.0));
+    imageStore(imgCurrentSpecular, pixel, vec4(finalSpec, primaryMetallic));
 }

@@ -37,6 +37,8 @@ public final class VulkanVmaAllocator {
     private static final int VK_INCOMPLETE = 5;
     private static final VulkanVmaAllocator INSTANCE = new VulkanVmaAllocator();
     private final AtomicBoolean initialized = new AtomicBoolean(false);
+    private final java.util.concurrent.ConcurrentHashMap<Long, Runnable> activeAllocations =
+            new java.util.concurrent.ConcurrentHashMap<>(512);
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment allocator = MemorySegment.NULL;
     private int memoryHeapCount = 0;
@@ -192,15 +194,20 @@ public final class VulkanVmaAllocator {
             long memoryHandle = VmaAllocationInfo.deviceMemory(allocInfo).address();
             long allocSize = Math.max(sizeBytes, VmaAllocationInfo.size(allocInfo));
             final long vmaHandle = allocator.address();
+            final AtomicBoolean freed = new AtomicBoolean(false);
 
             Runnable vmaDestroy = () -> {
-                if (vmaHandle != 0L && bufferHandle != 0L && allocHandle != 0L) {
-                    Vma.vmaDestroyBuffer(
-                            MemorySegment.ofAddress(vmaHandle),
-                            MemorySegment.ofAddress(bufferHandle),
-                            MemorySegment.ofAddress(allocHandle));
+                if (freed.compareAndSet(false, true)) {
+                    activeAllocations.remove(allocHandle);
+                    if (initialized.get() && vmaHandle != 0L && bufferHandle != 0L && allocHandle != 0L) {
+                        Vma.vmaDestroyBuffer(
+                                MemorySegment.ofAddress(vmaHandle),
+                                MemorySegment.ofAddress(bufferHandle),
+                                MemorySegment.ofAddress(allocHandle));
+                    }
                 }
             };
+            activeAllocations.put(allocHandle, vmaDestroy);
             return VulkanVramCleaner.createVmaBufferCarrier(device, bufferHandle, memoryHandle, allocSize, vmaDestroy);
         } catch (Throwable t) {
             LOGGER.debug("[VulkanVmaAllocator] vmaCreateBuffer failed ({}), falling back.", t.getMessage());
@@ -264,9 +271,10 @@ public final class VulkanVmaAllocator {
             VkImageViewCreateInfo.format(viewInfo, format);
 
             MemorySegment range = VkImageViewCreateInfo.subresourceRange(viewInfo);
-            VkImageSubresourceRange.aspectMask(range, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+            int aspectMask = (format == 126 || format == 124 || format == 125) ? 2 /* VK_IMAGE_ASPECT_DEPTH_BIT */ : Vulkan.VK_IMAGE_ASPECT_COLOR_BIT();
+            VkImageSubresourceRange.aspectMask(range, aspectMask);
             VkImageSubresourceRange.baseMipLevel(range, 0);
-            VkImageSubresourceRange.levelCount(range, 1);
+            VkImageSubresourceRange.levelCount(range, levels);
             VkImageSubresourceRange.baseArrayLayer(range, 0);
             VkImageSubresourceRange.layerCount(range, 1);
 
@@ -279,14 +287,39 @@ public final class VulkanVmaAllocator {
             }
             long imageViewHandle = pView.get(ValueLayout.JAVA_LONG, 0);
             final long vmaHandle = allocator.address();
+            final long devAddr = device.address();
+            final AtomicBoolean freed = new AtomicBoolean(false);
             Runnable vmaDestroyImg = () -> {
-                if (vmaHandle != 0L && imageHandle != 0L && allocHandle != 0L) {
-                    Vma.vmaDestroyImage(
-                            MemorySegment.ofAddress(vmaHandle),
-                            MemorySegment.ofAddress(imageHandle),
-                            MemorySegment.ofAddress(allocHandle));
+                if (freed.compareAndSet(false, true)) {
+                    activeAllocations.remove(allocHandle);
+                    if (initialized.get() && vmaHandle != 0L && imageHandle != 0L && allocHandle != 0L) {
+                        Vma.vmaDestroyImage(
+                                MemorySegment.ofAddress(vmaHandle),
+                                MemorySegment.ofAddress(imageHandle),
+                                MemorySegment.ofAddress(allocHandle));
+                    }
                 }
             };
+            // On emergency shutdown drain, also destroy view + image cleanly before vmaDestroyAllocator
+            Runnable emergencyShutdownDestroy = () -> {
+                if (freed.compareAndSet(false, true)) {
+                    activeAllocations.remove(allocHandle);
+                    try {
+                        if (devAddr != 0L && imageViewHandle != 0L) {
+                            Vulkan.vkDestroyImageView(MemorySegment.ofAddress(devAddr),
+                                    MemorySegment.ofAddress(imageViewHandle), TbbVulkanCallbacks.callbacksSegment());
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (vmaHandle != 0L && imageHandle != 0L && allocHandle != 0L) {
+                        Vma.vmaDestroyImage(
+                                MemorySegment.ofAddress(vmaHandle),
+                                MemorySegment.ofAddress(imageHandle),
+                                MemorySegment.ofAddress(allocHandle));
+                    }
+                }
+            };
+            activeAllocations.put(allocHandle, emergencyShutdownDestroy);
             return VulkanVramCleaner.createVmaImageCarrier(device, imageHandle, imageViewHandle, memoryHandle, allocSize, vmaDestroyImg);
         } catch (Throwable t) {
             LOGGER.debug("[VulkanVmaAllocator] vmaCreateImage failed ({}), falling back.", t.getMessage());
@@ -353,7 +386,27 @@ public final class VulkanVmaAllocator {
         }
     }
 
+    public int getLiveAllocationCount() {
+        return activeAllocations.size();
+    }
+
     public synchronized void destroy() {
+        if (!initialized.get() || allocator.equals(MemorySegment.NULL)) {
+            return;
+        }
+        // Drain all remaining uncollected VMA allocations BEFORE vmaDestroyAllocator to prevent
+        // VMA_ASSERT(m_AllocationCount == 0) native aborts on window close (hs_err_pid22500/34176).
+        int leaked = activeAllocations.size();
+        if (leaked > 0) {
+            LOGGER.info("[VulkanVmaAllocator] Draining {} remaining live VMA allocation(s) prior to vmaDestroyAllocator.", leaked);
+            for (var entry : new java.util.ArrayList<>(activeAllocations.values())) {
+                try {
+                    entry.run();
+                } catch (Throwable ignored) {
+                }
+            }
+            activeAllocations.clear();
+        }
         if (initialized.compareAndSet(true, false)) {
             if (!allocator.equals(MemorySegment.NULL)) {
                 try {

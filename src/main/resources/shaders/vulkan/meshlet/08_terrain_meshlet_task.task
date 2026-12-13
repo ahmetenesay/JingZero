@@ -6,7 +6,8 @@
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 struct MeshletDesc {
-    vec4 boundingSphere; // xyz = local center, w = radius
+    vec4 boundingSphere; // xyz = camera-relative center, w = radius
+    vec4 normalCone;     // xyz = unit cone axis, w = coneCutoff (>= 0.99 disables backface cone cull)
     uint vertexOffset;
     uint vertexCount;
     uint primitiveOffset;
@@ -23,9 +24,13 @@ layout(std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 skyHorizonAmbient;
     vec4 camPosTime;
     ivec4 targetedBlockPos;
-    vec4 mipAdaptiveParams;
-    vec4 dimFlags;
+    vec4 mipAdaptiveParams; // xy = screenW/H, z = renderDist, w = mipBias
+    vec4 dimFlags;          // x = 5chPBR, y = hizEnabled (>0.5), z = hizMaxMip, w = prevCamDeltaValid
+    mat4 prevViewProj;
+    vec4 prevCamDelta;      // xyz = currCamPos - prevCamPos, w = reserved
 } scene;
+
+layout(set = 0, binding = 4) uniform sampler2D hizPyramidSampler;
 
 layout(push_constant) uniform MeshletPush {
     mat4 viewProj;
@@ -39,22 +44,64 @@ struct MeshletTaskPayload {
 
 taskPayloadSharedEXT MeshletTaskPayload payload;
 
-bool isSphereVisible(vec4 sphere) {
+bool isMeshletVisible(MeshletDesc d) {
+    vec3 center = d.boundingSphere.xyz;
+    float radius = d.boundingSphere.w;
+
+    // 1. Distance Cull
     float maxDrawDist = max(96.0, scene.mipAdaptiveParams.z + 48.0);
-    if (length(sphere.xyz) - sphere.w > maxDrawDist) {
+    float distSq = dot(center, center);
+    float dist = sqrt(max(distSq, 1e-6));
+    if (dist - radius > maxDrawDist) {
         return false;
     }
+
+    // 2. 6-Plane View Frustum Cull
     for (int i = 0; i < 6; i++) {
-        if (dot(push.frustumPlanes[i].xyz, sphere.xyz) + push.frustumPlanes[i].w < -sphere.w) {
+        if (dot(push.frustumPlanes[i].xyz, center) + push.frustumPlanes[i].w < -radius) {
             return false;
         }
     }
+
+    // 3. Hardware Backface Normal-Cone Cull (camera sits at origin in camera-relative meshlet space)
+    if (d.normalCone.w < 0.99 && dist > radius + 0.25) {
+        vec3 viewDir = center / dist;
+        if (dot(viewDir, d.normalCone.xyz) >= d.normalCone.w + (radius / dist)) {
+            return false;
+        }
+    }
+
+    // 4. Conservative Previous-Frame Hi-Z Occlusion Cull (rejects hidden subterranean caves & behind-hill chunks)
+    if (scene.dimFlags.y > 0.5 && dist > radius * 2.5 + 4.0) {
+        // Reproject current camera-relative center into previous frame clip space
+        vec3 prevRelCenter = center + scene.prevCamDelta.xyz;
+        vec4 prevClip = scene.prevViewProj * vec4(prevRelCenter, 1.0);
+        if (prevClip.w > 0.1) {
+            vec3 ndc = prevClip.xyz / prevClip.w;
+            if (all(greaterThan(ndc.xy, vec2(-1.05))) && all(lessThan(ndc.xy, vec2(1.05))) && ndc.z > 0.0 && ndc.z < 1.0) {
+                vec2 uv = ndc.xy * 0.5 + 0.5;
+                // Conservative closest depth of bounding sphere toward camera
+                vec3 nearPt = prevRelCenter - normalize(prevRelCenter) * radius;
+                vec4 nearClip = scene.prevViewProj * vec4(nearPt, 1.0);
+                if (nearClip.w > 0.05) {
+                    float minDepth = clamp(nearClip.z / nearClip.w, 0.0, 1.0);
+                    float projRadiusPx = (radius / max(prevClip.w, 0.25)) * max(scene.mipAdaptiveParams.x, scene.mipAdaptiveParams.y);
+                    float mip = clamp(ceil(log2(max(1.0, projRadiusPx))), 0.0, max(0.0, scene.dimFlags.z));
+                    float hizMaxDepth = textureLod(hizPyramidSampler, clamp(uv, vec2(0.002), vec2(0.998)), mip).r;
+                    if (hizMaxDepth < 0.9999 && minDepth > hizMaxDepth + 0.0025) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
     return true;
 }
 
 void main() {
     uint gid = gl_GlobalInvocationID.x;
-    bool visible = (gid < push.meshletCount) && isSphereVisible(meshlets[gid].boundingSphere);
+    bool visible = (gid < push.meshletCount) && isMeshletVisible(meshlets[gid]);
 
     uvec4 ballot = subgroupBallot(visible);
     uint visibleCount = subgroupBallotBitCount(ballot);

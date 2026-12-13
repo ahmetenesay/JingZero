@@ -131,7 +131,7 @@ public final class PanamaStbSkiaBridge {
             if (upem <= 0) {
                 upem = 1000;
             }
-            MemorySegment font = arena.allocate(64);
+            MemorySegment font = arena.allocate(128L, 16L);
             Skia.SkFont_setTypeface(font, typeface);
             Skia.SkFont_setSize(font, (float) upem);
             Skia.SkFont_setScaleX(font, 1.0f);
@@ -273,7 +273,18 @@ public final class PanamaStbSkiaBridge {
                 int boxX0 = (int) Math.floor(bounds.get(ValueLayout.JAVA_FLOAT, 0L) + shiftX);
                 int boxY0 = (int) Math.floor(bounds.get(ValueLayout.JAVA_FLOAT, 4L) + shiftY);
 
-                MemorySegment imgInfo = SkImageInfo_h.SkImageInfo_MakeN32Premul(outW, outH);
+                // Build 24-byte SkImageInfo POD struct on confined arena (zero C++ SkImageInfo_Make heap leak):
+                //   [0..7]  sk_sp<SkColorSpace> fColorSpace = nullptr
+                //   [8..11] SkColorType         fColorType  = kRGBA_8888 (4)
+                //   [12..15] SkAlphaType        fAlphaType  = kPremul    (2)
+                //   [16..19] int32_t            fWidth      = outW
+                //   [20..23] int32_t            fHeight     = outH
+                MemorySegment imgInfo = tmp.allocate(24L, 8L);
+                imgInfo.set(ValueLayout.JAVA_LONG, 0L, 0L);
+                imgInfo.set(ValueLayout.JAVA_INT, 8L, 4 /* kRGBA_8888_SkColorType */);
+                imgInfo.set(ValueLayout.JAVA_INT, 12L, 2 /* kPremul_SkAlphaType */);
+                imgInfo.set(ValueLayout.JAVA_INT, 16L, outW);
+                imgInfo.set(ValueLayout.JAVA_INT, 20L, outH);
                 MemorySegment surface = SkSurface_h.SkSurfaces_Raster(imgInfo, (long) outW * 4L, MemorySegment.NULL);
                 if (surface == null || surface.equals(MemorySegment.NULL)) {
                     return;
@@ -282,7 +293,10 @@ public final class PanamaStbSkiaBridge {
                     MemorySegment canvas = SkSurface_h.SkSurface_getCanvas(surface);
                     SkCanvas_h.SkCanvas_clear(canvas, 0);
 
-                    MemorySegment paint = tmp.allocate(64);
+                    // SkPaint is ~80 bytes on x64 (6x sk_sp + SkColor4f + floats + bitfields);
+                    // allocate 128 bytes 16-byte aligned and reset cleanly before use.
+                    MemorySegment paint = tmp.allocate(128L, 16L);
+                    SkiaFastCanvas.paintReset(paint.address());
                     SkPaint_h.SkPaint_setColor(paint, 0xFFFFFFFF);
                     SkPaint_h.SkPaint_setAntiAlias(paint, true);
 
@@ -291,7 +305,10 @@ public final class PanamaStbSkiaBridge {
                         try {
                             SkCanvas_h.SkCanvas_drawTextBlob(canvas, blob, shiftX - boxX0, shiftY - boxY0, paint);
                         } finally {
-                            SkiaFastCanvas.refCntUnref(blob.address());
+                            // CRITICAL ABI FIX: SkTextBlob inherits non-virtual SkNVRefCnt<SkTextBlob>
+                            // (fRefCnt at +0, fBounds at +4..+19). Calling virtual SkRefCntBase_unref
+                            // corrupted offset +8 and triggered SK_ABORT (__fastfail 0xc0000409) on tooltips!
+                            SkiaFastCanvas.textBlobUnref(blob.address());
                         }
                     }
 

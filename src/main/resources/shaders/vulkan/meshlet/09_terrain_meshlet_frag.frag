@@ -5,6 +5,8 @@ layout (location = 1) in vec2 inUv;
 layout (location = 2) in vec4 inColor;
 layout (location = 3) in vec3 inWorldPos;
 layout (location = 4) flat in uvec2 inSliceAndFlags;
+layout (location = 5) in vec4 inCurrClipPos;
+layout (location = 6) in vec4 inPrevClipPos;
 
 layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 sunDirIntensity;
@@ -13,7 +15,9 @@ layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 camPosTime;
     ivec4 targetedBlockPos;
     vec4 mipAdaptiveParams;
-    vec4 dimFlags; // x = 1 if 5ch PBR array ready, y = isNether, z = isEnd, w = chunkOffsetMode
+    vec4 dimFlags; // x = 1 if 5ch PBR array ready, y = hizEnabled, z = hizMaxMip, w = prevCamDeltaValid
+    mat4 prevViewProj;
+    vec4 prevCamDelta;
 } scene;
 
 layout (set = 1, binding = 0) uniform sampler2D uBlockAtlas;

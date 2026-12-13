@@ -385,7 +385,8 @@ public final class DIBSS_Culler {
                 } else {
                     rayDir /= maxDist;
                 }
-                vec3 invRayDir = 1.0 / mix(rayDir, vec3(1e-7), lessThan(abs(rayDir), vec3(1e-7)));
+                vec3 safeSign = vec3(rayDir.x < 0.0 ? -1.0 : 1.0, rayDir.y < 0.0 ? -1.0 : 1.0, rayDir.z < 0.0 ? -1.0 : 1.0);
+                vec3 invRayDir = 1.0 / mix(rayDir, safeSign * 1e-7, lessThan(abs(rayDir), vec3(1e-7)));
             
                 float currentTransmittance = rayActive && (maxDist >= 1e-4) ? 1.0 : 1.0;
                 bool occluded = false;
@@ -409,7 +410,7 @@ public final class DIBSS_Culler {
             
                             float t0, t1;
                             if (IntersectRayAABB(startOrigin, invRayDir, occluder.aabbMin, occluder.aabbMax, t0, t1)) {
-                                if (t0 >= 0.0 && t0 < maxDist) {
+                                if (t1 > 0.0 && t0 < maxDist) {
                                     if ((occluder.materialFlags & 1u) != 0u) {
                                         occluded = true;
                                         break;
@@ -808,10 +809,11 @@ public final class DIBSS_Culler {
             float tNear = Math.max(Math.max(tminX, tminY), tminZ);
             float tFar  = Math.min(Math.min(tmaxX, tmaxY), tmaxZ);
 
-            if (tFar >= Math.max(tNear, 0.0f) && tNear >= 0.0f && tNear < maxDist) {
-                float segmentDist = Math.max(0.0f, tNear - traversedDist);
+            if (tFar >= Math.max(tNear, 0.0f) && tFar > 0.0f && tNear < maxDist) {
+                float tHit = Math.max(0.0f, tNear);
+                float segmentDist = Math.max(0.0f, tHit - traversedDist);
                 currentTransmittance *= (float) Math.exp(-DEFAULT_VOLUMETRIC_EXTINCTION * segmentDist);
-                traversedDist = tNear;
+                traversedDist = Math.max(traversedDist, tHit);
 
                 int flags = (materialFlags != null && i < materialFlags.length) ? materialFlags[i] : MATERIAL_FLAG_OPAQUE;
                 if ((flags & MATERIAL_FLAG_OPAQUE) != 0) {

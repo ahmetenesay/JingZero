@@ -82,8 +82,9 @@ vec3 sampleHdrWithPostAA(vec2 uv, vec2 texel, vec2 uvMin, vec2 uvMax, float aaPo
         vec3 rgbW = safeHdrTex(clamp(uv + vec2(-texel.x, 0.0), uvMin, uvMax));
         vec3 rgbE = safeHdrTex(clamp(uv + vec2( texel.x, 0.0), uvMin, uvMax));
 
-        // RSSAA: Radial Shift Sampling inward & outward from fovea center
-        vec2 radDir   = normalize(ndcPos + vec2(1e-4, -1e-4));
+        // RSSAA: Radial Shift Sampling inward & outward from fovea center (NaN-proof at exact center)
+        float ndcLen  = length(ndcPos);
+        vec2 radDir   = (ndcLen > 1e-4) ? (ndcPos / ndcLen) : vec2(0.70710678, 0.70710678);
         vec2 radStep  = radDir * texel * mix(0.65, 1.05, radNorm);
         vec3 rgbRadIn = safeHdrTex(clamp(uv - radStep, uvMin, uvMax));
         vec3 rgbRadOt = safeHdrTex(clamp(uv + radStep, uvMin, uvMax));
@@ -333,9 +334,9 @@ void main() {
             aces *= max(0.0, 1.0 - vigStrength * dot(ndc, ndc));
         }
 
-        // Exact IEC 61966-2-1 Linear-to-sRGB transfer function
+        // Exact IEC 61966-2-1 Linear-to-sRGB transfer function (NaN-proof on 0.0 black pixels)
         vec3 srgbLow  = aces * 12.92;
-        vec3 srgbHigh = 1.055 * pow(max(aces, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+        vec3 srgbHigh = 1.055 * pow(max(aces, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055;
         vec3 srgb     = clamp(mix(srgbLow, srgbHigh, step(vec3(0.0031308), aces)), 0.0, 1.0);
         float hwrtZ = textureLod(uDepthTexture, safeUv, 0.0).r;
         gl_FragDepth = (isnan(hwrtZ) || isinf(hwrtZ)) ? 1.0 : clamp(hwrtZ, 0.0, 1.0);

@@ -36,6 +36,8 @@ public final class VulkanHiZPyramid {
     private int height = 0;
     private int mipCount = 0;
     private boolean initAttempted = false;
+    private volatile boolean populated = false;
+    private volatile int viewGeneration = 0;
 
     private VulkanHiZPyramid() {
         java.util.Arrays.fill(mipViews, MemorySegment.NULL);
@@ -147,6 +149,19 @@ public final class VulkanHiZPyramid {
                 prevH = dstH;
                 prevView = mipViews[m];
             }
+
+            // Transition all Hi-Z mip levels from GENERAL -> SHADER_READ_ONLY_OPTIMAL for next-frame Task Shader occlusion culling
+            MemorySegment finalBar = sched.borrowImageBarrierArray(1);
+            VulkanBatchCallScheduler.writeImageBarrier(
+                    finalBar, 0, hizImage.image().address(),
+                    1 /* GENERAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                    Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                    1, 0, mipCount, 0, 1);
+            VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | 0x00080000 /* TASK_SHADER_BIT_EXT */ | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                    0, 0, 0L, 0, 0L, 1, finalBar.address());
+            populated = true;
         }
     }
 
@@ -331,10 +346,24 @@ public final class VulkanHiZPyramid {
                 }
             }
         }
+        populated = false;
+        viewGeneration++;
     }
 
     public MemorySegment getHiZImageView() {
         return (hizImage != null) ? hizImage.imageView() : MemorySegment.NULL;
+    }
+
+    public MemorySegment getSampler() {
+        return sampler;
+    }
+
+    public boolean isPopulated() {
+        return populated && hizImage != null && !hizImage.imageView().equals(MemorySegment.NULL);
+    }
+
+    public int getViewGeneration() {
+        return viewGeneration;
     }
 
     public int getMipCount() {
@@ -358,6 +387,7 @@ public final class VulkanHiZPyramid {
         width = 0;
         height = 0;
         mipCount = 0;
+        populated = false;
     }
 
     public synchronized void destroy() {

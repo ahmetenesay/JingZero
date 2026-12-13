@@ -105,6 +105,8 @@ public final class VulkanDrawBridge {
     private int overflowSkipCount = 0;
     private volatile boolean recordingVertexBuffer = false;
     private volatile boolean skiaOverlayActive = false;
+    private volatile int skiaGaneshOverlayTexId = 0;
+    private volatile long skiaGaneshOverlayImageAddr = 0L;
     private volatile boolean guiItemPbrActive = false;
     private volatile boolean leftSwapchainInColorAttachment = false;
 
@@ -127,6 +129,11 @@ public final class VulkanDrawBridge {
 
     public void setSkiaOverlayActive(boolean active) {
         this.skiaOverlayActive = active;
+    }
+
+    public void setSkiaGaneshOverlay(int texId, long imageAddr) {
+        this.skiaGaneshOverlayTexId = texId;
+        this.skiaGaneshOverlayImageAddr = imageAddr;
     }
 
     public void setGuiItemPbrActive(boolean active) {
@@ -866,6 +873,30 @@ public final class VulkanDrawBridge {
         return submitTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mvp, textureId, 0f, 0f, 0f);
     }
 
+    /**
+     * Queues opaque terrain chunk meshlets specifically for the Faz 2 Hybrid Meshlet Primary G-Buffer Pass
+     * (runs before HWRT RayGen without adding a forward swapchain raster batch marker).
+     */
+    public synchronized int submitHybridGbufferMeshlets(
+            MemorySegment srcVertices,
+            int vertexCount,
+            MemorySegment srcIndices,
+            int indexCount,
+            Matrix4f camViewProj,
+            int textureId,
+            float relOffX,
+            float relOffY,
+            float relOffZ) {
+        if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || camViewProj == null) {
+            return 0;
+        }
+        VK_Z_REMAP.mul(camViewProj, tempZRemappedMvp);
+        float[] mat = new float[16];
+        tempZRemappedMvp.get(mat);
+        return VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(
+                srcVertices, vertexCount, srcIndices, indexCount, mat, textureId, relOffX, relOffY, relOffZ);
+    }
+
     public synchronized int submitTerrainMeshlets(
             MemorySegment srcVertices,
             int vertexCount,
@@ -932,10 +963,15 @@ public final class VulkanDrawBridge {
                         offscreenClears, offscreenBlits, offscreenTimeSec);
             }
 
+            final int ganeshTexId = this.skiaGaneshOverlayTexId;
+            final long ganeshImgAddr = this.skiaGaneshOverlayImageAddr;
+            final boolean hasGaneshOverlay = (ganeshTexId > 0 && ganeshImgAddr != 0L && offscreenTexMgr.hasTexture(ganeshTexId));
+
             if (useDynamicRendering) {
-                // Transition swapchain color (UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL) + depth (UNDEFINED -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                // Transition swapchain color (UNDEFINED -> COLOR_ATTACHMENT_OPTIMAL), depth, AND optional offscreen
+                // Ganesh Skia overlay (COLOR_ATTACHMENT_OPTIMAL -> SHADER_READ_ONLY_OPTIMAL) in ONE coalesced barrier!
                 VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
-                MemorySegment bars = sched.borrowImageBarrierArray(2);
+                MemorySegment bars = sched.borrowImageBarrierArray(3);
                 VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
                         0 /* UNDEFINED */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
                         0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_COLOR_ATTACHMENT_READ_BIT(),
@@ -943,21 +979,43 @@ public final class VulkanDrawBridge {
                 MemorySegment depthImg = pipe.getDepthImage();
                 int barCount = 1;
                 if (depthImg != null && !depthImg.equals(MemorySegment.NULL)) {
-                    VulkanBatchCallScheduler.writeImageBarrier(bars, 1, depthImg.address(),
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, barCount, depthImg.address(),
                             0 /* UNDEFINED */, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */,
                             0, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(),
                             2 /* DEPTH */, 0, 1, 0, 1);
-                    barCount = 2;
+                    barCount++;
+                }
+                int dstStageMask = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                        | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT();
+                if (hasGaneshOverlay) {
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, barCount, ganeshImgAddr,
+                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    barCount++;
+                    dstStageMask |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
                 }
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                         Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
-                        Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                        dstStageMask,
                         0, 0, 0L, 0, 0L, barCount, bars.address());
                 sched.recordBarrierBatch(barCount);
 
                 pipe.beginDynamicRendering(cmd, colorView, pipe.getDepthImageView(),
                         width, height, true, 0.058f, 0.066f, 0.102f, 1.0f, true);
             } else {
+                if (hasGaneshOverlay) {
+                    VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+                    MemorySegment bar = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, ganeshImgAddr,
+                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                            0, 0, 0L, 0, 0L, 1, bar.address());
+                }
                 // Fallback Legacy Render Pass
                 VkRenderPassBeginInfo.renderPass(pRenderPassBegin, pipe.getRenderPass());
                 VkRenderPassBeginInfo.framebuffer(pRenderPassBegin, pipe.getFramebuffer(imageIndex));
@@ -989,7 +1047,7 @@ public final class VulkanDrawBridge {
             boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
             int emittedDrawCalls = 0;
 
-            if (batchCount > 0 || rtActive || skiaActive || (!rtActive && meshletActive)) {
+            if (batchCount > 0 || rtActive || skiaActive || hasGaneshOverlay || (!rtActive && meshletActive)) {
                 long currentPipelineAddr = 0L;
                 long pipeLayoutAddr = pipe.getPipelineLayout().address();
 
@@ -1132,7 +1190,12 @@ public final class VulkanDrawBridge {
                 }
 
                 // Composite Skia 2D Vector UI Overlay cleanly on top of scene & GUI batches
-                if (skiaActive && texMgr.hasTexture(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID)) {
+                if (hasGaneshOverlay) {
+                    emitFullscreenQuad(
+                            cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
+                            ganeshTexId, VulkanGraphicsPipeline.BLEND_PREMUL, 0);
+                    emittedDrawCalls++;
+                } else if (skiaActive && texMgr.hasTexture(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID)) {
                     emitFullscreenQuad(
                             cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
                             net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_2D_OVERLAY_TEX_ID,
@@ -1145,41 +1208,62 @@ public final class VulkanDrawBridge {
                     rawRecordedDrawsThisFrame, emittedDrawCalls,
                     currentVertexOffset * 36L + currentIndexOffset * 4L);
 
-            // 4. End Render Pass / Dynamic Rendering & transition swapchain image layout
+            // 4. End Render Pass / Dynamic Rendering & ALWAYS transition swapchain directly to PRESENT_SRC_KHR
+            //    inside the main command buffer (ZERO post-submit vkWaitForFences / one-shot transition stalls!)
             if (useDynamicRendering) {
                 pipe.endDynamicRendering(cmd);
-                boolean skiaGaneshPending = net.chiretallyn.skia.SkiaVulkanContext.hasPendingSwapchainOverlay()
-                        && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(imageIndex);
-                if (skiaGaneshPending) {
-                    this.leftSwapchainInColorAttachment = true;
-                } else {
-                    VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
-                    MemorySegment bar = sched.borrowImageBarrierArray(1);
-                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, swapImage.address(),
-                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
-                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 0,
+                VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+                MemorySegment bars = sched.borrowImageBarrierArray(2);
+                VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
+                        2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
+                        Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 0,
+                        1 /* COLOR */, 0, 1, 0, 1);
+                int postCount = 1;
+                int srcStage = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+                int dstStage = Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT();
+                if (hasGaneshOverlay) {
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, 1, ganeshImgAddr,
+                            5 /* SHADER_READ_ONLY_OPTIMAL */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                            Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
                             1 /* COLOR */, 0, 1, 0, 1);
-                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
-                            Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
-                            0, 0, 0L, 0, 0L, 1, bar.address());
-                    sched.recordBarrierBatch(1);
-                    this.leftSwapchainInColorAttachment = false;
+                    postCount = 2;
+                    srcStage |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
+                    dstStage |= Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
                 }
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                        srcStage, dstStage,
+                        0, 0, 0L, 0, 0L, postCount, bars.address());
+                sched.recordBarrierBatch(postCount);
+                this.leftSwapchainInColorAttachment = false;
             } else {
                 VulkanFastCmd.cmdEndRenderPass(cmdAddr);
+                if (hasGaneshOverlay) {
+                    VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
+                    MemorySegment bar = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(bar, 0, ganeshImgAddr,
+                            5 /* SHADER_READ_ONLY_OPTIMAL */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                            Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            0, 0, 0L, 0, 0L, 1, bar.address());
+                }
                 this.leftSwapchainInColorAttachment = false;
             }
         } finally {
-            // 5. Reset frame state and advance double-buffered streaming slot
+            // 5. Reset frame state and sync streaming slot cleanly with VulkanContext frame ring
             currentVertexOffset = 0L;
             currentIndexOffset = 0L;
             batchCount = 0;
             rawRecordedDrawsThisFrame = 0;
             this.skiaOverlayActive = false;
+            this.skiaGaneshOverlayTexId = 0;
+            this.skiaGaneshOverlayImageAddr = 0L;
             this.guiItemPbrActive = false;
             this.recordingVertexBuffer = false;
-            selectSlot((activeSlot + 1) % FRAME_SLOTS);
+            int nextSlot = (ctx.isInitialized() ? ((ctx.getCurrentFrame() + 1) % FRAME_SLOTS) : ((activeSlot + 1) % FRAME_SLOTS));
+            selectSlot(nextSlot);
             stateAdditiveBlend = false;
             stateBlendEnabled = true;
             stateDepthTest = false;

@@ -62,6 +62,11 @@ public final class Skia2DRenderer implements AutoCloseable {
     private static final char[] CODE_CHARS = "0123456789abcdef".toCharArray();
     private static final ThreadLocal<Double> CURRENT_SIGN_DISTANCE = ThreadLocal.withInitial(() -> 0.0);
     private final Arena engineArena = TbbArena.ofShared();
+    private static final int SURFACE_SLOTS = net.chiretallyn.jing_zero.vulkan.VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private final SkiaSurface[] rootSurfaces = new SkiaSurface[SURFACE_SLOTS];
+    private final SkiaCanvas[] rootCanvases = new SkiaCanvas[SURFACE_SLOTS];
+    private final boolean[] slotFrameDirty = new boolean[SURFACE_SLOTS];
+    private int activeSurfaceSlot = 0;
     private SkiaSurface rootSurface = null;
     private SkiaCanvas rootCanvas = null;
     private int rootWidth = 0;
@@ -244,33 +249,74 @@ public final class Skia2DRenderer implements AutoCloseable {
         Skia.SkFont_setForceAutoHinting(font, false);
     }
 
+    private int resolveCurrentSurfaceSlot() {
+        try {
+            var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+            if (ctx != null && ctx.isInitialized()) {
+                return Math.floorMod(ctx.getCurrentFrame(), SURFACE_SLOTS);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
     public synchronized void ensureRootSurface(int width, int height) {
         int clampedW = Math.max(1, width);
         int clampedH = Math.max(1, height);
+        int slot = resolveCurrentSurfaceSlot();
+        this.activeSurfaceSlot = slot;
         boolean wantGpu = net.chiretallyn.skia.SkiaVulkanContext.isAvailable()
                 && net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized();
-        boolean needsUpgrade = (rootSurface != null && wantGpu && !rootSurface.isGpuBacked());
-        if (rootSurface == null || rootWidth != clampedW || rootHeight != clampedH || needsUpgrade) {
-            if (rootSurface != null) {
-                try {
-                    rootSurface.close();
-                } catch (Throwable ignored) {
+        SkiaSurface curSlotSurf = rootSurfaces[slot];
+        boolean dimsChanged = (rootWidth != clampedW || rootHeight != clampedH);
+        boolean needsUpgrade = (curSlotSurf != null && wantGpu && !curSlotSurf.isGpuBacked());
+
+        if (dimsChanged) {
+            for (int i = 0; i < SURFACE_SLOTS; i++) {
+                if (rootSurfaces[i] != null) {
+                    final SkiaSurface oldSurf = rootSurfaces[i];
+                    rootSurfaces[i] = null;
+                    rootCanvases[i] = null;
+                    slotFrameDirty[i] = false;
+                    try {
+                        var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+                        if (ctx != null && ctx.isInitialized() && oldSurf.isGpuBacked()) {
+                            ctx.deferCleanup(oldSurf::close);
+                        } else {
+                            oldSurf.close();
+                        }
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
             this.rootWidth = clampedW;
             this.rootHeight = clampedH;
+            curSlotSurf = null;
+        }
+
+        if (curSlotSurf == null || needsUpgrade) {
+            if (curSlotSurf != null) {
+                try {
+                    curSlotSurf.close();
+                } catch (Throwable ignored) {
+                }
+            }
             SkiaSurface created = null;
             if (wantGpu) {
                 int vkFormat = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getSwapchainFormat();
                 created = SkiaSurface.createVulkanRenderTarget(this.rootWidth, this.rootHeight, vkFormat);
             }
-            this.rootSurface = (created != null) ? created : new SkiaSurface(this.rootWidth, this.rootHeight);
-            this.rootCanvas = this.rootSurface.getCanvas();
-            if (this.rootCanvas != null) {
-                this.rootCanvas.clear(0x00000000);
+            SkiaSurface active = (created != null) ? created : new SkiaSurface(this.rootWidth, this.rootHeight);
+            rootSurfaces[slot] = active;
+            rootCanvases[slot] = active.getCanvas();
+            slotFrameDirty[slot] = false;
+            if (rootCanvases[slot] != null) {
+                rootCanvases[slot].clear(0x00000000);
             }
-            this.frameDirty = false;
         }
+        this.rootSurface = rootSurfaces[slot];
+        this.rootCanvas = rootCanvases[slot];
+        this.frameDirty = slotFrameDirty[slot];
     }
 
     public SkiaSurface getRootSurface() {
@@ -278,12 +324,12 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public boolean prepareOverlayForPresent(int acquiredImage, boolean vkReady) {
-        SkiaSurface root = this.rootSurface;
+        int slot = resolveCurrentSurfaceSlot();
+        SkiaSurface root = (rootSurfaces[slot] != null) ? rootSurfaces[slot] : this.rootSurface;
         if (root == null || !consumeDirtyFrame()) {
             return false;
         }
-        if (vkReady && root.isGpuBacked()
-                && net.chiretallyn.skia.SkiaVulkanContext.isSwapchainWrapped(acquiredImage)) {
+        if (vkReady && root.isGpuBacked() && net.chiretallyn.skia.SkiaVulkanContext.isAvailable()) {
             net.chiretallyn.skia.SkiaVulkanContext.setPendingSwapchainOverlay(root);
             net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setSkiaOverlayActive(false);
         } else {
@@ -301,8 +347,11 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public void clearOverlayAfterPresent() {
-        SkiaSurface root = this.rootSurface;
-        if (root != null && root.getCanvas() != null) {
+        // Double-buffered GPU Ganesh surfaces are cleared lazily at the start of their next frame slot
+        // (after beginFrame waits on that slot's fence) so we never clear a surface while GPU reads it!
+        int slot = resolveCurrentSurfaceSlot();
+        SkiaSurface root = (rootSurfaces[slot] != null) ? rootSurfaces[slot] : this.rootSurface;
+        if (root != null && !root.isGpuBacked() && root.getCanvas() != null) {
             if (root.getCanvas().getSaveCount() > 1) {
                 root.getCanvas().restoreToCount(1);
             }
@@ -339,9 +388,10 @@ public final class Skia2DRenderer implements AutoCloseable {
         if (rootCanvas.getSaveCount() > 1) {
             rootCanvas.restoreToCount(1);
         }
-        if (!frameDirty) {
+        if (!slotFrameDirty[activeSurfaceSlot] && !frameDirty) {
             rootCanvas.resetMatrix();
             rootCanvas.clear(0x00000000);
+            slotFrameDirty[activeSurfaceSlot] = true;
             frameDirty = true;
         }
         return rootCanvas;
@@ -361,7 +411,10 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public synchronized boolean consumeDirtyFrame() {
-        if (!frameDirty) return false;
+        int slot = activeSurfaceSlot;
+        boolean dirty = slotFrameDirty[slot] || frameDirty;
+        if (!dirty) return false;
+        slotFrameDirty[slot] = false;
         frameDirty = false;
         return true;
     }
@@ -370,6 +423,7 @@ public final class Skia2DRenderer implements AutoCloseable {
         if (rootCanvas != null) {
             rootCanvas.clear(0x00000000);
         }
+        slotFrameDirty[activeSurfaceSlot] = false;
         frameDirty = false;
     }
 
@@ -487,39 +541,11 @@ public final class Skia2DRenderer implements AutoCloseable {
         if (canvas == null) return;
         float s = getActiveGuiScale();
 
-        // Single native SkVertices triangle-strip gradient quad (replaces 64-step Java drawRect loop)
-        try (Arena vArena = TbbArena.ofConfined()) {
-            MemorySegment pts = vArena.allocate(ValueLayout.JAVA_FLOAT, 8);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 0, x);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 1, y);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 2, x + w);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 3, y);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 4, x);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 5, y + h);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 6, x + w);
-            pts.setAtIndex(ValueLayout.JAVA_FLOAT, 7, y + h);
-
-            MemorySegment cols = vArena.allocate(ValueLayout.JAVA_INT, 4);
-            cols.setAtIndex(ValueLayout.JAVA_INT, 0, topArgb);
-            cols.setAtIndex(ValueLayout.JAVA_INT, 1, topArgb);
-            cols.setAtIndex(ValueLayout.JAVA_INT, 2, bottomArgb);
-            cols.setAtIndex(ValueLayout.JAVA_INT, 3, bottomArgb);
-
-            MemorySegment vertices = Skia.SkVertices_MakeCopy_2(1 /* kTriangleStrip_VertexMode */, 4, pts, MemorySegment.NULL, cols);
-            if (vertices != null && !vertices.equals(MemorySegment.NULL)) {
-                canvas.save();
-                canvas.scale(s, s);
-                setPaintColor(vectorFillPaint, 0xFFFFFFFF);
-                canvas.drawVertices(vertices, 3 /* kSrcOver */, vectorFillPaint);
-                canvas.restore();
-                SkiaFastCanvas.refCntUnref(vertices.address());
-                return;
-            }
-        } catch (Throwable ignored) {
-        }
-
-        // Minimal fallback if SkVertices unavailable
-        int effectiveSteps = Math.max(Math.max(1, steps), Math.min(32, Math.max(8, Math.round(h * s))));
+        // ABI-SAFE vertical fade: SkVertices inherits non-virtual SkNVRefCnt<SkVertices> (no vptr) and
+        // skia_java_bridge.dll does NOT export SkVertices_unref, so calling SkRefCntBase_unref on SkVertices
+        // corrupted offset +8 and triggered SK_ABORT (0xc0000409). Use banded smooth SkCanvas drawRect strips
+        // (zero native allocations, zero SkNVRefCnt leaks, 100% Ganesh GPU-batched).
+        int effectiveSteps = Math.max(Math.max(1, steps), Math.min(24, Math.max(8, Math.round(h * s * 0.5f))));
         float stepH = h / (float) effectiveSteps;
         int a0 = (topArgb >>> 24) & 0xFF, r0 = (topArgb >>> 16) & 0xFF, g0 = (topArgb >>> 8) & 0xFF, b0 = topArgb & 0xFF;
         int a1 = (bottomArgb >>> 24) & 0xFF, r1 = (bottomArgb >>> 16) & 0xFF, g1 = (bottomArgb >>> 8) & 0xFF, b1 = bottomArgb & 0xFF;
@@ -538,31 +564,43 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     /**
-     * Draws a batch of arbitrary colored 2D quads/triangles in a single native {@code SkCanvas_drawVertices} call.
+     * Draws a batch of colored 2D quads/triangles safely without calling virtual {@code SkRefCntBase_unref}
+     * on non-virtual {@code SkNVRefCnt<SkVertices>}.
      */
     public void drawVectorVerticesBatch(float[] xyPairs, int[] argbColors, int vertexCount, int mode) {
-        if (xyPairs == null || argbColors == null || vertexCount <= 0
+        if (xyPairs == null || argbColors == null || vertexCount < 3
                 || xyPairs.length < vertexCount * 2 || argbColors.length < vertexCount) {
             return;
         }
         SkiaCanvas canvas = prepareScaledCanvas();
         if (canvas == null) return;
         float s = getActiveGuiScale();
-        try (Arena vArena = TbbArena.ofConfined()) {
-            MemorySegment pts = vArena.allocate(ValueLayout.JAVA_FLOAT, (long) vertexCount * 2L);
-            MemorySegment.copy(xyPairs, 0, pts, ValueLayout.JAVA_FLOAT, 0L, vertexCount * 2);
-            MemorySegment cols = vArena.allocate(ValueLayout.JAVA_INT, vertexCount);
-            MemorySegment.copy(argbColors, 0, cols, ValueLayout.JAVA_INT, 0L, vertexCount);
-            MemorySegment vertices = Skia.SkVertices_MakeCopy_2(mode, vertexCount, pts, MemorySegment.NULL, cols);
-            if (vertices != null && !vertices.equals(MemorySegment.NULL)) {
-                canvas.save();
-                canvas.scale(s, s);
-                setPaintColor(vectorFillPaint, 0xFFFFFFFF);
-                canvas.drawVertices(vertices, 3 /* kSrcOver */, vectorFillPaint);
-                canvas.restore();
-                SkiaFastCanvas.refCntUnref(vertices.address());
+        canvas.save();
+        canvas.scale(s, s);
+        if (mode == 1 /* kTriangleStrip */ && vertexCount >= 4) {
+            for (int i = 0; i + 3 < vertexCount; i += 2) {
+                float x0 = Math.min(Math.min(xyPairs[i * 2], xyPairs[(i + 1) * 2]),
+                        Math.min(xyPairs[(i + 2) * 2], xyPairs[(i + 3) * 2]));
+                float x1 = Math.max(Math.max(xyPairs[i * 2], xyPairs[(i + 1) * 2]),
+                        Math.max(xyPairs[(i + 2) * 2], xyPairs[(i + 3) * 2]));
+                float y0 = Math.min(Math.min(xyPairs[i * 2 + 1], xyPairs[(i + 1) * 2 + 1]),
+                        Math.min(xyPairs[(i + 2) * 2 + 1], xyPairs[(i + 3) * 2 + 1]));
+                float y1 = Math.max(Math.max(xyPairs[i * 2 + 1], xyPairs[(i + 1) * 2 + 1]),
+                        Math.max(xyPairs[(i + 2) * 2 + 1], xyPairs[(i + 3) * 2 + 1]));
+                setPaintColor(vectorFillPaint, argbColors[i]);
+                canvas.drawRect(x0, y0, x1, y1, vectorFillPaint);
+            }
+        } else {
+            for (int i = 0; i + 2 < vertexCount; i += 3) {
+                float x0 = Math.min(xyPairs[i * 2], Math.min(xyPairs[(i + 1) * 2], xyPairs[(i + 2) * 2]));
+                float x1 = Math.max(xyPairs[i * 2], Math.max(xyPairs[(i + 1) * 2], xyPairs[(i + 2) * 2]));
+                float y0 = Math.min(xyPairs[i * 2 + 1], Math.min(xyPairs[(i + 1) * 2 + 1], xyPairs[(i + 2) * 2 + 1]));
+                float y1 = Math.max(xyPairs[i * 2 + 1], Math.max(xyPairs[(i + 1) * 2 + 1], xyPairs[(i + 2) * 2 + 1]));
+                setPaintColor(vectorFillPaint, argbColors[i]);
+                canvas.drawRect(x0, y0, x1, y1, vectorFillPaint);
             }
         }
+        canvas.restore();
     }
 
     /**
@@ -1014,9 +1052,16 @@ public final class Skia2DRenderer implements AutoCloseable {
             cachedBlurMaskFilter = MemorySegment.NULL;
             cachedBlurSigma = Float.NaN;
         }
-        if (rootSurface != null) {
-            rootSurface.close();
+        for (int i = 0; i < SURFACE_SLOTS; i++) {
+            if (rootSurfaces[i] != null) {
+                rootSurfaces[i].close();
+                rootSurfaces[i] = null;
+                rootCanvases[i] = null;
+                slotFrameDirty[i] = false;
+            }
         }
+        rootSurface = null;
+        rootCanvas = null;
         engineArena.close();
     }
 }

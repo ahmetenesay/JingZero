@@ -532,7 +532,29 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
     vec3 tangentNormal;
 
-    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+    if ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
+        // Distant Horizons 64x64 LOD Mode 1: Pure Palette-Seeded Multi-Frequency Micro-Noise (zero texture fetch!)
+        vec2 wp = worldPos.xz;
+        float n1 = fract(sin(dot(floor(wp * 0.5), vec2(127.1, 311.7))) * 43758.5453);
+        float n2 = fract(sin(dot(floor(wp * 2.0), vec2(269.5, 183.3))) * 43758.5453);
+        float micro = (n1 - 0.5) * 0.14 + (n2 - 0.5) * 0.08;
+        mat.albedo = clamp(surf.vertexColor * (1.0 + micro), vec3(0.02), vec3(1.0));
+        mat.alpha = 1.0;
+        mat.ao = clamp(0.88 + (n1 - 0.5) * 0.16, 0.55, 1.0);
+        mat.edge = 0.5;
+        mat.height = clamp(0.5 + micro, 0.0, 1.0);
+        mat.roughness = ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) ? 0.08 : clamp(0.76 + (n2 - 0.5) * 0.18, 0.50, 0.96);
+        mat.metalness = 0.0;
+        tangentNormal = normalize(vec3((n1 - 0.5) * 0.16, (n2 - 0.5) * 0.16, 1.0));
+        mat.worldNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + geomN * tangentNormal.z);
+        mat.worldTangent = T;
+        mat.worldBitangent = B;
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+            mat.isWater = true;
+            mat.waterTint = clamp(surf.vertexColor, vec3(0.08, 0.22, 0.45), vec3(0.45, 0.78, 0.95));
+        }
+        return mat;
+    } else if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         ivec3 pbrDim   = textureSize(BlockTextures, 0);
         float maxMip   = float(max(1, textureQueryLevels(BlockTextures)) - 1);
         float lod      = computeRayConeLod(hitDist, NdotV, float(max(pbrDim.x, pbrDim.y)), maxMip, prd.bounceIndex);
@@ -628,7 +650,29 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
     vec3 rawVertexTint = surf.vertexColor;
     vec3 biomeTint = rawVertexTint;
-    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+    if ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
+        // Distant Horizons 64x64 LOD Mode 1: Pure Palette-Seeded Multi-Frequency Micro-Noise (zero texture fetch!)
+        vec2 wp = worldPos.xz;
+        float n1 = fract(sin(dot(floor(wp * 0.5), vec2(127.1, 311.7))) * 43758.5453);
+        float n2 = fract(sin(dot(floor(wp * 2.0), vec2(269.5, 183.3))) * 43758.5453);
+        float micro = (n1 - 0.5) * 0.14 + (n2 - 0.5) * 0.08;
+        mat.albedo = clamp(surf.vertexColor * (1.0 + micro), vec3(0.02), vec3(1.0));
+        mat.alpha = 1.0;
+        mat.ao = clamp(0.88 + (n1 - 0.5) * 0.16, 0.55, 1.0);
+        mat.edge = 0.5;
+        mat.height = clamp(0.5 + micro, 0.0, 1.0);
+        mat.roughness = ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) ? 0.08 : clamp(0.76 + (n2 - 0.5) * 0.18, 0.50, 0.96);
+        mat.metalness = 0.0;
+        tangentNormal = normalize(vec3((n1 - 0.5) * 0.16, (n2 - 0.5) * 0.16, 1.0));
+        mat.worldNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + geomN * tangentNormal.z);
+        mat.worldTangent = T;
+        mat.worldBitangent = B;
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+            mat.isWater = true;
+            mat.waterTint = clamp(surf.vertexColor, vec3(0.08, 0.22, 0.45), vec3(0.45, 0.78, 0.95));
+        }
+        return mat;
+    } else if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         // Minesharp KTX2 diffuse textures already carry authored color (including green grass & leaves);
         // keep only gentle vertex AO without vanilla grayscale-template green tinting or darkening dark blocks
         float vAo = clamp(max(biomeTint.r, max(biomeTint.g, biomeTint.b)), 0.0, 1.0);
@@ -725,24 +769,180 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 }
 
 // =============================================================================
-// 3. OMEGA RENDERER MICROFACET GGX COOK-TORRANCE BRDF (FP32 ALU)
-//    Height-Correlated Smith G + Cross-Anisotropic 4-Arm Glare + Kulla-Conty + Disney Diffuse
+// 3. AAA BRDF / BSDF / BSSRDF PACKAGE (FP32 ALU)
+//    - Full Kulla-Conty Multi-Scattering GGX + Dielectric Clearcoat
+//    - Universal Player Skin Palette & Semantic Classifier (Skin / Hair / Cloth / Metal)
+//    - Dual-Lobe Burley / Random-Walk Skin & Snow Subsurface Scattering (BSSRDF)
+//    - Marschner / Chiang Anisotropic Hair BSDF (R, TT, TRT lobes)
+//    - Estevez-Kulla Charlie Sheen Microfiber Cloth / Wool / Cape BRDF
+//    - Thin-Foliage Double-Sided Backlit Translucency BSDF
 // =============================================================================
 
-vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask) {
+struct SemanticMaterialWeights {
+    float skinSss;      // Universal human/mob skin melanin SSS weight
+    float hairAniso;    // Marschner/Chiang anisotropic hair strand weight
+    float clothSheen;   // Charlie microfiber sheen (wool/carpet/clothes/capes)
+    float foliageTrans; // Thin-foliage backlit translucency (leaves/grass/flowers)
+    float clearcoat;    // Dielectric lacquer / rain-wet sheen coat
+    vec3  sssTint;      // Hemoglobin warm red-orange (skin) or cool scatter (snow/ice)
+};
+
+SemanticMaterialWeights classifySemanticMaterial(
+        vec3 linearAlbedo, float roughness, float metalness, float edgeCurv, uint pbrFlags) {
+    SemanticMaterialWeights w;
+    w.skinSss = 0.0;
+    w.hairAniso = 0.0;
+    w.clothSheen = 0.0;
+    w.foliageTrans = 0.0;
+    w.clearcoat = 0.0;
+    w.sssTint = vec3(1.0, 0.36, 0.18);
+
+    vec3 srgb = pow(clamp(linearAlbedo, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+    vec3 hsv = rgbToHsv(srgb);
+    float luma = dot(linearAlbedo, LUMA_WEIGHTS);
+
+    bool isEntity = (pbrFlags & PBR_FLAG_IS_ENTITY_PART) != 0u;
+    bool isCutout = (pbrFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u;
+    bool isFoliage = isCutout || ((pbrFlags & (PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_AAA_FOLIAGE_SSS)) != 0u);
+
+    if (isEntity) {
+        // Universal Human Skin Melanin Palette Classifier (Fitzpatrick Types I..VI, porcelain to deep ebony):
+        // Warm red-orange-ochre skin hue window [342 deg .. 46 deg], moderate saturation, R >= G >= B*0.88
+        float skinHueW = hueBandWeight(hsv.x, 342.0 / 360.0, 46.0 / 360.0);
+        float skinSatW = smoothstep(0.10, 0.22, hsv.y) * (1.0 - smoothstep(0.58, 0.78, hsv.y));
+        float skinValW = smoothstep(0.06, 0.14, hsv.z) * (1.0 - smoothstep(0.96, 1.0, hsv.z));
+        float warmOrder = (srgb.r >= srgb.g * 0.94 && srgb.g >= srgb.b * 0.86) ? 1.0 : 0.0;
+        float nonMetal = 1.0 - smoothstep(0.15, 0.45, metalness);
+        w.skinSss = clamp(skinHueW * skinSatW * skinValW * warmOrder * nonMetal * 0.85, 0.0, 0.85);
+        // Deep melanin skins scatter warmer crimson-amber; pale skins scatter soft peach-hemoglobin
+        w.sssTint = mix(vec3(0.95, 0.22, 0.10), vec3(1.0, 0.44, 0.24), smoothstep(0.15, 0.72, hsv.z));
+
+        // Hair BSDF classifier: low-to-medium luminance or blonde/auburn/silver fibrous regions with edge contrast
+        float hairDarkOrBlonde = (1.0 - smoothstep(0.18, 0.44, luma))
+                + smoothstep(0.08, 0.15, hsv.x) * (1.0 - smoothstep(0.16, 0.22, hsv.x)) * smoothstep(0.25, 0.65, hsv.y) * 0.75;
+        float strandContrast = smoothstep(0.46, 0.68, edgeCurv);
+        w.hairAniso = clamp(hairDarkOrBlonde * (0.45 + 0.55 * strandContrast) * (1.0 - w.skinSss) * nonMetal * 0.75, 0.0, 0.75);
+
+        // Cloth & Cape Charlie Sheen: remaining matte organic fabric pixels on player/mob skins
+        float matteCloth = smoothstep(0.45, 0.78, roughness) * nonMetal;
+        w.clothSheen = clamp(matteCloth * (1.0 - w.skinSss) * (1.0 - w.hairAniso) * 0.72, 0.0, 0.72);
+    } else {
+        // World Terrain Semantic Classifiers:
+        // 1. Thin-Foliage Translucency (leaves, grass, ferns, flowers, crops)
+        if (isFoliage && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u) {
+            w.foliageTrans = isCutout ? 0.78 : 0.35;
+        }
+        // 2. Snow / Marble / Calcite / Wax volumetric subsurface scatter
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && metalness < 0.05 && hsv.y < 0.12 && luma > 0.62 && roughness > 0.35) {
+            w.skinSss = clamp(smoothstep(0.62, 0.85, luma) * (1.0 - hsv.y * 6.0) * 0.55, 0.0, 0.55);
+            w.sssTint = vec3(0.68, 0.84, 1.0); // Cool icy snow/marble scatter
+        }
+        // 3. Wool / Carpet / Banners (shared physics matte rough blocks) -> Charlie Microfiber Sheen
+        if ((pbrFlags & PBR_FLAG_SHARED_PHYSICS) != 0u && roughness > 0.72 && metalness < 0.05) {
+            w.clothSheen = 0.68;
+        }
+    }
+
+    // 4. Dielectric Clearcoat (glazed/polished blocks + live rain surface wetness!)
+    float rainWetCoat = getFluidRainStrength() * smoothstep(0.15, 0.65, 1.0 - roughness) * 0.55;
+    if ((pbrFlags & PBR_FLAG_CLEARCOAT) != 0u) {
+        w.clearcoat = 0.85;
+    } else {
+        w.clearcoat = clamp(rainWetCoat, 0.0, 0.65);
+    }
+    return w;
+}
+
+// Dual-Lobe Burley / Random-Walk Skin & Snow Subsurface Scattering (BSSRDF)
+vec3 evaluateBurleySSS(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 sssTint, float sssWeight) {
+    if (sssWeight <= 0.005) return vec3(0.0);
+    float rawNdotL = dot(N, L);
+    // Dual-lobe wrapped diffuse: narrow epidermis + wide dermis/hemoglobin scattering across terminator
+    float wrapNarrow = clamp((rawNdotL + 0.35) / 1.35, 0.0, 1.0);
+    float wrapWide   = clamp((rawNdotL + 0.68) / 1.68, 0.0, 1.0);
+    float terminator = smoothstep(-0.55, 0.25, rawNdotL) * (1.0 - smoothstep(0.15, 0.85, rawNdotL));
+    vec3 wrapScatter = (sssTint * (wrapWide * 0.55 + terminator * 0.42) + vec3(wrapNarrow * 0.25)) * (albedo / PI);
+    // Back-lit view-dependent transmission (ears/fingers/snow edges lit from behind)
+    float backDot = clamp(dot(V, -L + N * 0.35), 0.0, 1.0);
+    vec3 backTrans = sssTint * albedo * (pow(backDot, 3.2) * 0.45);
+    return (wrapScatter + backTrans) * sssWeight;
+}
+
+// Marschner / Chiang Anisotropic Hair BSDF (R primary + TT backlit + TRT melanin secondary lobe)
+vec3 evaluateMarschnerHairBSDF(vec3 N, vec3 T, vec3 V, vec3 L, vec3 albedo, float roughness, float hairWeight) {
+    if (hairWeight <= 0.005) return vec3(0.0);
+    float sinThetaI = clamp(dot(L, T), -0.99, 0.99);
+    float sinThetaO = clamp(dot(V, T), -0.99, 0.99);
+    float cosThetaI = sqrt(max(1e-4, 1.0 - sinThetaI * sinThetaI));
+    float cosThetaO = sqrt(max(1e-4, 1.0 - sinThetaO * sinThetaO));
+    float sinThetaH = clamp(sinThetaI + sinThetaO, -1.0, 1.0);
+
+    float betaR = max(0.08, roughness * 0.38);
+    float betaTRT = betaR * 2.0;
+    float shiftR = -0.07; // Cuticle scale tilt
+    float shiftTRT = 0.10;
+
+    // Longitudinal Gaussian lobes M_R and M_TRT
+    float dR = sinThetaH - shiftR;
+    float M_R = exp(-(dR * dR) / max(1e-4, 2.0 * betaR * betaR)) / max(0.08, betaR * 2.5066);
+    float dTRT = sinThetaH - shiftTRT;
+    float M_TRT = exp(-(dTRT * dTRT) / max(1e-4, 2.0 * betaTRT * betaTRT)) / max(0.12, betaTRT * 2.5066);
+
+    // Azimuthal alignment & forward TT transmission rim
+    vec3 Lperp = normalize(L - T * sinThetaI + N * 1e-4);
+    vec3 Vperp = normalize(V - T * sinThetaO + N * 1e-4);
+    float cosPhi = dot(Lperp, Vperp);
+    float F_hair = 0.046 + 0.954 * pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 5.0);
+
+    vec3 lobeR   = vec3(0.28) * F_hair * M_R * (0.5 + 0.5 * max(0.0, cosPhi));
+    vec3 lobeTRT = (albedo * albedo) * (1.0 - F_hair) * M_TRT * 0.55;
+    float ttRim  = pow(clamp(-cosPhi, 0.0, 1.0), 4.0) * (1.0 - F_hair);
+    vec3 lobeTT  = sqrt(max(albedo, vec3(0.02))) * ttRim * 0.38;
+
+    return (lobeR + lobeTRT + lobeTT) * (cosThetaI * cosThetaO) * hairWeight * 0.65;
+}
+
+// Estevez & Kulla (SPI 2017) Charlie Sheen Microfiber Cloth / Wool / Cape BRDF
+vec3 evaluateCharlieSheenBRDF(vec3 N, vec3 V, vec3 L, vec3 albedo, float roughness, float clothWeight) {
+    if (clothWeight <= 0.005) return vec3(0.0);
+    float NdotL = max(0.0, dot(N, L));
+    float NdotV = max(1e-4, dot(N, V));
+    if (NdotL <= 0.0) return vec3(0.0);
+    vec3 H = normalize(V + L);
+    float NdotH = clamp(dot(N, H), 0.0, 1.0);
+    float sin2H = max(1e-4, 1.0 - NdotH * NdotH);
+    float invR = 1.0 / clamp(roughness * roughness, 0.12, 1.0);
+    float D_charlie = (2.0 + invR) * pow(sin2H, invR * 0.5) / (2.0 * PI);
+    float V_ashikhmin = 1.0 / max(4.0 * (NdotL + NdotV - NdotL * NdotV), 0.05);
+    vec3 sheenCol = mix(vec3(1.0), sqrt(max(albedo, vec3(0.04))), 0.45);
+    return sheenCol * (D_charlie * V_ashikhmin * NdotL * 0.22 * clothWeight);
+}
+
+// Thin-Foliage Double-Sided Backlit Translucency BSDF (leaves, grass, flowers, paper lanterns)
+vec3 evaluateThinFoliageTranslucency(vec3 N, vec3 V, vec3 L, vec3 albedo, float foliageWeight) {
+    if (foliageWeight <= 0.005) return vec3(0.0);
+    float backLit = pow(clamp(dot(V, -L + N * 0.42), 0.0, 1.0), 3.2);
+    float sideWrap = clamp((dot(-N, L) + 0.45) / 1.45, 0.0, 1.0);
+    vec3 warmLeafTint = albedo * vec3(1.12, 1.18, 0.72);
+    return warmLeafTint * (backLit * 0.62 + sideWrap * 0.22) * (1.0 / PI) * foliageWeight;
+}
+
+vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask, uint pbrFlags) {
+    SemanticMaterialWeights sem = classifySemanticMaterial(albedo, roughness, metalness, edgeMask, pbrFlags);
+
     vec3 H = normalize(V + L);
     float NdotL = max(0.0, dot(N, L));
     float NdotV = max(1e-5, dot(N, V));
     float NdotH = max(0.0, dot(N, H));
     float VdotH = max(0.0, dot(V, H));
 
+    // Allow wrapped SSS & backlit thin-foliage translucency even on back-lit terminator faces (NdotL <= 0)!
+    vec3 sssTerm = evaluateBurleySSS(N, V, L, albedo, sem.sssTint, sem.skinSss);
+    vec3 foliageTerm = evaluateThinFoliageTranslucency(N, V, L, albedo, sem.foliageTrans);
     if (NdotL <= 0.0) {
-        return vec3(0.0);
+        return sssTerm + foliageTerm;
     }
 
-    // Exact Materialize / Unity BRDF1_Unity_PBS Direct Specular & Diffuse:
-    //   Direct FresnelTerm uses F90 = 1.0 (smoothness only scales indirect IBL grazingTerm!)
-    //   DiffuseAndSpecularFromMetallic uses oneMinusReflectivity = 0.96 * (1 - metalness)
     float perceptualRoughness = clamp(roughness, 0.045, 1.0);
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
 
@@ -759,10 +959,11 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
 
     vec3 specular = D * F * G;
 
-    float E_ss       = exp(-perceptualRoughness * 1.5) * 0.5 + 0.5;
+    // Full Kulla-Conty Multi-Scattering Energy Conservation (eliminates rough-metal darkening!)
+    float E_ss       = clamp(1.0 - perceptualRoughness * (0.28 + 0.52 * perceptualRoughness * (1.0 - NdotV)), 0.18, 1.0);
     vec3  F_avg      = F0 + (1.0 - F0) * 0.047619;
     vec3  fms        = (F_avg * F_avg * E_ss) / max(vec3(1e-4), (1.0 - F_avg * (1.0 - E_ss)));
-    vec3  energyComp = 1.0 + fms * (1.0 / E_ss - 1.0) * alpha;
+    vec3  energyComp = 1.0 + fms * ((1.0 - E_ss) / E_ss);
     specular *= energyComp;
 
     float fd90         = 0.5 + 2.0 * VdotH * VdotH * perceptualRoughness;
@@ -770,6 +971,25 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
     float viewScatter  = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
     float oneMinusReflectivity = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
     vec3  diffuse      = (vec3(1.0) - F) * oneMinusReflectivity * (albedo / PI) * lightScatter * viewScatter;
+    // Conserve energy between standard Lambert/Disney diffuse and dual-lobe Burley SSS
+    diffuse *= (1.0 - sem.skinSss * 0.52);
+
+    // Optional Dielectric Clearcoat Layer (glazed/polished blocks + rain-slicked wetness)
+    vec3 clearcoatSpec = vec3(0.0);
+    float clearcoatAtten = 1.0;
+    if (sem.clearcoat > 0.01) {
+        const float ccAlpha = 0.0064; // roughness_cc = 0.08
+        float ccAlpha2 = ccAlpha * ccAlpha;
+        float ccDenom = NdotH * NdotH * (ccAlpha2 - 1.0) + 1.0;
+        float D_cc = ccAlpha2 / (PI * ccDenom * ccDenom + 1e-6);
+        float F_cc = (0.04 + 0.96 * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0)) * sem.clearcoat;
+        float G_cc = 0.25 / max(VdotH * VdotH, 0.08);
+        clearcoatSpec = vec3(D_cc * F_cc * G_cc * NdotL);
+        clearcoatAtten = 1.0 - F_cc * 0.75;
+    }
+
+    vec3 hairTerm  = evaluateMarschnerHairBSDF(N, T, V, L, albedo, perceptualRoughness, sem.hairAniso);
+    vec3 sheenTerm = evaluateCharlieSheenBRDF(N, V, L, albedo, perceptualRoughness, sem.clothSheen);
 
     // Optional 3D Cross-Anisotropic (4-Arm) Microfacet Specular Glare (live toggleable via CameraUBO)
     vec3 anisoGlare = vec3(0.0);
@@ -777,7 +997,12 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
         anisoGlare = evaluateCrossAnisotropicGlareBRDF(N, T, B, V, L, albedo, roughness, metalness, 0.008) * 1.35;
     }
 
-    return (diffuse + specular) * NdotL + anisoGlare;
+    return ((diffuse + specular) * NdotL + sssTerm + foliageTerm + hairTerm + sheenTerm) * clearcoatAtten
+            + clearcoatSpec + anisoGlare;
+}
+
+vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask) {
+    return evaluateOmegaPBR(N, T, B, V, L, albedo, roughness, metalness, edgeMask, 0u);
 }
 
 // Physically-grounded Glass / Stained Glass Direct Surface Specular BRDF (IOR 1.50 dielectric glint + faint frosted scatter)
@@ -1174,12 +1399,13 @@ void main() {
                     : (isGlass
                     ? evaluateGlassDirectBRDF(shadingN, V, pDir, mat.roughness, mat.albedo, mat.alpha)
                     : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, pDir,
-                                       mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                                       mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
                     sunLight += pbrPulsar * pulsarKeyCol * savedPulsarVis * mix(0.75, 1.0, mat.ao);
                 }
             }
         }
-    } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001 && dot(shadingN, L) > 0.0) {
+    } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001
+            && (dot(shadingN, L) > -0.45 || (pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_IS_ENTITY_PART)) != 0u)) {
         uint sSoft = getShadowSoftness();
         float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
         vec2 sunBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 11u);
@@ -1188,14 +1414,16 @@ void main() {
                 : L;
         float shadowVisibility = 0.0;
         vec3  shadowTint       = vec3(1.0);
-        if (dot(geomNormal, sunShadowDir) > 0.0) {
+        bool backLitFoliage = ((pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_FOLIAGE_TINT)) != 0u) && (dot(geomNormal, sunShadowDir) <= 0.0);
+        if (dot(geomNormal, sunShadowDir) > 0.0 || backLitFoliage) {
             if (push.enableShadows != 0u) {
-                shadowVisibility = traceVisibilityRay(shadowOrigin, sunShadowDir, shadowTint);
+                vec3 traceOrig = backLitFoliage ? (displacedOrigin - geomNormal * 0.015) : shadowOrigin;
+                shadowVisibility = traceVisibilityRay(traceOrig, sunShadowDir, shadowTint);
             } else {
                 shadowVisibility = 1.0;
             }
         }
-        savedSunVis = shadowVisibility * mat.pomShadow;
+        savedSunVis = shadowVisibility * (backLitFoliage ? 1.0 : mat.pomShadow);
         if (savedSunVis > 0.01) {
             vec3 noonSun   = vec3(3.35, 3.12, 2.75);
             vec3 sunsetSun = vec3(3.55, 0.96, 0.28);
@@ -1205,7 +1433,7 @@ void main() {
                     ? evaluateWaterDirectBRDF(shadingN, V, L, mat.roughness, mat.waterTint)
                     : (isGlass
                             ? evaluateGlassDirectBRDF(shadingN, V, L, mat.roughness, mat.albedo, mat.alpha)
-                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
             sunLight = pbrDirect * sunColor * savedSunVis * mix(0.84, 1.0, mat.ao);
         }
     }
@@ -1230,7 +1458,7 @@ void main() {
                     ? evaluateWaterDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.waterTint)
                     : (isGlass
                             ? evaluateGlassDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.albedo, mat.alpha)
-                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
             moonLight = pbrMoon * moonColor * moonVis * mat.pomShadow * mix(0.84, 1.0, mat.ao);
         }
     }

@@ -65,7 +65,7 @@ public final class JZVideoConfig {
     public int volumetricShaftsQuality = 2; // 0=Kapalı, 1=Düşük (4 Adım), 2=Orta (6 Adım), 3=Yüksek (8 Adım)
     public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
     public boolean rtSkyIbl = false;        // RT Gökyüzü Önem Örneklemeli IBL (Kapalı = sıfır gürültü + yüksek FPS)
-    public int anisoGlareMode = 2;          // 0=Kapalı, 1=Zamansal (1-Işın), 2=Tam (4-Kol, sıfır titreme)
+    public int anisoGlareMode = 2;          // 0=Kapalı, 1=4-Kol FH5, 2=6-Kol FH5, 3=8-Kol FH5 Starburst
     public int maxTransBounces = 6;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
     public boolean antitheticGi = true;     // Çiftlenik Antithetic Emissive GI (yarı varyans, sıfır parazit)
     public boolean endBlackHoleEnabled = true; // The End Dönen Karadelik + Kütleçekimsel Merceklenme
@@ -92,14 +92,19 @@ public final class JZVideoConfig {
     public boolean vignetteEnabled = true;  // Vinyet Açık/Kapalı
     public float vignetteStrength = 0.04f;  // 0.01 .. 0.35
 
-    // Kategori 3: Hibrit Aygıt & API Seçicileri (Embree / OpenVKL / MKL fazları için stub seçiciler)
-    public int rayTracingDevice = 0;        // 0=GPU (Vulkan HWRT), 1=Hibrit (GPU + Embree 4), 2=CPU Fallback (Embree 4)
+    // Kategori 3: Hibrit Aygıt & API Seçicileri (Canlı Vulkan HWRT / Embree 4 / OpenVKL / oneMKL / OIDN / DH 64x64)
+    public int rayTracingDevice = 0;        // 0=GPU (Vulkan HWRT), 1=Hibrit (GPU + Embree 4), 2=CPU Fallback (Embree 4 + Raster)
     public int volumetricDevice = 0;        // 0=GPU (Vulkan Hacimsel), 1=Hibrit (GPU + Open VKL), 2=CPU (Open VKL + TBB)
     public int computeMathDevice = 0;       // 0=Otomatik Hibrit (oneMKL + Vulkan), 1=Ağırlıklı CPU (oneMKL + TBB), 2=Ağırlıklı GPU (Vulkan Compute)
-    public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Compute), 1=Kalite (Intel OIDN / Hazır)
-    public int dhLodDevice = 1;             // 0=Embree, 1=Shader (Vulkan Compute Seed-Based SVO LOD)
+    public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Dual-History Compute), 1=Kalite / Fotoğraf Modu (Intel OIDN RT)
+    public int dhLodDevice = 1;             // 0=Embree/CPU, 1=Shader (Vulkan Async Compute 64x64 SVO LOD)
     public boolean dhLodEnabled = true;
-    public int dhLodRadiusChunks = 32;
+    public int dhLodRadiusChunks = 32;      // Legacy compatibility alias
+    public int dhLodLevels = 8;             // 1 .. 16 lineer LOD basamağı
+    public int dhLodTransitionThreshold = 4; // 1 .. 16 DH makro-chunk (64x64 blok) geçiş eşiği
+    public int dhLodDistanceBlocks = 2048;  // 256 .. 8192 blok (64'er blok adım = 4..128 makro-chunk)
+    public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
+    public int dhLodGeometryMode = 1;       // 0=Voxel, 1=Gerçek Arazi Geometrisi (AAA Smooth)
 
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
     public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
@@ -107,10 +112,21 @@ public final class JZVideoConfig {
     public int anisotropyIndex = 4;         // 0=1x (Kapalı), 1=2x, 2=4x, 3=8x, 4=16x (Vulkan VkSampler + RT textureGrad)
     public int textureFilterMode = 2;       // 0=En Yakın, 1=Bilinear, 2=Trilinear
     public float rcasSharpness = 0.25f;     // 0.0 .. 1.0 (AMD RCAS Adaptif Keskinleştirme)
-    public int upscalingType = 4;           // 0=DLSS (Güncelleme Bekliyor), 1=XeSS (Güncelleme Bekliyor), 2=NIS, 3=FSR, 4=Yerel Algoritma, 5=Kapalı
-    public int upscalingMode = 0;           // 0=Kalite, 1=Dengeli, 2=Otomatik, 3=Performans, 4=Ultra Performans
+    public int upscalingType = 4;           // 0=NVIDIA DLSS (Streamline), 1=Intel XeSS-SR/XeAA, 2=NIS, 3=FSR, 4=Yerel Algoritma, 5=Kapalı
+    public int upscalingMode = 0;           // 0=Kalite, 1=Dengeli, 2=Otomatik, 3=Performans, 4=Ultra Performans, 5=Ultra Kalite, 6=XeAA/DLAA Native
     public int qualityImprovementMode = 0;  // 0=Matematik Katalog #01, 1=#02, 2=#03, 3=Standart
     public boolean highResTextureEnhance = true;
+
+    // Kategori 4b: Düşük Gecikme (XeLL / NVIDIA Reflex / VK_NV_low_latency2) & Ek Streamline / XeSS Özellikleri
+    public int lowLatencyMode = 1;          // 0=Kapalı, 1=Açık, 2=Açık + Boost
+    public int lowLatencyProvider = 0;      // 0=Otomatik (VKLL2/Reflex/XeLL), 1=NVIDIA Reflex / VK_NV_low_latency2, 2=Intel XeLL
+    public boolean dlssRayReconstruction = false; // SL_FEATURE_DLSS_RR (Işın Yeniden Yapılandırma)
+    public int dlssFrameGenMode = 0;        // SL_FEATURE_DLSS_G: 0=Kapalı, 1=Açık (2x — RTX 40/50+)
+    public boolean deepDvcEnabled = false;  // SL_FEATURE_DEEPDVC (NVIDIA DeepDVC AI Renk Canlılığı)
+    public float deepDvcIntensity = 0.50f;  // 0.0 .. 1.0
+    public float deepDvcSaturationBoost = 0.25f; // 0.0 .. 1.0
+    public int xessNetworkModel = 0;        // 0=KPSS (Standart), 1=SPLAT, 2=Model 3
+    public float xessResponsiveMaskMax = 0.85f; // 0.10 .. 1.00 (XeSS Reactive Mask agresifliği)
 
     // Kategori 2b: Opsiyonel Yaratıcı Post-Process Efektler (post_effects.comp)
     public int postPresetMode = 0;            // 0..11
@@ -218,7 +234,7 @@ public final class JZVideoConfig {
             volumetricShaftsQuality = clampInt(p.getProperty("volumetricShaftsQuality"), 0, 3, volumetricShaftsQuality);
             rtSpecReflections = parseBool(p.getProperty("rtSpecReflections"), rtSpecReflections);
             rtSkyIbl = parseBool(p.getProperty("rtSkyIbl"), rtSkyIbl);
-            anisoGlareMode = clampInt(p.getProperty("anisoGlareMode"), 0, 2, anisoGlareMode);
+            anisoGlareMode = clampInt(p.getProperty("anisoGlareMode"), 0, 3, anisoGlareMode);
             maxTransBounces = clampInt(p.getProperty("maxTransBounces"), 1, 7, maxTransBounces);
             antitheticGi = parseBool(p.getProperty("antitheticGi"), antitheticGi);
             endBlackHoleEnabled = parseBool(p.getProperty("endBlackHoleEnabled"), endBlackHoleEnabled);
@@ -253,7 +269,19 @@ public final class JZVideoConfig {
             denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
             dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 1, dhLodDevice);
             dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
-            dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 96, dhLodRadiusChunks);
+            dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 512, dhLodRadiusChunks);
+            dhLodLevels = clampInt(p.getProperty("dhLodLevels"), 1, 16, dhLodLevels);
+            dhLodTransitionThreshold = clampInt(p.getProperty("dhLodTransitionThreshold"), 1, 16, dhLodTransitionThreshold);
+            String rawDhDist = p.getProperty("dhLodDistanceBlocks");
+            if (rawDhDist != null && !rawDhDist.isBlank()) {
+                int clampedDist = clampInt(rawDhDist, 256, 8192, dhLodDistanceBlocks);
+                dhLodDistanceBlocks = Math.max(256, Math.min(8192, ((clampedDist + 32) / 64) * 64));
+            } else if (p.getProperty("dhLodRadiusChunks") != null) {
+                int derived = ((Math.max(16, dhLodRadiusChunks) * 16 + 32) / 64) * 64;
+                dhLodDistanceBlocks = Math.max(256, Math.min(8192, derived));
+            }
+            dhLodTextureMode = clampInt(p.getProperty("dhLodTextureMode"), 0, 1, dhLodTextureMode);
+            dhLodGeometryMode = clampInt(p.getProperty("dhLodGeometryMode"), 0, 1, dhLodGeometryMode);
 
             aaMode = clampInt(p.getProperty("aaMode"), 0, 4, aaMode);
             rgssMode = clampInt(p.getProperty("rgssMode"), 0, 2, rgssMode);
@@ -261,9 +289,19 @@ public final class JZVideoConfig {
             textureFilterMode = clampInt(p.getProperty("textureFilterMode"), 0, 2, textureFilterMode);
             rcasSharpness = clampFloat(p.getProperty("rcasSharpness"), 0.0f, 1.0f, rcasSharpness);
             upscalingType = clampInt(p.getProperty("upscalingType"), 0, 5, upscalingType);
-            upscalingMode = clampInt(p.getProperty("upscalingMode"), 0, 4, upscalingMode);
+            upscalingMode = clampInt(p.getProperty("upscalingMode"), 0, 6, upscalingMode);
             qualityImprovementMode = clampInt(p.getProperty("qualityImprovementMode"), 0, 3, qualityImprovementMode);
             highResTextureEnhance = parseBool(p.getProperty("highResTextureEnhance"), highResTextureEnhance);
+
+            lowLatencyMode = clampInt(p.getProperty("lowLatencyMode"), 0, 2, lowLatencyMode);
+            lowLatencyProvider = clampInt(p.getProperty("lowLatencyProvider"), 0, 2, lowLatencyProvider);
+            dlssRayReconstruction = parseBool(p.getProperty("dlssRayReconstruction"), dlssRayReconstruction);
+            dlssFrameGenMode = clampInt(p.getProperty("dlssFrameGenMode"), 0, 1, dlssFrameGenMode);
+            deepDvcEnabled = parseBool(p.getProperty("deepDvcEnabled"), deepDvcEnabled);
+            deepDvcIntensity = clampFloat(p.getProperty("deepDvcIntensity"), 0.0f, 1.0f, deepDvcIntensity);
+            deepDvcSaturationBoost = clampFloat(p.getProperty("deepDvcSaturationBoost"), 0.0f, 1.0f, deepDvcSaturationBoost);
+            xessNetworkModel = clampInt(p.getProperty("xessNetworkModel"), 0, 5, xessNetworkModel);
+            xessResponsiveMaskMax = clampFloat(p.getProperty("xessResponsiveMaskMax"), 0.10f, 1.0f, xessResponsiveMaskMax);
 
             postPresetMode = clampInt(p.getProperty("postPresetMode"), 0, 11, postPresetMode);
             postRetroStrength = clampFloat(p.getProperty("postRetroStrength"), 0.0f, 1.0f, postRetroStrength);
@@ -397,7 +435,12 @@ public final class JZVideoConfig {
         p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
         p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
         p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
-        p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodRadiusChunks));
+        p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
+        p.setProperty("dhLodLevels", Integer.toString(dhLodLevels));
+        p.setProperty("dhLodTransitionThreshold", Integer.toString(dhLodTransitionThreshold));
+        p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
+        p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));
+        p.setProperty("dhLodGeometryMode", Integer.toString(dhLodGeometryMode));
 
         p.setProperty("aaMode", Integer.toString(aaMode));
         p.setProperty("rgssMode", Integer.toString(rgssMode));
@@ -408,6 +451,16 @@ public final class JZVideoConfig {
         p.setProperty("upscalingMode", Integer.toString(upscalingMode));
         p.setProperty("qualityImprovementMode", Integer.toString(qualityImprovementMode));
         p.setProperty("highResTextureEnhance", Boolean.toString(highResTextureEnhance));
+
+        p.setProperty("lowLatencyMode", Integer.toString(lowLatencyMode));
+        p.setProperty("lowLatencyProvider", Integer.toString(lowLatencyProvider));
+        p.setProperty("dlssRayReconstruction", Boolean.toString(dlssRayReconstruction));
+        p.setProperty("dlssFrameGenMode", Integer.toString(dlssFrameGenMode));
+        p.setProperty("deepDvcEnabled", Boolean.toString(deepDvcEnabled));
+        p.setProperty("deepDvcIntensity", Float.toString(deepDvcIntensity));
+        p.setProperty("deepDvcSaturationBoost", Float.toString(deepDvcSaturationBoost));
+        p.setProperty("xessNetworkModel", Integer.toString(xessNetworkModel));
+        p.setProperty("xessResponsiveMaskMax", Float.toString(xessResponsiveMaskMax));
 
         p.setProperty("postPresetMode", Integer.toString(postPresetMode));
         p.setProperty("postRetroStrength", Float.toString(postRetroStrength));
@@ -458,8 +511,8 @@ public final class JZVideoConfig {
     }
 
     public synchronized void applyToEngine() {
-        // Note: Embree / OpenVKL / OIDN device selectors act as future-phase selectors; Vulkan HWRT stays governed by shaderCategory
-        boolean rtActiveByChoice = (shaderCategory != 2);
+        // Real device routing: CPU Fallback (rayTracingDevice == 2) or Rasterization (shaderCategory == 2) cleanly disables HWRT.
+        boolean rtActiveByChoice = (shaderCategory != 2) && (rayTracingDevice != 2);
         VulkanContext.getInstance().setUserRayTracingEnabled(rtActiveByChoice);
 
         float profileExposure = switch (shaderType) {
@@ -477,30 +530,39 @@ public final class JZVideoConfig {
         float baseFog = (cloudType == 2) ? 0.0005f : ((shaderType == 3) ? 0.0014f : 0.0010f);
         float fogDensity = Math.max(0.0001f, baseFog * fogMultiplier);
 
-        boolean effectiveGi = giEnabled && (shaderCategory != 2);
-        boolean gpuDenoiser = true; // Keep Vulkan SVGF 2.0 active until Intel OIDN phase is connected
+        boolean effectiveGi = giEnabled && rtActiveByChoice;
+        boolean gpuDenoiser = true; // Live gameplay always uses zero-copy GPU SVGF 2.0; denoiserDevice==1 enables Intel OIDN Photo Mode
+        net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance().setPhotoModeEnabled(denoiserDevice == 1);
+        net.chiretallyn.jing_zero.terrain.HybridWorkloadScheduler.getInstance().setComputeMathMode(computeMathDevice);
+        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().setVolumetricDeviceMode(volumetricDevice);
 
-        // Only apply aggressive perfProfile overrides when upscaling is actually enabled at Performans/Ultra Performans
-        // or the user explicitly picked presetMode == 1 (Performans). Never downscale when upscalingType == 5 (Kapali).
-        boolean perfProfile = (upscalingType != 5 && upscalingMode >= 3);
+        // Only apply aggressive perfProfile overrides when upscaling is actually enabled at Performans/Ultra Performans (modes 3..4)
+        boolean perfProfile = (upscalingType != 5 && (upscalingMode == 3 || upscalingMode == 4));
         boolean ultraPerf = (upscalingType != 5 && upscalingMode == 4);
 
         float rtRenderScale = switch (upscalingType) {
             case 5 -> 1.0f; // Upscaling Off: always full native 1.0x resolution
-            case 1 -> switch (upscalingMode) { // Intel XeSS (Deneysel)
-                case 0, 2 -> 0.67f; // Kalite / Otomatik (1.5x)
-                case 1 -> 0.59f; // Dengeli (1.7x)
-                case 3 -> 0.50f; // Performans (2.0x)
-                case 4 -> 0.43f; // Ultra Performans (2.3x)
-                case 5 -> 0.77f; // Ultra Kalite (1.3x)
-                default -> 1.0f; // XeAA (Native 1.0x)
+            case 0 -> switch (upscalingMode) { // NVIDIA DLSS (Streamline)
+                case 0, 2 -> 0.67f; // Kalite / Otomatik
+                case 1 -> 0.58f;    // Dengeli
+                case 3 -> 0.50f;    // Performans
+                case 4 -> 0.35f;    // Ultra Performans
+                case 5 -> 0.77f;    // Ultra Kalite
+                default -> 1.0f;    // DLAA (Native 1.0x)
             };
-            default -> switch (upscalingMode) { // DLSS / NIS / FSR / Yerel Algoritma
-                case 0 -> 1.0f;  // Kalite: native crispness until temporal ML upscaler is active
-                case 1 -> 0.85f; // Dengeli
-                case 2 -> 0.85f; // Otomatik
-                case 3 -> 0.55f; // Performans
-                default -> 0.45f; // Ultra Performans
+            case 1 -> switch (upscalingMode) { // Intel XeSS-SR / XeAA
+                case 0, 2 -> 0.67f; // Kalite / Otomatik (1.5x)
+                case 1 -> 0.59f;    // Dengeli (1.7x)
+                case 3 -> 0.50f;    // Performans (2.0x)
+                case 4 -> 0.43f;    // Ultra Performans (2.3x)
+                case 5 -> 0.77f;    // Ultra Kalite (1.3x)
+                default -> 1.0f;    // XeAA (Native 1.0x)
+            };
+            default -> switch (upscalingMode) { // NIS / FSR / Yerel Algoritma
+                case 0, 5, 6 -> 1.0f; // Kalite / Ultra Kalite / Native
+                case 1, 2 -> 0.85f;   // Dengeli / Otomatik
+                case 3 -> 0.55f;      // Performans
+                default -> 0.45f;     // Ultra Performans
             };
         };
 
@@ -514,8 +576,18 @@ public final class JZVideoConfig {
         int effectivePomQuality = ultraPerf ? 0 : (perfProfile ? Math.min(pomQuality, 1) : pomQuality);
 
         ShaderSystem ss = ShaderSystem.getInstance();
+        ss.setDlssConfig(upscalingType == 0, upscalingMode);
         ss.setXessConfig(upscalingType == 1, upscalingMode);
+        ss.setStreamlinePostConfig(upscalingType == 2, deepDvcEnabled);
+        ss.setSoftwareComputePtMode(shaderCategory == 1 || rayTracingDevice == 2);
         ss.applyRenderScale(rtRenderScale);
+
+        // Push live Low Latency (XeLL / Reflex / VK_NV_low_latency2), Streamline extras & XeSS Vulkan tuning
+        VulkanContext.getInstance().configureLowLatency(lowLatencyProvider, lowLatencyMode);
+        net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().configureStreamlineExtras(
+                dlssRayReconstruction, dlssFrameGenMode, deepDvcEnabled, deepDvcIntensity, deepDvcSaturationBoost, rcasSharpness);
+        net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().configureAdvanced(
+                xessNetworkModel, xessResponsiveMaskMax, exposure);
         ss.applyVideoConfig(
                 effectiveBounces,
                 effectiveSpp,
@@ -656,7 +728,8 @@ public final class JZVideoConfig {
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
         net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance()
-                .configure(dhLodEnabled, dhLodDevice, dhLodRadiusChunks);
+                .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
+                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode);
     }
 
     private static int hsbToRgb(float hue, float saturation, float brightness) {

@@ -94,11 +94,19 @@ public final class VulkanBlasBatchManager {
         int compactedCount = 0;
 
         if (!batch.isEmpty()) {
-            // Wait ONCE per frame for any pending async DMA vertex/index buffer uploads before BLAS builds read them
+            // GPU-side Queue 1 (Transfer DMA) -> Queue 0 (Graphics/RT) timeline semaphore synchronization!
+            // Zero CPU blocking on the Render Thread: Queue 0 waits directly on DMA's VkTimelineSemaphore.
             if (pendingDmaTimelineValue > 0L) {
                 var dma = ctx.getDmaEngine();
                 if (dma != null && dma.isInitialized()) {
-                    dma.waitTimeline(pendingDmaTimelineValue);
+                    MemorySegment dmaSem = dma.getTimelineSemaphore();
+                    if (ctx.isTimelineSemaphoreEnabled() && dmaSem != null && !dmaSem.equals(MemorySegment.NULL)) {
+                        ctx.registerPendingDmaWait(dmaSem, pendingDmaTimelineValue,
+                                0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */
+                                        | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT());
+                    } else {
+                        dma.waitTimeline(pendingDmaTimelineValue);
+                    }
                 }
                 pendingDmaTimelineValue = 0L;
             }

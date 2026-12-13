@@ -1044,12 +1044,19 @@ public final class VulkanTextureManager {
     }
 
     public boolean hasTexture(int textureId) {
+        if (textureId >= SKIA_GANESH_OVERLAY_TEX_BASE && textureId < SKIA_GANESH_OVERLAY_TEX_BASE + SKIA_GANESH_OVERLAY_SLOTS) {
+            MemorySegment s = skiaGaneshDescriptorSets[textureId - SKIA_GANESH_OVERLAY_TEX_BASE];
+            return s != null && !s.equals(MemorySegment.NULL);
+        }
         return textureId > 0 && (textures.containsKey(textureId) || ktx2SliceDescriptorSets.containsKey(textureId));
     }
 
     public static final int RT_COMPOSITE_TEX_ID = 4095;
     public static final int MOON_CUSTOM_TEX_ID = 4094;
     public static final int SKIA_2D_OVERLAY_TEX_ID = 4093;
+    public static final int SKIA_GANESH_OVERLAY_TEX_BASE = 4090;
+    public static final int SKIA_GANESH_OVERLAY_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private final MemorySegment[] skiaGaneshDescriptorSets = new MemorySegment[SKIA_GANESH_OVERLAY_SLOTS];
     public static final int KTX2_SLICE_TEX_BASE_ID = 100_000;
     public static final int SKIA_IMAGE_TEX_BASE_ID = 200_000;
     public static final int SKIA_IMAGE_TEX_MAX_ID = 299_999;
@@ -1121,6 +1128,25 @@ public final class VulkanTextureManager {
         if (!updated.equals(MemorySegment.NULL)) {
             moonCustomDescriptorSet = updated;
         }
+    }
+
+    /**
+     * Binds a double-buffered GPU Ganesh offscreen {@code VkImageView} for zero-stall Skia UI overlay compositing.
+     */
+    public synchronized int bindSkiaGaneshOverlayView(int slot, MemorySegment imageView) {
+        if (!initialized || imageView == null || imageView.equals(MemorySegment.NULL)) {
+            return 0;
+        }
+        int idx = Math.floorMod(slot, SKIA_GANESH_OVERLAY_SLOTS);
+        MemorySegment existing = (skiaGaneshDescriptorSets[idx] != null)
+                ? skiaGaneshDescriptorSets[idx] : MemorySegment.NULL;
+        MemorySegment fallbackDepth = (defaultWhiteTexture != null) ? defaultWhiteTexture.imageView() : MemorySegment.NULL;
+        MemorySegment updated = bindExternalImageDescriptor(existing, imageView, defaultSampler, fallbackDepth);
+        if (updated != null && !updated.equals(MemorySegment.NULL)) {
+            skiaGaneshDescriptorSets[idx] = updated;
+            return SKIA_GANESH_OVERLAY_TEX_BASE + idx;
+        }
+        return 0;
     }
 
     /**
@@ -1353,6 +1379,12 @@ public final class VulkanTextureManager {
                 && !moonCustomDescriptorSet.equals(MemorySegment.NULL)) {
             return moonCustomDescriptorSet;
         }
+        if (textureId >= SKIA_GANESH_OVERLAY_TEX_BASE && textureId < SKIA_GANESH_OVERLAY_TEX_BASE + SKIA_GANESH_OVERLAY_SLOTS) {
+            MemorySegment gSet = skiaGaneshDescriptorSets[textureId - SKIA_GANESH_OVERLAY_TEX_BASE];
+            if (gSet != null && !gSet.equals(MemorySegment.NULL)) {
+                return gSet;
+            }
+        }
         if (textureId >= KTX2_SLICE_TEX_BASE_ID) {
             MemorySegment ktxSet = ktx2SliceDescriptorSets.get(textureId);
             if (ktxSet != null && !ktxSet.equals(MemorySegment.NULL)) {
@@ -1487,6 +1519,7 @@ public final class VulkanTextureManager {
             }
             rtCompositeDescriptorSet = MemorySegment.NULL;
             moonCustomDescriptorSet = MemorySegment.NULL;
+            java.util.Arrays.fill(skiaGaneshDescriptorSets, MemorySegment.NULL);
             ktx2SliceDescriptorSets.clear();
             if (!descriptorSetLayout.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyDescriptorSetLayout(device, descriptorSetLayout, vkAlloc);

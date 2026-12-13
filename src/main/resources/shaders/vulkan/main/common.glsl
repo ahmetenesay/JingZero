@@ -35,6 +35,9 @@ const vec3 LUMA_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 #define PBR_FLAG_ALPHA_CUTOUT    1024u  // Alpha-cutout block/foliage (oak_leaves, plants, rails: alpha < 0.5 -> ignoreIntersectionEXT)
 #define PBR_FLAG_TRANSLUCENT     2048u  // Continuous semi-transparent block (glass_panes, stained_glass, water, ice)
 #define PBR_FLAG_LAVA            4096u  // Molten lava surface for Navier-Stokes thermal convection & crust fissures
+#define PBR_FLAG_DH_PALETTE_NOISE 8192u // Distant Horizons 64x64 LOD palette-seeded procedural micro-noise mode
+#define PBR_FLAG_AAA_FOLIAGE_SSS 16384u // Thin-foliage backlit translucency BSDF (leaves, grass, flowers, paper)
+#define PBR_FLAG_CLEARCOAT       32768u // Dielectric clearcoat lacquer layer (glazed/polished/wet blocks)
 
 #define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM)
 
@@ -262,6 +265,9 @@ bool isNetherDimension() { return (camera.shaderFlags2.z & (1u << 11u)) != 0u; }
 bool isEndBlackHoleEnabled() { return (camera.shaderFlags2.z & (1u << 12u)) != 0u; }
 float getEndBlackHoleSize() { float s = camera.shaderParams1.x; return (s > 0.01) ? clamp(s, 0.35, 2.50) : 1.0; }
 bool isEndPulsarEnabled() { return (camera.shaderFlags2.z & (1u << 14u)) != 0u; }
+bool isHybridMeshletGbufferActive() { return (camera.shaderFlags2.z & (1u << 15u)) != 0u; }
+bool isOpenVklVolumeActive() { return (camera.shaderFlags2.z & (1u << 16u)) != 0u; }
+bool isSoftwareComputePtMode() { return (camera.shaderFlags2.z & (1u << 17u)) != 0u; }
 float getEndPulsarSize() { float s = camera.shaderParams2.x; return (s > 0.01) ? clamp(s, 0.35, 2.50) : 1.0; }
 float getEndPulsarOrbitPhase() { return camera.shaderParams2.y; }
 float getEndPulsarSpinPhase() { return camera.shaderParams2.z; }
@@ -309,9 +315,62 @@ layout (binding = 10, set = 0) uniform sampler2D skyboxEndSampler;
 layout (binding = 11, set = 0, r32f) uniform image2D imgHwrtDepth;
 // GPU Compute Visual Navier-Stokes Fluid Velocity/Height/Foam Field (Set 0, Binding 12)
 layout (binding = 12, set = 0) uniform sampler2D fluidSimSampler;
-// ReSTIR DI Spatiotemporal Emissive Reservoir Ping-Pong Buffers (Set 0, Bindings 13..14)
+// ReSTIR DI/GI Spatiotemporal Reservoir Ping-Pong Buffers (Set 0, Bindings 13..14)
 layout (binding = 13, set = 0, rgba32ui) uniform uimage2D imgRestirReservoirA;
 layout (binding = 14, set = 0, rgba32ui) uniform uimage2D imgRestirReservoirB;
+// Reactive Mask & Separated Specular Radiance Buffers for Dual-History Responsive GI & Split Denoising (Set 0, Bindings 15..16)
+layout (binding = 15, set = 0, r8)      uniform image2D imgReactiveMask;
+layout (binding = 16, set = 0, rgba16f) uniform image2D imgCurrentSpecular;
+// Faz 2 Hybrid Meshlet Primary Visibility G-Buffer MRT Samplers (Set 0, Bindings 17..20)
+layout (binding = 17, set = 0) uniform sampler2D gbufAlbedoAoSampler;
+layout (binding = 18, set = 0) uniform sampler2D gbufNormalRoughSampler;
+layout (binding = 19, set = 0) uniform sampler2D gbufMotionMetalSampler;
+layout (binding = 20, set = 0) uniform sampler2D gbufWorldPosValidSampler;
+// 3D Camera-Anchored Toroidal Irradiance Brick Cache (32x16x32 = 16,384 bricks x 16B = 256 KB) for 2nd-Bounce ReSTIR GI (Set 0, Binding 21)
+layout (binding = 21, set = 0, std430) buffer IrradianceBrickCacheSSBO {
+    vec4 irradianceBricks[16384]; // rgb = world-space EMA irradiance, a = confidence weight [0..64]
+};
+// CPU OpenVKL + TBB Low-Frequency 3D Atmospheric/Cloud/Fog Density Volume (Set 0, Binding 22)
+layout (binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
+
+uint computeIrradianceBrickIndex(vec3 worldPos) {
+    // 2x2x2m brick grid toroidally wrapped across 32x16x32 around world coordinates
+    ivec3 b = ivec3(floor(worldPos * 0.5));
+    uvec3 wrapped = uvec3(b.x & 31, b.y & 15, b.z & 31);
+    return (wrapped.y << 10u) | (wrapped.z << 5u) | wrapped.x;
+}
+
+vec3 queryIrradianceBrickCache(vec3 worldPos) {
+    uint idx = computeIrradianceBrickIndex(worldPos);
+    vec4 entry = irradianceBricks[idx];
+    if (entry.a < 0.25 || any(isnan(entry.rgb)) || any(isinf(entry.rgb))) {
+        return vec3(0.0);
+    }
+    return clamp(entry.rgb, vec3(0.0), vec3(12.0));
+}
+
+void depositIrradianceBrickCache(vec3 worldPos, vec3 irr) {
+    if (any(isnan(irr)) || any(isinf(irr))) return;
+    vec3 clamped = clamp(irr, vec3(0.0), vec3(12.0));
+    uint idx = computeIrradianceBrickIndex(worldPos);
+    vec4 prev = irradianceBricks[idx];
+    if (any(isnan(prev)) || any(isinf(prev)) || prev.a < 0.01) {
+        irradianceBricks[idx] = vec4(clamped, 1.0);
+    } else {
+        float nextW = min(prev.a + 1.0, 24.0);
+        float alpha = max(0.08, 1.0 / nextW);
+        irradianceBricks[idx] = vec4(mix(prev.rgb, clamped, alpha), nextW);
+    }
+}
+
+float sampleOpenVklAtmoDensity(vec3 worldPos) {
+    if (!isOpenVklVolumeActive()) return 0.0;
+    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(256.0, 128.0, 256.0) + vec3(0.5);
+    if (any(lessThan(rel, vec3(0.0))) || any(greaterThan(rel, vec3(1.0)))) {
+        return 0.0;
+    }
+    return max(0.0, textureLod(openVklVolumeSampler, rel, 0.0).r);
+}
 
 // -----------------------------------------------------------------------------
 // Set 1: 5-Channel Auto-PBR Texture Array Suite (1K UASTC -> BC7 KTX2) + Bindless

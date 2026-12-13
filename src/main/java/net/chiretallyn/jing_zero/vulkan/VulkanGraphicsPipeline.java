@@ -32,6 +32,7 @@ public final class VulkanGraphicsPipeline {
     public static final int BLEND_NONE     = 0;
     public static final int BLEND_ALPHA    = 1;
     public static final int BLEND_ADDITIVE = 2;
+    public static final int BLEND_PREMUL   = 3;
 
     public static int makeStateKey(int blendMode, boolean depthTest, boolean depthWrite, int depthCompareOp) {
         return makeStateKey(blendMode, depthTest, depthWrite, depthCompareOp, false);
@@ -54,12 +55,17 @@ public final class VulkanGraphicsPipeline {
     private MemorySegment pipeline = MemorySegment.NULL;
     private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
 
-    // Mesh Shader Terrain Pipeline (08_terrain_meshlet_task/mesh + 09_terrain_meshlet_frag)
+    // Mesh Shader Terrain Pipeline (08_terrain_meshlet_task/mesh + 09_terrain_meshlet_frag & 09_terrain_meshlet_gbuf)
     private static final int MESHLET_MAX_MESHLETS = 4096;
     private static final int MESHLET_MAX_VERTICES = 262144;
     private static final int MESHLET_MAX_PRIMITIVES = 507904;
+    private static final long MESHLET_DESC_STRIDE = 48L;
+    private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
     private final float[] queuedMeshletViewProj16 = new float[16];
+    private final float[] prevMeshletViewProj16 = new float[16];
+    private final float[] prevMeshletCamPos = new float[3];
+    private boolean hasPrevMeshletCamera = false;
     private MemorySegment meshletDescriptorSetLayout = MemorySegment.NULL;
     private MemorySegment meshletPipelineLayout = MemorySegment.NULL;
     private MemorySegment meshletDescriptorPool = MemorySegment.NULL;
@@ -67,7 +73,9 @@ public final class VulkanGraphicsPipeline {
     private MemorySegment meshletTaskModule = MemorySegment.NULL;
     private MemorySegment meshletMeshModule = MemorySegment.NULL;
     private MemorySegment meshletFragModule = MemorySegment.NULL;
+    private MemorySegment meshletGbufFragModule = MemorySegment.NULL;
     private MemorySegment meshletPipeline = MemorySegment.NULL;
+    private MemorySegment meshletGbufferPipeline = MemorySegment.NULL;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier meshletDescCarrier;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier meshletVertCarrier;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier meshletPrimCarrier;
@@ -81,6 +89,20 @@ public final class VulkanGraphicsPipeline {
     private int queuedMeshletVertCount = 0;
     private int queuedMeshletPrimCount = 0;
     private int queuedMeshletTextureId = 0;
+    private int boundHizViewGen = -1;
+
+    // Hybrid Meshlet Primary G-Buffer MRT targets (RGBA16F Albedo+AO, RGBA16F Normal+Rough, RGBA16F Motion+Metal, RGBA32F WorldPos+Valid, D32F Depth)
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufAlbedoAo;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufNormalRough;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufMotionMetal;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufWorldPosValid;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufDepth;
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier gbufDummyHiZ;
+    private MemorySegment gbufSampler = MemorySegment.NULL;
+    private int gbufWidth = 0;
+    private int gbufHeight = 0;
+    private volatile int gbufGeneration = 0;
+    private volatile boolean gbufPopulatedThisFrame = false;
 
     private MemorySegment depthImage = MemorySegment.NULL;
     private MemorySegment depthMemory = MemorySegment.NULL;
@@ -421,7 +443,7 @@ public final class VulkanGraphicsPipeline {
         VkPipelineDepthStencilStateCreateInfo.minDepthBounds(depthStencil, 0.0f);
         VkPipelineDepthStencilStateCreateInfo.maxDepthBounds(depthStencil, 1.0f);
 
-        // Color Blend State (0=None, 1=Standard Alpha, 2=Additive Glow)
+        // Color Blend State (0=None, 1=Standard Alpha, 2=Additive Glow, 3=Premultiplied Alpha for Skia Ganesh)
         MemorySegment colorBlendAttachment = VkPipelineColorBlendAttachmentState.allocate(arena);
         if (blendMode == BLEND_NONE) {
             VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 0);
@@ -432,6 +454,14 @@ public final class VulkanGraphicsPipeline {
             VkPipelineColorBlendAttachmentState.colorBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
             VkPipelineColorBlendAttachmentState.srcAlphaBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
             VkPipelineColorBlendAttachmentState.dstAlphaBlendFactor(colorBlendAttachment, 0 /* VK_BLEND_FACTOR_ZERO */);
+            VkPipelineColorBlendAttachmentState.alphaBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+        } else if (blendMode == BLEND_PREMUL) {
+            VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 1);
+            VkPipelineColorBlendAttachmentState.srcColorBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
+            VkPipelineColorBlendAttachmentState.dstColorBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
+            VkPipelineColorBlendAttachmentState.colorBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
+            VkPipelineColorBlendAttachmentState.srcAlphaBlendFactor(colorBlendAttachment, 1 /* VK_BLEND_FACTOR_ONE */);
+            VkPipelineColorBlendAttachmentState.dstAlphaBlendFactor(colorBlendAttachment, 7 /* VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA */);
             VkPipelineColorBlendAttachmentState.alphaBlendOp(colorBlendAttachment, 0 /* VK_BLEND_OP_ADD */);
         } else {
             VkPipelineColorBlendAttachmentState.blendEnable(colorBlendAttachment, 1);
@@ -950,6 +980,30 @@ public final class VulkanGraphicsPipeline {
                 && !meshletPipelineLayout.equals(MemorySegment.NULL);
     }
 
+    public boolean isHybridMeshletGbufferPipelineReady() {
+        return VulkanContext.getInstance().isMeshShaderEnabled()
+                && VulkanContext.getInstance().isDynamicRenderingEnabled()
+                && !meshletGbufferPipeline.equals(MemorySegment.NULL)
+                && !meshletPipelineLayout.equals(MemorySegment.NULL);
+    }
+
+    public boolean isHybridGbufferReady() {
+        return gbufAlbedoAo != null && gbufNormalRough != null
+                && gbufMotionMetal != null && gbufWorldPosValid != null
+                && !gbufSampler.equals(MemorySegment.NULL);
+    }
+
+    public boolean isHybridGbufferPopulatedThisFrame() {
+        return gbufPopulatedThisFrame && isHybridGbufferReady();
+    }
+
+    public int getGbufGeneration() { return gbufGeneration; }
+    public MemorySegment getGbufAlbedoView() { return gbufAlbedoAo != null ? gbufAlbedoAo.imageView() : MemorySegment.NULL; }
+    public MemorySegment getGbufNormalRoughView() { return gbufNormalRough != null ? gbufNormalRough.imageView() : MemorySegment.NULL; }
+    public MemorySegment getGbufMotionMetalView() { return gbufMotionMetal != null ? gbufMotionMetal.imageView() : MemorySegment.NULL; }
+    public MemorySegment getGbufWorldPosView() { return gbufWorldPosValid != null ? gbufWorldPosValid.imageView() : MemorySegment.NULL; }
+    public MemorySegment getGbufSampler() { return gbufSampler; }
+
     public MemorySegment getMeshletDescriptorSetLayout() {
         return meshletDescriptorSetLayout;
     }
@@ -988,10 +1042,16 @@ public final class VulkanGraphicsPipeline {
             this.meshletFragModule = createShaderModule(device, mFragBytes, arena, vkAlloc);
 
             if (meshletDescriptorSetLayout.equals(MemorySegment.NULL)) {
-                MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(4, arena);
-                int[] stages = {MESHLET_STAGE_BITS, 0x80 /* MESH_BIT_EXT */, 0x80 /* MESH_BIT_EXT */, MESHLET_STAGE_BITS | 0x10 /* FRAGMENT_BIT */};
-                int[] types = {7, 7, 7, 6 /* UNIFORM_BUFFER */};
-                for (int i = 0; i < 4; i++) {
+                MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(5, arena);
+                int[] stages = {
+                        MESHLET_STAGE_BITS,
+                        0x80 /* MESH_BIT_EXT */,
+                        0x80 /* MESH_BIT_EXT */,
+                        MESHLET_STAGE_BITS | 0x10 /* FRAGMENT_BIT */,
+                        0x40 /* TASK_BIT_EXT */
+                };
+                int[] types = {7, 7, 7, 6 /* UNIFORM_BUFFER */, 1 /* COMBINED_IMAGE_SAMPLER (Hi-Z) */};
+                for (int i = 0; i < 5; i++) {
                     MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(bindings, i);
                     VkDescriptorSetLayoutBinding.binding(b, i);
                     VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
@@ -1003,7 +1063,7 @@ public final class VulkanGraphicsPipeline {
                 VkDescriptorSetLayoutCreateInfo.sType(setInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
                 VkDescriptorSetLayoutCreateInfo.pNext(setInfo, MemorySegment.NULL);
                 VkDescriptorSetLayoutCreateInfo.flags(setInfo, 0);
-                VkDescriptorSetLayoutCreateInfo.bindingCount(setInfo, 4);
+                VkDescriptorSetLayoutCreateInfo.bindingCount(setInfo, 5);
                 VkDescriptorSetLayoutCreateInfo.pBindings(setInfo, bindings);
                 MemorySegment pSetLayout = arena.allocate(Vulkan.C_POINTER);
                 int res = Vulkan.vkCreateDescriptorSetLayout(device, setInfo, vkAlloc, pSetLayout);
@@ -1165,6 +1225,82 @@ public final class VulkanGraphicsPipeline {
             }
             this.meshletPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
             LOGGER.info("[VulkanGraphicsPipeline] VK_EXT_mesh_shader terrain pipeline initialized (08_terrain_meshlet_task/mesh + 09_terrain_meshlet_frag).");
+
+            // Build 4-MRT Hybrid Meshlet Primary Visibility G-Buffer Pipeline (when Dynamic Rendering is active)
+            if (VulkanContext.getInstance().isDynamicRenderingEnabled()) {
+                try {
+                    byte[] gbufFragBytes = net.chiretallyn.jing_zero.shader.ShadercCompiler.loadOrCompileSpv(
+                            "/shaders/vulkan/compiled/09_terrain_meshlet_gbuf.spv", preferJit);
+                    this.meshletGbufFragModule = createShaderModule(device, gbufFragBytes, arena, vkAlloc);
+
+                    MemorySegment gStages = VkPipelineShaderStageCreateInfo.allocateArray(3, arena);
+                    MemorySegment[] gMods = {meshletTaskModule, meshletMeshModule, meshletGbufFragModule};
+                    for (int i = 0; i < 3; i++) {
+                        MemorySegment st = VkPipelineShaderStageCreateInfo.asSlice(gStages, i);
+                        VkPipelineShaderStageCreateInfo.sType(st, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+                        VkPipelineShaderStageCreateInfo.pNext(st, MemorySegment.NULL);
+                        VkPipelineShaderStageCreateInfo.flags(st, 0);
+                        VkPipelineShaderStageCreateInfo.stage(st, stageFlags[i]);
+                        VkPipelineShaderStageCreateInfo.module(st, gMods[i]);
+                        VkPipelineShaderStageCreateInfo.pName(st, entryName);
+                        VkPipelineShaderStageCreateInfo.pSpecializationInfo(st, MemorySegment.NULL);
+                    }
+
+                    MemorySegment gColorAtts = VkPipelineColorBlendAttachmentState.allocateArray(4, arena);
+                    for (int i = 0; i < 4; i++) {
+                        MemorySegment att = VkPipelineColorBlendAttachmentState.asSlice(gColorAtts, i);
+                        att.fill((byte) 0);
+                        VkPipelineColorBlendAttachmentState.blendEnable(att, 0);
+                        VkPipelineColorBlendAttachmentState.colorWriteMask(att, 15);
+                    }
+                    MemorySegment gColorBlend = VkPipelineColorBlendStateCreateInfo.allocate(arena);
+                    VkPipelineColorBlendStateCreateInfo.sType(gColorBlend, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO());
+                    VkPipelineColorBlendStateCreateInfo.pNext(gColorBlend, MemorySegment.NULL);
+                    VkPipelineColorBlendStateCreateInfo.flags(gColorBlend, 0);
+                    VkPipelineColorBlendStateCreateInfo.logicOpEnable(gColorBlend, 0);
+                    VkPipelineColorBlendStateCreateInfo.attachmentCount(gColorBlend, 4);
+                    VkPipelineColorBlendStateCreateInfo.pAttachments(gColorBlend, gColorAtts);
+
+                    // 4 MRT formats: RGBA16F (97), RGBA16F (97), RGBA16F (97), RGBA32F (109) + D32_SFLOAT (126)
+                    MemorySegment gFmts = arena.allocateFrom(ValueLayout.JAVA_INT, 97, 97, 97, 109);
+                    MemorySegment gDynInfo = VkPipelineRenderingCreateInfo.allocate(arena);
+                    gDynInfo.fill((byte) 0);
+                    VkPipelineRenderingCreateInfo.sType(gDynInfo, 1000044002);
+                    VkPipelineRenderingCreateInfo.pNext(gDynInfo, MemorySegment.NULL);
+                    VkPipelineRenderingCreateInfo.colorAttachmentCount(gDynInfo, 4);
+                    VkPipelineRenderingCreateInfo.pColorAttachmentFormats(gDynInfo, gFmts);
+                    VkPipelineRenderingCreateInfo.depthAttachmentFormat(gDynInfo, 126 /* D32_SFLOAT */);
+
+                    MemorySegment gpInfo = VkGraphicsPipelineCreateInfo.allocate(arena);
+                    VkGraphicsPipelineCreateInfo.sType(gpInfo, Vulkan.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO());
+                    VkGraphicsPipelineCreateInfo.pNext(gpInfo, gDynInfo);
+                    VkGraphicsPipelineCreateInfo.flags(gpInfo, 0);
+                    VkGraphicsPipelineCreateInfo.stageCount(gpInfo, 3);
+                    VkGraphicsPipelineCreateInfo.pStages(gpInfo, gStages);
+                    VkGraphicsPipelineCreateInfo.pVertexInputState(gpInfo, MemorySegment.NULL);
+                    VkGraphicsPipelineCreateInfo.pInputAssemblyState(gpInfo, MemorySegment.NULL);
+                    VkGraphicsPipelineCreateInfo.pTessellationState(gpInfo, MemorySegment.NULL);
+                    VkGraphicsPipelineCreateInfo.pViewportState(gpInfo, viewportState);
+                    VkGraphicsPipelineCreateInfo.pRasterizationState(gpInfo, rasterizer);
+                    VkGraphicsPipelineCreateInfo.pMultisampleState(gpInfo, multisampling);
+                    VkGraphicsPipelineCreateInfo.pDepthStencilState(gpInfo, depthStencil);
+                    VkGraphicsPipelineCreateInfo.pColorBlendState(gpInfo, gColorBlend);
+                    VkGraphicsPipelineCreateInfo.pDynamicState(gpInfo, dynamicState);
+                    VkGraphicsPipelineCreateInfo.layout(gpInfo, meshletPipelineLayout);
+                    VkGraphicsPipelineCreateInfo.renderPass(gpInfo, MemorySegment.NULL);
+                    VkGraphicsPipelineCreateInfo.subpass(gpInfo, 0);
+                    VkGraphicsPipelineCreateInfo.basePipelineHandle(gpInfo, MemorySegment.NULL);
+                    VkGraphicsPipelineCreateInfo.basePipelineIndex(gpInfo, -1);
+
+                    MemorySegment pGPipe = arena.allocate(Vulkan.C_POINTER);
+                    if (Vulkan.vkCreateGraphicsPipelines(device, pipeCache, 1, gpInfo, vkAlloc, pGPipe) == Vulkan.VK_SUCCESS()) {
+                        this.meshletGbufferPipeline = MemorySegment.ofAddress(pGPipe.get(ValueLayout.JAVA_LONG, 0));
+                        LOGGER.info("[VulkanGraphicsPipeline] Hybrid 4-MRT Meshlet Primary G-Buffer pipeline initialized (09_terrain_meshlet_gbuf).");
+                    }
+                } catch (Throwable gt) {
+                    LOGGER.warn("[VulkanGraphicsPipeline] Hybrid Meshlet G-Buffer pipeline skipped: {}", gt.getMessage());
+                }
+            }
         } catch (Throwable t) {
             LOGGER.warn("[VulkanGraphicsPipeline] Meshlet pipeline init skipped: {}", t.getMessage());
             destroyMeshletPipelineAndModules(vkAlloc);
@@ -1180,10 +1316,10 @@ public final class VulkanGraphicsPipeline {
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             VulkanContext ctx = VulkanContext.getInstance();
-            long descBytes = (long) MESHLET_MAX_MESHLETS * 32L;
+            long descBytes = (long) MESHLET_MAX_MESHLETS * MESHLET_DESC_STRIDE;
             long vertBytes = (long) MESHLET_MAX_VERTICES * 64L;
             long primBytes = (long) MESHLET_MAX_PRIMITIVES * 4L;
-            long sceneUboBytes = 112L;
+            long sceneUboBytes = MESHLET_SCENE_UBO_BYTES;
 
             meshletDescCarrier = ctx.allocateStreamingBuffer(descBytes, 32 /* STORAGE_BUFFER */).carrier();
             meshletVertCarrier = ctx.allocateStreamingBuffer(vertBytes, 32 /* STORAGE_BUFFER */).carrier();
@@ -1195,21 +1331,26 @@ public final class VulkanGraphicsPipeline {
             meshletPrimMapped = mapMeshletBuffer(meshletPrimCarrier, primBytes, arena);
             meshletSceneUboMapped = mapMeshletBuffer(meshletSceneUboCarrier, sceneUboBytes, arena);
 
+            ensureGbufSamplerAndDummyHiZ(ctx, arena);
+
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-            MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(2, arena);
+            MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(3, arena);
             MemorySegment ps0 = VkDescriptorPoolSize.asSlice(poolSizes, 0);
             VkDescriptorPoolSize.type(ps0, 7 /* VK_DESCRIPTOR_TYPE_STORAGE_BUFFER */);
             VkDescriptorPoolSize.descriptorCount(ps0, 3);
             MemorySegment ps1 = VkDescriptorPoolSize.asSlice(poolSizes, 1);
             VkDescriptorPoolSize.type(ps1, 6 /* VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER */);
             VkDescriptorPoolSize.descriptorCount(ps1, 1);
+            MemorySegment ps2 = VkDescriptorPoolSize.asSlice(poolSizes, 2);
+            VkDescriptorPoolSize.type(ps2, 1 /* VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER */);
+            VkDescriptorPoolSize.descriptorCount(ps2, 1);
 
             MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
             VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
             VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
             VkDescriptorPoolCreateInfo.flags(poolInfo, 0);
             VkDescriptorPoolCreateInfo.maxSets(poolInfo, 1);
-            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
+            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 3);
             VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
 
             MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
@@ -1232,7 +1373,12 @@ public final class VulkanGraphicsPipeline {
             meshletDescriptorSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
 
             MemorySegment bufInfos = VkDescriptorBufferInfo.allocateArray(4, arena);
-            MemorySegment writes = VkWriteDescriptorSet.allocateArray(4, arena);
+            MemorySegment hizImgInfo = VkDescriptorImageInfo.allocate(arena);
+            VkDescriptorImageInfo.sampler(hizImgInfo, gbufSampler);
+            VkDescriptorImageInfo.imageView(hizImgInfo, gbufDummyHiZ != null ? gbufDummyHiZ.imageView() : MemorySegment.NULL);
+            VkDescriptorImageInfo.imageLayout(hizImgInfo, 5 /* SHADER_READ_ONLY_OPTIMAL */);
+
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(5, arena);
             MemorySegment[] bufs = {meshletDescCarrier.buffer(), meshletVertCarrier.buffer(), meshletPrimCarrier.buffer(), meshletSceneUboCarrier.buffer()};
             long[] sizes = {descBytes, vertBytes, primBytes, sceneUboBytes};
             int[] dTypes = {7, 7, 7, 6};
@@ -1254,7 +1400,20 @@ public final class VulkanGraphicsPipeline {
                 VkWriteDescriptorSet.pBufferInfo(w, bi);
                 VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
             }
-            Vulkan.vkUpdateDescriptorSets(device, 4, writes, 0, MemorySegment.NULL);
+            MemorySegment w4 = VkWriteDescriptorSet.asSlice(writes, 4);
+            VkWriteDescriptorSet.sType(w4, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+            VkWriteDescriptorSet.pNext(w4, MemorySegment.NULL);
+            VkWriteDescriptorSet.dstSet(w4, meshletDescriptorSet);
+            VkWriteDescriptorSet.dstBinding(w4, 4);
+            VkWriteDescriptorSet.dstArrayElement(w4, 0);
+            VkWriteDescriptorSet.descriptorCount(w4, 1);
+            VkWriteDescriptorSet.descriptorType(w4, 1 /* COMBINED_IMAGE_SAMPLER */);
+            VkWriteDescriptorSet.pImageInfo(w4, hizImgInfo);
+            VkWriteDescriptorSet.pBufferInfo(w4, MemorySegment.NULL);
+            VkWriteDescriptorSet.pTexelBufferView(w4, MemorySegment.NULL);
+
+            Vulkan.vkUpdateDescriptorSets(device, 5, writes, 0, MemorySegment.NULL);
+            boundHizViewGen = -1;
             meshletBuffersAllocated = true;
             return true;
         } catch (Throwable t) {
@@ -1322,12 +1481,16 @@ public final class VulkanGraphicsPipeline {
         int triCursor = 0;
         int addedMeshlets = 0;
         int[] localVertRemap = new int[64];
+        float[] triNormalsX = new float[124];
+        float[] triNormalsY = new float[124];
+        float[] triNormalsZ = new float[124];
 
         while (triCursor < triCount && queuedMeshletCount < MESHLET_MAX_MESHLETS) {
             int mVertCount = 0;
             int mPrimCount = 0;
             float minX = Float.POSITIVE_INFINITY, minY = Float.POSITIVE_INFINITY, minZ = Float.POSITIVE_INFINITY;
             float maxX = Float.NEGATIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+            float sumNx = 0f, sumNy = 0f, sumNz = 0f;
 
             int vStart = queuedMeshletVertCount;
             int pStart = queuedMeshletPrimCount;
@@ -1455,6 +1618,12 @@ public final class VulkanGraphicsPipeline {
 
                 int packed = (localOut[0] & 0xFF) | ((localOut[1] & 0xFF) << 8) | ((localOut[2] & 0xFF) << 16);
                 meshletPrimMapped.set(ValueLayout.JAVA_INT, (long) (pStart + mPrimCount) * 4L, packed);
+                triNormalsX[mPrimCount] = tnx;
+                triNormalsY[mPrimCount] = tny;
+                triNormalsZ[mPrimCount] = tnz;
+                sumNx += tnx;
+                sumNy += tny;
+                sumNz += tnz;
                 mPrimCount++;
                 triCursor++;
             }
@@ -1468,15 +1637,37 @@ public final class VulkanGraphicsPipeline {
             float dx = maxX - cx, dy = maxY - cy, dz = maxZ - cz;
             float radius = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) + 0.05f;
 
-            long descOff = (long) queuedMeshletCount * 32L;
+            // Compute tight backface normal cone (coneAxis, coneCutoff = sin(halfAngle) + margin)
+            float coneAx = 0f, coneAy = 1f, coneAz = 0f, coneCutoff = 1.0f;
+            float cLen = (float) Math.sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
+            if (cLen > 1e-4f) {
+                coneAx = sumNx / cLen;
+                coneAy = sumNy / cLen;
+                coneAz = sumNz / cLen;
+                float minDot = 1.0f;
+                for (int p = 0; p < mPrimCount; p++) {
+                    float d = triNormalsX[p] * coneAx + triNormalsY[p] * coneAy + triNormalsZ[p] * coneAz;
+                    if (d < minDot) minDot = d;
+                }
+                if (minDot > 0.12f) {
+                    float sinHalf = (float) Math.sqrt(Math.max(0.0, 1.0 - (double) minDot * minDot));
+                    coneCutoff = Math.min(0.98f, sinHalf + 0.025f);
+                }
+            }
+
+            long descOff = (long) queuedMeshletCount * MESHLET_DESC_STRIDE;
             meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff, cx);
             meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 4L, cy);
             meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 8L, cz);
             meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 12L, radius);
-            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 16L, vStart);
-            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 20L, mVertCount);
-            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 24L, pStart);
-            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 28L, mPrimCount);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 16L, coneAx);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 20L, coneAy);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 24L, coneAz);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 28L, coneCutoff);
+            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 32L, vStart);
+            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 36L, mVertCount);
+            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 40L, pStart);
+            meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 44L, mPrimCount);
 
             queuedMeshletVertCount += mVertCount;
             queuedMeshletPrimCount += mPrimCount;
@@ -1498,6 +1689,7 @@ public final class VulkanGraphicsPipeline {
             return 0;
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            syncMeshletHiZDescriptor(arena);
             updateMeshletSceneUbo();
             MemorySegment push = arena.allocate(164L, 4L);
             for (int i = 0; i < 16; i++) {
@@ -1568,14 +1760,303 @@ public final class VulkanGraphicsPipeline {
                 && !net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance()
                 .getSet1DescriptorSet().equals(MemorySegment.NULL);
 
+        var hiz = VulkanHiZPyramid.getInstance();
+        boolean hizReady = hiz.isPopulated();
+        float hizMaxMip = Math.max(0f, (float) Math.max(0, hiz.getMipCount() - 1));
+        float prevValid = hasPrevMeshletCamera ? 1.0f : 0.0f;
+        float deltaCamX = hasPrevMeshletCamera ? (camX - prevMeshletCamPos[0]) : 0f;
+        float deltaCamY = hasPrevMeshletCamera ? (camY - prevMeshletCamPos[1]) : 0f;
+        float deltaCamZ = hasPrevMeshletCamera ? (camZ - prevMeshletCamPos[2]) : 0f;
+
         var bb = meshletSceneUboMapped.asByteBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN);
         bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(fogD * Math.max(0.05f, cfg.fogMultiplier));
         bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(amb);
         bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat((float) ((System.nanoTime() * 1e-9) % 10000.0));
         bb.putInt(tbX).putInt(tbY).putInt(tbZ).putInt(tbW);
-        bb.putFloat((float) Math.max(1, currentWidth)).putFloat((float) Math.max(1, currentHeight)).putFloat(renderDist).putFloat(mipBias);
-        bb.putFloat(has5Ch ? 1.0f : 0.0f).putFloat(0f).putFloat(0f).putFloat(0f);
+        bb.putFloat((float) Math.max(1, gbufWidth > 0 ? gbufWidth : currentWidth))
+                .putFloat((float) Math.max(1, gbufHeight > 0 ? gbufHeight : currentHeight))
+                .putFloat(renderDist).putFloat(mipBias);
+        bb.putFloat(has5Ch ? 1.0f : 0.0f).putFloat(hizReady ? 1.0f : 0.0f).putFloat(hizMaxMip).putFloat(prevValid);
+        float[] prevVp = hasPrevMeshletCamera ? prevMeshletViewProj16 : queuedMeshletViewProj16;
+        for (int i = 0; i < 16; i++) {
+            bb.putFloat(prevVp[i]);
+        }
+        bb.putFloat(deltaCamX).putFloat(deltaCamY).putFloat(deltaCamZ).putFloat(0f);
+
+        System.arraycopy(queuedMeshletViewProj16, 0, prevMeshletViewProj16, 0, 16);
+        prevMeshletCamPos[0] = camX;
+        prevMeshletCamPos[1] = camY;
+        prevMeshletCamPos[2] = camZ;
+        hasPrevMeshletCamera = true;
+    }
+
+    private void ensureGbufSamplerAndDummyHiZ(VulkanContext ctx, Arena arena) {
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+        if (gbufSampler.equals(MemorySegment.NULL)) {
+            MemorySegment sInfo = VkSamplerCreateInfo.allocate(arena);
+            sInfo.fill((byte) 0);
+            VkSamplerCreateInfo.sType(sInfo, Vulkan.VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO());
+            VkSamplerCreateInfo.magFilter(sInfo, 0 /* NEAREST */);
+            VkSamplerCreateInfo.minFilter(sInfo, 0 /* NEAREST */);
+            VkSamplerCreateInfo.mipmapMode(sInfo, 0 /* NEAREST */);
+            VkSamplerCreateInfo.addressModeU(sInfo, 2 /* CLAMP_TO_EDGE */);
+            VkSamplerCreateInfo.addressModeV(sInfo, 2);
+            VkSamplerCreateInfo.addressModeW(sInfo, 2);
+            VkSamplerCreateInfo.maxAnisotropy(sInfo, 1.0f);
+            VkSamplerCreateInfo.maxLod(sInfo, 12.0f);
+            MemorySegment pSamp = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkCreateSampler(device, sInfo, vkAlloc, pSamp) == Vulkan.VK_SUCCESS()) {
+                gbufSampler = MemorySegment.ofAddress(pSamp.get(ValueLayout.JAVA_LONG, 0));
+            }
+        }
+        if (gbufDummyHiZ == null) {
+            gbufDummyHiZ = ctx.createImageCarrier(1, 1, 100 /* R32_SFLOAT */, 4 /* SAMPLED */ | 2 /* TRANSFER_DST */, 1);
+            if (gbufDummyHiZ != null) {
+                ctx.transitionSwapchainImage(gbufDummyHiZ.image(), 0, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                        0, Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+            }
+        }
+    }
+
+    private boolean ensureHybridGbufferTargets(VulkanContext ctx, int targetW, int targetH) {
+        int w = Math.max(1, targetW);
+        int h = Math.max(1, targetH);
+        if (isHybridGbufferReady() && gbufWidth == w && gbufHeight == h) {
+            return true;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            ensureGbufSamplerAndDummyHiZ(ctx, arena);
+        }
+        releaseHybridGbufferTargets();
+        int colUsage = 16 /* COLOR_ATTACHMENT */ | 4 /* SAMPLED */ | 1 /* TRANSFER_SRC */;
+        int depUsage = 32 /* DEPTH_STENCIL_ATTACHMENT */ | 4 /* SAMPLED */;
+        try {
+            gbufAlbedoAo = ctx.createImageCarrier(w, h, 97 /* RGBA16F */, colUsage, 1);
+            gbufNormalRough = ctx.createImageCarrier(w, h, 97 /* RGBA16F */, colUsage, 1);
+            gbufMotionMetal = ctx.createImageCarrier(w, h, 97 /* RGBA16F */, colUsage, 1);
+            gbufWorldPosValid = ctx.createImageCarrier(w, h, 109 /* RGBA32F */, colUsage, 1);
+            gbufDepth = ctx.createImageCarrier(w, h, 126 /* D32_SFLOAT */, depUsage, 1);
+            gbufWidth = w;
+            gbufHeight = h;
+            gbufGeneration++;
+            return isHybridGbufferReady();
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanGraphicsPipeline] Hybrid G-Buffer allocation skipped: {}", t.getMessage());
+            releaseHybridGbufferTargets();
+            return false;
+        }
+    }
+
+    private void syncMeshletHiZDescriptor(Arena arena) {
+        if (meshletDescriptorSet.equals(MemorySegment.NULL) || gbufSampler.equals(MemorySegment.NULL)) return;
+        var hiz = VulkanHiZPyramid.getInstance();
+        int targetGen = hiz.isPopulated() ? hiz.getViewGeneration() : -2;
+        if (targetGen == boundHizViewGen) return;
+        MemorySegment view = hiz.isPopulated()
+                ? hiz.getHiZImageView()
+                : (gbufDummyHiZ != null ? gbufDummyHiZ.imageView() : MemorySegment.NULL);
+        MemorySegment samp = (hiz.isPopulated() && !hiz.getSampler().equals(MemorySegment.NULL))
+                ? hiz.getSampler()
+                : gbufSampler;
+        if (view.equals(MemorySegment.NULL)) return;
+
+        MemorySegment imgInfo = VkDescriptorImageInfo.allocate(arena);
+        VkDescriptorImageInfo.sampler(imgInfo, samp);
+        VkDescriptorImageInfo.imageView(imgInfo, view);
+        VkDescriptorImageInfo.imageLayout(imgInfo, 5 /* SHADER_READ_ONLY_OPTIMAL */);
+
+        MemorySegment w = VkWriteDescriptorSet.allocate(arena);
+        VkWriteDescriptorSet.sType(w, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+        VkWriteDescriptorSet.pNext(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.dstSet(w, meshletDescriptorSet);
+        VkWriteDescriptorSet.dstBinding(w, 4);
+        VkWriteDescriptorSet.dstArrayElement(w, 0);
+        VkWriteDescriptorSet.descriptorCount(w, 1);
+        VkWriteDescriptorSet.descriptorType(w, 1 /* COMBINED_IMAGE_SAMPLER */);
+        VkWriteDescriptorSet.pImageInfo(w, imgInfo);
+        VkWriteDescriptorSet.pBufferInfo(w, MemorySegment.NULL);
+        VkWriteDescriptorSet.pTexelBufferView(w, MemorySegment.NULL);
+        Vulkan.vkUpdateDescriptorSets(device, 1, w, 0, MemorySegment.NULL);
+        boundHizViewGen = targetGen;
+    }
+
+    /**
+     * Executes the Faz 2 Hybrid Meshlet Primary Visibility G-Buffer Pass on RTX raster hardware
+     * BEFORE HWRT RayGen: renders queued opaque terrain meshlets into 4 MRT targets + D32F Depth,
+     * transitions them to {@code SHADER_READ_ONLY_OPTIMAL} for HWRT primary-ray skipping, and
+     * builds next frame's conservative Hi-Z depth pyramid via {@link VulkanHiZPyramid}.
+     */
+    public synchronized boolean recordHybridMeshletGbufferPass(MemorySegment cmd, int swapWidth, int swapHeight) {
+        gbufPopulatedThisFrame = false;
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!isHybridMeshletGbufferPipelineReady() || cmd == null || cmd.equals(MemorySegment.NULL)) {
+            clearQueuedMeshlets();
+            return false;
+        }
+        var ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+        int rtW = Math.max(1, ss.getRtRenderWidth() > 0 ? ss.getRtRenderWidth() : swapWidth);
+        int rtH = Math.max(1, ss.getRtRenderHeight() > 0 ? ss.getRtRenderHeight() : swapHeight);
+        if (!ensureHybridGbufferTargets(ctx, rtW, rtH)) {
+            clearQueuedMeshlets();
+            return false;
+        }
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            long cmdAddr = cmd.address();
+            var sched = VulkanBatchCallScheduler.getInstance();
+
+            // 1. Transition 4 MRT color targets -> COLOR_ATTACHMENT_OPTIMAL and Depth -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            MemorySegment preBars = sched.borrowImageBarrierArray(5);
+            VulkanBatchCallScheduler.writeImageBarrier(preBars, 0, gbufAlbedoAo.image().address(),
+                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(preBars, 1, gbufNormalRough.image().address(),
+                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(preBars, 2, gbufMotionMetal.image().address(),
+                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(preBars, 3, gbufWorldPosValid.image().address(),
+                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(preBars, 4, gbufDepth.image().address(),
+                    0, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */, 0,
+                    Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(), 2 /* DEPTH_BIT */, 0, 1, 0, 1);
+            VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                    Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                    Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                    0, 0, 0L, 0, 0L, 5, preBars.address());
+
+            // 2. Begin 4-MRT Vulkan 1.3 Dynamic Rendering (clear WorldPos.w = 0.0 so sky/uncovered falls through to RT!)
+            MemorySegment colorAtts = VkRenderingAttachmentInfo.allocateArray(4, arena);
+            MemorySegment[] views = {gbufAlbedoAo.imageView(), gbufNormalRough.imageView(),
+                    gbufMotionMetal.imageView(), gbufWorldPosValid.imageView()};
+            for (int i = 0; i < 4; i++) {
+                MemorySegment att = VkRenderingAttachmentInfo.asSlice(colorAtts, i);
+                att.fill((byte) 0);
+                VkRenderingAttachmentInfo.sType(att, 1000044001);
+                VkRenderingAttachmentInfo.imageView(att, views[i]);
+                VkRenderingAttachmentInfo.imageLayout(att, 2 /* COLOR_ATTACHMENT_OPTIMAL */);
+                VkRenderingAttachmentInfo.loadOp(att, 1 /* CLEAR */);
+                VkRenderingAttachmentInfo.storeOp(att, 0 /* STORE */);
+            }
+            MemorySegment depthAtt = VkRenderingAttachmentInfo.allocate(arena);
+            depthAtt.fill((byte) 0);
+            VkRenderingAttachmentInfo.sType(depthAtt, 1000044001);
+            VkRenderingAttachmentInfo.imageView(depthAtt, gbufDepth.imageView());
+            VkRenderingAttachmentInfo.imageLayout(depthAtt, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */);
+            VkRenderingAttachmentInfo.loadOp(depthAtt, 1 /* CLEAR */);
+            VkRenderingAttachmentInfo.storeOp(depthAtt, 0 /* STORE */);
+            VkClearDepthStencilValue.depth(VkClearValue.depthStencil(VkRenderingAttachmentInfo.clearValue(depthAtt)), 1.0f);
+
+            MemorySegment rInfo = VkRenderingInfo.allocate(arena);
+            rInfo.fill((byte) 0);
+            VkRenderingInfo.sType(rInfo, 1000044000);
+            MemorySegment area = VkRenderingInfo.renderArea(rInfo);
+            VkOffset2D.x(VkRect2D.offset(area), 0);
+            VkOffset2D.y(VkRect2D.offset(area), 0);
+            VkExtent2D.width(VkRect2D.extent(area), rtW);
+            VkExtent2D.height(VkRect2D.extent(area), rtH);
+            VkRenderingInfo.layerCount(rInfo, 1);
+            VkRenderingInfo.colorAttachmentCount(rInfo, 4);
+            VkRenderingInfo.pColorAttachments(rInfo, colorAtts);
+            VkRenderingInfo.pDepthAttachment(rInfo, depthAtt);
+
+            Vulkan.vkCmdBeginRendering(cmd, rInfo);
+
+            boolean drewMeshlets = false;
+            if (queuedMeshletCount > 0 && ensureMeshletStorageBuffers() && !meshletDescriptorSet.equals(MemorySegment.NULL)) {
+                MemorySegment vp = VkViewport.allocate(arena);
+                VkViewport.x(vp, 0f);
+                VkViewport.y(vp, 0f);
+                VkViewport.width(vp, (float) rtW);
+                VkViewport.height(vp, (float) rtH);
+                VkViewport.minDepth(vp, 0f);
+                VkViewport.maxDepth(vp, 1f);
+                Vulkan.vkCmdSetViewport(cmd, 0, 1, vp);
+
+                MemorySegment sc = VkRect2D.allocate(arena);
+                VkOffset2D.x(VkRect2D.offset(sc), 0);
+                VkOffset2D.y(VkRect2D.offset(sc), 0);
+                VkExtent2D.width(VkRect2D.extent(sc), rtW);
+                VkExtent2D.height(VkRect2D.extent(sc), rtH);
+                Vulkan.vkCmdSetScissor(cmd, 0, 1, sc);
+
+                syncMeshletHiZDescriptor(arena);
+                updateMeshletSceneUbo();
+
+                MemorySegment push = arena.allocate(164L, 4L);
+                for (int i = 0; i < 16; i++) {
+                    push.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, queuedMeshletViewProj16[i]);
+                }
+                extractFrustumPlanes(queuedMeshletViewProj16, push, 64L);
+                push.set(ValueLayout.JAVA_INT, 160L, queuedMeshletCount);
+
+                VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, meshletGbufferPipeline.address());
+                var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                var pbrMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+                MemorySegment texSet = (queuedMeshletTextureId > 0 && texMgr.hasTexture(queuedMeshletTextureId))
+                        ? texMgr.getDescriptorSet(queuedMeshletTextureId)
+                        : texMgr.getDefaultDescriptorSet();
+                MemorySegment pbrSet = pbrMgr.getSet1DescriptorSet();
+                boolean bindTex = texSet != null && !texSet.equals(MemorySegment.NULL);
+                boolean bindPbr = bindTex && pbrSet != null && !pbrSet.equals(MemorySegment.NULL);
+                MemorySegment pSets = bindPbr
+                        ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address(), pbrSet.address())
+                        : (bindTex
+                        ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address())
+                        : arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address()));
+                VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0,
+                        bindPbr ? 3 : (bindTex ? 2 : 1), pSets.address(), 0, 0L);
+                VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, push.address());
+                dispatchMeshTasks(cmd, (queuedMeshletCount + 31) >>> 5, 1, 1);
+                drewMeshlets = true;
+            }
+
+            Vulkan.vkCmdEndRendering(cmd);
+            clearQueuedMeshlets();
+
+            // 3. Transition G-Buffer MRT targets + Depth -> SHADER_READ_ONLY_OPTIMAL for HWRT RayGen & Hi-Z Compute!
+            MemorySegment postBars = sched.borrowImageBarrierArray(5);
+            VulkanBatchCallScheduler.writeImageBarrier(postBars, 0, gbufAlbedoAo.image().address(),
+                    2, 5, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(postBars, 1, gbufNormalRough.image().address(),
+                    2, 5, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(postBars, 2, gbufMotionMetal.image().address(),
+                    2, 5, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(postBars, 3, gbufWorldPosValid.image().address(),
+                    2, 5, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+            VulkanBatchCallScheduler.writeImageBarrier(postBars, 4, gbufDepth.image().address(),
+                    3, 5, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 2, 0, 1, 0, 1);
+            VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                    Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
+                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
+                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                    0, 0, 0L, 0, 0L, 5, postBars.address());
+
+            // 4. Downsample primary raster depth into conservative Hi-Z mip pyramid for next frame's Task Shader occlusion culling!
+            if (drewMeshlets) {
+                VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH);
+                gbufPopulatedThisFrame = true;
+            }
+            return drewMeshlets;
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanGraphicsPipeline] Hybrid Meshlet G-Buffer pass warning: {}", t.getMessage());
+            clearQueuedMeshlets();
+            return false;
+        }
+    }
+
+    private void releaseHybridGbufferTargets() {
+        if (gbufAlbedoAo != null) { gbufAlbedoAo.close(); gbufAlbedoAo = null; }
+        if (gbufNormalRough != null) { gbufNormalRough.close(); gbufNormalRough = null; }
+        if (gbufMotionMetal != null) { gbufMotionMetal.close(); gbufMotionMetal = null; }
+        if (gbufWorldPosValid != null) { gbufWorldPosValid.close(); gbufWorldPosValid = null; }
+        if (gbufDepth != null) { gbufDepth.close(); gbufDepth = null; }
+        gbufWidth = 0;
+        gbufHeight = 0;
+        gbufPopulatedThisFrame = false;
     }
 
     /**
@@ -1614,6 +2095,10 @@ public final class VulkanGraphicsPipeline {
     }
 
     private void destroyMeshletPipelineAndModules(MemorySegment vkAlloc) {
+        if (!meshletGbufferPipeline.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipeline(device, meshletGbufferPipeline, vkAlloc);
+            meshletGbufferPipeline = MemorySegment.NULL;
+        }
         if (!meshletPipeline.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyPipeline(device, meshletPipeline, vkAlloc);
             meshletPipeline = MemorySegment.NULL;
@@ -1630,10 +2115,25 @@ public final class VulkanGraphicsPipeline {
             Vulkan.vkDestroyShaderModule(device, meshletFragModule, vkAlloc);
             meshletFragModule = MemorySegment.NULL;
         }
+        if (!meshletGbufFragModule.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyShaderModule(device, meshletGbufFragModule, vkAlloc);
+            meshletGbufFragModule = MemorySegment.NULL;
+        }
     }
 
     private void destroyMeshletAll(MemorySegment vkAlloc) {
         clearQueuedMeshlets();
+        releaseHybridGbufferTargets();
+        if (gbufDummyHiZ != null) {
+            gbufDummyHiZ.close();
+            gbufDummyHiZ = null;
+        }
+        if (!gbufSampler.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySampler(device, gbufSampler, vkAlloc);
+            gbufSampler = MemorySegment.NULL;
+        }
+        boundHizViewGen = -1;
+        hasPrevMeshletCamera = false;
         destroyMeshletPipelineAndModules(vkAlloc);
         if (!meshletDescriptorPool.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyDescriptorPool(device, meshletDescriptorPool, vkAlloc);

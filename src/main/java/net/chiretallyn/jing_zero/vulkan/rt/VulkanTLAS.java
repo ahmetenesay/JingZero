@@ -109,8 +109,11 @@ public final class VulkanTLAS {
         }
 
         void rebuildCachedEntry() {
+            // Bit 0 (0x01) = Static Solid Opaque Terrain (accelerated by Faz 2 Hybrid Meshlet Primary G-Buffer)
+            // Bit 1 (0x02) = Cutout Foliage / Translucent Water & Glass (always primary RT + OMM)
+            int tlasMask = (instanceFlags == INSTANCE_FLAG_SOLID_OPAQUE) ? 0x01 : 0x02;
             this.cachedEntry = new TlasInstanceEntry(
-                    blas, transform3x4, 0, 0xFF, sbtRecordOffset, textureId, instanceFlags, pbrFlags, -1);
+                    blas, transform3x4, 0, tlasMask, sbtRecordOffset, textureId, instanceFlags, pbrFlags, -1);
         }
     }
 

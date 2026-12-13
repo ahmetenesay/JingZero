@@ -27,6 +27,7 @@ public final class VulkanSwapchain {
     private final MemorySegment surface;
     private final int graphicsQueueFamily;
     private final int presentQueueFamily;
+    private volatile boolean lowLatency2Enabled = false;
 
     private MemorySegment swapchain = MemorySegment.NULL;
     private int imageFormat;
@@ -58,6 +59,10 @@ public final class VulkanSwapchain {
     /**
      * Creates or recreates the swapchain and its image views for the given window dimensions.
      */
+    public void setLowLatency2Enabled(boolean enabled) {
+        this.lowLatency2Enabled = enabled;
+    }
+
     public synchronized void recreate(int newWidth, int newHeight) {
         if (newWidth <= 0 || newHeight <= 0) {
             LOGGER.debug("[VulkanSwapchain] Minimized or 0-size window ({}x{}), skipping swapchain recreate.", newWidth, newHeight);
@@ -101,7 +106,15 @@ public final class VulkanSwapchain {
             // 6. Fill Swapchain Create Info
             MemorySegment createInfo = VkSwapchainCreateInfoKHR.allocate(arena);
             VkSwapchainCreateInfoKHR.sType(createInfo, Vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR());
-            VkSwapchainCreateInfoKHR.pNext(createInfo, MemorySegment.NULL);
+            if (lowLatency2Enabled) {
+                MemorySegment latencyInfo = VkSwapchainLatencyCreateInfoNV.allocate(arena);
+                VkSwapchainLatencyCreateInfoNV.sType(latencyInfo, Vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV());
+                VkSwapchainLatencyCreateInfoNV.pNext(latencyInfo, MemorySegment.NULL);
+                VkSwapchainLatencyCreateInfoNV.latencyModeEnable(latencyInfo, Vulkan.VK_TRUE());
+                VkSwapchainCreateInfoKHR.pNext(createInfo, latencyInfo);
+            } else {
+                VkSwapchainCreateInfoKHR.pNext(createInfo, MemorySegment.NULL);
+            }
             VkSwapchainCreateInfoKHR.flags(createInfo, 0);
             VkSwapchainCreateInfoKHR.surface(createInfo, surface);
             VkSwapchainCreateInfoKHR.minImageCount(createInfo, imageCount);

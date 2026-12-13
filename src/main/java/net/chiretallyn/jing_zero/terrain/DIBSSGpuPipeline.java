@@ -93,7 +93,10 @@ public final class DIBSSGpuPipeline {
         VkMemoryBarrier.sType(this.persistentBarrier, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
         VkMemoryBarrier.pNext(this.persistentBarrier, MemorySegment.NULL);
         VkMemoryBarrier.srcAccessMask(this.persistentBarrier, Vulkan.VK_ACCESS_SHADER_WRITE_BIT());
-        VkMemoryBarrier.dstAccessMask(this.persistentBarrier, Vulkan.VK_ACCESS_HOST_READ_BIT());
+        VkMemoryBarrier.dstAccessMask(this.persistentBarrier,
+                Vulkan.VK_ACCESS_HOST_READ_BIT()
+                        | Vulkan.VK_ACCESS_INDIRECT_COMMAND_READ_BIT()
+                        | Vulkan.VK_ACCESS_SHADER_READ_BIT());
         this.persistentSetPtr = persistentScratchArena.allocate(ValueLayout.JAVA_LONG);
     }
 
@@ -507,8 +510,8 @@ public final class DIBSSGpuPipeline {
         }
         if (!ensureInitialized()) return;
         int n = Math.min(nodeCount, aabbBounds6.length / 6);
-        int slot = activeSlot;
-        activeSlot = (activeSlot + 1) % FRAME_SLOTS;
+        int slot = Math.floorMod(VulkanContext.getInstance().getCurrentFrame(), FRAME_SLOTS);
+        activeSlot = slot;
 
         populateSlotBuffers(slot, aabbBounds6, materialFlags, n, rNear, rHorizon, frustumPlanes24, camX, camY, camZ);
         long cmdAddr = cmd.address();
@@ -518,7 +521,9 @@ public final class DIBSSGpuPipeline {
         VulkanFastCmd.cmdDispatch(cmdAddr, n, 1, 1);
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                0x00004000 /* VK_PIPELINE_STAGE_HOST_BIT */,
+                0x00004000 /* VK_PIPELINE_STAGE_HOST_BIT */
+                        | 0x00000002 /* VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT */
+                        | 0x00000008 /* VK_PIPELINE_STAGE_VERTEX_SHADER_BIT */,
                 0, 1, persistentBarrier.address(), 0, 0L, 0, 0L);
         slotSubmittedCount[slot] = n;
         slotSubmittedFrameId[slot] = VulkanContext.getInstance().getSubmittedFrameCounter();

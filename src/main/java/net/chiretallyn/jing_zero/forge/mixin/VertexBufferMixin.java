@@ -319,6 +319,30 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             boolean isChunkMesh = (shader != null && shader.CHUNK_OFFSET != null);
             boolean skipChunkInRt = rtReady && isChunkMesh && this.jingZero$chunkBlas != null && this.jingZero$chunkBlas.isBuilt();
 
+            // Faz 2 Hybrid Meshlet Primary G-Buffer: when HWRT is active AND VK_EXT_mesh_shader G-Buffer is ready,
+            // feed opaque solid terrain chunks to RTX hardware raster units for primary visibility + Hi-Z occlusion!
+            if (skipChunkInRt
+                    && shader == net.minecraft.client.renderer.GameRenderer.getRendertypeSolidShader()
+                    && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridMeshletGbufferPipelineReady()) {
+                float offX = 0f, offY = 0f, offZ = 0f;
+                java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
+                if (coBuf != null && coBuf.capacity() >= 3) {
+                    offX = coBuf.get(0);
+                    offY = coBuf.get(1);
+                    offZ = coBuf.get(2);
+                }
+                Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
+                VulkanDrawBridge.getInstance().submitHybridGbufferMeshlets(
+                        this.jingZero$bakedVertices,
+                        this.jingZero$bakedVertexCount,
+                        this.jingZero$bakedIndices,
+                        this.jingZero$bakedIndexCount,
+                        camViewProj,
+                        textureId,
+                        offX, offY, offZ
+                );
+            }
+
             boolean skipVanillaSkyInRt = rtReady
                     && net.minecraft.client.Minecraft.getInstance().level != null
                     && shader == net.minecraft.client.renderer.GameRenderer.getPositionShader();

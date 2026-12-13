@@ -500,11 +500,11 @@ public class JZVideoSettingsScreen extends Screen {
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Anizotropik Parlama Modu",
-                                    List.of("Kapalı (En Hızlı)", "Zamansal (1-Işın / Önerilen)", "Tam (4-Kol)"),
-                                    cfg.anisoGlareMode,
+                                    "Optik Starburst Parlama (FH5)",
+                                    List.of("Kapalı (Sadece Bloom)", "4-Kol Starburst (FH5)", "6-Kol Starburst (FH5 Önerilen)", "8-Kol Sinematik Starburst"),
+                                    Math.max(0, Math.min(3, cfg.anisoGlareMode)),
                                     idx -> { cfg.anisoGlareMode = idx; cfg.applyToEngine(); },
-                                    "Parlak metallerde 4 kollu anizotropik ışık parlaması ışın bütçesini canlı ayarlar.",
+                                    "HDR güneş, metal yansıma ve fener parlamalarında ekran-uzayı yönlü optik kırınım kollarını (4/6/8 kol) canlı ayarlar.",
                                     hoverSetter
                             ),
                             y -> new CyberSliderWidget(
@@ -1398,77 +1398,42 @@ public class JZVideoSettingsScreen extends Screen {
             boolean oidnReady = OidnLoader.isLoaded();
 
             addTreeGroup("cat3_hybrid_routing", "Hibrit GPU / CPU Aygıt Yönlendirme", true,
-                    "Vulkan HWRT, Intel Embree 4, Open VKL, oneMKL, OIDN ve SPIR-V/JIT derleme seçicileri.",
+                    "Vulkan HWRT, Intel Embree 4, OpenVKL 3D Hacim, oneMKL+TBB Zamanlayıcı, OIDN Fotoğraf Modu ve SPIR-V/JIT seçicileri.",
                     contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Işın İzleme Aygıtı",
-                                    List.of("GPU (Vulkan HWRT)", "Hibrit (GPU + Embree 4)", "CPU Fallback (Embree 4)"),
+                                    List.of("GPU (Vulkan HWRT)", "Hibrit (GPU + Embree 4)", "CPU Fallback (Embree 4 + Raster)"),
                                     cfg.rayTracingDevice,
                                     idx -> { cfg.rayTracingDevice = idx; cfg.applyToEngine(); },
-                                    "Vulkan HWRT (" + (hwrtReady ? "Aktif" : "Yok") + ") / Embree 4 (" + (embreeReady ? "Hazır" : "Yok") + ") yönlendirme seçicisi.",
+                                    "Vulkan HWRT (" + (hwrtReady ? "Aktif" : "Yok") + ") / Intel Embree 4 (" + (embreeReady ? "Aktif" : "Yok") + ") gerçek yönlendirme seçicisi.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Hacimsel Öğeler (Volumetrik)",
-                                    List.of("GPU (Vulkan Shader)", "Hibrit (GPU + Open VKL)", "CPU (Open VKL + TBB)"),
+                                    List.of("GPU (Vulkan Shader)", "Hibrit (GPU + OpenVKL 3D)", "CPU (OpenVKL 3D + TBB)"),
                                     cfg.volumetricDevice,
                                     idx -> { cfg.volumetricDevice = idx; cfg.applyToEngine(); },
-                                    "Sis ve bulut yoğunluğu için Vulkan GPU / Open VKL (" + (vklReady ? "Hazır" : "Yok") + ") seçicisi.",
+                                    "Atmosfer, vadi sisi ve bulut 3B hacmi için Vulkan GPU / Intel OpenVKL 2.0 (" + (vklReady ? "Aktif" : "Prosedürel 3D") + ") seçicisi.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
-                                    "Matematik & Hesaplama",
-                                    List.of("Otomatik Hibrit (MKL+Vulkan)", "CPU (oneMKL + TBB)", "GPU (Vulkan Compute)"),
+                                    "Matematik & Hesaplama Zamanlayıcı",
+                                    List.of("Otomatik Hibrit (GPU %85 Eşik)", "CPU Ağırlıklı (oneMKL + TBB)", "GPU Ağırlıklı (Vulkan Compute)"),
                                     cfg.computeMathDevice,
                                     idx -> { cfg.computeMathDevice = idx; cfg.applyToEngine(); },
-                                    "Matris ve fizik hesaplamaları için oneMKL / Vulkan Compute iş dağılımı.",
+                                    "Vulkan donanım zaman damgalarıyla DH LOD, OpenVKL ve arka plan işlerini dinamik olarak CPU/GPU arasında dengeler.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Gürültü Giderme (Denoiser)",
-                                    List.of("GPU (SVGF 2.0 Compute)", "Kalite Modu (Intel OIDN)"),
+                                    List.of("GPU (SVGF 2.0 Dual-History)", "Fotoğraf / Duraklatma (Intel OIDN)"),
                                     cfg.denoiserDevice,
                                     idx -> { cfg.denoiserDevice = idx; cfg.applyToEngine(); },
-                                    "Gerçek zamanlı SVGF 2.0 ile Intel OIDN (" + (oidnReady ? "Hazır" : "Yok") + ") geçiş seçicisi.",
-                                    hoverSetter
-                            ),
-                            y -> new CyberDropdownWidget(
-                                    childLeft, y, childWidth, 20,
-                                    "DH LOD Oluşturma Aygıtı",
-                                    List.of("Embree", "Shader"),
-                                    cfg.dhLodDevice,
-                                    idx -> {
-                                        cfg.dhLodDevice = idx;
-                                        cfg.applyToEngine();
-                                    },
-                                    "Seed tabanlı Distant Horizons SVO/LOD ufuk geometrisini Embree veya Saf GPU Compute Shader üzerinden üretir.",
-                                    hoverSetter
-                            ),
-                            y -> new CyberSwitchWidget(
-                                    childLeft, y, childWidth, 20,
-                                    Component.literal("Distant Horizons SVO LOD"),
-                                    cfg.dhLodEnabled,
-                                    val -> {
-                                        cfg.dhLodEnabled = val;
-                                        cfg.applyToEngine();
-                                    },
-                                    "Aktif chunk menzili ötesinde seed tabanlı uzak ufuk SVO/LOD arazi katmanını etkinleştirir.",
-                                    hoverSetter
-                            ),
-                            y -> new CyberSliderWidget(
-                                    childLeft, y, childWidth, 20,
-                                    "DH Ufuk LOD Menzili",
-                                    Math.max(0.0, Math.min(1.0, (cfg.dhLodRadiusChunks - 8.0) / 88.0)),
-                                    v -> (8 + (int) Math.round(v * 88.0)) + " Chunk",
-                                    v -> {
-                                        cfg.dhLodRadiusChunks = 8 + (int) Math.round(v * 88.0);
-                                        cfg.applyToEngine();
-                                    },
-                                    "Seed tabanlı uzak LOD halkasının aktif chunkların ötesindeki yarıçapını (8..96 chunk) ayarlar.",
+                                    "Canlı 60+ FPS oyunda GPU SVGF 2.0 çalışır; Fotoğraf Modu yüksek kaliteli ekran görüntülerinde Intel OIDN (" + (oidnReady ? "Aktif" : "Yok") + ") kullanır.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
@@ -1478,6 +1443,106 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.shaderCompileType,
                                     idx -> { cfg.shaderCompileType = idx; cfg.applyToEngine(); },
                                     "Önceden derlenmiş Vulkan 1.4 SPIR-V modülleri ile dinamik shaderc JIT derleme tercihini belirler.",
+                                    hoverSetter
+                            )
+                    ));
+
+            addTreeGroup("cat3_dh_horizon", "Distant Horizons 64x64 Çoklu-LOD Ufuk Sistemi", true,
+                    "64x64 blok makro-chunk birimi, 8192 blok azami ufuk, 1..16 lineer LOD, gerçek chunk dışlama maskesi ve doku/geometri kipleri.",
+                    contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("Distant Horizons 64x64 LOD"),
+                                    cfg.dhLodEnabled,
+                                    val -> {
+                                        cfg.dhLodEnabled = val;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Yüklü gerçek chunk'ların kesinlikle dışında kalan uzak ufukta 64x64 makro-chunk LOD arazisini etkinleştirir.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH LOD Oluşturma Aygıtı",
+                                    List.of("CPU (Embree / TBB Asenkron)", "GPU (Async Compute Shader)"),
+                                    cfg.dhLodDevice,
+                                    idx -> {
+                                        cfg.dhLodDevice = idx;
+                                        cfg.applyToEngine();
+                                    },
+                                    "64x64 DH ufuk hücresi üretimini CPU arka plan iş parçacığında veya Queue 2 GPU Async Compute üzerinde çalıştırır.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH LOD Seviyesi (Lineer)",
+                                    (cfg.dhLodLevels - 1.0) / 15.0,
+                                    v -> {
+                                        int lvl = 1 + (int) Math.round(v * 15.0);
+                                        return "Seviye " + lvl + " / 16";
+                                    },
+                                    v -> {
+                                        cfg.dhLodLevels = 1 + (int) Math.round(v * 15.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Uzak ufukta kullanılacak lineer LOD detay basamak sayısını belirler (1..16).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH LOD Geçiş Eşiği (64x64 Birim)",
+                                    (cfg.dhLodTransitionThreshold - 1.0) / 15.0,
+                                    v -> {
+                                        int th = 1 + (int) Math.round(v * 15.0);
+                                        return th + " Makro-Chunk (" + (th * 64) + " Blok)";
+                                    },
+                                    v -> {
+                                        cfg.dhLodTransitionThreshold = 1 + (int) Math.round(v * 15.0);
+                                        cfg.applyToEngine();
+                                    },
+                                    "Her bir LOD halkasının kaç adet 64x64 blokluk makro-chunk sonunda bir üst sadeleştirme seviyesine geçeceğini ayarlar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH Ufuk Mesafesi (Blok)",
+                                    Math.max(0.0, Math.min(1.0, (cfg.dhLodDistanceBlocks - 256.0) / (8192.0 - 256.0))),
+                                    v -> {
+                                        int steps = (int) Math.round(v * ((8192 - 256) / 64.0));
+                                        int blocks = 256 + steps * 64;
+                                        return blocks + " Blok (" + (blocks / 64) + "x 64x64)";
+                                    },
+                                    v -> {
+                                        int steps = (int) Math.round(v * ((8192 - 256) / 64.0));
+                                        cfg.dhLodDistanceBlocks = 256 + steps * 64;
+                                        cfg.dhLodRadiusChunks = cfg.dhLodDistanceBlocks / 16;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Distant Horizons uzak ufuk çizim yarıçapı (256 .. 8192 blok, 64 blokluk makro-chunk adımlarıyla).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH Doku Kipi",
+                                    List.of("Gerçek KTX2 Mipleri", "Palet Rengi + Mikro Noise"),
+                                    cfg.dhLodTextureMode,
+                                    idx -> {
+                                        cfg.dhLodTextureMode = idx;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Uzak LOD yüzeylerinde gerçek 1K/4K KTX2 PBR mip haritaları veya blok paletine tohumlanmış yüksek FPS prosedürel noise arasında seçim yapar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DH Geometri Kipi",
+                                    List.of("Voxel (Küp Blok)", "Gerçek Arazi Geometrisi (AAA Smooth)"),
+                                    cfg.dhLodGeometryMode,
+                                    idx -> {
+                                        cfg.dhLodGeometryMode = idx;
+                                        cfg.applyToEngine();
+                                    },
+                                    "Uzak ufuk yüzeylerinin basamaklı Voxel veya yumuşak eğimli AAA yükseklik ağı olarak oluşturulmasını seçer.",
                                     hoverSetter
                             )
                     ));
@@ -1542,19 +1607,19 @@ public class JZVideoSettingsScreen extends Screen {
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Yeniden İşleme Tipi",
-                                    List.of("DLSS (Beklemede)", "XeSS (Deneysel)", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
+                                    List.of("NVIDIA DLSS (Streamline)", "Intel XeSS-SR / XeAA", "NIS", "FSR", "Yerel Algoritma", "Kapalı"),
                                     cfg.upscalingType,
                                     idx -> { cfg.upscalingType = idx; cfg.applyToEngine(); },
-                                    "Süper çözünürlük ölçekleme algoritmasını seçer.",
+                                    "Donanım destekli NVIDIA Streamline DLSS, Intel XeSS-SR/XeAA (Reactive Mask ile) veya NIS/FSR/Yerel ölçekleme seçer.",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
                                     childLeft, y, childWidth, 20,
                                     "Yeniden İşleme Modu",
-                                    List.of("Kalite", "Dengeli", "Otomatik", "Performans", "Ultra Performans", "Ultra Kalite", "XeAA (Native)"),
+                                    List.of("Kalite", "Dengeli", "Otomatik", "Performans", "Ultra Performans", "Ultra Kalite", "XeAA / DLAA (Native)"),
                                     cfg.upscalingMode,
                                     idx -> { cfg.upscalingMode = idx; cfg.applyToEngine(); },
-                                    "Ölçekleme kalitesi ile FPS arasındaki hedef dengeyi ayarlar.",
+                                    "Ölçekleme kalitesi ile FPS arasındaki hedef dengeyi ayarlar (XeAA/DLAA doğal 1.0x çözünürlükte çalışır).",
                                     hoverSetter
                             ),
                             y -> new CyberDropdownWidget(
@@ -1572,6 +1637,97 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.highResTextureEnhance,
                                     val -> { cfg.highResTextureEnhance = val; cfg.applyToEngine(); },
                                     "Yüksek çözünürlüklü dokularda kenar korumalı keskinleştirmeyi açar.",
+                                    hoverSetter
+                            )
+                    ));
+
+            boolean vkll2Ready = VulkanContext.getInstance().isLowLatency2Supported();
+            String xellStatus = net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().getXellStatusLabel();
+            var slBridge = net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance();
+            addTreeGroup("cat4_low_latency_streamline", "Düşük Gecikme (XeLL / Reflex / VKLL2) & Streamline / XeSS", true,
+                    "Intel XeLL, NVIDIA Reflex / VK_NV_low_latency2, DLSS-RR, DLSS-G, DeepDVC ve XeSS Vulkan ince ayarları.",
+                    contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY, hoverSetter, List.of(
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Düşük Gecikme Modu (Low Latency)",
+                                    List.of("Kapalı", "Açık (Reflex / VKLL2 / XeLL)", "Açık + Boost (En Düşük Gecikme)"),
+                                    cfg.lowLatencyMode,
+                                    idx -> { cfg.lowLatencyMode = idx; cfg.applyToEngine(); },
+                                    "Giriş-ekran gecikmesini azaltır. VK_NV_low_latency2: " + (vkll2Ready ? "Aktif" : "Yok") + " | XeLL: " + xellStatus,
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "Düşük Gecikme Sağlayıcı (Reflex / XeLL)",
+                                    List.of("Otomatik (VKLL2 / Reflex / XeLL)", "NVIDIA Reflex / VK_NV_low_latency2", "Intel XeLL (Vulkan)"),
+                                    cfg.lowLatencyProvider,
+                                    idx -> { cfg.lowLatencyProvider = idx; cfg.applyToEngine(); },
+                                    "NVIDIA kartlarda donanımsal VK_NV_low_latency2 + Reflex/PCL, Intel GPU veya XeLL seçiminde " + xellStatus + " kullanılır.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("DLSS Ray Reconstruction (DLSS-RR)"),
+                                    cfg.dlssRayReconstruction,
+                                    val -> { cfg.dlssRayReconstruction = val; cfg.applyToEngine(); },
+                                    "NVIDIA Streamline sl.dlss_d (SL_FEATURE_DLSS_RR) yapay zeka ışın izleme gürültü gidericisini etkinleştirir (Destek: "
+                                            + (slBridge.isDlssRrSupported() ? "Aktif" : "Otomatik Fallback") + ").",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DLSS Frame Generation (DLSS-G)",
+                                    List.of("Kapalı", "Açık (2x — RTX 40/50)"),
+                                    cfg.dlssFrameGenMode,
+                                    idx -> { cfg.dlssFrameGenMode = idx; cfg.applyToEngine(); },
+                                    "NVIDIA Streamline sl.dlss_g (SL_FEATURE_DLSS_G) yapay zeka kare üretimi (RTX 40/50 gerektirir; destek yoksa güvenle atlanır).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal("NVIDIA DeepDVC (AI Renk Canlılığı)"),
+                                    cfg.deepDvcEnabled,
+                                    val -> { cfg.deepDvcEnabled = val; cfg.applyToEngine(); },
+                                    "NVIDIA Streamline sl.deepdvc (SL_FEATURE_DEEPDVC) sahne uyarlamalı yapay zeka renk canlılığı filtresini açar.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DeepDVC Yoğunluk (Intensity)",
+                                    cfg.deepDvcIntensity,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> { cfg.deepDvcIntensity = v.floatValue(); cfg.applyToEngine(); },
+                                    "NVIDIA DeepDVC yapay zeka canlılık şiddeti (%0 .. %100).",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "DeepDVC Doygunluk Artışı",
+                                    cfg.deepDvcSaturationBoost,
+                                    v -> "%" + ((int) Math.round(v * 100.0)),
+                                    v -> { cfg.deepDvcSaturationBoost = v.floatValue(); cfg.applyToEngine(); },
+                                    "NVIDIA DeepDVC soluk gölgelerde renk doygunluğu güçlendirme düzeyi.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberDropdownWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "XeSS Ağ Modeli (Vulkan Network Model)",
+                                    List.of("KPSS (Standart / Önerilen)", "SPLAT (Alternatif)", "Model 3 (Deneysel)"),
+                                    Math.max(0, Math.min(2, cfg.xessNetworkModel)),
+                                    idx -> { cfg.xessNetworkModel = idx; cfg.applyToEngine(); },
+                                    "Intel libxess.dll içindeki xessSelectNetworkModel sinir ağı profilini seçer.",
+                                    hoverSetter
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    "XeSS Reaktif Maske Eşiği",
+                                    (cfg.xessResponsiveMaskMax - 0.10) / 0.90,
+                                    v -> "%" + ((int) Math.round((0.10 + v * 0.90) * 100.0)),
+                                    v -> {
+                                        cfg.xessResponsiveMaskMax = (float) (0.10 + v * 0.90);
+                                        cfg.applyToEngine();
+                                    },
+                                    "xessSetMaxResponsiveMaskValue ile su, yaprak ve ışık geçişlerinde hayaletlenme (ghosting) engelleme agresifliğini ayarlar.",
                                     hoverSetter
                             )
                     ));

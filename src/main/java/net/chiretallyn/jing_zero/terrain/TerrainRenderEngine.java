@@ -56,7 +56,35 @@ public final class TerrainRenderEngine {
     private volatile boolean initialized = false;
     private final ConcurrentHashMap<Long, FullColumnGreedyMesher.MacroColumnMesh> macroColumns = new ConcurrentHashMap<>();
     private final java.util.Set<Long> dirtyMacroColumns = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<Long, Long> activelyEditedFrame = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicInteger> columnGenerations = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, Integer> inFlightMacroColumns = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<CompletedMacroColumn> readyMacroColumns =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final AtomicLong macroFrameTick = new AtomicLong(0L);
+    private final java.util.concurrent.ExecutorService mesherExecutor = createMesherPool();
     private volatile net.minecraft.world.level.Level activeClientLevel = null;
+
+    private static final long ACTIVE_BLAS_SETTLE_FRAMES = 120L;
+
+    private record CompletedMacroColumn(
+            long key,
+            int generation,
+            net.minecraft.world.level.Level level,
+            FullColumnGreedyMesher.ColumnCpuData cpuData,
+            net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS.BuildProfile profile) {
+    }
+
+    private static java.util.concurrent.ExecutorService createMesherPool() {
+        int threads = Math.max(2, Math.min(6, Runtime.getRuntime().availableProcessors() / 2));
+        java.util.concurrent.atomic.AtomicInteger id = new java.util.concurrent.atomic.AtomicInteger(0);
+        return java.util.concurrent.Executors.newFixedThreadPool(threads, r -> {
+            Thread t = new Thread(r, "JingZero-GreedyMesher-" + id.incrementAndGet());
+            t.setDaemon(true);
+            t.setPriority(Thread.NORM_PRIORITY - 1);
+            return t;
+        });
+    }
 
     private TerrainRenderEngine() {}
 
@@ -156,7 +184,7 @@ public final class TerrainRenderEngine {
     }
 
     /**
-     * Clears and closes all tracked chunk meshes (e.g. on dimension change or world unload).
+     * Clears and closes all tracked chunk meshes and macro column BLASes (e.g. on dimension change or world unload).
      */
     public void clearAllMeshes() {
         for (ManagedChunkMesh mesh : activeMeshes.values()) {
@@ -169,6 +197,7 @@ public final class TerrainRenderEngine {
         }
         activeMeshes.clear();
         renderedVerticesCount.set(0L);
+        clearMacroColumns();
     }
 
     public static long packChunkKey(int x, int y, int z) {
@@ -258,7 +287,9 @@ public final class TerrainRenderEngine {
     }
 
     public void markColumnDirty(int chunkX, int chunkZ) {
-        dirtyMacroColumns.add(packColumnKey2D(chunkX, chunkZ));
+        long key = packColumnKey2D(chunkX, chunkZ);
+        columnGenerations.computeIfAbsent(key, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+        dirtyMacroColumns.add(key);
     }
 
     public void markColumnAndLoadedNeighborsDirty(int chunkX, int chunkZ) {
@@ -271,6 +302,7 @@ public final class TerrainRenderEngine {
         };
         for (long nk : neighbors) {
             if (macroColumns.containsKey(nk)) {
+                columnGenerations.computeIfAbsent(nk, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
                 dirtyMacroColumns.add(nk);
             }
         }
@@ -280,18 +312,29 @@ public final class TerrainRenderEngine {
         if (pos == null) return;
         int cx = pos.getX() >> 4;
         int cz = pos.getZ() >> 4;
-        markColumnDirty(cx, cz);
+        long nowFrame = macroFrameTick.get();
+        markColumnEdited(cx, cz, nowFrame);
         int lx = pos.getX() & 15;
         int lz = pos.getZ() & 15;
-        if (lx == 0) markColumnDirty(cx - 1, cz);
-        else if (lx == 15) markColumnDirty(cx + 1, cz);
-        if (lz == 0) markColumnDirty(cx, cz - 1);
-        else if (lz == 15) markColumnDirty(cx, cz + 1);
+        if (lx == 0) markColumnEdited(cx - 1, cz, nowFrame);
+        else if (lx == 15) markColumnEdited(cx + 1, cz, nowFrame);
+        if (lz == 0) markColumnEdited(cx, cz - 1, nowFrame);
+        else if (lz == 15) markColumnEdited(cx, cz + 1, nowFrame);
+    }
+
+    private void markColumnEdited(int chunkX, int chunkZ, long frameTick) {
+        long key = packColumnKey2D(chunkX, chunkZ);
+        activelyEditedFrame.put(key, frameTick);
+        columnGenerations.computeIfAbsent(key, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+        dirtyMacroColumns.add(key);
     }
 
     public void unloadColumn(int chunkX, int chunkZ) {
         long k = packColumnKey2D(chunkX, chunkZ);
         dirtyMacroColumns.remove(k);
+        activelyEditedFrame.remove(k);
+        inFlightMacroColumns.remove(k);
+        columnGenerations.computeIfAbsent(k, x -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
         FullColumnGreedyMesher.MacroColumnMesh old = macroColumns.remove(k);
         if (old != null) {
             old.destroy();
@@ -300,11 +343,23 @@ public final class TerrainRenderEngine {
 
     public void clearMacroColumns() {
         dirtyMacroColumns.clear();
+        activelyEditedFrame.clear();
+        inFlightMacroColumns.clear();
+        columnGenerations.clear();
+        readyMacroColumns.clear();
         for (FullColumnGreedyMesher.MacroColumnMesh m : macroColumns.values()) {
             if (m != null) m.destroy();
         }
         macroColumns.clear();
         activeClientLevel = null;
+    }
+
+    public int getMacroColumnCount() {
+        return macroColumns.size();
+    }
+
+    public int getPendingMacroColumnCount() {
+        return dirtyMacroColumns.size() + inFlightMacroColumns.size() + readyMacroColumns.size();
     }
 
     public FullColumnGreedyMesher.MacroColumnMesh getOrQueueMacroColumn(net.minecraft.world.level.Level level, int chunkX, int chunkZ) {
@@ -315,12 +370,23 @@ public final class TerrainRenderEngine {
         }
         long k = packColumnKey2D(chunkX, chunkZ);
         FullColumnGreedyMesher.MacroColumnMesh existing = macroColumns.get(k);
-        if (existing == null) {
+        if (existing == null && !inFlightMacroColumns.containsKey(k)) {
             dirtyMacroColumns.add(k);
         }
         return existing;
     }
 
+    /**
+     * Zero-Stall Asynchronous Macro-Column Pipeline:
+     * <ol>
+     *   <li>Drains ready CPU-meshed columns produced by background workers and performs non-blocking
+     *       GPU DMA + batched BLAS upload on the Render Thread.</li>
+     *   <li>Dispatches dirty columns (prioritizing actively edited block-break/place columns with
+     *       {@code ACTIVE_TERRAIN} fast-build profile) to the background worker pool.</li>
+     *   <li>Auto-promotes settled {@code ACTIVE_TERRAIN} columns after 120 quiet frames to compacted
+     *       {@code STATIC_TERRAIN} for optimal ray traversal speed &amp; minimal VRAM footprint.</li>
+     * </ol>
+     */
     public void processMacroColumnsForFrame(net.minecraft.world.level.Level level, int maxBuildsPerFrame) {
         if (level == null || !VulkanContext.getInstance().isInitialized()
                 || !VulkanContext.getInstance().isRayTracingEnabled()) {
@@ -330,13 +396,59 @@ public final class TerrainRenderEngine {
             clearMacroColumns();
             activeClientLevel = level;
         }
+        long frameTick = macroFrameTick.incrementAndGet();
+        int uploadBudget = Math.max(1, maxBuildsPerFrame);
+        int uploaded = 0;
+
+        // 1. Drain completed off-thread meshes and upload non-blockingly to GPU BLAS batch queue
+        while (uploaded < uploadBudget) {
+            CompletedMacroColumn done = readyMacroColumns.poll();
+            if (done == null) break;
+            if (done.level() != level) continue;
+            var genRef = columnGenerations.get(done.key());
+            int latestGen = (genRef != null) ? genRef.get() : 0;
+            if (done.generation() < latestGen) {
+                continue; // Superseded by a newer block edit
+            }
+            FullColumnGreedyMesher.MacroColumnMesh mesh =
+                    FullColumnGreedyMesher.uploadColumnMesh(done.cpuData(), done.profile());
+            if (mesh != null) {
+                FullColumnGreedyMesher.MacroColumnMesh prev = macroColumns.put(done.key(), mesh);
+                if (prev != null) {
+                    prev.destroy();
+                }
+                uploaded++;
+            }
+        }
+
+        // 2. Auto-promote settled ACTIVE_TERRAIN columns to compacted STATIC_TERRAIN (1 per frame)
+        if (!activelyEditedFrame.isEmpty() && dirtyMacroColumns.size() < 4) {
+            var actIt = activelyEditedFrame.entrySet().iterator();
+            while (actIt.hasNext()) {
+                var e = actIt.next();
+                if (frameTick - e.getValue() >= ACTIVE_BLAS_SETTLE_FRAMES) {
+                    long key = e.getKey();
+                    actIt.remove();
+                    FullColumnGreedyMesher.MacroColumnMesh existing = macroColumns.get(key);
+                    if (existing != null && existing.isActiveProfile()) {
+                        dirtyMacroColumns.add(key);
+                    }
+                    break;
+                }
+            }
+        }
+
         if (dirtyMacroColumns.isEmpty()) return;
 
-        int budget = Math.max(1, maxBuildsPerFrame);
-        int builtCount = 0;
+        // 3. Dispatch dirty columns asynchronously to worker pool (Render Thread does ONLY chunk ref lookup!)
+        int dispatchBudget = Math.max(4, uploadBudget * 2);
+        int dispatched = 0;
         var it = dirtyMacroColumns.iterator();
-        while (it.hasNext() && builtCount < budget) {
+        while (it.hasNext() && dispatched < dispatchBudget) {
             long key = it.next();
+            if (inFlightMacroColumns.containsKey(key)) {
+                continue;
+            }
             it.remove();
             int cx = (int) (key >> 32);
             int cz = (int) key;
@@ -344,16 +456,39 @@ public final class TerrainRenderEngine {
             if (chunk == null) {
                 FullColumnGreedyMesher.MacroColumnMesh old = macroColumns.remove(key);
                 if (old != null) old.destroy();
+                activelyEditedFrame.remove(key);
                 continue;
             }
-            FullColumnGreedyMesher.MacroColumnMesh mesh = FullColumnGreedyMesher.buildColumnMesh(level, chunk);
-            if (mesh != null) {
-                FullColumnGreedyMesher.MacroColumnMesh prev = macroColumns.put(key, mesh);
-                if (prev != null) {
-                    prev.destroy();
+            var north = level.getChunkSource().getChunkNow(cx, cz - 1);
+            var south = level.getChunkSource().getChunkNow(cx, cz + 1);
+            var west = level.getChunkSource().getChunkNow(cx - 1, cz);
+            var east = level.getChunkSource().getChunkNow(cx + 1, cz);
+
+            int gen = columnGenerations.computeIfAbsent(key, x -> new java.util.concurrent.atomic.AtomicInteger()).get();
+            boolean isActiveEdit = activelyEditedFrame.containsKey(key);
+            var profile = isActiveEdit
+                    ? net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS.BuildProfile.ACTIVE_TERRAIN
+                    : net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS.BuildProfile.STATIC_TERRAIN;
+
+            inFlightMacroColumns.put(key, gen);
+            dispatched++;
+            mesherExecutor.execute(() -> {
+                try {
+                    if (activeClientLevel != level) return;
+                    FullColumnGreedyMesher.ColumnCpuData cpu =
+                            FullColumnGreedyMesher.buildColumnCpuData(level, chunk, north, south, west, east);
+                    if (cpu != null && activeClientLevel == level) {
+                        readyMacroColumns.offer(new CompletedMacroColumn(key, gen, level, cpu, profile));
+                    }
+                } catch (Throwable t) {
+                    // Concurrent chunk edit/unload during off-thread snapshot read -> cleanly reschedule
+                    if (activeClientLevel == level) {
+                        dirtyMacroColumns.add(key);
+                    }
+                } finally {
+                    inFlightMacroColumns.remove(key, gen);
                 }
-                builtCount++;
-            }
+            });
         }
     }
 }

@@ -244,6 +244,26 @@ public final class VulkanVramCleaner {
         return PENDING_GC_CYCLE_CLEANUPS.size();
     }
 
+    // Active Vulkan VkDevice address guard (prevents post-shutdown GC Cleaner use-after-free on destroyed VkDevice)
+    private static final AtomicLong ACTIVE_VK_DEVICE_ADDR = new AtomicLong(0L);
+
+    public static void setActiveVulkanDevice(long deviceAddr) {
+        ACTIVE_VK_DEVICE_ADDR.set(deviceAddr);
+    }
+
+    public static long getActiveVulkanDevice() {
+        return ACTIVE_VK_DEVICE_ADDR.get();
+    }
+
+    private static void safeSubNonNegative(AtomicLong counter, long delta) {
+        if (delta <= 0L) return;
+        counter.getAndUpdate(cur -> Math.max(0L, cur - delta));
+    }
+
+    private static void safeDecNonNegative(AtomicInteger counter) {
+        counter.getAndUpdate(cur -> Math.max(0, cur - 1));
+    }
+
     // Active off-heap Cleaner cleanup actions mapped by native address
     private static final java.util.concurrent.ConcurrentHashMap<Long, OffHeapCleanupAction> ACTIVE_OFFHEAP_ACTIONS = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -661,10 +681,9 @@ public final class VulkanVramCleaner {
     public static void deregisterForRealloc(long oldAddress, long oldSizeBytes) {
         if (oldAddress == 0L) return;
         OffHeapCleanupAction action = ACTIVE_OFFHEAP_ACTIONS.remove(oldAddress);
-        if (action != null) {
-            action.invalidate();
-            TOTAL_OFFHEAP_BYTES.addAndGet(-action.sizeBytes());
-            ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
+        if (action != null && action.invalidate()) {
+            safeSubNonNegative(TOTAL_OFFHEAP_BYTES, action.sizeBytes());
+            safeDecNonNegative(ACTIVE_OFFHEAP_ALLOCATIONS);
         }
     }
 
@@ -692,7 +711,7 @@ public final class VulkanVramCleaner {
 
     public static void onVramFreed(long bytes) {
         if (bytes > 0L) {
-            TOTAL_ALLOCATED_VRAM.addAndGet(-bytes);
+            safeSubNonNegative(TOTAL_ALLOCATED_VRAM, bytes);
         }
     }
 
@@ -705,7 +724,7 @@ public final class VulkanVramCleaner {
 
     public static void onOffHeapFreed(long bytes) {
         if (bytes > 0L) {
-            TOTAL_OFFHEAP_BYTES.addAndGet(-bytes);
+            safeSubNonNegative(TOTAL_OFFHEAP_BYTES, bytes);
         }
     }
 
@@ -894,48 +913,74 @@ public final class VulkanVramCleaner {
     // Static Cleanup Thunks with Frame Deferred Ring Execution
     // =========================================================================
 
-    private record BufferCleanupAction(
-            long deviceAddr,
-            long bufferHandle,
-            long memoryHandle,
-            long sizeBytes,
-            long callbacksAddr,
-            Runnable slabReleaseAction,
-            boolean customDestroysBuffer
-    ) implements Runnable {
+    private static final class BufferCleanupAction implements Runnable {
+        private final long deviceAddr;
+        private final long bufferHandle;
+        private final long memoryHandle;
+        private final long sizeBytes;
+        private final long callbacksAddr;
+        private final Runnable slabReleaseAction;
+        private final boolean customDestroysBuffer;
+        private final AtomicBoolean executed = new AtomicBoolean(false);
+
+        BufferCleanupAction(
+                long deviceAddr,
+                long bufferHandle,
+                long memoryHandle,
+                long sizeBytes,
+                long callbacksAddr,
+                Runnable slabReleaseAction,
+                boolean customDestroysBuffer) {
+            this.deviceAddr = deviceAddr;
+            this.bufferHandle = bufferHandle;
+            this.memoryHandle = memoryHandle;
+            this.sizeBytes = sizeBytes;
+            this.callbacksAddr = callbacksAddr;
+            this.slabReleaseAction = slabReleaseAction;
+            this.customDestroysBuffer = customDestroysBuffer;
+        }
+
         @Override
         public void run() {
+            if (!executed.compareAndSet(false, true)) {
+                return;
+            }
             Runnable nativeDestroy = () -> {
                 try {
-                    MemorySegment devSeg = deviceAddr != 0L ? MemorySegment.ofAddress(deviceAddr) : MemorySegment.NULL;
-                    MemorySegment cbSeg = callbacksAddr != 0L ? MemorySegment.ofAddress(callbacksAddr) : MemorySegment.NULL;
-
-                    if (customDestroysBuffer && slabReleaseAction != null) {
-                        slabReleaseAction.run();
-                    } else {
-                        if (deviceAddr != 0L && bufferHandle != 0L) {
-                            Vulkan.vkDestroyBuffer(devSeg, MemorySegment.ofAddress(bufferHandle), cbSeg);
-                        }
-                        if (slabReleaseAction != null) {
+                    boolean deviceAlive = (deviceAddr != 0L && ACTIVE_VK_DEVICE_ADDR.get() == deviceAddr);
+                    if (deviceAlive) {
+                        MemorySegment devSeg = MemorySegment.ofAddress(deviceAddr);
+                        MemorySegment cbSeg = callbacksAddr != 0L ? MemorySegment.ofAddress(callbacksAddr) : MemorySegment.NULL;
+                        if (customDestroysBuffer && slabReleaseAction != null) {
                             slabReleaseAction.run();
-                        } else if (deviceAddr != 0L && memoryHandle != 0L) {
-                            Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                        } else {
+                            if (bufferHandle != 0L) {
+                                Vulkan.vkDestroyBuffer(devSeg, MemorySegment.ofAddress(bufferHandle), cbSeg);
+                            }
+                            if (slabReleaseAction != null) {
+                                slabReleaseAction.run();
+                            } else if (memoryHandle != 0L) {
+                                Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                            }
                         }
+                    } else if (deviceAddr == 0L && slabReleaseAction != null) {
+                        // Headless/unit-test carrier with synthetic custom release hook
+                        slabReleaseAction.run();
                     }
                 } catch (Throwable t) {
                     NativeAPIEventHandler.warn(NativeAPIEventHandler.NativeAPI.VULKAN,
                             "Automatic buffer cleanup error: " + t.getMessage());
                 } finally {
                     if (slabReleaseAction == null || customDestroysBuffer) {
-                        TOTAL_ALLOCATED_VRAM.addAndGet(-sizeBytes);
+                        safeSubNonNegative(TOTAL_ALLOCATED_VRAM, sizeBytes);
                     }
-                    ACTIVE_BUFFERS.decrementAndGet();
+                    safeDecNonNegative(ACTIVE_BUFFERS);
                 }
             };
 
             try {
                 VulkanContext ctx = VulkanContext.getInstance();
-                if (ctx.isInitialized()) {
+                if (ctx.isInitialized() && deviceAddr != 0L && ACTIVE_VK_DEVICE_ADDR.get() == deviceAddr) {
                     ctx.enqueueDeferredDestruction(nativeDestroy);
                 } else {
                     nativeDestroy.run();
@@ -946,47 +991,72 @@ public final class VulkanVramCleaner {
         }
     }
 
-    private record ImageCleanupAction(
-            long deviceAddr,
-            long imageHandle,
-            long imageViewHandle,
-            long memoryHandle,
-            long sizeBytes,
-            long callbacksAddr,
-            Runnable customDestroyImageAction
-    ) implements Runnable {
+    private static final class ImageCleanupAction implements Runnable {
+        private final long deviceAddr;
+        private final long imageHandle;
+        private final long imageViewHandle;
+        private final long memoryHandle;
+        private final long sizeBytes;
+        private final long callbacksAddr;
+        private final Runnable customDestroyImageAction;
+        private final AtomicBoolean executed = new AtomicBoolean(false);
+
+        ImageCleanupAction(
+                long deviceAddr,
+                long imageHandle,
+                long imageViewHandle,
+                long memoryHandle,
+                long sizeBytes,
+                long callbacksAddr,
+                Runnable customDestroyImageAction) {
+            this.deviceAddr = deviceAddr;
+            this.imageHandle = imageHandle;
+            this.imageViewHandle = imageViewHandle;
+            this.memoryHandle = memoryHandle;
+            this.sizeBytes = sizeBytes;
+            this.callbacksAddr = callbacksAddr;
+            this.customDestroyImageAction = customDestroyImageAction;
+        }
+
         @Override
         public void run() {
+            if (!executed.compareAndSet(false, true)) {
+                return;
+            }
             Runnable nativeDestroy = () -> {
                 try {
-                    MemorySegment devSeg = deviceAddr != 0L ? MemorySegment.ofAddress(deviceAddr) : MemorySegment.NULL;
-                    MemorySegment cbSeg = callbacksAddr != 0L ? MemorySegment.ofAddress(callbacksAddr) : MemorySegment.NULL;
-
-                    if (deviceAddr != 0L && imageViewHandle != 0L) {
-                        Vulkan.vkDestroyImageView(devSeg, MemorySegment.ofAddress(imageViewHandle), cbSeg);
-                    }
-                    if (customDestroyImageAction != null) {
+                    boolean deviceAlive = (deviceAddr != 0L && ACTIVE_VK_DEVICE_ADDR.get() == deviceAddr);
+                    if (deviceAlive) {
+                        MemorySegment devSeg = MemorySegment.ofAddress(deviceAddr);
+                        MemorySegment cbSeg = callbacksAddr != 0L ? MemorySegment.ofAddress(callbacksAddr) : MemorySegment.NULL;
+                        if (imageViewHandle != 0L) {
+                            Vulkan.vkDestroyImageView(devSeg, MemorySegment.ofAddress(imageViewHandle), cbSeg);
+                        }
+                        if (customDestroyImageAction != null) {
+                            customDestroyImageAction.run();
+                        } else {
+                            if (imageHandle != 0L) {
+                                Vulkan.vkDestroyImage(devSeg, MemorySegment.ofAddress(imageHandle), cbSeg);
+                            }
+                            if (memoryHandle != 0L) {
+                                Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
+                            }
+                        }
+                    } else if (deviceAddr == 0L && customDestroyImageAction != null) {
                         customDestroyImageAction.run();
-                    } else {
-                        if (deviceAddr != 0L && imageHandle != 0L) {
-                            Vulkan.vkDestroyImage(devSeg, MemorySegment.ofAddress(imageHandle), cbSeg);
-                        }
-                        if (deviceAddr != 0L && memoryHandle != 0L) {
-                            Vulkan.vkFreeMemory(devSeg, MemorySegment.ofAddress(memoryHandle), cbSeg);
-                        }
                     }
                 } catch (Throwable t) {
                     NativeAPIEventHandler.warn(NativeAPIEventHandler.NativeAPI.VULKAN,
                             "Automatic image cleanup error: " + t.getMessage());
                 } finally {
-                    TOTAL_ALLOCATED_VRAM.addAndGet(-sizeBytes);
-                    ACTIVE_IMAGES.decrementAndGet();
+                    safeSubNonNegative(TOTAL_ALLOCATED_VRAM, sizeBytes);
+                    safeDecNonNegative(ACTIVE_IMAGES);
                 }
             };
 
             try {
                 VulkanContext ctx = VulkanContext.getInstance();
-                if (ctx.isInitialized()) {
+                if (ctx.isInitialized() && deviceAddr != 0L && ACTIVE_VK_DEVICE_ADDR.get() == deviceAddr) {
                     ctx.enqueueDeferredDestruction(nativeDestroy);
                 } else {
                     nativeDestroy.run();
@@ -1016,9 +1086,10 @@ public final class VulkanVramCleaner {
             this.sizeBytes = sizeBytes;
         }
 
-        void invalidate() {
-            VH_NATIVE_ADDRESS.setOpaque(this, 0L);
+        boolean invalidate() {
+            long prev = (long) VH_NATIVE_ADDRESS.getAndSet(this, 0L);
             VarHandle.releaseFence();
+            return prev != 0L;
         }
 
         long sizeBytes() {
@@ -1037,16 +1108,30 @@ public final class VulkanVramCleaner {
                     LOGGER.warn("[VulkanVramCleaner] Error releasing off-heap native address 0x{}: {}",
                             Long.toHexString(addr), t.getMessage());
                 } finally {
-                    TOTAL_OFFHEAP_BYTES.addAndGet(-sizeBytes);
-                    ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
+                    safeSubNonNegative(TOTAL_OFFHEAP_BYTES, sizeBytes);
+                    safeDecNonNegative(ACTIVE_OFFHEAP_ALLOCATIONS);
                 }
             }
         }
     }
 
-    private record SurfaceCleanupAction(long surfaceHandleAddr, Arena arena, long sizeBytes) implements Runnable {
+    private static final class SurfaceCleanupAction implements Runnable {
+        private final long surfaceHandleAddr;
+        private final Arena arena;
+        private final long sizeBytes;
+        private final AtomicBoolean executed = new AtomicBoolean(false);
+
+        SurfaceCleanupAction(long surfaceHandleAddr, Arena arena, long sizeBytes) {
+            this.surfaceHandleAddr = surfaceHandleAddr;
+            this.arena = arena;
+            this.sizeBytes = sizeBytes;
+        }
+
         @Override
         public void run() {
+            if (!executed.compareAndSet(false, true)) {
+                return;
+            }
             try {
                 if (surfaceHandleAddr != 0L) {
                     net.chiretallyn.skia.Skia.SkRefCntBase_unref(MemorySegment.ofAddress(surfaceHandleAddr));
@@ -1057,8 +1142,8 @@ public final class VulkanVramCleaner {
             } catch (Throwable t) {
                 LOGGER.warn("[VulkanVramCleaner] Error releasing SkiaSurface: {}", t.getMessage());
             } finally {
-                TOTAL_OFFHEAP_BYTES.addAndGet(-sizeBytes);
-                ACTIVE_OFFHEAP_ALLOCATIONS.decrementAndGet();
+                safeSubNonNegative(TOTAL_OFFHEAP_BYTES, sizeBytes);
+                safeDecNonNegative(ACTIVE_OFFHEAP_ALLOCATIONS);
             }
         }
     }

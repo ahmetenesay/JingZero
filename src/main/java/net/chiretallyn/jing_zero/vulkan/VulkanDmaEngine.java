@@ -532,6 +532,10 @@ public final class VulkanDmaEngine {
         }
     }
 
+    public MemorySegment getTimelineSemaphore() {
+        return timelineSemaphore;
+    }
+
     private static boolean rangesOverlap(long s1, long e1, long s2, long e2) {
         return s1 < e2 && s2 < e1;
     }
