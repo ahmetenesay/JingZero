@@ -727,7 +727,7 @@ public final class JZVideoConfig {
         } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
-        net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance()
+        net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance()
                 .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
                         dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode);
     }

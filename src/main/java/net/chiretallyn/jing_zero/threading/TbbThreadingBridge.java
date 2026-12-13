@@ -97,6 +97,7 @@ public final class TbbThreadingBridge {
         guavaLowPowerExecutor = MoreExecutors.listeningDecorator(TbbExecutor.LOW_POWER);
 
         initialized = true;
+        net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator.getInstance().init();
 
         LOGGER.info(
                 "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Arch={} (P={}, E={}, LP-E={}) | " +

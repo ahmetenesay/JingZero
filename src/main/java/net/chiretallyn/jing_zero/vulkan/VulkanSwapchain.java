@@ -28,6 +28,7 @@ public final class VulkanSwapchain {
     private final int graphicsQueueFamily;
     private final int presentQueueFamily;
     private volatile boolean lowLatency2Enabled = false;
+    private volatile boolean win32FullScreenExclusiveEnabled = false;
 
     private MemorySegment swapchain = MemorySegment.NULL;
     private int imageFormat;
@@ -61,6 +62,14 @@ public final class VulkanSwapchain {
      */
     public void setLowLatency2Enabled(boolean enabled) {
         this.lowLatency2Enabled = enabled;
+    }
+
+    /**
+     * Enables Windows DXGI Independent Flip / MPO presentation control via
+     * {@code VK_EXT_full_screen_exclusive} ({@code VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT}).
+     */
+    public void setWin32FullScreenExclusiveEnabled(boolean enabled) {
+        this.win32FullScreenExclusiveEnabled = enabled;
     }
 
     public synchronized void recreate(int newWidth, int newHeight) {
@@ -103,18 +112,29 @@ public final class VulkanSwapchain {
                     this.width, this.height, imageCount, this.imageFormat,
                     (presentMode == Vulkan.VK_PRESENT_MODE_MAILBOX_KHR() ? "MAILBOX (Fastest)" : "FIFO (V-Sync)"));
 
-            // 6. Fill Swapchain Create Info
+            // 6. Fill Swapchain Create Info (chain OS/Vendor presentation extensions cleanly via pNext)
             MemorySegment createInfo = VkSwapchainCreateInfoKHR.allocate(arena);
             VkSwapchainCreateInfoKHR.sType(createInfo, Vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR());
+            MemorySegment swapPNext = MemorySegment.NULL;
+            if (win32FullScreenExclusiveEnabled
+                    && net.chiretallyn.jing_zero.hardware.HardwareMonitor.IS_WINDOWS) {
+                // Windows DXGI Independent Flip / MPO low-latency borderless bypass (zero alt-tab blackscreen)
+                MemorySegment fseInfo = VkSurfaceFullScreenExclusiveInfoEXT.allocate(arena);
+                VkSurfaceFullScreenExclusiveInfoEXT.sType(fseInfo,
+                        Vulkan.VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT());
+                VkSurfaceFullScreenExclusiveInfoEXT.pNext(fseInfo, swapPNext);
+                VkSurfaceFullScreenExclusiveInfoEXT.fullScreenExclusive(fseInfo,
+                        Vulkan.VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT());
+                swapPNext = fseInfo;
+            }
             if (lowLatency2Enabled) {
                 MemorySegment latencyInfo = VkSwapchainLatencyCreateInfoNV.allocate(arena);
                 VkSwapchainLatencyCreateInfoNV.sType(latencyInfo, Vulkan.VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV());
-                VkSwapchainLatencyCreateInfoNV.pNext(latencyInfo, MemorySegment.NULL);
+                VkSwapchainLatencyCreateInfoNV.pNext(latencyInfo, swapPNext);
                 VkSwapchainLatencyCreateInfoNV.latencyModeEnable(latencyInfo, Vulkan.VK_TRUE());
-                VkSwapchainCreateInfoKHR.pNext(createInfo, latencyInfo);
-            } else {
-                VkSwapchainCreateInfoKHR.pNext(createInfo, MemorySegment.NULL);
+                swapPNext = latencyInfo;
             }
+            VkSwapchainCreateInfoKHR.pNext(createInfo, swapPNext);
             VkSwapchainCreateInfoKHR.flags(createInfo, 0);
             VkSwapchainCreateInfoKHR.surface(createInfo, surface);
             VkSwapchainCreateInfoKHR.minImageCount(createInfo, imageCount);

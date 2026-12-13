@@ -2,6 +2,8 @@ package net.chiretallyn.jing_zero.vulkan;
 
 import net.chiretallyn.glfw.GLFW;
 import net.chiretallyn.glfw.GlfwLoader;
+import net.chiretallyn.glfw.types.GLFWgamepadstate;
+import net.chiretallyn.glfw.types.GLFWimage;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.glfw.*;
 import org.lwjgl.system.MemoryUtil;
@@ -40,6 +42,9 @@ public final class PanamaGlfwBridge {
 
     private static final ThreadLocal<MemorySegment> SCRATCH_16 = ThreadLocal.withInitial(
             () -> Arena.ofAuto().allocate(16, 8)
+    );
+    private static final ThreadLocal<MemorySegment> SCRATCH_GAMEPAD_STATE = ThreadLocal.withInitial(
+            () -> GLFWgamepadstate.allocate(Arena.ofAuto())
     );
 
     static {
@@ -687,6 +692,248 @@ public final class PanamaGlfwBridge {
                 }
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Zero-LWJGL Drop Path Decoding, Platform, DPI Scaling, Window State & Gamma
+    // -------------------------------------------------------------------------
+
+    /**
+     * Pure Panama replacement for {@code org.lwjgl.glfw.GLFWDropCallback.getName(long, int)}.
+     * Reads {@code ((const char**)names)[index]} directly from native GLFW memory with zero LWJGL JNI.
+     */
+    public static String glfwDropCallbackGetName(long names, int index) {
+        PANAMA_CALL_COUNT.increment();
+        if (names == 0L || index < 0) {
+            return "";
+        }
+        long byteOffset = (long) index * ValueLayout.ADDRESS.byteSize();
+        MemorySegment arraySeg = MemorySegment.ofAddress(names).reinterpret(byteOffset + ValueLayout.ADDRESS.byteSize());
+        MemorySegment strPtr = arraySeg.get(ValueLayout.ADDRESS, byteOffset);
+        String decoded = readCString(strPtr);
+        return decoded == null ? "" : decoded;
+    }
+
+    public static int glfwGetPlatform() {
+        ensureGlfw();
+        return GLFW.glfwGetPlatform();
+    }
+
+    public static boolean glfwPlatformSupported(int platform) {
+        ensureGlfw();
+        return GLFW.glfwPlatformSupported(platform) != 0;
+    }
+
+    public static void glfwGetWindowContentScale(long window, float[] xscale, float[] yscale) {
+        ensureGlfw();
+        if (window == 0L) return;
+        MemorySegment s = SCRATCH_16.get();
+        GLFW.glfwGetWindowContentScale(ptr(window), s, s.asSlice(4));
+        if (xscale != null && xscale.length > 0) xscale[0] = s.get(ValueLayout.JAVA_FLOAT, 0L);
+        if (yscale != null && yscale.length > 0) yscale[0] = s.get(ValueLayout.JAVA_FLOAT, 4L);
+    }
+
+    public static void glfwGetMonitorContentScale(long monitor, float[] xscale, float[] yscale) {
+        ensureGlfw();
+        if (monitor == 0L) return;
+        MemorySegment s = SCRATCH_16.get();
+        GLFW.glfwGetMonitorContentScale(ptr(monitor), s, s.asSlice(4));
+        if (xscale != null && xscale.length > 0) xscale[0] = s.get(ValueLayout.JAVA_FLOAT, 0L);
+        if (yscale != null && yscale.length > 0) yscale[0] = s.get(ValueLayout.JAVA_FLOAT, 4L);
+    }
+
+    public static void glfwGetWindowFrameSize(long window, int[] left, int[] top, int[] right, int[] bottom) {
+        ensureGlfw();
+        if (window == 0L) return;
+        MemorySegment s = SCRATCH_16.get();
+        GLFW.glfwGetWindowFrameSize(ptr(window), s, s.asSlice(4), s.asSlice(8), s.asSlice(12));
+        if (left != null && left.length > 0) left[0] = s.get(ValueLayout.JAVA_INT, 0L);
+        if (top != null && top.length > 0) top[0] = s.get(ValueLayout.JAVA_INT, 4L);
+        if (right != null && right.length > 0) right[0] = s.get(ValueLayout.JAVA_INT, 8L);
+        if (bottom != null && bottom.length > 0) bottom[0] = s.get(ValueLayout.JAVA_INT, 12L);
+    }
+
+    public static float glfwGetWindowOpacity(long window) {
+        ensureGlfw();
+        return window == 0L ? 1.0f : GLFW.glfwGetWindowOpacity(ptr(window));
+    }
+
+    public static void glfwSetWindowOpacity(long window, float opacity) {
+        ensureGlfw();
+        if (window != 0L) GLFW.glfwSetWindowOpacity(ptr(window), opacity);
+    }
+
+    public static void glfwIconifyWindow(long window) {
+        ensureGlfw();
+        if (window != 0L) GLFW.glfwIconifyWindow(ptr(window));
+    }
+
+    public static void glfwRestoreWindow(long window) {
+        ensureGlfw();
+        if (window != 0L) GLFW.glfwRestoreWindow(ptr(window));
+    }
+
+    public static void glfwMaximizeWindow(long window) {
+        ensureGlfw();
+        if (window != 0L) GLFW.glfwMaximizeWindow(ptr(window));
+    }
+
+    public static long glfwCreateCursor(int width, int height, byte[] rgbaPixels, int xhot, int yhot) {
+        ensureGlfw();
+        if (rgbaPixels == null || width <= 0 || height <= 0 || rgbaPixels.length < width * height * 4) {
+            return 0L;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment img = GLFWimage.allocate(arena);
+            MemorySegment px = arena.allocate((long) width * height * 4L, 16L);
+            MemorySegment.copy(rgbaPixels, 0, px, ValueLayout.JAVA_BYTE, 0L, width * height * 4);
+            GLFWimage.width(img, width);
+            GLFWimage.height(img, height);
+            GLFWimage.pixels(img, px);
+            return GLFW.glfwCreateCursor(img, xhot, yhot).address();
+        }
+    }
+
+    public static void glfwSetGamma(long monitor, float gamma) {
+        ensureGlfw();
+        if (monitor != 0L) GLFW.glfwSetGamma(ptr(monitor), gamma);
+    }
+
+    // -------------------------------------------------------------------------
+    // Full Native Panama GLFW 3.4 Gamepad & Joystick Input API (Zero LWJGL)
+    // -------------------------------------------------------------------------
+
+    public static boolean glfwJoystickPresent(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return false;
+        return GLFW.glfwJoystickPresent(jid) != 0;
+    }
+
+    public static boolean glfwJoystickIsGamepad(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return false;
+        return GLFW.glfwJoystickIsGamepad(jid) != 0;
+    }
+
+    public static String glfwGetJoystickName(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return null;
+        return readCString(GLFW.glfwGetJoystickName(jid));
+    }
+
+    public static String glfwGetJoystickGUID(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return null;
+        return readCString(GLFW.glfwGetJoystickGUID(jid));
+    }
+
+    public static String glfwGetGamepadName(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return null;
+        return readCString(GLFW.glfwGetGamepadName(jid));
+    }
+
+    /**
+     * Zero-allocation Panama FFM gamepad state poll ({@code 15} buttons + {@code 6} axes).
+     *
+     * @return {@code true} if {@code jid} is connected and mapped as a standard GLFW gamepad.
+     */
+    public static boolean glfwGetGamepadState(int jid, byte[] outButtons15, float[] outAxes6) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return false;
+        MemorySegment state = SCRATCH_GAMEPAD_STATE.get();
+        if (GLFW.glfwGetGamepadState(jid, state) == 0) {
+            return false;
+        }
+        if (outButtons15 != null && outButtons15.length >= 15) {
+            for (int i = 0; i < 15; i++) {
+                outButtons15[i] = GLFWgamepadstate.buttons(state, i);
+            }
+        }
+        if (outAxes6 != null && outAxes6.length >= 6) {
+            for (int i = 0; i < 6; i++) {
+                outAxes6[i] = GLFWgamepadstate.axes(state, i);
+            }
+        }
+        return true;
+    }
+
+    public static float[] glfwGetJoystickAxes(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return new float[0];
+        MemorySegment s = SCRATCH_16.get();
+        s.set(ValueLayout.JAVA_INT, 0L, 0);
+        MemorySegment ptr = GLFW.glfwGetJoystickAxes(jid, s);
+        int count = s.get(ValueLayout.JAVA_INT, 0L);
+        if (ptr == null || ptr.address() == 0L || count <= 0 || count > 64) {
+            return new float[0];
+        }
+        MemorySegment seg = ptr.reinterpret((long) count * ValueLayout.JAVA_FLOAT.byteSize());
+        float[] out = new float[count];
+        for (int i = 0; i < count; i++) {
+            out[i] = seg.getAtIndex(ValueLayout.JAVA_FLOAT, i);
+        }
+        return out;
+    }
+
+    public static byte[] glfwGetJoystickButtons(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return new byte[0];
+        MemorySegment s = SCRATCH_16.get();
+        s.set(ValueLayout.JAVA_INT, 0L, 0);
+        MemorySegment ptr = GLFW.glfwGetJoystickButtons(jid, s);
+        int count = s.get(ValueLayout.JAVA_INT, 0L);
+        if (ptr == null || ptr.address() == 0L || count <= 0 || count > 128) {
+            return new byte[0];
+        }
+        MemorySegment seg = ptr.reinterpret(count);
+        byte[] out = new byte[count];
+        for (int i = 0; i < count; i++) {
+            out[i] = seg.get(ValueLayout.JAVA_BYTE, i);
+        }
+        return out;
+    }
+
+    public static byte[] glfwGetJoystickHats(int jid) {
+        ensureGlfw();
+        if (jid < 0 || jid > 15) return new byte[0];
+        MemorySegment s = SCRATCH_16.get();
+        s.set(ValueLayout.JAVA_INT, 0L, 0);
+        MemorySegment ptr = GLFW.glfwGetJoystickHats(jid, s);
+        int count = s.get(ValueLayout.JAVA_INT, 0L);
+        if (ptr == null || ptr.address() == 0L || count <= 0 || count > 32) {
+            return new byte[0];
+        }
+        MemorySegment seg = ptr.reinterpret(count);
+        byte[] out = new byte[count];
+        for (int i = 0; i < count; i++) {
+            out[i] = seg.get(ValueLayout.JAVA_BYTE, i);
+        }
+        return out;
+    }
+
+    public static boolean glfwUpdateGamepadMappings(String mappings) {
+        ensureGlfw();
+        if (mappings == null || mappings.isEmpty()) return false;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment cStr = arena.allocateFrom(mappings);
+            return GLFW.glfwUpdateGamepadMappings(cStr) != 0;
+        }
+    }
+
+    public static void glfwSetJoystickCallback(JoystickConnectCallback cb) {
+        ensureGlfw();
+        MemorySegment stub = upcall(
+                GLOBAL_ARENA, JoystickConnectCallback.class, cb, "invoke",
+                MethodType.methodType(void.class, int.class, int.class),
+                FunctionDescriptor.ofVoid(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT)
+        );
+        GLFW.glfwSetJoystickCallback(stub);
+    }
+
+    @FunctionalInterface
+    public interface JoystickConnectCallback {
+        void invoke(int jid, int event);
     }
 
     @FunctionalInterface

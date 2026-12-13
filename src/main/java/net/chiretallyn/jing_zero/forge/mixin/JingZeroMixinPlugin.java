@@ -25,6 +25,8 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
     private static final String WINDOW_CLASS = "com.mojang.blaze3d.platform.Window";
     private static final String SCREEN_MANAGER_CLASS = "com.mojang.blaze3d.platform.ScreenManager";
     private static final String TRUETYPE_PROVIDER_CLASS = "com.mojang.blaze3d.font.TrueTypeGlyphProvider";
+    private static final String INPUT_CONSTANTS_TYPE_CLASS = "com.mojang.blaze3d.platform.InputConstants$Type";
+    private static final String MOUSE_HANDLER_CLASS = "net.minecraft.client.MouseHandler";
     private static final String BOOTSTRAP_OWNER = "net/chiretallyn/jing_zero/vulkan/VulkanWindowBootstrap";
     private static final String PANAMA_GLFW_OWNER = "net/chiretallyn/jing_zero/vulkan/PanamaGlfwBridge";
     private static final String PANAMA_STB_OWNER = "net/chiretallyn/jing_zero/ui/PanamaStbSkiaBridge";
@@ -103,6 +105,37 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
         return null;
     }
 
+    private static void rewriteLwjglInputCalls(String targetClassName, ClassNode targetClass) {
+        if (targetClass.methods == null) {
+            return;
+        }
+        for (MethodNode method : targetClass.methods) {
+            if (method.instructions == null) {
+                continue;
+            }
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() != Opcodes.INVOKESTATIC || !(insn instanceof MethodInsnNode m)) {
+                    continue;
+                }
+                if (INPUT_CONSTANTS_TYPE_CLASS.equals(targetClassName)) {
+                    if ("org/lwjgl/glfw/GLFW".equals(m.owner) && "glfwGetKeyName".equals(m.name)
+                            && "(II)Ljava/lang/String;".equals(m.desc)) {
+                        m.owner = PANAMA_GLFW_OWNER;
+                    }
+                } else if (MOUSE_HANDLER_CLASS.equals(targetClassName)) {
+                    if ("org/lwjgl/glfw/GLFWDropCallback".equals(m.owner) && "getName".equals(m.name)
+                            && "(JI)Ljava/lang/String;".equals(m.desc)) {
+                        m.owner = PANAMA_GLFW_OWNER;
+                        m.name = "glfwDropCallbackGetName";
+                    } else if ("org/lwjgl/glfw/GLFW".equals(m.owner)
+                            && net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge.supports(m.name, m.desc)) {
+                        m.owner = PANAMA_GLFW_OWNER;
+                    }
+                }
+            }
+        }
+    }
+
     @Override
     public void preApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
         if (targetClass == null || mixinClassName == null) {
@@ -112,6 +145,9 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
                 || (SCREEN_MANAGER_CLASS.equals(targetClassName) && mixinClassName.endsWith(".ScreenManagerMixin"))
                 || (TRUETYPE_PROVIDER_CLASS.equals(targetClassName) && mixinClassName.endsWith(".TrueTypeGlyphProviderMixin"))) {
             rewriteConstructors(targetClassName, targetClass);
+        } else if ((INPUT_CONSTANTS_TYPE_CLASS.equals(targetClassName) && mixinClassName.endsWith(".InputConstantsTypeMixin"))
+                || (MOUSE_HANDLER_CLASS.equals(targetClassName) && mixinClassName.endsWith(".MouseHandlerMixin"))) {
+            rewriteLwjglInputCalls(targetClassName, targetClass);
         }
     }
 

@@ -48,15 +48,20 @@ public final class VulkanDeviceSelector {
             for (int i = 0; i < count; i++) {
                 MemorySegment device = pDevices.getAtIndex(Vulkan.C_POINTER, i);
 
-                // 1. Query device properties, name & Vulkan API version
+                // 1. Query device properties, vendorID, name & Vulkan API version
                 MemorySegment props = VkPhysicalDeviceProperties.allocate(arena);
                 Vulkan.vkGetPhysicalDeviceProperties(device, props);
                 String name = VkPhysicalDeviceProperties.deviceName(props).getString(0);
+                int vendorId = VkPhysicalDeviceProperties.vendorID(props);
                 int type = VkPhysicalDeviceProperties.deviceType(props);
                 int apiVersion = VkPhysicalDeviceProperties.apiVersion(props);
                 int apiMajor = (apiVersion >> 22) & 0x7F;
                 int apiMinor = (apiVersion >> 12) & 0x3FF;
                 boolean isDiscrete = (type == Vulkan.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU());
+                boolean isUnifiedMemory = probeUnifiedMemory(device, isDiscrete, arena);
+                int subgroupSize = probeSubgroupSize(device, arena);
+                var gpuVendor = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.GpuVendor
+                        .fromVendorIdOrName(vendorId, name);
 
                 // 2. Query features (e.g. Sampler Anisotropy)
                 MemorySegment features = VkPhysicalDeviceFeatures.allocate(arena);
@@ -116,8 +121,9 @@ public final class VulkanDeviceSelector {
 
                 boolean meetsVulkan14 = isVulkan14OrHigher(apiMajor, apiMinor);
 
-                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" (Vulkan {}.{}) | Discrete: {} | GraphicsQ: {} | PresentQ: {} | ComputeQ: {} (Dedicated={}) | TransferQ: {} (Dedicated={}) | ReBAR: {} MB | Swapchain: {} | MinVk1.4: {}",
-                        i, name, apiMajor, apiMinor, isDiscrete, graphicsFamily, presentFamily,
+                LOGGER.info("[VulkanDeviceSelector] Candidate GPU [{}]: \"{}\" (Vendor={} 0x{}, Vulkan {}.{}) | Discrete: {} | UMA: {} | Subgroup: {} | GraphicsQ: {} | PresentQ: {} | ComputeQ: {} (Dedicated={}) | TransferQ: {} (Dedicated={}) | ReBAR: {} MB | Swapchain: {} | MinVk1.4: {}",
+                        i, name, gpuVendor.displayName, Integer.toHexString(vendorId), apiMajor, apiMinor,
+                        isDiscrete, isUnifiedMemory, subgroupSize, graphicsFamily, presentFamily,
                         computeFamily, dedicatedCompute, transferFamily, dedicatedTransfer,
                         rebarHeapBytes / (1024L * 1024L), hasSwapchain, meetsVulkan14);
 
@@ -129,10 +135,11 @@ public final class VulkanDeviceSelector {
 
                 if (graphicsFamily != -1 && presentFamily != -1 && hasSwapchain) {
                     candidates.add(new PhysicalDeviceInfo(
-                            device, name, type, graphicsFamily, presentFamily,
+                            device, name, vendorId, type, graphicsFamily, presentFamily,
                             transferFamily, dedicatedTransfer,
                             computeFamily, dedicatedCompute,
-                            rebarHeapBytes, apiMajor, apiMinor, isDiscrete, samplerAnisotropy
+                            rebarHeapBytes, apiMajor, apiMinor, isDiscrete, samplerAnisotropy,
+                            isUnifiedMemory, subgroupSize
                     ));
                 }
             }
@@ -153,8 +160,13 @@ public final class VulkanDeviceSelector {
             });
 
             PhysicalDeviceInfo best = candidates.get(0);
-            LOGGER.info("[VulkanDeviceSelector] >>> Selected Primary Bare-Metal GPU: \"{}\" (Vulkan {}.{}, GraphicsQ={}, TransferQ={}, ReBAR={} MB) <<<",
-                    best.name(), best.apiMajor(), best.apiMinor(), best.graphicsQueueFamily(),
+            net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance().bindGpuProfile(
+                    best.vendorId(), best.name(), best.isDiscrete(),
+                    best.isUnifiedMemory(), best.subgroupSize(), best.rebarHeapBytes()
+            );
+            LOGGER.info("[VulkanDeviceSelector] >>> Selected Primary Bare-Metal GPU: \"{}\" (Vendor=0x{}, Vulkan {}.{}, Subgroup={}, UMA={}, GraphicsQ={}, TransferQ={}, ReBAR={} MB) <<<",
+                    best.name(), Integer.toHexString(best.vendorId()), best.apiMajor(), best.apiMinor(),
+                    best.subgroupSize(), best.isUnifiedMemory(), best.graphicsQueueFamily(),
                     best.transferQueueFamily(), best.rebarHeapBytes() / (1024L * 1024L));
             return best;
         }
@@ -166,9 +178,46 @@ public final class VulkanDeviceSelector {
         return apiMajor > 1 || (apiMajor == 1 && apiMinor >= 4);
     }
 
+    private static boolean probeUnifiedMemory(MemorySegment physicalDevice, boolean isDiscrete, Arena arena) {
+        if (isDiscrete || physicalDevice == null || physicalDevice.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try {
+            MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+            Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDevice, memProps);
+            int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
+            MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+            final int umaFlags = 1 /* DEVICE_LOCAL */ | 2 /* HOST_VISIBLE */;
+            for (int i = 0; i < typeCount; i++) {
+                int fl = VkMemoryType.propertyFlags(VkMemoryType.asSlice(memTypes, i));
+                if ((fl & umaFlags) == umaFlags) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static int probeSubgroupSize(MemorySegment physicalDevice, Arena arena) {
+        try {
+            MemorySegment subProps = VkPhysicalDeviceSubgroupProperties.allocate(arena);
+            VkPhysicalDeviceSubgroupProperties.sType(subProps, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES());
+            VkPhysicalDeviceSubgroupProperties.pNext(subProps, MemorySegment.NULL);
+            MemorySegment props2 = VkPhysicalDeviceProperties2.allocate(arena);
+            VkPhysicalDeviceProperties2.sType(props2, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2());
+            VkPhysicalDeviceProperties2.pNext(props2, subProps);
+            Vulkan.vkGetPhysicalDeviceProperties2(physicalDevice, props2);
+            return Math.max(4, VkPhysicalDeviceSubgroupProperties.subgroupSize(subProps));
+        } catch (Throwable ignored) {
+            return 32;
+        }
+    }
+
     public record PhysicalDeviceInfo(
             MemorySegment device,
             String name,
+            int vendorId,
             int type,
             int graphicsQueueFamily,
             int presentQueueFamily,
@@ -180,14 +229,16 @@ public final class VulkanDeviceSelector {
             int apiMajor,
             int apiMinor,
             boolean isDiscrete,
-            boolean supportsAnisotropy
+            boolean supportsAnisotropy,
+            boolean isUnifiedMemory,
+            int subgroupSize
     ) {
         public PhysicalDeviceInfo(MemorySegment device, String name, int type,
                                   int graphicsQueueFamily, int presentQueueFamily,
                                   boolean isDiscrete, boolean supportsAnisotropy) {
-            this(device, name, type, graphicsQueueFamily, presentQueueFamily,
+            this(device, name, 0, type, graphicsQueueFamily, presentQueueFamily,
                     graphicsQueueFamily, false, graphicsQueueFamily, false,
-                    0L, 1, 4, isDiscrete, supportsAnisotropy);
+                    0L, 1, 4, isDiscrete, supportsAnisotropy, !isDiscrete, 32);
         }
 
         public PhysicalDeviceInfo(MemorySegment device, String name, int type,
@@ -195,9 +246,14 @@ public final class VulkanDeviceSelector {
                                   int transferQueueFamily, boolean dedicatedTransferQueue,
                                   long rebarHeapBytes, int apiMajor, int apiMinor,
                                   boolean isDiscrete, boolean supportsAnisotropy) {
-            this(device, name, type, graphicsQueueFamily, presentQueueFamily,
+            this(device, name, 0, type, graphicsQueueFamily, presentQueueFamily,
                     transferQueueFamily, dedicatedTransferQueue, graphicsQueueFamily, false,
-                    rebarHeapBytes, apiMajor, apiMinor, isDiscrete, supportsAnisotropy);
+                    rebarHeapBytes, apiMajor, apiMinor, isDiscrete, supportsAnisotropy, !isDiscrete, 32);
+        }
+
+        public net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.GpuVendor gpuVendor() {
+            return net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.GpuVendor
+                    .fromVendorIdOrName(vendorId, name);
         }
     }
 

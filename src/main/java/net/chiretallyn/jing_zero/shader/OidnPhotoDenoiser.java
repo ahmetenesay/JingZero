@@ -54,9 +54,14 @@ public final class OidnPhotoDenoiser {
                 LOGGER.info("[OidnPhotoDenoiser] OpenImageDenoise native library unavailable.");
                 return false;
             }
-            oidnDevice = OIDNNative.oidnNewDevice(OIDNNative.OIDN_DEVICE_TYPE_DEFAULT());
-            if (oidnDevice.equals(MemorySegment.NULL)) {
-                oidnDevice = OIDNNative.oidnNewDevice(OIDNNative.OIDN_DEVICE_TYPE_CPU());
+            // GPU-Vendor-Aware OIDN Device Priority (NVIDIA->CUDA, Intel->SYCL, AMD->HIP, Apple->METAL, else DEFAULT/CPU)
+            int[] deviceOrder = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                    .preferredOidnDeviceOrder();
+            for (int devType : deviceOrder) {
+                oidnDevice = OIDNNative.oidnNewDevice(devType);
+                if (!oidnDevice.equals(MemorySegment.NULL)) {
+                    break;
+                }
             }
             if (oidnDevice.equals(MemorySegment.NULL)) {
                 return false;
@@ -98,27 +103,44 @@ public final class OidnPhotoDenoiser {
 
         try (Arena arena = TbbArena.ofConfined()) {
             long bytes = (long) expected * 4L;
-            MemorySegment inSeg = arena.allocate(bytes, 16L);
-            MemorySegment outSeg = arena.allocate(bytes, 16L);
-            MemorySegment.copy(inputRgb32, 0, inSeg, ValueLayout.JAVA_FLOAT, 0L, expected);
+            MemorySegment hostIn = arena.allocate(bytes, 16L);
+            MemorySegment hostOut = arena.allocate(bytes, 16L);
+            MemorySegment.copy(inputRgb32, 0, hostIn, ValueLayout.JAVA_FLOAT, 0L, expected);
 
-            int fmt = OIDNNative.OIDN_FORMAT_FLOAT3();
-            long pixelStride = 12L;
-            long rowStride = (long) width * pixelStride;
-            OIDNNative.oidnSetSharedFilterImage(rtFilter, arena.allocateFrom("color"), inSeg, fmt, width, height, 0L, pixelStride, rowStride);
-            OIDNNative.oidnSetSharedFilterImage(rtFilter, arena.allocateFrom("output"), outSeg, fmt, width, height, 0L, pixelStride, rowStride);
-            OIDNNative.oidnSetFilterBool(rtFilter, arena.allocateFrom("hdr"), true);
-            OIDNNative.oidnCommitFilter(rtFilter);
-            OIDNNative.oidnExecuteFilter(rtFilter);
-
-            MemorySegment pErrMsg = arena.allocate(ValueLayout.ADDRESS);
-            int err = OIDNNative.oidnGetDeviceError(oidnDevice, pErrMsg);
-            if (err != 0) {
-                LOGGER.warn("[OidnPhotoDenoiser] OIDN execution error code={}", err);
+            // Use device-managed OIDN buffers so CUDA (NVIDIA), SYCL (Intel), HIP (AMD), Metal (Apple),
+            // AND CPU devices all execute cleanly without rejecting raw host pointers (error code 2)!
+            MemorySegment devIn = OIDNNative.oidnNewBuffer(oidnDevice, bytes);
+            MemorySegment devOut = OIDNNative.oidnNewBuffer(oidnDevice, bytes);
+            if (devIn.equals(MemorySegment.NULL) || devOut.equals(MemorySegment.NULL)) {
+                if (!devIn.equals(MemorySegment.NULL)) OIDNNative.oidnReleaseBuffer(devIn);
+                if (!devOut.equals(MemorySegment.NULL)) OIDNNative.oidnReleaseBuffer(devOut);
                 return false;
             }
-            MemorySegment.copy(outSeg, ValueLayout.JAVA_FLOAT, 0L, outputRgb32, 0, expected);
-            return true;
+            try {
+                OIDNNative.oidnWriteBuffer(devIn, 0L, bytes, hostIn);
+
+                int fmt = OIDNNative.OIDN_FORMAT_FLOAT3();
+                long pixelStride = 12L;
+                long rowStride = (long) width * pixelStride;
+                OIDNNative.oidnSetFilterImage(rtFilter, arena.allocateFrom("color"), devIn, fmt, width, height, 0L, pixelStride, rowStride);
+                OIDNNative.oidnSetFilterImage(rtFilter, arena.allocateFrom("output"), devOut, fmt, width, height, 0L, pixelStride, rowStride);
+                OIDNNative.oidnSetFilterBool(rtFilter, arena.allocateFrom("hdr"), true);
+                OIDNNative.oidnCommitFilter(rtFilter);
+                OIDNNative.oidnExecuteFilter(rtFilter);
+
+                MemorySegment pErrMsg = arena.allocate(ValueLayout.ADDRESS);
+                int err = OIDNNative.oidnGetDeviceError(oidnDevice, pErrMsg);
+                if (err != 0) {
+                    LOGGER.warn("[OidnPhotoDenoiser] OIDN execution error code={}", err);
+                    return false;
+                }
+                OIDNNative.oidnReadBuffer(devOut, 0L, bytes, hostOut);
+                MemorySegment.copy(hostOut, ValueLayout.JAVA_FLOAT, 0L, outputRgb32, 0, expected);
+                return true;
+            } finally {
+                OIDNNative.oidnReleaseBuffer(devIn);
+                OIDNNative.oidnReleaseBuffer(devOut);
+            }
         } catch (Throwable t) {
             LOGGER.warn("[OidnPhotoDenoiser] Denoise failed: {}", t.getMessage());
             return false;

@@ -457,7 +457,7 @@ public class VulkanTerrainPipelineVerificationTest {
         long kPos = TerrainRenderEngine.packColumnKey2D(12, -7);
         long kNeg = TerrainRenderEngine.packColumnKey2D(-12, 7);
         assertTrue(kPos != kNeg, "2D macro column keys must stay distinct for signed coords");
-        var dh = net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance();
+        var dh = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
         dh.configure(true, 1, 64);
 
         // 4. Verify all compiled SPIR-V binaries exist and start with valid SPIR-V magic (0x07230203)

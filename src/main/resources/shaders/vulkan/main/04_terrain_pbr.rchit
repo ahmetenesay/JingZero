@@ -182,6 +182,30 @@ surf.cornerEdgeMask = ((edgeTagByte & 0xF0u) == 0xA0u) ? (edgeTagByte & 0x0Fu): 
             surf.uv16 = f16BarycentricLerp2(uv0, uv1, uv2, bary16);
             surf.uv32 = vec2(surf.uv16);
 
+            // Derive exact UV-aligned world-space tangent/bitangent for rotated entity bones & dynamic 3D ropes
+            vec3 dp1  = vec3(v1.posAndScale.xyz) - vec3(v0.posAndScale.xyz);
+            vec3 dp2  = vec3(v2.posAndScale.xyz) - vec3(v0.posAndScale.xyz);
+            vec2 duv1 = vec2(uv1) - vec2(uv0);
+            vec2 duv2 = vec2(uv2) - vec2(uv0);
+            float uvDet = duv1.x * duv2.y - duv2.x * duv1.y;
+            if (abs(uvDet) > 1e-7) {
+                float invDet = 1.0 / uvDet;
+                vec3 objT = (dp1 * duv2.y - dp2 * duv1.y) * invDet;
+                vec3 objB = (dp2 * duv1.x - dp1 * duv2.x) * invDet;
+                if (dot(objT, objT) > 1e-6 && dot(objB, objB) > 1e-6) {
+                    vec3 wN = vec3(surf.geomNormal16);
+                    vec3 wT = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objT))), 0.0)).xyz;
+                    vec3 wB = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objB))), 0.0)).xyz;
+                    wT -= wN * dot(wT, wN);
+                    wB -= wN * dot(wB, wN);
+                    if (dot(wT, wT) > 1e-5 && dot(wB, wB) > 1e-5) {
+                        surf.tangent16   = f16RenormalizeUnit(f16vec3(normalize(wT)));
+                        surf.bitangent16 = f16RenormalizeUnit(f16vec3(normalize(wB)));
+                        hasExactTriBasis = true;
+                    }
+                }
+            }
+
 uint entLight = rec.materialInfo.z & 0xFFFFu;
 surf.blockLightNorm = clamp(float(entLight & 0xFFu) / 240.0, 0.0, 1.0);
 surf.skyLightNorm = clamp(float((entLight >> 8u) & 0xFFu) / 240.0, 0.0, 1.0);

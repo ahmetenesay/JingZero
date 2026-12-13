@@ -1,8 +1,12 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
+import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
+import net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator;
 import net.chiretallyn.jing_zero.world.spatial.WorldSpatialManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.profiling.InactiveProfiler;
+import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -18,6 +22,31 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(value = Level.class, remap = false)
 public abstract class LevelBlockChangeMixin {
+
+    @Inject(method = {"getProfiler", "m_46473_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onGetProfilerHead(CallbackInfoReturnable<ProfilerFiller> cir) {
+        if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            cir.setReturnValue(InactiveProfiler.INSTANCE);
+        }
+    }
+
+    @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onSetBlockHead(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
+        if (pos == null || !DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            return;
+        }
+        Level level = (Level) (Object) this;
+        if (level.isClientSide) {
+            return;
+        }
+        String dimId = level.dimension().location().toString();
+        if (!DeferredServerMutationQueue.isRegionOwned(dimId, pos.getX() >> 4, pos.getZ() >> 4)) {
+            BlockPos immutablePos = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                    () -> level.setBlock(immutablePos, state, flags, recursionLeft));
+            cir.setReturnValue(true);
+        }
+    }
 
     @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("RETURN"))
     private void onSetBlockReturn(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
@@ -56,6 +85,7 @@ public abstract class LevelBlockChangeMixin {
     private void onLevelClose(CallbackInfo ci) {
         Level level = (Level) (Object) this;
         WorldSpatialManager.closeForLevel(level);
+        net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().onWorldUnload(level);
         if (level.isClientSide) {
             EmbreeAcousticEngine.getInstance().onLevelClose(level);
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().clearMacroColumns();

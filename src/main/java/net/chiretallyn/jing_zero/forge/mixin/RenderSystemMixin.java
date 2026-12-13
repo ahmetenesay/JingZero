@@ -144,10 +144,23 @@ public abstract class RenderSystemMixin {
     @Inject(method = {"setShaderTexture(ILnet/minecraft/resources/ResourceLocation;)V", "m_157456_"}, at = @At("RETURN"), require = 0)
     private static void jingZero$onSetShaderTexture(int textureUnit, ResourceLocation loc, CallbackInfo ci) {
         if (textureUnit == 0 && loc != null) {
+            String path = loc.getPath();
+            if ("textures/entity/lead_knot.png".equals(path) || "textures/entity/lead.png".equals(path)) {
+                var pbr = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+                var binding = pbr.lookupEntityPbrMaterial(path);
+                if (binding != null && binding.has5ChannelArray()) {
+                    int ktx2TexId = pbr.getOrCreate2dDiffuseSliceTextureId(binding.topSlice());
+                    if (ktx2TexId > 0) {
+                        RenderSystem.setShaderTexture(0, ktx2TexId);
+                        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().bindTexture(ktx2TexId);
+                        return;
+                    }
+                }
+            }
             int boundId = RenderSystem.getShaderTexture(0);
             if (boundId > 0) {
                 net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
-                        .getInstance().tagCelestialTexture(loc.getPath(), boundId);
+                        .getInstance().tagCelestialTexture(path, boundId);
             }
         }
     }

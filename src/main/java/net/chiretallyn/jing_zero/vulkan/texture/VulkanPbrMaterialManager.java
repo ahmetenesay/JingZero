@@ -81,6 +81,10 @@ public final class VulkanPbrMaterialManager {
 
     /** Default packaged 1K UASTC->BC7 KTX2 block PBR resource location. */
     public static final String PACKAGED_PBR_BLOCK_RESOURCE = "/assets/jing_zero/textures/block";
+    /**
+     * Default packaged 1K UASTC->BC7 KTX2 entity PBR resource location.
+     */
+    public static final String PACKAGED_PBR_ENTITY_RESOURCE = "/assets/jing_zero/textures/entity";
 
     /**
      * Option B vs Option A switch for Vanilla Block Texture Extinguishing:
@@ -480,6 +484,14 @@ public final class VulkanPbrMaterialManager {
         bindAlias("purpur_pillar_side", "minecraft:purpur_pillar");
         bindAlias("reinforced_deepslate_side", "minecraft:reinforced_deepslate");
         bindAlias("sandstone_side", "minecraft:sandstone");
+
+        // Entity 1K KTX2 PBR textures (assets/jing_zero/textures/entity/lead)
+        bindAlias("textures/entity/lead.png", "minecraft:lead");
+        bindAlias("textures/entity/lead", "minecraft:lead");
+        bindAlias("entity/lead", "minecraft:lead");
+        bindAlias("textures/entity/lead_knot.png", "minecraft:lead_knot");
+        bindAlias("textures/entity/lead_knot", "minecraft:lead_knot");
+        bindAlias("entity/lead_knot", "minecraft:lead_knot");
     }
 
     private void bindAlias(String csCatalogName, String minecraftId) {
@@ -528,11 +540,27 @@ public final class VulkanPbrMaterialManager {
 
     /**
      * Resolves packaged 1K KTX2 PBR textures from {@code /assets/jing_zero/textures/block}
-     * (either exploded dev resources or packed mod JAR) with dev source tree fallback.
+     * and {@code /assets/jing_zero/textures/entity} (either exploded dev resources or packed mod JAR)
+     * with dev source tree fallback.
      */
     private void loadFromPackagedResources() {
+        loadPackagedKtx2Category(
+                PACKAGED_PBR_BLOCK_RESOURCE,
+                "",
+                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "block"),
+                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block")
+        );
+        loadPackagedKtx2Category(
+                PACKAGED_PBR_ENTITY_RESOURCE,
+                "entity/",
+                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "entity"),
+                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "entity")
+        );
+    }
+
+    private void loadPackagedKtx2Category(String resourceRoot, String keyPrefix, Path... devFallbacks) {
         try {
-            URL resUrl = VulkanPbrMaterialManager.class.getResource(PACKAGED_PBR_BLOCK_RESOURCE);
+            URL resUrl = VulkanPbrMaterialManager.class.getResource(resourceRoot);
             if (resUrl != null) {
                 URI uri = resUrl.toURI();
                 if ("jar".equalsIgnoreCase(uri.getScheme())) {
@@ -545,10 +573,10 @@ public final class VulkanPbrMaterialManager {
                         } catch (FileSystemAlreadyExistsException already) {
                             fs = FileSystems.getFileSystem(uri);
                         }
-                        Path jarBlockDir = fs.getPath(PACKAGED_PBR_BLOCK_RESOURCE);
-                        if (Files.isDirectory(jarBlockDir)) {
-                            scanAndRegisterKtx2Directory(jarBlockDir);
-                            uploadScannedTextures(jarBlockDir);
+                        Path jarDir = fs.getPath(resourceRoot);
+                        if (Files.isDirectory(jarDir)) {
+                            scanAndRegisterKtx2Directory(jarDir, keyPrefix);
+                            uploadScannedTextures(jarDir, keyPrefix);
                             return;
                         }
                     } finally {
@@ -559,27 +587,25 @@ public final class VulkanPbrMaterialManager {
                 } else {
                     Path dir = Path.of(uri);
                     if (Files.isDirectory(dir)) {
-                        scanAndRegisterKtx2Directory(dir);
-                        uploadScannedTextures(dir);
+                        scanAndRegisterKtx2Directory(dir, keyPrefix);
+                        uploadScannedTextures(dir, keyPrefix);
                         return;
                     }
                 }
             }
 
-            // Dev fallback if resources were generated directly in src/main/resources without re-running processResources
-            Path[] devFallbacks = {
-                    Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "block"),
-                    Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block")
-            };
-            for (Path fallback : devFallbacks) {
-                if (Files.isDirectory(fallback)) {
-                    scanAndRegisterKtx2Directory(fallback);
-                    uploadScannedTextures(fallback);
-                    return;
+            if (devFallbacks != null) {
+                for (Path fallback : devFallbacks) {
+                    if (Files.isDirectory(fallback)) {
+                        scanAndRegisterKtx2Directory(fallback, keyPrefix);
+                        uploadScannedTextures(fallback, keyPrefix);
+                        return;
+                    }
                 }
             }
         } catch (Throwable t) {
-            LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning packaged PBR block textures: {}", t.getMessage());
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed scanning packaged PBR textures ({}): {}",
+                    resourceRoot, t.getMessage());
         }
     }
 
@@ -1020,6 +1046,10 @@ public final class VulkanPbrMaterialManager {
     ) {
     }
 
+    public PbrMaterialBinding lookupEntityPbrMaterial(String entityTextureKey) {
+        return lookupRegistered5ChMaterial(entityTextureKey);
+    }
+
     private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
         if (name == null || name.isEmpty()) return null;
         String lower = name.toLowerCase(Locale.ROOT);
@@ -1169,14 +1199,19 @@ public final class VulkanPbrMaterialManager {
      * and shared physics folders ({@code wools, concretes, concrete_powders, glass_panes}).
      */
     public int scanAndRegisterKtx2Directory(Path pbrDirectory) {
+        return scanAndRegisterKtx2Directory(pbrDirectory, "");
+    }
+
+    public int scanAndRegisterKtx2Directory(Path pbrDirectory, String keyPrefix) {
         if (pbrDirectory == null || !Files.isDirectory(pbrDirectory)) {
             return 0;
         }
+        String safePrefix = (keyPrefix != null) ? keyPrefix : "";
         int registeredCount = 0;
         try (var stream = Files.list(pbrDirectory)) {
             for (Path folder : stream.toList()) {
                 if (!Files.isDirectory(folder)) continue;
-                String folderName = folder.getFileName().toString().toLowerCase(Locale.ROOT);
+                String folderName = safePrefix + folder.getFileName().toString().toLowerCase(Locale.ROOT);
 
                 // Collect all .ktx2 files in this block subfolder
                 Map<String, Integer> prefixChannelFlags = new HashMap<>();
@@ -2237,14 +2272,19 @@ public final class VulkanPbrMaterialManager {
     private record Ktx2UploadItem(String faceKey, PbrChannelRole role, Path file) {}
 
     public int uploadScannedTextures(Path pbrDir) {
+        return uploadScannedTextures(pbrDir, "");
+    }
+
+    public int uploadScannedTextures(Path pbrDir, String keyPrefix) {
         if (pbrDir == null || !Files.isDirectory(pbrDir) || device.equals(MemorySegment.NULL)) {
             return 0;
         }
+        String safePrefix = (keyPrefix != null) ? keyPrefix : "";
         java.util.List<Ktx2UploadItem> items = new java.util.ArrayList<>();
         try (var folders = Files.list(pbrDir)) {
             for (Path folder : folders.toList()) {
                 if (!Files.isDirectory(folder)) continue;
-                String folderName = folder.getFileName().toString().toLowerCase(Locale.ROOT);
+                String folderName = safePrefix + folder.getFileName().toString().toLowerCase(Locale.ROOT);
 
                 try (var files = Files.list(folder)) {
                     for (Path f : files.toList()) {

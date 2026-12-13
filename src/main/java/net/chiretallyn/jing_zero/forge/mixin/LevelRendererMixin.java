@@ -99,6 +99,7 @@ public abstract class LevelRendererMixin {
             }
             TerrainRenderEngine.getInstance().clearAllMeshes();
             net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine.getInstance().clearWorldState();
+            net.chiretallyn.jing_zero.physics.LeashPhysicsManager.getInstance().clearClientChains();
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] Dimension transition RT/ART reset warning: {}", t.getMessage());
@@ -552,7 +553,7 @@ public abstract class LevelRendererMixin {
             }
             if (mcCol != null && mcCol.level != null && staticBudgetRemaining > 2) {
                 int loadedRadBlocks = (mcCol.options != null) ? Math.min(288, mcCol.options.renderDistance().get() * 16) : 192;
-                net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance().updateAndRegister(
+                net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().updateAndRegister(
                         mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId);
             }
             // Automatically evicts chunks that unloaded or moved outside the 288-block open-world horizon
@@ -563,6 +564,8 @@ public abstract class LevelRendererMixin {
         } finally {
             net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setWorldRenderPhase(false);
             net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().setWorldRecording(false);
+            net.chiretallyn.jing_zero.physics.LeashPhysicsManager.getInstance().onClientFrameEnd();
+            net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(this.level);
         }
     }
 }

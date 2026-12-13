@@ -2,6 +2,13 @@
 
 package net.chiretallyn.sdl;
 
+import net.chiretallyn.sdl.*;
+import net.chiretallyn.sdl.callbacks.*;
+import net.chiretallyn.sdl.events.*;
+import net.chiretallyn.sdl.gpu.*;
+import net.chiretallyn.sdl.haptic.*;
+import net.chiretallyn.sdl.types.*;
+
 import java.lang.invoke.*;
 import java.lang.foreign.*;
 import java.nio.ByteOrder;

@@ -1,15 +1,22 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
+import net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator;
 import net.chiretallyn.jing_zero.world.spatial.WorldSpatialManager;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.entity.EntityTickList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Synchronizes each {@link ServerLevel}'s Intel Embree 4 {@link WorldSpatialManager}
@@ -21,10 +28,38 @@ public abstract class ServerLevelWorldMixin {
     @Inject(method = {"tick", "m_8793_"}, at = @At("HEAD"))
     private void onServerLevelTick(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         ServerLevel self = (ServerLevel) (Object) this;
+        if (TbbServerTickCoordinator.getInstance().wasLevelSyncedThisTick(self)) {
+            return;
+        }
         WorldSpatialManager mgr = WorldSpatialManager.getOrCreate(self);
         if (mgr != null) {
             mgr.syncEntities(self.getAllEntities());
         }
+    }
+
+    @Redirect(
+            method = {"tick", "m_8793_"},
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/entity/EntityTickList;forEach(Ljava/util/function/Consumer;)V"),
+            require = 0
+    )
+    private void jingZero$parallelEntityTickForEach(EntityTickList entityList, Consumer<Entity> consumer) {
+        TbbServerTickCoordinator.getInstance().parallelTickEntities(
+                (ServerLevel) (Object) this, entityList, consumer);
+    }
+
+    @Inject(method = {"addFreshEntity", "m_7967_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onAddFreshEntity(Entity entity, CallbackInfoReturnable<Boolean> cir) {
+        if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addFreshEntity(entity));
+            cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = {"tick", "m_8793_"}, at = @At("TAIL"), require = 0)
+    private void onServerLevelTickTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
+        TbbServerTickCoordinator.getInstance().commitDeferredMutationsOnServerThread();
+        net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer((ServerLevel) (Object) this);
     }
 
     @Inject(method = {"onBlockStateChange", "m_6559_"}, at = @At("TAIL"))
@@ -37,6 +72,8 @@ public abstract class ServerLevelWorldMixin {
 
     @Inject(method = "close", at = @At("TAIL"))
     private void onServerLevelClose(CallbackInfo ci) {
-        WorldSpatialManager.closeForLevel((ServerLevel) (Object) this);
+        ServerLevel self = (ServerLevel) (Object) this;
+        TbbServerTickCoordinator.getInstance().onLevelClosed(self);
+        WorldSpatialManager.closeForLevel(self);
     }
 }

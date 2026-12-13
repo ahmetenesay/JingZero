@@ -355,6 +355,9 @@ public final class CpuThreadScheduler {
         if (IS_LINUX) {
             return applyRoleLinux(role);
         }
+        if (HardwareMonitor.IS_MAC) {
+            return applyRoleMacOs(role);
+        }
         return false;
     }
 
@@ -371,6 +374,9 @@ public final class CpuThreadScheduler {
         }
         if (IS_LINUX) {
             return applyRoleLinux(role);
+        }
+        if (HardwareMonitor.IS_MAC) {
+            return applyRoleMacOs(role);
         }
         return false;
     }
@@ -416,6 +422,15 @@ public final class CpuThreadScheduler {
                 int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);
                 anyApplied |= (ok != 0);
             }
+
+            // 4. Windows MMCSS ("Games" / "Pro Audio") for Render & Audio real-time scheduling
+            if (role == ThreadRole.RENDER_GRAPHICS) {
+                anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                        .registerWindowsMmcssThread("Games");
+            } else if (role == ThreadRole.AUDIO_REALTIME) {
+                anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                        .registerWindowsMmcssThread("Pro Audio");
+            }
             return anyApplied;
         } catch (Throwable t) {
             LOGGER.debug("[CpuThreadScheduler] applyRoleWindows({}) failed: {}", role, t.getMessage());
@@ -424,17 +439,34 @@ public final class CpuThreadScheduler {
     }
 
     private static boolean applyRoleLinux(ThreadRole role) {
-        if (MH_LINUX_SCHED_SETAFFINITY == null) return false;
+        boolean anyApplied = false;
+        if (role == ThreadRole.RENDER_GRAPHICS || role == ThreadRole.AUDIO_REALTIME) {
+            anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                    .applyLinuxLowTimerSlack();
+        }
+        if (MH_LINUX_SCHED_SETAFFINITY == null) return anyApplied;
         long mask = getAffinityMaskForRole(role);
-        if (mask == 0L) return false;
+        if (mask == 0L) return anyApplied;
         try (Arena local = TbbArena.ofConfined()) {
             MemorySegment cpuSet = local.allocate(128L, 8L);
             cpuSet.set(ValueLayout.JAVA_LONG, 0L, mask);
             int rc = (int) MH_LINUX_SCHED_SETAFFINITY.invokeExact(0, 128L, cpuSet.address());
-            return rc == 0;
+            return anyApplied || (rc == 0);
         } catch (Throwable ignored) {
-            return false;
+            return anyApplied;
         }
+    }
+
+    private static boolean applyRoleMacOs(ThreadRole role) {
+        // Apple Silicon / macOS GCD QoS mapping: P-cores (USER_INTERACTIVE) vs E-cores (UTILITY/BACKGROUND)
+        int qosClass = switch (role) {
+            case RENDER_GRAPHICS, AUDIO_REALTIME -> 0x21; // QOS_CLASS_USER_INTERACTIVE (P-cores)
+            case COMPUTE_PARALLEL -> 0x19;                // QOS_CLASS_USER_INITIATED
+            case BACKGROUND_WORKER -> 0x11;               // QOS_CLASS_UTILITY (E-cores)
+            case IO_LOW_POWER -> 0x09;                    // QOS_CLASS_BACKGROUND
+        };
+        return net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                .applyMacOsThreadQoS(qosClass, 0);
     }
 
     /**

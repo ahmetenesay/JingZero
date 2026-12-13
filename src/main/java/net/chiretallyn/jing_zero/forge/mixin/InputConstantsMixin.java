@@ -37,9 +37,9 @@ public abstract class InputConstantsMixin {
 
     /**
      * @author JingZero
-     * @reason Route mouse callbacks directly to Panama GLFW upcalls
+     * @reason Route mouse callbacks directly to Panama GLFW upcalls (SRG m_84838_ verified in output.srg)
      */
-    @Overwrite(aliases = {"m_84848_"})
+    @Overwrite(aliases = {"m_84838_"})
     public static void setupMouseCallbacks(
             long window,
             GLFWCursorPosCallbackI cursorPosCb,
@@ -54,9 +54,9 @@ public abstract class InputConstantsMixin {
 
     /**
      * @author JingZero
-     * @reason Route mouse grab/release directly to Panama GLFW
+     * @reason Route mouse grab/release directly to Panama GLFW (SRG m_84833_ verified in output.srg)
      */
-    @Overwrite(aliases = {"m_84838_"})
+    @Overwrite(aliases = {"m_84833_"})
     public static void grabOrReleaseMouse(long window, int inputModeValue, double x, double y) {
         PanamaGlfwBridge.glfwSetCursorPos(window, x, y);
         PanamaGlfwBridge.glfwSetInputMode(window, GLFW_CURSOR, inputModeValue);
@@ -64,9 +64,18 @@ public abstract class InputConstantsMixin {
 
     /**
      * @author JingZero
-     * @reason Route raw mouse motion toggle directly to Panama GLFW
+     * @reason Route raw mouse motion support query directly to Panama GLFW (SRG m_84826_ verified in output.srg)
      */
-    @Overwrite(aliases = {"m_84842_"})
+    @Overwrite(aliases = {"m_84826_"})
+    public static boolean isRawMouseInputSupported() {
+        return PanamaGlfwBridge.glfwRawMouseMotionSupported();
+    }
+
+    /**
+     * @author JingZero
+     * @reason Route raw mouse motion toggle directly to Panama GLFW (SRG m_84848_ verified in output.srg)
+     */
+    @Overwrite(aliases = {"m_84848_"})
     public static void updateRawMouseInput(long window, boolean enable) {
         if (PanamaGlfwBridge.glfwRawMouseMotionSupported()) {
             PanamaGlfwBridge.glfwSetInputMode(window, GLFW_RAW_MOUSE_MOTION, enable ? 1 : 0);

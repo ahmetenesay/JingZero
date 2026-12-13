@@ -94,10 +94,17 @@ public final class VulkanDlssUpscaler {
     }
 
     private static boolean isNvidiaAdapter(VulkanContext ctx) {
-        if (ctx == null || ctx.getPhysicalDeviceInfo() == null || ctx.getPhysicalDeviceInfo().name() == null) {
+        if (ctx == null || ctx.getPhysicalDeviceInfo() == null) {
             return false;
         }
-        String n = ctx.getPhysicalDeviceInfo().name().toLowerCase(Locale.ROOT);
+        var info = ctx.getPhysicalDeviceInfo();
+        if (info.vendorId() == net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.PCI_VENDOR_NVIDIA) {
+            return true;
+        }
+        if (info.name() == null) {
+            return false;
+        }
+        String n = info.name().toLowerCase(Locale.ROOT);
         return n.contains("nvidia") || n.contains("geforce") || n.contains("rtx") || n.contains("quadro");
     }
 

@@ -83,6 +83,8 @@ public final class VulkanContext {
     private boolean maintenance4Enabled = false;
     private boolean pushDescriptorEnabled = false;
     private boolean lowLatency2Enabled = false;
+    private boolean win32FullScreenExclusiveEnabled = false;
+    private boolean presentWaitEnabled = false;
     private MemorySegment latencySleepSemaphore = MemorySegment.NULL;
     private long latencySleepSignalValue = 0L;
     private java.lang.invoke.MethodHandle mhSetLatencySleepModeNV = null;
@@ -169,7 +171,9 @@ public final class VulkanContext {
             // 5. Create Logical Device & Queues
             createLogicalDevice();
 
-            // 5.5 Initialize Real VMA (vma.dll) Allocator
+            // 5.5 Initialize Real VMA (vma.dll) Allocator + OS/GPU-Vendor UMA-safe VRAM Budget
+            var platOpt = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance();
+            platOpt.applyOsRuntimeOptimizations();
             boolean bdaSupported = VulkanCapabilityLadder.supportsVulkan12Core(
                     physicalDeviceInfo.apiMajor(), physicalDeviceInfo.apiMinor());
             int heapCount = 2;
@@ -192,8 +196,12 @@ public final class VulkanContext {
                 }
             } catch (Throwable ignored) {
             }
+            long effectiveBudget = platOpt.computeEffectiveVramBudgetBytes(
+                    dedicatedLocalVramBytes, sharedSystemRamBytes,
+                    physicalDeviceInfo.isUnifiedMemory(), physicalDeviceInfo.gpuVendor());
             net.chiretallyn.jing_zero.memory.VulkanVramCleaner.configureHardwareVramBudget(
-                    dedicatedLocalVramBytes, sharedSystemRamBytes);
+                    physicalDeviceInfo.isUnifiedMemory() ? effectiveBudget : dedicatedLocalVramBytes,
+                    sharedSystemRamBytes);
             VulkanVmaAllocator.getInstance().init(
                     this.instance,
                     this.physicalDeviceInfo.device(),
@@ -204,7 +212,7 @@ public final class VulkanContext {
                     heapCount
             );
 
-            // 6. Create Swapchain (with VK_NV_low_latency2 latency metadata when supported)
+            // 6. Create Swapchain (with Windows DXGI VK_EXT_full_screen_exclusive & VK_NV_low_latency2 when supported)
             this.swapchain = new VulkanSwapchain(
                     this.device,
                     this.physicalDeviceInfo.device(),
@@ -214,9 +222,19 @@ public final class VulkanContext {
                     this.windowWidth,
                     this.windowHeight
             );
+            boolean needSwapRecreate = false;
+            if (this.win32FullScreenExclusiveEnabled) {
+                this.swapchain.setWin32FullScreenExclusiveEnabled(true);
+                needSwapRecreate = true;
+            }
             if (this.lowLatency2Enabled) {
                 this.swapchain.setLowLatency2Enabled(true);
+                needSwapRecreate = true;
+            }
+            if (needSwapRecreate) {
                 this.swapchain.recreate(this.windowWidth, this.windowHeight);
+            }
+            if (this.lowLatency2Enabled) {
                 configureLowLatency2SleepMode();
             }
 
@@ -337,6 +355,7 @@ public final class VulkanContext {
             int instanceFlags = 0;
             if (os.contains("win")) {
                 addInstanceExtIfSupported("VK_KHR_win32_surface", availableExts, addedExts, extensions, arena);
+                addInstanceExtIfSupported("VK_KHR_get_surface_capabilities2", availableExts, addedExts, extensions, arena);
             } else if (os.contains("mac") || os.contains("darwin") || os.contains("osx")) {
                 if (!addInstanceExtIfSupported("VK_EXT_metal_surface", availableExts, addedExts, extensions, arena)) {
                     addInstanceExtIfSupported("VK_MVK_macos_surface", availableExts, addedExts, extensions, arena);
@@ -513,6 +532,11 @@ public final class VulkanContext {
             boolean hasMeshExt = supportedExts.contains("VK_EXT_mesh_shader");
             boolean hasPushDescExt = supportedExts.contains("VK_KHR_push_descriptor");
             boolean hasLowLatency2Ext = supportedExts.contains("VK_NV_low_latency2");
+            boolean hasWin32FseExt = net.chiretallyn.jing_zero.hardware.HardwareMonitor.IS_WINDOWS
+                    && supportedExts.contains("VK_EXT_full_screen_exclusive");
+            boolean hasPresentWaitExt = supportedExts.contains("VK_KHR_present_id")
+                    && supportedExts.contains("VK_KHR_present_wait");
+            boolean hasAmdShaderCoreProps = supportedExts.contains("VK_AMD_shader_core_properties2");
 
             if (hasSerExt) extNames.add(Vulkan.VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME());
             if (hasOmmExt) {
@@ -526,6 +550,18 @@ public final class VulkanContext {
             }
             if (hasLowLatency2Ext) {
                 extNames.add(arena.allocateFrom("VK_NV_low_latency2"));
+            }
+            if (hasWin32FseExt) {
+                extNames.add(Vulkan.VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME());
+                this.win32FullScreenExclusiveEnabled = true;
+            }
+            if (hasPresentWaitExt) {
+                extNames.add(arena.allocateFrom("VK_KHR_present_id"));
+                extNames.add(arena.allocateFrom("VK_KHR_present_wait"));
+                this.presentWaitEnabled = true;
+            }
+            if (hasAmdShaderCoreProps) {
+                extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties2"));
             }
 
             pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
@@ -1311,8 +1347,8 @@ public final class VulkanContext {
                     // 1.5. Async Compute Queue Pass (DIBSS Culling + Distant Horizons 64x64 SVO LOD):
                     //      Dispatches on dedicated Compute Queue (Queue 2) + VkTimelineSemaphore when available!
                     var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
-                    var dhSvo = net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance();
-                    boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhSvo.hasPendingGpuDispatch();
+                    var dhEngine = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
+                    boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhEngine.hasPendingGpuDispatch();
                     if (hasAsyncComputeWork
                             && physicalDeviceInfo.dedicatedComputeQueue()
                             && !computeCommandPool.equals(MemorySegment.NULL)
@@ -1325,7 +1361,7 @@ public final class VulkanContext {
                         VulkanFastCmd.resetCommandBuffer(cCmdAddr, 0);
                         VulkanFastCmd.beginCommandBuffer(cCmdAddr, beginInfo.address());
                         boolean dispatchedDibss = dibssGpu.hasQueuedComputeDispatch() && dibssGpu.flushQueuedComputePass(cCmd);
-                        boolean dispatchedDh = dhSvo.hasPendingGpuDispatch() && dhSvo.recordPendingGpuCompute(cCmd, arena, currentFrame);
+                        boolean dispatchedDh = dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cCmd, arena, currentFrame);
                         VulkanFastCmd.endCommandBuffer(cCmdAddr);
                         if (dispatchedDibss || dispatchedDh) {
                             long targetVal = ++computeTimelineValue;
@@ -1353,7 +1389,7 @@ public final class VulkanContext {
                                     pendingAsyncComputeSignalVal = targetVal;
                                     computeSlotTimelineValue[currentFrame] = targetVal;
                                     if (dispatchedDh) {
-                                        dhSvo.markGpuComputeSubmitted(currentFrame, targetVal, true);
+                                        dhEngine.markGpuComputeSubmitted(currentFrame, targetVal, true);
                                     }
                                 }
                             }
@@ -1362,8 +1398,8 @@ public final class VulkanContext {
                         if (dibssGpu.hasQueuedComputeDispatch()) {
                             dibssGpu.flushQueuedComputePass(cmd);
                         }
-                        if (dhSvo.hasPendingGpuDispatch() && dhSvo.recordPendingGpuCompute(cmd, arena, currentFrame)) {
-                            dhSvo.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
+                        if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
+                            dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
                         }
                     }
                     // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions BEFORE TLAS & Ray Tracing
@@ -1661,7 +1697,7 @@ public final class VulkanContext {
         }
         VulkanDrawBridge.getInstance().destroyBuffers();
         net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().destroy();
-        net.chiretallyn.jing_zero.terrain.DistantHorizonsSvoEngine.getInstance().destroy();
+        net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().destroy();
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().destroy();
         ShaderSystem.getInstance().destroy(device);
         net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance().destroy();
@@ -1748,6 +1784,14 @@ public final class VulkanContext {
 
     public boolean isMaintenance4Enabled() {
         return maintenance4Enabled;
+    }
+
+    public boolean isWin32FullScreenExclusiveEnabled() {
+        return win32FullScreenExclusiveEnabled;
+    }
+
+    public boolean isPresentWaitEnabled() {
+        return presentWaitEnabled;
     }
 
     public boolean isPushDescriptorEnabled() {
