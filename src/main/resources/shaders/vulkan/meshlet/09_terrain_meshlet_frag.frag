@@ -32,6 +32,15 @@ layout (location = 0) out vec4 outFragColor;
 
 const float PI = 3.14159265359;
 
+float jzPow5(float x) { float x2 = x * x; return x2 * x2 * x; }
+float jzSrgbToLinear(float c) { float x = clamp(c, 0.0, 1.0); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 jzSrgbToLinear(vec3 c) { vec3 x = clamp(c, vec3(0.0), vec3(1.0)); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 jzLinearToSrgb(vec3 c) {
+    vec3 x = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 s1 = sqrt(x); vec3 s2 = sqrt(s1); vec3 s3 = sqrt(s2);
+    return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.022541147 * x, vec3(0.0), vec3(1.0));
+}
+
 void main() {
     uint sliceId = inSliceAndFlags.x & 0xFFFFu;
     uint physId = (inSliceAndFlags.x >> 16u) & 0xFFFFu;
@@ -61,10 +70,10 @@ void main() {
         albedo = diff.rgb;
         alpha = diff.a;
         if ((pbrFlags & 16u) == 0u) {
-            albedo *= pow(clamp(inColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+            albedo *= jzSrgbToLinear(inColor.rgb);
         } else {
             float lumaShade = max(inColor.r, max(inColor.g, inColor.b));
-            albedo *= pow(clamp(lumaShade, 0.25, 1.0), 2.2);
+            albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
         }
 
         if ((pbrFlags & 32u) != 0u) {
@@ -84,7 +93,7 @@ void main() {
         }
     } else {
         vec4 texColor = textureGrad(uBlockAtlas, inUv, dUdx, dUdy);
-        albedo = pow(clamp(texColor.rgb * inColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+        albedo = jzSrgbToLinear(texColor.rgb * inColor.rgb);
         alpha = texColor.a * inColor.a;
     }
 
@@ -106,7 +115,7 @@ void main() {
     // Self-shadowing normal horizon falloff when face points away from sun
     float shadowTerm = smoothstep(-0.08, 0.22, dot(geomN, L)) * ndl;
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
-    vec3 F = F0 + (1.0 - F0) * pow(1.0 - vdh, 5.0);
+    vec3 F = F0 + (1.0 - F0) * jzPow5(1.0 - vdh);
     float a = roughness * roughness;
     float a2 = max(1e-4, a * a);
     float denom = ndh * ndh * (a2 - 1.0) + 1.0;
@@ -129,7 +138,8 @@ void main() {
     // Atmospheric distance fog matching sky horizon
     float dist = length(scene.camPosTime.xyz - inWorldPos);
     float maxDist = max(64.0, scene.mipAdaptiveParams.z);
-    float fogT = clamp(pow(dist / maxDist, 2.0) * max(0.35, scene.skyZenithFog.w * 24.0), 0.0, 0.92);
+    float distNorm = dist / maxDist;
+    float fogT = clamp((distNorm * distNorm) * max(0.35, scene.skyZenithFog.w * 24.0), 0.0, 0.92);
     color = mix(color, scene.skyHorizonAmbient.rgb, fogT);
 
     // Fast GPU Crosshair Targeted Block Isolation on Tier 3 Meshlets
@@ -143,8 +153,8 @@ void main() {
         }
     }
 
-    // ACES filmic + IEC sRGB output
+    // ACES filmic + IEC sRGB output (zero SFU Pow)
     color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);
-    color = clamp(pow(max(color, vec3(0.0)), vec3(1.0 / 2.2)), 0.0, 1.0);
+    color = jzLinearToSrgb(color);
     outFragColor = vec4(color, alpha);
 }

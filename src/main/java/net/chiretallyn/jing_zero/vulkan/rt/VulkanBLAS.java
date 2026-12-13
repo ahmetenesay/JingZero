@@ -1136,11 +1136,18 @@ public final class VulkanBLAS {
             VulkanVramCleaner.VulkanBufferCarrier compactCarrier,
             long compactDeviceAddr) {
         if (destroyed) {
+            // CRITICAL SYNC FIX: vkCmdCopyAccelerationStructureKHR targeting compactAs was ALREADY
+            // recorded into the active frame command buffer! Defer destruction until after GPU retires it.
             MemorySegment pfnDestroy = ctx.getDeviceProc("vkDestroyAccelerationStructureKHR");
-            if (!pfnDestroy.equals(MemorySegment.NULL)) {
-                PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, device, compactAs, MemorySegment.NULL);
-            }
-            compactCarrier.close();
+            final MemorySegment dev = this.device;
+            ctx.deferCleanup(() -> {
+                if (compactAs != null && !compactAs.equals(MemorySegment.NULL) && !pfnDestroy.equals(MemorySegment.NULL)) {
+                    PFN_vkDestroyAccelerationStructureKHR.invoke(pfnDestroy, dev, compactAs, MemorySegment.NULL);
+                }
+                if (compactCarrier != null) {
+                    compactCarrier.close();
+                }
+            });
             return;
         }
         MemorySegment oldAs = this.accelerationStructure;

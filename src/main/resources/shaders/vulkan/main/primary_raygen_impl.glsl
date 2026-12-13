@@ -94,7 +94,7 @@ vec3 evaluateVolumetricCelestialShafts(
 
         celDir = useSun ? sunDirNorm : moonDir;
         hgAniso = useSun ? 0.82 : 0.76;
-        twilight = exp(-pow((sunDirNorm.y - 0.03) / 0.16, 2.0));
+        twilight = exp(-jzSqr((sunDirNorm.y - 0.03) * (1.0 / 0.16)));
         if (useSun) {
             vec3 noonCol = vec3(1.18, 1.08, 0.90);
             vec3 sunsetCol = vec3(1.65, 0.50, 0.14);
@@ -325,7 +325,7 @@ RestirReservoir unpackReservoir(uvec4 raw) {
     uint meta = (raw.w >> 24u) & 0xFFu;
     uint wBits = meta & 0x1Fu;
     uint mBits = (meta >> 5u) & 0x7u;
-    r.W = (wBits > 0u) ? (pow(float(wBits) / 31.0, 2.0) * 8.0) : 0.0;
+    r.W = (wBits > 0u) ? (jzSqr(float(wBits) * (1.0 / 31.0)) * 8.0) : 0.0;
     r.M = (wBits > 0u) ? float(mBits + 1u) : 0.0;
     return r;
 }
@@ -569,7 +569,7 @@ void main() {
                                         : 1.0;
                                 prd.sunVisibility = shVis;
                                 if (shVis > 0.01) {
-                                    float sunTw = exp(-pow((sunDirNorm.y - 0.04) / 0.16, 2.0));
+                                    float sunTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
                                     vec3 sunCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(sunTw * 1.15, 0.0, 1.0))
                                             * camera.sunDirection.w * sunElev * shTint;
                                     vec3 H = normalize(gV + sunDirNorm);
@@ -578,7 +578,7 @@ void main() {
                                     float ndh = max(0.0, dot(gN, H));
                                     float vdh = max(0.0, dot(gV, H));
                                     vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
-                                    vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - vdh, 5.0);
+                                    vec3 F = F0 + (vec3(1.0) - F0) * jzPow5(1.0 - vdh);
                                     float a = prd.roughness * prd.roughness;
                                     float a2 = max(1e-5, a * a);
                                     float den = ndh * ndh * (a2 - 1.0) + 1.0;
@@ -690,7 +690,7 @@ void main() {
                 if (causticGate > 0.005) {
                     float caustic = evaluateWaterCaustics(prd.worldPos, sunDirNorm, waterDepth, camera.camPos.w);
                     float nDotS = max(0.0, dot(normalize(prd.normal), sunDirNorm));
-                    float sunTw = exp(-pow((sunDirNorm.y - 0.04) / 0.16, 2.0));
+                    float sunTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
                     vec3 sunCausticCol = mix(vec3(2.35, 2.25, 2.05), vec3(2.55, 0.85, 0.30), clamp(sunTw * 1.15, 0.0, 1.0));
                     prd.radiance += prd.albedo * sunCausticCol * caustic * causticGate * nDotS * 1.15;
                 }
@@ -757,7 +757,7 @@ void main() {
                 float NdotV = clamp(dot(shadingN, V), 0.001, 1.0);
                 float r0Glass = (glassIor - 1.0) / (glassIor + 1.0);
                 float F0_scalar = (isWaterEnter || isWaterExit) ? 0.02 : (r0Glass * r0Glass);
-                float fresnelS = F0_scalar + (1.0 - F0_scalar) * pow(1.0 - NdotV, 5.0);
+                float fresnelS = F0_scalar + (1.0 - F0_scalar) * jzPow5(1.0 - NdotV);
 
                 // Analyze glass optical class from empirical KTX2 RGBA:
                 //   - Clear glass:            alpha ~ 0.015 (<0.12), low saturation -> crystal transparent
@@ -934,7 +934,7 @@ void main() {
             float oneMinusRefl = 0.96 * (1.0 - clamp(prd.metallic, 0.0, 1.0));
             vec3 F0 = mix(vec3(0.04), prd.albedo, prd.metallic);
             float grazingIbl = clamp(surfSmooth + (1.0 - oneMinusRefl), 0.0, 1.0);
-            vec3 F_nv = mix(F0, vec3(grazingIbl), pow(1.0 - NdotV_surf, 5.0));
+            vec3 F_nv = mix(F0, vec3(grazingIbl), jzPow5(1.0 - NdotV_surf));
             float fresnelMax = max(F_nv.r, max(F_nv.g, F_nv.b));
 
             float rtSpecW = computeRtSpecBlend(surfPercepRough, prd.metallic);
@@ -973,7 +973,7 @@ void main() {
                     float NdotL_spec = max(0.05, dot(shadingN, specDir));
                     vec3 specF0 = mix(vec3(0.04), savedAlbedo, savedMetal);
                     float specGrazing = clamp(savedSmooth + (1.0 - 0.96 * (1.0 - savedMetal)), 0.0, 1.0);
-                    vec3 F_vh = mix(specF0, vec3(specGrazing), pow(1.0 - VdotH, 5.0));
+                    vec3 F_vh = mix(specF0, vec3(specGrazing), jzPow5(1.0 - VdotH));
                     float alpha = savedRough * savedRough;
                     float a2 = alpha * alpha;
                     float surfRed = 1.0 / (a2 + 1.0);
@@ -1231,7 +1231,7 @@ void main() {
                 vec3 H = normalize(V + nextDir);
                 float VdotH = clamp(dot(V, H), 0.0, 1.0);
                 float NdotL_spec = max(0.05, dot(shadingN, nextDir));
-                vec3 F_vh = mix(F0, vec3(grazingIbl), pow(1.0 - VdotH, 5.0));
+                vec3 F_vh = mix(F0, vec3(grazingIbl), jzPow5(1.0 - VdotH));
                 float alpha = effRough * effRough;
                 float a2 = alpha * alpha;
                 float surfRed = 1.0 / (a2 + 1.0);

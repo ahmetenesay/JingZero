@@ -42,6 +42,9 @@ layout (location = 1) out vec4 outGbufNormalRough;   // RGBA16F: rgb = world sha
 layout (location = 2) out vec4 outGbufMotionMetal;   // RGBA16F: rg = screen-space UV motion (prevUV - currUV), b = metalness, a = emissiveFlag
 layout (location = 3) out vec4 outGbufWorldPosValid; // RGBA32F: xyz = exact world position, w = 1.0 (valid raster primary hit)
 
+float jzSrgbToLinear(float c) { float x = clamp(c, 0.0, 1.0); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 jzSrgbToLinear(vec3 c) { vec3 x = clamp(c, vec3(0.0), vec3(1.0)); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+
 void main() {
     uint sliceId = inSliceAndFlags.x & 0xFFFFu;
     uint physId = (inSliceAndFlags.x >> 16u) & 0xFFFFu;
@@ -75,10 +78,10 @@ void main() {
         albedo = diff.rgb;
         alpha = diff.a;
         if ((pbrFlags & 16u) == 0u) {
-            albedo *= pow(clamp(inColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+            albedo *= jzSrgbToLinear(inColor.rgb);
         } else {
             float lumaShade = max(inColor.r, max(inColor.g, inColor.b));
-            albedo *= pow(clamp(lumaShade, 0.25, 1.0), 2.2);
+            albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
         }
 
         if ((pbrFlags & 32u) != 0u) {
@@ -98,7 +101,7 @@ void main() {
         }
     } else {
         vec4 texColor = textureGrad(uBlockAtlas, inUv, dUdx, dUdy);
-        albedo = pow(clamp(texColor.rgb * inColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+        albedo = jzSrgbToLinear(texColor.rgb * inColor.rgb);
         alpha = texColor.a * inColor.a;
     }
 

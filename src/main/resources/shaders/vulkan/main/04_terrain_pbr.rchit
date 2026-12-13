@@ -150,7 +150,7 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             f16vec3 c1_16 = f16vec3(float16_t(v1.packedColor & 0xFFu), float16_t((v1.packedColor >> 8u) & 0xFFu), float16_t((v1.packedColor >> 16u) & 0xFFu)) * inv255_16;
             f16vec3 c2_16 = f16vec3(float16_t(v2.packedColor & 0xFFu), float16_t((v2.packedColor >> 8u) & 0xFFu), float16_t((v2.packedColor >> 16u) & 0xFFu)) * inv255_16;
             f16vec3 cLerp16 = clamp(f16BarycentricLerp3(c0_16, c1_16, c2_16, bary16), f16vec3(float16_t(0.0)), f16vec3(float16_t(1.0)));
-            surf.vertexColor = pow(vec3(cLerp16), vec3(2.2));
+            surf.vertexColor = jzSrgbToLinear(vec3(cLerp16));
 
             // Decode per-vertex UV2 Minecraft lightmap on packed f16vec2 ALUs (blockLight + skyLight simultaneously!)
             const float16_t inv240_16 = float16_t(1.0 / 240.0);
@@ -451,7 +451,7 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
     vec4 baseSample = textureLod(globalTextures[nonuniformEXT(texId)], uv, lod);
 #endif
     // Decode sRGB atlas byte values (UNORM) into linear light space before PBR shading to avoid double-gamma washout
-    outAlbedo = pow(max(baseSample.rgb, vec3(0.0)), vec3(2.2));
+    outAlbedo = jzSrgbToLinear(baseSample.rgb);
     outAlpha  = baseSample.a;
 
     float l00 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(-1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
@@ -797,7 +797,7 @@ SemanticMaterialWeights classifySemanticMaterial(
     w.clearcoat = 0.0;
     w.sssTint = vec3(1.0, 0.36, 0.18);
 
-    vec3 srgb = pow(clamp(linearAlbedo, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+    vec3 srgb = jzLinearToSrgbApprox(linearAlbedo);
     vec3 hsv = rgbToHsv(srgb);
     float luma = dot(linearAlbedo, LUMA_WEIGHTS);
 
@@ -892,11 +892,11 @@ vec3 evaluateMarschnerHairBSDF(vec3 N, vec3 T, vec3 V, vec3 L, vec3 albedo, floa
     vec3 Lperp = normalize(L - T * sinThetaI + N * 1e-4);
     vec3 Vperp = normalize(V - T * sinThetaO + N * 1e-4);
     float cosPhi = dot(Lperp, Vperp);
-    float F_hair = 0.046 + 0.954 * pow(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0), 5.0);
+    float F_hair = 0.046 + 0.954 * jzPow5(clamp(1.0 - max(0.0, dot(N, V)), 0.0, 1.0));
 
     vec3 lobeR   = vec3(0.28) * F_hair * M_R * (0.5 + 0.5 * max(0.0, cosPhi));
     vec3 lobeTRT = (albedo * albedo) * (1.0 - F_hair) * M_TRT * 0.55;
-    float ttRim  = pow(clamp(-cosPhi, 0.0, 1.0), 4.0) * (1.0 - F_hair);
+    float ttRim  = jzPow4(clamp(-cosPhi, 0.0, 1.0)) * (1.0 - F_hair);
     vec3 lobeTT  = sqrt(max(albedo, vec3(0.02))) * ttRim * 0.38;
 
     return (lobeR + lobeTRT + lobeTT) * (cosThetaI * cosThetaO) * hairWeight * 0.65;
@@ -951,7 +951,7 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-7);
 
-    vec3 F = F0 + (vec3(1.0) - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    vec3 F = F0 + (vec3(1.0) - F0) * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
@@ -967,8 +967,8 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
     specular *= energyComp;
 
     float fd90         = 0.5 + 2.0 * VdotH * VdotH * perceptualRoughness;
-    float lightScatter = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotL, 0.0, 1.0), 5.0);
-    float viewScatter  = 1.0 + (fd90 - 1.0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+    float lightScatter = 1.0 + (fd90 - 1.0) * jzPow5(clamp(1.0 - NdotL, 0.0, 1.0));
+    float viewScatter  = 1.0 + (fd90 - 1.0) * jzPow5(clamp(1.0 - NdotV, 0.0, 1.0));
     float oneMinusReflectivity = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
     vec3  diffuse      = (vec3(1.0) - F) * oneMinusReflectivity * (albedo / PI) * lightScatter * viewScatter;
     // Conserve energy between standard Lambert/Disney diffuse and dual-lobe Burley SSS
@@ -982,7 +982,7 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
         float ccAlpha2 = ccAlpha * ccAlpha;
         float ccDenom = NdotH * NdotH * (ccAlpha2 - 1.0) + 1.0;
         float D_cc = ccAlpha2 / (PI * ccDenom * ccDenom + 1e-6);
-        float F_cc = (0.04 + 0.96 * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0)) * sem.clearcoat;
+        float F_cc = (0.04 + 0.96 * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0))) * sem.clearcoat;
         float G_cc = 0.25 / max(VdotH * VdotH, 0.08);
         clearcoatSpec = vec3(D_cc * F_cc * G_cc * NdotL);
         clearcoatAtten = 1.0 - F_cc * 0.75;
@@ -1024,7 +1024,7 @@ vec3 evaluateGlassDirectBRDF(vec3 N, vec3 V, vec3 L, float roughness, vec3 glass
     float alpha2 = max(1e-5, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-5);
-    float F      = F0 + (1.0 - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    float F      = F0 + (1.0 - F0) * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
@@ -1057,7 +1057,7 @@ vec3 evaluateWaterDirectBRDF(vec3 N, vec3 V, vec3 L, float roughness, vec3 water
     float alpha2 = max(1e-5, alpha * alpha);
     float denom  = NdotH * NdotH * (alpha2 - 1.0) + 1.0;
     float D      = alpha2 / (PI * denom * denom + 1e-5);
-    float F      = 0.02 + 0.98 * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    float F      = 0.02 + 0.98 * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
 
     float lambdaV = NdotL * sqrt((-NdotV * alpha2 + NdotV) * NdotV + alpha2);
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
@@ -1140,7 +1140,7 @@ void evaluateScannedEmissive(
             for (int dx = -1; dx <= 1; ++dx) {
                 vec2 tapUV = clamp(mat.emissiveUv + vec2(float(dx), float(dy)) * stepUV, vec2(0.0), vec2(1.0));
                 vec3 srgb  = textureLod(globalTextures[nonuniformEXT(mat.emissiveSliceId)], tapUV, 0.0).rgb;
-                vec3 lin   = pow(max(srgb, vec3(0.0)), vec3(2.2));
+                vec3 lin   = jzSrgbToLinear(srgb);
                 float e    = computeLuminanceEnergy(lin);
                 texMin = min(texMin, e);
                 texMax = max(texMax, e);
@@ -1179,7 +1179,7 @@ void evaluateScannedEmissive(
             maxHdrGain  = clamp(cfg.header.w, 0.5, 10.0);
 
             // Convert perceptual sRGB albedo to HSV so .mcmeta hue_min/hue_max degrees match image editors 1:1
-            vec3 srgbPix = pow(clamp(mat.albedo, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+            vec3 srgbPix = jzLinearToSrgbApprox(mat.albedo);
             vec3 hsv     = rgbToHsv(srgbPix);
 
             float hueEmit = 0.0;
@@ -1341,7 +1341,7 @@ void main() {
     float savedSunVis = 0.0;
     float savedPulsarVis = 0.0;
     float sunElevationFade = smoothstep(-0.06, 0.10, L.y);
-    float sunTwilight      = exp(-pow((L.y - 0.04) / 0.16, 2.0));
+    float sunTwilight      = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
     if (endDim) {
         vec3 endKeyCol;
         vec3 endKeyDir = findEndNebulaKeyLight(endKeyCol);

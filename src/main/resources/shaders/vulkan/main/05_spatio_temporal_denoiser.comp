@@ -391,9 +391,15 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
         varDenom = min(varDenom, 0.28);
     }
     float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.07 + centerDepth * 0.032));
+    float invDepthScale = 1.0 / depthScale;
+    float invPlanarRelax = 1.0 / mix(1.2, 1.8, roughFactor);
+    float invVarDenom = 1.0 / varDenom;
+    float invColDenom = 1.0 / (varDenom * 3.2 + 0.16);
+    float invCenterLumSq = 1.0 / (centerLum * centerLum + 0.02);
     // Balanced normal stopping removes 1-SPP GI noise smoothly while keeping crisp normal-map & reflection edges
     float normPower  = mix(64.0, 22.0, roughFactor) / max(0.25, push.phiNormal * 2.8);
     float16_t invAlbScale16 = float16_t(1.0 / mix(0.022, 0.095, roughFactor));
+    const float NEG_EXP_CUTOFF = 9.21034; // -ln(1e-4)
 
     for (int dy = -2; dy <= 2; dy++) {
         for (int dx = -2; dx <= 2; dx++) {
@@ -409,25 +415,24 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
 
             // Packed FP16 normal edge stopping (preserves normal map micro-relief & reflection contours)
             float nDot = float(max(float16_t(0.0), dot(centerNorm16, nNorm16)));
+            if (nDot <= 0.001) continue;
             float normalW = pow(nDot, normPower);
             if (normalW < 1e-4) continue;
 
-            // Angle-relaxed depth edge stopping when surface normals align closely
+            // Fused log-domain edge stopping: 1 single exp() instead of 5 exp() + 4 fdiv per tap!
             float depDiff = abs(centerDepth - nDep);
-            float planarRelax = (nDot > 0.96) ? mix(1.2, 1.8, roughFactor) : 1.0;
-            float depthW  = exp(-depDiff / (depthScale * planarRelax));
-            if (depthW < 1e-4) continue;
+            float depTerm = depDiff * invDepthScale * ((nDot > 0.96) ? invPlanarRelax : 1.0);
+            if (depTerm > NEG_EXP_CUTOFF) continue;
 
             // Packed f16vec4 albedo+roughness edge stopping (single 4-wide FP16 diff!)
             f16vec4 nAlbRough16 = f16vec4(imageLoad(inAlbedoRoughness, sampleCoord));
             f16vec4 arDiff16 = nAlbRough16 - centerAlbRough16;
             float albDist = float(dot(arDiff16.rgb, arDiff16.rgb) * invAlbScale16);
-            float albedoW = exp(-albDist);
-            if (albedoW < 1e-4) continue;
+            if (albDist > NEG_EXP_CUTOFF) continue;
 
             float roughDiff = float(arDiff16.a);
-            float roughW    = exp(-(roughDiff * roughDiff) / 0.015);
-            if (roughW < 1e-4) continue;
+            float roughTerm = (roughDiff * roughDiff) * (1.0 / 0.015);
+            if (roughTerm > NEG_EXP_CUTOFF) continue;
 
             vec4  nSample = imageLoad(inRadiance, sampleCoord);
             if (nSample.a < -0.5) continue;
@@ -435,23 +440,23 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             float nVar    = max(0.0, nSample.a);
             if (any(isnan(nColor)) || any(isinf(nColor))) continue;
 
-            vec3 nLinAlb = vec3(nAlbRough16.rgb * nAlbRough16.rgb);
-            float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85);
-            vec3  nDemod     = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
-            vec3  nIrr       = nColor / nDemod;
+            f16vec3 nLinAlb16 = nAlbRough16.rgb * nAlbRough16.rgb;
+            float16_t nSpecDom16 = float16_t(clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85));
+            f16vec3 nDemod16 = mix(max(nLinAlb16, f16vec3(float16_t(0.10))), f16vec3(float16_t(1.0)), nSpecDom16);
+            vec3 nIrr = nColor / vec3(nDemod16);
             float nLum       = luminance(nIrr);
             float lumDiff    = abs(nLum - centerLum);
             vec3  colDiff    = nIrr - centerIrr;
-            float colDist    = dot(colDiff, colDiff) / (centerLum * centerLum + 0.02);
-            float colorW     = exp(-lumDiff / varDenom - colDist / (varDenom * 3.2 + 0.16));
+            float colDist = dot(colDiff, colDiff) * invCenterLumSq;
+            float colTerm = lumDiff * invVarDenom + colDist * invColDenom;
             float maxPairLum = max(centerLum, nLum);
             if (maxPairLum > 1.8) {
                 float relJump = lumDiff / max(0.25, maxPairLum);
-                colorW *= exp(-(relJump * relJump) * 14.0);
+                colTerm += (relJump * relJump) * 14.0;
             }
 
             float kernelW = h[dx + 2] * h[dy + 2];
-            float w       = kernelW * colorW * normalW * depthW * albedoW * roughW;
+            float w = kernelW * normalW * exp(-(depTerm + albDist + roughTerm + colTerm));
 
             irrSum    += nIrr * w;
             varSum    += nVar * (w * w);

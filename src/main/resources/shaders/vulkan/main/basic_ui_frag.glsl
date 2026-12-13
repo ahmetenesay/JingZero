@@ -351,10 +351,12 @@ void main() {
         if (rawAlpha < push.alphaCutout) {
             discard;
         }
+        vec3 tClamped = clamp(texColor.rgb, vec3(0.0), vec3(1.0));
         vec3 linBase = (push.shaderMode == 4)
-        ? clamp(texColor.rgb, vec3(0.0), vec3(1.0))
-        : pow(clamp(texColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
-        vec3 linTint = pow(clamp(fragColor.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
+        ? tClamped
+        : tClamped * (tClamped * (tClamped * 0.305306011 + 0.682171111) + 0.012522878);
+        vec3 fClamped = clamp(fragColor.rgb, vec3(0.0), vec3(1.0));
+        vec3 linTint = fClamped * (fClamped * (fClamped * 0.305306011 + 0.682171111) + 0.012522878);
         vec3 albedo = linBase * linTint;
 
         // Micro-normal relief derived from local texture height/luma gradients for crisp GUI PBR bevels
@@ -379,13 +381,15 @@ void main() {
         float VdotH = max(0.0, dot(H, V));
 
         vec3 F0 = mix(vec3(0.04), albedo, metalness);
-        vec3 F = F0 + (vec3(1.0) - F0) * pow(1.0 - VdotH, 5.0);
+        float omv = 1.0 - VdotH; float omv2 = omv * omv;
+        vec3 F = F0 + (vec3(1.0) - F0) * (omv2 * omv2 * omv);
         float alpha = roughness * roughness;
         float a2 = max(1e-4, alpha * alpha);
         float surfaceReduction = 1.0 / (a2 + 1.0);
         float oneMinusReflectivity = 0.96 * (1.0 - metalness);
         float grazingTerm = clamp((1.0 - roughness) + (1.0 - oneMinusReflectivity), 0.0, 1.0);
-        vec3 F_ibl = mix(F0, vec3(grazingTerm), pow(1.0 - NdotV, 5.0));
+        float omn = 1.0 - NdotV; float omn2 = omn * omn;
+        vec3 F_ibl = mix(F0, vec3(grazingTerm), omn2 * omn2 * omn);
 
         float denom = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
         float D = a2 / max(3.14159265 * denom * denom, 1e-4);
@@ -407,7 +411,7 @@ void main() {
         litLin = litLin / (vec3(1.0) + litLin * 0.22);
 
         vec3 sLow = litLin * 12.92;
-        vec3 sHigh = 1.055 * pow(max(litLin, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+        vec3 sHigh = 1.055 * pow(max(litLin, vec3(0.0031308)), vec3(1.0 / 2.4)) - 0.055;
         vec3 outSrgb = clamp(mix(sLow, sHigh, step(vec3(0.0031308), litLin)), 0.0, 1.0);
         outColor = vec4(outSrgb, rawAlpha);
         return;

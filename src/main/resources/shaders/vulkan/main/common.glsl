@@ -19,6 +19,25 @@
 #define PI 3.14159265358979323846
 const vec3 LUMA_WEIGHTS = vec3(0.2126, 0.7152, 0.0722);
 
+// Zero-SFU ALU Fast Math Helpers (replaces expensive SFU OpExtInst Pow on integer/half-integer/sRGB powers)
+float jzSqr(float x) { return x * x; }
+float jzCube(float x) { return x * x * x; }
+float jzPow4(float x) { float x2 = x * x; return x2 * x2; }
+float jzPow5(float x) { float x2 = x * x; return x2 * x2 * x; }
+float jzPow14(float x) { float x2 = x * x; float x4 = x2 * x2; float x8 = x4 * x4; return x8 * x4 * x2; }
+float jzPow18(float x) { float x2 = x * x; float x4 = x2 * x2; float x8 = x4 * x4; return x8 * x8 * x2; }
+float jzPow64(float x) { float v = x * x; v *= v; v *= v; v *= v; v *= v; return v * v; }
+float jzInvPow15(float x) { float r = inversesqrt(x); return r * r * r; }
+float jzSrgbToLinear(float c) { float x = clamp(c, 0.0, 1.0); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 jzSrgbToLinear(vec3 c) { vec3 x = clamp(c, vec3(0.0), vec3(1.0)); return x * (x * (x * 0.305306011 + 0.682171111) + 0.012522878); }
+vec3 jzLinearToSrgbApprox(vec3 c) {
+    vec3 x = clamp(c, vec3(0.0), vec3(1.0));
+    vec3 s1 = sqrt(x);
+    vec3 s2 = sqrt(s1);
+    vec3 s3 = sqrt(s2);
+    return clamp(0.662002687 * s1 + 0.684122060 * s2 - 0.323583601 * s3 - 0.022541147 * x, vec3(0.0), vec3(1.0));
+}
+
 // -----------------------------------------------------------------------------
 // Material & 5-Channel PBR Feature Flags (GeometryInstanceRecord.materialInfo.y low 16 bits)
 // -----------------------------------------------------------------------------
@@ -553,7 +572,7 @@ vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilig
         panoramicSky    = mix(nightColor * 0.90, dayColor * 0.58, dayFactor);
     }
 
-    outTwilight = exp(-pow((sunDir.y - 0.025) / 0.145, 2.0));
+    outTwilight = exp(-jzSqr((sunDir.y - 0.025) * (1.0 / 0.145)));
     if (outTwilight > 0.004) {
         float cosSun         = dot(dir, sunDir);
         float aboveHorizon   = smoothstep(-0.28, 0.04, dir.y);
@@ -1024,7 +1043,7 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
     float oneMinusReflectivity = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
     float grazingTerm = clamp(smoothness + (1.0 - oneMinusReflectivity), 0.0, 1.0);
-    float fresnelGrazing = pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+    float fresnelGrazing = jzPow5(clamp(1.0 - NdotV, 0.0, 1.0));
     vec3 F_ibl = mix(F0, vec3(grazingTerm), fresnelGrazing);
     vec3 kD = vec3(oneMinusReflectivity);
 
@@ -1109,7 +1128,7 @@ vec3 applyVolumetricAerialPerspective(
         if (effNethDist <= 0.01) {
             return sceneRadiance;
         }
-        vec3 nethColor = pow(clamp(camera.skyHorizon.rgb, vec3(0.02), vec3(1.0)), vec3(2.2)) * 0.45 + vec3(0.14, 0.035, 0.015);
+        vec3 nethColor = jzSrgbToLinear(clamp(camera.skyHorizon.rgb, vec3(0.02), vec3(1.0))) * 0.45 + vec3(0.14, 0.035, 0.015);
         float sigmaNeth = max(camera.skyZenith.w * 1.4, 0.0045);
         float nethFog = clamp(1.0 - exp(-effNethDist * sigmaNeth), 0.0, 0.72);
         return mix(sceneRadiance, nethColor, nethFog);
@@ -1136,15 +1155,15 @@ vec3 applyVolumetricAerialPerspective(
     float nightWeight = smoothstep(0.12, -0.18, sunDir.y);
 
     // Subtle biome sky tinting from CameraUBO while preserving HDR sunset/skybox lighting
-    vec3 linearHor    = pow(clamp(camera.skyHorizon.rgb, vec3(0.0), vec3(1.0)), vec3(2.2));
-    vec3 linearZen    = pow(clamp(camera.skyZenith.rgb,  vec3(0.0), vec3(1.0)), vec3(2.2));
+    vec3 linearHor = jzSrgbToLinear(camera.skyHorizon.rgb);
+    vec3 linearZen = jzSrgbToLinear(camera.skyZenith.rgb);
     vec3 biomeSkyTint = mix(linearHor, linearZen, clamp(max(rayDir.y, 0.0) * 1.8, 0.0, 1.0));
     vec3 aerialColor  = mix(skySample, biomeSkyTint * 0.55 + skySample * 0.45, 0.16 * dayWeight);
 
     // Subtle baseline forward Henyey-Greenstein Mie atmospheric haze (true 3D volumetric sun/moon shafts are ray-marched in raygen)
     float cosTheta = dot(rayDir, sunDir);
     float gSun     = 0.72;
-    float hgSun    = (1.0 - gSun * gSun) / (4.0 * PI * pow(max(0.05, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta), 1.5));
+    float hgSun = ((1.0 - gSun * gSun) * (0.25 / PI)) * jzInvPow15(max(0.05, 1.0 + gSun * gSun - 2.0 * gSun * cosTheta));
     float sunVis   = smoothstep(-0.05, 0.14, sunDir.y) * clamp(camera.sunDirection.w, 0.0, 1.2);
     vec3  mieTint  = mix(vec3(1.05, 0.96, 0.82), vec3(1.40, 0.44, 0.12), clamp(twilight * 1.15, 0.0, 1.0));
     vec3  mieGlow  = mieTint * hgSun * 0.35 * sunVis;
@@ -1152,7 +1171,7 @@ vec3 applyVolumetricAerialPerspective(
     // Subtle baseline nocturnal lunar haze
     float cosMoon  = dot(rayDir, -sunDir);
     float gMoon    = 0.65;
-    float hgMoon   = (1.0 - gMoon * gMoon) / (4.0 * PI * pow(max(0.07, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon), 1.5));
+    float hgMoon = ((1.0 - gMoon * gMoon) * (0.25 / PI)) * jzInvPow15(max(0.07, 1.0 + gMoon * gMoon - 2.0 * gMoon * cosMoon));
     mieGlow += vec3(0.45, 0.62, 0.95) * hgMoon * 0.06 * nightWeight;
 
     // Layer 1: Large-scale atmospheric Rayleigh/Mie aerial perspective
@@ -1230,7 +1249,7 @@ vec3 evaluateCrossAnisotropicGlareBRDF(
     float V2 = smithAnisotropicVisibility(NdotV, NdotL, dotTV, dotBV, dotTL, dotBL, aNarrow, aWide);
 
     vec3 F0      = mix(vec3(0.04), albedo, metalness);
-    vec3 F       = F0 + (vec3(1.0) - F0) * pow(clamp(1.0 - VdotH, 0.0, 1.0), 5.0);
+    vec3 F = F0 + (vec3(1.0) - F0) * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
 
     vec3 anisoSpec = 0.5 * (D1 * V1 + D2 * V2) * F * NdotL * glareMask;
     // Soft high-energy shoulder preserves vivid metallic specular color without NaN/firefly spikes
@@ -1320,7 +1339,7 @@ float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
 
 float evaluateHenyeyGreensteinPhase(float cosTheta, float g) {
     float g2 = g * g;
-    return (1.0 - g2) / (4.0 * PI * pow(max(0.008, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+    return ((1.0 - g2) * (0.25 / PI)) * jzInvPow15(max(0.008, 1.0 + g2 - 2.0 * g * cosTheta));
 }
 
 // -----------------------------------------------------------------------------
@@ -1618,7 +1637,7 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
     float bDist = sqrt(b2);
     float extDist = max(0.0, bDist - rStar * 0.94);
     float extCorona = exp(-extDist * 1.45) * (0.62 + 0.55 * aimSurge) * (1.0 - starMask) * blurAtten;
-    float limbHalo = exp(-pow((bDist - rStar * 1.02) / 0.16, 2.0)) * (1.0 - starMask) * 0.85 * blurAtten;
+    float limbHalo = exp(-jzSqr((bDist - rStar * 1.02) * (1.0 / 0.16))) * (1.0 - starMask) * 0.85 * blurAtten;
     vec3 coronaCol = mix(colOuterNavy, colAzure8000FF, exp(-extDist * 2.2)) * extCorona
     + colCoreIce * limbHalo;
 
@@ -1682,7 +1701,7 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
             float profCore = exp(-uRad * uRad * 5.2);
             float profMain = exp(-uRad * uRad * 1.35);
             float profSheath = exp(-uRad * uRad * 0.36);
-            float ionShockRim = exp(-pow((uRad - 1.16) / 0.22, 2.0));
+            float ionShockRim = exp(-jzSqr((uRad - 1.16) * (1.0 / 0.22)));
 
             // Base #0080FF Jet Palette + Subtle Violet Fringe (#2B0080) + Controlled #00FF80 Accents
             vec3 sheathCol = mix(colOuterNavy, colAzure8000FF, smoothstep(0.10, 0.72, profMain));
@@ -1748,14 +1767,14 @@ vec3 evaluateEndPulsar(vec3 rayDir, vec3 baseSky, float skyLod, float timeSec) {
                 float cosLat2 = clamp(1.0 - (zA * zA) / max(r2, 1e-4), 0.03, 1.0);
                 float Lshell = r / cosLat2;
 
-                float ring1 = exp(-pow((Lshell - 2.05) / 0.17, 2.0));
-                float ring2 = exp(-pow((Lshell - 2.80) / 0.19, 2.0));
-                float ring3 = exp(-pow((Lshell - 3.70) / 0.22, 2.0));
-                float ring4 = exp(-pow((Lshell - 4.75) / 0.25, 2.0));
-                float ring5 = exp(-pow((Lshell - 5.95) / 0.28, 2.0));
+                float ring1 = exp(-jzSqr((Lshell - 2.05) * (1.0 / 0.17)));
+                float ring2 = exp(-jzSqr((Lshell - 2.80) * (1.0 / 0.19)));
+                float ring3 = exp(-jzSqr((Lshell - 3.70) * (1.0 / 0.22)));
+                float ring4 = exp(-jzSqr((Lshell - 4.75) * (1.0 / 0.25)));
+                float ring5 = exp(-jzSqr((Lshell - 5.95) * (1.0 / 0.28)));
 
                 float azD = atan(dot(perpA, dipV), dot(perpA, dipU) + 1e-6);
-                float arc1 = pow(0.5 + 0.5 * cos(azD * 7.0 + 0.8 - spinPhase), 3.0);
+                float arc1 = jzCube(0.5 + 0.5 * cos(azD * 7.0 + 0.8 - spinPhase));
                 float arc2 = pow(0.5 + 0.5 * cos(azD * 10.0 + 3.1 - spinPhase * 2.0), 3.4);
 
                 float fInt = (ring1 * (0.28 + 0.72 * arc1)

@@ -21,10 +21,10 @@ vec3 computeSolarFlare(vec3 rayDir, vec3 sunDir, float twilightFactor) {
 
     // Smooth isotropic Henyey-Greenstein Mie atmospheric corona (zero fake 4-arm billboard spikes)
     float mieG = 0.85;
-    float miePhase = (1.5 * (1.0 - mieG * mieG) * (1.0 + cosTheta * cosTheta)) /
-                     ((2.0 + mieG * mieG) * pow(max(0.0008, 1.0 + mieG * mieG - 2.0 * mieG * cosTheta), 1.5));
-    float sunCoronaInner = pow(max(0.0, cosTheta), 64.0) * 1.45;
-    float sunCoronaOuter = pow(max(0.0, cosTheta), 14.0) * mix(0.38, 0.95, twilightFactor);
+    float miePhase = ((1.5 * (1.0 - mieG * mieG)) / (2.0 + mieG * mieG)) * (1.0 + cosTheta * cosTheta) *
+                     jzInvPow15(max(0.0008, 1.0 + mieG * mieG - 2.0 * mieG * cosTheta));
+    float sunCoronaInner = jzPow64(max(0.0, cosTheta)) * 1.45;
+    float sunCoronaOuter = jzPow14(max(0.0, cosTheta)) * mix(0.38, 0.95, twilightFactor);
 
     // Shift solar disc & corona from crisp warm-white at noon to deep red-orange at sunrise/sunset
     vec3 noonTint   = vec3(1.00, 0.94, 0.82);
@@ -71,7 +71,7 @@ vec3 compositeLunarDisc(vec3 baseSky, vec3 rayDir, vec3 sunDir) {
     vec3 result = baseSky;
     if (r2 < 1.02) {
         vec2 moonUV = p * 0.5 + vec2(0.5);
-        vec3 moonTex = pow(max(textureLod(moonSampler, moonUV, 0.0).rgb, vec3(0.0)), vec3(2.2));
+        vec3 moonTex = jzSrgbToLinear(textureLod(moonSampler, moonUV, 0.0).rgb);
         float discMask = 1.0 - smoothstep(0.97, 1.0, r2);
 
         vec3 earthshine = baseSky * 0.15 + moonTex * vec3(0.03, 0.04, 0.06);
@@ -136,7 +136,7 @@ void main() {
             // Indirect GI bounces rely on NEE in rchit for direct sunlight; add only soft corona to avoid sun-disc fireflies
             float cosTheta = dot(rayDir, sunDir);
             float sunVis = smoothstep(-0.06, 0.12, sunDir.y);
-            float corona = pow(max(0.0, cosTheta), 18.0) * 0.18 * sunVis;
+            float corona = jzPow18(max(0.0, cosTheta)) * 0.18 * sunVis;
             vec3 flareTint = mix(vec3(1.00, 0.93, 0.78), vec3(1.30, 0.34, 0.09), clamp(twilightFactor * 1.15, 0.0, 1.0));
             skyWithSun += flareTint * corona;
         }
