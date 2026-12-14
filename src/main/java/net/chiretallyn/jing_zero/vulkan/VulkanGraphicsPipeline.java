@@ -1913,7 +1913,7 @@ public final class VulkanGraphicsPipeline {
 
             // 4. Downsample primary raster depth into conservative Hi-Z mip pyramid for next frame's Task Shader occlusion culling!
             if (drewMeshlets) {
-                VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH);
+                VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH, 0);
                 gbufPopulatedThisFrame = true;
             }
             return drewMeshlets;

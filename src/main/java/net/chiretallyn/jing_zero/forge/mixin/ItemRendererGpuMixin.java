@@ -28,7 +28,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(value = ItemRenderer.class, remap = false)
 public abstract class ItemRendererGpuMixin {
 
-    @Inject(method = {"render", "m_115143_"}, at = @At("HEAD"))
+    @Inject(method = {"render", "m_115143_"}, at = @At("HEAD"), cancellable = true)
     private void jingZero$onRenderItemHead(
             ItemStack itemStack,
             ItemDisplayContext displayContext,
@@ -47,8 +47,10 @@ public abstract class ItemRendererGpuMixin {
             return;
         }
         GpuEntityModelCompiler compiler = GpuEntityModelCompiler.getInstance();
-        if (compiler.isWorldOrViewmodelActive()) {
-            compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay);
+        if (compiler.isWorldOrViewmodelActive()
+                && compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay)) {
+            // Cancel duplicate albedo-only vanilla raster draw so ONLY the ray-traced PBR BLAS/TLAS item renders!
+            ci.cancel();
         }
     }
 

@@ -591,7 +591,7 @@ public final class GpuEntityModelCompiler {
      * Bakes and submits a Minecraft {@link net.minecraft.client.resources.model.BakedModel} (held item/block,
      * dropped item, item frame, armor stand equipment) into GPU VRAM {@link VulkanBLAS} + active {@link VulkanTLAS}.
      */
-    public void submitBakedItemModelToTlas(
+    public boolean submitBakedItemModelToTlas(
             net.minecraft.client.resources.model.BakedModel model,
             net.minecraft.world.item.ItemStack stack,
             PoseStack poseStack,
@@ -599,11 +599,11 @@ public final class GpuEntityModelCompiler {
             int combinedOverlay) {
         VulkanTLAS tlas = this.activeFrameTlas;
         if (model == null || tlas == null || !isWorldOrViewmodelActive() || poseStack == null) {
-            return;
+            return false;
         }
         BakedModelPart16 baked = getOrBakeItemModel(model, stack);
         if (baked == null || baked.getStaticBoneBlas() == null || !baked.getStaticBoneBlas().isBuilt()) {
-            return;
+            return false;
         }
 
         float[] mat4 = MklMath.extractMatrix4x4ColMajor(poseStack.last().pose());
@@ -658,7 +658,9 @@ public final class GpuEntityModelCompiler {
                     instFlags,
                     pbrFlags,
                     instanceIdx);
+            return true;
         }
+        return false;
     }
 
     /**

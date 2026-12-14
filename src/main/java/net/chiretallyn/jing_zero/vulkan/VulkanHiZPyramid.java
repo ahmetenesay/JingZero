@@ -23,8 +23,9 @@ public final class VulkanHiZPyramid {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-HiZ");
     private static final VulkanHiZPyramid INSTANCE = new VulkanHiZPyramid();
     private static final int MAX_HIZ_MIPS = 12;
+    private static final int MAX_SET_BANKS = VulkanContext.MAX_FRAMES_IN_FLIGHT * 2;
     private final MemorySegment[] mipViews = new MemorySegment[MAX_HIZ_MIPS];
-    private final MemorySegment[] mipSets = new MemorySegment[MAX_HIZ_MIPS];
+    private final MemorySegment[] mipSets = new MemorySegment[MAX_SET_BANKS * MAX_HIZ_MIPS];
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment setLayout = MemorySegment.NULL;
     private MemorySegment pipeLayout = MemorySegment.NULL;
@@ -54,6 +55,21 @@ public final class VulkanHiZPyramid {
             MemorySegment srcDepthView,
             int srcWidth,
             int srcHeight) {
+        dispatchDownsample(cmd, srcDepthImage, srcDepthView, srcWidth, srcHeight, 1);
+    }
+
+    /**
+     * @param sourceKind {@code 0} for Hybrid Meshlet G-Buffer depth, {@code 1} for HWRT depth.
+     *                   Each {@code (frameSlot, sourceKind)} pair uses isolated descriptor sets so
+     *                   we never overwrite in-flight or same-command-buffer descriptors.
+     */
+    public synchronized void dispatchDownsample(
+            MemorySegment cmd,
+            MemorySegment srcDepthImage,
+            MemorySegment srcDepthView,
+            int srcWidth,
+            int srcHeight,
+            int sourceKind) {
         if (cmd == null || cmd.equals(MemorySegment.NULL)
                 || srcDepthImage == null || srcDepthImage.equals(MemorySegment.NULL)
                 || srcDepthView == null || srcDepthView.equals(MemorySegment.NULL)
@@ -86,11 +102,15 @@ public final class VulkanHiZPyramid {
             MemorySegment pSet = arena.allocate(ValueLayout.JAVA_LONG);
             MemorySegment pPush = arena.allocate(16, 4);
 
+            int bank = (Math.floorMod(ctx.getCurrentFrame(), VulkanContext.MAX_FRAMES_IN_FLIGHT) * 2) + (sourceKind & 1);
+            int bankBase = bank * MAX_HIZ_MIPS;
+
             for (int m = 0; m < mipCount; m++) {
                 int dstW = Math.max(1, width >> m);
                 int dstH = Math.max(1, height >> m);
+                MemorySegment activeSet = mipSets[bankBase + m];
 
-                // Update mip m Set (binding 0 = prevView, binding 1 = mipViews[m])
+                // Update isolated (frameSlot, sourceKind, mip) set (binding 0 = prevView, binding 1 = mipViews[m])
                 MemorySegment iiSrc = VkDescriptorImageInfo.allocate(arena);
                 VkDescriptorImageInfo.sampler(iiSrc, sampler);
                 VkDescriptorImageInfo.imageView(iiSrc, prevView);
@@ -105,7 +125,7 @@ public final class VulkanHiZPyramid {
                 MemorySegment w0 = VkWriteDescriptorSet.asSlice(writes, 0);
                 VkWriteDescriptorSet.sType(w0, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
                 VkWriteDescriptorSet.pNext(w0, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(w0, mipSets[m]);
+                VkWriteDescriptorSet.dstSet(w0, activeSet);
                 VkWriteDescriptorSet.dstBinding(w0, 0);
                 VkWriteDescriptorSet.dstArrayElement(w0, 0);
                 VkWriteDescriptorSet.descriptorCount(w0, 1);
@@ -115,7 +135,7 @@ public final class VulkanHiZPyramid {
                 MemorySegment w1 = VkWriteDescriptorSet.asSlice(writes, 1);
                 VkWriteDescriptorSet.sType(w1, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
                 VkWriteDescriptorSet.pNext(w1, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(w1, mipSets[m]);
+                VkWriteDescriptorSet.dstSet(w1, activeSet);
                 VkWriteDescriptorSet.dstBinding(w1, 1);
                 VkWriteDescriptorSet.dstArrayElement(w1, 0);
                 VkWriteDescriptorSet.descriptorCount(w1, 1);
@@ -124,7 +144,7 @@ public final class VulkanHiZPyramid {
 
                 VulkanFastCmd.updateDescriptorSets(device.address(), 2, writes.address(), 0, 0L);
 
-                pSet.set(ValueLayout.JAVA_LONG, 0L, mipSets[m].address());
+                pSet.set(ValueLayout.JAVA_LONG, 0L, activeSet.address());
                 VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, pipeLayout.address(), 0, 1, pSet.address(), 0, 0L);
 
                 pPush.setAtIndex(ValueLayout.JAVA_INT, 0, prevW);
@@ -227,16 +247,17 @@ public final class VulkanHiZPyramid {
             if (Vulkan.vkCreatePipelineLayout(device, plInfo, vkAlloc, pPipeL) != Vulkan.VK_SUCCESS()) return false;
             this.pipeLayout = MemorySegment.ofAddress(pPipeL.get(ValueLayout.JAVA_LONG, 0));
 
+            int totalSets = MAX_SET_BANKS * MAX_HIZ_MIPS;
             MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(2, arena);
             VkDescriptorPoolSize.type(VkDescriptorPoolSize.asSlice(poolSizes, 0), 1);
-            VkDescriptorPoolSize.descriptorCount(VkDescriptorPoolSize.asSlice(poolSizes, 0), MAX_HIZ_MIPS);
+            VkDescriptorPoolSize.descriptorCount(VkDescriptorPoolSize.asSlice(poolSizes, 0), totalSets);
             VkDescriptorPoolSize.type(VkDescriptorPoolSize.asSlice(poolSizes, 1), 3);
-            VkDescriptorPoolSize.descriptorCount(VkDescriptorPoolSize.asSlice(poolSizes, 1), MAX_HIZ_MIPS);
+            VkDescriptorPoolSize.descriptorCount(VkDescriptorPoolSize.asSlice(poolSizes, 1), totalSets);
 
             MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
             VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
             VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
-            VkDescriptorPoolCreateInfo.maxSets(poolInfo, MAX_HIZ_MIPS);
+            VkDescriptorPoolCreateInfo.maxSets(poolInfo, totalSets);
             VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
             VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
 
@@ -244,17 +265,17 @@ public final class VulkanHiZPyramid {
             if (Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool) != Vulkan.VK_SUCCESS()) return false;
             this.descPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
 
-            MemorySegment layoutsArr = arena.allocate(ValueLayout.JAVA_LONG, MAX_HIZ_MIPS);
-            for (int i = 0; i < MAX_HIZ_MIPS; i++) layoutsArr.setAtIndex(ValueLayout.JAVA_LONG, i, setLayout.address());
+            MemorySegment layoutsArr = arena.allocate(ValueLayout.JAVA_LONG, totalSets);
+            for (int i = 0; i < totalSets; i++) layoutsArr.setAtIndex(ValueLayout.JAVA_LONG, i, setLayout.address());
             MemorySegment allocInfo = VkDescriptorSetAllocateInfo.allocate(arena);
             VkDescriptorSetAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO());
             VkDescriptorSetAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
             VkDescriptorSetAllocateInfo.descriptorPool(allocInfo, descPool);
-            VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, MAX_HIZ_MIPS);
+            VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, totalSets);
             VkDescriptorSetAllocateInfo.pSetLayouts(allocInfo, layoutsArr);
-            MemorySegment pSets = arena.allocate(ValueLayout.JAVA_LONG, MAX_HIZ_MIPS);
+            MemorySegment pSets = arena.allocate(ValueLayout.JAVA_LONG, totalSets);
             if (Vulkan.vkAllocateDescriptorSets(device, allocInfo, pSets) != Vulkan.VK_SUCCESS()) return false;
-            for (int i = 0; i < MAX_HIZ_MIPS; i++) {
+            for (int i = 0; i < totalSets; i++) {
                 mipSets[i] = MemorySegment.ofAddress(pSets.getAtIndex(ValueLayout.JAVA_LONG, i));
             }
 

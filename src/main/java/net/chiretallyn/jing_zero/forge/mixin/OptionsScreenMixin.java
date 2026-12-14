@@ -109,9 +109,9 @@ public abstract class OptionsScreenMixin extends Screen {
                 }
                 case "options.controls" -> controlsBtn = w;
                 case "options.language" -> langBtn = w;
-                case "options.chat" -> chatBtn = w;
+                case "options.chat", "options.chat.title" -> chatBtn = w;
                 case "options.resourcepack" -> packBtn = w;
-                case "options.accessibility" -> accessBtn = w;
+                case "options.accessibility", "options.accessibility.title" -> accessBtn = w;
                 case "options.telemetry" -> telemetryBtn = w;
                 case "options.credits_and_attribution" -> creditsBtn = w;
                 case "gui.done" -> doneBtn = w;

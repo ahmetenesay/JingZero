@@ -396,6 +396,20 @@ public final class ShaderSystem {
     private volatile boolean cfgDeepDvcEnabled = false;
     private volatile boolean cfgSoftwareComputePtMode = false;
     private volatile boolean lastXessRan = false;
+    private float lastJitterX = 0.0f;
+    private float lastJitterY = 0.0f;
+
+    private static float haltonSequence(int index, int base) {
+        float result = 0.0f;
+        float f = 1.0f / (float) base;
+        int i = index;
+        while (i > 0) {
+            result += f * (float) (i % base);
+            i /= base;
+            f /= (float) base;
+        }
+        return result;
+    }
     private volatile boolean lastUpscalerRan = false;
     private int lastBoundGbufGen = -1;
     private int width = 1;
@@ -2168,7 +2182,7 @@ public final class ShaderSystem {
                 0x00200000 /* RAY_TRACING_SHADER_BIT_KHR */,
                 0x00000080 /* FRAGMENT */ | 0x00000800 /* COMPUTE */, 1, arena);
         net.chiretallyn.jing_zero.vulkan.VulkanHiZPyramid.getInstance()
-                .dispatchDownsample(cmd, imgHwrtDepth.image(), imgHwrtDepth.imageView(), width, height);
+                .dispatchDownsample(cmd, imgHwrtDepth.image(), imgHwrtDepth.imageView(), width, height, 1);
 
         // Super-Resolution Upscaler Pass (DLSS-SR / DLSS-RR / XeSS-SR / XeAA / Streamline NIS / DeepDVC)
         // AFTER Auto-Exposure + FH5 Starburst Glare + Post Effects:
@@ -2213,7 +2227,7 @@ public final class ShaderSystem {
                             imgHwrtDepth.image(), imgHwrtDepth.imageView(), 100,
                             imgReactiveMask.image(), imgReactiveMask.imageView(), 9 /* R8_UNORM */,
                             imgXessOutput.image(), imgXessOutput.imageView(), displayWidth, displayHeight, 97,
-                            0.0f, 0.0f, frameCounter <= 1);
+                            lastJitterX, lastJitterY, frameCounter <= 1);
                 }
             }
             if (dlssRan || xessRan) {
@@ -2608,13 +2622,25 @@ public final class ShaderSystem {
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(cfgFogDensity);
         bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(cfgAmbientLevel);
         int flags = (moonPhase << 1) | 1;
-        if (cfgTaaEnabled || cfgDlssEnabled || cfgXessEnabled) flags |= (1 << 4);
+        if (cfgTaaEnabled || cfgDlssEnabled || cfgXessEnabled) {
+            flags |= (1 << 4);
+            int jitterIdx = (frameCounter & 15) + 1;
+            this.lastJitterX = haltonSequence(jitterIdx, 2) - 0.5f;
+            this.lastJitterY = haltonSequence(jitterIdx, 3) - 0.5f;
+        } else {
+            this.lastJitterX = 0.0f;
+            this.lastJitterY = 0.0f;
+        }
         flags |= ((cfgRgssMode & 3) << 5);
         if (cfgPomEnabled) flags |= (1 << 7);
         if (cfgWaterRealistic) flags |= (1 << 8);
         flags |= ((cfgShadowSoftness & 3) << 9);
         flags |= ((cfgTexFilterMode & 3) << 11);
-        int mipIdx = Math.max(0, Math.min(8, Math.round((cfgMipLodBias + 1.0f) * 4.0f)));
+        float autoUpscaleMipBias = (displayWidth > 0 && width > 0 && width < displayWidth)
+                ? (float) (Math.log((double) width / (double) displayWidth) / Math.log(2.0))
+                : 0.0f;
+        float effectiveMipBias = Math.max(-1.0f, Math.min(1.0f, cfgMipLodBias + autoUpscaleMipBias));
+        int mipIdx = Math.max(0, Math.min(8, Math.round((effectiveMipBias + 1.0f) * 4.0f)));
         flags |= (mipIdx << 14);
         int aoIdx = Math.max(0, Math.min(15, Math.round(cfgAoStrength * 10.0f)));
         flags |= (aoIdx << 18);
