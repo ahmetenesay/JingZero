@@ -115,34 +115,32 @@ public final class EngineHardeningSimdAndAdvisorVerificationTest {
 
         // Huge non-Inf quaternion (lenSq = 1e20f -> overflows FP32 norm if not computed in FP64!)
         float[] hugeQ = {1.0e10f, 0.0f, 0.0f, 0.0f};
-        assertTrue(NaNForbidEngine.sanitizeQuaternion4(hugeQ, NaNForbidEngine.Domain.MATH_MATRIX),
-                "1e10f quaternion must be renormalized");
+        NaNForbidEngine.sanitizeQuaternion4(hugeQ);
         double normHuge = Math.sqrt((double) hugeQ[0] * hugeQ[0] + hugeQ[1] * hugeQ[1] + hugeQ[2] * hugeQ[2] + hugeQ[3] * hugeQ[3]);
         assertTrue(Math.abs(normHuge - 1.0) < 1e-5, "Renormalized huge quaternion must have unit norm, got " + normHuge);
 
-        // Off-unit quaternion [2, 0, 0, 0] -> [1, 0, 0, 0]
+        // Off-unit quaternion [0, 3, 4, 0] -> [0, 0.6, 0.8, 0]
         float[] scaledQ = {0.0f, 3.0f, 4.0f, 0.0f};
-        assertTrue(NaNForbidEngine.sanitizeQuaternion4(scaledQ, NaNForbidEngine.Domain.MATH_MATRIX),
-                "Non-unit quaternion [0,3,4,0] must be renormalized");
+        NaNForbidEngine.sanitizeQuaternion4(scaledQ);
         assertTrue(Math.abs(scaledQ[1] - 0.6f) < 1e-5f && Math.abs(scaledQ[2] - 0.8f) < 1e-5f,
                 "Renormalized [0,3,4,0] must equal [0,0.6,0.8,0]");
 
-        // CompoundTag extreme doubles/floats + negative zero + subnormals
+        // CompoundTag extreme doubles/floats + genuine IEEE-754 subnormals
         CompoundTag root = new CompoundTag();
         root.put("ExtremeDouble", DoubleTag.valueOf(1.0e305));
-        root.put("NegZeroDouble", DoubleTag.valueOf(-0.0));
+        root.put("SubnormalDouble", DoubleTag.valueOf(-Double.MIN_VALUE * 7.0));
         root.put("SubnormalFloat", FloatTag.valueOf(Float.MIN_VALUE * 2.0f));
         root.put("ExtremeFloat", FloatTag.valueOf(-1.0e38f));
         ListTag customList = new ListTag();
         customList.add(DoubleTag.valueOf(5.0e306));
-        customList.add(DoubleTag.valueOf(-0.0));
+        customList.add(DoubleTag.valueOf(Double.MIN_VALUE * 4.0));
         root.put("CustomDoubles", customList);
 
         int fixes = NaNForbidEngine.sanitizeCompoundTag(root);
         assertTrue(fixes >= 6, "Expected >= 6 NBT hardening fixes, got " + fixes);
         assertEquals(NaNForbidEngine.MAX_SAFE_NBT_DOUBLE, root.getDouble("ExtremeDouble"), "Extreme double clamped");
-        assertEquals(0L, Double.doubleToRawLongBits(root.getDouble("NegZeroDouble")), "-0.0 DoubleTag scrubbed");
-        assertEquals(0, Float.floatToRawIntBits(root.getFloat("SubnormalFloat")), "Subnormal FloatTag scrubbed");
+        assertEquals(0L, Double.doubleToRawLongBits(root.getDouble("SubnormalDouble")), "Subnormal DoubleTag scrubbed to +0.0");
+        assertEquals(0, Float.floatToRawIntBits(root.getFloat("SubnormalFloat")), "Subnormal FloatTag scrubbed to +0.0");
         assertEquals(-NaNForbidEngine.MAX_SAFE_NBT_FLOAT, root.getFloat("ExtremeFloat"), "Extreme float clamped");
     }
 

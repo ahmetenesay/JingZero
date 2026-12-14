@@ -119,8 +119,8 @@ public final class AdaptiveTickPriorityGovernor {
             return next;
         }
 
-        // Track load streaks using max(instant, ema) for snappy surge response without noise spikes
-        double effectiveMspt = Math.max(msptEmaMs, mspt * 0.85);
+        // Track load streaks using max(ema, 0.92 * instant) for snappy surge response without single-tick noise
+        double effectiveMspt = Math.max(msptEmaMs, mspt * 0.92);
         if (effectiveMspt >= BURST_MSPT_THRESHOLD_MS) {
             burstLoadStreak++;
             highLoadStreak++;
