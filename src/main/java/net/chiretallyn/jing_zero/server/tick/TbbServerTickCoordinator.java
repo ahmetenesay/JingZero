@@ -210,6 +210,47 @@ public final class TbbServerTickCoordinator {
     }
 
     /**
+     * Phase 2 (legacy/pre-scan telemetry helper):
+     * Partitions loaded ticking chunks into 4 non-adjacent spatial checkerboard colors of
+     * {@code 2x2} chunk regions and runs parallel read-only pre-tick sweeps across oneTBB workers.
+     */
+    private static boolean pumpServerQueues(ServerLevel level) {
+        if (level == null) return false;
+        boolean pumped = false;
+        try {
+            if (level.getChunkSource() != null && level.getChunkSource().pollTask()) {
+                pumped = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            MinecraftServer srv = level.getServer();
+            if (srv != null && srv.pollTask()) {
+                pumped = true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return pumped;
+    }
+
+    /**
+     * Enqueues a chunk from {@code ServerChunkCache.tickChunks} for 4-color parallel {@code level.tickChunk} dispatch.
+     */
+    public void recordChunkFor4ColorTick(ServerLevel level, LevelChunk chunk, int randomTickSpeed) {
+        if (chunk == null) return;
+        if (level == null || !isEnabled()) {
+            if (level != null) {
+                level.tickChunk(chunk, randomTickSpeed);
+            }
+            return;
+        }
+        PendingChunkBatch batch = pendingChunkBatch.get();
+        batch.level = level;
+        batch.randomTickSpeed = randomTickSpeed;
+        batch.chunks.add(chunk);
+    }
+
+    /**
      * Global Root Entity Tick Parallelizer (replaces serial {@link EntityTickList#forEach(Consumer)} in {@code ServerLevel.tick}).
      * <p>
      * Separates {@link Player} instances (ticked safely on the Server Thread for menu/network coherence)
@@ -269,12 +310,13 @@ public final class TbbServerTickCoordinator {
             }
         } else {
             final String dimId = level.dimension().location().toString();
+            final java.util.function.BooleanSupplier pump = () -> pumpServerQueues(level);
             for (int c = 0; c < 4; c++) {
                 if (colorMaps[c].isEmpty()) continue;
                 final int activeColor = c;
                 List<EntityRegionBucket> regions = new ArrayList<>(colorMaps[c].values());
 
-                TbbServerTickDag.parallelForEach(regions, 1, region -> {
+                TbbServerTickDag.parallelForEachCooperative(regions, 1, region -> {
                     DeferredServerMutationQueue.WorkerScope scope =
                             mutationQueue.enterRegionScope(dimId, activeColor, region.rx, region.rz);
                     try {
@@ -282,13 +324,18 @@ public final class TbbServerTickCoordinator {
                         for (int i = 0; i < ents.size(); i++) {
                             Entity e = ents.get(i);
                             if (e != null && !e.isRemoved()) {
-                                entityTicker.accept(e);
+                                try {
+                                    entityTicker.accept(e);
+                                } catch (Throwable entityErr) {
+                                    LOGGER.debug("[TbbServerTickCoordinator] Isolated entity tick error for {}: {}",
+                                            e.getType().toShortString(), entityErr.getMessage());
+                                }
                             }
                         }
                     } finally {
                         mutationQueue.exitRegionScope(scope);
                     }
-                });
+                }, pump);
             }
             totalParallelEntitiesTicked.addAndGet(nonPlayerTotal[0]);
             WorldEngineCoordinator.recordTbbWorldDispatches(4);
@@ -300,23 +347,6 @@ public final class TbbServerTickCoordinator {
         }
         mutationQueue.drainOnServerThread();
         lastEntityTickNanos = System.nanoTime() - t0;
-    }
-
-    /**
-     * Enqueues a chunk from {@code ServerChunkCache.tickChunks} for 4-color parallel {@code level.tickChunk} dispatch.
-     */
-    public void recordChunkFor4ColorTick(ServerLevel level, LevelChunk chunk, int randomTickSpeed) {
-        if (chunk == null) return;
-        if (level == null || !isEnabled()) {
-            if (level != null) {
-                level.tickChunk(chunk, randomTickSpeed);
-            }
-            return;
-        }
-        PendingChunkBatch batch = pendingChunkBatch.get();
-        batch.level = level;
-        batch.randomTickSpeed = randomTickSpeed;
-        batch.chunks.add(chunk);
     }
 
     /**
@@ -371,6 +401,7 @@ public final class TbbServerTickCoordinator {
         }
 
         final String dimId = level.dimension().location().toString();
+        final java.util.function.BooleanSupplier pump = () -> pumpServerQueues(level);
         int totalRegions = 0;
 
         for (int c = 0; c < 4; c++) {
@@ -379,18 +410,23 @@ public final class TbbServerTickCoordinator {
             List<RegionBucket> regions = new ArrayList<>(colorMaps[c].values());
             totalRegions += regions.size();
 
-            TbbServerTickDag.parallelForEach(regions, 1, region -> {
+            TbbServerTickDag.parallelForEachCooperative(regions, 1, region -> {
                 DeferredServerMutationQueue.WorkerScope scope =
                         mutationQueue.enterRegionScope(dimId, activeColor, region.rx, region.rz);
                 try {
                     ArrayList<LevelChunk> rChunks = region.chunks;
                     for (int i = 0; i < rChunks.size(); i++) {
-                        level.tickChunk(rChunks.get(i), randomTickSpeed);
+                        try {
+                            level.tickChunk(rChunks.get(i), randomTickSpeed);
+                        } catch (Throwable chunkErr) {
+                            LOGGER.debug("[TbbServerTickCoordinator] Isolated chunk tick error at {}: {}",
+                                    rChunks.get(i).getPos(), chunkErr.getMessage());
+                        }
                     }
                 } finally {
                     mutationQueue.exitRegionScope(scope);
                 }
-            });
+            }, pump);
         }
 
         mutationQueue.drainOnServerThread();
@@ -402,11 +438,6 @@ public final class TbbServerTickCoordinator {
         return totalChunks;
     }
 
-    /**
-     * Phase 2 (legacy/pre-scan telemetry helper):
-     * Partitions loaded ticking chunks into 4 non-adjacent spatial checkerboard colors of
-     * {@code 2x2} chunk regions and runs parallel read-only pre-tick sweeps across oneTBB workers.
-     */
     public int preTickChunks4Color(ServerLevel level, Iterable<ChunkHolder> holders) {
         if (level == null || holders == null || !isEnabled()) {
             return 0;

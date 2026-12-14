@@ -101,6 +101,19 @@ void main() {
         return;
     }
 
+    // Wave-uniform scalar early pass-through (zero divergent ALU cycles when all post-FX are off!)
+    if (push.presetMode == 0
+    && (push.retroStrength + push.crtStrength + push.grayscaleAmount + push.sepiaAmount
+    + push.horrorIntensity + push.horrorVignette + push.chromaticAberration + push.filmGrain
+    + push.nightVision + push.celOutline + push.vhsGlitch + push.thermalVision
+    + push.gameBoyMode + push.dreamGlow + push.posterizeLevels + push.radialBlur
+    + push.letterboxAmount + push.invertColors + push.halftones) <= 0.001
+    && abs(push.colorTemp) <= 0.001
+    && abs(push.saturation - 1.0) <= 0.001) {
+        imageStore(outHdrImage, pix, imageLoad(inHdrImage, pix));
+        return;
+    }
+
     ivec2 maxCoord = ivec2(max(push.width - 1, 0), max(push.height - 1, 0));
     vec2 res = vec2(max(float(push.width), 1.0), max(float(push.height), 1.0));
     vec2 uv = (vec2(pix) + 0.5) / res;

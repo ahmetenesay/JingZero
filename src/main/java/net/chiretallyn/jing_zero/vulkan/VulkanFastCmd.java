@@ -270,6 +270,19 @@ public final class VulkanFastCmd {
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
     private static final FunctionDescriptor DESC_GET_AS_DEVICE_ADDR_KHR = FunctionDescriptor.of(
             ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    // EXT Mesh Shader + Vulkan 1.3 Dynamic Rendering descriptors (Tier 3 C2-critical ICD direct dispatch)
+    private static final FunctionDescriptor DESC_CMD_DRAW_MESH_TASKS_EXT = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DRAW_MESH_TASKS_INDIRECT_EXT = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG,
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT);
+    private static final FunctionDescriptor DESC_CMD_BEGIN_RENDERING = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
+    private static final FunctionDescriptor DESC_CMD_END_RENDERING = FunctionDescriptor.ofVoid(
+            ValueLayout.JAVA_LONG);
     private static final MethodHandle UNBOUND_CMD_TRACE_RAYS_KHR = unboundKhrProc("vkCmdTraceRaysKHR", DESC_CMD_TRACE_RAYS_KHR);
     private static final MethodHandle UNBOUND_CMD_BUILD_AS_KHR = unboundKhrProc("vkCmdBuildAccelerationStructuresKHR", DESC_CMD_BUILD_AS_KHR);
     private static final MethodHandle UNBOUND_CMD_COPY_AS_KHR = unboundKhrProc("vkCmdCopyAccelerationStructureKHR", DESC_CMD_COPY_AS_KHR);
@@ -277,6 +290,11 @@ public final class VulkanFastCmd {
     private static final MethodHandle UNBOUND_GET_AS_BUILD_SIZES_KHR = unboundKhrProc("vkGetAccelerationStructureBuildSizesKHR", DESC_GET_AS_BUILD_SIZES_KHR);
     private static final MethodHandle UNBOUND_GET_AS_DEVICE_ADDR_KHR = unboundKhrProc("vkGetAccelerationStructureDeviceAddressKHR", DESC_GET_AS_DEVICE_ADDR_KHR);
     private static final MethodHandle UNBOUND_CMD_PUSH_DESCRIPTOR_SET_KHR = unboundKhrProc("vkCmdPushDescriptorSetKHR", DESC_CMD_PUSH_DESCRIPTOR_SET_KHR);
+    private static final MethodHandle UNBOUND_CMD_DRAW_MESH_TASKS_EXT = unboundKhrProc("vkCmdDrawMeshTasksEXT", DESC_CMD_DRAW_MESH_TASKS_EXT);
+    private static final MethodHandle UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_EXT = unboundKhrProc("vkCmdDrawMeshTasksIndirectEXT", DESC_CMD_DRAW_MESH_TASKS_INDIRECT_EXT);
+    private static final MethodHandle UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT = unboundKhrProc("vkCmdDrawMeshTasksIndirectCountEXT", DESC_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT);
+    private static final MethodHandle UNBOUND_CMD_BEGIN_RENDERING = unboundKhrProc("vkCmdBeginRendering", DESC_CMD_BEGIN_RENDERING);
+    private static final MethodHandle UNBOUND_CMD_END_RENDERING = unboundKhrProc("vkCmdEndRendering", DESC_CMD_END_RENDERING);
     private static final MutableCallSite CS_CMD_TRACE_RAYS_KHR = new MutableCallSite(UNBOUND_CMD_TRACE_RAYS_KHR);
     private static final MutableCallSite CS_CMD_BUILD_AS_KHR = new MutableCallSite(UNBOUND_CMD_BUILD_AS_KHR);
     private static final MutableCallSite CS_CMD_COPY_AS_KHR = new MutableCallSite(UNBOUND_CMD_COPY_AS_KHR);
@@ -284,6 +302,11 @@ public final class VulkanFastCmd {
     private static final MutableCallSite CS_GET_AS_BUILD_SIZES_KHR = new MutableCallSite(UNBOUND_GET_AS_BUILD_SIZES_KHR);
     private static final MutableCallSite CS_GET_AS_DEVICE_ADDR_KHR = new MutableCallSite(UNBOUND_GET_AS_DEVICE_ADDR_KHR);
     private static final MutableCallSite CS_CMD_PUSH_DESCRIPTOR_SET_KHR = new MutableCallSite(UNBOUND_CMD_PUSH_DESCRIPTOR_SET_KHR);
+    private static final MutableCallSite CS_CMD_DRAW_MESH_TASKS_EXT = new MutableCallSite(UNBOUND_CMD_DRAW_MESH_TASKS_EXT);
+    private static final MutableCallSite CS_CMD_DRAW_MESH_TASKS_INDIRECT_EXT = new MutableCallSite(UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_EXT);
+    private static final MutableCallSite CS_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT = new MutableCallSite(UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT);
+    private static final MutableCallSite CS_CMD_BEGIN_RENDERING = new MutableCallSite(UNBOUND_CMD_BEGIN_RENDERING);
+    private static final MutableCallSite CS_CMD_END_RENDERING = new MutableCallSite(UNBOUND_CMD_END_RENDERING);
     private static final MethodHandle MH_CMD_TRACE_RAYS_KHR = CS_CMD_TRACE_RAYS_KHR.dynamicInvoker();
     private static final MethodHandle MH_CMD_BUILD_AS_KHR = CS_CMD_BUILD_AS_KHR.dynamicInvoker();
     private static final MethodHandle MH_CMD_COPY_AS_KHR = CS_CMD_COPY_AS_KHR.dynamicInvoker();
@@ -291,6 +314,11 @@ public final class VulkanFastCmd {
     private static final MethodHandle MH_GET_AS_BUILD_SIZES_KHR = CS_GET_AS_BUILD_SIZES_KHR.dynamicInvoker();
     private static final MethodHandle MH_GET_AS_DEVICE_ADDR_KHR = CS_GET_AS_DEVICE_ADDR_KHR.dynamicInvoker();
     private static final MethodHandle MH_CMD_PUSH_DESCRIPTOR_SET_KHR = CS_CMD_PUSH_DESCRIPTOR_SET_KHR.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_MESH_TASKS_EXT = CS_CMD_DRAW_MESH_TASKS_EXT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_MESH_TASKS_INDIRECT_EXT = CS_CMD_DRAW_MESH_TASKS_INDIRECT_EXT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT = CS_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT.dynamicInvoker();
+    private static final MethodHandle MH_CMD_BEGIN_RENDERING = CS_CMD_BEGIN_RENDERING.dynamicInvoker();
+    private static final MethodHandle MH_CMD_END_RENDERING = CS_CMD_END_RENDERING.dynamicInvoker();
     // Dynamic fallback handles ONLY used if a caller passes an explicit pfn before bindDeviceProcs()
     private static final MethodHandle DYN_CMD_TRACE_RAYS_KHR = bindDynamicCritical(DESC_CMD_TRACE_RAYS_KHR);
     private static final MethodHandle DYN_CMD_BUILD_AS_KHR = bindDynamicCritical(DESC_CMD_BUILD_AS_KHR);
@@ -298,6 +326,7 @@ public final class VulkanFastCmd {
     private static final MethodHandle DYN_CMD_WRITE_AS_PROPS_KHR = bindDynamicCritical(DESC_CMD_WRITE_AS_PROPS_KHR);
     private static final MethodHandle DYN_GET_AS_BUILD_SIZES_KHR = bindDynamicCritical(DESC_GET_AS_BUILD_SIZES_KHR);
     private static final MethodHandle DYN_GET_AS_DEVICE_ADDR_KHR = bindDynamicCritical(DESC_GET_AS_DEVICE_ADDR_KHR);
+    private static final MethodHandle DYN_CMD_DRAW_MESH_TASKS_EXT = bindDynamicCritical(DESC_CMD_DRAW_MESH_TASKS_EXT);
     private static final int BIT_TRACE_RAYS = 1 << 0;
     private static final int BIT_BUILD_AS = 1 << 1;
     private static final int BIT_COPY_AS = 1 << 2;
@@ -305,6 +334,10 @@ public final class VulkanFastCmd {
     private static final int BIT_GET_AS_BUILD_SIZES = 1 << 4;
     private static final int BIT_GET_AS_DEVICE_ADDR = 1 << 5;
     private static final int BIT_PUSH_DESCRIPTOR = 1 << 6;
+    private static final int BIT_MESH_TASKS = 1 << 7;
+    private static final int BIT_MESH_TASKS_INDIRECT = 1 << 8;
+    private static final int BIT_MESH_TASKS_INDIRECT_COUNT = 1 << 9;
+    private static final int BIT_DYNAMIC_RENDERING = 1 << 10;
     private static final MutableCallSite[] ALL_SITES = {
             CS_BEGIN_CMD, CS_END_CMD, CS_RESET_CMD, CS_RESET_FENCES, CS_GET_FENCE_STATUS,
             CS_GET_SEMAPHORE_COUNTER, CS_GET_QUERY_POOL_RESULTS, CS_GET_BUFFER_DEVICE_ADDRESS,
@@ -319,7 +352,10 @@ public final class VulkanFastCmd {
             CS_CMD_DISPATCH_INDIRECT, CS_CMD_RESET_QUERY_POOL, CS_CMD_WRITE_TIMESTAMP,
             CS_CMD_TRACE_RAYS_KHR, CS_CMD_BUILD_AS_KHR, CS_CMD_COPY_AS_KHR,
             CS_CMD_WRITE_AS_PROPS_KHR, CS_GET_AS_BUILD_SIZES_KHR, CS_GET_AS_DEVICE_ADDR_KHR,
-            CS_CMD_PUSH_DESCRIPTOR_SET_KHR
+            CS_CMD_PUSH_DESCRIPTOR_SET_KHR,
+            CS_CMD_DRAW_MESH_TASKS_EXT, CS_CMD_DRAW_MESH_TASKS_INDIRECT_EXT,
+            CS_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT,
+            CS_CMD_BEGIN_RENDERING, CS_CMD_END_RENDERING
     };
     private static volatile int khrBoundMask = 0;
 
@@ -410,6 +446,30 @@ public final class VulkanFastCmd {
             bound++;
             khrMask |= BIT_PUSH_DESCRIPTOR;
         }
+        if (bindSite(CS_CMD_DRAW_MESH_TASKS_EXT, device, "vkCmdDrawMeshTasksEXT", DESC_CMD_DRAW_MESH_TASKS_EXT, arena) == 1) {
+            bound++;
+            khrMask |= BIT_MESH_TASKS;
+        }
+        if (bindSite(CS_CMD_DRAW_MESH_TASKS_INDIRECT_EXT, device, "vkCmdDrawMeshTasksIndirectEXT", DESC_CMD_DRAW_MESH_TASKS_INDIRECT_EXT, arena) == 1) {
+            bound++;
+            khrMask |= BIT_MESH_TASKS_INDIRECT;
+        }
+        if (bindSite(CS_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT, device, "vkCmdDrawMeshTasksIndirectCountEXT", DESC_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT, arena) == 1) {
+            bound++;
+            khrMask |= BIT_MESH_TASKS_INDIRECT_COUNT;
+        }
+        int dynBegin = bindSite(CS_CMD_BEGIN_RENDERING, device, "vkCmdBeginRendering", DESC_CMD_BEGIN_RENDERING, arena);
+        if (dynBegin == 0) {
+            dynBegin = bindSite(CS_CMD_BEGIN_RENDERING, device, "vkCmdBeginRenderingKHR", DESC_CMD_BEGIN_RENDERING, arena);
+        }
+        int dynEnd = bindSite(CS_CMD_END_RENDERING, device, "vkCmdEndRendering", DESC_CMD_END_RENDERING, arena);
+        if (dynEnd == 0) {
+            dynEnd = bindSite(CS_CMD_END_RENDERING, device, "vkCmdEndRenderingKHR", DESC_CMD_END_RENDERING, arena);
+        }
+        if (dynBegin == 1 && dynEnd == 1) {
+            bound += 2;
+            khrMask |= BIT_DYNAMIC_RENDERING;
+        }
 
         MutableCallSite.syncAll(ALL_SITES);
         khrBoundMask = khrMask;
@@ -473,6 +533,11 @@ public final class VulkanFastCmd {
         CS_GET_AS_BUILD_SIZES_KHR.setTarget(UNBOUND_GET_AS_BUILD_SIZES_KHR);
         CS_GET_AS_DEVICE_ADDR_KHR.setTarget(UNBOUND_GET_AS_DEVICE_ADDR_KHR);
         CS_CMD_PUSH_DESCRIPTOR_SET_KHR.setTarget(UNBOUND_CMD_PUSH_DESCRIPTOR_SET_KHR);
+        CS_CMD_DRAW_MESH_TASKS_EXT.setTarget(UNBOUND_CMD_DRAW_MESH_TASKS_EXT);
+        CS_CMD_DRAW_MESH_TASKS_INDIRECT_EXT.setTarget(UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_EXT);
+        CS_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT.setTarget(UNBOUND_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT);
+        CS_CMD_BEGIN_RENDERING.setTarget(UNBOUND_CMD_BEGIN_RENDERING);
+        CS_CMD_END_RENDERING.setTarget(UNBOUND_CMD_END_RENDERING);
         MutableCallSite.syncAll(ALL_SITES);
         khrBoundMask = 0;
         directIcdBoundCount = 0;
@@ -956,6 +1021,81 @@ public final class VulkanFastCmd {
 
     public static boolean isPushDescriptorBound() {
         return (khrBoundMask & BIT_PUSH_DESCRIPTOR) != 0;
+    }
+
+    public static boolean isMeshTasksBound() {
+        return (khrBoundMask & BIT_MESH_TASKS) != 0;
+    }
+
+    public static boolean isMeshTasksIndirectBound() {
+        return (khrBoundMask & BIT_MESH_TASKS_INDIRECT) != 0;
+    }
+
+    public static boolean isMeshTasksIndirectCountBound() {
+        return (khrBoundMask & BIT_MESH_TASKS_INDIRECT_COUNT) != 0;
+    }
+
+    public static boolean isDynamicRenderingBound() {
+        return (khrBoundMask & BIT_DYNAMIC_RENDERING) != 0;
+    }
+
+    public static void cmdDrawMeshTasksEXT(long cmd, int groupCountX, int groupCountY, int groupCountZ) {
+        try {
+            MH_CMD_DRAW_MESH_TASKS_EXT.invokeExact(cmd, groupCountX, groupCountY, groupCountZ);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDrawMeshTasksEXT(MemorySegment pfn, long cmd, int groupCountX, int groupCountY, int groupCountZ) {
+        if ((khrBoundMask & BIT_MESH_TASKS) != 0) {
+            cmdDrawMeshTasksEXT(cmd, groupCountX, groupCountY, groupCountZ);
+            return;
+        }
+        try {
+            DYN_CMD_DRAW_MESH_TASKS_EXT.invokeExact(pfn, cmd, groupCountX, groupCountY, groupCountZ);
+        } catch (Throwable t) {
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDrawMeshTasksIndirectEXT(long cmd, long buffer, long offset, int drawCount, int stride) {
+        try {
+            MH_CMD_DRAW_MESH_TASKS_INDIRECT_EXT.invokeExact(cmd, buffer, offset, drawCount, stride);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdDrawMeshTasksIndirectCountEXT(
+            long cmd, long buffer, long offset, long countBuffer, long countOffset, int maxDrawCount, int stride) {
+        try {
+            MH_CMD_DRAW_MESH_TASKS_INDIRECT_COUNT_EXT.invokeExact(
+                    cmd, buffer, offset, countBuffer, countOffset, maxDrawCount, stride);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdBeginRendering(long cmd, long pRenderingInfo) {
+        try {
+            MH_CMD_BEGIN_RENDERING.invokeExact(cmd, pRenderingInfo);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
+    }
+
+    public static void cmdEndRendering(long cmd) {
+        try {
+            MH_CMD_END_RENDERING.invokeExact(cmd);
+        } catch (Throwable t) {
+            if (t instanceof RuntimeException re) throw re;
+            throw new RuntimeException(t);
+        }
     }
 
     public static void cmdDrawIndexedIndirectCount(long cmd, long buffer, long offset,

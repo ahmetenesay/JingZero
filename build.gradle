@@ -829,3 +829,11 @@ tasks.register('runUiLocalizationTestSuite', JavaExec) {
     mainClass = 'net.chiretallyn.jing_zero.internal.ui.JZUILocalizationAndTooltipVerificationTest'
     jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
+
+tasks.register('runFfmBatchAndColdspotTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.ffm.FfmBatchAndColdspotVerificationTest'
+    jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}

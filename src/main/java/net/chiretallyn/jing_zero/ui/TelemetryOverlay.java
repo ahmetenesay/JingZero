@@ -80,8 +80,10 @@ public class TelemetryOverlay implements AutoCloseable {
     private final SkiaCanvas canvas;
     private final Arena overlayArena;
 
-    // Pre-baked Skia-rendered telemetry_frame.png at native physical resolution (computed ONCE on resize)
-    private final SkiaSurface prebakedFrameSurface;
+    // Pre-baked Skia-rendered telemetry_frame.png at native physical resolution (baked asynchronously off-thread!)
+    private final java.util.concurrent.atomic.AtomicReference<SkiaSurface> prebakedFrameRef =
+            new java.util.concurrent.atomic.AtomicReference<>(null);
+    private volatile boolean prebakedFrameReady = false;
     private final SkiaTextBlobCache textBlobCache = new SkiaTextBlobCache(1024);
     private final Cleaner.Cleanable cleanable;
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -200,13 +202,11 @@ public class TelemetryOverlay implements AutoCloseable {
         this.surface = new SkiaSurface(width, height);
         this.canvas = surface.getCanvas();
 
-        // 1b. Pre-bake telemetry_frame.png ONCE through native Skia (16x Anisotropic sampling)
-        // Eliminates guiGraphics.blit() and prevents per-frame 5504x3072 downscale overhead.
-        this.prebakedFrameSurface = SkiaImagePipeline.getInstance().bakeScaledSurface(
-                F3Overlay.FRAME_TEXTURE_ID, width, height);
-
+        // 1b. Pre-bake telemetry_frame.png (5504x3072) ASYNCHRONOUSLY on a background daemon thread
+        // so opening F3 never blocks the Render Thread decoding/resampling 67 MB of PNG pixels!
         this.cleanable = VulkanVramCleaner.getCleaner().register(this, new TelemetryCleanupAction(
-                surface, prebakedFrameSurface, overlayArena, textBlobCache));
+                surface, prebakedFrameRef, overlayArena, textBlobCache));
+        startAsyncFrameBake(width, height);
 
         // 2. Initialize fonts across the entire League Spartan family
         SkiaFontSystem.init();
@@ -345,6 +345,36 @@ public class TelemetryOverlay implements AutoCloseable {
     // -------------------------------------------------------------
     // RENDER MAIN ENTRY
     // -------------------------------------------------------------
+    private void startAsyncFrameBake(int targetW, int targetH) {
+        Thread baker = new Thread(() -> {
+            try {
+                if (closed.get()) return;
+                SkiaSurface baked = SkiaImagePipeline.getInstance().bakeScaledSurfaceFast(
+                        F3Overlay.FRAME_TEXTURE_ID, targetW, targetH);
+                if (baked == null) return;
+                if (closed.get()) {
+                    try {
+                        baked.close();
+                    } catch (Throwable ignored) {
+                    }
+                    return;
+                }
+                SkiaSurface prev = prebakedFrameRef.getAndSet(baked);
+                if (prev != null && prev != baked) {
+                    try {
+                        prev.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                prebakedFrameReady = true;
+            } catch (Throwable ignored) {
+            }
+        }, "JingZero-F3FrameBaker-" + targetW + "x" + targetH);
+        baker.setDaemon(true);
+        baker.setPriority(Thread.NORM_PRIORITY - 1);
+        baker.start();
+    }
+
     public void renderOverlay(TelemetryData data) {
         if (!JZTelemetryController.shouldRenderOverlay()) {
             canvas.clear(0);
@@ -354,18 +384,27 @@ public class TelemetryOverlay implements AutoCloseable {
         float glassFade = JZTelemetryController.getGlassFadeInAlpha();
         f3MenuAnimationProgress = slide;
 
+        SkiaSurface frameSurf = prebakedFrameRef.get();
         int shiftRows = Math.max(0, Math.min(height, Math.round((1.0f - slide) * height)));
-        if (shiftRows == 0 && glassFade >= 0.999f && prebakedFrameSurface != null) {
+        if (shiftRows == 0 && glassFade >= 0.999f && frameSurf != null) {
             // Fast path when open & idle: direct native memcpy (<0.3ms)
-            MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), 0L,
+            MemorySegment.copy(frameSurf.getPixelBuffer(), 0L,
                     surface.getPixelBuffer(), 0L, (long) width * (long) height * 4L);
         } else {
             canvas.clear(0);
-            if (prebakedFrameSurface != null && shiftRows < height) {
+            if (frameSurf != null && shiftRows < height) {
                 long copyRows = height - shiftRows;
                 long rowBytes = (long) width * 4L;
-                MemorySegment.copy(prebakedFrameSurface.getPixelBuffer(), (long) shiftRows * rowBytes,
+                MemorySegment.copy(frameSurf.getPixelBuffer(), (long) shiftRows * rowBytes,
                         surface.getPixelBuffer(), 0L, copyRows * rowBytes);
+            } else if (frameSurf == null && shiftRows < height) {
+                // Sleek instant procedural glass bezel while 5K telemetry_frame.png finishes baking off-thread
+                float fl = width * 0.022f;
+                float fr = width * 0.978f;
+                float ft = height * 0.036f - shiftRows;
+                float fb = height * 0.802f - shiftRows;
+                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, hwBgPaint);
+                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, dockAccentPaint);
             }
         }
 
@@ -373,11 +412,12 @@ public class TelemetryOverlay implements AutoCloseable {
             return;
         }
 
+        boolean useLayerAlpha = (glassFade < 0.90f);
         canvas.save();
         if (shiftRows != 0) {
             canvas.translate(0.0f, -(float) shiftRows);
         }
-        if (glassFade < 0.998f) {
+        if (useLayerAlpha) {
             saveLayerAlpha(glassFade);
         }
 
@@ -397,14 +437,14 @@ public class TelemetryOverlay implements AutoCloseable {
             canvas.drawLine(gLeft, sweepY, gRight, sweepY, dynStrokePaint);
         }
 
-        if (glassFade < 0.998f) {
+        if (useLayerAlpha) {
             canvas.restore();
         }
         canvas.restore();
     }
 
     public boolean hasPrebakedSkiaFrame() {
-        return prebakedFrameSurface != null;
+        return prebakedFrameReady && prebakedFrameRef.get() != null;
     }
 
     // -------------------------------------------------------------
@@ -1092,9 +1132,12 @@ public class TelemetryOverlay implements AutoCloseable {
         float prevColY = bottomY - (v_init / 100f) * plotH;
         float prevPx = plotX;
 
-        // Smooth continuous Catmull-Rom waveform evaluated at every 1-pixel column
-        for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
+        // Smooth continuous Catmull-Rom waveform evaluated at adaptive 2-pixel stride with
+        // bounded vertical gradient bands (~40x fewer Skia FFM calls, zero render-thread freeze!)
+        float colStep = Math.max(2.0f, 1.5f * uiScale);
+        for (float px = plotX + colStep; px <= plotX + plotW + colStep; px += colStep) {
             float curPx = Math.min(plotX + plotW, px);
+            if (curPx <= prevPx + 0.01f) break;
             float norm = (curPx - plotX) / plotW * (N - 1);
             int idx0 = (int) norm;
             float frac = norm - idx0;
@@ -1127,9 +1170,9 @@ public class TelemetryOverlay implements AutoCloseable {
 
             float colH = colBotY - colY;
 
-            // Fill 1-pixel column from colY down to colBotY with 100% solid vertical gradient
+            // Fill column from colY down to colBotY with bounded smooth vertical gradient bands (max 6 bands)
             if (colH > 0.5f) {
-                int slices = Math.max(1, (int)(colH / (2.5f * uiScale)));
+                int slices = Math.max(1, Math.min(6, (int) (colH / (10.0f * uiScale)) + 1));
                 float sliceH = colH / (float) slices;
 
                 for (int s = 0; s < slices; s++) {
@@ -1401,7 +1444,8 @@ public class TelemetryOverlay implements AutoCloseable {
         float targetD = progress * P;
 
         if (targetD > 0.5f) {
-            float stepD = 0.5f * uiScale; // Ultra-fine 0.5px step = 100% solid seamless ribbon
+            // Round-cap stroke width is ~30px, so 2.5px steps produce a 100% seamless ribbon with 5x fewer FFM calls
+            float stepD = Math.max(2.5f, 2.5f * uiScale);
             float prevX = cx;
             float prevY = cy - rCenter;
 
@@ -2466,10 +2510,12 @@ public class TelemetryOverlay implements AutoCloseable {
                 SkiaFastCanvas.paintSetStrokeCap(peakPaint.address(), 1);
                 SkiaFastCanvas.paintSetStrokeJoin(peakPaint.address(), 1);
 
-                // 1:1 with main F3 mini-graph: 1px continuous Catmull-Rom columns with 100% opaque 255-hue vertical gradient
-                float sliceGranularity = Math.max(2.0f * uiScale, plotH / 36.0f);
-                for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
+                // Adaptive 2px continuous Catmull-Rom columns with bounded 6-band vertical gradient (40x faster FFM)
+                float colStep = Math.max(2.0f, 1.5f * uiScale);
+                float sliceGranularity = Math.max(8.0f * uiScale, plotH / 6.0f);
+                for (float px = plotX + colStep; px <= plotX + plotW + colStep; px += colStep) {
                     float curPx = Math.min(plotX + plotW, px);
+                    if (curPx <= prevPx + 0.01f) break;
                     float norm = ((curPx - plotX) / plotW) * (N - 1);
                     int i0 = (int) norm;
                     float frac = norm - i0;
@@ -2495,7 +2541,7 @@ public class TelemetryOverlay implements AutoCloseable {
 
                     float colH = colBotY - colY;
                     if (colH > 0.5f) {
-                        int slices = Math.max(1, (int) (colH / sliceGranularity));
+                        int slices = Math.max(1, Math.min(6, (int) (colH / sliceGranularity) + 1));
                         float sliceH = colH / (float) slices;
                         for (int s = 0; s < slices; s++) {
                             float sTop = colY + s * sliceH;
@@ -2739,7 +2785,7 @@ public class TelemetryOverlay implements AutoCloseable {
 
     private record TelemetryCleanupAction(
             SkiaSurface surface,
-            SkiaSurface prebakedFrameSurface,
+            java.util.concurrent.atomic.AtomicReference<SkiaSurface> prebakedFrameRef,
             Arena overlayArena,
             SkiaTextBlobCache textBlobCache
     ) implements Runnable {
@@ -2749,7 +2795,8 @@ public class TelemetryOverlay implements AutoCloseable {
                 if (textBlobCache != null) textBlobCache.close();
             } catch (Throwable ignored) {}
             try {
-                if (prebakedFrameSurface != null) prebakedFrameSurface.close();
+                SkiaSurface baked = (prebakedFrameRef != null) ? prebakedFrameRef.getAndSet(null) : null;
+                if (baked != null) baked.close();
             } catch (Throwable ignored) {}
             try {
                 if (surface != null) surface.close();

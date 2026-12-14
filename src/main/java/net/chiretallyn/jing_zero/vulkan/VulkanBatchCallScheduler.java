@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.vulkan;
 
+import net.chiretallyn.jing_zero.ffm.FfmCallBatchRegistry;
 import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.vulkan.VkBufferCopy;
@@ -153,12 +154,16 @@ public final class VulkanBatchCallScheduler {
         frameCoalescedDraws += coalescedDraws;
         frameFfmBatchCalls += Math.max(0, coalescedDraws);
         framePayloadBytes += Math.max(0L, vertexAndIndexBytes);
+        FfmCallBatchRegistry.getInstance().recordCall(
+                FfmCallBatchRegistry.CallKind.VK_DRAW_INDEXED, rawDraws, vertexAndIndexBytes, Math.max(0, coalescedDraws));
     }
 
     public void recordTextureBatch(int uploadCount, long totalBytes, int ffmCallsIssued) {
         frameDeferredTexUploads += uploadCount;
         framePayloadBytes += Math.max(0L, totalBytes);
         frameFfmBatchCalls += Math.max(0, ffmCallsIssued);
+        FfmCallBatchRegistry.getInstance().recordCall(
+                FfmCallBatchRegistry.CallKind.VK_TEXTURE_SUB_IMAGE, uploadCount, totalBytes, Math.max(0, ffmCallsIssued));
     }
 
     public void recordBarrierBatch(int barriersInSingleCall) {
@@ -168,6 +173,8 @@ public final class VulkanBatchCallScheduler {
         if (barriersInSingleCall > 1) {
             frameBarriersCoalesced += (barriersInSingleCall - 1);
         }
+        FfmCallBatchRegistry.getInstance().recordCall(
+                FfmCallBatchRegistry.CallKind.VK_PIPELINE_BARRIER, barriersInSingleCall, barriersInSingleCall * 96L, 1);
     }
 
     public void recordBlasBatch(int builtCount, int compactedCount, long totalBytes) {
@@ -176,6 +183,14 @@ public final class VulkanBatchCallScheduler {
         if (builtCount > 0) frameFfmBatchCalls++;
         if (compactedCount > 0) frameFfmBatchCalls += compactedCount;
         framePayloadBytes += Math.max(0L, totalBytes);
+        if (builtCount > 0) {
+            FfmCallBatchRegistry.getInstance().recordCall(
+                    FfmCallBatchRegistry.CallKind.VK_BLAS_BUILD, builtCount, totalBytes, 1);
+        }
+        if (compactedCount > 0) {
+            FfmCallBatchRegistry.getInstance().recordCall(
+                    FfmCallBatchRegistry.CallKind.VK_BLAS_COMPACT, compactedCount, compactedCount * 4096L, compactedCount);
+        }
     }
 
     public void recordTlasDecision(boolean wasRefit, long instanceBytes) {
@@ -183,6 +198,8 @@ public final class VulkanBatchCallScheduler {
         else frameTlasRebuilds++;
         frameFfmBatchCalls++;
         framePayloadBytes += Math.max(0L, instanceBytes);
+        FfmCallBatchRegistry.getInstance().recordCall(
+                FfmCallBatchRegistry.CallKind.VK_TLAS_REFIT, 1, instanceBytes, 1);
     }
 
     public int getMaxBlasBuildsPerFrame() {

@@ -13,4 +13,7 @@ public interface ChunkMapAccessor {
 
     @Invoker("getChunks")
     Iterable<ChunkHolder> jingZero$getChunks();
+
+    @Invoker("getVisibleChunkIfPresent")
+    ChunkHolder jingZero$getVisibleChunkIfPresent(long chunkPos);
 }

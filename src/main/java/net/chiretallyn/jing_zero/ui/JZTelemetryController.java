@@ -118,8 +118,11 @@ public final class JZTelemetryController {
 
         GlfwLoader.ensureLoaded();
         MemorySegment winSeg = MemorySegment.ofAddress(winHandle);
-        boolean altPressed = GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_LEFT_ALT()) == GLFW.GLFW_PRESS()
-                || GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_RIGHT_ALT()) == GLFW.GLFW_PRESS();
+        boolean altPressed = net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.isGlfwFastAvailable()
+                ? (net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.glfwGetKey(winHandle, GLFW.GLFW_KEY_LEFT_ALT()) == GLFW.GLFW_PRESS()
+                || net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.glfwGetKey(winHandle, GLFW.GLFW_KEY_RIGHT_ALT()) == GLFW.GLFW_PRESS())
+                : (GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_LEFT_ALT()) == GLFW.GLFW_PRESS()
+                || GLFW.glfwGetKey(winSeg, GLFW.GLFW_KEY_RIGHT_ALT()) == GLFW.GLFW_PRESS());
         boolean wantUnlock = mc.screen == null && mc.level != null && targetF3Open && altPressed;
 
         if (wantUnlock != altCursorUnlocked) {

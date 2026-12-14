@@ -15,22 +15,22 @@ void main() {
         return;
     }
 
-    ivec2 srcMax = max(ivec2(0), push.sizes.xy - 1);
+    ivec2 srcSize = max(ivec2(1), push.sizes.xy);
+    ivec2 srcMax = srcSize - 1;
     ivec2 basePx = dstPx * 2;
 
-    float d00 = texelFetch(inDepthMip, clamp(basePx, ivec2(0), srcMax), 0).r;
-    float d10 = texelFetch(inDepthMip, clamp(basePx + ivec2(1, 0), ivec2(0), srcMax), 0).r;
-    float d01 = texelFetch(inDepthMip, clamp(basePx + ivec2(0, 1), ivec2(0), srcMax), 0).r;
-    float d11 = texelFetch(inDepthMip, clamp(basePx + ivec2(1, 1), ivec2(0), srcMax), 0).r;
+    // Single hardware 2x2 quad-gather instruction on TMU silicon (4x fewer TMU instructions vs 4x texelFetch!)
+    vec2 gatherUv = (vec2(basePx) + vec2(1.0)) / vec2(srcSize);
+    vec4 g = textureGather(inDepthMip, gatherUv, 0);
 
     // Conservative max depth for standard [0=near, 1=far] Vulkan depth
-    float maxD = max(max(d00, d10), max(d01, d11));
-    if ((push.sizes.x & 1) != 0 && dstPx.x * 2 + 2 >= push.sizes.x) {
+    float maxD = max(max(g.x, g.y), max(g.z, g.w));
+    if ((srcSize.x & 1) != 0 && basePx.x + 2 >= srcSize.x) {
         float d20 = texelFetch(inDepthMip, clamp(basePx + ivec2(2, 0), ivec2(0), srcMax), 0).r;
         float d21 = texelFetch(inDepthMip, clamp(basePx + ivec2(2, 1), ivec2(0), srcMax), 0).r;
         maxD = max(maxD, max(d20, d21));
     }
-    if ((push.sizes.y & 1) != 0 && dstPx.y * 2 + 2 >= push.sizes.y) {
+    if ((srcSize.y & 1) != 0 && basePx.y + 2 >= srcSize.y) {
         float d02 = texelFetch(inDepthMip, clamp(basePx + ivec2(0, 2), ivec2(0), srcMax), 0).r;
         float d12 = texelFetch(inDepthMip, clamp(basePx + ivec2(1, 2), ivec2(0), srcMax), 0).r;
         maxD = max(maxD, max(d02, d12));

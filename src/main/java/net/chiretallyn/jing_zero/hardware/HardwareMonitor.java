@@ -63,7 +63,7 @@ public class HardwareMonitor {
     public static String moboProduct = "System";
     public static String biosVersion = "UEFI/BIOS";
     public static String ramSpeed = "DDR";
-    public static final List<String> ramSlotsInfo = new ArrayList<>();
+    public static final List<String> ramSlotsInfo = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     private static String initCpuName() {
         String proc = System.getenv("PROCESSOR_IDENTIFIER");

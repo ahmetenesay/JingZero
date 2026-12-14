@@ -12,6 +12,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -98,6 +100,108 @@ public final class TbbServerTickDag {
                 consumer.accept(items.get(i));
             }
         }));
+    }
+
+    /**
+     * Deadlock-free cooperative TBB parallel dispatch for Minecraft Server Thread workloads.
+     * <p>
+     * Distributes work slices onto the oneTBB compute arena while the calling Server Thread
+     * executes slice 0 and then cooperatively pumps {@code cooperativePump} (e.g.,
+     * {@code ServerChunkCache.pollTask()} and {@code MinecraftServer.pollTask()}) until all
+     * worker slices finish. This guarantees that any worker invoking a main-thread-affine
+     * Minecraft API (such as loading an unloaded neighbor chunk via {@code mainThreadProcessor.join()})
+     * is serviced immediately and can NEVER deadlock the Server Thread.
+     */
+    public static <T> void parallelForEachCooperative(
+            List<T> items,
+            int grainSize,
+            Consumer<T> consumer,
+            BooleanSupplier cooperativePump) {
+        if (items == null || items.isEmpty() || consumer == null) {
+            return;
+        }
+        int size = items.size();
+        int safeGrain = Math.max(1, grainSize);
+        ExecutorService executor = (size > safeGrain && TbbThreadingBridge.isInitialized())
+                ? resolveExecutor()
+                : null;
+        if (executor == null || size <= safeGrain) {
+            for (int i = 0; i < size; i++) {
+                consumer.accept(items.get(i));
+            }
+            return;
+        }
+
+        int maxWorkers = Math.max(2, Math.min(size, TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency()));
+        int sliceCount = Math.min(maxWorkers, (size + safeGrain - 1) / safeGrain);
+        if (sliceCount <= 1) {
+            for (int i = 0; i < size; i++) {
+                consumer.accept(items.get(i));
+            }
+            return;
+        }
+
+        int baseChunk = size / sliceCount;
+        int rem = size % sliceCount;
+        final Thread serverThread = Thread.currentThread();
+        final AtomicInteger remaining = new AtomicInteger(sliceCount - 1);
+        final AtomicReference<Throwable> firstFailure = new AtomicReference<>(null);
+
+        int cursor = baseChunk + (0 < rem ? 1 : 0);
+        int slice0End = cursor;
+
+        // Dispatch slices 1..sliceCount-1 onto the Intel oneTBB Compute Task Arena
+        for (int s = 1; s < sliceCount; s++) {
+            final int start = cursor;
+            final int end = start + baseChunk + (s < rem ? 1 : 0);
+            cursor = end;
+            executor.execute(() -> {
+                try {
+                    for (int i = start; i < end; i++) {
+                        consumer.accept(items.get(i));
+                    }
+                } catch (Throwable t) {
+                    firstFailure.compareAndSet(null, t);
+                    LOGGER.error("[TbbServerTickDag] Worker slice [{}, {}) failed", start, end, t);
+                } finally {
+                    if (remaining.decrementAndGet() == 0) {
+                        LockSupport.unpark(serverThread);
+                    }
+                }
+            });
+        }
+
+        // Execute slice 0 directly on the Server Thread (zero idle core, zero wakeup penalty)
+        try {
+            for (int i = 0; i < slice0End; i++) {
+                consumer.accept(items.get(i));
+            }
+        } catch (Throwable t) {
+            firstFailure.compareAndSet(null, t);
+            LOGGER.error("[TbbServerTickDag] Inline server slice [0, {}) failed", slice0End, t);
+        }
+
+        // Cooperatively pump Server Thread queues while TBB workers complete so .join() NEVER deadlocks
+        while (remaining.get() > 0) {
+            boolean didWork = false;
+            if (cooperativePump != null) {
+                try {
+                    while (remaining.get() > 0 && cooperativePump.getAsBoolean()) {
+                        didWork = true;
+                    }
+                } catch (Throwable pumpErr) {
+                    LOGGER.debug("[TbbServerTickDag] Cooperative pump warning: {}", pumpErr.getMessage());
+                }
+            }
+            if (remaining.get() > 0 && !didWork) {
+                LockSupport.parkNanos(25_000L);
+            }
+        }
+
+        Throwable err = firstFailure.get();
+        if (err != null) {
+            LOGGER.warn("[TbbServerTickDag] Recovered from parallel tick exception: {}", err.toString());
+        }
     }
 
     private static ExecutorService resolveExecutor() {

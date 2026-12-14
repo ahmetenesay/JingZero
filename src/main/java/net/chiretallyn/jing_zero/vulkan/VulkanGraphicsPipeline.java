@@ -883,13 +883,21 @@ public final class VulkanGraphicsPipeline {
         VkRenderingInfo.colorAttachmentCount(rInfo, 1);
         VkRenderingInfo.pColorAttachments(rInfo, colorAtt);
         VkRenderingInfo.pDepthAttachment(rInfo, depthAtt);
-        Vulkan.vkCmdBeginRendering(cmd, rInfo);
+        if (VulkanFastCmd.isDynamicRenderingBound()) {
+            VulkanFastCmd.cmdBeginRendering(cmd.address(), rInfo.address());
+        } else {
+            Vulkan.vkCmdBeginRendering(cmd, rInfo);
+        }
     }
 
     public void endDynamicRendering(MemorySegment cmd) {
         if (VulkanContext.getInstance().isDynamicRenderingEnabled()
                 && cmd != null && !cmd.equals(MemorySegment.NULL)) {
-            Vulkan.vkCmdEndRendering(cmd);
+            if (VulkanFastCmd.isDynamicRenderingBound()) {
+                VulkanFastCmd.cmdEndRendering(cmd.address());
+            } else {
+                Vulkan.vkCmdEndRendering(cmd);
+            }
         }
     }
 
@@ -943,10 +951,19 @@ public final class VulkanGraphicsPipeline {
     }
 
     public synchronized void dispatchMeshTasks(MemorySegment cmd, int groupCountX, int groupCountY, int groupCountZ) {
-        if (VulkanContext.getInstance().isMeshShaderEnabled()
-                && cmd != null && !cmd.equals(MemorySegment.NULL)
-                && groupCountX > 0 && groupCountY > 0 && groupCountZ > 0) {
-            Vulkan.vkCmdDrawMeshTasksEXT(cmd, groupCountX, groupCountY, groupCountZ);
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!ctx.isMeshShaderEnabled()
+                || cmd == null || cmd.equals(MemorySegment.NULL)
+                || groupCountX <= 0 || groupCountY <= 0 || groupCountZ <= 0) {
+            return;
+        }
+        if (VulkanFastCmd.isMeshTasksBound()) {
+            VulkanFastCmd.cmdDrawMeshTasksEXT(cmd.address(), groupCountX, groupCountY, groupCountZ);
+            return;
+        }
+        MemorySegment pfn = ctx.getDeviceProc("vkCmdDrawMeshTasksEXT");
+        if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
+            VulkanFastCmd.cmdDrawMeshTasksEXT(pfn, cmd.address(), groupCountX, groupCountY, groupCountZ);
         }
     }
 
@@ -965,12 +982,17 @@ public final class VulkanGraphicsPipeline {
                 || maxDrawCount <= 0) {
             return;
         }
+        if (VulkanFastCmd.isMeshTasksIndirectCountBound()) {
+            VulkanFastCmd.cmdDrawMeshTasksIndirectCountEXT(
+                    cmd.address(), taskBuffer.address(), offset, countBuffer.address(), countOffset, maxDrawCount, stride);
+            return;
+        }
         MemorySegment pfn = ctx.getDeviceProc("vkCmdDrawMeshTasksIndirectCountEXT");
-        if (pfn != null && !pfn.equals(MemorySegment.NULL)) {
+        if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
             PFN_vkCmdDrawMeshTasksIndirectCountEXT.invoke(
                     pfn, cmd, taskBuffer, offset, countBuffer, countOffset, maxDrawCount, stride);
         } else {
-            Vulkan.vkCmdDrawMeshTasksEXT(cmd, maxDrawCount, 1, 1);
+            dispatchMeshTasks(cmd, maxDrawCount, 1, 1);
         }
     }
 
@@ -1962,58 +1984,69 @@ public final class VulkanGraphicsPipeline {
             VkRenderingInfo.pColorAttachments(rInfo, colorAtts);
             VkRenderingInfo.pDepthAttachment(rInfo, depthAtt);
 
-            Vulkan.vkCmdBeginRendering(cmd, rInfo);
-
-            boolean drewMeshlets = false;
-            if (queuedMeshletCount > 0 && ensureMeshletStorageBuffers() && !meshletDescriptorSet.equals(MemorySegment.NULL)) {
-                MemorySegment vp = VkViewport.allocate(arena);
-                VkViewport.x(vp, 0f);
-                VkViewport.y(vp, 0f);
-                VkViewport.width(vp, (float) rtW);
-                VkViewport.height(vp, (float) rtH);
-                VkViewport.minDepth(vp, 0f);
-                VkViewport.maxDepth(vp, 1f);
-                Vulkan.vkCmdSetViewport(cmd, 0, 1, vp);
-
-                MemorySegment sc = VkRect2D.allocate(arena);
-                VkOffset2D.x(VkRect2D.offset(sc), 0);
-                VkOffset2D.y(VkRect2D.offset(sc), 0);
-                VkExtent2D.width(VkRect2D.extent(sc), rtW);
-                VkExtent2D.height(VkRect2D.extent(sc), rtH);
-                Vulkan.vkCmdSetScissor(cmd, 0, 1, sc);
-
-                syncMeshletHiZDescriptor(arena);
-                updateMeshletSceneUbo();
-
-                MemorySegment push = arena.allocate(164L, 4L);
-                for (int i = 0; i < 16; i++) {
-                    push.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, queuedMeshletViewProj16[i]);
-                }
-                extractFrustumPlanes(queuedMeshletViewProj16, push, 64L);
-                push.set(ValueLayout.JAVA_INT, 160L, queuedMeshletCount);
-
-                VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, meshletGbufferPipeline.address());
-                var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
-                var pbrMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
-                MemorySegment texSet = (queuedMeshletTextureId > 0 && texMgr.hasTexture(queuedMeshletTextureId))
-                        ? texMgr.getDescriptorSet(queuedMeshletTextureId)
-                        : texMgr.getDefaultDescriptorSet();
-                MemorySegment pbrSet = pbrMgr.getSet1DescriptorSet();
-                boolean bindTex = texSet != null && !texSet.equals(MemorySegment.NULL);
-                boolean bindPbr = bindTex && pbrSet != null && !pbrSet.equals(MemorySegment.NULL);
-                MemorySegment pSets = bindPbr
-                        ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address(), pbrSet.address())
-                        : (bindTex
-                        ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address())
-                        : arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address()));
-                VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0,
-                        bindPbr ? 3 : (bindTex ? 2 : 1), pSets.address(), 0, 0L);
-                VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, push.address());
-                dispatchMeshTasks(cmd, (queuedMeshletCount + 31) >>> 5, 1, 1);
-                drewMeshlets = true;
+            if (VulkanFastCmd.isDynamicRenderingBound()) {
+                VulkanFastCmd.cmdBeginRendering(cmdAddr, rInfo.address());
+            } else {
+                Vulkan.vkCmdBeginRendering(cmd, rInfo);
             }
 
-            Vulkan.vkCmdEndRendering(cmd);
+            boolean drewMeshlets = false;
+            try {
+                if (queuedMeshletCount > 0 && ensureMeshletStorageBuffers() && !meshletDescriptorSet.equals(MemorySegment.NULL)) {
+                    MemorySegment vp = VkViewport.allocate(arena);
+                    VkViewport.x(vp, 0f);
+                    VkViewport.y(vp, 0f);
+                    VkViewport.width(vp, (float) rtW);
+                    VkViewport.height(vp, (float) rtH);
+                    VkViewport.minDepth(vp, 0f);
+                    VkViewport.maxDepth(vp, 1f);
+                    VulkanFastCmd.cmdSetViewport(cmdAddr, 0, 1, vp.address());
+
+                    MemorySegment sc = VkRect2D.allocate(arena);
+                    VkOffset2D.x(VkRect2D.offset(sc), 0);
+                    VkOffset2D.y(VkRect2D.offset(sc), 0);
+                    VkExtent2D.width(VkRect2D.extent(sc), rtW);
+                    VkExtent2D.height(VkRect2D.extent(sc), rtH);
+                    VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, sc.address());
+
+                    syncMeshletHiZDescriptor(arena);
+                    updateMeshletSceneUbo();
+
+                    MemorySegment push = arena.allocate(164L, 4L);
+                    for (int i = 0; i < 16; i++) {
+                        push.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, queuedMeshletViewProj16[i]);
+                    }
+                    extractFrustumPlanes(queuedMeshletViewProj16, push, 64L);
+                    push.set(ValueLayout.JAVA_INT, 160L, queuedMeshletCount);
+
+                    VulkanFastCmd.cmdBindPipeline(cmdAddr, 0, meshletGbufferPipeline.address());
+                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                    var pbrMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+                    MemorySegment texSet = (queuedMeshletTextureId > 0 && texMgr.hasTexture(queuedMeshletTextureId))
+                            ? texMgr.getDescriptorSet(queuedMeshletTextureId)
+                            : texMgr.getDefaultDescriptorSet();
+                    MemorySegment pbrSet = pbrMgr.getSet1DescriptorSet();
+                    boolean bindTex = texSet != null && !texSet.equals(MemorySegment.NULL);
+                    boolean bindPbr = bindTex && pbrSet != null && !pbrSet.equals(MemorySegment.NULL);
+                    MemorySegment pSets = bindPbr
+                            ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address(), pbrSet.address())
+                            : (bindTex
+                            ? arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address(), texSet.address())
+                            : arena.allocateFrom(ValueLayout.JAVA_LONG, meshletDescriptorSet.address()));
+                    VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0,
+                            bindPbr ? 3 : (bindTex ? 2 : 1), pSets.address(), 0, 0L);
+                    VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, push.address());
+                    dispatchMeshTasks(cmd, (queuedMeshletCount + 31) >>> 5, 1, 1);
+                    drewMeshlets = true;
+                }
+            } finally {
+                // ALWAYS close dynamic rendering even if any exception occurs so GPU command buffer stays 100% valid!
+                if (VulkanFastCmd.isDynamicRenderingBound()) {
+                    VulkanFastCmd.cmdEndRendering(cmdAddr);
+                } else {
+                    Vulkan.vkCmdEndRendering(cmd);
+                }
+            }
             clearQueuedMeshlets();
 
             // 3. Transition G-Buffer MRT targets + Depth -> SHADER_READ_ONLY_OPTIMAL for HWRT RayGen & Hi-Z Compute!
