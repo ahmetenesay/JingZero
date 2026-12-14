@@ -87,6 +87,7 @@ public class TelemetryOverlay implements AutoCloseable {
     private final SkiaTextBlobCache textBlobCache = new SkiaTextBlobCache(1024);
     private final Cleaner.Cleanable cleanable;
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Object rasterLock = new Object();
 
     // Typeface handles across Spartan weights
     private MemorySegment typefaceSpartanBlack = MemorySegment.NULL;
@@ -375,7 +376,39 @@ public class TelemetryOverlay implements AutoCloseable {
         baker.start();
     }
 
+    /**
+     * Thread-safe snapshot copy of the off-heap raster buffer into a detached staging segment.
+     *
+     * @return {@code true} if the surface was active and copied
+     */
+    public boolean copyPixelBufferTo(MemorySegment dst, long expectedBytes) {
+        if (dst == null || dst.equals(MemorySegment.NULL) || expectedBytes <= 0L) {
+            return false;
+        }
+        synchronized (rasterLock) {
+            if (closed.get() || surface == null) {
+                return false;
+            }
+            MemorySegment src = surface.getPixelBuffer();
+            if (src == null || src.equals(MemorySegment.NULL)) {
+                return false;
+            }
+            long copyLen = Math.min(expectedBytes, (long) width * (long) height * 4L);
+            MemorySegment.copy(src, 0L, dst, 0L, copyLen);
+            return true;
+        }
+    }
+
     public void renderOverlay(TelemetryData data) {
+        synchronized (rasterLock) {
+            if (closed.get() || data == null) {
+                return;
+            }
+            renderOverlayLocked(data);
+        }
+    }
+
+    private void renderOverlayLocked(TelemetryData data) {
         if (!JZTelemetryController.shouldRenderOverlay()) {
             canvas.clear(0);
             return;
@@ -2596,10 +2629,8 @@ public class TelemetryOverlay implements AutoCloseable {
         float prevY = bottomY - kv0 * plotH;
         float prevX = plotX;
 
-        float spacing = Math.max(3.6f, Math.min(dashLen, 4.2f * uiScale));
+        float spacing = Math.max(4.0f, Math.max(dashLen, 4.2f * uiScale));
         float distSinceDot = spacing; // start with dot at t=0
-        float outerR = Math.max(1.35f, 1.55f * uiScale);
-        float innerR = Math.max(0.85f, uiScale);
         int dotColor = (0xFF << 24) | (lerpColor(hueTintColor, 0xFFFFFFFF, 0.55f) & 0x00FFFFFF);
 
         for (float px = plotX + 1.0f; px <= plotX + plotW + 0.1f; px += 1.0f) {
@@ -2627,10 +2658,11 @@ public class TelemetryOverlay implements AutoCloseable {
                         float cx = prevX + dx * t;
                         float cy = prevY + dy * t;
 
-                        setPaintColor(formatPaint, 0xA8040C18);
-                        canvas.drawCircle(cx, cy, outerR, formatPaint);
+                        // 1 px crisp spaced dot per user spec
+                        float pxDot = Math.round(cx);
+                        float pyDot = Math.round(cy);
                         setPaintColor(formatPaint, dotColor);
-                        canvas.drawCircle(cx, cy, innerR, formatPaint);
+                        canvas.drawRect(pxDot, pyDot, pxDot + 1.0f, pyDot + 1.0f, formatPaint);
 
                         distSinceDot = 0f;
                         if (need <= 0f) {
@@ -2809,9 +2841,11 @@ public class TelemetryOverlay implements AutoCloseable {
 
     @Override
     public void close() {
-        if (closed.compareAndSet(false, true)) {
-            if (cleanable != null) {
-                cleanable.clean();
+        synchronized (rasterLock) {
+            if (closed.compareAndSet(false, true)) {
+                if (cleanable != null) {
+                    cleanable.clean();
+                }
             }
         }
     }

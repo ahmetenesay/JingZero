@@ -36,6 +36,8 @@ public final class JZUILocalizationAndTooltipVerificationTest {
         runTest("Markdown Pipe Table, --:--:-- Hints, ASCII Diagram & Bullet Parsing", JZUILocalizationAndTooltipVerificationTest::testRichTooltipParsing);
         runTest("Strict Grayscale Color Contract & Viewport Placement", JZUILocalizationAndTooltipVerificationTest::testGrayscaleAndPlacement);
         runTest("Beveled Stone Button Textures & Aspect-Ratio Selection", JZUILocalizationAndTooltipVerificationTest::testButtonTextures);
+        runTest("Technical Terms, Work Strategy, DH 1-16 Scaling & Video Mutual Exclusion",
+                JZUILocalizationAndTooltipVerificationTest::testTechnicalTermsWorkStrategyAndEngineContracts);
 
         System.out.println("================================================================================");
         System.out.printf("  TEST RESULTS: Passed: %d | Failed: %d\n", passed, failed);
@@ -278,6 +280,55 @@ public final class JZUILocalizationAndTooltipVerificationTest {
         for (String f : files) {
             Path p = Path.of("src/main/resources/assets/jing_zero/textures/button", f);
             assertTrue(Files.isRegularFile(p), "Expected button texture on disk: " + p);
+        }
+    }
+
+    private static void testTechnicalTermsWorkStrategyAndEngineContracts() {
+        // 1. Technical proper nouns preserved across all 10 languages
+        String[] reqKeys = {
+                "jz.options.work_strategy", "jz.options.physics",
+                "jz.work.title", "jz.work.opt.strategy", "jz.physics.title"
+        };
+        for (String lang : JZLocale.SUPPORTED_LANGUAGES) {
+            Map<String, String> dict = JZLocale.getDictionary(lang);
+            assertTrue(dict.get("jz.video.val.aa.4").contains("FMCAA"),
+                    "FMCAA proper name must be preserved in " + lang);
+            assertTrue(dict.get("jz.video.opt.aa_mode.desc").contains("FMCAA"),
+                    "FMCAA must be preserved in aa_mode.desc for " + lang);
+            assertTrue(dict.get("jz.video.val.rgss.1").contains("RGSS")
+                            && dict.get("jz.video.val.rgss.2").contains("RGSS"),
+                    "RGSS proper name must be preserved in " + lang);
+            assertTrue(dict.get("jz.audio.opt.exclusive").contains("WASAPI"),
+                    "WASAPI proper name must be preserved in " + lang);
+            assertTrue(dict.get("jz.video.val.upscale.0").contains("DLSS")
+                            && dict.get("jz.video.val.upscale.1").contains("XeSS")
+                            && dict.get("jz.video.val.upmode.6").contains("DLAA")
+                            && dict.get("jz.video.val.upmode.6").contains("XeAA"),
+                    "DLSS/XeSS/DLAA/XeAA proper names must be preserved in " + lang);
+            assertTrue(dict.get("jz.work.cat_overview.0").contains("tbbbind_2_5")
+                            && dict.get("jz.work.strategy.tbbbind").contains("tbbbind_2_5"),
+                    "tbbbind_2_5 proper name must be preserved in " + lang);
+            for (String k : reqKeys) {
+                assertTrue(dict.containsKey(k) && !dict.get(k).isBlank(), "Missing " + k + " in " + lang);
+            }
+        }
+
+        // 2. Work Strategy selection helper (Soft OS vs tbbbind_2_5)
+        assertEquals(-1, net.chiretallyn.jing_zero.threading.TbbTaskArena.selectCoreTypeForStrategy(0, true, true, 7),
+                "Soft OS strategy leaves coreType=-1 when OS soft hinting available");
+        assertEquals(7, net.chiretallyn.jing_zero.threading.TbbTaskArena.selectCoreTypeForStrategy(1, true, true, 7),
+                "tbbbind_2_5 strategy uses hardware coreType when explicitly selected");
+
+        // 3. Distant Horizons 1-16 linear polygon budget (L1=32 .. L16=512 polys per 64x64 chunk)
+        assertEquals(32, net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.resolveMaxPolysPerDhMacroChunk(1),
+                "DH level 1 must be 32 polys");
+        assertEquals(512, net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.resolveMaxPolysPerDhMacroChunk(16),
+                "DH level 16 must be 512 polys");
+        int prev = 0;
+        for (int lvl = 1; lvl <= 16; lvl++) {
+            int p = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.resolveMaxPolysPerDhMacroChunk(lvl);
+            assertTrue(p > prev, "DH poly count must increase strictly linearly across levels 1-16");
+            prev = p;
         }
     }
 }

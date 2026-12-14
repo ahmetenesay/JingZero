@@ -1,0 +1,255 @@
+package net.chiretallyn.jing_zero.ui.work;
+
+import net.chiretallyn.jing_zero.threading.CpuArchitecture;
+import net.chiretallyn.jing_zero.ui.JZLocale;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget;
+import net.chiretallyn.jing_zero.ui.video.CyberSwitchWidget;
+import net.chiretallyn.jing_zero.ui.video.JZMenuChrome;
+import net.chiretallyn.jing_zero.ui.video.JZRichTooltipRenderer;
+import net.chiretallyn.jing_zero.ui.video.JZUiAnimator;
+import net.minecraft.client.Options;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * JingZero CPU Work Strategy &amp; Thread Scheduling Screen.
+ * <p>
+ * Lets the user switch seamlessly between Soft OS Focus Assignment
+ * ({@code SetThreadSelectedCpuSets} + full P/E work-stealing) and Intel oneTBB
+ * {@code tbbbind_2_5} hardware constraints using the unified Acacia Bark &amp; Dark Diamond Blue theme.
+ */
+public class JZWorkStrategySettingsScreen extends Screen {
+
+    private final Screen parent;
+    private final Options options;
+    private final JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
+    private final JZWorkStrategyConfig initialSnapshot;
+    private final List<AbstractWidget> rightWidgets = new ArrayList<>();
+    private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
+    private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
+    private String actionToast = null;
+
+    public JZWorkStrategySettingsScreen(Screen parent, Options options) {
+        super(Component.literal(JZLocale.tr("jz.work.title")));
+        this.parent = parent;
+        this.options = options;
+        this.initialSnapshot = cfg.snapshot();
+    }
+
+    private static String tr(String key) {
+        return JZLocale.tr(key);
+    }
+
+    private int computeLeftPanelWidth() {
+        return Math.max(150, Math.min(200, (int) (this.width * 0.25f)));
+    }
+
+    private String[] localizedCategories() {
+        return new String[]{tr("jz.work.cat.0")};
+    }
+
+    private String[] localizedActions() {
+        return new String[]{
+                tr("jz.menu.apply"),
+                tr("jz.menu.apply_exit"),
+                tr("jz.menu.undo"),
+                tr("jz.menu.exit")
+        };
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        rebuildUI();
+    }
+
+    private void rebuildUI() {
+        clearWidgets();
+        rightWidgets.clear();
+        openDropdowns.clear();
+        hoverTracker.clear();
+
+        int leftWidth = computeLeftPanelWidth();
+        int btnPad = 8;
+        int btnH = 18;
+        int btnW = (leftWidth - (btnPad * 3)) / 2;
+        int btnY1 = this.height - (btnH * 2) - 14;
+        int btnY2 = this.height - btnH - 8;
+
+        String[] actions = localizedActions();
+        addRenderableWidget(new HitboxButton(btnPad, btnY1, btnW, btnH, actions[0], btn -> {
+            cfg.save();
+            initialSnapshot.copyFrom(cfg);
+            if (options != null) options.save();
+            this.actionToast = tr("jz.work.saved_feedback");
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY1, btnW, btnH, actions[1], btn -> {
+            cfg.save();
+            initialSnapshot.copyFrom(cfg);
+            if (options != null) options.save();
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
+        addRenderableWidget(new HitboxButton(btnPad, btnY2, btnW, btnH, actions[2], btn -> {
+            cfg.copyFrom(initialSnapshot);
+            cfg.applyToEngine();
+            this.actionToast = null;
+            rebuildUI();
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY2, btnW, btnH, actions[3], btn -> {
+            cfg.copyFrom(initialSnapshot);
+            cfg.applyToEngine();
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
+
+        String[] categories = localizedCategories();
+        int[] catRect = JZMenuChrome.computeCategoryBounds(0, categories.length, leftWidth);
+        addRenderableWidget(new HitboxButton(catRect[0], catRect[1], catRect[2], catRect[3], categories[0], btn -> {
+        }));
+
+        int contentLeft = leftWidth + 24;
+        int contentWidth = Math.max(160, (this.width - leftWidth) - 48);
+        int rowY = 52;
+        int rowStep = 26;
+
+        List<String> strategyOptions = List.of(
+                tr("jz.work.strategy.soft_os"),
+                tr("jz.work.strategy.tbbbind")
+        );
+        CyberDropdownWidget strategyDrop = new CyberDropdownWidget(
+                contentLeft, rowY, contentWidth, 20,
+                tr("jz.work.opt.strategy"),
+                strategyOptions,
+                cfg.strategyMode,
+                idx -> {
+                    cfg.strategyMode = idx;
+                    cfg.applyToEngine();
+                    this.actionToast = null;
+                },
+                tr("jz.work.desc.strategy"),
+                null
+        );
+        registerRightWidget(strategyDrop);
+        rowY += rowStep;
+
+        CyberSwitchWidget workStealSwitch = new CyberSwitchWidget(
+                contentLeft, rowY, contentWidth, 20,
+                Component.literal(tr("jz.work.opt.work_stealing")),
+                cfg.hybridWorkStealing,
+                val -> cfg.hybridWorkStealing = val,
+                tr("jz.work.desc.work_stealing"),
+                null
+        );
+        registerRightWidget(workStealSwitch);
+        rowY += rowStep;
+
+        CyberSwitchWidget boostSwitch = new CyberSwitchWidget(
+                contentLeft, rowY, contentWidth, 20,
+                Component.literal(tr("jz.work.opt.adaptive_tick")),
+                cfg.adaptiveTickPriorityBoost,
+                val -> cfg.adaptiveTickPriorityBoost = val,
+                tr("jz.work.desc.adaptive_tick"),
+                null
+        );
+        registerRightWidget(boostSwitch);
+    }
+
+    private void registerRightWidget(AbstractWidget widget) {
+        addRenderableWidget(widget);
+        rightWidgets.add(widget);
+        if (widget instanceof CyberDropdownWidget cdw) {
+            openDropdowns.add(cdw);
+        }
+    }
+
+    @Override
+    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        int leftWidth = computeLeftPanelWidth();
+        String[] categories = localizedCategories();
+        String[] actions = localizedActions();
+        String overview = tr("jz.work.cat_overview.0");
+
+        String archSummary = CpuArchitecture.getArchitectureType().name()
+                + " P=" + CpuArchitecture.getPCoreCount()
+                + " E=" + CpuArchitecture.getECoreCount()
+                + " · " + cfg.getEffectiveActiveModeLabel();
+        String rightDetail = (actionToast != null) ? actionToast : archSummary;
+
+        JZRichTooltipRenderer.updateHoverFromWidgets(
+                hoverTracker, rightWidgets, openDropdowns,
+                JZRichTooltipRenderer::defaultWidgetDescription, mouseX, mouseY);
+
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
+        if (skia.isVectorUiReady()) {
+            JZMenuChrome.renderSkiaChrome(
+                    skia, this.width, this.height, leftWidth,
+                    tr("jz.work.title"), tr("jz.menu.workspace"), rightDetail,
+                    categories, 0, overview, actions, mouseX, mouseY);
+            super.render(guiGraphics, mouseX, mouseY, partialTick);
+            for (CyberDropdownWidget drop : openDropdowns) {
+                drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
+            }
+            JZRichTooltipRenderer.renderOverlayIfReady(
+                    skia, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
+            return;
+        }
+
+        JZMenuChrome.renderFallbackChrome(
+                guiGraphics, this.font, this.width, this.height, leftWidth,
+                tr("jz.work.title"), tr("jz.menu.workspace"), rightDetail,
+                categories, 0, overview, actions);
+        super.render(guiGraphics, mouseX, mouseY, partialTick);
+        for (CyberDropdownWidget drop : openDropdowns) {
+            drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
+        }
+        JZRichTooltipRenderer.renderOverlayIfReady(
+                null, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        for (CyberDropdownWidget drop : openDropdowns) {
+            if (drop.isOpen()) {
+                drop.mouseClicked(mouseX, mouseY, button);
+                return true;
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        for (CyberDropdownWidget drop : openDropdowns) {
+            if (drop.isOpen() && drop.mouseScrolled(mouseX, mouseY, delta)) {
+                return true;
+            }
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
+    @Override
+    public void onClose() {
+        cfg.copyFrom(initialSnapshot);
+        cfg.applyToEngine();
+        if (minecraft != null) {
+            minecraft.setScreen(parent);
+        }
+    }
+
+    private static final class HitboxButton extends Button {
+        HitboxButton(int x, int y, int w, int h, String label, OnPress onPress) {
+            super(x, y, w, h, Component.literal(label), onPress, DEFAULT_NARRATION);
+        }
+
+        @Override
+        protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+            // Rendered via JZMenuChrome / Skia2DRenderer
+        }
+    }
+}

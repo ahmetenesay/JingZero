@@ -91,6 +91,18 @@ public final class CpuThreadScheduler {
     private static final long MASK_BACKGROUND;
     private static final long MASK_IO;
     private static final AtomicBoolean PROCESS_QOS_CONFIGURED = new AtomicBoolean(false);
+    private static volatile boolean PREFER_TBBBIND_MODE = false;
+
+    public static boolean isPreferTbbBindMode() {
+        return PREFER_TBBBIND_MODE;
+    }
+
+    /**
+     * Enables or disables explicit {@code tbbbind_2_5} scheduling preference over soft OS CPU-Set pinning.
+     */
+    public static void setPreferTbbBindMode(boolean enabled) {
+        PREFER_TBBBIND_MODE = enabled;
+    }
 
     static {
         Linker linker = Linker.nativeLinker();
@@ -406,17 +418,22 @@ public final class CpuThreadScheduler {
             }
 
             // 2. CPU Set preference (Windows 10/11 Thread Director soft pinning, supports >64 cores)
+            // When user explicitly selects tbbbind_2_5 work strategy and tbbbind_2_5 is active, yield
+            // core placement to tbbbind_2_5 unless strict affinity is explicitly requested.
+            boolean yieldToTbbBind = !strictAffinity && PREFER_TBBBIND_MODE && CpuArchitecture.isTbbBindActive();
             MemorySegment setsSeg = getCpuSetSegment(role);
             int setsLen = getCpuSetLength(role);
-            if (!strictAffinity && MH_SET_THREAD_SELECTED_CPU_SETS != null
-                    && setsSeg != null && !setsSeg.equals(MemorySegment.NULL) && setsLen > 0) {
-                int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, setsSeg.address(), setsLen);
-                anyApplied |= (ok != 0);
-            } else if (MH_SET_THREAD_AFFINITY_MASK != null) {
-                long mask = getAffinityMaskForRole(role);
-                if (mask != 0L) {
-                    long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, mask);
-                    anyApplied |= (prev != 0L);
+            if (!yieldToTbbBind) {
+                if (!strictAffinity && MH_SET_THREAD_SELECTED_CPU_SETS != null
+                        && setsSeg != null && !setsSeg.equals(MemorySegment.NULL) && setsLen > 0) {
+                    int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, setsSeg.address(), setsLen);
+                    anyApplied |= (ok != 0);
+                } else if (MH_SET_THREAD_AFFINITY_MASK != null) {
+                    long mask = getAffinityMaskForRole(role);
+                    if (mask != 0L) {
+                        long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, mask);
+                        anyApplied |= (prev != 0L);
+                    }
                 }
             }
 

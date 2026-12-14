@@ -237,24 +237,49 @@ public final class TbbTaskArena implements AutoCloseable {
         }
     }
 
+    private static volatile int preferredWorkStrategy = 0; // 0 = Soft OS Focus, 1 = tbbbind_2_5
+
+    public static int getPreferredWorkStrategy() {
+        return preferredWorkStrategy;
+    }
+
+    public static void setPreferredWorkStrategy(int strategyMode) {
+        preferredWorkStrategy = (strategyMode == 1) ? 1 : 0;
+        CpuThreadScheduler.setPreferTbbBindMode(preferredWorkStrategy == 1);
+    }
+
     /**
      * Selects the {@code core_type} argument for {@code tbb_task_arena_create_ex}:
      * <ul>
-     *   <li><b>Primary (Soft OS Hinting Active):</b> Returns {@code -1} so oneTBB preserves full P+E
-     *       work-stealing while {@link CpuThreadScheduler} applies soft {@code SetThreadSelectedCpuSets} + QoS.</li>
-     *   <li><b>Fallback ({@code tbbbind_2_5}):</b> When OS soft hinting is unavailable and {@code tbbBindActive}
-     *       is {@code true}, returns {@code candidateCoreTypeId} so {@code tbbbind_2_5} enforces core placement.</li>
+     *   <li><b>Soft OS Focus (strategyMode=0):</b> Returns {@code -1} when OS soft hinting is
+     *       available so oneTBB keeps full P+E work-stealing, falling back to {@code tbbbind_2_5}
+     *       when OS soft hinting is unavailable.</li>
+     *   <li><b>{@code tbbbind_2_5} (strategyMode=1):</b> Uses {@code candidateCoreTypeId} directly
+     *       whenever {@code tbbbind_2_5} is active.</li>
      * </ul>
      */
-    public static int selectCoreTypeForHint(boolean softOsHintAvailable, boolean tbbBindActive, int candidateCoreTypeId) {
+    public static int selectCoreTypeForStrategy(
+            int strategyMode, boolean softOsHintAvailable, boolean tbbBindActive, int candidateCoreTypeId) {
+        if (strategyMode == 1) {
+            return (tbbBindActive && candidateCoreTypeId >= 0) ? candidateCoreTypeId : -1;
+        }
         if (softOsHintAvailable) {
             return -1;
         }
         return (tbbBindActive && candidateCoreTypeId >= 0) ? candidateCoreTypeId : -1;
     }
 
+    /**
+     * Selects the {@code core_type} argument for {@code tbb_task_arena_create_ex} (Soft OS Focus primary).
+     */
+    public static int selectCoreTypeForHint(boolean softOsHintAvailable, boolean tbbBindActive, int candidateCoreTypeId) {
+        return selectCoreTypeForStrategy(0, softOsHintAvailable, tbbBindActive, candidateCoreTypeId);
+    }
+
     private static int resolveCoreTypeWithTbbBindFallback(int candidateCoreTypeId) {
-        return selectCoreTypeForHint(
+        int mode = preferredWorkStrategy;
+        return selectCoreTypeForStrategy(
+                mode,
                 CpuThreadScheduler.isSoftCoreFocusHintingAvailable(),
                 CpuArchitecture.isTbbBindActive(),
                 candidateCoreTypeId);
@@ -357,10 +382,11 @@ public final class TbbTaskArena implements AutoCloseable {
 
     /**
      * Returns {@code true} when {@code tbbbind_2_5} {@code core_type} binding is active as a fallback
-     * because the OS lacks soft core-focus hinting support.
+     * because the OS lacks soft core-focus hinting support or was explicitly selected.
      */
     public static boolean isTbbBindFallbackActive() {
-        return !CpuThreadScheduler.isSoftCoreFocusHintingAvailable() && CpuArchitecture.isTbbBindActive();
+        return (!CpuThreadScheduler.isSoftCoreFocusHintingAvailable() || preferredWorkStrategy == 1)
+                && CpuArchitecture.isTbbBindActive();
     }
 
     public int getConfiguredCoreType() {

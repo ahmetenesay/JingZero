@@ -49,8 +49,8 @@ public final class VulkanContext {
     private final AtomicLong currentFrameIndex = new AtomicLong(0L);
 
     private static boolean pushNvtxPhase(long asciiPtr) {
-        if (asciiPtr != 0L && net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.isNvtxFastAvailable()) {
-            net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.nvtxPushAscii(asciiPtr);
+        if (asciiPtr != 0L && net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.isNvtxFastAvailable()) {
+            net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.nvtxPushAscii(asciiPtr);
             return true;
         }
         return false;
@@ -141,7 +141,7 @@ public final class VulkanContext {
 
     private static void popNvtxPhase(boolean pushed) {
         if (pushed) {
-            net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.nvtxPop();
+            net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.nvtxPop();
         }
     }
     private final long[] slotSubmittedFrame = new long[MAX_FRAMES_IN_FLIGHT];

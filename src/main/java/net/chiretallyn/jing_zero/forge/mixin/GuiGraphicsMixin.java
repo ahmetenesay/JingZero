@@ -46,8 +46,45 @@ public abstract class GuiGraphicsMixin {
     @Final
     private PoseStack pose;
 
-    private static final java.util.concurrent.ConcurrentHashMap<Long, float[]> jingZero$buttonHoverAnim =
+    private static final java.util.concurrent.ConcurrentHashMap<Long, HoverAnimState> jingZero$buttonHoverAnim =
             new java.util.concurrent.ConcurrentHashMap<>(64);
+
+    private static void jingZero$renderSmoothButtonHoverEdge(
+            float sx1, float sy1, float w, float h, float minU, float maxU, boolean hovered, float baseAlpha) {
+        if (jingZero$buttonHoverAnim.size() > 256) {
+            jingZero$buttonHoverAnim.clear();
+        }
+        long key = (((long) Math.round(sx1) & 0xFFFFL) << 32)
+                | (((long) Math.round(sy1) & 0xFFFFL) << 16)
+                | ((long) Math.round(h) & 0xFFFFL);
+        long now = System.nanoTime();
+        HoverAnimState state = jingZero$buttonHoverAnim.computeIfAbsent(key, k -> new HoverAnimState());
+        float dtSec = (state.lastNanos == 0L)
+                ? (1.0f / 60.0f)
+                : Math.max(0.001f, Math.min(0.05f, (now - state.lastNanos) * 1.0e-9f));
+        state.lastNanos = now;
+        state.progress = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.approach(
+                state.progress, hovered ? 1.0f : 0.0f, dtSec, 15.0f);
+        float alpha = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.smoothstep(state.progress) * baseAlpha;
+        if (alpha <= 0.01f) {
+            return;
+        }
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
+        if (!skia.isVectorUiReady()) {
+            return;
+        }
+        int wash = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0x280080FF, alpha);
+        skia.drawVectorRect(sx1, sy1, w, h, wash);
+        int outline = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xFF0080FF, alpha);
+        skia.drawVectorLine(sx1, sy1 + 0.7f, sx1 + w, sy1 + 0.7f, outline, 1.4f);
+        skia.drawVectorLine(sx1, sy1 + h - 0.7f, sx1 + w, sy1 + h - 0.7f, outline, 1.4f);
+        if (minU <= 0.02f) {
+            skia.drawVectorLine(sx1 + 0.7f, sy1, sx1 + 0.7f, sy1 + h, outline, 1.4f);
+        }
+        if (maxU >= 0.98f) {
+            skia.drawVectorLine(sx1 + w - 0.7f, sy1, sx1 + w - 0.7f, sy1 + h, outline, 1.4f);
+        }
+    }
 
     /**
      * @author JingZero
@@ -93,35 +130,9 @@ public abstract class GuiGraphicsMixin {
         Skia2DRenderer.getInstance().drawWordWrap(text, font, tx, ty, (float) lineWidth, color);
     }
 
-    private static void jingZero$renderSmoothButtonHoverEdge(
-            float sx1, float sy1, float w, float h, float minU, float maxU, boolean hovered, float baseAlpha) {
-        if (jingZero$buttonHoverAnim.size() > 256) {
-            jingZero$buttonHoverAnim.clear();
-        }
-        long key = (((long) Math.round(sx1) & 0xFFFFL) << 32)
-                | (((long) Math.round(sy1) & 0xFFFFL) << 16)
-                | ((long) Math.round(h) & 0xFFFFL);
-        long now = System.nanoTime();
-        float[] state = jingZero$buttonHoverAnim.computeIfAbsent(key, k -> new float[]{0.0f, (float) (now & 0x7FFFFFFFL)});
-        float dtSec = 1.0f / 60.0f;
-        state[0] = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.approach(state[0], hovered ? 1.0f : 0.0f, dtSec, 16.0f);
-        float alpha = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.smoothstep(state[0]) * baseAlpha;
-        if (alpha <= 0.015f) {
-            return;
-        }
-        Skia2DRenderer skia = Skia2DRenderer.getInstance();
-        if (!skia.isVectorUiReady()) {
-            return;
-        }
-        int outline = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xF0FFF4E0, alpha);
-        skia.drawVectorLine(sx1, sy1 + 0.6f, sx1 + w, sy1 + 0.6f, outline, 1.25f);
-        skia.drawVectorLine(sx1, sy1 + h - 0.6f, sx1 + w, sy1 + h - 0.6f, outline, 1.25f);
-        if (minU <= 0.02f) {
-            skia.drawVectorLine(sx1 + 0.6f, sy1, sx1 + 0.6f, sy1 + h, outline, 1.25f);
-        }
-        if (maxU >= 0.98f) {
-            skia.drawVectorLine(sx1 + w - 0.6f, sy1, sx1 + w - 0.6f, sy1 + h, outline, 1.25f);
-        }
+    private static final class HoverAnimState {
+        float progress = 0.0f;
+        long lastNanos = 0L;
     }
 
     /**

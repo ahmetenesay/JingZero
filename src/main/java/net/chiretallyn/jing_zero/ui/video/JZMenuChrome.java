@@ -45,8 +45,7 @@ public final class JZMenuChrome {
         String chromeKey = leftTitle + "|" + screenW + "|" + screenH + "|" + leftWidth;
         Runnable staticDrawer = () -> {
             skia.drawVectorRect(rightLeft, 0, rightWidth, screenH, JZVideoPalette.PALETTE_000E3C);
-            skia.drawVectorRect(rightLeft, 0, rightWidth, 4, JZVideoPalette.PALETTE_000020);
-            skia.drawVectorRect(rightLeft, 4, rightWidth, 34, JZVideoPalette.PALETTE_001D45);
+            skia.drawVectorRect(rightLeft, 0, rightWidth, 38, JZVideoPalette.PALETTE_001D45);
             skia.drawVectorCard(rightLeft + 11.0f, 40.0f, rightWidth - 22.0f, screenH - 46.0f, 7.0f,
                     JZVideoPalette.PALETTE_000722, JZVideoPalette.PALETTE_00002A, 1.0f, false);
             skia.drawVectorCard(rightLeft + 14.0f, 42.0f, rightWidth - 28.0f, screenH - 50.0f, 6.0f,
@@ -218,8 +217,8 @@ public final class JZMenuChrome {
 
             int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
             int fillCol = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_001D45, aT);
-            int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_7A7164, hT);
-            int borderCol = JZUiAnimator.lerpArgb(baseBorder, JZVideoPalette.PALETTE_8D8477, aT);
+            int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, 0xFF0080FF, hT);
+            int borderCol = JZUiAnimator.lerpArgb(baseBorder, JZVideoPalette.PALETTE_8D8477, aT * (1.0f - hT));
             int textCol = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, aT));
 
             skia.drawVectorCard(bx, by, bw, catH, 4.0f, fillCol, borderCol, 1.0f + 0.35f * aT + 0.15f * hT, false);
@@ -288,10 +287,10 @@ public final class JZMenuChrome {
             float ah = JZUiAnimator.smoothstep(anim.actionHover[b]);
 
             int fillCol = JZUiAnimator.lerpArgb(baseFills[b], hoverFills[b], ah);
-            int borderCol = JZUiAnimator.lerpArgb(baseBorders[b], JZVideoPalette.PALETTE_8D8477, ah);
+            int borderCol = JZUiAnimator.lerpArgb(baseBorders[b], 0xFF0080FF, ah);
             int textCol = JZVideoPalette.PALETTE_8D8477;
 
-            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, 1.0f + 0.25f * ah, false);
+            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, 1.0f + 0.40f * ah, false);
             String label = skia.truncateToWidth(actionLabels[b], btnW - 8.0f, true);
             skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, true, true);
         }

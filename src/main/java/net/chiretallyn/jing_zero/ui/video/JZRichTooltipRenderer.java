@@ -627,23 +627,24 @@ public final class JZRichTooltipRenderer {
             }
         }
 
-        // 2. Vertical column separators + Horizontal row lines
+        // 2. Vertical column separators + Horizontal row lines (rect-drawn to avoid round stroke cap protrusion)
         int gridCol = JZUiAnimator.scaleAlpha(GRAY_TABLE_GRID, alpha);
         int hdrDivCol = JZUiAnimator.scaleAlpha(GRAY_TABLE_HEADER_DIV, alpha);
+        float totalH = visibleTotalRows * TABLE_ROW_H;
         float cxLine = x;
         for (int c = 1; c < cols; c++) {
             cxLine += tbl.colWidths()[c - 1];
-            skia.drawVectorLine(cxLine, y, cxLine, y + visibleTotalRows * TABLE_ROW_H, gridCol, 0.85f);
+            skia.drawVectorRect(cxLine - 0.425f, y + 0.5f, 0.85f, Math.max(1.0f, totalH - 1.0f), gridCol);
         }
         for (int r = 1; r < visibleTotalRows; r++) {
             float ry = y + r * TABLE_ROW_H;
             int lineCol = (r == 1) ? hdrDivCol : gridCol;
             float stroke = (r == 1) ? 1.25f : 0.80f;
-            skia.drawVectorLine(x, ry, x + w, ry, lineCol, stroke);
+            skia.drawVectorRect(x + 0.75f, ry - stroke * 0.5f, Math.max(1.0f, w - 1.5f), stroke, lineCol);
         }
 
         // 3. Outer grayscale frame
-        skia.drawVectorRoundRectOutline(x, y, w, visibleTotalRows * TABLE_ROW_H, 2.0f,
+        skia.drawVectorRoundRectOutline(x, y, w, totalH, 2.0f,
                 JZUiAnimator.scaleAlpha(GRAY_TABLE_OUTER, alpha), 1.0f);
 
         // 4. Aligned text cells
