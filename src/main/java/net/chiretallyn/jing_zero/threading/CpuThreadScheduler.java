@@ -48,10 +48,15 @@ public final class CpuThreadScheduler {
     private static final int THREAD_POWER_THROTTLING = 3;
     private static final int POWER_THROTTLING_CURRENT_VERSION = 1;
     private static final int POWER_THROTTLING_EXECUTION_SPEED = 0x1;
-    private static final int THREAD_PRIORITY_BELOW_NORMAL = -1;
-    private static final int THREAD_PRIORITY_NORMAL = 0;
-    private static final int THREAD_PRIORITY_ABOVE_NORMAL = 1;
-    private static final int THREAD_PRIORITY_HIGHEST = 2;
+    public static final int WIN_PRIO_LOWEST = -2;
+    public static final int WIN_PRIO_BELOW_NORMAL = -1;
+    public static final int WIN_PRIO_NORMAL = 0;
+    public static final int WIN_PRIO_ABOVE_NORMAL = 1;
+    public static final int WIN_PRIO_HIGHEST = 2;
+    private static final int THREAD_PRIORITY_BELOW_NORMAL = WIN_PRIO_BELOW_NORMAL;
+    private static final int THREAD_PRIORITY_NORMAL = WIN_PRIO_NORMAL;
+    private static final int THREAD_PRIORITY_ABOVE_NORMAL = WIN_PRIO_ABOVE_NORMAL;
+    private static final int THREAD_PRIORITY_HIGHEST = WIN_PRIO_HIGHEST;
     private static final boolean IS_WINDOWS = HardwareMonitor.IS_WINDOWS;
     private static final boolean IS_LINUX = HardwareMonitor.IS_LINUX;
     private static final MethodHandle MH_GET_CURRENT_PROCESS;
@@ -61,6 +66,7 @@ public final class CpuThreadScheduler {
     private static final MethodHandle MH_SET_THREAD_SELECTED_CPU_SETS;
     private static final MethodHandle MH_SET_THREAD_AFFINITY_MASK;
     private static final MethodHandle MH_SET_THREAD_PRIORITY;
+    private static final MethodHandle MH_GET_THREAD_PRIORITY;
     private static final MethodHandle MH_GET_CURRENT_PROCESSOR_NUMBER;
     // Linux libc handles
     private static final MethodHandle MH_LINUX_SCHED_SETAFFINITY;
@@ -91,7 +97,7 @@ public final class CpuThreadScheduler {
         Linker.Option critical = Linker.Option.critical(false);
 
         MethodHandle getProc = null, getThr = null, setProcInfo = null, setThrInfo = null;
-        MethodHandle setCpuSets = null, setAffMask = null, setPrio = null, getCurCpu = null;
+        MethodHandle setCpuSets = null, setAffMask = null, setPrio = null, getPrio = null, getCurCpu = null;
         MethodHandle linuxSetAff = null, linuxGetCpu = null;
 
         if (IS_WINDOWS) {
@@ -121,6 +127,9 @@ public final class CpuThreadScheduler {
                         a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
                                 ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
                         critical)).orElse(null);
+                getPrio = k32.find("GetThreadPriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
                 getCurCpu = k32.find("GetCurrentProcessorNumber").map(a -> linker.downcallHandle(
                         a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
             } catch (Throwable t) {
@@ -147,6 +156,7 @@ public final class CpuThreadScheduler {
         MH_SET_THREAD_SELECTED_CPU_SETS = setCpuSets;
         MH_SET_THREAD_AFFINITY_MASK = setAffMask;
         MH_SET_THREAD_PRIORITY = setPrio;
+        MH_GET_THREAD_PRIORITY = getPrio;
         MH_GET_CURRENT_PROCESSOR_NUMBER = getCurCpu;
         MH_LINUX_SCHED_SETAFFINITY = linuxSetAff;
         MH_LINUX_SCHED_GETCPU = linuxGetCpu;
@@ -224,7 +234,7 @@ public final class CpuThreadScheduler {
                 // Homogeneous Non-SMT -> all physical cores
                 yield all;
             }
-            case COMPUTE_PARALLEL -> {
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> {
                 // Tri-Hybrid: exclude LP-E island stragglers; all others: full compute tile
                 yield (compute != 0L) ? compute : all;
             }
@@ -273,7 +283,7 @@ public final class CpuThreadScheduler {
                 }
                 yield all;
             }
-            case COMPUTE_PARALLEL -> (compute.length > 0) ? compute : all;
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> (compute.length > 0) ? compute : all;
             case BACKGROUND_WORKER -> {
                 if (arch.isHybrid() && eAll.length > 0) yield eAll;
                 if (dualVcache && CpuArchitecture.getNonBllcCpuSetIds().length > 0) {
@@ -417,6 +427,8 @@ public final class CpuThreadScheduler {
                 int prio = switch (role) {
                     case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
                     case AUDIO_REALTIME, COMPUTE_PARALLEL -> THREAD_PRIORITY_NORMAL;
+                    case SERVER_TICK_ADAPTIVE -> net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
+                            .getInstance().getCurrentWorkerWindowsPriority();
                     case BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
                 };
                 int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);
@@ -461,7 +473,7 @@ public final class CpuThreadScheduler {
         // Apple Silicon / macOS GCD QoS mapping: P-cores (USER_INTERACTIVE) vs E-cores (UTILITY/BACKGROUND)
         int qosClass = switch (role) {
             case RENDER_GRAPHICS, AUDIO_REALTIME -> 0x21; // QOS_CLASS_USER_INTERACTIVE (P-cores)
-            case COMPUTE_PARALLEL -> 0x19;                // QOS_CLASS_USER_INITIATED
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> 0x19; // QOS_CLASS_USER_INITIATED
             case BACKGROUND_WORKER -> 0x11;               // QOS_CLASS_UTILITY (E-cores)
             case IO_LOW_POWER -> 0x09;                    // QOS_CLASS_BACKGROUND
         };
@@ -537,11 +549,58 @@ public final class CpuThreadScheduler {
         return -1;
     }
 
+    /**
+     * Deterministic, safe translation between Java's 1..10 thread priority range and Windows'
+     * safe relative thread priority band {@code [-2 .. +2]} (explicitly excluding {@code IDLE=-15}
+     * and {@code TIME_CRITICAL=+15} to prevent DWM/audio starvation).
+     */
+    public static int mapJavaPriorityToWindowsRelative(int javaPriority) {
+        int clamped = Math.max(Thread.MIN_PRIORITY, Math.min(Thread.MAX_PRIORITY, javaPriority));
+        if (clamped <= 2) return WIN_PRIO_LOWEST;
+        if (clamped <= 4) return WIN_PRIO_BELOW_NORMAL;
+        if (clamped <= 6) return WIN_PRIO_NORMAL;
+        if (clamped <= 8) return WIN_PRIO_ABOVE_NORMAL;
+        return WIN_PRIO_HIGHEST;
+    }
+
+    /**
+     * Dynamically adjusts the calling thread's Windows relative priority safely within
+     * {@code [WIN_PRIO_BELOW_NORMAL (-1) .. WIN_PRIO_HIGHEST (+2)]}.
+     */
+    public static boolean applyDynamicWindowsThreadPriority(int winRelativePrio) {
+        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null || MH_SET_THREAD_PRIORITY == null) {
+            return false;
+        }
+        int safePrio = Math.max(WIN_PRIO_BELOW_NORMAL, Math.min(WIN_PRIO_HIGHEST, winRelativePrio));
+        try {
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, safePrio);
+            return ok != 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Reads the calling thread's current Windows relative thread priority (or {@code 0} on non-Windows).
+     */
+    public static int getCurrentWindowsThreadPriority() {
+        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null || MH_GET_THREAD_PRIORITY == null) {
+            return WIN_PRIO_NORMAL;
+        }
+        try {
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            return (int) MH_GET_THREAD_PRIORITY.invokeExact(hThread);
+        } catch (Throwable ignored) {
+            return WIN_PRIO_NORMAL;
+        }
+    }
+
     public static long getAffinityMaskForRole(ThreadRole role) {
         return switch (role) {
             case RENDER_GRAPHICS -> MASK_RENDER;
             case AUDIO_REALTIME -> MASK_AUDIO;
-            case COMPUTE_PARALLEL -> MASK_COMPUTE;
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> MASK_COMPUTE;
             case BACKGROUND_WORKER -> MASK_BACKGROUND;
             case IO_LOW_POWER -> MASK_IO;
         };
@@ -555,7 +614,7 @@ public final class CpuThreadScheduler {
         return switch (role) {
             case RENDER_GRAPHICS -> CPU_SETS_RENDER;
             case AUDIO_REALTIME -> CPU_SETS_AUDIO;
-            case COMPUTE_PARALLEL -> CPU_SETS_COMPUTE;
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> CPU_SETS_COMPUTE;
             case BACKGROUND_WORKER -> CPU_SETS_BACKGROUND;
             case IO_LOW_POWER -> CPU_SETS_IO;
         };
@@ -565,7 +624,7 @@ public final class CpuThreadScheduler {
         return switch (role) {
             case RENDER_GRAPHICS -> CPU_SETS_RENDER_LEN;
             case AUDIO_REALTIME -> CPU_SETS_AUDIO_LEN;
-            case COMPUTE_PARALLEL -> CPU_SETS_COMPUTE_LEN;
+            case COMPUTE_PARALLEL, SERVER_TICK_ADAPTIVE -> CPU_SETS_COMPUTE_LEN;
             case BACKGROUND_WORKER -> CPU_SETS_BACKGROUND_LEN;
             case IO_LOW_POWER -> CPU_SETS_IO_LEN;
         };
@@ -573,24 +632,28 @@ public final class CpuThreadScheduler {
 
     public enum ThreadRole {
         /**
-         * Main RenderThread, Vulkan submission, Skia UI, TBB RENDER_ARENA: P-Core primary physical cores, HighQoS.
+         * Main RenderThread, Vulkan submission, Skia UI, TBB RENDER_ARENA: soft P-Core focus, HighQoS.
          */
         RENDER_GRAPHICS,
         /**
-         * Miniaudio WASAPI/mixer, Embree 4 CPU ART, TBB AUDIO_ARENA: soft P-Core primary preference, HighQoS,
+         * Miniaudio WASAPI/mixer, Embree 4 CPU ART, TBB AUDIO_ARENA: soft P-Core focus, HighQoS,
          * Normal prio (strictly below RENDER_GRAPHICS) so it spills freely to E-Cores under GPU feed pressure.
          */
         AUDIO_REALTIME,
         /**
-         * Chunk meshing, worldgen, SIMD/Vector API, TBB COMPUTE_ARENA: P+E Compute tiles (no LP-E), HighQoS, Normal prio.
+         * Chunk meshing, worldgen, BEPU physics, SIMD/Vector API, TBB COMPUTE_ARENA: P+E Compute tiles, HighQoS.
          */
         COMPUTE_PARALLEL,
         /**
-         * Async background prep, TBB BACKGROUND_ARENA: E-Cores / non-X3D CCD / upper cores, EcoQoS, BelowNormal prio.
+         * Multithreaded Server Tick 4-Color DAG workers: P+E work-stealing with AdaptiveTickPriorityGovernor boost.
+         */
+        SERVER_TICK_ADAPTIVE,
+        /**
+         * Async background prep, DH LOD, Repair AI, TBB BACKGROUND_ARENA: soft E-Core focus, EcoQoS, BelowNormal.
          */
         BACKGROUND_WORKER,
         /**
-         * Disk/SQLite WAL/Telemetry, TBB IO_ARENA &amp; LOW_POWER_ISLAND_ARENA: LP-E Island or E-Cores, EcoQoS, BelowNormal.
+         * Disk/SQLite WAL/Telemetry, TBB IO_ARENA &amp; LOW_POWER_ISLAND_ARENA: soft LP-E/E-Core focus, EcoQoS.
          */
         IO_LOW_POWER
     }

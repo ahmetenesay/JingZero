@@ -24,8 +24,8 @@ import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
 import net.chiretallyn.vulkan.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.joml.Matrix4f;
-import org.joml.Vector3f;
+import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
+import net.chiretallyn.jing_zero.math.MklMath;
 
 import java.io.InputStream;
 import java.lang.foreign.Arena;
@@ -83,8 +83,8 @@ public final class ShaderSystem {
     private boolean loggedRtDispatchOnce = false;
     private boolean loggedTlasFailOnce = false;
     private volatile boolean hasCapturedWorldCamera = false;
-    private final Matrix4f worldProjectionMatrix = new Matrix4f();
-    private final org.joml.Matrix3f worldInvViewRot = new org.joml.Matrix3f();
+    private final float[] worldProjectionMatrix = identityMat4();
+    private final float[] worldInvViewRot = identityMat3();
 
     // Live Video Settings & Hybrid Compute Profile (driven by JZVideoConfig)
     private volatile int cfgMaxBounces = 2;
@@ -401,7 +401,57 @@ public final class ShaderSystem {
     private int width = 1;
     private int height = 1;
     private int frameCounter = 0;
-    private final Matrix4f prevViewProj = new Matrix4f();
+    private final float[] prevViewProj = identityMat4();
+    private final float[] scratchViewInv = new float[16];
+    private final float[] scratchProj = new float[16];
+    private final float[] scratchProjInv = new float[16];
+    private final float[] scratchCurView = new float[16];
+    private final float[] scratchCurProj = new float[16];
+    private final float[] scratchCurViewProj = new float[16];
+
+    private static float[] identityMat4() {
+        return new float[]{
+                1f, 0f, 0f, 0f,
+                0f, 1f, 0f, 0f,
+                0f, 0f, 1f, 0f,
+                0f, 0f, 0f, 1f
+        };
+    }
+
+    private static float[] identityMat3() {
+        return new float[]{
+                1f, 0f, 0f,
+                0f, 1f, 0f,
+                0f, 0f, 1f
+        };
+    }
+
+    private static void setIdentityMat4(float[] m) {
+        java.util.Arrays.fill(m, 0.0f);
+        m[0] = 1f;
+        m[5] = 1f;
+        m[10] = 1f;
+        m[15] = 1f;
+    }
+
+    private static void setMat4FromMat3AndPos(float[] m3Col, float tx, float ty, float tz, float[] out16) {
+        out16[0] = m3Col[0];
+        out16[1] = m3Col[1];
+        out16[2] = m3Col[2];
+        out16[3] = 0f;
+        out16[4] = m3Col[3];
+        out16[5] = m3Col[4];
+        out16[6] = m3Col[5];
+        out16[7] = 0f;
+        out16[8] = m3Col[6];
+        out16[9] = m3Col[7];
+        out16[10] = m3Col[8];
+        out16[11] = 0f;
+        out16[12] = tx;
+        out16[13] = ty;
+        out16[14] = tz;
+        out16[15] = 1f;
+    }
 
     private static final long IRRADIANCE_BRICK_CACHE_BYTES = 16384L * 16L; // 32x16x32 vec4 = 256 KB
 
@@ -2445,8 +2495,10 @@ public final class ShaderSystem {
 
     private void updateCameraUbo(int slot, Arena arena) {
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-        Matrix4f viewInv = new Matrix4f();
-        Matrix4f projInv = new Matrix4f();
+        float[] viewInv = scratchViewInv;
+        float[] projInv = scratchProjInv;
+        setIdentityMat4(viewInv);
+        setIdentityMat4(projInv);
         float camX = 0f, camY = 64f, camZ = 0f;
         float sunX = 0.35f, sunY = 0.85f, sunZ = 0.25f, sunInt = 1.0f;
         float zenR = 0.35f, zenG = 0.58f, zenB = 0.95f;
@@ -2490,23 +2542,33 @@ public final class ShaderSystem {
                 var pos = mc.gameRenderer.getMainCamera().getPosition();
                 camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
             }
-            viewInv.set(worldInvViewRot);
-            viewInv.m30(camX); viewInv.m31(camY); viewInv.m32(camZ);
+            setMat4FromMat3AndPos(worldInvViewRot, camX, camY, camZ, viewInv);
 
-            Matrix4f proj = new Matrix4f(worldProjectionMatrix);
-            proj.scale(1.0f, -1.0f, 1.0f);
-            proj.invert(projInv);
+            System.arraycopy(worldProjectionMatrix, 0, scratchProj, 0, 16);
+            // Column-major post-scale(1, -1, 1) negates column 1 (indices 4..7)
+            scratchProj[4] = -scratchProj[4];
+            scratchProj[5] = -scratchProj[5];
+            scratchProj[6] = -scratchProj[6];
+            scratchProj[7] = -scratchProj[7];
+            if (!MklMath.invert4x4(scratchProj, projInv)) {
+                setIdentityMat4(projInv);
+            }
         } else if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
             var cam = mc.gameRenderer.getMainCamera();
             var pos = cam.getPosition();
             camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
 
-            viewInv.set(com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix());
-            viewInv.m30(camX); viewInv.m31(camY); viewInv.m32(camZ);
+            float[] invRot = MklMath.extractMatrix3x3ColMajor(com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix());
+            setMat4FromMat3AndPos(invRot, camX, camY, camZ, viewInv);
 
-            Matrix4f proj = new Matrix4f(com.mojang.blaze3d.systems.RenderSystem.getProjectionMatrix());
-            proj.scale(1.0f, -1.0f, 1.0f);
-            proj.invert(projInv);
+            MklMath.extractMatrix4x4ColMajorInto(com.mojang.blaze3d.systems.RenderSystem.getProjectionMatrix(), scratchProj);
+            scratchProj[4] = -scratchProj[4];
+            scratchProj[5] = -scratchProj[5];
+            scratchProj[6] = -scratchProj[6];
+            scratchProj[7] = -scratchProj[7];
+            if (!MklMath.invert4x4(scratchProj, projInv)) {
+                setIdentityMat4(projInv);
+            }
         }
         if (mc.level != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
             var pos = mc.gameRenderer.getMainCamera().getPosition();
@@ -2515,8 +2577,10 @@ public final class ShaderSystem {
             sunX = (float) -Math.sin(sunAngle);
             sunY = (float) Math.cos(sunAngle);
             sunZ = 0.25f;
-            Vector3f s = new Vector3f(sunX, sunY, sunZ).normalize();
-            sunX = s.x; sunY = s.y; sunZ = s.z;
+            float sInvLen = 1.0f / (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
+            sunX *= sInvLen;
+            sunY *= sInvLen;
+            sunZ *= sInvLen;
             // Smooth horizon ramp: 0 at deep night, golden glow at sunrise/sunset, crisp noon peak
             sunInt = Math.max(0.0f, Math.min(1.20f, (sunY + 0.14f) * 2.15f));
 
@@ -2527,20 +2591,18 @@ public final class ShaderSystem {
             horB = Math.min(1.0f, zenB * 1.15f + 0.2f);
         }
 
-        Matrix4f curView = new Matrix4f(viewInv).invert();
-        Matrix4f curProj = new Matrix4f(projInv).invert();
-        Matrix4f curViewProj = new Matrix4f(curProj).mul(curView);
+        if (!MklMath.invert4x4(viewInv, scratchCurView)) setIdentityMat4(scratchCurView);
+        if (!MklMath.invert4x4(projInv, scratchCurProj)) setIdentityMat4(scratchCurProj);
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(scratchCurProj, 0, scratchCurView, 0, scratchCurViewProj, 0);
 
         MemorySegment dst = mappedCameraUbo[slot];
         if (dst == null || dst.equals(MemorySegment.NULL)) return;
 
         ByteBuffer bb = dst.asByteBuffer().order(ByteOrder.LITTLE_ENDIAN);
-        float[] mat = new float[16];
-        viewInv.get(mat); for (float v : mat) bb.putFloat(v);
-        projInv.get(mat); for (float v : mat) bb.putFloat(v);
-        prevViewProj.get(mat); for (float v : mat) bb.putFloat(v);
-        curViewProj.get(mat);
-        for (float v : mat) bb.putFloat(v);
+        for (int i = 0; i < 16; i++) bb.putFloat(viewInv[i]);
+        for (int i = 0; i < 16; i++) bb.putFloat(projInv[i]);
+        for (int i = 0; i < 16; i++) bb.putFloat(prevViewProj[i]);
+        for (int i = 0; i < 16; i++) bb.putFloat(scratchCurViewProj[i]);
         bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat(time);
         bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(cfgFogDensity);
@@ -2696,13 +2758,13 @@ public final class ShaderSystem {
         float renderDistBlocks = (mc != null && mc.options != null)
                 ? (mc.options.renderDistance().get() * 16.0f)
                 : 192.0f;
-        float tanHalfFovY = Math.max(0.25f, Math.min(2.5f, Math.abs(projInv.m11())));
+        float tanHalfFovY = Math.max(0.25f, Math.min(2.5f, Math.abs(projInv[5])));
         bb.putFloat((float) Math.max(1, width))
                 .putFloat((float) Math.max(1, height))
                 .putFloat(renderDistBlocks)
                 .putFloat(tanHalfFovY);
 
-        prevViewProj.set(curViewProj);
+        System.arraycopy(scratchCurViewProj, 0, prevViewProj, 0, 16);
     }
 
     private void dispatchFluidNavierStokes(MemorySegment cmd, Arena arena) {
@@ -2957,12 +3019,13 @@ public final class ShaderSystem {
         return mod != null ? mod : MemorySegment.NULL;
     }
 
-    public void captureWorldCamera(Matrix4f projectionMatrix, org.joml.Matrix3f invViewRot) {
+    public void captureWorldCamera(Object projectionMatrix, Object invViewRot) {
         if (projectionMatrix != null) {
-            this.worldProjectionMatrix.set(projectionMatrix);
+            MklMath.extractMatrix4x4ColMajorInto(projectionMatrix, this.worldProjectionMatrix);
         }
         if (invViewRot != null) {
-            this.worldInvViewRot.set(invViewRot);
+            float[] rot = MklMath.extractMatrix3x3ColMajor(invViewRot);
+            System.arraycopy(rot, 0, this.worldInvViewRot, 0, 9);
         }
         this.hasCapturedWorldCamera = (projectionMatrix != null && invViewRot != null);
     }

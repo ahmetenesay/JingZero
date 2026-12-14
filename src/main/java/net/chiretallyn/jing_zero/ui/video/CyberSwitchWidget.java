@@ -16,6 +16,8 @@ public class CyberSwitchWidget extends AbstractWidget {
 
     private boolean state;
     private float animationProgress;
+    private float hoverAnim = 0.0f;
+    private long lastAnimNanos = 0L;
     private final Consumer<Boolean> onToggle;
     private final Consumer<String> onHover;
     private final String description;
@@ -63,34 +65,36 @@ public class CyberSwitchWidget extends AbstractWidget {
             onHover.accept(description);
         }
 
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+        lastAnimNanos = now;
+
         float target = state ? 1.0f : 0.0f;
-        float speed = 0.25f;
-        if (Math.abs(animationProgress - target) > 0.001f) {
-            animationProgress += (target - animationProgress) * speed;
-        } else {
-            animationProgress = target;
-        }
+        animationProgress = JZUiAnimator.approach(animationProgress, target, dtSec, 16.0f);
 
         int x = getX();
         int y = getY();
         int w = getWidth();
         int h = getHeight();
         boolean hover = isHoveredOrFocused();
+        hoverAnim = JZUiAnimator.approach(hoverAnim, hover ? 1.0f : 0.0f, dtSec, 15.0f);
+        float hT = JZUiAnimator.smoothstep(hoverAnim);
+        float sT = JZUiAnimator.smoothstep(animationProgress);
 
-        int textColor = hover ? JZVideoPalette.PALETTE_8D8477
-                : (state ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368);
+        int textColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, sT));
 
         int trackW = 48;
         int trackH = Math.min(16, h - 4);
         int trackX = x + w - trackW - 6;
         int trackY = y + (h - trackH) / 2;
 
-        int trackBg = state
-                ? (hover ? JZVideoPalette.PALETTE_071953 : JZVideoPalette.PALETTE_001352)
-                : (hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.PALETTE_00082E);
-        int trackBorder = state
-                ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_003D7D)
-                : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259);
+        int offTrackBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_000E3C, hT);
+        int onTrackBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_001352, JZVideoPalette.PALETTE_071953, hT);
+        int trackBg = JZUiAnimator.lerpArgb(offTrackBg, onTrackBg, sT);
+
+        int offTrackBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, hT);
+        int onTrackBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_8D8477, hT);
+        int trackBorder = JZUiAnimator.lerpArgb(offTrackBorder, onTrackBorder, sT);
 
         float thumbW = 16.0f;
         float thumbH = trackH - 3.0f;
@@ -99,19 +103,22 @@ public class CyberSwitchWidget extends AbstractWidget {
         float thumbX = thumbMinX + (thumbMaxX - thumbMinX) * animationProgress;
         float thumbY = trackY + 1.5f;
 
-        int thumbColor = state ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_585349;
-        int coreColor = state ? JZVideoPalette.PALETTE_003464 : JZVideoPalette.PALETTE_484336;
+        int thumbColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_17458F, sT);
+        int coreColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_484336, JZVideoPalette.PALETTE_003464, sT);
         int textDrawColor = JZVideoPalette.PALETTE_8D8477;
-        float switchTextX = state ? (trackX + 6.0f) : (trackX + trackW - 19.0f);
+        float switchTextX = (trackX + trackW - 19.0f) + ((trackX + 6.0f) - (trackX + trackW - 19.0f)) * sT;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            // Row card backdrop (alternating contrast & clear hover strip)
-            int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140);
-            int rowBorder = hover ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_000B45;
-            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f, false);
-            if (state) {
-                skia.drawVectorRoundRect(x + 2.0f, y + 4.0f, 2.0f, h - 8.0f, 1.0f, JZVideoPalette.PALETTE_17458F);
+            // Row card backdrop (alternating contrast & smooth hover strip)
+            int rowBg = JZUiAnimator.lerpArgb(
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140),
+                    JZVideoPalette.PALETTE_000E3C, hT);
+            int rowBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_003D7C, hT);
+            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f + 0.25f * hT, false);
+            if (sT > 0.02f) {
+                skia.drawVectorRoundRect(x + 2.0f, y + 4.0f, 2.0f, h - 8.0f, 1.0f,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_17458F, sT));
             }
 
             // Label

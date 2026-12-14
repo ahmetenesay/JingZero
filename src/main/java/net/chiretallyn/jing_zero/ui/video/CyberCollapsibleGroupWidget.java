@@ -23,14 +23,18 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
 
     public static final float NODE_OFFSET_X = 12.0f;
     public static final float NODE_RADIUS   = 4.2f;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Float> GROUP_EXPAND_ANIM = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final String groupId;
     private final String title;
     private final int childCount;
-    private final boolean expanded;
+    private boolean expanded;
     private final Runnable onToggle;
     private final String description;
     private final Consumer<String> onHover;
+    private float hoverAnim = 0.0f;
+    private float expandAnim;
+    private long lastAnimNanos = 0L;
 
     public CyberCollapsibleGroupWidget(
             int x,
@@ -49,6 +53,7 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
         this.title = title;
         this.childCount = childCount;
         this.expanded = expanded;
+        this.expandAnim = GROUP_EXPAND_ANIM.getOrDefault(groupId, expanded ? 1.0f : 0.0f);
         this.onToggle = onToggle;
         this.description = description;
         this.onHover = onHover;
@@ -60,6 +65,19 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
 
     public boolean isExpanded() {
         return expanded;
+    }
+
+    public void setExpanded(boolean expanded) {
+        this.expanded = expanded;
+    }
+
+    public float getExpandAnimationProgress() {
+        return JZUiAnimator.easeOutCubic(expandAnim);
+    }
+
+    public void advanceExpandAnimation(float dtSec) {
+        expandAnim = JZUiAnimator.stepTowards(expandAnim, expanded ? 1.0f : 0.0f, dtSec, 0.22f);
+        GROUP_EXPAND_ANIM.put(groupId, expandAnim);
     }
 
     public String getDescription() {
@@ -87,41 +105,54 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
             onHover.accept(description);
         }
 
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+        lastAnimNanos = now;
+
         int x = getX();
         int y = getY();
         int w = getWidth();
         int h = getHeight();
         boolean hover = isHoveredOrFocused();
+        hoverAnim = JZUiAnimator.approach(hoverAnim, hover ? 1.0f : 0.0f, dtSec, 14.0f);
+        expandAnim = JZUiAnimator.stepTowards(expandAnim, expanded ? 1.0f : 0.0f, dtSec, 0.22f);
+        GROUP_EXPAND_ANIM.put(groupId, expandAnim);
 
-        int bg = expanded
-                ? (hover ? JZVideoPalette.PALETTE_00285F : JZVideoPalette.PALETTE_00214A)
-                : (hover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_000B45);
-        int border = expanded
-                ? (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_17458F)
-                : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259);
+        float hT = JZUiAnimator.smoothstep(hoverAnim);
+        float eT = JZUiAnimator.easeOutCubic(expandAnim);
+
+        int collapsedBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_001352, hT);
+        int expandedBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00214A, JZVideoPalette.PALETTE_00285F, hT);
+        int bg = JZUiAnimator.lerpArgb(collapsedBg, expandedBg, eT);
+
+        int collapsedBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, hT);
+        int expandedBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_17458F, JZVideoPalette.PALETTE_8D8477, hT);
+        int border = JZUiAnimator.lerpArgb(collapsedBorder, expandedBorder, eT);
+
         int textCol = JZVideoPalette.PALETTE_8D8477;
-        int iconCol = expanded
-                ? JZVideoPalette.PALETTE_8D8477
-                : (hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7A7164);
+        int iconCol = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7A7164, JZVideoPalette.PALETTE_8D8477, Math.max(hT, eT));
 
         float cx = x + NODE_OFFSET_X;
         float cy = y + h * 0.5f;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            skia.drawVectorCard(x, y, w, h, 4.5f, bg, border, hover ? 1.25f : 1.0f, false);
+            skia.drawVectorCard(x, y, w, h, 4.5f, bg, border, 1.0f + 0.25f * hT, false);
 
-            // Left glyph: Down Arrow when collapsed -> Transforms into Circle node when expanded,
-            // with the vertical tree stem emerging directly from the bottom of the circle!
-            if (expanded) {
+            // Smooth morph between collapsed chevron and expanded circular trunk node
+            if (eT > 0.35f) {
+                float stemAlpha = JZUiAnimator.clamp01((eT - 0.35f) / 0.65f);
                 skia.drawVectorLine(cx, cy + NODE_RADIUS, cx, y + h + 0.5f,
-                        JZVideoPalette.PALETTE_003D7D, 1.55f);
-                skia.drawVectorCircle(cx, cy, NODE_RADIUS,
-                        JZVideoPalette.PALETTE_17458F, iconCol, 1.35f);
-                skia.drawVectorCircle(cx, cy, 1.6f,
-                        JZVideoPalette.PALETTE_8D8477, 0, 0f);
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_003D7D, stemAlpha), 1.55f);
+                skia.drawVectorCircle(cx, cy, NODE_RADIUS * (0.75f + 0.25f * stemAlpha),
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_17458F, stemAlpha),
+                        JZUiAnimator.scaleAlpha(iconCol, stemAlpha), 1.35f);
+                skia.drawVectorCircle(cx, cy, 1.6f * stemAlpha,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_8D8477, stemAlpha), 0, 0f);
             } else {
-                skia.drawVectorChevron(cx, cy, 3.8f, false, iconCol, 1.55f);
+                float chevAlpha = JZUiAnimator.clamp01(1.0f - (eT / 0.35f));
+                skia.drawVectorChevron(cx, cy, 3.8f, false,
+                        JZUiAnimator.scaleAlpha(iconCol, chevAlpha), 1.55f);
             }
 
             // Group Title
@@ -131,10 +162,10 @@ public class CyberCollapsibleGroupWidget extends AbstractWidget {
             String badge = childCount + " seçenek";
             float badgeW = skia.measureTextWidth(badge) + 10.0f;
             float badgeX = x + w - badgeW - 6.0f;
+            int badgeBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, eT);
+            int badgeBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_003D7D, eT);
             skia.drawVectorCard(badgeX, y + 3.0f, badgeW, h - 6.0f, 3.0f,
-                    expanded ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E,
-                    expanded ? JZVideoPalette.PALETTE_003D7D : JZVideoPalette.PALETTE_696259,
-                    0.8f, false);
+                    badgeBg, badgeBorder, 0.8f, false);
             skia.drawCenteredText(badge, badgeX + badgeW * 0.5f, y + (h - 8.0f) * 0.5f,
                     JZVideoPalette.PALETTE_8D8477, false, true);
             return;

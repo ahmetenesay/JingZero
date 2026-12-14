@@ -1673,6 +1673,35 @@ public final class MklMath {
             ThreadLocal.withInitial(GlyphGemmScratch::new);
 
     /**
+     * Zero-allocation column-major 4x4 matrix extraction into caller-supplied {@code dst16}.
+     * Columns are stored contiguously: {@code [m00..m03, m10..m13, m20..m23, m30..m33]}.
+     */
+    public static void extractMatrix4x4ColMajorInto(Object matrixObj, float[] dst16) {
+        if (dst16 == null || dst16.length < 16) return;
+        if (matrixObj instanceof org.joml.Matrix4f m) {
+            dst16[0] = m.m00();
+            dst16[1] = m.m01();
+            dst16[2] = m.m02();
+            dst16[3] = m.m03();
+            dst16[4] = m.m10();
+            dst16[5] = m.m11();
+            dst16[6] = m.m12();
+            dst16[7] = m.m13();
+            dst16[8] = m.m20();
+            dst16[9] = m.m21();
+            dst16[10] = m.m22();
+            dst16[11] = m.m23();
+            dst16[12] = m.m30();
+            dst16[13] = m.m31();
+            dst16[14] = m.m32();
+            dst16[15] = m.m33();
+            return;
+        }
+        float[] tmp = extractMatrix4x4ColMajor(matrixObj);
+        System.arraycopy(tmp, 0, dst16, 0, 16);
+    }
+
+    /**
      * Zero-allocation row-major 4x4 matrix extraction into caller-supplied {@code dst16}.
      */
     public static void extractMatrix4x4Into(Object matrixObj, float[] dst16) {

@@ -194,7 +194,7 @@ public final class TbbServerTickDag {
                 }
             }
             if (remaining.get() > 0 && !didWork) {
-                LockSupport.parkNanos(25_000L);
+                LockSupport.parkNanos(AdaptiveTickPriorityGovernor.getInstance().getCooperativeParkNanos());
             }
         }
 

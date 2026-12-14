@@ -30,12 +30,14 @@ import java.nio.ByteOrder;
  */
 public final class GpuDataVectorAccelerator {
 
-    public static final VectorSpecies<Float> FLOAT_SPECIES = FloatVector.SPECIES_PREFERRED;
-    public static final VectorSpecies<Integer> INT_SPECIES = IntVector.SPECIES_PREFERRED;
+    public static final VectorSpecies<Float> FLOAT_SPECIES = AdaptiveVectorLaneSelector.selectFloatSpecies(1024);
+    public static final VectorSpecies<Integer> INT_SPECIES = AdaptiveVectorLaneSelector.selectIntSpecies(1024);
     public static final int FLOAT_LANES = FLOAT_SPECIES.length();
     public static final int INT_LANES = INT_SPECIES.length();
 
     private static final ByteOrder NATIVE_ORDER = ByteOrder.nativeOrder();
+    private static final IntVector V_RAMP_128 = IntVector.fromArray(IntVector.SPECIES_128, new int[]{0, 1, 2, 3}, 0);
+    private static final IntVector V_STEP_128 = IntVector.broadcast(IntVector.SPECIES_128, 4);
     private static final IntVector V_RAMP;
     private static final IntVector V_LANE_STEP = IntVector.broadcast(INT_SPECIES, INT_LANES);
     // Precomputed exact 0..255 -> [0.0f, 1.0f] LUT (eliminates per-channel int->float + divide)
@@ -116,13 +118,15 @@ public final class GpuDataVectorAccelerator {
     private static void rebaseIndicesInt32Range(MemorySegment src, long srcByteOffset,
                                                 MemorySegment dst, long dstByteOffset,
                                                 int start, int end, int baseVertex) {
-        IntVector vBase = IntVector.broadcast(INT_SPECIES, baseVertex);
-        int lanes = INT_LANES;
+        int count = end - start;
+        VectorSpecies<Integer> sp = AdaptiveVectorLaneSelector.selectIntSpecies(count);
+        IntVector vBase = IntVector.broadcast(sp, baseVertex);
+        int lanes = sp.length();
         int i = start;
         int bound = end - lanes;
         for (; i <= bound; i += lanes) {
             long byteOff = (long) i * 4L;
-            IntVector v = IntVector.fromMemorySegment(INT_SPECIES, src, srcByteOffset + byteOff, NATIVE_ORDER);
+            IntVector v = IntVector.fromMemorySegment(sp, src, srcByteOffset + byteOff, NATIVE_ORDER);
             v.add(vBase).intoMemorySegment(dst, dstByteOffset + byteOff, NATIVE_ORDER);
         }
         for (; i < end; i++) {
@@ -212,13 +216,22 @@ public final class GpuDataVectorAccelerator {
     public static void generateSequentialIndices(MemorySegment dst, long dstByteOffset,
                                                  int indexCount, int baseVertex) {
         if (indexCount <= 0 || dst == null) return;
-        int lanes = INT_LANES;
-        IntVector vCur = V_RAMP.add(baseVertex);
         int i = 0;
-        int bound = indexCount - lanes;
-        for (; i <= bound; i += lanes) {
-            vCur.intoMemorySegment(dst, dstByteOffset + (long) i * 4L, NATIVE_ORDER);
-            vCur = vCur.add(V_LANE_STEP);
+        if (indexCount < INT_LANES * 2 && indexCount >= 4) {
+            IntVector vCur = V_RAMP_128.add(baseVertex);
+            int bound = indexCount - 4;
+            for (; i <= bound; i += 4) {
+                vCur.intoMemorySegment(dst, dstByteOffset + (long) i * 4L, NATIVE_ORDER);
+                vCur = vCur.add(V_STEP_128);
+            }
+        } else if (indexCount >= INT_LANES) {
+            int lanes = INT_LANES;
+            IntVector vCur = V_RAMP.add(baseVertex);
+            int bound = indexCount - lanes;
+            for (; i <= bound; i += lanes) {
+                vCur.intoMemorySegment(dst, dstByteOffset + (long) i * 4L, NATIVE_ORDER);
+                vCur = vCur.add(V_LANE_STEP);
+            }
         }
         for (; i < indexCount; i++) {
             dst.set(ValueLayout.JAVA_INT_UNALIGNED, dstByteOffset + (long) i * 4L, baseVertex + i);
@@ -368,18 +381,20 @@ public final class GpuDataVectorAccelerator {
         final int lanes = INT_LANES;
 
         if (srcComponents == 4) {
-            // GL_BGRA -> RGBA via IntVector SIMD lane swizzle: swap byte 0 (B) and byte 2 (R)
-            final IntVector maskKeepGA = IntVector.broadcast(INT_SPECIES, 0xFF00FF00);
-            final IntVector maskB = IntVector.broadcast(INT_SPECIES, 0x000000FF);
-            final IntVector maskR = IntVector.broadcast(INT_SPECIES, 0x00FF0000);
-            final int vecBound = width - lanes;
+            // GL_BGRA -> RGBA via Adaptive IntVector SIMD lane swizzle: swap byte 0 (B) and byte 2 (R)
+            final VectorSpecies<Integer> sp = AdaptiveVectorLaneSelector.selectIntSpecies(width);
+            final int spLanes = sp.length();
+            final IntVector maskKeepGA = IntVector.broadcast(sp, 0xFF00FF00);
+            final IntVector maskB = IntVector.broadcast(sp, 0x000000FF);
+            final IntVector maskR = IntVector.broadcast(sp, 0x00FF0000);
+            final int vecBound = width - spLanes;
             for (int r = rowStart; r < rowEnd; r++) {
                 long sRow = (long) (skipY + r) * srcRowStride + (long) skipX * 4L;
                 long dRow = dstByteOffset + (long) r * dstRowBytes;
                 int c = 0;
-                for (; c <= vecBound; c += lanes) {
+                for (; c <= vecBound; c += spLanes) {
                     long off = (long) c * 4L;
-                    IntVector v = IntVector.fromMemorySegment(INT_SPECIES, srcSeg, sRow + off, NATIVE_ORDER);
+                    IntVector v = IntVector.fromMemorySegment(sp, srcSeg, sRow + off, NATIVE_ORDER);
                     IntVector ga = v.and(maskKeepGA);
                     IntVector rToLow = v.and(maskR).lanewise(VectorOperators.LSHR, 16);
                     IntVector bToHigh = v.and(maskB).lanewise(VectorOperators.LSHL, 16);
@@ -511,16 +526,17 @@ public final class GpuDataVectorAccelerator {
     }
 
     private static void normalizeNormalsRange(float[] nx, float[] ny, float[] nz, int start, int end) {
-        final int lanes = FLOAT_LANES;
-        final FloatVector vEps = FloatVector.broadcast(FLOAT_SPECIES, 1e-12f);
-        final FloatVector vOne = FloatVector.broadcast(FLOAT_SPECIES, 1.0f);
-        final FloatVector vZero = FloatVector.zero(FLOAT_SPECIES);
+        final VectorSpecies<Float> sp = AdaptiveVectorLaneSelector.selectFloatSpecies(end - start);
+        final int lanes = sp.length();
+        final FloatVector vEps = FloatVector.broadcast(sp, 1e-12f);
+        final FloatVector vOne = FloatVector.broadcast(sp, 1.0f);
+        final FloatVector vZero = FloatVector.zero(sp);
         int i = start;
         int bound = end - lanes;
         for (; i <= bound; i += lanes) {
-            FloatVector vx = FloatVector.fromArray(FLOAT_SPECIES, nx, i);
-            FloatVector vy = FloatVector.fromArray(FLOAT_SPECIES, ny, i);
-            FloatVector vz = FloatVector.fromArray(FLOAT_SPECIES, nz, i);
+            FloatVector vx = FloatVector.fromArray(sp, nx, i);
+            FloatVector vy = FloatVector.fromArray(sp, ny, i);
+            FloatVector vz = FloatVector.fromArray(sp, nz, i);
             FloatVector lenSq = vx.fma(vx, vy.fma(vy, vz.mul(vz)));
             var validMask = lenSq.compare(VectorOperators.GT, vEps);
             FloatVector safeLen = lenSq.blend(vOne, validMask.not()).sqrt();
@@ -557,18 +573,19 @@ public final class GpuDataVectorAccelerator {
             return;
         }
         int n = Math.min(count, Math.min(posX.length, Math.min(posY.length, posZ.length)));
-        int lanes = FLOAT_LANES;
-        FloatVector vMinX = FloatVector.broadcast(FLOAT_SPECIES, Float.POSITIVE_INFINITY);
+        final VectorSpecies<Float> sp = AdaptiveVectorLaneSelector.selectFloatSpecies(n);
+        int lanes = sp.length();
+        FloatVector vMinX = FloatVector.broadcast(sp, Float.POSITIVE_INFINITY);
         FloatVector vMinY = vMinX, vMinZ = vMinX;
-        FloatVector vMaxX = FloatVector.broadcast(FLOAT_SPECIES, Float.NEGATIVE_INFINITY);
+        FloatVector vMaxX = FloatVector.broadcast(sp, Float.NEGATIVE_INFINITY);
         FloatVector vMaxY = vMaxX, vMaxZ = vMaxX;
 
         int i = 0;
         int bound = n - lanes;
         for (; i <= bound; i += lanes) {
-            FloatVector vx = FloatVector.fromArray(FLOAT_SPECIES, posX, i);
-            FloatVector vy = FloatVector.fromArray(FLOAT_SPECIES, posY, i);
-            FloatVector vz = FloatVector.fromArray(FLOAT_SPECIES, posZ, i);
+            FloatVector vx = FloatVector.fromArray(sp, posX, i);
+            FloatVector vy = FloatVector.fromArray(sp, posY, i);
+            FloatVector vz = FloatVector.fromArray(sp, posZ, i);
             vMinX = vMinX.min(vx);
             vMaxX = vMaxX.max(vx);
             vMinY = vMinY.min(vy);
@@ -654,26 +671,27 @@ public final class GpuDataVectorAccelerator {
         final float m02 = m[8], m12 = m[9], m22 = m[10];
         final float m03 = m[12], m13 = m[13], m23 = m[14];
 
-        final FloatVector vm00 = FloatVector.broadcast(FLOAT_SPECIES, m00);
-        final FloatVector vm10 = FloatVector.broadcast(FLOAT_SPECIES, m10);
-        final FloatVector vm20 = FloatVector.broadcast(FLOAT_SPECIES, m20);
-        final FloatVector vm01 = FloatVector.broadcast(FLOAT_SPECIES, m01);
-        final FloatVector vm11 = FloatVector.broadcast(FLOAT_SPECIES, m11);
-        final FloatVector vm21 = FloatVector.broadcast(FLOAT_SPECIES, m21);
-        final FloatVector vm02 = FloatVector.broadcast(FLOAT_SPECIES, m02);
-        final FloatVector vm12 = FloatVector.broadcast(FLOAT_SPECIES, m12);
-        final FloatVector vm22 = FloatVector.broadcast(FLOAT_SPECIES, m22);
-        final FloatVector vm03 = FloatVector.broadcast(FLOAT_SPECIES, m03);
-        final FloatVector vm13 = FloatVector.broadcast(FLOAT_SPECIES, m13);
-        final FloatVector vm23 = FloatVector.broadcast(FLOAT_SPECIES, m23);
+        final VectorSpecies<Float> sp = AdaptiveVectorLaneSelector.selectFloatSpecies(end - start);
+        final FloatVector vm00 = FloatVector.broadcast(sp, m00);
+        final FloatVector vm10 = FloatVector.broadcast(sp, m10);
+        final FloatVector vm20 = FloatVector.broadcast(sp, m20);
+        final FloatVector vm01 = FloatVector.broadcast(sp, m01);
+        final FloatVector vm11 = FloatVector.broadcast(sp, m11);
+        final FloatVector vm21 = FloatVector.broadcast(sp, m21);
+        final FloatVector vm02 = FloatVector.broadcast(sp, m02);
+        final FloatVector vm12 = FloatVector.broadcast(sp, m12);
+        final FloatVector vm22 = FloatVector.broadcast(sp, m22);
+        final FloatVector vm03 = FloatVector.broadcast(sp, m03);
+        final FloatVector vm13 = FloatVector.broadcast(sp, m13);
+        final FloatVector vm23 = FloatVector.broadcast(sp, m23);
 
-        int lanes = FLOAT_LANES;
+        int lanes = sp.length();
         int i = start;
         int bound = end - lanes;
         for (; i <= bound; i += lanes) {
-            FloatVector vx = FloatVector.fromArray(FLOAT_SPECIES, inX, i);
-            FloatVector vy = FloatVector.fromArray(FLOAT_SPECIES, inY, i);
-            FloatVector vz = FloatVector.fromArray(FLOAT_SPECIES, inZ, i);
+            FloatVector vx = FloatVector.fromArray(sp, inX, i);
+            FloatVector vy = FloatVector.fromArray(sp, inY, i);
+            FloatVector vz = FloatVector.fromArray(sp, inZ, i);
             vx.fma(vm00, vy.fma(vm01, vz.fma(vm02, vm03))).intoArray(outX, i);
             vx.fma(vm10, vy.fma(vm11, vz.fma(vm12, vm13))).intoArray(outY, i);
             vx.fma(vm20, vy.fma(vm21, vz.fma(vm22, vm23))).intoArray(outZ, i);
@@ -729,17 +747,18 @@ public final class GpuDataVectorAccelerator {
             float[] minX, float[] minY, float[] minZ,
             float[] maxX, float[] maxY, float[] maxZ,
             float[] outDistSq, int start, int end) {
-        final FloatVector vZero = FloatVector.zero(FLOAT_SPECIES);
-        final int lanes = FLOAT_LANES;
+        final VectorSpecies<Float> sp = AdaptiveVectorLaneSelector.selectFloatSpecies(end - start);
+        final FloatVector vZero = FloatVector.zero(sp);
+        final int lanes = sp.length();
         int i = start;
         int bound = end - lanes;
         for (; i <= bound; i += lanes) {
-            FloatVector dx = vZero.max(FloatVector.fromArray(FLOAT_SPECIES, minX, i))
-                    .max(FloatVector.fromArray(FLOAT_SPECIES, maxX, i).neg());
-            FloatVector dy = vZero.max(FloatVector.fromArray(FLOAT_SPECIES, minY, i))
-                    .max(FloatVector.fromArray(FLOAT_SPECIES, maxY, i).neg());
-            FloatVector dz = vZero.max(FloatVector.fromArray(FLOAT_SPECIES, minZ, i))
-                    .max(FloatVector.fromArray(FLOAT_SPECIES, maxZ, i).neg());
+            FloatVector dx = vZero.max(FloatVector.fromArray(sp, minX, i))
+                    .max(FloatVector.fromArray(sp, maxX, i).neg());
+            FloatVector dy = vZero.max(FloatVector.fromArray(sp, minY, i))
+                    .max(FloatVector.fromArray(sp, maxY, i).neg());
+            FloatVector dz = vZero.max(FloatVector.fromArray(sp, minZ, i))
+                    .max(FloatVector.fromArray(sp, maxZ, i).neg());
             dx.fma(dx, dy.fma(dy, dz.mul(dz))).intoArray(outDistSq, i);
         }
         for (; i < end; i++) {

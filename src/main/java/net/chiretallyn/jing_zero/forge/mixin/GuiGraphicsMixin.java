@@ -46,6 +46,9 @@ public abstract class GuiGraphicsMixin {
     @Final
     private PoseStack pose;
 
+    private static final java.util.concurrent.ConcurrentHashMap<Long, float[]> jingZero$buttonHoverAnim =
+            new java.util.concurrent.ConcurrentHashMap<>(64);
+
     /**
      * @author JingZero
      * @reason Route all GuiGraphics String text rendering directly through native Skia2DRenderer
@@ -90,73 +93,35 @@ public abstract class GuiGraphicsMixin {
         Skia2DRenderer.getInstance().drawWordWrap(text, font, tx, ty, (float) lineWidth, color);
     }
 
-    /**
-     * @author JingZero
-     * @reason Route all GUI, HUD, menu, container, and F3 PNG blits directly through native Skia (16x AF)
-     *         + VulkanDrawBridge, honoring active RenderSystem shader color/alpha modulation.
-     */
-    @Overwrite(aliases = {"m_280444_", "innerBlit"})
-    public void innerBlit(ResourceLocation atlasLocation, int x1, int x2, int y1, int y2, int blitOffset,
-                          float minU, float maxU, float minV, float maxV) {
-        if (atlasLocation != null
-                && "minecraft".equals(atlasLocation.getNamespace())
-                && "textures/gui/widgets.png".equals(atlasLocation.getPath())
-                && maxU <= 0.79f && minV >= 0.17f && maxV <= 0.43f) {
-            int theme = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().genericButtonTheme;
-            if (theme == 0 || theme == 1 || theme == 2) {
-                boolean hovered = minV >= 0.33f;
-                float bandV0 = hovered ? (86.0f / 256.0f) : (minV >= 0.25f ? (66.0f / 256.0f) : (46.0f / 256.0f));
-                float bandH = 20.0f / 256.0f;
-                float blitW = Math.max(1.0f, (float) (x2 - x1));
-                float blitH = Math.max(1.0f, (float) (y2 - y1));
-                float uSpanNorm = Math.max(0.05f, (maxU - minU) * (256.0f / 200.0f));
-                float fullAspect = (blitW / uSpanNorm) / blitH;
-                atlasLocation = switch (theme) {
-                    case 1 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.ACACIA_DIAMOND;
-                    case 2 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.SPRUCE_COPPER;
-                    default -> net.chiretallyn.jing_zero.ui.JZButtonTextures.selectForAspect(fullAspect);
-                };
-                minU = Math.max(0.0f, Math.min(1.0f, minU * (256.0f / 200.0f)));
-                maxU = Math.max(0.0f, Math.min(1.0f, maxU * (256.0f / 200.0f)));
-                minV = Math.max(0.0f, Math.min(1.0f, (minV - bandV0) / bandH));
-                maxV = Math.max(0.0f, Math.min(1.0f, (maxV - bandV0) / bandH));
-            }
+    private static void jingZero$renderSmoothButtonHoverEdge(
+            float sx1, float sy1, float w, float h, float minU, float maxU, boolean hovered, float baseAlpha) {
+        if (jingZero$buttonHoverAnim.size() > 256) {
+            jingZero$buttonHoverAnim.clear();
         }
-
-        SkiaImagePipeline skiaImg = SkiaImagePipeline.getInstance();
-        if (skiaImg.isSkiaManagedGuiTexture(atlasLocation)) {
-            GuiGraphics self = (GuiGraphics) (Object) this;
-            Matrix4f m = this.pose.last().pose();
-            float sx1 = m.m00() * x1 + m.m10() * y1 + m.m30();
-            float sy1 = m.m01() * x1 + m.m11() * y1 + m.m31();
-            float sx2 = m.m00() * x2 + m.m10() * y2 + m.m30();
-            float sy2 = m.m01() * x2 + m.m11() * y2 + m.m31();
-            float w = sx2 - sx1;
-            float h = sy2 - sy1;
-            if (w > 0.0f && h > 0.0f) {
-                float[] sc = RenderSystem.getShaderColor();
-                float r = (sc != null && sc.length >= 4) ? sc[0] : 1.0f;
-                float g = (sc != null && sc.length >= 4) ? sc[1] : 1.0f;
-                float b = (sc != null && sc.length >= 4) ? sc[2] : 1.0f;
-                float a = (sc != null && sc.length >= 4) ? sc[3] : 1.0f;
-                self.flush();
-                if (skiaImg.renderSubRegion(atlasLocation, sx1, sy1, w, h,
-                        minU, minV, maxU, maxV, r, g, b, a, self.guiWidth(), self.guiHeight())) {
-                    return;
-                }
-            }
+        long key = (((long) Math.round(sx1) & 0xFFFFL) << 32)
+                | (((long) Math.round(sy1) & 0xFFFFL) << 16)
+                | ((long) Math.round(h) & 0xFFFFL);
+        long now = System.nanoTime();
+        float[] state = jingZero$buttonHoverAnim.computeIfAbsent(key, k -> new float[]{0.0f, (float) (now & 0x7FFFFFFFL)});
+        float dtSec = 1.0f / 60.0f;
+        state[0] = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.approach(state[0], hovered ? 1.0f : 0.0f, dtSec, 16.0f);
+        float alpha = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.smoothstep(state[0]) * baseAlpha;
+        if (alpha <= 0.015f) {
+            return;
         }
-
-        RenderSystem.setShaderTexture(0, atlasLocation);
-        RenderSystem.setShader(GameRenderer::getPositionTexShader);
-        Matrix4f matrix4f = this.pose.last().pose();
-        BufferBuilder bufferbuilder = Tesselator.getInstance().getBuilder();
-        bufferbuilder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
-        bufferbuilder.vertex(matrix4f, (float) x1, (float) y1, (float) blitOffset).uv(minU, minV).endVertex();
-        bufferbuilder.vertex(matrix4f, (float) x1, (float) y2, (float) blitOffset).uv(minU, maxV).endVertex();
-        bufferbuilder.vertex(matrix4f, (float) x2, (float) y2, (float) blitOffset).uv(maxU, maxV).endVertex();
-        bufferbuilder.vertex(matrix4f, (float) x2, (float) y1, (float) blitOffset).uv(maxU, minV).endVertex();
-        BufferUploader.drawWithShader(bufferbuilder.end());
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
+        if (!skia.isVectorUiReady()) {
+            return;
+        }
+        int outline = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xF0FFF4E0, alpha);
+        skia.drawVectorLine(sx1, sy1 + 0.6f, sx1 + w, sy1 + 0.6f, outline, 1.25f);
+        skia.drawVectorLine(sx1, sy1 + h - 0.6f, sx1 + w, sy1 + h - 0.6f, outline, 1.25f);
+        if (minU <= 0.02f) {
+            skia.drawVectorLine(sx1 + 0.6f, sy1, sx1 + 0.6f, sy1 + h, outline, 1.25f);
+        }
+        if (maxU >= 0.98f) {
+            skia.drawVectorLine(sx1 + w - 0.6f, sy1, sx1 + w - 0.6f, sy1 + h, outline, 1.25f);
+        }
     }
 
     /**
@@ -206,5 +171,85 @@ public abstract class GuiGraphicsMixin {
         bufferbuilder.vertex(matrix4f, (float) x2, (float) y1, (float) blitOffset).color(red, green, blue, alpha).uv(maxU, minV).endVertex();
         BufferUploader.drawWithShader(bufferbuilder.end());
         RenderSystem.disableBlend();
+    }
+
+    /**
+     * @author JingZero
+     * @reason Route all GUI, HUD, menu, container, and F3 PNG blits directly through native Skia (16x AF)
+     *         + VulkanDrawBridge, honoring active RenderSystem shader color/alpha modulation.
+     */
+    @Overwrite(aliases = {"m_280444_", "innerBlit"})
+    public void innerBlit(ResourceLocation atlasLocation, int x1, int x2, int y1, int y2, int blitOffset,
+                          float minU, float maxU, float minV, float maxV) {
+        boolean jingZero$isButtonBlit = false;
+        boolean jingZero$buttonHovered = false;
+        float jingZero$buttonMinU = minU;
+        float jingZero$buttonMaxU = maxU;
+        if (atlasLocation != null
+                && "minecraft".equals(atlasLocation.getNamespace())
+                && "textures/gui/widgets.png".equals(atlasLocation.getPath())
+                && maxU <= 0.79f && minV >= 0.17f && maxV <= 0.43f) {
+            int theme = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().genericButtonTheme;
+            if (theme == 0 || theme == 1 || theme == 2) {
+                boolean hovered = minV >= 0.33f;
+                jingZero$isButtonBlit = true;
+                jingZero$buttonHovered = hovered;
+                float bandV0 = hovered ? (86.0f / 256.0f) : (minV >= 0.25f ? (66.0f / 256.0f) : (46.0f / 256.0f));
+                float bandH = 20.0f / 256.0f;
+                float blitW = Math.max(1.0f, (float) (x2 - x1));
+                float blitH = Math.max(1.0f, (float) (y2 - y1));
+                float uSpanNorm = Math.max(0.05f, (maxU - minU) * (256.0f / 200.0f));
+                float fullAspect = (blitW / uSpanNorm) / blitH;
+                atlasLocation = switch (theme) {
+                    case 1 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.ACACIA_DIAMOND;
+                    case 2 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.SPRUCE_COPPER;
+                    default -> net.chiretallyn.jing_zero.ui.JZButtonTextures.selectForAspect(fullAspect);
+                };
+                minU = Math.max(0.0f, Math.min(1.0f, minU * (256.0f / 200.0f)));
+                maxU = Math.max(0.0f, Math.min(1.0f, maxU * (256.0f / 200.0f)));
+                minV = Math.max(0.0f, Math.min(1.0f, (minV - bandV0) / bandH));
+                maxV = Math.max(0.0f, Math.min(1.0f, (maxV - bandV0) / bandH));
+                jingZero$buttonMinU = minU;
+                jingZero$buttonMaxU = maxU;
+            }
+        }
+
+        SkiaImagePipeline skiaImg = SkiaImagePipeline.getInstance();
+        if (skiaImg.isSkiaManagedGuiTexture(atlasLocation)) {
+            GuiGraphics self = (GuiGraphics) (Object) this;
+            Matrix4f m = this.pose.last().pose();
+            float sx1 = m.m00() * x1 + m.m10() * y1 + m.m30();
+            float sy1 = m.m01() * x1 + m.m11() * y1 + m.m31();
+            float sx2 = m.m00() * x2 + m.m10() * y2 + m.m30();
+            float sy2 = m.m01() * x2 + m.m11() * y2 + m.m31();
+            float w = sx2 - sx1;
+            float h = sy2 - sy1;
+            if (w > 0.0f && h > 0.0f) {
+                float[] sc = RenderSystem.getShaderColor();
+                float r = (sc != null && sc.length >= 4) ? sc[0] : 1.0f;
+                float g = (sc != null && sc.length >= 4) ? sc[1] : 1.0f;
+                float b = (sc != null && sc.length >= 4) ? sc[2] : 1.0f;
+                float a = (sc != null && sc.length >= 4) ? sc[3] : 1.0f;
+                self.flush();
+                if (skiaImg.renderSubRegion(atlasLocation, sx1, sy1, w, h,
+                        minU, minV, maxU, maxV, r, g, b, a, self.guiWidth(), self.guiHeight())) {
+                    if (jingZero$isButtonBlit) {
+                        jingZero$renderSmoothButtonHoverEdge(sx1, sy1, w, h, jingZero$buttonMinU, jingZero$buttonMaxU, jingZero$buttonHovered, a);
+                    }
+                    return;
+                }
+            }
+        }
+
+        RenderSystem.setShaderTexture(0, atlasLocation);
+        RenderSystem.setShader(GameRenderer::getPositionTexShader);
+        Matrix4f matrix4f = this.pose.last().pose();
+        BufferBuilder bufferbuilder = Tesselator.getInstance().getBuilder();
+        bufferbuilder.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_TEX);
+        bufferbuilder.vertex(matrix4f, (float) x1, (float) y1, (float) blitOffset).uv(minU, minV).endVertex();
+        bufferbuilder.vertex(matrix4f, (float) x1, (float) y2, (float) blitOffset).uv(minU, maxV).endVertex();
+        bufferbuilder.vertex(matrix4f, (float) x2, (float) y2, (float) blitOffset).uv(maxU, maxV).endVertex();
+        bufferbuilder.vertex(matrix4f, (float) x2, (float) y1, (float) blitOffset).uv(maxU, minV).endVertex();
+        BufferUploader.drawWithShader(bufferbuilder.end());
     }
 }

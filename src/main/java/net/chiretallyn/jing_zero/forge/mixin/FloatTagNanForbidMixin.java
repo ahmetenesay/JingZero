@@ -20,8 +20,9 @@ public abstract class FloatTagNanForbidMixin {
             ordinal = 0
     )
     private static float jingZero$forbidFloatTagNaN(float value) {
-        return Float.isFinite(value)
-                ? value
-                : NaNForbidEngine.sanitizeFloat(value, 0.0f, NaNForbidEngine.Domain.NBT_DAT);
+        if (!Float.isFinite(value)) {
+            return NaNForbidEngine.sanitizeFloat(value, 0.0f, NaNForbidEngine.Domain.NBT_DAT);
+        }
+        return NaNForbidEngine.flushSubnormalAndNegZero(value);
     }
 }

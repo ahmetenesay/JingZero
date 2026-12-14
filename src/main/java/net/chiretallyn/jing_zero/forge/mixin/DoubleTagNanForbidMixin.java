@@ -20,8 +20,14 @@ public abstract class DoubleTagNanForbidMixin {
             ordinal = 0
     )
     private static double jingZero$forbidDoubleTagNaN(double value) {
-        return Double.isFinite(value)
-                ? value
-                : NaNForbidEngine.sanitizeDouble(value, 0.0, NaNForbidEngine.Domain.NBT_DAT);
+        if (!Double.isFinite(value)) {
+            return NaNForbidEngine.sanitizeDouble(value, 0.0, NaNForbidEngine.Domain.NBT_DAT);
+        }
+        if (Math.abs(value) > NaNForbidEngine.MAX_SAFE_NBT_DOUBLE) {
+            double clamped = Math.copySign(NaNForbidEngine.MAX_SAFE_NBT_DOUBLE, value);
+            NaNForbidEngine.recordViolation(NaNForbidEngine.Domain.NBT_DAT, "DoubleTag extreme=" + value + " -> " + clamped);
+            return clamped;
+        }
+        return NaNForbidEngine.flushSubnormalAndNegZero(value);
     }
 }

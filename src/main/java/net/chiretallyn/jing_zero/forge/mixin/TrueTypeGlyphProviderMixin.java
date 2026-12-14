@@ -5,7 +5,6 @@ import com.mojang.blaze3d.font.TrueTypeGlyphProvider;
 import it.unimi.dsi.fastutil.ints.IntSet;
 import net.chiretallyn.jing_zero.ui.PanamaStbSkiaBridge;
 import org.lwjgl.stb.STBTTFontinfo;
-import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -65,28 +64,26 @@ public abstract class TrueTypeGlyphProviderMixin {
         if (glyphIndex == 0) {
             return null;
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            IntBuffer adv = stack.mallocInt(1);
-            IntBuffer lsb = stack.mallocInt(1);
-            IntBuffer ix0 = stack.mallocInt(1);
-            IntBuffer iy0 = stack.mallocInt(1);
-            IntBuffer ix1 = stack.mallocInt(1);
-            IntBuffer iy1 = stack.mallocInt(1);
-            PanamaStbSkiaBridge.stbtt_GetGlyphHMetrics(fontInfo, glyphIndex, adv, lsb);
-            float scale = this.pointScale;
-            PanamaStbSkiaBridge.stbtt_GetGlyphBitmapBoxSubpixel(
-                    fontInfo, glyphIndex, scale, scale, this.shiftX, this.shiftY, ix0, iy0, ix1, iy1);
-            int width = ix1.get(0) - ix0.get(0);
-            int height = iy1.get(0) - iy0.get(0);
-            float advance = (float) adv.get(0) * scale / this.oversample;
-            if (width <= 0 || height <= 0) {
-                return (GlyphInfo.SpaceGlyphInfo) () -> advance;
-            }
-            return PanamaStbSkiaBridge.createTrueTypeGlyph(
-                    fontInfo, glyphIndex, width, height,
-                    ix0.get(0), iy0.get(0), scale,
-                    this.shiftX, this.shiftY, this.oversample, this.ascent, advance);
+        IntBuffer adv = IntBuffer.allocate(1);
+        IntBuffer lsb = IntBuffer.allocate(1);
+        IntBuffer ix0 = IntBuffer.allocate(1);
+        IntBuffer iy0 = IntBuffer.allocate(1);
+        IntBuffer ix1 = IntBuffer.allocate(1);
+        IntBuffer iy1 = IntBuffer.allocate(1);
+        PanamaStbSkiaBridge.stbtt_GetGlyphHMetrics(fontInfo, glyphIndex, adv, lsb);
+        float scale = this.pointScale;
+        PanamaStbSkiaBridge.stbtt_GetGlyphBitmapBoxSubpixel(
+                fontInfo, glyphIndex, scale, scale, this.shiftX, this.shiftY, ix0, iy0, ix1, iy1);
+        int width = ix1.get(0) - ix0.get(0);
+        int height = iy1.get(0) - iy0.get(0);
+        float advance = (float) adv.get(0) * scale / this.oversample;
+        if (width <= 0 || height <= 0) {
+            return (GlyphInfo.SpaceGlyphInfo) () -> advance;
         }
+        return PanamaStbSkiaBridge.createTrueTypeGlyph(
+                fontInfo, glyphIndex, width, height,
+                ix0.get(0), iy0.get(0), scale,
+                this.shiftX, this.shiftY, this.oversample, this.ascent, advance);
     }
 
     /**

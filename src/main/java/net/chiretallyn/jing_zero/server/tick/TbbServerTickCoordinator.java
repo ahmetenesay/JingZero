@@ -139,6 +139,7 @@ public final class TbbServerTickCoordinator {
         }
 
         long tickId = tickCounter.incrementAndGet();
+        AdaptiveTickPriorityGovernor.getInstance().onServerTickBegin();
         long t0 = System.nanoTime();
 
         List<ServerLevel> activeLevels = new ArrayList<>(4);
@@ -317,6 +318,7 @@ public final class TbbServerTickCoordinator {
                 List<EntityRegionBucket> regions = new ArrayList<>(colorMaps[c].values());
 
                 TbbServerTickDag.parallelForEachCooperative(regions, 1, region -> {
+                    boolean prioBoosted = AdaptiveTickPriorityGovernor.getInstance().enterParallelTickWorker();
                     DeferredServerMutationQueue.WorkerScope scope =
                             mutationQueue.enterRegionScope(dimId, activeColor, region.rx, region.rz);
                     try {
@@ -334,6 +336,7 @@ public final class TbbServerTickCoordinator {
                         }
                     } finally {
                         mutationQueue.exitRegionScope(scope);
+                        AdaptiveTickPriorityGovernor.getInstance().exitParallelTickWorker(prioBoosted);
                     }
                 }, pump);
             }
@@ -341,10 +344,16 @@ public final class TbbServerTickCoordinator {
             WorldEngineCoordinator.recordTbbWorldDispatches(4);
         }
 
-        // Tick players deterministically on Server Thread, then commit cross-region entity/block writes
+        // Phase 3A: Commit all cross-region entity/section/spawn writes BEFORE ticking players
+        // so players always observe fresh, zero-lag world state within the same tick!
+        mutationQueue.drainOnServerThread();
+
+        // Tick players deterministically on Server Thread
         for (int i = 0; i < players.size(); i++) {
             entityTicker.accept(players.get(i));
         }
+
+        // Phase 3B: Commit any deferred mutations triggered by player actions during this tick
         mutationQueue.drainOnServerThread();
         lastEntityTickNanos = System.nanoTime() - t0;
     }
@@ -411,6 +420,7 @@ public final class TbbServerTickCoordinator {
             totalRegions += regions.size();
 
             TbbServerTickDag.parallelForEachCooperative(regions, 1, region -> {
+                boolean prioBoosted = AdaptiveTickPriorityGovernor.getInstance().enterParallelTickWorker();
                 DeferredServerMutationQueue.WorkerScope scope =
                         mutationQueue.enterRegionScope(dimId, activeColor, region.rx, region.rz);
                 try {
@@ -425,6 +435,7 @@ public final class TbbServerTickCoordinator {
                     }
                 } finally {
                     mutationQueue.exitRegionScope(scope);
+                    AdaptiveTickPriorityGovernor.getInstance().exitParallelTickWorker(prioBoosted);
                 }
             }, pump);
         }
@@ -538,6 +549,7 @@ public final class TbbServerTickCoordinator {
             return;
         }
         int drained = mutationQueue.drainOnServerThread();
+        AdaptiveTickPriorityGovernor.getInstance().onServerTickEnd();
         long tick = tickCounter.get();
         if (tick > 0L && (tick % 1200L) == 0L) {
             LOGGER.info("[TbbServerTickCoordinator] Tick #{} | PreTickDAG={} us | 4-ColorRegions={} ({} us) | EntityTick={} us (entities={}, chunks={}) | DeferredDrained={} (total={}) | TotalDagNodes={}",

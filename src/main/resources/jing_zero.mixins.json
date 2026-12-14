@@ -49,13 +49,18 @@
       "MinecraftServerTickMixin",
       "ServerChunkCacheTickMixin",
       "EntityTickListMixin",
+      "PersistentEntitySectionManagerCallbackMixin",
       "LegacyRandomSourceMixin",
         "ResourceLocationMixin",
       "RegionFileStorageMixin",
       "NbtIoNanForbidMixin",
       "FloatTagNanForbidMixin",
       "DoubleTagNanForbidMixin",
-      "EntityNanForbidMixin"
+      "EntityNanForbidMixin",
+      "Vec3SimdMixin",
+      "AabbSimdMixin",
+      "DataLayerSimdMixin",
+      "FastColorSimdMixin"
     ],
     "client": [
         "TextureAtlasMixin",
@@ -127,7 +132,9 @@
       "ControlsScreenMixin",
       "KeyBindsScreenMixin",
       "ClipboardManagerMixin",
-      "TimerTickSkewMixin"
+      "TimerTickSkewMixin",
+      "MinecraftStartupScreenMixin",
+      "FrustumSimdMixin"
     ],
     "injectors": {
         "defaultRequire": 1

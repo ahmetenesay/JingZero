@@ -21,6 +21,9 @@ public class CyberHexInputWidget extends AbstractWidget {
     private final Consumer<String> onHover;
     private String value;
     private boolean focusedInput = false;
+    private float hoverAnim = 0.0f;
+    private float focusAnim = 0.0f;
+    private long lastAnimNanos = 0L;
 
     public CyberHexInputWidget(
             int x,
@@ -118,11 +121,19 @@ public class CyberHexInputWidget extends AbstractWidget {
         if (isHoveredOrFocused() && onHover != null && description != null) {
             onHover.accept(description);
         }
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+        lastAnimNanos = now;
+
         int x = getX();
         int y = getY();
         int w = getWidth();
         int h = getHeight();
         boolean hover = isHoveredOrFocused();
+        hoverAnim = JZUiAnimator.approach(hoverAnim, hover ? 1.0f : 0.0f, dtSec, 15.0f);
+        focusAnim = JZUiAnimator.approach(focusAnim, focusedInput ? 1.0f : 0.0f, dtSec, 16.0f);
+        float hT = JZUiAnimator.smoothstep(hoverAnim);
+        float fT = JZUiAnimator.smoothstep(focusAnim);
 
         int boxW = Math.min(126, Math.max(94, w / 3));
         int boxX = x + w - boxW;
@@ -132,16 +143,20 @@ public class CyberHexInputWidget extends AbstractWidget {
         int rgb = JZVideoConfig.parseHexRgb(value, 0x00E5FF);
         int swatchArgb = 0xFF000000 | rgb;
 
-        int fill = focusedInput ? JZVideoPalette.PALETTE_071953 : (hover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E);
-        int border = focusedInput ? JZVideoPalette.PALETTE_8D8477 : (hover ? JZVideoPalette.PALETTE_7B7368 : JZVideoPalette.PALETTE_696259);
-        int labelCol = hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
+        int fill = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_071953, fT);
+        int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_7B7368, hT);
+        int border = JZUiAnimator.lerpArgb(baseBorder, JZVideoPalette.PALETTE_8D8477, fT);
+        int labelCol = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, fT));
         String cursor = (focusedInput && ((System.currentTimeMillis() / 450L) % 2L == 0L)) ? "_" : "";
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140);
-            int rowBorder = hover ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_000B45;
-            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f, false);
+            int rowBg = JZUiAnimator.lerpArgb(
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 140),
+                    JZVideoPalette.PALETTE_000E3C, hT);
+            int rowBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_003D7C, hT);
+            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f + 0.25f * hT, false);
             skia.drawVectorCard(boxX, y + 1.0f, boxW, h - 2.0f, 4.0f, fill, border, 1.15f, false);
             skia.drawVectorCard(swatchX, swatchY, swatchSize, swatchSize, 3.0f, swatchArgb, JZVideoPalette.PALETTE_8D8477, 1.0f, false);
             float textY = y + (h - 8.0f) * 0.5f;

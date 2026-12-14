@@ -12,10 +12,7 @@ import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.minecraft.server.packs.PackResources;
-import org.lwjgl.PointerBuffer;
 import org.lwjgl.glfw.GLFWErrorCallback;
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 
 import java.util.Optional;
@@ -149,10 +146,18 @@ public abstract class WindowMixin {
      */
     @Overwrite(aliases = {"m_85412_"})
     private static void bootCrash(int error, long description) {
-        String msg = "GLFW error " + error + ": " + (description != 0L ? MemoryUtil.memUTF8(description) : "");
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            PointerBuffer pb = stack.mallocPointer(1);
-            PanamaGlfwBridge.glfwGetError(pb);
+        String descStr = "";
+        if (description != 0L) {
+            try {
+                descStr = java.lang.foreign.MemorySegment.ofAddress(description).reinterpret(4096L).getString(0L);
+            } catch (Throwable ignored) {
+            }
+        }
+        String msg = "GLFW error " + error + ": " + descStr;
+        try {
+            if (GlfwLoader.isLoaded()) {
+                GLFW.glfwGetError(java.lang.foreign.MemorySegment.NULL);
+            }
         } catch (Throwable ignored) {
         }
         throw new IllegalStateException(msg);

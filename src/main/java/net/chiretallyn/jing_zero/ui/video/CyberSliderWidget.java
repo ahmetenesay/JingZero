@@ -21,6 +21,9 @@ public class CyberSliderWidget extends AbstractSliderButton {
     private final Consumer<String> onHover;
     private double[] markerPositions = null;
     private int[] markerColors = null;
+    private float hoverAnim = 0.0f;
+    private float visualValue;
+    private long lastAnimNanos = 0L;
 
     /**
      * Attaches thin vertical rectangle tick markers along the slider track using palette colors
@@ -52,6 +55,7 @@ public class CyberSliderWidget extends AbstractSliderButton {
         this.onValueChange = onValueChange;
         this.description = description;
         this.onHover = onHover;
+        this.visualValue = (float) Math.max(0.0, Math.min(1.0, initialValue));
         updateMessage();
     }
 
@@ -91,25 +95,33 @@ public class CyberSliderWidget extends AbstractSliderButton {
             onHover.accept(description);
         }
 
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+        lastAnimNanos = now;
+
         int x = getX();
         int y = getY();
         int w = getWidth();
         int h = getHeight();
         double clampedValue = Math.max(0.0, Math.min(1.0, this.value));
         boolean activeHover = isHoveredOrFocused();
-        int borderColor = activeHover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
+        hoverAnim = JZUiAnimator.approach(hoverAnim, activeHover ? 1.0f : 0.0f, dtSec, 15.0f);
+        visualValue = JZUiAnimator.approach(visualValue, (float) clampedValue, dtSec, 24.0f);
+        float hT = JZUiAnimator.smoothstep(hoverAnim);
+
+        int borderColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, hT);
 
         float thumbW = 11.0f;
-        float thumbX = (float) (x + (w - thumbW) * clampedValue);
+        float thumbX = x + (w - thumbW) * visualValue;
         float midX = thumbX + thumbW * 0.5f;
         int fillW = Math.round(midX - x);
         float thumbTop = y + 1.5f;
         float thumbH = Math.max(4.0f, h - 3.0f);
-        int thumbFill = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_003D7D;
+        int thumbFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_17458F, hT);
         int thumbBorder = JZVideoPalette.PALETTE_8D8477;
-        int trackBg = activeHover ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E;
-        int activeFill = activeHover ? JZVideoPalette.PALETTE_00337C : JZVideoPalette.PALETTE_00285F;
-        int activeRim = activeHover ? JZVideoPalette.PALETTE_17458F : JZVideoPalette.PALETTE_133A72;
+        int trackBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
+        int activeFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_00337C, hT);
+        int activeRim = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_17458F, hT);
         int textColor = JZVideoPalette.PALETTE_8D8477;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();

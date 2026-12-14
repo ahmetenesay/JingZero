@@ -236,15 +236,16 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     private static TbbTaskArena createRenderArena() {
-        int pCore = CpuArchitecture.getPCoreTypeId();
-        // STRICTLY 1 thread per physical P-core (eliminates SMT/HT sibling contention on Hybrid SMT & Homogeneous SMT!)
+        // STRICTLY 1 thread per physical P-core count (eliminates SMT sibling thrash),
+        // while keeping tbbbind_2_5 coreType = -1 (unconstrained work-stealing!) so idle E-Cores
+        // can steal stalled tasks during P-core IRQ/burst pressure. Soft P-Core focus + HighQoS
+        // is guided by CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS via SetThreadSelectedCpuSets.
         int threadsPerCore = 1;
         int concurrency = CpuArchitecture.getOptimalRenderTileConcurrency();
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
 
-        // Priority 2 = High, P-Core primary physical threads + HighQoS OS observer (NEVER E-cores!)
-        return createExWithRole(numaPin, concurrency, pCore >= 0 ? pCore : -1, threadsPerCore, 1, 2,
+        return createExWithRole(numaPin, concurrency, -1, threadsPerCore, 1, 2,
                 CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS);
     }
 
@@ -282,40 +283,44 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     private static TbbTaskArena createIoArena() {
-        int preferredCore = CpuArchitecture.hasLpeIsland()
-                ? CpuArchitecture.getLpeCoreTypeId()
-                : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.hasLpeIsland()
                 ? Math.max(2, Math.min(4, CpuArchitecture.getLpeCoreCount()))
                 : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
-        return createExWithRole(-1, concurrency, preferredCore >= 0 ? preferredCore : -1, 1, 0, 0,
+        // Soft LP-E/E focus via OS CPU Sets + EcoQoS; tbbbind coreType = -1 preserves full TBB work-stealing
+        return createExWithRole(-1, concurrency, -1, 1, 0, 0,
                 CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
     }
 
     private static TbbTaskArena createBackgroundArena() {
-        int eCore = CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.getECoreCount() > 0
                 ? Math.max(2, Math.min(6, CpuArchitecture.getECoreCount()))
                 : Math.max(2, CpuArchitecture.getLogicalCores() / 2);
 
-        // Priority 1 = Low, scheduled strictly onto Compute-Tile E-Cores / non-X3D CCD with EcoQoS
-        return createExWithRole(-1, concurrency, eCore >= 0 ? eCore : -1, 1, 0, 1,
+        // Priority 1 = Low, soft E-Core focus via OS CPU Sets + EcoQoS; tbbbind coreType = -1 allows idle P-Core assist
+        return createExWithRole(-1, concurrency, -1, 1, 0, 1,
                 CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER);
     }
 
     /**
-     * Dedicated 3rd-Core-Type Arena targeting Intel Nova Lake / Arrow Lake-H / Meteor Lake
-     * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (or E-Cores on 2-tier Hybrid).
+     * Dedicated 3rd-Core-Type Arena softly targeting Intel Nova Lake / Arrow Lake-H / Meteor Lake
+     * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (or E-Cores on 2-tier Hybrid),
+     * leaving {@code coreType = -1} at the TBB level for unrestricted work-stealing on spikes.
      */
     private static TbbTaskArena createLowPowerIslandArena() {
-        int lpeCore = CpuArchitecture.hasLpeIsland()
-                ? CpuArchitecture.getLpeCoreTypeId()
-                : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.getLpeCoreCount() > 0
                 ? Math.max(1, CpuArchitecture.getLpeCoreCount())
                 : Math.max(1, Math.min(4, CpuArchitecture.getLogicalCores() / 4));
-        return createExWithRole(-1, concurrency, lpeCore >= 0 ? lpeCore : -1, 1, 0, 1,
+        return createExWithRole(-1, concurrency, -1, 1, 0, 1,
                 CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
+    }
+
+    /**
+     * Returns {@code true} confirming all predefined system arenas use soft OS core-focus hints
+     * ({@code SetThreadSelectedCpuSets} + QoS) with unconstrained oneTBB work-stealing ({@code coreType = -1})
+     * rather than hard core-type affinity locks.
+     */
+    public static boolean isSoftCoreFocusHintingEnabled() {
+        return true;
     }
 
     public CpuThreadScheduler.ThreadRole getAssignedRole() {

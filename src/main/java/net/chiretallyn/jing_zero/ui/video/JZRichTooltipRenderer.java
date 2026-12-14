@@ -15,12 +15,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Rich 0.5-Second Hover Tooltip Balloon Renderer for JingZero UI Screens.
+ * Rich 0.3-Second Hover Tooltip Balloon Renderer for JingZero UI Screens.
  * <p>
  * Features:
  * <ul>
- *   <li><b>0.5s Hover Dwell Timer ({@link HoverTracker}):</b> Shows automatically after 500 ms of stable hover.</li>
- *   <li><b>Viewport-Aware Free-Side Placement:</b> Picks the cursor quadrant with free screen space and dynamically sizes width &amp; height.</li>
+ *   <li><b>0.3s Hover Dwell Timer &amp; 0.3s Smooth Fade-In / Fade-Out ({@link HoverTracker}):</b>
+ *       Shows automatically after 300 ms of stable hover with silky 300 ms smoothstep entry and exit.</li>
+ *   <li><b>Snug Viewport-Aware Free-Side Placement:</b> Positions directly beside the cursor tip (4 px offset)
+ *       in the quadrant with free screen space and dynamically sizes width &amp; height.</li>
  *   <li><b>Bullet Lists &amp; Paragraphs:</b> Clean hanging indents and responsive wrapping.</li>
  *   <li><b>ASCII / Box-Drawing / CMD Diagrams:</b> Preserved monospace-style blocks ({@code ├─}, {@code └─}, {@code │}, {@code ┌─┐}, fenced code).</li>
  *   <li><b>Markdown Pipe Tables ({@code | A | B |} + {@code | :--- | :---: | ---: |} / {@code --:--:--}):</b>
@@ -29,7 +31,9 @@ import java.util.regex.Pattern;
  */
 public final class JZRichTooltipRenderer {
 
-    public static final long HOVER_DELAY_NANOS = 500_000_000L; // 0.5 seconds
+    public static final long HOVER_DELAY_NANOS = 300_000_000L; // 0.3 seconds dwell before fade-in
+    public static final long FADE_DURATION_NANOS = 300_000_000L; // 0.3 seconds smooth fade-in / fade-out
+    public static final float CURSOR_OFFSET_PX = 4.0f; // Snug placement directly beside cursor tip
 
     // Warm Brown Skia Vector Tooltip Palette (100% procedural, zero textures)
     public static final int BROWN_BALLOON_TOP = 0xF52C1C12; // Rich mahogany-espresso top
@@ -95,7 +99,7 @@ public final class JZRichTooltipRenderer {
         for (AbstractWidget w : rightWidgets) {
             if (w.visible && w.isMouseOver(mouseX, mouseY)) {
                 String desc = descResolver.apply(w);
-                tracker.update(w, desc);
+                tracker.update(w, desc, mouseX, mouseY);
                 return;
             }
         }
@@ -121,12 +125,17 @@ public final class JZRichTooltipRenderer {
             int screenW,
             int screenH
     ) {
-        if (tracker != null && tracker.isReadyToShow()) {
-            String text = tracker.getActiveContent();
+        if (tracker == null) return;
+        tracker.tickAnimation(System.nanoTime());
+        float alpha = tracker.getVisualAlpha();
+        String text = tracker.getRenderedContent();
+        if (text != null && !text.isEmpty() && alpha > 0.005f) {
+            int anchorX = tracker.isReadyToShow() ? mouseX : tracker.getLastAnchorX(mouseX);
+            int anchorY = tracker.isReadyToShow() ? mouseY : tracker.getLastAnchorY(mouseY);
             if (skia != null && skia.isVectorUiReady()) {
-                renderSkiaTooltip(skia, text, mouseX, mouseY, screenW, screenH);
+                renderSkiaTooltip(skia, text, anchorX, anchorY, screenW, screenH, alpha);
             } else {
-                renderFallbackTooltip(guiGraphics, font, text, mouseX, mouseY, screenW, screenH);
+                renderFallbackTooltip(guiGraphics, font, text, anchorX, anchorY, screenW, screenH, alpha);
             }
         }
     }
@@ -453,9 +462,9 @@ public final class JZRichTooltipRenderer {
             int screenH
     ) {
         float margin = 8.0f;
-        float offset = 14.0f;
+        float offset = CURSOR_OFFSET_PX;
         float[][] candidates = {
-                {mouseX + offset, mouseY + offset},                // Bottom-Right
+                {mouseX + offset, mouseY + offset},                // Bottom-Right (snug to cursor)
                 {mouseX - boxW - offset, mouseY + offset},         // Bottom-Left
                 {mouseX + offset, mouseY - boxH - offset},         // Top-Right
                 {mouseX - boxW - offset, mouseY - boxH - offset}   // Top-Left
@@ -492,7 +501,20 @@ public final class JZRichTooltipRenderer {
             int screenW,
             int screenH
     ) {
-        if (skia == null || rawText == null || rawText.isBlank()) {
+        renderSkiaTooltip(skia, rawText, mouseX, mouseY, screenW, screenH, 1.0f);
+    }
+
+    public static void renderSkiaTooltip(
+            Skia2DRenderer skia,
+            String rawText,
+            int mouseX,
+            int mouseY,
+            int screenW,
+            int screenH,
+            float alpha
+    ) {
+        float a = JZUiAnimator.clamp01(alpha);
+        if (skia == null || rawText == null || rawText.isBlank() || a <= 0.005f) {
             return;
         }
         TooltipLayout layout = computeLayout(rawText, mouseX, mouseY, screenW, screenH, new TextMeasurer() {
@@ -510,23 +532,37 @@ public final class JZRichTooltipRenderer {
             return;
         }
 
+        // Subtle 2.5px vertical glide-in coupled with smoothstep alpha
         float bx = layout.x();
-        float by = layout.y();
+        float by = layout.y() + (1.0f - a) * 2.5f;
         float bw = layout.width();
         float bh = layout.height();
 
+        int bgBot = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BOT, a);
+        int bgTop = JZUiAnimator.scaleAlpha(BROWN_BALLOON_TOP, a);
+        int borderCol = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BORDER, a);
+        int bevelCol = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BEVEL, a);
+        int ribbonCol = JZUiAnimator.scaleAlpha(BROWN_ACCENT_RIBBON, a);
+        int rivetCol = JZUiAnimator.scaleAlpha(BROWN_RIVET_BRASS, a);
+        int textPrimary = JZUiAnimator.scaleAlpha(BROWN_TEXT_PRIMARY, a);
+        int textDim = JZUiAnimator.scaleAlpha(BROWN_TEXT_DIM, a);
+        int bulletDot = JZUiAnimator.scaleAlpha(BROWN_BULLET_DOT, a);
+        int diagBg = JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BG, a);
+        int diagBorder = JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BORDER, a);
+        boolean drawShadow = a >= 0.35f;
+
         // 100% Procedural Brown Skia Vector Tooltip Frame (zero textures)
-        skia.drawVectorCard(bx, by, bw, bh, 6.0f, BROWN_BALLOON_BOT, BROWN_BALLOON_BORDER, 1.35f, true);
+        skia.drawVectorCard(bx, by, bw, bh, 6.0f, bgBot, borderCol, 1.35f, drawShadow);
         skia.drawVectorVerticalFade(bx + 2.0f, by + 2.0f, Math.max(0f, bw - 4.0f), Math.max(0f, bh - 4.0f),
-                BROWN_BALLOON_TOP, BROWN_BALLOON_BOT, 12);
+                bgTop, bgBot, 12);
         skia.drawVectorRoundRectOutline(bx + 2.0f, by + 2.0f, Math.max(0f, bw - 4.0f), Math.max(0f, bh - 4.0f),
-                4.5f, BROWN_BALLOON_BEVEL, 0.85f);
+                4.5f, bevelCol, 0.85f);
         // Subtle warm bronze top accent bar + corner rivets
-        skia.drawVectorLine(bx + 8.0f, by + 2.2f, bx + bw - 8.0f, by + 2.2f, BROWN_ACCENT_RIBBON, 1.15f);
-        skia.drawVectorCircle(bx + 5.0f, by + 5.0f, 1.15f, BROWN_RIVET_BRASS, 0, 0f);
-        skia.drawVectorCircle(bx + bw - 5.0f, by + 5.0f, 1.15f, BROWN_RIVET_BRASS, 0, 0f);
-        skia.drawVectorCircle(bx + 5.0f, by + bh - 5.0f, 1.15f, BROWN_RIVET_BRASS, 0, 0f);
-        skia.drawVectorCircle(bx + bw - 5.0f, by + bh - 5.0f, 1.15f, BROWN_RIVET_BRASS, 0, 0f);
+        skia.drawVectorLine(bx + 8.0f, by + 2.2f, bx + bw - 8.0f, by + 2.2f, ribbonCol, 1.15f);
+        skia.drawVectorCircle(bx + 5.0f, by + 5.0f, 1.15f, rivetCol, 0, 0f);
+        skia.drawVectorCircle(bx + bw - 5.0f, by + 5.0f, 1.15f, rivetCol, 0, 0f);
+        skia.drawVectorCircle(bx + 5.0f, by + bh - 5.0f, 1.15f, rivetCol, 0, 0f);
+        skia.drawVectorCircle(bx + bw - 5.0f, by + bh - 5.0f, 1.15f, rivetCol, 0, 0f);
 
         float curX = bx + BALLOON_PAD_X;
         float curY = by + BALLOON_PAD_Y;
@@ -540,40 +576,41 @@ public final class JZRichTooltipRenderer {
             if (mb instanceof MeasuredText mt) {
                 for (String line : mt.lines()) {
                     if (curY + LINE_H > maxClipBot) break;
-                    skia.drawText(line, curX, curY, BROWN_TEXT_PRIMARY, false, true);
+                    skia.drawText(line, curX, curY, textPrimary, false, drawShadow);
                     curY += LINE_H;
                 }
             } else if (mb instanceof MeasuredBullet mbul) {
-                skia.drawVectorRoundRect(curX + 1.5f, curY + 3.0f, 3.5f, 3.5f, 1.0f, BROWN_BULLET_DOT);
+                skia.drawVectorRoundRect(curX + 1.5f, curY + 3.0f, 3.5f, 3.5f, 1.0f, bulletDot);
                 for (String line : mbul.lines()) {
                     if (curY + LINE_H > maxClipBot) break;
-                    skia.drawText(line, curX + 10.5f, curY, BROWN_TEXT_PRIMARY, false, true);
+                    skia.drawText(line, curX + 10.5f, curY, textPrimary, false, drawShadow);
                     curY += LINE_H;
                 }
             } else if (mb instanceof MeasuredDiagram(List<String> lines, float boxWidth, float height)) {
                 float boxH = Math.min(height, Math.max(12.0f, maxClipBot - curY));
                 skia.drawVectorCard(curX, curY, boxWidth, boxH, 4.0f,
-                        BROWN_DIAGRAM_BG, BROWN_DIAGRAM_BORDER, 0.9f, false);
+                        diagBg, diagBorder, 0.9f, false);
                 float dy = curY + 4.0f;
                 for (String dl : lines) {
                     if (dy + 9.5f > curY + boxH - 2.0f) break;
                     String fit = skia.truncateToWidth(dl, boxWidth - 10.0f, false);
-                    skia.drawText(fit, curX + 5.0f, dy, BROWN_TEXT_DIM, false, false);
+                    skia.drawText(fit, curX + 5.0f, dy, textDim, false, false);
                     dy += 10.2f;
                 }
                 curY += boxH;
             } else if (mb instanceof MeasuredTable mtbl) {
-                renderSkiaTable(skia, mtbl, curX, curY, maxClipBot);
+                renderSkiaTable(skia, mtbl, curX, curY, maxClipBot, a);
                 curY += mtbl.height();
             }
         }
     }
 
-    private static void renderSkiaTable(Skia2DRenderer skia, MeasuredTable tbl, float x, float y, float maxClipBot) {
+    private static void renderSkiaTable(Skia2DRenderer skia, MeasuredTable tbl, float x, float y, float maxClipBot, float alpha) {
         int cols = tbl.headers().size();
         float w = tbl.totalWidth();
         float h = Math.min(tbl.height(), Math.max(TABLE_ROW_H, maxClipBot - y));
         int visibleTotalRows = Math.max(1, (int) Math.floor(h / TABLE_ROW_H));
+        boolean drawShadow = alpha >= 0.35f;
 
         // 1. Draw cell backgrounds per column & row (pure grayscale contrast)
         for (int r = 0; r < visibleTotalRows; r++) {
@@ -584,34 +621,37 @@ public final class JZRichTooltipRenderer {
             for (int c = 0; c < cols; c++) {
                 float cw = tbl.colWidths()[c];
                 int colOffset = (c < tbl.specs().size()) ? tbl.specs().get(c).colDarknessOffset() : 0;
-                int cellBg = shiftGrayscale(baseRowGray, colOffset);
+                int cellBg = JZUiAnimator.scaleAlpha(shiftGrayscale(baseRowGray, colOffset), alpha);
                 skia.drawVectorRect(cx, ry, cw, TABLE_ROW_H, cellBg);
                 cx += cw;
             }
         }
 
         // 2. Vertical column separators + Horizontal row lines
+        int gridCol = JZUiAnimator.scaleAlpha(GRAY_TABLE_GRID, alpha);
+        int hdrDivCol = JZUiAnimator.scaleAlpha(GRAY_TABLE_HEADER_DIV, alpha);
         float cxLine = x;
         for (int c = 1; c < cols; c++) {
             cxLine += tbl.colWidths()[c - 1];
-            skia.drawVectorLine(cxLine, y, cxLine, y + visibleTotalRows * TABLE_ROW_H, GRAY_TABLE_GRID, 0.85f);
+            skia.drawVectorLine(cxLine, y, cxLine, y + visibleTotalRows * TABLE_ROW_H, gridCol, 0.85f);
         }
         for (int r = 1; r < visibleTotalRows; r++) {
             float ry = y + r * TABLE_ROW_H;
-            int lineCol = (r == 1) ? GRAY_TABLE_HEADER_DIV : GRAY_TABLE_GRID;
+            int lineCol = (r == 1) ? hdrDivCol : gridCol;
             float stroke = (r == 1) ? 1.25f : 0.80f;
             skia.drawVectorLine(x, ry, x + w, ry, lineCol, stroke);
         }
 
         // 3. Outer grayscale frame
-        skia.drawVectorRoundRectOutline(x, y, w, visibleTotalRows * TABLE_ROW_H, 2.0f, GRAY_TABLE_OUTER, 1.0f);
+        skia.drawVectorRoundRectOutline(x, y, w, visibleTotalRows * TABLE_ROW_H, 2.0f,
+                JZUiAnimator.scaleAlpha(GRAY_TABLE_OUTER, alpha), 1.0f);
 
         // 4. Aligned text cells
         for (int r = 0; r < visibleTotalRows; r++) {
             boolean isHeader = (r == 0);
             List<String> rowCells = isHeader ? tbl.headers() : tbl.rows().get(r - 1);
             float textY = y + r * TABLE_ROW_H + 3.0f;
-            int textColor = isHeader ? GRAY_TEXT_HEADER : GRAY_TEXT_PRIMARY;
+            int textColor = JZUiAnimator.scaleAlpha(isHeader ? GRAY_TEXT_HEADER : GRAY_TEXT_PRIMARY, alpha);
             float cx = x;
             for (int c = 0; c < cols; c++) {
                 float cw = tbl.colWidths()[c];
@@ -624,7 +664,7 @@ public final class JZRichTooltipRenderer {
                     case RIGHT -> cx + cw - TABLE_CELL_PAD_X - textW;
                     case LEFT -> cx + TABLE_CELL_PAD_X;
                 };
-                skia.drawText(fit, tx, textY, textColor, isHeader, true);
+                skia.drawText(fit, tx, textY, textColor, isHeader, drawShadow);
                 cx += cw;
             }
         }
@@ -639,7 +679,21 @@ public final class JZRichTooltipRenderer {
             int screenW,
             int screenH
     ) {
-        if (guiGraphics == null || font == null || rawText == null || rawText.isBlank()) {
+        renderFallbackTooltip(guiGraphics, font, rawText, mouseX, mouseY, screenW, screenH, 1.0f);
+    }
+
+    public static void renderFallbackTooltip(
+            GuiGraphics guiGraphics,
+            Font font,
+            String rawText,
+            int mouseX,
+            int mouseY,
+            int screenW,
+            int screenH,
+            float alpha
+    ) {
+        float a = JZUiAnimator.clamp01(alpha);
+        if (guiGraphics == null || font == null || rawText == null || rawText.isBlank() || a <= 0.005f) {
             return;
         }
         TooltipLayout layout = computeLayout(rawText, mouseX, mouseY, screenW, screenH, new TextMeasurer() {
@@ -652,7 +706,6 @@ public final class JZRichTooltipRenderer {
             public List<String> wrap(String text, float maxWidth) {
                 var split = font.split(Component.literal(text), Math.max(20, Math.round(maxWidth)));
                 List<String> out = new ArrayList<>(split.size());
-                // Fallback splits neatly by approximate char fit when using GuiGraphics
                 String[] words = text.split("\\s+");
                 StringBuilder cur = new StringBuilder();
                 for (String w : words) {
@@ -673,17 +726,21 @@ public final class JZRichTooltipRenderer {
         if (layout.blocks().isEmpty()) return;
 
         int bx = Math.round(layout.x());
-        int by = Math.round(layout.y());
+        int by = Math.round(layout.y() + (1.0f - a) * 2.5f);
         int bw = Math.round(layout.width());
         int bh = Math.round(layout.height());
+        int textPrim = JZUiAnimator.scaleAlpha(BROWN_TEXT_PRIMARY, a);
+        int textDim = JZUiAnimator.scaleAlpha(BROWN_TEXT_DIM, a);
+        boolean drawText = ((textPrim >>> 24) & 0xFF) >= 8;
+
         guiGraphics.pose().pushPose();
         guiGraphics.pose().translate(0.0f, 0.0f, 350.0f);
-        guiGraphics.fill(bx, by, bx + bw, by + bh, BROWN_BALLOON_BOT);
-        guiGraphics.renderOutline(bx, by, bw, bh, BROWN_BALLOON_BORDER);
-        guiGraphics.renderOutline(bx + 1, by + 1, Math.max(0, bw - 2), Math.max(0, bh - 2), BROWN_BALLOON_BEVEL);
+        guiGraphics.fill(bx, by, bx + bw, by + bh, JZUiAnimator.scaleAlpha(BROWN_BALLOON_BOT, a));
+        guiGraphics.renderOutline(bx, by, bw, bh, JZUiAnimator.scaleAlpha(BROWN_BALLOON_BORDER, a));
+        guiGraphics.renderOutline(bx + 1, by + 1, Math.max(0, bw - 2), Math.max(0, bh - 2), JZUiAnimator.scaleAlpha(BROWN_BALLOON_BEVEL, a));
 
         int curX = Math.round(layout.x() + BALLOON_PAD_X);
-        int curY = Math.round(layout.y() + BALLOON_PAD_Y);
+        int curY = by + Math.round(BALLOON_PAD_Y);
         int maxBot = by + bh - Math.round(BALLOON_PAD_Y);
         for (int bIdx = 0; bIdx < layout.blocks().size(); bIdx++) {
             if (bIdx > 0) curY += 5;
@@ -692,25 +749,26 @@ public final class JZRichTooltipRenderer {
             if (mb instanceof MeasuredText mt) {
                 for (String l : mt.lines()) {
                     if (curY + 10 > maxBot) break;
-                    guiGraphics.drawString(font, l, curX, curY, BROWN_TEXT_PRIMARY, true);
+                    if (drawText) guiGraphics.drawString(font, l, curX, curY, textPrim, true);
                     curY += 10;
                 }
             } else if (mb instanceof MeasuredBullet mbul) {
-                guiGraphics.fill(curX + 1, curY + 3, curX + 4, curY + 6, BROWN_BULLET_DOT);
+                guiGraphics.fill(curX + 1, curY + 3, curX + 4, curY + 6, JZUiAnimator.scaleAlpha(BROWN_BULLET_DOT, a));
                 for (String l : mbul.lines()) {
                     if (curY + 10 > maxBot) break;
-                    guiGraphics.drawString(font, l, curX + 10, curY, BROWN_TEXT_PRIMARY, true);
+                    if (drawText) guiGraphics.drawString(font, l, curX + 10, curY, textPrim, true);
                     curY += 10;
                 }
             } else if (mb instanceof MeasuredDiagram(List<String> lines, float boxWidth, float height)) {
                 int dh = Math.min(Math.round(height), Math.max(12, maxBot - curY));
                 int dw = Math.round(boxWidth);
-                guiGraphics.fill(curX, curY, curX + dw, curY + dh, BROWN_DIAGRAM_BG);
-                guiGraphics.renderOutline(curX, curY, dw, dh, BROWN_DIAGRAM_BORDER);
+                guiGraphics.fill(curX, curY, curX + dw, curY + dh, JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BG, a));
+                guiGraphics.renderOutline(curX, curY, dw, dh, JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BORDER, a));
                 int dy = curY + 4;
                 for (String dl : lines) {
                     if (dy + 10 > curY + dh) break;
-                    guiGraphics.drawString(font, font.plainSubstrByWidth(dl, Math.max(16, dw - 8)), curX + 4, dy, BROWN_TEXT_DIM, false);
+                    if (drawText)
+                        guiGraphics.drawString(font, font.plainSubstrByWidth(dl, Math.max(16, dw - 8)), curX + 4, dy, textDim, false);
                     dy += 10;
                 }
                 curY += dh;
@@ -725,15 +783,18 @@ public final class JZRichTooltipRenderer {
                     for (int c = 0; c < mtbl.headers().size(); c++) {
                         int cw = Math.round(mtbl.colWidths()[c]);
                         int colOff = (c < mtbl.specs().size()) ? mtbl.specs().get(c).colDarknessOffset() : 0;
-                        guiGraphics.fill(cx, curY, cx + cw, curY + 14, shiftGrayscale(rowBg, colOff));
-                        guiGraphics.renderOutline(cx, curY, cw, 14, GRAY_TABLE_GRID);
+                        guiGraphics.fill(cx, curY, cx + cw, curY + 14, JZUiAnimator.scaleAlpha(shiftGrayscale(rowBg, colOff), a));
+                        guiGraphics.renderOutline(cx, curY, cw, 14, JZUiAnimator.scaleAlpha(GRAY_TABLE_GRID, a));
                         String txt = font.plainSubstrByWidth(c < cells.size() ? cells.get(c) : "", Math.max(8, cw - 8));
-                        guiGraphics.drawString(font, txt, cx + 4, curY + 3, isHdr ? GRAY_TEXT_HEADER : GRAY_TEXT_PRIMARY, true);
+                        if (drawText) {
+                            guiGraphics.drawString(font, txt, cx + 4, curY + 3,
+                                    JZUiAnimator.scaleAlpha(isHdr ? GRAY_TEXT_HEADER : GRAY_TEXT_PRIMARY, a), true);
+                        }
                         cx += cw;
                     }
                     curY += 14;
                 }
-                guiGraphics.renderOutline(curX, curY - (rows * 14), tw, rows * 14, GRAY_TABLE_OUTER);
+                guiGraphics.renderOutline(curX, curY - (rows * 14), tw, rows * 14, JZUiAnimator.scaleAlpha(GRAY_TABLE_OUTER, a));
             }
         }
         guiGraphics.pose().popPose();
@@ -757,24 +818,41 @@ public final class JZRichTooltipRenderer {
     }
 
     /**
-     * Tracks hovered option identity cleanly and triggers display after 500 ms (0.5 s).
+     * Tracks hovered option identity cleanly: triggers after 300 ms (0.3 s) dwell and
+     * drives a silky 300 ms (0.3 s) smoothstep fade-in and fade-out while preserving the
+     * last visible balloon anchor during fade-out.
      */
     public static final class HoverTracker {
+        private static final float FADE_SEC = FADE_DURATION_NANOS * 1.0e-9f;
         private Object activeKey = null;
         private String activeContent = null;
+        private String renderedContent = null;
         private long hoverStartNanos = 0L;
+        private long lastTickNanos = 0L;
+        private float linearFade = 0.0f;
+        private int lastAnchorX = -1;
+        private int lastAnchorY = -1;
 
         public void update(Object key, String content) {
+            update(key, content, lastAnchorX, lastAnchorY);
+        }
+
+        public void update(Object key, String content, int mouseX, int mouseY) {
             if (key == null || content == null || content.isBlank()) {
                 clear();
                 return;
             }
+            long now = System.nanoTime();
             if (!key.equals(this.activeKey)) {
                 this.activeKey = key;
                 this.activeContent = content;
-                this.hoverStartNanos = System.nanoTime();
+                this.hoverStartNanos = now;
             } else {
                 this.activeContent = content;
+            }
+            if (mouseX >= 0 && mouseY >= 0) {
+                this.lastAnchorX = mouseX;
+                this.lastAnchorY = mouseY;
             }
         }
 
@@ -782,16 +860,58 @@ public final class JZRichTooltipRenderer {
             this.activeKey = null;
             this.activeContent = null;
             this.hoverStartNanos = 0L;
+            // Preserve renderedContent & anchor while linearFade smoothly eases back to 0 over 0.3s
+        }
+
+        public void tickAnimation(long nowNanos) {
+            float dtSec = JZUiAnimator.computeDtSec(lastTickNanos, nowNanos);
+            lastTickNanos = nowNanos;
+            boolean wantVisible = isReadyToShowAt(nowNanos);
+            if (wantVisible) {
+                renderedContent = activeContent;
+                linearFade = JZUiAnimator.stepTowards(linearFade, 1.0f, dtSec, FADE_SEC);
+            } else {
+                linearFade = JZUiAnimator.stepTowards(linearFade, 0.0f, dtSec, FADE_SEC);
+                if (linearFade <= 0.001f) {
+                    linearFade = 0.0f;
+                    renderedContent = null;
+                }
+            }
         }
 
         public boolean isReadyToShow() {
+            return isReadyToShowAt(System.nanoTime());
+        }
+
+        public boolean isReadyToShowAt(long nowNanos) {
             return activeContent != null
                     && !activeContent.isEmpty()
-                    && (System.nanoTime() - hoverStartNanos) >= HOVER_DELAY_NANOS;
+                    && hoverStartNanos > 0L
+                    && (nowNanos - hoverStartNanos) >= HOVER_DELAY_NANOS;
+        }
+
+        public float getVisualAlpha() {
+            return JZUiAnimator.smoothstep(linearFade);
+        }
+
+        public float getLinearFade() {
+            return linearFade;
         }
 
         public String getActiveContent() {
             return activeContent;
+        }
+
+        public String getRenderedContent() {
+            return renderedContent;
+        }
+
+        public int getLastAnchorX(int fallbackX) {
+            return lastAnchorX >= 0 ? lastAnchorX : fallbackX;
+        }
+
+        public int getLastAnchorY(int fallbackY) {
+            return lastAnchorY >= 0 ? lastAnchorY : fallbackY;
         }
     }
 

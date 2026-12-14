@@ -24,11 +24,13 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class DeferredServerMutationQueue {
 
+    public static final int MAX_DRAIN_PASSES = 32;
     private static final Logger LOGGER = LogManager.getLogger("JingZero-DeferredMutations");
     private static final ThreadLocal<WorkerScope> WORKER_SCOPE = ThreadLocal.withInitial(WorkerScope::new);
     private final ConcurrentLinkedQueue<Runnable> globalQueue = new ConcurrentLinkedQueue<>();
     private final AtomicInteger pendingCount = new AtomicInteger(0);
     private final AtomicLong totalDrained = new AtomicLong(0L);
+    private final AtomicLong cascadeLimitWarnings = new AtomicLong(0L);
 
     /**
      * Returns {@code true} if the calling thread is currently running inside a parallel tick worker.
@@ -74,10 +76,11 @@ public final class DeferredServerMutationQueue {
         try {
             int n = scope.localBatch.size();
             if (n > 0) {
+                // Increment BEFORE enqueueing so concurrent drain/poll can never observe negative drift
+                pendingCount.addAndGet(n);
                 for (int i = 0; i < n; i++) {
                     globalQueue.add(scope.localBatch.get(i));
                 }
-                pendingCount.addAndGet(n);
                 scope.localBatch.clear();
             }
         } finally {
@@ -118,13 +121,17 @@ public final class DeferredServerMutationQueue {
         if (scope.active) {
             scope.localBatch.add(mutation);
         } else {
-            globalQueue.add(mutation);
             pendingCount.incrementAndGet();
+            globalQueue.add(mutation);
         }
     }
 
     /**
      * Drains all deferred mutations deterministically on the Server Thread.
+     * <p>
+     * Uses up to {@link #MAX_DRAIN_PASSES} (32) cascade passes so deep tick-accurate Redstone/observer
+     * contraptions complete within the same tick without slipping to the next tick, while atomic
+     * per-poll decrements eliminate {@code pendingCount} drift under concurrent publishing.
      *
      * @return number of mutations applied during this drain call
      */
@@ -133,11 +140,11 @@ public final class DeferredServerMutationQueue {
             return 0;
         }
         int executed = 0;
-        // Bounded drain passes prevent infinite self-requeue loops while handling cascading updates
-        for (int pass = 0; pass < 4; pass++) {
+        for (int pass = 0; pass < MAX_DRAIN_PASSES; pass++) {
             List<Runnable> batch = null;
             Runnable next;
             while ((next = globalQueue.poll()) != null) {
+                pendingCount.decrementAndGet();
                 if (batch == null) {
                     batch = new ArrayList<>(32);
                 }
@@ -146,7 +153,6 @@ public final class DeferredServerMutationQueue {
             if (batch == null || batch.isEmpty()) {
                 break;
             }
-            pendingCount.addAndGet(-batch.size());
             for (int i = 0; i < batch.size(); i++) {
                 try {
                     batch.get(i).run();
@@ -155,6 +161,11 @@ public final class DeferredServerMutationQueue {
                     LOGGER.error("[DeferredServerMutationQueue] Error applying deferred server tick mutation", t);
                 }
             }
+        }
+        if (!globalQueue.isEmpty()) {
+            long warnNum = cascadeLimitWarnings.incrementAndGet();
+            LOGGER.warn("[DeferredServerMutationQueue] Deferred mutation cascade exceeded {} passes (remaining≈{}, warning #{}). Remaining work deferred to next tick.",
+                    MAX_DRAIN_PASSES, Math.max(1, pendingCount.get()), warnNum);
         }
         if (executed > 0) {
             totalDrained.addAndGet(executed);
@@ -168,6 +179,10 @@ public final class DeferredServerMutationQueue {
 
     public long getTotalDrained() {
         return totalDrained.get();
+    }
+
+    public long getCascadeLimitWarnings() {
+        return cascadeLimitWarnings.get();
     }
 
     /**

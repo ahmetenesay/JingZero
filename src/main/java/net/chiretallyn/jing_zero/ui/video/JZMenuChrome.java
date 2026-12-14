@@ -16,42 +16,10 @@ import java.util.List;
  * - Controls & contrast: High-contrast #8D8477 cream text over deep #00082E..#00285F cards.
  */
 public final class JZMenuChrome {
+    private static final java.util.concurrent.ConcurrentHashMap<String, ChromeAnimState> CHROME_ANIMS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private JZMenuChrome() {
-    }
-
-    public static boolean useTwoColumnCategories(int totalCount) {
-        return totalCount >= 6;
-    }
-
-    public static int[] computeCategoryBounds(int index, int totalCount, int leftWidth) {
-        int btnPad = 8;
-        int catStartY = 44;
-        if (useTwoColumnCategories(totalCount)) {
-            int colGap = 4;
-            int rowGap = 4;
-            int catH = 21;
-            int bw = Math.max(44, (leftWidth - (btnPad * 2) - colGap) / 2);
-            int col = index % 2;
-            int row = index / 2;
-            int bx = btnPad + col * (bw + colGap);
-            int by = catStartY + row * (catH + rowGap);
-            return new int[]{bx, by, bw, catH};
-        } else {
-            int catH = 20;
-            int catGap = 3;
-            int bw = leftWidth - (btnPad * 2);
-            int by = catStartY + index * (catH + catGap);
-            return new int[]{btnPad, by, bw, catH};
-        }
-    }
-
-    public static float getCategorySectionBottom(int totalCount) {
-        if (totalCount <= 0) return 44.0f;
-        if (useTwoColumnCategories(totalCount)) {
-            int rows = (totalCount + 1) / 2;
-            return 44.0f + (rows - 1) * 25.0f + 21.0f;
-        }
-        return 44.0f + (totalCount - 1) * 23.0f + 20.0f;
     }
 
     public static void renderSkiaChrome(
@@ -169,12 +137,48 @@ public final class JZMenuChrome {
 
         skia.drawVectorLine(sepPad, botSepY, leftWidth - sepPad, botSepY, JZVideoPalette.PALETTE_655D53, 1.0f);
 
-        // 4. CATEGORY TABS + 4 ACTION BUTTONS (Uniform High-Contrast Style)
-        renderLeftPanelButtonsSkia(skia, screenH, leftWidth, categories, activeCategory, actionLabels, mouseX, mouseY);
+        // 4. CATEGORY TABS + 4 ACTION BUTTONS (Uniform High-Contrast Style with Smooth Highlight Transitions)
+        renderLeftPanelButtonsSkia(skia, leftTitle, screenH, leftWidth, categories, activeCategory, actionLabels, mouseX, mouseY);
+    }
+
+    public static boolean useTwoColumnCategories(int totalCount) {
+        return totalCount >= 6;
+    }
+
+    public static int[] computeCategoryBounds(int index, int totalCount, int leftWidth) {
+        int btnPad = 8;
+        int catStartY = 44;
+        if (useTwoColumnCategories(totalCount)) {
+            int colGap = 4;
+            int rowGap = 4;
+            int catH = 21;
+            int bw = Math.max(44, (leftWidth - (btnPad * 2) - colGap) / 2);
+            int col = index % 2;
+            int row = index / 2;
+            int bx = btnPad + col * (bw + colGap);
+            int by = catStartY + row * (catH + rowGap);
+            return new int[]{bx, by, bw, catH};
+        } else {
+            int catH = 20;
+            int catGap = 3;
+            int bw = leftWidth - (btnPad * 2);
+            int by = catStartY + index * (catH + catGap);
+            return new int[]{btnPad, by, bw, catH};
+        }
+    }
+
+    public static float getCategorySectionBottom(int totalCount) {
+        if (totalCount <= 0) return 44.0f;
+        if (useTwoColumnCategories(totalCount)) {
+            int rows = (totalCount + 1) / 2;
+            return 44.0f + (rows - 1) * 25.0f + 21.0f;
+        }
+        return 44.0f + (totalCount - 1) * 23.0f + 20.0f;
     }
 
     private static void renderLeftPanelButtonsSkia(
             Skia2DRenderer skia,
+            String screenKey,
             int screenH,
             int leftWidth,
             String[] categories,
@@ -183,7 +187,20 @@ public final class JZMenuChrome {
             int mouseX,
             int mouseY
     ) {
+        ChromeAnimState anim = CHROME_ANIMS.computeIfAbsent(screenKey != null ? screenKey : "menu", k -> new ChromeAnimState());
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(anim.lastNanos, now);
+        anim.lastNanos = now;
+        if (anim.tabHover.length < categories.length) {
+            anim.tabHover = new float[categories.length];
+            anim.tabActive = new float[categories.length];
+        }
+        if (anim.actionHover.length < actionLabels.length) {
+            anim.actionHover = new float[actionLabels.length];
+        }
+
         int btnPad = 8;
+        int[] activeRect = null;
         for (int i = 0; i < categories.length; i++) {
             int[] rect = computeCategoryBounds(i, categories.length, leftWidth);
             int bx = rect[0];
@@ -191,22 +208,45 @@ public final class JZMenuChrome {
             int bw = rect[2];
             int catH = rect[3];
             boolean active = (i == activeCategory);
+            if (active) activeRect = rect;
             boolean hovered = mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + catH;
 
-            int fillCol = active ? JZVideoPalette.PALETTE_001D45
-                    : (hovered ? JZVideoPalette.PALETTE_001352 : JZVideoPalette.PALETTE_00082E);
-            int borderCol = active ? JZVideoPalette.PALETTE_8D8477
-                    : (hovered ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_696259);
-            int textCol = (active || hovered) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+            anim.tabHover[i] = JZUiAnimator.approach(anim.tabHover[i], hovered ? 1.0f : 0.0f, dtSec, 15.0f);
+            anim.tabActive[i] = JZUiAnimator.approach(anim.tabActive[i], active ? 1.0f : 0.0f, dtSec, 14.0f);
+            float hT = JZUiAnimator.smoothstep(anim.tabHover[i]);
+            float aT = JZUiAnimator.smoothstep(anim.tabActive[i]);
 
-            skia.drawVectorCard(bx, by, bw, catH, 4.0f, fillCol, borderCol, active ? 1.35f : 1.0f, false);
-            if (active) {
-                skia.drawVectorRoundRect(bx + 2.5f, by + 3.5f, 3.0f, catH - 7.0f, 1.5f, JZVideoPalette.PALETTE_17458F);
-            } else if (hovered) {
-                skia.drawVectorRoundRect(bx + 2.5f, by + 5.0f, 2.0f, catH - 10.0f, 1.0f, JZVideoPalette.PALETTE_003D7C);
+            int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
+            int fillCol = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_001D45, aT);
+            int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_7A7164, hT);
+            int borderCol = JZUiAnimator.lerpArgb(baseBorder, JZVideoPalette.PALETTE_8D8477, aT);
+            int textCol = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, aT));
+
+            skia.drawVectorCard(bx, by, bw, catH, 4.0f, fillCol, borderCol, 1.0f + 0.35f * aT + 0.15f * hT, false);
+            if (!active && hT > 0.02f) {
+                skia.drawVectorRoundRect(bx + 2.5f, by + 5.0f, 2.0f, catH - 10.0f, 1.0f,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_003D7C, hT));
             }
             String catLabel = skia.truncateToWidth(categories[i], bw - 12.0f, active);
             skia.drawCenteredText(catLabel, bx + bw * 0.5f, by + (catH - 8.0f) * 0.5f, textCol, active, true);
+        }
+
+        // Smooth gliding active tab indicator pill
+        if (activeRect != null) {
+            float targetIndX = activeRect[0] + 2.5f;
+            float targetIndY = activeRect[1] + 3.5f;
+            float targetIndH = activeRect[3] - 7.0f;
+            if (anim.indicatorX < 0.0f) {
+                anim.indicatorX = targetIndX;
+                anim.indicatorY = targetIndY;
+                anim.indicatorH = targetIndH;
+            } else {
+                anim.indicatorX = JZUiAnimator.approach(anim.indicatorX, targetIndX, dtSec, 18.0f);
+                anim.indicatorY = JZUiAnimator.approach(anim.indicatorY, targetIndY, dtSec, 18.0f);
+                anim.indicatorH = JZUiAnimator.approach(anim.indicatorH, targetIndH, dtSec, 18.0f);
+            }
+            skia.drawVectorRoundRect(anim.indicatorX, anim.indicatorY, 3.0f, anim.indicatorH, 1.5f,
+                    JZVideoPalette.PALETTE_17458F);
         }
 
         int btnH = 18;
@@ -244,15 +284,27 @@ public final class JZMenuChrome {
             int bx = bounds[b][0];
             int by = bounds[b][1];
             boolean hovered = mouseX >= bx && mouseX <= bx + btnW && mouseY >= by && mouseY <= by + btnH;
+            anim.actionHover[b] = JZUiAnimator.approach(anim.actionHover[b], hovered ? 1.0f : 0.0f, dtSec, 15.0f);
+            float ah = JZUiAnimator.smoothstep(anim.actionHover[b]);
 
-            int fillCol = hovered ? hoverFills[b] : baseFills[b];
-            int borderCol = hovered ? JZVideoPalette.PALETTE_8D8477 : baseBorders[b];
+            int fillCol = JZUiAnimator.lerpArgb(baseFills[b], hoverFills[b], ah);
+            int borderCol = JZUiAnimator.lerpArgb(baseBorders[b], JZVideoPalette.PALETTE_8D8477, ah);
             int textCol = JZVideoPalette.PALETTE_8D8477;
 
-            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, hovered ? 1.25f : 1.0f, false);
+            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, 1.0f + 0.25f * ah, false);
             String label = skia.truncateToWidth(actionLabels[b], btnW - 8.0f, true);
             skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, true, true);
         }
+    }
+
+    private static final class ChromeAnimState {
+        float[] tabHover = new float[16];
+        float[] tabActive = new float[16];
+        float[] actionHover = new float[8];
+        float indicatorX = -1.0f;
+        float indicatorY = -1.0f;
+        float indicatorH = 14.0f;
+        long lastNanos = 0L;
     }
 
     public static void renderScrollbarSkia(Skia2DRenderer skia, int screenW, int screenH, int scrollOffset, int maxScroll) {

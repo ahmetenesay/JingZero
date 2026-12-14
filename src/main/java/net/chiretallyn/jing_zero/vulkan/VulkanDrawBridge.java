@@ -6,7 +6,8 @@ import com.mojang.blaze3d.vertex.VertexFormatElement;
 import net.chiretallyn.vulkan.*;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import org.joml.Matrix4f;
+import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
+import net.chiretallyn.jing_zero.math.MklMath;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemoryLayout;
@@ -37,7 +38,13 @@ public final class VulkanDrawBridge {
     private volatile long activeVertexBufferCapacity = VERTEX_BUFFER_CAPACITY;
     private volatile long activeIndexBufferCapacity = INDEX_BUFFER_CAPACITY;
     private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
-    private static final Matrix4f VK_Z_REMAP = new Matrix4f().translate(0.0f, 0.0f, 0.5f).scale(1.0f, 1.0f, 0.5f);
+    // Column-major Vulkan Z-remap matrix: z_vk = 0.5 * z_gl + 0.5 (translate(0,0,0.5) * scale(1,1,0.5))
+    private static final float[] VK_Z_REMAP_COL = {
+            1.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.5f, 0.0f,
+            0.0f, 0.0f, 0.5f, 1.0f
+    };
 
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment physicalDevice = MemorySegment.NULL;
@@ -101,7 +108,7 @@ public final class VulkanDrawBridge {
 
     private final float[] tempMvp = new float[16];
     private final float[] tempColorMod = new float[4];
-    private final Matrix4f tempZRemappedMvp = new Matrix4f();
+    private final float[] tempRawMvp = new float[16];
     private int overflowSkipCount = 0;
     private volatile boolean recordingVertexBuffer = false;
     private volatile boolean skiaOverlayActive = false;
@@ -396,11 +403,11 @@ public final class VulkanDrawBridge {
         mappedVertices.set(ValueLayout.JAVA_FLOAT, off + 32L, v);
     }
 
-    private void recordBatchInternal(int firstIndex, int indexCount, Matrix4f mvp, int effectiveTexId) {
+    private void recordBatchInternal(int firstIndex, int indexCount, Object mvp, int effectiveTexId) {
         if (indexCount <= 0) return;
         rawRecordedDrawsThisFrame++;
-        VK_Z_REMAP.mul(mvp, tempZRemappedMvp);
-        tempZRemappedMvp.get(tempMvp);
+        MklMath.extractMatrix4x4ColMajorInto(mvp, tempRawMvp);
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, tempMvp, 0);
 
         tempColorMod[0] = 1.0f;
         tempColorMod[1] = 1.0f;
@@ -531,14 +538,14 @@ public final class VulkanDrawBridge {
     /**
      * Intercepts and records a Blaze3D RenderedBuffer batch into Vulkan mapped memory.
      */
-    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Matrix4f mvp) {
+    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Object mvp) {
         recordDraw(renderedBuffer, mvp, 0);
     }
 
     /**
      * Intercepts and records a Blaze3D RenderedBuffer batch with associated texture into Vulkan mapped memory.
      */
-    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Matrix4f mvp, int textureId) {
+    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Object mvp, int textureId) {
         if (renderedBuffer == null || renderedBuffer.isEmpty()) return;
         if (device.equals(MemorySegment.NULL) || mappedVertices == null || mappedVertices.equals(MemorySegment.NULL)) {
             VulkanContext ctx = VulkanContext.getInstance();
@@ -782,7 +789,7 @@ public final class VulkanDrawBridge {
      */
     public synchronized void recordRawMesh(MemorySegment srcVertices, int vertexCount,
                                            MemorySegment srcIndices, int indexCount,
-                                           Matrix4f mvp, int textureId) {
+                                           Object mvp, int textureId) {
         if (srcVertices == null || vertexCount <= 0 || srcIndices == null || indexCount <= 0) return;
         if (device.equals(MemorySegment.NULL) || mappedVertices == null || mappedVertices.equals(MemorySegment.NULL)) {
             VulkanContext ctx = VulkanContext.getInstance();
@@ -859,7 +866,7 @@ public final class VulkanDrawBridge {
             int vertexCount,
             MemorySegment srcIndices,
             int indexCount,
-            Matrix4f mvp) {
+            Object mvp) {
         return submitTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mvp, 0);
     }
 
@@ -868,7 +875,7 @@ public final class VulkanDrawBridge {
             int vertexCount,
             MemorySegment srcIndices,
             int indexCount,
-            Matrix4f mvp,
+            Object mvp,
             int textureId) {
         return submitTerrainMeshlets(srcVertices, vertexCount, srcIndices, indexCount, mvp, textureId, 0f, 0f, 0f);
     }
@@ -882,7 +889,7 @@ public final class VulkanDrawBridge {
             int vertexCount,
             MemorySegment srcIndices,
             int indexCount,
-            Matrix4f camViewProj,
+            Object camViewProj,
             int textureId,
             float relOffX,
             float relOffY,
@@ -890,9 +897,9 @@ public final class VulkanDrawBridge {
         if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || camViewProj == null) {
             return 0;
         }
-        VK_Z_REMAP.mul(camViewProj, tempZRemappedMvp);
+        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
         float[] mat = new float[16];
-        tempZRemappedMvp.get(mat);
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
         return VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(
                 srcVertices, vertexCount, srcIndices, indexCount, mat, textureId, relOffX, relOffY, relOffZ);
     }
@@ -902,7 +909,7 @@ public final class VulkanDrawBridge {
             int vertexCount,
             MemorySegment srcIndices,
             int indexCount,
-            Matrix4f camViewProj,
+            Object camViewProj,
             int textureId,
             float relOffX,
             float relOffY,
@@ -910,9 +917,9 @@ public final class VulkanDrawBridge {
         if (srcVertices == null || srcIndices == null || vertexCount <= 0 || indexCount < 3 || camViewProj == null) {
             return 0;
         }
-        VK_Z_REMAP.mul(camViewProj, tempZRemappedMvp);
+        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
         float[] mat = new float[16];
-        tempZRemappedMvp.get(mat);
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
         int added = VulkanGraphicsPipeline.getInstance().queueTerrainMeshlets(
                 srcVertices, vertexCount, srcIndices, indexCount, mat, textureId, relOffX, relOffY, relOffZ);
         if (added > 0 && !meshletMarkerEmittedThisFrame) {

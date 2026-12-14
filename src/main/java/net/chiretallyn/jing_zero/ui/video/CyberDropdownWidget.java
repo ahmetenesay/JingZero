@@ -23,6 +23,10 @@ public class CyberDropdownWidget extends AbstractWidget {
     private int selectedIndex;
     private boolean open = false;
     private int popupScrollOffset = 0;
+    private float openAnim = 0.0f;
+    private float hoverAnim = 0.0f;
+    private float[] rowHoverAnims;
+    private long lastAnimNanos = 0L;
     private final Consumer<Integer> onSelect;
     private final String description;
     private final Consumer<String> onHover;
@@ -35,6 +39,7 @@ public class CyberDropdownWidget extends AbstractWidget {
         super(x, y, width, height, Component.literal(title));
         this.title = title;
         this.options = options;
+        this.rowHoverAnims = new float[Math.max(1, options.size())];
         this.selectedIndex = Math.max(0, Math.min(initialIndex, options.size() - 1));
         this.onSelect = onSelect;
         this.description = description;
@@ -63,6 +68,22 @@ public class CyberDropdownWidget extends AbstractWidget {
 
     public boolean isOpen() {
         return open;
+    }
+
+    public boolean isAnimatingPopup() {
+        return open || openAnim > 0.005f;
+    }
+
+    public float getOpenAnimationProgress() {
+        return JZUiAnimator.easeOutCubic(openAnim);
+    }
+
+    /**
+     * Advances smooth open/close &amp; hover animations (exposed for deterministic verification).
+     */
+    public void advanceAnimation(float dtSec, boolean hovered) {
+        openAnim = JZUiAnimator.stepTowards(openAnim, open ? 1.0f : 0.0f, dtSec, 0.22f);
+        hoverAnim = JZUiAnimator.approach(hoverAnim, (hovered || open) ? 1.0f : 0.0f, dtSec, 14.0f);
     }
 
     public String getDescription() {
@@ -241,29 +262,38 @@ public class CyberDropdownWidget extends AbstractWidget {
             onHover.accept(description);
         }
 
+        long now = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+        lastAnimNanos = now;
+        boolean hover = isHoveredOrFocused();
+        advanceAnimation(dtSec, hover);
+
         int x = getX();
         int y = getY();
         int w = getWidth();
         int h = getHeight();
-        boolean hover = isHoveredOrFocused();
+        float hT = JZUiAnimator.smoothstep(hoverAnim);
+        float oT = JZUiAnimator.easeOutCubic(openAnim);
 
-        int labelColor = hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        int labelColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, hT);
         int boxW = computeBoxWidth();
         int boxX = x + w - boxW;
-        int boxFill = open ? JZVideoPalette.PALETTE_00214A
-                : (hover ? JZVideoPalette.PALETTE_001D45 : JZVideoPalette.PALETTE_000B45);
-        int outlineColor = (open || hover) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
+        int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_001D45, hT);
+        int boxFill = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_00214A, oT);
+        int outlineColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
         int valueColor = JZVideoPalette.PALETTE_8D8477;
-        int arrowColor = open || hover ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
+        int arrowColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            int rowBg = hover ? JZVideoPalette.PALETTE_000E3C : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000936, 130);
-            int rowBorder = hover ? JZVideoPalette.PALETTE_003D7C : JZVideoPalette.PALETTE_000B2D;
-            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f, false);
+            int rowBg = JZUiAnimator.lerpArgb(
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000936, 130),
+                    JZVideoPalette.PALETTE_000E3C, hT);
+            int rowBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B2D, JZVideoPalette.PALETTE_003D7C, hT);
+            skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f + 0.25f * hT, false);
 
             String labelText = skia.truncateToWidth(title, Math.max(40.0f, (boxX - x) - 12.0f));
-            skia.drawText(labelText, x + 8.0f, y + (h - 8.0f) * 0.5f, labelColor, hover, true);
+            skia.drawText(labelText, x + 8.0f, y + (h - 8.0f) * 0.5f, labelColor, hover || oT > 0.4f, true);
 
             // Dropdown rounded box (deep sapphire fill + distinct Acacia contour + arrow divider)
             skia.drawVectorCard(boxX, y + 1, boxW, h - 2, 4.0f, boxFill, outlineColor, 1.1f, false);
@@ -274,7 +304,7 @@ public class CyberDropdownWidget extends AbstractWidget {
             skia.drawText(selText, boxX + 7.0f, y + (h - 8.0f) * 0.5f, valueColor, false, true);
 
             // Crisp Skia Vector Chevron
-            skia.drawVectorChevron(boxX + boxW - 9.5f, y + h * 0.5f, 3.5f, open, arrowColor, 1.5f);
+            skia.drawVectorChevron(boxX + boxW - 9.5f, y + h * 0.5f, 3.5f, oT >= 0.5f, arrowColor, 1.5f);
             return;
         }
 
@@ -286,101 +316,142 @@ public class CyberDropdownWidget extends AbstractWidget {
             selText = Minecraft.getInstance().font.plainSubstrByWidth(selText, boxW - 24) + "...";
         }
         guiGraphics.drawString(Minecraft.getInstance().font, selText, boxX + 6, y + (h - 8) / 2, valueColor, true);
-        guiGraphics.drawString(Minecraft.getInstance().font, open ? "▲" : "▼", boxX + boxW - 14, y + (h - 8) / 2, arrowColor, false);
+        guiGraphics.drawString(Minecraft.getInstance().font, oT >= 0.5f ? "▲" : "▼", boxX + boxW - 14, y + (h - 8) / 2, arrowColor, false);
     }
 
     /**
-     * Renders the open dropdown menu on top of all other widgets with Skia drop shadow.
+     * Renders the open (or smoothly closing) dropdown menu on top of all other widgets with Skia drop shadow.
      */
     public void renderDropdownOverlay(GuiGraphics guiGraphics, int mouseX, int mouseY) {
-        if (!open || options.isEmpty()) return;
+        if ((!open && openAnim <= 0.005f) || options.isEmpty()) return;
+
+        float ease = JZUiAnimator.easeOutCubic(openAnim);
+        float alpha = JZUiAnimator.smoothstep(openAnim);
+        if (ease <= 0.005f) return;
 
         int x = getX();
+        int y = getY();
+        int h = getHeight();
         int w = getWidth();
         int boxW = computeBoxWidth();
         int boxX = x + w - boxW;
         int screenH = getScreenHeight();
         int visibleCount = computeVisibleCount(screenH);
         clampScrollAndCenterSelected(false, screenH);
-        int popupH = visibleCount * ITEM_HEIGHT;
-        int popupTop = computePopupTop(popupH, screenH);
+        int fullPopupH = visibleCount * ITEM_HEIGHT;
+        int fullPopupTop = computePopupTop(fullPopupH, screenH);
+        boolean opensUpward = fullPopupTop < y;
+        float animPopupH = Math.max(4.0f, fullPopupH * ease);
+        float animPopupTop = opensUpward ? (fullPopupTop + (fullPopupH - animPopupH)) : fullPopupTop;
+        float animPopupBot = animPopupTop + animPopupH;
+
         boolean scrollable = options.size() > visibleCount;
         float contentRightPad = scrollable ? 6.0f : 0.0f;
 
+        if (rowHoverAnims.length < options.size()) {
+            rowHoverAnims = new float[options.size()];
+        }
+        float rowDt = 1.0f / 60.0f;
+
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            // Elevated popup card with soft Skia drop shadow
-            skia.drawVectorCard(boxX, popupTop, boxW, popupH, 4.0f, JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_7B7368, 1.15f, true);
+            int cardBg = JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_00082E, alpha);
+            int cardBorder = JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_7B7368, alpha);
+            skia.drawVectorCard(boxX, animPopupTop, boxW, animPopupH, 4.0f, cardBg, cardBorder, 1.15f, alpha >= 0.35f);
 
             float rowHighlightW = Math.max(8.0f, boxW - 4.0f - contentRightPad);
             for (int row = 0; row < visibleCount; row++) {
                 int i = popupScrollOffset + row;
-                int itemY = popupTop + (row * ITEM_HEIGHT);
-                boolean hovered = mouseX >= boxX && mouseX <= boxX + boxW - contentRightPad && mouseY >= itemY && mouseY < itemY + ITEM_HEIGHT;
+                float itemY = animPopupTop + (row * ITEM_HEIGHT);
+                if (itemY + ITEM_HEIGHT * 0.55f > animPopupBot) break;
+                boolean hovered = open && mouseX >= boxX && mouseX <= boxX + boxW - contentRightPad
+                        && mouseY >= itemY && mouseY < itemY + ITEM_HEIGHT;
                 boolean selected = (i == selectedIndex);
+                rowHoverAnims[i] = JZUiAnimator.approach(rowHoverAnims[i], hovered ? 1.0f : 0.0f, rowDt, 16.0f);
+                float rh = JZUiAnimator.smoothstep(rowHoverAnims[i]);
+                float itemH = Math.min(ITEM_HEIGHT, animPopupBot - itemY);
 
-                if (hovered) {
-                    skia.drawVectorRoundRect(boxX + 2.0f, itemY + 1.5f, rowHighlightW, ITEM_HEIGHT - 3.0f, 3.0f, JZVideoPalette.PALETTE_00337C);
-                } else if (selected) {
-                    skia.drawVectorRoundRect(boxX + 2.0f, itemY + 1.5f, rowHighlightW, ITEM_HEIGHT - 3.0f, 3.0f, JZVideoPalette.PALETTE_002258);
-                    skia.drawVectorRoundRect(boxX + 3.0f, itemY + 4.0f, 2.0f, ITEM_HEIGHT - 8.0f, 1.0f, JZVideoPalette.PALETTE_8D8477);
+                if (rh > 0.01f || selected) {
+                    int baseRowCol = selected ? JZVideoPalette.PALETTE_002258
+                            : JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00337C, 0);
+                    int blended = JZUiAnimator.lerpArgb(baseRowCol, JZVideoPalette.PALETTE_00337C, rh);
+                    skia.drawVectorRoundRect(boxX + 2.0f, itemY + 1.5f, rowHighlightW, Math.max(2.0f, itemH - 3.0f),
+                            3.0f, JZUiAnimator.scaleAlpha(blended, alpha));
+                }
+                if (selected && itemH > 8.0f) {
+                    skia.drawVectorRoundRect(boxX + 3.0f, itemY + 4.0f, 2.0f, itemH - 8.0f, 1.0f,
+                            JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_8D8477, alpha));
                 }
 
                 if (row > 0) {
-                    skia.drawVectorLine(boxX + 4.0f, itemY, boxX + boxW - 4.0f - contentRightPad, itemY, JZVideoPalette.PALETTE_585349, 0.75f);
+                    skia.drawVectorLine(boxX + 4.0f, itemY, boxX + boxW - 4.0f - contentRightPad, itemY,
+                            JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_585349, alpha), 0.75f);
                 }
 
-                int textColor = (hovered || selected) ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368;
-                String itemText = skia.truncateToWidth(options.get(i), Math.max(16.0f, boxW - 16.0f - contentRightPad));
-                skia.drawText(itemText, boxX + 8.0f, itemY + (ITEM_HEIGHT - 8.0f) * 0.5f, textColor, selected || hovered, true);
+                if (itemH >= ITEM_HEIGHT * 0.72f) {
+                    int textColor = JZUiAnimator.lerpArgb(
+                            selected ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_7B7368,
+                            JZVideoPalette.PALETTE_8D8477, rh);
+                    String itemText = skia.truncateToWidth(options.get(i), Math.max(16.0f, boxW - 16.0f - contentRightPad));
+                    skia.drawText(itemText, boxX + 8.0f, itemY + (ITEM_HEIGHT - 8.0f) * 0.5f,
+                            JZUiAnimator.scaleAlpha(textColor, alpha), selected || hovered, alpha >= 0.4f);
+                }
             }
 
-            if (scrollable) {
+            if (scrollable && animPopupH >= 16.0f) {
                 float trackX = boxX + boxW - 5.0f;
-                float trackY = popupTop + 3.0f;
-                float trackH = Math.max(8.0f, popupH - 6.0f);
-                skia.drawVectorRoundRect(trackX, trackY, 2.5f, trackH, 1.25f, JZVideoPalette.PALETTE_002258);
+                float trackY = animPopupTop + 3.0f;
+                float trackH = Math.max(8.0f, animPopupH - 6.0f);
+                skia.drawVectorRoundRect(trackX, trackY, 2.5f, trackH, 1.25f,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_002258, alpha));
                 int maxOff = Math.max(1, options.size() - visibleCount);
                 float thumbH = Math.max(8.0f, trackH * ((float) visibleCount / (float) options.size()));
                 float thumbY = trackY + (trackH - thumbH) * ((float) popupScrollOffset / (float) maxOff);
-                skia.drawVectorRoundRect(trackX, thumbY, 2.5f, thumbH, 1.25f, JZVideoPalette.PALETTE_7A7164);
+                skia.drawVectorRoundRect(trackX, thumbY, 2.5f, thumbH, 1.25f,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_7A7164, alpha));
             }
             return;
         }
 
-        guiGraphics.fill(boxX, popupTop, boxX + boxW, popupTop + popupH, JZVideoPalette.PALETTE_00082E);
-        guiGraphics.renderOutline(boxX, popupTop, boxW, popupH, JZVideoPalette.PALETTE_7B7368);
+        int fbTop = Math.round(animPopupTop);
+        int fbH = Math.round(animPopupH);
+        guiGraphics.fill(boxX, fbTop, boxX + boxW, fbTop + fbH, JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_00082E, alpha));
+        guiGraphics.renderOutline(boxX, fbTop, boxW, fbH, JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_7B7368, alpha));
         int fbRightPad = scrollable ? 6 : 0;
         var mcFont = Minecraft.getInstance().font;
         for (int row = 0; row < visibleCount; row++) {
             int i = popupScrollOffset + row;
-            int itemY = popupTop + (row * ITEM_HEIGHT);
-            boolean hovered = mouseX >= boxX && mouseX <= boxX + boxW - fbRightPad && mouseY >= itemY && mouseY < itemY + ITEM_HEIGHT;
+            int itemY = fbTop + (row * ITEM_HEIGHT);
+            if (itemY + ITEM_HEIGHT > fbTop + fbH + 1) break;
+            boolean hovered = open && mouseX >= boxX && mouseX <= boxX + boxW - fbRightPad && mouseY >= itemY && mouseY < itemY + ITEM_HEIGHT;
             boolean selected = (i == selectedIndex);
             if (hovered) {
-                guiGraphics.fill(boxX + 1, itemY + 1, boxX + boxW - 1 - fbRightPad, itemY + ITEM_HEIGHT - 1, JZVideoPalette.PALETTE_00337C);
+                guiGraphics.fill(boxX + 1, itemY + 1, boxX + boxW - 1 - fbRightPad, itemY + ITEM_HEIGHT - 1,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_00337C, alpha));
             } else if (selected) {
-                guiGraphics.fill(boxX + 1, itemY + 1, boxX + boxW - 1 - fbRightPad, itemY + ITEM_HEIGHT - 1, JZVideoPalette.PALETTE_002258);
+                guiGraphics.fill(boxX + 1, itemY + 1, boxX + boxW - 1 - fbRightPad, itemY + ITEM_HEIGHT - 1,
+                        JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_002258, alpha));
             }
             int textColor = hovered ? JZVideoPalette.PALETTE_8D8477 : (selected ? JZVideoPalette.PALETTE_7A7164 : JZVideoPalette.PALETTE_696259);
-            if (mcFont != null) {
+            if (mcFont != null && alpha > 0.15f) {
                 String label = options.get(i);
                 int maxW = Math.max(12, boxW - 16 - fbRightPad);
                 if (mcFont.width(label) > maxW) {
                     label = mcFont.plainSubstrByWidth(label, Math.max(8, maxW - 8)) + "...";
                 }
-                guiGraphics.drawString(mcFont, label, boxX + 8, itemY + (ITEM_HEIGHT - 8) / 2, textColor, true);
+                guiGraphics.drawString(mcFont, label, boxX + 8, itemY + (ITEM_HEIGHT - 8) / 2,
+                        JZUiAnimator.scaleAlpha(textColor, alpha), true);
             }
         }
-        if (scrollable) {
+        if (scrollable && fbH >= 16) {
             int trackX = boxX + boxW - 5;
-            int trackY = popupTop + 3;
-            int trackH = Math.max(8, popupH - 6);
-            guiGraphics.fill(trackX, trackY, trackX + 2, trackY + trackH, JZVideoPalette.PALETTE_002258);
+            int trackY = fbTop + 3;
+            int trackH = Math.max(8, fbH - 6);
+            guiGraphics.fill(trackX, trackY, trackX + 2, trackY + trackH, JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_002258, alpha));
             int maxOff = Math.max(1, options.size() - visibleCount);
             int thumbH = Math.max(8, (int) (trackH * ((float) visibleCount / (float) options.size())));
             int thumbY = trackY + (int) ((trackH - thumbH) * ((float) popupScrollOffset / (float) maxOff));
-            guiGraphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, JZVideoPalette.PALETTE_7A7164);
+            guiGraphics.fill(trackX, thumbY, trackX + 2, thumbY + thumbH, JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_7A7164, alpha));
         }
     }
 

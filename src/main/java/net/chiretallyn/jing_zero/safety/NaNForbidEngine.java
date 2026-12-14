@@ -35,6 +35,8 @@ public final class NaNForbidEngine {
     public static final double MAX_VERTICAL_COORD = 100_000.0;
     public static final double MAX_ENTITY_SPEED = 128.0;
     public static final float MAX_SAFE_ANGLE_DEG = 100_000.0f;
+    public static final float MAX_SAFE_NBT_FLOAT = 1.0e35f;
+    public static final double MAX_SAFE_NBT_DOUBLE = 1.0e300;
     public static final float MIN_TICK_DELTA_SEC = 1.0e-5f;
     public static final float MAX_TICK_DELTA_SEC = 0.25f;
     public static final long MAX_TICK_MS_JUMP = 250L;
@@ -88,31 +90,66 @@ public final class NaNForbidEngine {
         }
     }
 
+    /**
+     * Flushes IEEE-754 subnormal (denormal) floats and {@code -0.0f} to canonical {@code +0.0f}
+     * to prevent FPU microcode traps and negative-zero sign edge cases across native FFM/SIMD boundaries.
+     */
+    public static float flushSubnormalAndNegZero(float value) {
+        if (value == 0.0f || Math.abs(value) < Float.MIN_NORMAL) {
+            return 0.0f;
+        }
+        return value;
+    }
+
+    /**
+     * Flushes IEEE-754 subnormal (denormal) doubles and {@code -0.0d} to canonical {@code +0.0d}.
+     */
+    public static double flushSubnormalAndNegZero(double value) {
+        if (value == 0.0d || Math.abs(value) < Double.MIN_NORMAL) {
+            return 0.0d;
+        }
+        return value;
+    }
+
+    public static boolean isSubnormalOrNegZero(float value) {
+        if (value == 0.0f) {
+            return Float.floatToRawIntBits(value) == Integer.MIN_VALUE; // -0.0f
+        }
+        return Math.abs(value) < Float.MIN_NORMAL;
+    }
+
+    public static boolean isSubnormalOrNegZero(double value) {
+        if (value == 0.0d) {
+            return Double.doubleToRawLongBits(value) == Long.MIN_VALUE; // -0.0d
+        }
+        return Math.abs(value) < Double.MIN_NORMAL;
+    }
+
     public static float sanitizeFloat(float value, float fallback, Domain domain) {
         if (Float.isFinite(value)) {
-            return value;
+            return flushSubnormalAndNegZero(value);
         }
         recordViolation(domain, "float=" + value + " -> " + fallback);
-        return fallback;
+        return flushSubnormalAndNegZero(fallback);
     }
 
     public static double sanitizeDouble(double value, double fallback, Domain domain) {
         if (Double.isFinite(value)) {
-            return value;
+            return flushSubnormalAndNegZero(value);
         }
         recordViolation(domain, "double=" + value + " -> " + fallback);
-        return fallback;
+        return flushSubnormalAndNegZero(fallback);
     }
 
     public static float sanitizeFiniteNonNegativeFloat(float value, float maxCap, float fallback, Domain domain) {
         if (!Float.isFinite(value)) {
             recordViolation(domain, "non-finite float=" + value + " -> " + fallback);
-            return fallback;
+            return flushSubnormalAndNegZero(fallback);
         }
-        if (value < 0.0f) {
+        if (value <= 0.0f) {
             return 0.0f;
         }
-        return Math.min(value, maxCap);
+        return flushSubnormalAndNegZero(Math.min(value, maxCap));
     }
 
     public static double sanitizeCoord(double coord, Domain domain) {
@@ -128,7 +165,7 @@ public final class NaNForbidEngine {
             recordViolation(domain, "coord underflow=" + coord + " -> -" + MAX_WORLD_COORD);
             return -MAX_WORLD_COORD;
         }
-        return coord;
+        return flushSubnormalAndNegZero(coord);
     }
 
     public static double sanitizeVerticalCoord(double y, Domain domain) {
@@ -144,7 +181,7 @@ public final class NaNForbidEngine {
             recordViolation(domain, "y underflow=" + y);
             return -MAX_VERTICAL_COORD;
         }
-        return y;
+        return flushSubnormalAndNegZero(y);
     }
 
     public static double sanitizeVelocity(double v, Domain domain) {
@@ -160,7 +197,7 @@ public final class NaNForbidEngine {
             recordViolation(domain, "vel<-" + MAX_ENTITY_SPEED + " (" + v + ")");
             return -MAX_ENTITY_SPEED;
         }
-        return v;
+        return flushSubnormalAndNegZero(v);
     }
 
     public static float sanitizeAngleDeg(float deg, Domain domain) {
@@ -170,9 +207,9 @@ public final class NaNForbidEngine {
         }
         if (deg > MAX_SAFE_ANGLE_DEG || deg < -MAX_SAFE_ANGLE_DEG) {
             float wrapped = deg % 360.0f;
-            return Float.isFinite(wrapped) ? wrapped : 0.0f;
+            return Float.isFinite(wrapped) ? flushSubnormalAndNegZero(wrapped) : 0.0f;
         }
-        return deg;
+        return flushSubnormalAndNegZero(deg);
     }
 
     public static float sanitizeHealth(float health, float maxHealth, Domain domain) {
@@ -259,20 +296,27 @@ public final class NaNForbidEngine {
         if (m == null || m.length < 16) return;
         boolean bad = false;
         for (int i = 0; i < 16; i++) {
-            if (!Float.isFinite(m[i])) {
+            float v = m[i];
+            if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT) {
                 bad = true;
                 break;
             }
+            if (isSubnormalOrNegZero(v)) {
+                m[i] = 0.0f;
+            }
         }
         if (!bad) return;
-        recordViolation(Domain.MATH_MATRIX, "non-finite element in 4x4 matrix");
+        recordViolation(Domain.MATH_MATRIX, "non-finite or overflow element in 4x4 matrix");
         if (identityFallback) {
             java.util.Arrays.fill(m, 0, 16, 0.0f);
             m[0] = m[5] = m[10] = m[15] = 1.0f;
         } else {
             for (int i = 0; i < 16; i++) {
-                if (!Float.isFinite(m[i])) {
+                float v = m[i];
+                if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT) {
                     m[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+                } else {
+                    m[i] = flushSubnormalAndNegZero(v);
                 }
             }
         }
@@ -282,25 +326,36 @@ public final class NaNForbidEngine {
         if (m == null || m.length < 9) return;
         boolean bad = false;
         for (int i = 0; i < 9; i++) {
-            if (!Float.isFinite(m[i])) {
+            float v = m[i];
+            if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT) {
                 bad = true;
                 break;
             }
+            if (isSubnormalOrNegZero(v)) {
+                m[i] = 0.0f;
+            }
         }
         if (!bad) return;
-        recordViolation(Domain.MATH_MATRIX, "non-finite element in 3x3 matrix");
+        recordViolation(Domain.MATH_MATRIX, "non-finite or overflow element in 3x3 matrix");
         if (identityFallback) {
             java.util.Arrays.fill(m, 0, 9, 0.0f);
             m[0] = m[4] = m[8] = 1.0f;
         } else {
             for (int i = 0; i < 9; i++) {
-                if (!Float.isFinite(m[i])) {
+                float v = m[i];
+                if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT) {
                     m[i] = (i % 4 == 0) ? 1.0f : 0.0f;
+                } else {
+                    m[i] = flushSubnormalAndNegZero(v);
                 }
             }
         }
     }
 
+    /**
+     * Validates, scrubs subnormals/-0.0f, and renormalizes drifted or extreme-magnitude quaternions
+     * using FP64 norm accumulation so values such as {@code 1e20f} never overflow FP32 dot products.
+     */
     public static void sanitizeQuaternion4(float[] q) {
         if (q == null || q.length < 4) return;
         if (!Float.isFinite(q[0]) || !Float.isFinite(q[1]) || !Float.isFinite(q[2]) || !Float.isFinite(q[3])) {
@@ -311,13 +366,34 @@ public final class NaNForbidEngine {
             q[3] = 1.0f;
             return;
         }
-        float lenSq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
-        if (!Float.isFinite(lenSq) || lenSq < 1.0e-12f) {
+        double dx = q[0];
+        double dy = q[1];
+        double dz = q[2];
+        double dw = q[3];
+        double lenSq = dx * dx + dy * dy + dz * dz + dw * dw;
+        if (!Double.isFinite(lenSq) || lenSq < 1.0e-12) {
+            recordViolation(Domain.MATH_MATRIX, "degenerate quaternion lenSq=" + lenSq + " -> identity");
             q[0] = 0.0f;
             q[1] = 0.0f;
             q[2] = 0.0f;
             q[3] = 1.0f;
+            return;
         }
+        if (Math.abs(lenSq - 1.0) > 1.0e-3) {
+            if (lenSq > 1.0e6) {
+                recordViolation(Domain.MATH_MATRIX, "extreme-magnitude quaternion lenSq=" + lenSq + " renormalized");
+            }
+            double invLen = 1.0 / Math.sqrt(lenSq);
+            q[0] = flushSubnormalAndNegZero((float) (dx * invLen));
+            q[1] = flushSubnormalAndNegZero((float) (dy * invLen));
+            q[2] = flushSubnormalAndNegZero((float) (dz * invLen));
+            q[3] = flushSubnormalAndNegZero((float) (dw * invLen));
+            return;
+        }
+        q[0] = flushSubnormalAndNegZero(q[0]);
+        q[1] = flushSubnormalAndNegZero(q[1]);
+        q[2] = flushSubnormalAndNegZero(q[2]);
+        q[3] = flushSubnormalAndNegZero(q[3]);
     }
 
     /**
@@ -344,16 +420,30 @@ public final class NaNForbidEngine {
             byte id = child.getId();
             if (id == Tag.TAG_FLOAT) {
                 float v = ((FloatTag) child).getAsFloat();
-                if (!Float.isFinite(v) || isSemanticFloatOutOfBounds(key, v)) {
-                    float clean = sanitizeNamedFloat(key, v);
+                if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT
+                        || isSubnormalOrNegZero(v) || isSemanticFloatOutOfBounds(key, v)) {
+                    float clean = (!Float.isFinite(v) || isSemanticFloatOutOfBounds(key, v))
+                            ? sanitizeNamedFloat(key, v)
+                            : (Math.abs(v) > MAX_SAFE_NBT_FLOAT
+                            ? clampExtremeFloat(key, v)
+                            : flushSubnormalAndNegZero(v));
                     tag.put(key, FloatTag.valueOf(clean));
                     fixes++;
                 }
             } else if (id == Tag.TAG_DOUBLE) {
                 double v = ((DoubleTag) child).getAsDouble();
-                if (!Double.isFinite(v)) {
-                    tag.put(key, DoubleTag.valueOf(0.0));
-                    recordViolation(Domain.NBT_DAT, "key='" + key + "' double=" + v + " -> 0.0");
+                if (!Double.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_DOUBLE || isSubnormalOrNegZero(v)) {
+                    double clean;
+                    if (!Double.isFinite(v)) {
+                        recordViolation(Domain.NBT_DAT, "key='" + key + "' double=" + v + " -> 0.0");
+                        clean = 0.0;
+                    } else if (Math.abs(v) > MAX_SAFE_NBT_DOUBLE) {
+                        clean = Math.copySign(MAX_SAFE_NBT_DOUBLE, v);
+                        recordViolation(Domain.NBT_DAT, "key='" + key + "' extreme double=" + v + " -> " + clean);
+                    } else {
+                        clean = flushSubnormalAndNegZero(v);
+                    }
+                    tag.put(key, DoubleTag.valueOf(clean));
                     fixes++;
                 }
             } else if (id == Tag.TAG_LIST) {
@@ -363,6 +453,12 @@ public final class NaNForbidEngine {
             }
         }
         return fixes;
+    }
+
+    private static float clampExtremeFloat(String key, float v) {
+        float clamped = Math.copySign(MAX_SAFE_NBT_FLOAT, v);
+        recordViolation(Domain.NBT_DAT, "key='" + key + "' extreme float=" + v + " -> " + clamped);
+        return clamped;
     }
 
     private static boolean isSemanticFloatOutOfBounds(String key, float v) {
@@ -397,10 +493,18 @@ public final class NaNForbidEngine {
                 Tag t = list.get(i);
                 if (t instanceof FloatTag ft) {
                     float v = ft.getAsFloat();
-                    if (!Float.isFinite(v) || (isRotation && Math.abs(v) > MAX_SAFE_ANGLE_DEG)) {
-                        float clean = isRotation
-                                ? sanitizeAngleDeg(v, Domain.NBT_DAT)
-                                : sanitizeFloat(v, 0.0f, Domain.NBT_DAT);
+                    if (!Float.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_FLOAT
+                            || isSubnormalOrNegZero(v) || (isRotation && Math.abs(v) > MAX_SAFE_ANGLE_DEG)) {
+                        float clean;
+                        if (isRotation) {
+                            clean = sanitizeAngleDeg(v, Domain.NBT_DAT);
+                        } else if (!Float.isFinite(v)) {
+                            clean = sanitizeFloat(v, 0.0f, Domain.NBT_DAT);
+                        } else if (Math.abs(v) > MAX_SAFE_NBT_FLOAT) {
+                            clean = clampExtremeFloat(parentKey + "[" + i + "]", v);
+                        } else {
+                            clean = flushSubnormalAndNegZero(v);
+                        }
                         list.setTag(i, FloatTag.valueOf(clean));
                         fixes++;
                     }
@@ -417,19 +521,28 @@ public final class NaNForbidEngine {
                         double clean = (i == 1)
                                 ? sanitizeVerticalCoord(v, Domain.NBT_DAT)
                                 : sanitizeCoord(v, Domain.NBT_DAT);
-                        if (Double.compare(clean, v) != 0) {
+                        if (Double.doubleToRawLongBits(clean) != Double.doubleToRawLongBits(v)) {
                             list.setTag(i, DoubleTag.valueOf(clean));
                             fixes++;
                         }
                     } else if (isMotion) {
                         double clean = sanitizeVelocity(v, Domain.NBT_DAT);
-                        if (Double.compare(clean, v) != 0) {
+                        if (Double.doubleToRawLongBits(clean) != Double.doubleToRawLongBits(v)) {
                             list.setTag(i, DoubleTag.valueOf(clean));
                             fixes++;
                         }
-                    } else if (!Double.isFinite(v)) {
-                        list.setTag(i, DoubleTag.valueOf(0.0));
-                        recordViolation(Domain.NBT_DAT, "list['" + parentKey + "'][" + i + "]=" + v + " -> 0.0");
+                    } else if (!Double.isFinite(v) || Math.abs(v) > MAX_SAFE_NBT_DOUBLE || isSubnormalOrNegZero(v)) {
+                        double clean;
+                        if (!Double.isFinite(v)) {
+                            clean = 0.0;
+                            recordViolation(Domain.NBT_DAT, "list['" + parentKey + "'][" + i + "]=" + v + " -> 0.0");
+                        } else if (Math.abs(v) > MAX_SAFE_NBT_DOUBLE) {
+                            clean = Math.copySign(MAX_SAFE_NBT_DOUBLE, v);
+                            recordViolation(Domain.NBT_DAT, "list['" + parentKey + "'][" + i + "] extreme=" + v);
+                        } else {
+                            clean = flushSubnormalAndNegZero(v);
+                        }
+                        list.setTag(i, DoubleTag.valueOf(clean));
                         fixes++;
                     }
                 }

@@ -4,8 +4,6 @@ import com.mojang.blaze3d.platform.NativeImage;
 import net.chiretallyn.jing_zero.memory.JZMemoryEngine;
 import net.chiretallyn.jing_zero.ui.PanamaStbSkiaBridge;
 import org.lwjgl.stb.STBTTFontinfo;
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
@@ -48,26 +46,24 @@ public abstract class NativeImageMixin {
         if (expectedFormat != null && !expectedFormat.supportedByStb()) {
             throw new UnsupportedOperationException("Don't know how to read format " + expectedFormat);
         }
-        if (MemoryUtil.memAddress(buf) == 0L) {
+        if (buf == null || !buf.isDirect() || MemorySegment.ofBuffer(buf).address() == 0L) {
             throw new IllegalArgumentException("Invalid buffer");
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            IntBuffer w = stack.mallocInt(1);
-            IntBuffer h = stack.mallocInt(1);
-            IntBuffer c = stack.mallocInt(1);
-            ByteBuffer decoded = PanamaStbSkiaBridge.stbi_load_from_memory(
-                    buf, w, h, c, expectedFormat == null ? 0 : expectedFormat.components());
-            if (decoded == null) {
-                throw new IOException("Could not load image: " + PanamaStbSkiaBridge.stbi_failure_reason());
-            }
-            NativeImage.Format fmt = expectedFormat != null ? expectedFormat : switch (c.get(0)) {
-                case 1 -> NativeImage.Format.LUMINANCE;
-                case 2 -> NativeImage.Format.LUMINANCE_ALPHA;
-                case 3 -> NativeImage.Format.RGB;
-                default -> NativeImage.Format.RGBA;
-            };
-            return jingZero$construct(fmt, w.get(0), h.get(0), true, MemoryUtil.memAddress(decoded));
+        IntBuffer w = IntBuffer.allocate(1);
+        IntBuffer h = IntBuffer.allocate(1);
+        IntBuffer c = IntBuffer.allocate(1);
+        ByteBuffer decoded = PanamaStbSkiaBridge.stbi_load_from_memory(
+                buf, w, h, c, expectedFormat == null ? 0 : expectedFormat.components());
+        if (decoded == null) {
+            throw new IOException("Could not load image: " + PanamaStbSkiaBridge.stbi_failure_reason());
         }
+        NativeImage.Format fmt = expectedFormat != null ? expectedFormat : switch (c.get(0)) {
+            case 1 -> NativeImage.Format.LUMINANCE;
+            case 2 -> NativeImage.Format.LUMINANCE_ALPHA;
+            case 3 -> NativeImage.Format.RGB;
+            default -> NativeImage.Format.RGBA;
+        };
+        return jingZero$construct(fmt, w.get(0), h.get(0), true, MemorySegment.ofBuffer(decoded).address());
     }
 
     /**

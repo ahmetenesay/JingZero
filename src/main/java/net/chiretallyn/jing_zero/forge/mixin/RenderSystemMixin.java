@@ -36,6 +36,8 @@ public abstract class RenderSystemMixin {
     @Shadow
     private static AtomicLong pollEventsWaitStart;
 
+    private static long jingZero$lastFlipFrameNanos = 0L;
+
     /**
      * @author JingZero
      * @reason Poll window/input events directly via Panama GLFW
@@ -139,6 +141,13 @@ public abstract class RenderSystemMixin {
         }
 
         pollEvents();
+        long nowFlipNanos = System.nanoTime();
+        long prevFlipNanos = jingZero$lastFlipFrameNanos;
+        jingZero$lastFlipFrameNanos = nowFlipNanos;
+        if (prevFlipNanos > 0L) {
+            net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
+                    .getInstance().recordClientFrameNanos(nowFlipNanos - prevFlipNanos);
+        }
     }
 
     @Inject(method = {"setShaderTexture(ILnet/minecraft/resources/ResourceLocation;)V", "m_157456_"}, at = @At("RETURN"), require = 0)

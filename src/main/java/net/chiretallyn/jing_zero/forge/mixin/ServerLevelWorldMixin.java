@@ -56,6 +56,33 @@ public abstract class ServerLevelWorldMixin {
         }
     }
 
+    @Inject(method = {"addDuringTeleport", "m_143334_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onAddDuringTeleport(Entity entity, CallbackInfo ci) {
+        if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addDuringTeleport(entity));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"addWithUUID", "m_8847_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onAddWithUUID(Entity entity, CallbackInfoReturnable<Boolean> cir) {
+        if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addWithUUID(entity));
+            cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = {"tryAddFreshEntityWithPassengers", "m_8860_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onTryAddFreshEntityWithPassengers(Entity entity, CallbackInfoReturnable<Boolean> cir) {
+        if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.tryAddFreshEntityWithPassengers(entity));
+            cir.setReturnValue(true);
+        }
+    }
+
     @Inject(method = {"tick", "m_8793_"}, at = @At("TAIL"), require = 0)
     private void onServerLevelTickTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         TbbServerTickCoordinator.getInstance().commitDeferredMutationsOnServerThread();

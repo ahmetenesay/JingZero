@@ -61,6 +61,8 @@ public class JZVideoSettingsScreen extends Screen {
 
     private int activeCategory = 0;
     private int scrollOffset = 0;
+    private float visualScrollOffset = 0.0f;
+    private long lastLayoutAnimNanos = 0L;
     private int maxScroll = 0;
     private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
 
@@ -71,7 +73,18 @@ public class JZVideoSettingsScreen extends Screen {
     private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
     private String actionToast = null;
 
-    private record TreeGroupRecord(CyberCollapsibleGroupWidget header, List<AbstractWidget> children) {}
+    private void toggleGroup(String groupId, boolean defaultOpen) {
+        boolean next = !isGroupExpanded(groupId, defaultOpen);
+        groupExpandedState.put(groupId, next);
+        for (CyberDropdownWidget drop : openDropdowns) {
+            drop.setOpen(false);
+        }
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            if (groupId.equals(grp.header().getGroupId())) {
+                grp.header().setExpanded(next);
+            }
+        }
+    }
 
     public JZVideoSettingsScreen(Screen parent, Options options) {
         super(Component.literal(JZLocale.tr("jz.video.title")));
@@ -123,21 +136,6 @@ public class JZVideoSettingsScreen extends Screen {
         return groupExpandedState.computeIfAbsent(groupId, k -> defaultOpen);
     }
 
-    private void toggleGroup(String groupId, boolean defaultOpen) {
-        boolean next = !isGroupExpanded(groupId, defaultOpen);
-        groupExpandedState.put(groupId, next);
-        int savedScroll = this.scrollOffset;
-        rebuildUI();
-        this.scrollOffset = Math.max(0, Math.min(this.maxScroll, savedScroll));
-        updateScrolledWidgetPositions();
-    }
-
-    @Override
-    protected void init() {
-        super.init();
-        rebuildUI();
-    }
-
     private void rebuildUI() {
         clearWidgets();
         rightWidgets.clear();
@@ -146,6 +144,8 @@ public class JZVideoSettingsScreen extends Screen {
         activeTreeGroups.clear();
         hoverTracker.clear();
         scrollOffset = 0;
+        visualScrollOffset = 0.0f;
+        lastLayoutAnimNanos = 0L;
 
         int leftWidth = computeLeftPanelWidth();
         int btnPad = 8;
@@ -212,6 +212,45 @@ public class JZVideoSettingsScreen extends Screen {
         int visibleRowsH = Math.max(24, (this.height - 16) - 48);
         this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
         updateScrolledWidgetPositions();
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        rebuildUI();
+    }
+
+    private void addTreeGroup(
+            String groupId,
+            String title,
+            boolean defaultOpen,
+            String description,
+            int contentLeft,
+            int contentWidth,
+            int rowH,
+            int[] cursorY,
+            List<WidgetAtYFactory> childFactories) {
+        boolean expanded = isGroupExpanded(groupId, defaultOpen);
+        CyberCollapsibleGroupWidget header = new CyberCollapsibleGroupWidget(
+                contentLeft, cursorY[0], contentWidth, 21,
+                groupId, title, childFactories.size(), expanded,
+                () -> toggleGroup(groupId, defaultOpen),
+                description, null
+        );
+        registerRightWidget(header);
+        cursorY[0] += 25;
+
+        List<AbstractWidget> children = new ArrayList<>(childFactories.size());
+        for (WidgetAtYFactory factory : childFactories) {
+            AbstractWidget child = factory.create(cursorY[0]);
+            registerRightWidget(child);
+            children.add(child);
+            if (expanded) {
+                cursorY[0] += rowH;
+            }
+        }
+        cursorY[0] += expanded ? 4 : 2;
+        activeTreeGroups.add(new TreeGroupRecord(header, children, rowH));
     }
 
     // -------------------------------------------------------------------------
@@ -1049,39 +1088,56 @@ public class JZVideoSettingsScreen extends Screen {
         return y -> new CyberSliderWidget(x, y, w, 20, tr(key), normVal, formatter, onChange, tr(key + ".desc"), null);
     }
 
-    private void addTreeGroup(
-            String groupId,
-            String title,
-            boolean defaultOpen,
-            String description,
-            int contentLeft,
-            int contentWidth,
-            int rowH,
-            int[] cursorY,
-            List<WidgetAtYFactory> childFactories) {
-        boolean expanded = isGroupExpanded(groupId, defaultOpen);
-        CyberCollapsibleGroupWidget header = new CyberCollapsibleGroupWidget(
-                contentLeft, cursorY[0], contentWidth, 21,
-                groupId, title, childFactories.size(), expanded,
-                () -> toggleGroup(groupId, defaultOpen),
-                description, null
-        );
-        registerRightWidget(header);
-        cursorY[0] += 25;
+    private void updateAnimatedLayout(float dtSec) {
+        int yCursor = 48;
+        int viewTop = 44;
+        int viewBot = this.height - 10;
 
-        List<AbstractWidget> children = new ArrayList<>();
-        if (expanded) {
-            for (WidgetAtYFactory factory : childFactories) {
-                AbstractWidget child = factory.create(cursorY[0]);
-                registerRightWidget(child);
-                children.add(child);
-                cursorY[0] += rowH;
-            }
-            cursorY[0] += 4;
-        } else {
-            cursorY[0] += 2;
+        // First compute total animated content height and clamp target/visual scroll
+        int totalAnimatedH = 0;
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            grp.header().advanceExpandAnimation(dtSec);
+            float eT = grp.header().getExpandAnimationProgress();
+            int childrenSpan = Math.round(grp.children().size() * grp.rowH() * eT);
+            totalAnimatedH += 25 + childrenSpan + (eT > 0.5f ? 4 : 2);
         }
-        activeTreeGroups.add(new TreeGroupRecord(header, children));
+        int visibleRowsH = Math.max(24, (this.height - 16) - 48);
+        this.maxScroll = Math.max(0, totalAnimatedH - visibleRowsH);
+        this.scrollOffset = Math.max(0, Math.min(this.maxScroll, this.scrollOffset));
+        this.visualScrollOffset = JZUiAnimator.approach(this.visualScrollOffset, (float) this.scrollOffset, dtSec, 18.0f);
+        int scrollPx = Math.round(this.visualScrollOffset);
+
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            CyberCollapsibleGroupWidget hdr = grp.header();
+            float eT = hdr.getExpandAnimationProgress();
+            int hdrY = yCursor - scrollPx;
+            hdr.setY(hdrY);
+            boolean hdrInside = (hdrY >= viewTop - 2) && (hdrY + hdr.getHeight() <= viewBot + 2);
+            hdr.visible = hdrInside;
+            hdr.active = hdrInside;
+            yCursor += 25;
+
+            int childCount = grp.children().size();
+            int fullSpan = childCount * grp.rowH();
+            int revealSpan = Math.round(fullSpan * eT);
+            int groupRevealBottom = yCursor + revealSpan;
+
+            for (int c = 0; c < childCount; c++) {
+                AbstractWidget child = grp.children().get(c);
+                int naturalChildY = yCursor + c * grp.rowH();
+                // Smooth slide out from behind header during expand/collapse
+                int slideOffset = Math.round((1.0f - eT) * Math.min(18.0f, (c + 1) * 5.0f));
+                int animBaseY = naturalChildY - slideOffset;
+                int childY = animBaseY - scrollPx;
+                child.setY(childY);
+
+                boolean revealed = eT >= 0.08f && (animBaseY + child.getHeight() - 4 <= groupRevealBottom);
+                boolean inside = revealed && (childY >= viewTop - 2) && (childY + child.getHeight() <= viewBot + 2);
+                child.visible = inside;
+                child.active = inside && eT >= 0.45f;
+            }
+            yCursor += revealSpan + (eT > 0.5f ? 4 : 2);
+        }
     }
 
     private int computeLeftPanelWidth() {
@@ -1089,27 +1145,20 @@ public class JZVideoSettingsScreen extends Screen {
     }
 
     private void updateScrolledWidgetPositions() {
-        int viewTop = 44;
-        int viewBot = this.height - 10;
-        for (int i = 0; i < rightWidgets.size(); i++) {
-            AbstractWidget w = rightWidgets.get(i);
-            int targetY = rightWidgetBaseY.get(i) - scrollOffset;
-            w.setY(targetY);
-            boolean inside = (targetY >= viewTop - 2) && (targetY + w.getHeight() <= viewBot + 2);
-            w.visible = inside;
-            w.active = inside;
-        }
+        updateAnimatedLayout(0.0f);
     }
 
     private void renderTreeConnectorsSkia(Skia2DRenderer skia) {
         int viewTop = 44;
         int viewBot = this.height - 10;
-        int trunkColor = JZVideoPalette.PALETTE_003D7D;
-        int branchAccent = JZVideoPalette.PALETTE_17458F;
-        int nodeDotColor = JZVideoPalette.PALETTE_8D8477;
 
         for (TreeGroupRecord group : activeTreeGroups) {
-            if (!group.header().isExpanded() || group.children().isEmpty()) continue;
+            float eT = group.header().getExpandAnimationProgress();
+            if (eT <= 0.05f || group.children().isEmpty()) continue;
+
+            int trunkColor = JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_003D7D, eT);
+            int branchAccent = JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_17458F, eT);
+            int nodeDotColor = JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_8D8477, eT);
 
             float trunkX = group.header().getTreeAnchorX();
             float trunkStartY = Math.max(viewTop + 1.0f, group.header().getTreeAnchorBottomY());
@@ -1137,17 +1186,13 @@ public class JZVideoSettingsScreen extends Screen {
         }
     }
 
-    private void registerRightWidget(AbstractWidget widget) {
-        addRenderableWidget(widget);
-        rightWidgets.add(widget);
-        rightWidgetBaseY.add(widget.getY());
-        if (widget instanceof CyberDropdownWidget cdw) {
-            openDropdowns.add(cdw);
-        }
-    }
-
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        long nowNanos = System.nanoTime();
+        float dtSec = JZUiAnimator.computeDtSec(lastLayoutAnimNanos, nowNanos);
+        lastLayoutAnimNanos = nowNanos;
+        updateAnimatedLayout(dtSec);
+
         int leftWidth = computeLeftPanelWidth();
         String[] categories = localizedCategories();
         String[] actions = localizedActions();
@@ -1169,7 +1214,7 @@ public class JZVideoSettingsScreen extends Screen {
             );
             renderTreeConnectorsSkia(skia);
             super.render(guiGraphics, mouseX, mouseY, partialTick);
-            JZMenuChrome.renderScrollbarSkia(skia, this.width, this.height, scrollOffset, maxScroll);
+            JZMenuChrome.renderScrollbarSkia(skia, this.width, this.height, Math.round(visualScrollOffset), maxScroll);
             for (CyberDropdownWidget drop : openDropdowns) {
                 drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
             }
@@ -1191,23 +1236,39 @@ public class JZVideoSettingsScreen extends Screen {
                 null, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
     }
 
+    private void registerRightWidget(AbstractWidget widget) {
+        addRenderableWidget(widget);
+        rightWidgets.add(widget);
+        rightWidgetBaseY.add(widget.getY());
+        if (widget instanceof CyberDropdownWidget cdw) {
+            openDropdowns.add(cdw);
+        }
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        for (CyberDropdownWidget drop : openDropdowns) {
+            if (drop.isOpen() && drop.mouseScrolled(mouseX, mouseY, delta)) {
+                return true;
+            }
+        }
+        if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
+            for (CyberDropdownWidget drop : openDropdowns) {
+                drop.setOpen(false);
+            }
+            int next = (int) Math.round(scrollOffset - delta * 24.0);
+            scrollOffset = Math.max(0, Math.min(maxScroll, next));
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
     @FunctionalInterface
     private interface WidgetAtYFactory {
         AbstractWidget create(int y);
     }
 
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-        if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
-            for (CyberDropdownWidget drop : openDropdowns) {
-                drop.setOpen(false);
-            }
-            int next = (int) Math.round(scrollOffset - delta * 18.0);
-            scrollOffset = Math.max(0, Math.min(maxScroll, next));
-            updateScrolledWidgetPositions();
-            return true;
-        }
-        return super.mouseScrolled(mouseX, mouseY, delta);
+    private record TreeGroupRecord(CyberCollapsibleGroupWidget header, List<AbstractWidget> children, int rowH) {
     }
 
     @Override

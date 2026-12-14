@@ -19,7 +19,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.level.LightLayer;
-import org.joml.Matrix4f;
+import net.chiretallyn.jing_zero.math.MklMath;
 
 /**
  * <h1>LeashRenderer3D</h1>
@@ -293,7 +293,7 @@ public final class LeashRenderer3D {
         double baseZ = Mth.lerp(partialTick, mob.zo, mob.getZ());
 
         poseStack.pushPose();
-        Matrix4f poseMat = poseStack.last().pose();
+        float[] pm = MklMath.extractMatrix4x4ColMajor(poseStack.last().pose());
 
         int prevTex = RenderSystem.getShaderTexture(0);
         RenderSystem.setShader(GameRenderer::getPositionColorTexLightmapShader);
@@ -362,15 +362,23 @@ public final class LeashRenderer3D {
                 float v0 = (float) f / CYLINDER_SIDES;
                 float v1 = (float) (f + 1) / CYLINDER_SIDES;
 
-                bb.vertex(poseMat, x0 + ox0, y0 + oy0, z0 + oz0).color(255, 255, 255, 255).uv(0.0f, v0).uv2(uv2).endVertex();
-                bb.vertex(poseMat, x1 + ox0, y1 + oy0, z1 + oz0).color(255, 255, 255, 255).uv(1.0f, v0).uv2(uv2).endVertex();
-                bb.vertex(poseMat, x1 + ox1, y1 + oy1, z1 + oz1).color(255, 255, 255, 255).uv(1.0f, v1).uv2(uv2).endVertex();
-                bb.vertex(poseMat, x0 + ox1, y0 + oy1, z0 + oz1).color(255, 255, 255, 255).uv(0.0f, v1).uv2(uv2).endVertex();
+                emitTransformedRopeVertex(bb, pm, x0 + ox0, y0 + oy0, z0 + oz0, 0.0f, v0, uv2);
+                emitTransformedRopeVertex(bb, pm, x1 + ox0, y1 + oy0, z1 + oz0, 1.0f, v0, uv2);
+                emitTransformedRopeVertex(bb, pm, x1 + ox1, y1 + oy1, z1 + oz1, 1.0f, v1, uv2);
+                emitTransformedRopeVertex(bb, pm, x0 + ox1, y0 + oy1, z0 + oz1, 0.0f, v1, uv2);
             }
         }
 
         BufferUploader.drawWithShader(bb.end());
         RenderSystem.setShaderTexture(0, prevTex);
         poseStack.popPose();
+    }
+
+    private static void emitTransformedRopeVertex(BufferBuilder bb, float[] pm, float x, float y, float z,
+                                                  float u, float v, int uv2) {
+        double wx = pm[0] * x + pm[4] * y + pm[8] * z + pm[12];
+        double wy = pm[1] * x + pm[5] * y + pm[9] * z + pm[13];
+        double wz = pm[2] * x + pm[6] * y + pm[10] * z + pm[14];
+        bb.vertex(wx, wy, wz).color(255, 255, 255, 255).uv(u, v).uv2(uv2).endVertex();
     }
 }

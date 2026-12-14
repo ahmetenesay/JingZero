@@ -247,8 +247,11 @@ public final class JZUILocalizationAndTooltipVerificationTest {
         assertTrue(pos[1] >= 8f && pos[1] + 160f <= 532f, "Flipped tooltip Y stays inside viewport");
 
         HoverTracker tracker = new HoverTracker();
-        tracker.update("optA", "descA");
-        assertTrue(!tracker.isReadyToShow(), "Tooltip must NOT appear before 0.5 seconds");
+        tracker.update("optA", "descA", 200, 200);
+        assertTrue(!tracker.isReadyToShow(), "Tooltip must NOT appear before 0.3 seconds");
+        assertEquals(300_000_000L, JZRichTooltipRenderer.HOVER_DELAY_NANOS, "Hover delay must be 0.3s");
+        assertEquals(300_000_000L, JZRichTooltipRenderer.FADE_DURATION_NANOS, "Fade duration must be 0.3s");
+        assertTrue(JZRichTooltipRenderer.CURSOR_OFFSET_PX <= 5.0f, "Tooltip must sit snug beside cursor");
         tracker.clear();
         assertEquals(null, tracker.getActiveContent(), "Cleared tracker must have null content");
     }
