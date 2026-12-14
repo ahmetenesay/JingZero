@@ -77,8 +77,8 @@ public abstract class AabbSimdMixin {
             DoubleVector vMaxA = DoubleVector.fromArray(VEC3_SP, buf, 4);
             DoubleVector vMinB = DoubleVector.fromArray(VEC3_SP, buf, 8);
             DoubleVector vMaxB = DoubleVector.fromArray(VEC3_SP, buf, 12);
-            // (minA < maxB) && (maxA > minB) across lanes 0..2; lane 3 is (0<1)&&(1>0) == true
-            return vMinA.lt(vMaxB).and(vMaxA.gt(vMinB)).allTrue();
+            // (minA < maxB) && (minB < maxA) across lanes 0..2; lane 3 is (0<1)&&(0<1) == true
+            return vMinA.lt(vMaxB).and(vMinB.lt(vMaxA)).allTrue();
         }
         return this.minX < oMaxX && this.maxX > oMinX
                 && this.minY < oMaxY && this.maxY > oMinY

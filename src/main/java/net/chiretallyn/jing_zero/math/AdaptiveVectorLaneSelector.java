@@ -60,7 +60,7 @@ public final class AdaptiveVectorLaneSelector {
 
     static {
         CpuIsaCapabilities.SimdTier tier = CpuArchitecture.getSimdTier();
-        int hwBits = tier.vectorBits();
+        int hwBits = tier.floatLanes() * 32;
         if (hwBits < 128) hwBits = 128;
         HARDWARE_MAX_BITS = hwBits;
 
