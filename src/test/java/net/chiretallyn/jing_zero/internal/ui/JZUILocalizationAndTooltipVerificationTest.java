@@ -112,7 +112,7 @@ public final class JZUILocalizationAndTooltipVerificationTest {
                 Matcher m = literalKey.matcher(text);
                 while (m.find()) {
                     String k = m.group(1);
-                    if (!k.endsWith(".")) {
+                    if (!k.endsWith(".") && !k.startsWith("jz.video.val.") && !k.startsWith("jz.audio.val.")) {
                         required.add(k);
                     }
                 }

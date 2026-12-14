@@ -294,8 +294,9 @@ public final class JZRichTooltipRenderer {
         List<ColumnSpec> specs = new ArrayList<>(colCount);
         for (int c = 0; c < colCount; c++) {
             String tok = (c < tokens.size()) ? tokens.get(c).trim() : "---";
-            boolean leftColon = tok.startsWith(":");
-            boolean rightColon = tok.endsWith(":");
+            String alignTok = tok.replaceAll("=[0-9]{2,3}", "").replaceAll("#[0-9]{1,3}", "").trim();
+            boolean leftColon = alignTok.startsWith(":");
+            boolean rightColon = alignTok.endsWith(":");
             ColAlign align = (leftColon && rightColon) ? ColAlign.CENTER
                     : (rightColon ? ColAlign.RIGHT : ColAlign.LEFT);
 
