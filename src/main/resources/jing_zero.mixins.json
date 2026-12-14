@@ -51,7 +51,11 @@
       "EntityTickListMixin",
       "LegacyRandomSourceMixin",
         "ResourceLocationMixin",
-        "RegionFileStorageMixin"
+      "RegionFileStorageMixin",
+      "NbtIoNanForbidMixin",
+      "FloatTagNanForbidMixin",
+      "DoubleTagNanForbidMixin",
+      "EntityNanForbidMixin"
     ],
     "client": [
         "TextureAtlasMixin",
@@ -122,7 +126,8 @@
       "InputConstantsTypeMixin",
       "ControlsScreenMixin",
       "KeyBindsScreenMixin",
-      "ClipboardManagerMixin"
+      "ClipboardManagerMixin",
+      "TimerTickSkewMixin"
     ],
     "injectors": {
         "defaultRequire": 1

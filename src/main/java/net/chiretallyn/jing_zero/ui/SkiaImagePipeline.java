@@ -168,7 +168,7 @@ public final class SkiaImagePipeline implements AutoCloseable {
             canvas.drawImageRectRaw(
                     decoded.imageAddr(),
                     0.0f, 0.0f, (float) targetW, (float) targetH,
-                    SkSamplingOptions.linear(), null);
+                    SkSamplingOptions.bilinear(), null);
             return surface;
         } catch (Throwable t) {
             surface.close();

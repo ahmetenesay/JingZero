@@ -837,3 +837,11 @@ tasks.register('runFfmBatchAndColdspotTestSuite', JavaExec) {
     mainClass = 'net.chiretallyn.jing_zero.internal.ffm.FfmBatchAndColdspotVerificationTest'
     jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
+
+tasks.register('runZstdRepairAndNanTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.repair.ZstdRepairAiAndNanForbidVerificationTest'
+    jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}

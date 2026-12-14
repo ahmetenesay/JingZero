@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.physics;
 import jdk.incubator.vector.FloatVector;
 import jdk.incubator.vector.IntVector;
 import jdk.incubator.vector.VectorOperators;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import net.chiretallyn.bepu.physics.*;
 import net.chiretallyn.bepu.physics.BodyDescription.BodyActivityDescription;
 import net.chiretallyn.bepu.physics.collidables.*;
@@ -217,7 +218,14 @@ public final class BepuLeashChain implements AutoCloseable {
         if (disposed) return;
         this.lastTickTimestamp = nowTick;
 
-        float clampedDt = Math.max(1e-4f, Math.min(dtSec, 0.1f));
+        float clampedDt = NaNForbidEngine.clampTickDeltaSec(dtSec, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        clampedDt = Math.min(clampedDt, 0.1f);
+        ax = NaNForbidEngine.sanitizeCoord(ax, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        ay = NaNForbidEngine.sanitizeVerticalCoord(ay, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        az = NaNForbidEngine.sanitizeCoord(az, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        bx = NaNForbidEngine.sanitizeCoord(bx, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        by = NaNForbidEngine.sanitizeVerticalCoord(by, NaNForbidEngine.Domain.PHYSICS_BEPU);
+        bz = NaNForbidEngine.sanitizeCoord(bz, NaNForbidEngine.Domain.PHYSICS_BEPU);
 
         // 1. Shift local simulation origin if holder traveled far away (preserves full FP32 precision)
         double odx = bx - originX;

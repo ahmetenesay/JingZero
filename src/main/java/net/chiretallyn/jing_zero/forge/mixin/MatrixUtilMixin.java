@@ -2,6 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.math.MatrixUtil;
 import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import org.apache.commons.lang3.tuple.Triple;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -28,9 +29,12 @@ public abstract class MatrixUtilMixin {
             cancellable = true
     )
     private static void onMulComponentWise(@Coerce Object matrix, float factor, CallbackInfoReturnable<Object> cir) {
+        float safeFactor = NaNForbidEngine.sanitizeFloat(factor, 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
         float[] mat = MklMath.extractMatrix4x4(matrix);
+        NaNForbidEngine.sanitizeMatrix16(mat, true);
         float[] out = new float[16];
-        MklMath.mulComponentWise(mat, factor, out);
+        MklMath.mulComponentWise(mat, safeFactor, out);
+        NaNForbidEngine.sanitizeMatrix16(out, true);
         MklMath.writeMatrix4x4(matrix, out);
         cir.setReturnValue(matrix);
     }
@@ -42,8 +46,10 @@ public abstract class MatrixUtilMixin {
     )
     private static void onEigenvalueJacobi(@Coerce Object matrix, int maxIterations, CallbackInfoReturnable<Object> cir) {
         float[] mat = MklMath.extractMatrix3x3(matrix);
+        NaNForbidEngine.sanitizeMatrix9(mat, true);
         float[] quat = new float[4];
         MklMath.eigenvalueJacobi3x3(mat, quat, maxIterations);
+        NaNForbidEngine.sanitizeQuaternion4(quat);
 
         try {
             if (QUAT_CTOR == null) {
@@ -61,6 +67,7 @@ public abstract class MatrixUtilMixin {
     )
     private static void onSvdDecompose(@Coerce Object matrix, CallbackInfoReturnable<Triple<?, ?, ?>> cir) {
         float[] mat = MklMath.extractMatrix3x3(matrix);
+        NaNForbidEngine.sanitizeMatrix9(mat, true);
         float[] u = new float[9];
         float[] s = new float[3];
         float[] vt = new float[9];
@@ -71,6 +78,11 @@ public abstract class MatrixUtilMixin {
         float[] quatV = new float[4];
         MklMath.eigenvalueJacobi3x3(u, quatU, 10);
         MklMath.eigenvalueJacobi3x3(vt, quatV, 10);
+        NaNForbidEngine.sanitizeQuaternion4(quatU);
+        NaNForbidEngine.sanitizeQuaternion4(quatV);
+        s[0] = NaNForbidEngine.sanitizeFloat(s[0], 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+        s[1] = NaNForbidEngine.sanitizeFloat(s[1], 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+        s[2] = NaNForbidEngine.sanitizeFloat(s[2], 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
 
         try {
             if (QUAT_CTOR == null) {

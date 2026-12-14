@@ -4,6 +4,11 @@ import net.chiretallyn.jing_zero.core.annotations.CoreSubsystem;
 import net.chiretallyn.jing_zero.core.annotations.WorkerThreadSafe;
 import net.chiretallyn.jing_zero.core.exceptions.ChunkCorruptionException;
 import net.chiretallyn.jing_zero.core.exceptions.ChunkStorageException;
+import net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge;
+import net.chiretallyn.jing_zero.repair.ChunkSpatialAiReconstructor;
+import net.chiretallyn.jing_zero.repair.DataRepairAiCoordinator;
+import net.chiretallyn.jing_zero.repair.ZstdBitstreamCarver;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
 import net.chiretallyn.ktx.annotations.ZstdLevel;
 import net.chiretallyn.zstd.Zstd;
@@ -13,6 +18,8 @@ import net.chiretallyn.zstd.annotations.ZstdSolidArchive;
 import net.chiretallyn.zstd.exceptions.ZstdCompressionException;
 import net.chiretallyn.zstd.exceptions.ZstdDecompressionException;
 import net.chiretallyn.zstd.exceptions.ZstdException;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtIo;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -273,6 +280,111 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         return raw;
     }
 
+    /**
+     * Compresses {@code raw} using JingZero Panama FFM {@link UniversalNativeFastBridge} (reusable thread-local
+     * {@code ZSTD_CCtx} with frame XXH32 checksum enabled &amp; Tier 6 critical fast-path for &le; 256 KB),
+     * falling back to direct jextract {@link Zstd} binding if needed.
+     */
+    public static byte[] zstdCompress(byte[] raw, @ZstdCompressionLevel int level) {
+        int lvl = clampZstdLevel(level);
+        if (!ZstdLoader.isAvailable()) {
+            throw new ZstdCompressionException("Zstd native library is not available for compression");
+        }
+        byte[] fastOut = UniversalNativeFastBridge.zstdCompressVerified(raw, lvl);
+        if (fastOut != null) {
+            return fastOut;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            long bound = Zstd.ZSTD_compressBound(raw.length);
+            MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
+            if (raw.length > 0) {
+                MemorySegment.copy(MemorySegment.ofArray(raw), 0L, srcSeg, 0L, raw.length);
+            }
+            MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
+            long written = Zstd.ZSTD_compress(dstSeg, bound, srcSeg, raw.length, lvl);
+            if (Zstd.ZSTD_isError(written) != 0) {
+                ZstdException.checkNativeResult(written, "ZSTD_compress(level=" + lvl + ")");
+                throw new ZstdCompressionException("Panama ZSTD_compress failed: code=" + written);
+            }
+            byte[] out = new byte[(int) written];
+            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, (int) written);
+            return out;
+        }
+    }
+
+    /**
+     * Decompresses {@code compressed} using JingZero Panama FFM {@link UniversalNativeFastBridge}
+     * (reusable {@code ZSTD_DCtx}, frame magic validation, content-size check, and native XXH32 verification).
+     */
+    public static byte[] zstdDecompress(byte[] compressed, int expectedRawLen) {
+        if (expectedRawLen == 0) {
+            return new byte[0];
+        }
+        if (compressed == null || compressed.length < 4 || !ZstdBitstreamCarver.hasZstdMagicAt(compressed, 0)) {
+            throw new ZstdDecompressionException("Invalid or missing Zstd frame magic header (expected 0xFD2FB528)");
+        }
+        if (!ZstdLoader.isAvailable()) {
+            throw new ZstdDecompressionException("Zstd native library is not available for decompression");
+        }
+        try {
+            byte[] fast = UniversalNativeFastBridge.zstdDecompressVerified(compressed, expectedRawLen);
+            if (fast != null) {
+                return fast;
+            }
+        } catch (IllegalStateException badFrame) {
+            throw new ZstdDecompressionException(badFrame.getMessage(), badFrame);
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
+            MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
+            MemorySegment dstSeg = arena.allocate(expectedRawLen);
+            long decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
+            if (Zstd.ZSTD_isError(decomp) != 0 || decomp != expectedRawLen) {
+                throw new ZstdDecompressionException(
+                        "Panama ZSTD_decompress failed: result=" + decomp + " expected=" + expectedRawLen);
+            }
+            byte[] out = new byte[expectedRawLen];
+            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, expectedRawLen);
+            return out;
+        }
+    }
+
+    private static void verifyFinalPackHeaderAndFrame(Path packFile, int expectedRawLen, int expectedCompLen)
+            throws IOException {
+        byte[] headerAndPrefix = Files.readAllBytes(packFile);
+        if (headerAndPrefix.length < 28) {
+            throw new ChunkStorageException("Final pack verification failed (file truncated)");
+        }
+        try (DataInputStream din = new DataInputStream(new ByteArrayInputStream(headerAndPrefix))) {
+            if (din.readInt() != PACK_MAGIC || din.readInt() != PACK_VERSION) {
+                throw new ChunkStorageException("Final pack verification failed (bad magic/version)");
+            }
+            din.readInt(); // lvl
+            int rawLen = din.readInt();
+            din.readInt(); // crc
+            int compLen = din.readInt();
+            if (rawLen != expectedRawLen || compLen != expectedCompLen || headerAndPrefix.length != 24 + compLen) {
+                throw new ChunkStorageException("Final pack verification failed (size mismatch)");
+            }
+        }
+        if (!ZstdBitstreamCarver.hasZstdMagicAt(headerAndPrefix, 24)) {
+            throw new ChunkStorageException("Final pack verification failed (missing Zstd frame magic at offset 24)");
+        }
+        if (UniversalNativeFastBridge.isZstdFastAvailable()) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                MemorySegment seg = arena.allocate(expectedCompLen);
+                MemorySegment.copy(headerAndPrefix, 24, seg, ValueLayout.JAVA_BYTE, 0L, expectedCompLen);
+                long frameBytes = UniversalNativeFastBridge.zstdFindFrameCompressedSize(seg.address(), expectedCompLen);
+                long contentBytes = UniversalNativeFastBridge.zstdGetFrameContentSize(seg.address(), expectedCompLen);
+                if (frameBytes != expectedCompLen || contentBytes != expectedRawLen) {
+                    throw new ChunkStorageException("Final pack frame audit mismatch: frameBytes="
+                            + frameBytes + " expected=" + expectedCompLen
+                            + ", contentBytes=" + contentBytes + " expected=" + expectedRawLen);
+                }
+            }
+        }
+    }
+
     public int countChunks() throws IOException {
         if (closed) return 0;
         rwLock.readLock().lock();
@@ -335,184 +447,56 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         }
     }
 
-    public void closeAndFinalPack(@ZstdCompressionLevel int finalZstdLevel) throws IOException {
-        rwLock.writeLock().lock();
+    /**
+     * Reads a chunk cleanly; if its Zstd frame or CRC32 is corrupted, invokes JingZero's 4-Stage
+     * {@link DataRepairAiCoordinator} using intact neighbor chunks and self-heals the repaired row in WAL.
+     */
+    @WorkerThreadSafe
+    public byte[] readRawChunkRecovered(int chunkX, int chunkZ) throws IOException {
         try {
-            if (closed) return;
-            closed = true;
+            return readRawChunk(chunkX, chunkZ);
+        } catch (ChunkCorruptionException corrupt) {
+            RawBlobMeta rawRow = readRawBlobMeta(chunkX, chunkZ);
+            byte[] damagedPayload = (rawRow != null) ? rawRow.compressed : new byte[0];
+            int rawLenHint = (rawRow != null) ? rawRow.rawLen : 0;
 
-            int lvl = clampZstdLevel(finalZstdLevel);
-            boolean packed = false;
-            int chunkCount = 0;
-
-            try {
-                // 1. Read all independent chunks & assemble a single solid uncompressed bundle for cross-chunk Zstd ratio
-                List<RawChunkRecord> records = new ArrayList<>();
-                try (Statement st = connection.createStatement();
-                     ResultSet rs = st.executeQuery("SELECT chunk_key, payload, raw_len, crc32 FROM chunks ORDER BY chunk_key ASC")) {
-                    while (rs.next()) {
-                        long key = rs.getLong(1);
-                        byte[] comp = rs.getBytes(2);
-                        int rawLen = rs.getInt(3);
-                        int crc = rs.getInt(4);
-                        try {
-                            byte[] raw = zstdDecompress(comp, rawLen);
-                            if (computeCrc32(raw) == crc) {
-                                records.add(new RawChunkRecord(key, raw, crc));
-                            } else {
-                                LOGGER.warn("[SqliteWalChunkStorage] Skipping corrupt chunk ({},{}) during final pack.",
-                                        unpackChunkX(key), unpackChunkZ(key));
-                            }
-                        } catch (Throwable corrupt) {
-                            LOGGER.warn("[SqliteWalChunkStorage] Isolated corrupt chunk ({},{}) skipped during final pack: {}",
-                                    unpackChunkX(key), unpackChunkZ(key), corrupt.getMessage());
-                        }
-                    }
+            DataRepairAiCoordinator.RecoveryOutcome outcome = DataRepairAiCoordinator.getInstance()
+                    .recoverCorruptedChunk(
+                            chunkX, chunkZ, damagedPayload, rawLenHint,
+                            folder, corrupt.getMessage(),
+                            this::sampleIntactNeighborTag);
+            if (outcome.recovered() && outcome.serializedNbt() != null) {
+                try {
+                    writeRawChunk(chunkX, chunkZ, outcome.serializedNbt());
+                } catch (IOException writeErr) {
+                    LOGGER.warn("[SqliteWalChunkStorage] Self-heal writeback failed for ({},{}): {}",
+                            chunkX, chunkZ, writeErr.getMessage());
                 }
-
-                chunkCount = records.size();
-                if (chunkCount > 0) {
-                    ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(4096, chunkCount * 4096));
-                    try (DataOutputStream dos = new DataOutputStream(baos)) {
-                        dos.writeInt(PACK_MAGIC);
-                        dos.writeInt(PACK_VERSION);
-                        dos.writeInt(chunkCount);
-                        for (RawChunkRecord rec : records) {
-                            dos.writeLong(rec.key);
-                            dos.writeInt(rec.rawBytes.length);
-                            dos.writeInt(rec.crc32);
-                            dos.write(rec.rawBytes);
-                        }
-                    }
-                    byte[] solidBundle = baos.toByteArray();
-                    byte[] solidCompressed = zstdCompress(solidBundle, lvl);
-
-                    Path tmpPack = folder.resolve(FINAL_PACK_FILE_NAME + ".tmp");
-                    try {
-                        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(tmpPack))) {
-                            out.writeInt(PACK_MAGIC);
-                            out.writeInt(PACK_VERSION);
-                            out.writeInt(lvl);
-                            out.writeInt(solidBundle.length);
-                            out.writeInt(computeCrc32(solidBundle));
-                            out.writeInt(solidCompressed.length);
-                            out.write(solidCompressed);
-                        }
-                        try {
-                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                        } catch (java.nio.file.AtomicMoveNotSupportedException | java.nio.file.AccessDeniedException moveEx) {
-                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING);
-                        }
-                        packed = true;
-                        LOGGER.info("[SqliteWalChunkStorage] Final-packed {} chunks into {} (raw={} KB -> zstd-L{}={} KB).",
-                                chunkCount, packPath.getFileName(),
-                                solidBundle.length / 1024, lvl, solidCompressed.length / 1024);
-                    } finally {
-                        deleteQuietly(tmpPack);
-                    }
-                } else {
-                    // Empty world: ensure no stale chunks.jzpack resurrects deleted chunks on next open
-                    deleteQuietly(packPath);
-                }
-            } catch (Throwable t) {
-                LOGGER.error("[SqliteWalChunkStorage] Final bulk-pack error (keeping live SQLite intact): {}", t.getMessage(), t);
-            } finally {
-                closeJdbcQuietly();
+                return outcome.serializedNbt();
             }
-
-            if (packed) {
-                // Working WAL database safely archived into chunks.jzpack; remove live working files
-                deleteQuietly(sqlitePath);
-                deleteQuietly(folder.resolve(SQLITE_FILE_NAME + "-wal"));
-                deleteQuietly(folder.resolve(SQLITE_FILE_NAME + "-shm"));
-            }
-        } finally {
-            rwLock.writeLock().unlock();
+            throw corrupt;
         }
     }
 
     /**
-     * Unpacks the solid final-packed {@code chunks.jzpack} archive back into independent per-chunk rows
-     * inside the live SQLite WAL database on world open.
+     * Loads a neighboring intact chunk as parsed NBT without triggering recursive repair.
      */
-    private void unpackFinalArchiveIntoWal() throws IOException {
-        rwLock.writeLock().lock();
+    @WorkerThreadSafe
+    public CompoundTag sampleIntactNeighborTag(int neighborX, int neighborZ) {
         try {
-            byte[] fileBytes = Files.readAllBytes(packPath);
-            if (fileBytes.length < 24) {
-                throw new ChunkCorruptionException("Final pack too small: " + packPath);
+            byte[] raw = readRawChunk(neighborX, neighborZ);
+            if (raw == null || raw.length == 0) {
+                return null;
             }
-
-            byte[] solidBundle;
-            int packLevel;
-            try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(fileBytes))) {
-                int magic = in.readInt();
-                int ver = in.readInt();
-                if (magic != PACK_MAGIC || ver != PACK_VERSION) {
-                    throw new ChunkCorruptionException("Invalid JZPK header in " + packPath);
+            try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
+                CompoundTag tag = NbtIo.read(dis);
+                if (tag != null) {
+                    NaNForbidEngine.sanitizeCompoundTag(tag);
                 }
-                packLevel = clampZstdLevel(in.readInt());
-                int rawBundleLen = in.readInt();
-                int expectedBundleCrc = in.readInt();
-                int compLen = in.readInt();
-                if (compLen <= 0 || compLen > fileBytes.length - 24 || rawBundleLen < 12) {
-                    throw new ChunkCorruptionException("Corrupted JZPK length fields in " + packPath);
-                }
-                byte[] compBytes = in.readNBytes(compLen);
-                solidBundle = zstdDecompress(compBytes, rawBundleLen);
-                if (computeCrc32(solidBundle) != expectedBundleCrc) {
-                    throw new ChunkCorruptionException("CRC32 mismatch unpacking " + packPath);
-                }
+                return tag;
             }
-
-            int liveLevel = getConfiguredZstdLevel();
-            long now = System.currentTimeMillis();
-            boolean prevAutoCommit = connection.getAutoCommit();
-            connection.setAutoCommit(false);
-            int restored = 0;
-            try (DataInputStream bin = new DataInputStream(new ByteArrayInputStream(solidBundle))) {
-                int innerMagic = bin.readInt();
-                int innerVer = bin.readInt();
-                if (innerMagic != PACK_MAGIC || innerVer != PACK_VERSION) {
-                    throw new ChunkCorruptionException("Invalid inner JZPK bundle header");
-                }
-                int count = bin.readInt();
-                for (int i = 0; i < count; i++) {
-                    long key = bin.readLong();
-                    int rawLen = bin.readInt();
-                    int expectedCrc = bin.readInt();
-                    byte[] rawChunk = bin.readNBytes(rawLen);
-                    if (rawChunk.length != rawLen || computeCrc32(rawChunk) != expectedCrc) {
-                        LOGGER.warn("[SqliteWalChunkStorage] Isolated corrupt chunk ({},{}) skipped during unpack.",
-                                unpackChunkX(key), unpackChunkZ(key));
-                        continue;
-                    }
-                    byte[] compChunk = zstdCompress(rawChunk, liveLevel);
-                    stmtUpsert.setLong(1, key);
-                    stmtUpsert.setBytes(2, compChunk);
-                    stmtUpsert.setInt(3, rawLen);
-                    stmtUpsert.setInt(4, expectedCrc);
-                    stmtUpsert.setInt(5, liveLevel);
-                    stmtUpsert.setLong(6, now);
-                    stmtUpsert.addBatch();
-                    restored++;
-                }
-                stmtUpsert.executeBatch();
-                connection.commit();
-            } catch (Throwable t) {
-                try { connection.rollback(); } catch (SQLException ignored) {}
-                throw new IOException("Failed unpacking final chunk archive into SQLite WAL", t);
-            } finally {
-                connection.setAutoCommit(prevAutoCommit);
-            }
-
-            deleteQuietly(packPath);
-            LOGGER.info("[SqliteWalChunkStorage] Unpacked {} independent chunks from {} (packed-L{} -> live WAL L{}).",
-                    restored, packPath.getFileName(), packLevel, liveLevel);
-        } catch (SQLException e) {
-            throw new IOException("SQLite error unpacking final archive", e);
-        } finally {
-            rwLock.writeLock().unlock();
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -572,56 +556,283 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         return (int) crc.getValue();
     }
 
-    /**
-     * Compresses {@code raw} using JingZero Panama FFM {@link Zstd} (libzstd 1.5.7).
-     */
-    public static byte[] zstdCompress(byte[] raw, @ZstdCompressionLevel int level) {
-        int lvl = clampZstdLevel(level);
-        if (!ZstdLoader.isAvailable()) {
-            throw new ZstdCompressionException("Zstd native library is not available for compression");
+    private RawBlobMeta readRawBlobMeta(int chunkX, int chunkZ) throws IOException {
+        if (closed) return null;
+        long key = packChunkKey(chunkX, chunkZ);
+        rwLock.readLock().lock();
+        try {
+            synchronized (stmtRead) {
+                stmtRead.setLong(1, key);
+                try (ResultSet rs = stmtRead.executeQuery()) {
+                    if (!rs.next()) return null;
+                    return new RawBlobMeta(rs.getBytes(1), rs.getInt(2), rs.getInt(3));
+                }
+            }
+        } catch (SQLException e) {
+            return null;
+        } finally {
+            rwLock.readLock().unlock();
         }
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            long bound = Zstd.ZSTD_compressBound(raw.length);
-            MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
-            if (raw.length > 0) {
-                MemorySegment.copy(MemorySegment.ofArray(raw), 0L, srcSeg, 0L, raw.length);
+    }
+
+    public void closeAndFinalPack(@ZstdCompressionLevel int finalZstdLevel) throws IOException {
+        rwLock.writeLock().lock();
+        try {
+            if (closed) return;
+            closed = true;
+
+            int lvl = clampZstdLevel(finalZstdLevel);
+            boolean packed = false;
+            int chunkCount = 0;
+
+            try {
+                // 1. Read all independent chunks & assemble a single solid uncompressed bundle for cross-chunk Zstd ratio
+                List<RawChunkRecord> records = new ArrayList<>();
+                try (Statement st = connection.createStatement();
+                     ResultSet rs = st.executeQuery("SELECT chunk_key, payload, raw_len, crc32 FROM chunks ORDER BY chunk_key ASC")) {
+                    while (rs.next()) {
+                        long key = rs.getLong(1);
+                        byte[] comp = rs.getBytes(2);
+                        int rawLen = rs.getInt(3);
+                        int crc = rs.getInt(4);
+                        try {
+                            byte[] raw = zstdDecompress(comp, rawLen);
+                            if (computeCrc32(raw) == crc) {
+                                records.add(new RawChunkRecord(key, raw, crc));
+                            } else {
+                                int cx = unpackChunkX(key);
+                                int cz = unpackChunkZ(key);
+                                DataRepairAiCoordinator.RecoveryOutcome rec = DataRepairAiCoordinator.getInstance()
+                                        .recoverCorruptedChunk(cx, cz, comp, rawLen, folder, "CRC mismatch during final pack", null);
+                                if (rec.recovered() && rec.serializedNbt() != null) {
+                                    records.add(new RawChunkRecord(key, rec.serializedNbt(), computeCrc32(rec.serializedNbt())));
+                                } else {
+                                    LOGGER.warn("[SqliteWalChunkStorage] Quarantine+skip corrupt chunk ({},{}) during final pack.", cx, cz);
+                                }
+                            }
+                        } catch (Throwable corrupt) {
+                            int cx = unpackChunkX(key);
+                            int cz = unpackChunkZ(key);
+                            DataRepairAiCoordinator.RecoveryOutcome rec = DataRepairAiCoordinator.getInstance()
+                                    .recoverCorruptedChunk(cx, cz, comp, rawLen, folder, corrupt.getMessage(), null);
+                            if (rec.recovered() && rec.serializedNbt() != null) {
+                                records.add(new RawChunkRecord(key, rec.serializedNbt(), computeCrc32(rec.serializedNbt())));
+                            } else {
+                                LOGGER.warn("[SqliteWalChunkStorage] Quarantined unrecoverable chunk ({},{}) during final pack: {}",
+                                        cx, cz, corrupt.getMessage());
+                            }
+                        }
+                    }
+                }
+
+                chunkCount = records.size();
+                if (chunkCount > 0) {
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream(Math.max(4096, chunkCount * 4096));
+                    try (DataOutputStream dos = new DataOutputStream(baos)) {
+                        dos.writeInt(PACK_MAGIC);
+                        dos.writeInt(PACK_VERSION);
+                        dos.writeInt(chunkCount);
+                        for (RawChunkRecord rec : records) {
+                            dos.writeLong(rec.key);
+                            dos.writeInt(rec.rawBytes.length);
+                            dos.writeInt(rec.crc32);
+                            dos.write(rec.rawBytes);
+                        }
+                    }
+                    byte[] solidBundle = baos.toByteArray();
+                    int solidBundleCrc = computeCrc32(solidBundle);
+                    byte[] solidCompressed = zstdCompress(solidBundle, lvl);
+
+                    Path tmpPack = folder.resolve(FINAL_PACK_FILE_NAME + ".tmp");
+                    try {
+                        try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(tmpPack))) {
+                            out.writeInt(PACK_MAGIC);
+                            out.writeInt(PACK_VERSION);
+                            out.writeInt(lvl);
+                            out.writeInt(solidBundle.length);
+                            out.writeInt(solidBundleCrc);
+                            out.writeInt(solidCompressed.length);
+                            out.write(solidCompressed);
+                        }
+                        try {
+                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                        } catch (java.nio.file.AtomicMoveNotSupportedException | java.nio.file.AccessDeniedException moveEx) {
+                            Files.move(tmpPack, packPath, StandardCopyOption.REPLACE_EXISTING);
+                        }
+                        verifyFinalPackHeaderAndFrame(packPath, solidBundle.length, solidCompressed.length);
+                        packed = true;
+                        LOGGER.info("[SqliteWalChunkStorage] Final-packed & verified {} chunks into {} (raw={} KB -> zstd-L{}={} KB).",
+                                chunkCount, packPath.getFileName(),
+                                solidBundle.length / 1024, lvl, solidCompressed.length / 1024);
+                    } finally {
+                        deleteQuietly(tmpPack);
+                    }
+                } else {
+                    // Empty world: ensure no stale chunks.jzpack resurrects deleted chunks on next open
+                    deleteQuietly(packPath);
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[SqliteWalChunkStorage] Final bulk-pack error (keeping live SQLite intact): {}", t.getMessage(), t);
+            } finally {
+                closeJdbcQuietly();
             }
-            MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
-            long written = Zstd.ZSTD_compress(dstSeg, bound, srcSeg, raw.length, lvl);
-            if (Zstd.ZSTD_isError(written) != 0) {
-                ZstdException.checkNativeResult(written, "ZSTD_compress(level=" + lvl + ")");
-                throw new ZstdCompressionException("Panama ZSTD_compress failed: code=" + written);
+
+            if (packed) {
+                // Working WAL database safely archived into chunks.jzpack; remove live working files
+                deleteQuietly(sqlitePath);
+                deleteQuietly(folder.resolve(SQLITE_FILE_NAME + "-wal"));
+                deleteQuietly(folder.resolve(SQLITE_FILE_NAME + "-shm"));
             }
-            byte[] out = new byte[(int) written];
-            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, (int) written);
-            return out;
+        } finally {
+            rwLock.writeLock().unlock();
         }
     }
 
     /**
-     * Decompresses {@code compressed} using JingZero Panama FFM {@link Zstd} (libzstd 1.5.7).
+     * Unpacks the solid final-packed {@code chunks.jzpack} archive back into independent per-chunk rows
+     * inside the live SQLite WAL database on world open.
      */
-    public static byte[] zstdDecompress(byte[] compressed, int expectedRawLen) {
-        if (expectedRawLen == 0) {
-            return new byte[0];
-        }
-        if (!ZstdLoader.isAvailable()) {
-            throw new ZstdDecompressionException("Zstd native library is not available for decompression");
-        }
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
-            MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
-            MemorySegment dstSeg = arena.allocate(expectedRawLen);
-            long decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
-            if (Zstd.ZSTD_isError(decomp) != 0 || decomp != expectedRawLen) {
-                throw new ZstdDecompressionException(
-                        "Panama ZSTD_decompress failed: result=" + decomp + " expected=" + expectedRawLen);
+    private void unpackFinalArchiveIntoWal() throws IOException {
+        rwLock.writeLock().lock();
+        try {
+            byte[] fileBytes = Files.readAllBytes(packPath);
+            if (fileBytes.length < 24) {
+                throw new ChunkCorruptionException("Final pack too small: " + packPath);
             }
-            byte[] out = new byte[expectedRawLen];
-            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, expectedRawLen);
-            return out;
+
+            int liveLevel = getConfiguredZstdLevel();
+            long now = System.currentTimeMillis();
+            boolean prevAutoCommit = connection.getAutoCommit();
+            int restored = 0;
+
+            try {
+                byte[] solidBundle;
+                int packLevel;
+                try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(fileBytes))) {
+                    int magic = in.readInt();
+                    int ver = in.readInt();
+                    if (magic != PACK_MAGIC || ver != PACK_VERSION) {
+                        throw new ChunkCorruptionException("Invalid JZPK header in " + packPath);
+                    }
+                    packLevel = clampZstdLevel(in.readInt());
+                    int rawBundleLen = in.readInt();
+                    int expectedBundleCrc = in.readInt();
+                    int compLen = in.readInt();
+                    if (compLen <= 0 || compLen > fileBytes.length - 24 || rawBundleLen < 12) {
+                        throw new ChunkCorruptionException("Corrupted JZPK length fields in " + packPath);
+                    }
+                    byte[] compBytes = in.readNBytes(compLen);
+                    solidBundle = zstdDecompress(compBytes, rawBundleLen);
+                    if (computeCrc32(solidBundle) != expectedBundleCrc) {
+                        throw new ChunkCorruptionException("CRC32 mismatch unpacking " + packPath);
+                    }
+                }
+
+                connection.setAutoCommit(false);
+                try (DataInputStream bin = new DataInputStream(new ByteArrayInputStream(solidBundle))) {
+                    int innerMagic = bin.readInt();
+                    int innerVer = bin.readInt();
+                    if (innerMagic != PACK_MAGIC || innerVer != PACK_VERSION) {
+                        throw new ChunkCorruptionException("Invalid inner JZPK bundle header");
+                    }
+                    int count = bin.readInt();
+                    for (int i = 0; i < count; i++) {
+                        long key = bin.readLong();
+                        int rawLen = bin.readInt();
+                        int expectedCrc = bin.readInt();
+                        byte[] rawChunk = bin.readNBytes(rawLen);
+                        if (rawChunk.length != rawLen || computeCrc32(rawChunk) != expectedCrc) {
+                            int cx = unpackChunkX(key);
+                            int cz = unpackChunkZ(key);
+                            DataRepairAiCoordinator.RecoveryOutcome rec = DataRepairAiCoordinator.getInstance()
+                                    .recoverCorruptedChunk(cx, cz, rawChunk, rawLen, folder,
+                                            "Corrupt chunk inside JZPK unpack", null);
+                            if (!rec.recovered() || rec.serializedNbt() == null) {
+                                LOGGER.warn("[SqliteWalChunkStorage] Quarantined corrupt chunk ({},{}) during unpack.", cx, cz);
+                                continue;
+                            }
+                            rawChunk = rec.serializedNbt();
+                            rawLen = rawChunk.length;
+                            expectedCrc = computeCrc32(rawChunk);
+                        }
+                        byte[] compChunk = zstdCompress(rawChunk, liveLevel);
+                        stmtUpsert.setLong(1, key);
+                        stmtUpsert.setBytes(2, compChunk);
+                        stmtUpsert.setInt(3, rawLen);
+                        stmtUpsert.setInt(4, expectedCrc);
+                        stmtUpsert.setInt(5, liveLevel);
+                        stmtUpsert.setLong(6, now);
+                        stmtUpsert.addBatch();
+                        restored++;
+                    }
+                    stmtUpsert.executeBatch();
+                    connection.commit();
+                } catch (Throwable t) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException ignored) {
+                    }
+                    throw t;
+                } finally {
+                    connection.setAutoCommit(prevAutoCommit);
+                }
+
+                deleteQuietly(packPath);
+                LOGGER.info("[SqliteWalChunkStorage] Unpacked {} independent chunks from {} (packed-L{} -> live WAL L{}).",
+                        restored, packPath.getFileName(), packLevel, liveLevel);
+            } catch (Throwable packCorrupt) {
+                // Emergency Forensic Salvage of damaged chunks.jzpack via ZstdBitstreamCarver
+                ZstdBitstreamCarver.quarantineSnapshot(folder, "corrupt_jzpack", 0, 0, fileBytes, packCorrupt.getMessage());
+                List<ZstdBitstreamCarver.SalvagedPackRecord> salvaged = ZstdBitstreamCarver.salvageDamagedJzpackRecords(fileBytes);
+                if (salvaged.isEmpty()) {
+                    throw new IOException("Unrecoverable corrupt .jzpack archive: " + packCorrupt.getMessage(), packCorrupt);
+                }
+                connection.setAutoCommit(false);
+                try {
+                    for (ZstdBitstreamCarver.SalvagedPackRecord rec : salvaged) {
+                        byte[] data = rec.payload();
+                        if (!rec.crcValid()) {
+                            int cx = unpackChunkX(rec.chunkKey());
+                            int cz = unpackChunkZ(rec.chunkKey());
+                            DataRepairAiCoordinator.RecoveryOutcome rep = DataRepairAiCoordinator.getInstance()
+                                    .recoverCorruptedChunk(cx, cz, data, data.length, folder, "salvaged jzpack record CRC mismatch", null);
+                            if (!rep.recovered() || rep.serializedNbt() == null) continue;
+                            data = rep.serializedNbt();
+                        }
+                        byte[] compChunk = zstdCompress(data, liveLevel);
+                        stmtUpsert.setLong(1, rec.chunkKey());
+                        stmtUpsert.setBytes(2, compChunk);
+                        stmtUpsert.setInt(3, data.length);
+                        stmtUpsert.setInt(4, computeCrc32(data));
+                        stmtUpsert.setInt(5, liveLevel);
+                        stmtUpsert.setLong(6, now);
+                        stmtUpsert.addBatch();
+                        restored++;
+                    }
+                    stmtUpsert.executeBatch();
+                    connection.commit();
+                } catch (Throwable sqlErr) {
+                    try {
+                        connection.rollback();
+                    } catch (SQLException ignored) {
+                    }
+                    throw new IOException("Salvage SQLite commit failed", sqlErr);
+                } finally {
+                    connection.setAutoCommit(prevAutoCommit);
+                }
+                deleteQuietly(packPath);
+                LOGGER.warn("[SqliteWalChunkStorage] Forensic AI salvaged {} chunks from damaged {}: {}",
+                        restored, packPath.getFileName(), packCorrupt.getMessage());
+            }
+        } catch (SQLException e) {
+            throw new IOException("SQLite error unpacking final archive", e);
+        } finally {
+            rwLock.writeLock().unlock();
         }
     }
 
     private record RawChunkRecord(long key, byte[] rawBytes, int crc32) {}
+
+    private record RawBlobMeta(byte[] compressed, int rawLen, int crc32) {
+    }
 }

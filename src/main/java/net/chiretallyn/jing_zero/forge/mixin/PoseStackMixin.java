@@ -2,6 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -12,7 +13,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Direct bytecode patch for Blaze3D {@link PoseStack}.
  * Routes all matrix transformation operations (translate, scale, mulPose, rotateAround, mulPoseMatrix)
- * directly to Intel oneMKL AVX-512 BLAS without JOML CPU overhead and with zero external math dependencies.
+ * directly to Intel oneMKL AVX-512 BLAS without JOML CPU overhead and with {@link NaNForbidEngine} protection.
  */
 @Mixin(value = PoseStack.class, remap = false)
 public abstract class PoseStackMixin {
@@ -24,7 +25,10 @@ public abstract class PoseStackMixin {
     private void onTranslate(float x, float y, float z, CallbackInfo ci) {
         PoseStack.Pose pose = this.last();
         if (pose != null) {
-            MklMath.poseTranslate(pose.pose(), x, y, z);
+            float sx = Float.isFinite(x) ? x : NaNForbidEngine.sanitizeFloat(x, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sy = Float.isFinite(y) ? y : NaNForbidEngine.sanitizeFloat(y, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sz = Float.isFinite(z) ? z : NaNForbidEngine.sanitizeFloat(z, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            MklMath.poseTranslate(pose.pose(), sx, sy, sz);
             ci.cancel();
         }
     }
@@ -33,7 +37,10 @@ public abstract class PoseStackMixin {
     private void onTranslateDouble(double x, double y, double z, CallbackInfo ci) {
         PoseStack.Pose pose = this.last();
         if (pose != null) {
-            MklMath.poseTranslate(pose.pose(), (float) x, (float) y, (float) z);
+            float sx = Float.isFinite((float) x) ? (float) x : NaNForbidEngine.sanitizeFloat((float) x, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sy = Float.isFinite((float) y) ? (float) y : NaNForbidEngine.sanitizeFloat((float) y, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sz = Float.isFinite((float) z) ? (float) z : NaNForbidEngine.sanitizeFloat((float) z, 0.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            MklMath.poseTranslate(pose.pose(), sx, sy, sz);
             ci.cancel();
         }
     }
@@ -42,7 +49,10 @@ public abstract class PoseStackMixin {
     private void onScale(float x, float y, float z, CallbackInfo ci) {
         PoseStack.Pose pose = this.last();
         if (pose != null) {
-            MklMath.poseScale(pose.pose(), pose.normal(), x, y, z);
+            float sx = Float.isFinite(x) ? x : NaNForbidEngine.sanitizeFloat(x, 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sy = Float.isFinite(y) ? y : NaNForbidEngine.sanitizeFloat(y, 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            float sz = Float.isFinite(z) ? z : NaNForbidEngine.sanitizeFloat(z, 1.0f, NaNForbidEngine.Domain.MATH_MATRIX);
+            MklMath.poseScale(pose.pose(), pose.normal(), sx, sy, sz);
             ci.cancel();
         }
     }

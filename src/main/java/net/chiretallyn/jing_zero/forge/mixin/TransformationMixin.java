@@ -2,6 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import com.mojang.math.Transformation;
 import net.chiretallyn.jing_zero.math.MklMath;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -58,9 +59,12 @@ public abstract class TransformationMixin {
 
         float[] a = MklMath.extractMatrix4x4(fetchMatrix((Transformation) (Object) this));
         float[] b = MklMath.extractMatrix4x4(fetchMatrix(other));
+        NaNForbidEngine.sanitizeMatrix16(a, true);
+        NaNForbidEngine.sanitizeMatrix16(b, true);
         float[] c = new float[16];
 
         MklMath.multiply4x4(a, b, c);
+        NaNForbidEngine.sanitizeMatrix16(c, true);
 
         try {
             if (MATRIX4_CTOR == null) {
@@ -86,9 +90,11 @@ public abstract class TransformationMixin {
     )
     private void onInverse(CallbackInfoReturnable<Transformation> cir) {
         float[] m = MklMath.extractMatrix4x4(fetchMatrix((Transformation) (Object) this));
+        NaNForbidEngine.sanitizeMatrix16(m, true);
         float[] inv = new float[16];
 
         if (MklMath.invert4x4(m, inv)) {
+            NaNForbidEngine.sanitizeMatrix16(inv, true);
             try {
                 if (MATRIX4_CTOR == null) {
                     Class<?> cls = Class.forName("org.joml.Matrix4f");

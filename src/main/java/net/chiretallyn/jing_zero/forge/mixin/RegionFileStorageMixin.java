@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.core.exceptions.ChunkCorruptionException;
+import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
 import net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
@@ -59,10 +60,14 @@ public abstract class RegionFileStorageMixin {
             return;
         }
         try {
-            byte[] raw = store.readRawChunk(chunkPos.x, chunkPos.z);
+            byte[] raw = store.readRawChunkRecovered(chunkPos.x, chunkPos.z);
             if (raw != null) {
                 try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
-                    cir.setReturnValue(NbtIo.read(dis));
+                    CompoundTag tag = NbtIo.read(dis);
+                    if (tag != null) {
+                        NaNForbidEngine.sanitizeCompoundTag(tag);
+                    }
+                    cir.setReturnValue(tag);
                     return;
                 }
             }
@@ -74,7 +79,7 @@ public abstract class RegionFileStorageMixin {
                 cir.setReturnValue(null);
             }
         } catch (ChunkCorruptionException corrupt) {
-            JZ_STORAGE_LOG.error("[RegionFileStorageMixin] Isolated corrupt chunk {} skipped safely: {}",
+            JZ_STORAGE_LOG.error("[RegionFileStorageMixin] Unrecoverable corrupt chunk {} isolated & skipped safely: {}",
                     chunkPos, corrupt.getMessage());
             cir.setReturnValue(null);
         }
@@ -87,7 +92,7 @@ public abstract class RegionFileStorageMixin {
             return;
         }
         try {
-            byte[] raw = store.readRawChunk(chunkPos.x, chunkPos.z);
+            byte[] raw = store.readRawChunkRecovered(chunkPos.x, chunkPos.z);
             if (raw != null) {
                 try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
                     NbtIo.parse(dis, visitor);
@@ -101,7 +106,7 @@ public abstract class RegionFileStorageMixin {
                 ci.cancel();
             }
         } catch (ChunkCorruptionException corrupt) {
-            JZ_STORAGE_LOG.error("[RegionFileStorageMixin] Isolated corrupt chunk {} skipped during scan: {}",
+            JZ_STORAGE_LOG.error("[RegionFileStorageMixin] Unrecoverable corrupt chunk {} skipped during scan: {}",
                     chunkPos, corrupt.getMessage());
             ci.cancel();
         }
@@ -116,6 +121,7 @@ public abstract class RegionFileStorageMixin {
         if (chunkData == null) {
             store.writeRawChunk(chunkPos.x, chunkPos.z, null);
         } else {
+            NaNForbidEngine.sanitizeCompoundTag(chunkData);
             ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
             try (DataOutputStream dos = new DataOutputStream(baos)) {
                 NbtIo.write(chunkData, dos);
