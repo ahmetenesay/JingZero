@@ -45,7 +45,8 @@ public abstract class PathfinderMobLeashMixin {
         }
 
         double dist = self.distanceTo(holder);
-        if (dist > 10.0) {
+        double snapDist = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
+        if (dist > snapDist) {
             return;
         }
 

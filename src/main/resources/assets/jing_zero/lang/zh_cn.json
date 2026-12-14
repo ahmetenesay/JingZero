@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "当 TPS 下降时动态提升服务端线程优先级。",
   "jz.physics.title": "物理设置",
   "jz.physics.cat.0": "BepuPhysics 引擎",
-  "jz.physics.cat_overview.0": "BepuPhysics v2 参数预留界面。"
+  "jz.physics.cat_overview.0": "BepuPhysics v2 参数预留界面。",
+  "jz.physics.saved_feedback": "物理设置已保存。",
+  "jz.physics.opt.leash_snap": "拴绳断裂距离",
+  "jz.physics.desc.leash_snap": "设置拴绳拉伸断裂的距离（4 - 64 格），纵向分辨率随长度动态扩展至 512（横向 64）。"
 }

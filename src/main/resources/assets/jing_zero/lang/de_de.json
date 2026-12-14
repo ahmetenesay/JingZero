@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Erhöht Thread-Priorität dynamisch bei TPS-Einbrüchen.",
   "jz.physics.title": "Physik-Einstellungen",
   "jz.physics.cat.0": "BepuPhysics Engine",
-  "jz.physics.cat_overview.0": "Platzhalter für zukünftige BepuPhysics v2 Parameter."
+  "jz.physics.cat_overview.0": "Platzhalter für zukünftige BepuPhysics v2 Parameter.",
+  "jz.physics.saved_feedback": "Physik-Einstellungen gespeichert.",
+  "jz.physics.opt.leash_snap": "Leinen-Reißabstand",
+  "jz.physics.desc.leash_snap": "Legt den Abstand (4 - 64 Blöcke) fest, bei dem eine Leine reißt (64 radial x bis zu 512 längs)."
 }

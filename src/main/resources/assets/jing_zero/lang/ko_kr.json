@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "TPS 저하 시 틱 스레드 우선순위를 동적으로 높입니다.",
   "jz.physics.title": "물리 설정",
   "jz.physics.cat.0": "BepuPhysics 엔진",
-  "jz.physics.cat_overview.0": "향후 BepuPhysics v2 설정을 위한 빈 메뉴입니다."
+  "jz.physics.cat_overview.0": "향후 BepuPhysics v2 설정을 위한 빈 메뉴입니다.",
+  "jz.physics.saved_feedback": "물리 설정이 저장되었습니다.",
+  "jz.physics.opt.leash_snap": "끈 끊어짐 거리",
+  "jz.physics.desc.leash_snap": "늘어난 끈이 끊어지는 거리(4 - 64 블록)를 설정합니다 (단면 64 x 길이 최대 512)."
 }

@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Raises server parallel tick thread priority during TPS drops and eases back once idle.",
   "jz.physics.title": "Physics Settings",
   "jz.physics.cat.0": "BepuPhysics Engine",
-  "jz.physics.cat_overview.0": "Dedicated simulation parameters for JingZero BepuPhysics v2 solver (ropes, rigid bodies, and solver substeps) will appear here in upcoming updates."
+  "jz.physics.cat_overview.0": "Dedicated simulation parameters for JingZero BepuPhysics v2 solver (ropes, rigid bodies, and solver substeps) will appear here in upcoming updates.",
+  "jz.physics.saved_feedback": "Physics settings saved.",
+  "jz.physics.opt.leash_snap": "Leash Snap Distance",
+  "jz.physics.desc.leash_snap": "Controls the distance (4 - 64 blocks) at which a stretched leash snaps. Longitudinal rope mesh resolution scales dynamically up to 512 segments with 64 radial sides."
 }

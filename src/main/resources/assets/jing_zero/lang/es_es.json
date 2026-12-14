@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Aumenta la prioridad de hilos cuando cae el TPS.",
   "jz.physics.title": "Ajustes de física",
   "jz.physics.cat.0": "Motor BepuPhysics",
-  "jz.physics.cat_overview.0": "Espacio reservado para próximos ajustes de BepuPhysics v2."
+  "jz.physics.cat_overview.0": "Espacio reservado para próximos ajustes de BepuPhysics v2.",
+  "jz.physics.saved_feedback": "Ajustes de física guardados.",
+  "jz.physics.opt.leash_snap": "Distancia de rotura de correa",
+  "jz.physics.desc.leash_snap": "Define la distancia (4 - 64 bloques) a la que se rompe la correa (64 radial x hasta 512 longitudinal)."
 }

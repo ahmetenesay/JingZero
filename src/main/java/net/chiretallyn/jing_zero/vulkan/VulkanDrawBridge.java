@@ -844,12 +844,15 @@ public final class VulkanDrawBridge {
     }
 
     private boolean isFullSheetBlockAtlasSpan(long baseVertexOffset, int vertexCount) {
-        if (vertexCount < 3 || vertexCount > 64) {
+        if (vertexCount < 3) {
             return false;
         }
+        // Check up to 256 vertices in strided chunks so large non-full/HUD batches never leak the full atlas sheet
+        int sampleCount = Math.min(vertexCount, 256);
+        int step = Math.max(1, vertexCount / sampleCount);
         float minU = Float.POSITIVE_INFINITY, maxU = Float.NEGATIVE_INFINITY;
         float minV = Float.POSITIVE_INFINITY, maxV = Float.NEGATIVE_INFINITY;
-        for (int i = 0; i < vertexCount; i++) {
+        for (int i = 0; i < vertexCount; i += step) {
             long vBase = (baseVertexOffset + (long) i) * 36L;
             float u = mappedVertices.get(ValueLayout.JAVA_FLOAT, vBase + 28L);
             float v = mappedVertices.get(ValueLayout.JAVA_FLOAT, vBase + 32L);
@@ -1186,6 +1189,11 @@ public final class VulkanDrawBridge {
                     }
 
                     int texId = batchTextureId[b];
+                    int blockAtlasIdFlush = texMgr.getBlockAtlasTextureId();
+                    if (sMode == 0 && texId > 0 && texId == blockAtlasIdFlush && batchIndexCount[b] <= 12) {
+                        // Never flash a raw blocks.png-atlas sheet quad directly onto the swapchain in 2D UI/blit mode
+                        continue;
+                    }
                     MemorySegment targetSet = defaultSet;
                     int hasTex = 0;
                     if (sMode == 2 && texMgr.hasMoonCustomDescriptor()) {

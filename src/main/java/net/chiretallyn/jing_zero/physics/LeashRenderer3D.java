@@ -41,10 +41,58 @@ public final class LeashRenderer3D {
      * Physical half-thickness (radius) of the thick braided 3D rope (~8.4 cm outer diameter).
      */
     public static final float ROPE_RADIUS = 0.042f;
-    private static final int CYLINDER_SIDES = 48;
+    public static final int CYLINDER_SIDES = 64;
+    public static final int MAX_LONGITUDINAL_SEGMENTS = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.MAX_LONGITUDINAL_SEGMENTS;
     private static volatile BakedModelPart16 unitRopeCylinder;
     private static final ThreadLocal<double[]> NODE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[BepuLeashChain.TOTAL_NODES * 3]);
+    private static final ThreadLocal<double[]> SPLINE_SCRATCH =
+            ThreadLocal.withInitial(() -> new double[(MAX_LONGITUDINAL_SEGMENTS + 1) * 3]);
+
+    private static double catmullRom(double p0, double p1, double p2, double p3, double t) {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        return 0.5 * ((2.0 * p1)
+                + (-p0 + p2) * t
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+    }
+
+    /**
+     * Resamples the BEPU physics control nodes into a smooth Catmull-Rom longitudinal curve
+     * with dynamic resolution in {@code [16 .. 512]} proportional to actual rope arc length
+     * and stretch margin.
+     *
+     * @return actual longitudinal segment count generated in {@code outPts}
+     */
+    public static int resampleRopeSpline(double[] ctrlNodes, double[] outPts) {
+        int ctrlCount = BepuLeashChain.TOTAL_NODES;
+        double arcLen = 0.0;
+        for (int i = 0; i < ctrlCount - 1; i++) {
+            int a = i * 3;
+            int b = (i + 1) * 3;
+            double dx = ctrlNodes[b] - ctrlNodes[a];
+            double dy = ctrlNodes[b + 1] - ctrlNodes[a + 1];
+            double dz = ctrlNodes[b + 2] - ctrlNodes[a + 2];
+            arcLen += Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        float snapDist = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
+        int segCount = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.computeDynamicLongitudinalSegments(arcLen, snapDist);
+        int maxIdx = ctrlCount - 1;
+        for (int s = 0; s <= segCount; s++) {
+            double u = (double) s / (double) segCount * maxIdx;
+            int i1 = Math.min(maxIdx, Math.max(0, (int) Math.floor(u)));
+            double t = u - i1;
+            int i0 = Math.max(0, i1 - 1);
+            int i2 = Math.min(maxIdx, i1 + 1);
+            int i3 = Math.min(maxIdx, i1 + 2);
+            int o = s * 3;
+            outPts[o] = catmullRom(ctrlNodes[i0 * 3], ctrlNodes[i1 * 3], ctrlNodes[i2 * 3], ctrlNodes[i3 * 3], t);
+            outPts[o + 1] = catmullRom(ctrlNodes[i0 * 3 + 1], ctrlNodes[i1 * 3 + 1], ctrlNodes[i2 * 3 + 1], ctrlNodes[i3 * 3 + 1], t);
+            outPts[o + 2] = catmullRom(ctrlNodes[i0 * 3 + 2], ctrlNodes[i1 * 3 + 2], ctrlNodes[i2 * 3 + 2], ctrlNodes[i3 * 3 + 2], t);
+        }
+        return segCount;
+    }
 
     private LeashRenderer3D() {
     }
@@ -153,8 +201,10 @@ public final class LeashRenderer3D {
             E holder) {
         if (mob == null || holder == null) return;
 
-        double[] nodes = NODE_SCRATCH.get();
-        LeashPhysicsManager.getInstance().updateAndSampleClientLeash(mob, holder, partialTick, nodes);
+        double[] ctrlNodes = NODE_SCRATCH.get();
+        LeashPhysicsManager.getInstance().updateAndSampleClientLeash(mob, holder, partialTick, ctrlNodes);
+        double[] nodes = SPLINE_SCRATCH.get();
+        int segCount = resampleRopeSpline(ctrlNodes, nodes);
 
         VulkanPbrMaterialManager pbrMgr = VulkanPbrMaterialManager.getInstance();
         VulkanPbrMaterialManager.PbrMaterialBinding leadBinding = pbrMgr.lookupEntityPbrMaterial("lead");
@@ -175,7 +225,7 @@ public final class LeashRenderer3D {
                 && leadBinding != null && leadBinding.has5ChannelArray()) {
             BakedModelPart16 cyl = getOrBakeUnitRopeCylinder();
             if (cyl != null && cyl.getStaticBoneBlas() != null && cyl.getStaticBoneBlas().isBuilt()) {
-                submitSegmentsToTlas(nodes, cyl, leadBinding,
+                submitSegmentsToTlas(nodes, segCount, cyl, leadBinding,
                         mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
                 if (GpuEntityModelCompiler.getInstance().isGpuDirectExclusiveMode()) {
                     return;
@@ -185,12 +235,13 @@ public final class LeashRenderer3D {
 
         // 2. Vulkan Rasterization / Hybrid fallback path using KTX2 2D BC7_SRGB slice view
         if (poseStack == null) return;
-        renderRasterFallback(mob, partialTick, poseStack, leadBinding, nodes,
+        renderRasterFallback(mob, partialTick, poseStack, leadBinding, nodes, segCount,
                 mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
     }
 
     private static void submitSegmentsToTlas(
             double[] nodes,
+            int segCount,
             BakedModelPart16 cyl,
             VulkanPbrMaterialManager.PbrMaterialBinding leadBinding,
             int mobBlockLight, int holderBlockLight,
@@ -202,7 +253,7 @@ public final class LeashRenderer3D {
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
         boolean initBasis = false;
 
-        for (int s = 0; s < BepuLeashChain.SEGMENT_COUNT; s++) {
+        for (int s = 0; s < segCount; s++) {
             int i0 = s * 3;
             int i1 = (s + 1) * 3;
             double dx = nodes[i1] - nodes[i0];
@@ -264,7 +315,7 @@ public final class LeashRenderer3D {
             mat4[14] = midZ;
             mat4[15] = 1.0f;
 
-            float frac = (s + 0.5f) / BepuLeashChain.SEGMENT_COUNT;
+            float frac = (s + 0.5f) / Math.max(1, segCount);
             int bLight = (int) Mth.lerp(frac, (float) mobBlockLight, (float) holderBlockLight);
             int sLight = (int) Mth.lerp(frac, (float) mobSkyLight, (float) holderSkyLight);
             int packedLight = ((sLight & 0xF) << 20) | ((bLight & 0xF) << 4);
@@ -281,6 +332,7 @@ public final class LeashRenderer3D {
             PoseStack poseStack,
             VulkanPbrMaterialManager.PbrMaterialBinding leadBinding,
             double[] nodes,
+            int segCount,
             int mobBlockLight, int holderBlockLight,
             int mobSkyLight, int holderSkyLight) {
         if (leadBinding == null || !leadBinding.has5ChannelArray()) return;
@@ -305,7 +357,7 @@ public final class LeashRenderer3D {
 
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
         boolean init = false;
-        for (int s = 0; s < BepuLeashChain.SEGMENT_COUNT; s++) {
+        for (int s = 0; s < segCount; s++) {
             int i0 = s * 3;
             int i1 = (s + 1) * 3;
             float x0 = (float) (nodes[i0] - baseX);
@@ -346,7 +398,7 @@ public final class LeashRenderer3D {
             float uy = tz * rx - tx * rz;
             float uz = tx * ry - ty * rx;
 
-            float frac = (s + 0.5f) / BepuLeashChain.SEGMENT_COUNT;
+            float frac = (s + 0.5f) / Math.max(1, segCount);
             int bLight = (int) Mth.lerp(frac, (float) mobBlockLight, (float) holderBlockLight);
             int sLight = (int) Mth.lerp(frac, (float) mobSkyLight, (float) holderSkyLight);
             int uv2 = ((sLight & 0xF) << 20) | ((bLight & 0xF) << 4);

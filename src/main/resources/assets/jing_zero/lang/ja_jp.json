@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "TPS低下時にTickスレッド優先度を動的に上げます。",
   "jz.physics.title": "物理設定",
   "jz.physics.cat.0": "BepuPhysics エンジン",
-  "jz.physics.cat_overview.0": "今後の BepuPhysics v2 設定用プレースホルダーです。"
+  "jz.physics.cat_overview.0": "今後の BepuPhysics v2 設定用プレースホルダーです。",
+  "jz.physics.saved_feedback": "物理設定を保存しました。",
+  "jz.physics.opt.leash_snap": "リード切断距離",
+  "jz.physics.desc.leash_snap": "リードが切れる距離 (4 - 64 ブロック) を設定します (断面64 x 長さ最大512)。"
 }

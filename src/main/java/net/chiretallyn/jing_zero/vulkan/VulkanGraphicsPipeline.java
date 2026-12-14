@@ -1482,6 +1482,7 @@ public final class VulkanGraphicsPipeline {
             int pTotal = 0;
             int triCursor = 0;
             int[] localVertRemap = new int[64];
+            int[] localVertSlice = new int[64];
             float[] triNormalsX = new float[124];
             float[] triNormalsY = new float[124];
             float[] triNormalsZ = new float[124];
@@ -1547,9 +1548,10 @@ public final class VulkanGraphicsPipeline {
                     int l0 = -1, l1 = -1, l2 = -1;
                     for (int k = 0; k < mVertCount; k++) {
                         int g = localVertRemap[k];
-                        if (g == i0) l0 = k;
-                        if (g == i1) l1 = k;
-                        if (g == i2) l2 = k;
+                        int sl = localVertSlice[k];
+                        if (g == i0 && sl == triSlice) l0 = k;
+                        if (g == i1 && sl == triSlice) l1 = k;
+                        if (g == i2 && sl == triSlice) l2 = k;
                     }
                     int needed = (l0 < 0 ? 1 : 0) + (l1 < 0 && i1 != i0 ? 1 : 0)
                             + (l2 < 0 && i2 != i0 && i2 != i1 ? 1 : 0);
@@ -1564,13 +1566,14 @@ public final class VulkanGraphicsPipeline {
                         int gIdx = globalPair[t];
                         int found = -1;
                         for (int k = 0; k < mVertCount; k++) {
-                            if (localVertRemap[k] == gIdx) {
+                            if (localVertRemap[k] == gIdx && localVertSlice[k] == triSlice) {
                                 found = k;
                                 break;
                             }
                         }
                         if (found < 0) {
                             found = mVertCount;
+                            localVertSlice[mVertCount] = triSlice;
                             localVertRemap[mVertCount++] = gIdx;
                             long srcOff = (long) gIdx * 36L;
                             float px = srcVertices36B.get(ValueLayout.JAVA_FLOAT_UNALIGNED, srcOff);
@@ -1973,6 +1976,7 @@ public final class VulkanGraphicsPipeline {
         int triCursor = 0;
         int addedMeshlets = 0;
         int[] localVertRemap = new int[64];
+        int[] localVertSlice = new int[64];
         float[] triNormalsX = new float[124];
         float[] triNormalsY = new float[124];
         float[] triNormalsZ = new float[124];
@@ -2039,6 +2043,7 @@ public final class VulkanGraphicsPipeline {
 
                 int l0 = -1, l1 = -1, l2 = -1;
                 for (int k = 0; k < mVertCount; k++) {
+                    if (localVertSlice[k] != triSlice) continue;
                     int g = localVertRemap[k];
                     if (g == i0) l0 = k;
                     if (g == i1) l1 = k;
@@ -2057,13 +2062,14 @@ public final class VulkanGraphicsPipeline {
                     int gIdx = globalPair[t];
                     int found = -1;
                     for (int k = 0; k < mVertCount; k++) {
-                        if (localVertRemap[k] == gIdx) {
+                        if (localVertRemap[k] == gIdx && localVertSlice[k] == triSlice) {
                             found = k;
                             break;
                         }
                     }
                     if (found < 0) {
                         found = mVertCount;
+                        localVertSlice[mVertCount] = triSlice;
                         localVertRemap[mVertCount++] = gIdx;
                         long srcOff = (long) gIdx * 36L;
                         float px = srcVertices36B.get(ValueLayout.JAVA_FLOAT_UNALIGNED, srcOff) + relOffX;

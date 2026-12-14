@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Повышает приоритет серверного тика при падении TPS.",
   "jz.physics.title": "Настройки физики",
   "jz.physics.cat.0": "Движок BepuPhysics",
-  "jz.physics.cat_overview.0": "Заготовка меню для параметров BepuPhysics v2."
+  "jz.physics.cat_overview.0": "Заготовка меню для параметров BepuPhysics v2.",
+  "jz.physics.saved_feedback": "Настройки физики сохранены.",
+  "jz.physics.opt.leash_snap": "Дистанция разрыва поводка",
+  "jz.physics.desc.leash_snap": "Задаёт дистанцию (4 - 64 блока), при которой поводок рвётся (64 по окружности x до 512 по длине)."
 }

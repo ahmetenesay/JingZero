@@ -48,10 +48,12 @@ public final class BepuLeashChain implements AutoCloseable {
     public static final int BEND_CONSTRAINT_COUNT = TOTAL_NODES - 2; // 2-hop bending stiffness constraints
 
     private static final float NODE_RADIUS = 0.042f; // Matches 3D braided thick rope radius (~8.4cm diameter)
-    private static final float NODE_MASS = 0.22f;
+    private static final float NODE_MASS = 0.48f; // Heavier braided rope mass for calm, weighty swing
     private static final float MIN_REST_LENGTH = 3.2f;
     private static final float MAX_NATURAL_REST_LENGTH = 6.0f;
     private static final float BREAK_DISTANCE = 10.0f;
+    private static final float MAX_ANCHOR_IMPULSE_SPEED = 6.5f;
+    private static final float MAX_NODE_SPEED = 3.8f;
     private static final float FIXED_STEP_DT = 1.0f / 60.0f;
     private static final float TELEPORT_SNAP_DIST_SQ = 18.0f * 18.0f;
     private static final float REANCHOR_ORIGIN_DIST_SQ = 96.0f * 96.0f;
@@ -86,7 +88,7 @@ public final class BepuLeashChain implements AutoCloseable {
         this.lastTickTimestamp = nowTick;
 
         this.pool = new BufferPool();
-        this.poseCallbacks = new LeashPoseIntegratorCallbacks(new Vector3(0.0f, -9.81f, 0.0f), 0.30f, 0.45f);
+        this.poseCallbacks = new LeashPoseIntegratorCallbacks(new Vector3(0.0f, -9.81f, 0.0f), 0.88f, 0.92f);
         this.simulation = Simulation.Create(
                 pool,
                 new LeashNarrowPhaseCallbacks(),
@@ -163,9 +165,15 @@ public final class BepuLeashChain implements AutoCloseable {
         return new Vector3((float) (wx - originX), (float) (wy - originY), (float) (wz - originZ));
     }
 
+    private static float getConfiguredSnapDistance() {
+        return net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
+    }
+
     private static float computeTargetRestLength(float directDist) {
-        float relaxed = Math.max(MIN_REST_LENGTH, directDist * 1.07f + 0.35f);
-        return Math.min(MAX_NATURAL_REST_LENGTH, relaxed);
+        float snapDist = Math.max(4.0f, getConfiguredSnapDistance());
+        float maxRest = Math.max(MAX_NATURAL_REST_LENGTH * 0.65f, snapDist * 0.78f);
+        float relaxed = Math.max(MIN_REST_LENGTH, directDist * 1.05f + 0.25f);
+        return Math.min(maxRest, relaxed);
     }
 
     /**
@@ -289,18 +297,34 @@ public final class BepuLeashChain implements AutoCloseable {
 
         Vector3 velA = new Vector3((targetA.X - curA.X) / clampedDt, (targetA.Y - curA.Y) / clampedDt, (targetA.Z - curA.Z) / clampedDt);
         Vector3 velB = new Vector3((targetB.X - curB.X) / clampedDt, (targetB.Y - curB.Y) / clampedDt, (targetB.Z - curB.Z) / clampedDt);
-        clampSpeed(velA, 48.0f);
-        clampSpeed(velB, 48.0f);
+        clampSpeed(velA, MAX_ANCHOR_IMPULSE_SPEED);
+        clampSpeed(velB, MAX_ANCHOR_IMPULSE_SPEED);
 
         mobRef.setVelocity(new BodyVelocity(velA, Vector3.Zero()));
         holderRef.setVelocity(new BodyVelocity(velB, Vector3.Zero()));
 
-        // Travelling atmospheric wind wave attenuated when pulled taut
-        float tension = Math.max(0.0f, Math.min(1.0f, (endDist - 4.0f) / 5.0f));
-        poseCallbacks.updateWindField((1.0f - 0.82f * tension) * 0.65f, subDt * subSteps);
+        // Calm, subtle atmospheric breeze attenuated strongly when pulled taut
+        float snapDist = Math.max(4.0f, getConfiguredSnapDistance());
+        float tension = Math.max(0.0f, Math.min(1.0f, (endDist - snapDist * 0.35f) / Math.max(1.0f, snapDist * 0.45f)));
+        poseCallbacks.updateWindField((1.0f - 0.90f * tension) * 0.10f, subDt * subSteps);
 
         for (int s = 0; s < subSteps; s++) {
             simulation.Timestep(subDt, null);
+        }
+
+        // Clamp residual bead speeds so rapid player turns or teleports never cause comical flinging
+        for (BodyHandle bh : nodeHandles) {
+            BodyReference nr = simulation.Bodies.GetBodyReference(bh);
+            BodyVelocity bv = nr.Velocity();
+            float vx = bv.Linear.X, vy = bv.Linear.Y, vz = bv.Linear.Z;
+            float speedSq = vx * vx + vy * vy + vz * vz;
+            if (speedSq > MAX_NODE_SPEED * MAX_NODE_SPEED && speedSq > 1e-8f) {
+                float inv = MAX_NODE_SPEED / (float) Math.sqrt(speedSq);
+                bv.Linear.X = vx * inv;
+                bv.Linear.Y = vy * inv;
+                bv.Linear.Z = vz * inv;
+                nr.setVelocity(bv);
+            }
         }
 
         // Pin kinematic endpoints strictly to exact world anchors at step completion so visual endpoints never lag
@@ -573,7 +597,7 @@ public final class BepuLeashChain implements AutoCloseable {
         double dyDirect = holderY - mobY;
         double dzDirect = holderZ - mobZ;
         double directDist = Math.sqrt(dxDirect * dxDirect + dyDirect * dyDirect + dzDirect * dzDirect);
-        if (directDist <= 5.5 || directDist >= BREAK_DISTANCE) {
+        if (directDist <= 5.5 || directDist >= getConfiguredSnapDistance()) {
             return;
         }
 
@@ -728,14 +752,14 @@ public final class BepuLeashChain implements AutoCloseable {
 
             float t = windTimeSec;
             float amp = windAmplitude;
-            // Macro breeze direction rotates gently over time; sub-waves vary per node spatial position
-            float macroX = (float) (Math.sin(t * 1.65) * 0.55 + Math.cos(t * 0.71) * 0.35) * amp;
-            float macroZ = (float) (Math.cos(t * 1.31) * 0.55 + Math.sin(t * 0.53) * 0.35) * amp;
+            // Macro breeze direction rotates gently over time; calm heavy-rope sway
+            float macroX = (float) (Math.sin(t * 0.55) * 0.55 + Math.cos(t * 0.27) * 0.35) * amp;
+            float macroZ = (float) (Math.cos(t * 0.43) * 0.55 + Math.sin(t * 0.21) * 0.35) * amp;
             baseWindX = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, macroX * dt);
             baseWindZ = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, macroZ * dt);
-            spatialFreq = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.42f);
-            timePhaseVec = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.sin(t * 3.1));
-            flutterAmpDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, amp * 0.48f * dt);
+            spatialFreq = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.28f);
+            timePhaseVec = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.sin(t * 1.15));
+            flutterAmpDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, amp * 0.14f * dt);
 
             linearDampFactor = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.pow(Math.max(0.0f, 1.0f - linearDamping), dt));
             angularDampFactor = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.pow(Math.max(0.0f, 1.0f - angularDamping), dt));

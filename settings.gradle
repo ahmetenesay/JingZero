@@ -16,6 +16,13 @@ plugins {
     id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
 }
 
+// Default to offline mode & skip Forge cert checks before plugins{} in build.gradle runs.
+// Pass -Ponline to override when fetching new dependencies.
+if (!gradle.startParameter.projectProperties.containsKey('online')) {
+    gradle.startParameter.offline = true
+    System.setProperty('net.minecraftforge.gradle.check.certs', 'false')
+}
+
 // Include the custom Zstd JAR compression plugin as a composite build
 // This allows the main project to resolve the plugin by ID from the local module
 includeBuild('modules/GradleJargenZstd')

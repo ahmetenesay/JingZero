@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Augmente la priorité serveur lors des chutes de TPS.",
   "jz.physics.title": "Paramètres physiques",
   "jz.physics.cat.0": "Moteur BepuPhysics",
-  "jz.physics.cat_overview.0": "Menu prêt pour les futurs réglages BepuPhysics v2."
+  "jz.physics.cat_overview.0": "Menu prêt pour les futurs réglages BepuPhysics v2.",
+  "jz.physics.saved_feedback": "Paramètres physiques enregistrés.",
+  "jz.physics.opt.leash_snap": "Distance de rupture de laisse",
+  "jz.physics.desc.leash_snap": "Définit la distance (4 - 64 blocs) avant rupture de la laisse (64 radial x jusqu'à 512 longitudinal)."
 }

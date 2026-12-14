@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "Eleva prioridade de threads quando o TPS cai.",
   "jz.physics.title": "Configurações de Física",
   "jz.physics.cat.0": "Motor BepuPhysics",
-  "jz.physics.cat_overview.0": "Espaço reservado para ajustes futuros do BepuPhysics v2."
+  "jz.physics.cat_overview.0": "Espaço reservado para ajustes futuros do BepuPhysics v2.",
+  "jz.physics.saved_feedback": "Configurações de física salvas.",
+  "jz.physics.opt.leash_snap": "Distância de Ruptura da Guia",
+  "jz.physics.desc.leash_snap": "Define a distância (4 - 64 blocos) em que a guia se rompe (64 radial x até 512 longitudinal)."
 }

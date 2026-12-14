@@ -597,5 +597,8 @@
   "jz.work.desc.adaptive_tick": "TPS düştüğünde sunucu tick iş parçacıklarının önceliğini dinamik olarak yükseltir.",
   "jz.physics.title": "Fizik Ayarları",
   "jz.physics.cat.0": "BepuPhysics Motoru",
-  "jz.physics.cat_overview.0": "JingZero BepuPhysics v2 fizik çözücüsü için halat, katı cisim ve alt-adım (substep) parametreleri sonraki güncellemelerde bu menüde yer alacaktır."
+  "jz.physics.cat_overview.0": "JingZero BepuPhysics v2 fizik çözücüsü için halat, katı cisim ve alt-adım (substep) parametreleri sonraki güncellemelerde bu menüde yer alacaktır.",
+  "jz.physics.saved_feedback": "Fizik ayarları kaydedildi.",
+  "jz.physics.opt.leash_snap": "Kayış Kopma Mesafesi",
+  "jz.physics.desc.leash_snap": "Gerilen kayışın kopacağı mesafeyi (4 - 64 blok) belirler. Boyuna halat çözünürlüğü uzunluğa göre dinamik olarak 512 segmente kadar ölçeklenir (enine 64 kenar)."
 }
