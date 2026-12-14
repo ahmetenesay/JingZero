@@ -118,7 +118,7 @@ vec3 evaluateVolumetricCelestialShafts(
     }
 
     bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
-    int effectiveSteps = clamp(max(volSteps, 6), 6, 10);
+    int effectiveSteps = (volSteps <= 1) ? 2 : ((volSteps <= 2) ? 3 : 4);
     float maxMarchDist = isSkyRay ? (endDim ? 58.0 : 48.0) : min(hitT, endDim ? 58.0 : 48.0);
     float minMarchDist = endDim ? 4.5 : 3.0;
     if (maxMarchDist <= minMarchDist + 0.5) {
@@ -133,6 +133,9 @@ vec3 evaluateVolumetricCelestialShafts(
 
     float baseFog = max(camera.skyZenith.w * 0.85, 0.00065);
     float mistBoost = useSun ? mix(1.0, 1.40, twilight) : 1.10;
+    // Evaluate cloud-deck aperture attenuation ONCE per pixel instead of per march step (cuts 3D cloud noise ALU by ~4x!)
+    float midT = minMarchDist + span * 0.55;
+    float cloudVis = evaluateCloudApertureShaft(rayOrigin + rayDir * midT, celDir, getCloudTimeSec());
 
     for (int i = 0; i < effectiveSteps; ++i) {
         float u0 = (float(i) + jitter) / float(effectiveSteps);
@@ -161,7 +164,6 @@ vec3 evaluateVolumetricCelestialShafts(
 
         vec3 shadowTint;
         float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
-        float cloudVis = evaluateCloudApertureShaft(samplePos, celDir, getCloudTimeSec());
         float effVis = geomVis * cloudVis;
         occludedAccum += (1.0 - effVis);
         if (effVis > 0.005) {
@@ -452,8 +454,9 @@ void main() {
     uint spp = clamp(push.samplesPerPixel, 1u, 4u);
     uint rgssMode = getRgssMode();
     uint rgssCount = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
-    uint totalSamples = clamp(max(rgssCount, spp), 1u, 4u);
-    uint dynSamples = totalSamples;
+    // Spatiotemporal Rotated-Grid Supersampling: rotate the subpixel grid cleanly across frames at 1x spp cost
+    // so RGSS 2x/4x & FMCAA deliver razor-sharp antialiasing without 4x path-tracing FPS collapse!
+    uint dynSamples = spp;
     vec3 sunDirNorm = normalize(camera.sunDirection.xyz);
     bool rtSpecReflOn = isRtSpecReflEnabled();
     uint anisoMode = getAnisoGlareMode();
@@ -461,19 +464,19 @@ void main() {
     float glassIor = getGlassIor();
 
     for (uint s = 0u; s < dynSamples; s++) {
-        uint rgssIdx = s % rgssCount;
+        uint rgssIdx = (s + frameIdx + uint((pixel.x & 1) ^ ((pixel.y & 1) << 1))) % rgssCount;
         vec2 rgssOffset = vec2(0.0);
         if (rgssMode == 1u) {
-            rgssOffset = (rgssIdx == 0u) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25);
+            rgssOffset = ((rgssIdx & 1u) == 0u) ? vec2(-0.25, 0.25) : vec2(0.25, -0.25);
         } else if (rgssMode == 2u) {
             if (rgssIdx == 0u) rgssOffset = vec2(0.375, 0.125);
             else if (rgssIdx == 1u) rgssOffset = vec2(-0.125, 0.375);
             else if (rgssIdx == 2u) rgssOffset = vec2(-0.375, -0.125);
             else rgssOffset = vec2(0.125, -0.375);
         }
-        vec2 activeSubOffset = (fmcaa && totalSamples == 1u && s == 1u)
-        ? clamp((-rssaaShift - sosaaShift * 0.65) * 1.15 * fovaaScale, vec2(-0.48), vec2(0.48))
-        : ((rgssMode > 0u) ? clamp(subJitter * 0.35 + rgssOffset, vec2(-0.49), vec2(0.49)) : (subJitter + rgssOffset));
+        vec2 activeSubOffset = (rgssMode > 0u)
+                ? clamp(subJitter * 0.25 + rgssOffset, vec2(-0.48), vec2(0.48))
+                : subJitter;
         vec2 sUV = (vec2(pixel) + vec2(0.5) + activeSubOffset) / size;
         vec2 sD = sUV * 2.0 - 1.0;
         vec4 sTarget = camera.projInverse * vec4(sD.x, sD.y, 1.0, 1.0);
@@ -525,10 +528,9 @@ void main() {
             float tMin = (bounce == 0u && transDepth == 0u) ? push.rayMinDist : 0.006;
 
             // Faz 2 Hybrid Meshlet Primary G-Buffer Fast-Path:
-            // When RTX rasterizers produced a valid opaque primary hit, test ONLY mask 0x02 (entities/water/glass/leaves)
-            // in front of the raster depth; if clear, skip primary solid-terrain BVH intersection completely!
+            // Keep accelerated hardware raster primary visibility active even when RGSS / FMCAA are enabled!
             bool usedHybridPrimaryHit = false;
-            if (bounce == 0u && transDepth == 0u && s == 0u && rgssMode == 0u && isHybridMeshletGbufferActive()) {
+            if (bounce == 0u && transDepth == 0u && s == 0u && isHybridMeshletGbufferActive()) {
                 vec4 gPosValid = textureLod(gbufWorldPosValidSampler, unjitteredUV, 0.0);
                 if (gPosValid.w > 0.5 && !any(isnan(gPosValid.xyz)) && !any(isinf(gPosValid.xyz))) {
                     vec3 gWorldPos = gPosValid.xyz;
@@ -1338,20 +1340,6 @@ void main() {
         }
 
         radianceAccum += sampleRad;
-
-        if (fmcaa && !isTaaEnabled() && totalSamples == 1u && s == 0u && primaryHitT < push.rayMaxDist) {
-            vec4 hPrevClip = camera.prevViewProj * vec4(primaryWorldPos, 1.0);
-            float hMotionPx = 0.0;
-            if (abs(hPrevClip.w) > 1e-5) {
-                vec2 hPrevUV = (hPrevClip.xy / hPrevClip.w) * 0.5 + 0.5;
-                hMotionPx = length((unjitteredUV - hPrevUV) * size);
-            }
-            float grazing = 1.0 - clamp(abs(dot(-normalize(unjitDir.xyz), primaryNormal)), 0.0, 1.0);
-            float angPrio = max(grazing * 1.15, clamp(hMotionPx * 0.14, 0.0, 1.0));
-            if ((hMotionPx >= 1.25 || grazing >= 0.62) && (angPrio * fovaaScale) >= 0.52) {
-                dynSamples = 2u;
-            }
-        }
     }
 
     // Real 3D Ray-Marched Volumetric Sun & Moon Crepuscular Light Shafts (dynamically controlled via CameraUBO!)

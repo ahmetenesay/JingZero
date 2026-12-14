@@ -71,6 +71,8 @@ public class JZVideoSettingsScreen extends Screen {
     private final List<Integer> rightWidgetBaseY = new ArrayList<>();
     private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
     private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
+    private AbstractWidget aaDropdownWidget = null;
+    private AbstractWidget rgssDropdownWidget = null;
     private String actionToast = null;
 
     private void toggleGroup(String groupId, boolean defaultOpen) {
@@ -553,16 +555,26 @@ public class JZVideoSettingsScreen extends Screen {
 
         addTreeGroup("cat3_aa", tr("jz.video.grp.antialiasing"), true, tr("jz.video.grp.antialiasing.desc"),
                 cLeft, cW, rowH, curY, List.of(
-                        dropdownOpt(x, w, "aa_mode", trOptions("jz.video.val.aa", 5), cfg.aaMode,
-                                idx -> {
-                                    cfg.aaMode = idx;
-                                    cfg.applyToEngine();
-                                }),
-                        dropdownOpt(x, w, "rgss", trOptions("jz.video.val.rgss", 3), cfg.rgssMode,
-                                idx -> {
-                                    cfg.rgssMode = idx;
-                                    cfg.applyToEngine();
-                                }),
+                        y -> {
+                            AbstractWidget wAa = dropdownOpt(x, w, "aa_mode", trOptions("jz.video.val.aa", 5), cfg.aaMode,
+                                    idx -> {
+                                        cfg.aaMode = idx;
+                                        cfg.applyToEngine();
+                                    }).create(y);
+                            aaDropdownWidget = wAa;
+                            if (cfg.isAiUpscalingActive()) wAa.active = false;
+                            return wAa;
+                        },
+                        y -> {
+                            AbstractWidget wRgss = dropdownOpt(x, w, "rgss", trOptions("jz.video.val.rgss", 3), cfg.rgssMode,
+                                    idx -> {
+                                        cfg.rgssMode = idx;
+                                        cfg.applyToEngine();
+                                    }).create(y);
+                            rgssDropdownWidget = wRgss;
+                            if (cfg.isAiUpscalingActive()) wRgss.active = false;
+                            return wRgss;
+                        },
                         sliderOpt(x, w, "denoiser_passes", cfg.denoiserPasses / 4.0,
                                 v -> tr("jz.menu.level", (int) Math.round(v * 4.0)),
                                 v -> {
@@ -1134,7 +1146,8 @@ public class JZVideoSettingsScreen extends Screen {
                 boolean revealed = eT >= 0.08f && (animBaseY + child.getHeight() - 4 <= groupRevealBottom);
                 boolean inside = revealed && (childY >= viewTop - 2) && (childY + child.getHeight() <= viewBot + 2);
                 child.visible = inside;
-                child.active = inside && eT >= 0.45f;
+                boolean lockAiAa = cfg.isAiUpscalingActive() && (child == aaDropdownWidget || child == rgssDropdownWidget);
+                child.active = inside && eT >= 0.45f && !lockAiAa;
             }
             yCursor += revealSpan + (eT > 0.5f ? 4 : 2);
         }

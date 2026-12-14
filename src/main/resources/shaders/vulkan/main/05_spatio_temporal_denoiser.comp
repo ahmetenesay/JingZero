@@ -579,23 +579,23 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
             int halfArms = (arms >= 8) ? 4 : ((arms >= 6) ? 3 : 2);
             float baseTilt = 0.2617994; // 15 deg optical aperture blade tilt (signature FH5 starburst look)
             float stepAngle = 3.14159265 / float(halfArms);
-            float streakLod = min(1.6, maxMip);
-            vec2 aspectStep = vec2(texel.x * 5.0, texel.y * 5.0);
+            float streakLod = min(2.2, maxMip);
+            vec2 aspectStep = vec2(texel.x * 6.5, texel.y * 6.5);
             vec3 starburst = vec3(0.0);
             for (int a = 0; a < halfArms; a++) {
                 float ang = baseTilt + float(a) * stepAngle;
                 vec2 dir = vec2(cos(ang), sin(ang)) * aspectStep;
-                for (int k = 1; k <= 5; k++) {
+                for (int k = 1; k <= 3; k++) {
                     float fk = float(k);
-                    float falloff = exp(-fk * 0.44);
-                    vec2 off = dir * (fk * fk * 0.72);
+                    float falloff = exp(-fk * 0.58);
+                    vec2 off = dir * (fk * fk * 1.15);
                     vec3 sPos = safePyramidLod(uv + off, uvMin, uvMax, streakLod) * adaptedExposure;
                     vec3 sNeg = safePyramidLod(uv - off, uvMin, uvMax, streakLod) * adaptedExposure;
-                    vec3 ePos = extractGlareExcess(sPos, 1.95, 1.32);
-                    vec3 eNeg = extractGlareExcess(sNeg, 1.95, 1.32);
+                    vec3 ePos = extractGlareExcess(sPos, 1.90, 1.32);
+                    vec3 eNeg = extractGlareExcess(sNeg, 1.90, 1.32);
                     // Subtle optical lens diffraction dispersion across arm tips
-                    vec3 prism = mix(vec3(1.06, 1.00, 0.92), vec3(0.90, 1.00, 1.10), fk * 0.18);
-                    starburst += (ePos + eNeg) * (falloff * 0.032) * prism;
+                    vec3 prism = mix(vec3(1.06, 1.00, 0.92), vec3(0.90, 1.00, 1.10), fk * 0.28);
+                    starburst += (ePos + eNeg) * (falloff * 0.048) * prism;
                 }
             }
             bloom += starburst * tightSpread * (4.0 / float(halfArms * 2));

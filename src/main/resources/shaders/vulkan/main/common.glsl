@@ -2307,7 +2307,7 @@ vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBas
 
 vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight) {
     float altMin = getCloudAltitude();
-    float thick = clamp(getCloudThickness() * 0.32, 8.0, 48.0);
+    float thick = clamp(getCloudThickness() * 0.45, 12.0, 72.0);
     float altMax = altMin + thick;
     float coverage = getCloudCoverage();
     float densityScl = getCloudDensity();
@@ -2316,45 +2316,91 @@ vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, fl
     int genus = getCloudGenus();
     float timeSec = getCloudTimeSec();
 
-    if (abs(rayDir.y) < 0.012 && origin.y < altMin) {
+    float tEnter, tExit;
+    if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
+        return skyBase;
+    }
+    tEnter = max(0.0, tEnter);
+    tExit = min(tExit, tEnter + 2200.0);
+    if (tExit <= tEnter + 0.5) {
         return skyBase;
     }
 
-    // Raycast against crisp 3D quantized voxel grid slabs
+    // Exact 3D Amanatides-Woo DDA Voxel Grid Traversal (multi-tier 3D cubes with crisp analytical face normals!)
     float cellXZ = 14.0 * clamp(scale, 0.4, 2.5);
-    float cellY = max(6.0, thick * 0.5);
-    float tStart = (origin.y < altMin) ? ((altMin - origin.y) / max(0.015, rayDir.y))
-    : ((origin.y > altMax) ? ((altMax - origin.y) / min(-0.015, rayDir.y)) : 0.0);
-    float tEnd = (origin.y < altMin) ? ((altMax - origin.y) / max(0.015, rayDir.y))
-    : ((origin.y > altMax) ? ((altMin - origin.y) / min(-0.015, rayDir.y))
-    : (rayDir.y >= 0.0 ? (altMax - origin.y) / max(0.02, rayDir.y) : (altMin - origin.y) / min(-0.02, rayDir.y)));
-    if (tEnd <= tStart || tStart > 2600.0) {
-        return skyBase;
-    }
-    tStart = max(0.0, tStart);
-    tEnd = min(2600.0, tEnd);
+    float cellY = clamp(thick * 0.25, 4.0, 12.0);
+    vec3 cellSize = vec3(cellXZ, cellY, cellXZ);
 
-    int steps = 16;
-    float dt = (tEnd - tStart) / float(steps);
-    for (int i = 0; i < steps; i++) {
-        float t = tStart + (float(i) + 0.5) * dt;
-        vec3 p = origin + rayDir * t;
-        vec3 voxelCenter = vec3(
-        (floor(p.x / cellXZ) + 0.5) * cellXZ,
-        (floor((p.y - altMin) / cellY) + 0.5) * cellY + altMin,
-        (floor(p.z / cellXZ) + 0.5) * cellXZ
-        );
-        float hFrac;
-        float d = sampleCloudDensity(voxelCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, hFrac);
-        if (d > 0.14) {
-            // Crisp quantized voxel face shading
-            float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
-            float topBright = mix(0.68, 1.0, hFrac);
-            vec3 sunTint = mix(vec3(2.15, 2.08, 1.98), vec3(2.45, 0.92, 0.38), clamp(twilight * 1.15, 0.0, 1.0)) * max(0.25, camera.sunDirection.w) * dayVis;
-            vec3 ambTint = mix(vec3(0.08, 0.11, 0.20), vec3(0.58, 0.66, 0.80), dayVis);
-            vec3 voxelCol = (sunTint * (0.45 + 0.55 * topBright) + ambTint) * clamp(0.65 + 0.35 * d, 0.65, 1.15);
-            float alpha = clamp(d * densityScl * 0.92, 0.15, 0.94) * exp(-max(0.0, t - 350.0) * 0.00065);
-            return mix(skyBase, voxelCol, alpha);
+    vec3 startPos = origin + rayDir * (tEnter + 0.05);
+    vec3 pGrid = startPos / cellSize;
+    ivec3 vox = ivec3(floor(pGrid));
+    ivec3 stepDir = ivec3(
+    (rayDir.x >= 0.0) ? 1 : -1,
+    (rayDir.y >= 0.0) ? 1 : -1,
+    (rayDir.z >= 0.0) ? 1 : -1);
+
+    vec3 safeInv = vec3(
+    (abs(rayDir.x) > 1e-6) ? (1.0 / rayDir.x) : 1e6,
+    (abs(rayDir.y) > 1e-6) ? (1.0 / rayDir.y) : 1e6,
+    (abs(rayDir.z) > 1e-6) ? (1.0 / rayDir.z) : 1e6);
+    vec3 tDelta = abs(cellSize * safeInv);
+    vec3 nextBound = vec3(
+    (float(vox.x + (stepDir.x > 0 ? 1 : 0))) * cellSize.x,
+    (float(vox.y + (stepDir.y > 0 ? 1 : 0))) * cellSize.y,
+    (float(vox.z + (stepDir.z > 0 ? 1 : 0))) * cellSize.z);
+    vec3 tMax = (nextBound - origin) * safeInv;
+    tMax = mix(tMax, vec3(1e9), lessThanEqual(abs(rayDir), vec3(1e-6)));
+
+    vec3 faceNormal = normalize(-rayDir);
+    float tCurr = tEnter;
+    const int MAX_DDA_STEPS = 32;
+
+    for (int i = 0; i < MAX_DDA_STEPS; i++) {
+        vec3 vCenter = (vec3(vox) + vec3(0.5)) * cellSize;
+        if (vCenter.y >= altMin - cellY * 0.5 && vCenter.y <= altMax + cellY * 0.5) {
+            float hFrac;
+            float d = sampleCloudDensity(vCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, hFrac);
+            if (d > 0.14) {
+                // Analytical 3D voxel cube face shading + 2-tap sun self-shadow
+                float sunOccl = 0.0;
+                float uH;
+                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 1.4, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, uH);
+                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 3.2, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, uH);
+                float selfShadow = exp(-sunOccl * densityScl * 1.15);
+
+                float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
+                float ndl = max(0.0, dot(faceNormal, sunDir));
+                float faceShade = mix(0.46, 1.0, ndl) * mix(0.72, 1.0, max(0.0, faceNormal.y * 0.5 + 0.5));
+                float topBright = mix(0.66, 1.0, hFrac);
+
+                vec3 sunTint = mix(vec3(2.25, 2.15, 2.02), vec3(2.55, 0.94, 0.38), clamp(twilight * 1.15, 0.0, 1.0))
+                * max(0.25, camera.sunDirection.w) * dayVis * selfShadow;
+                vec3 ambTint = mix(vec3(0.08, 0.11, 0.20), vec3(0.56, 0.65, 0.82), dayVis);
+                vec3 voxelCol = (sunTint * (0.35 + 0.65 * faceShade) * topBright + ambTint * (0.68 + 0.32 * max(0.0, faceNormal.y)))
+                * clamp(0.72 + 0.28 * d, 0.72, 1.12);
+                float alpha = clamp(d * densityScl * 0.95, 0.22, 0.96) * exp(-max(0.0, tCurr - 420.0) * 0.00055);
+                return mix(skyBase, voxelCol, alpha);
+            }
+        }
+
+        if (tMax.x < tMax.y && tMax.x < tMax.z) {
+            tCurr = tMax.x;
+            tMax.x += tDelta.x;
+            vox.x += stepDir.x;
+            faceNormal = vec3(- float(stepDir.x), 0.0, 0.0);
+        } else if (tMax.y < tMax.z) {
+            tCurr = tMax.y;
+            tMax.y += tDelta.y;
+            vox.y += stepDir.y;
+            faceNormal = vec3(0.0, - float(stepDir.y), 0.0);
+        } else {
+            tCurr = tMax.z;
+            tMax.z += tDelta.z;
+            vox.z += stepDir.z;
+            faceNormal = vec3(0.0, 0.0, - float(stepDir.z));
+        }
+        if (tCurr > tExit) {
+            break;
         }
     }
     return skyBase;

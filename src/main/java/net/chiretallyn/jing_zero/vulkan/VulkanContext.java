@@ -34,8 +34,27 @@ public final class VulkanContext {
         return INSTANCE;
     }
 
-    public static final int MAX_FRAMES_IN_FLIGHT = 2;
+    public static final int MAX_FRAMES_IN_FLIGHT = 3;
     public static final Object QUEUE_LOCK = new Object();
+
+    // Zero-allocation pre-baked NVTX phase strings for Nsight / VTune frame profiling
+    private static final Arena NVTX_LABEL_ARENA = Arena.global();
+    private static final long NVTX_LBL_ASYNC_COMPUTE = NVTX_LABEL_ARENA.allocateFrom("JZ::AsyncCompute").address();
+    private static final long NVTX_LBL_BLAS_BUILD = NVTX_LABEL_ARENA.allocateFrom("JZ::BlasBuild").address();
+    private static final long NVTX_LBL_HYBRID_GBUF = NVTX_LABEL_ARENA.allocateFrom("JZ::HybridMeshletGBuf").address();
+    private static final long NVTX_LBL_HWRT = NVTX_LABEL_ARENA.allocateFrom("JZ::HWRT_Trace").address();
+    private static final long NVTX_LBL_DRAW_BRIDGE = NVTX_LABEL_ARENA.allocateFrom("JZ::DrawBridge_Flush").address();
+    private static final long NVTX_LBL_PRESENT = NVTX_LABEL_ARENA.allocateFrom("JZ::QueuePresent").address();
+    // Deferred destruction monotonic frame ring (MAX_FRAMES_IN_FLIGHT = 3)
+    private final AtomicLong currentFrameIndex = new AtomicLong(0L);
+
+    private static boolean pushNvtxPhase(long asciiPtr) {
+        if (asciiPtr != 0L && net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.isNvtxFastAvailable()) {
+            net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.nvtxPushAscii(asciiPtr);
+            return true;
+        }
+        return false;
+    }
 
     private boolean initialized = false;
     private long windowHandle = 0L;
@@ -120,8 +139,11 @@ public final class VulkanContext {
     private volatile float lastGpuFrameTimeMs = 0.0f;
     private volatile float engineGpuOverheadPercent = 0.0f;
 
-    // Deferred destruction monotonic frame ring (MAX_FRAMES_IN_FLIGHT = 2)
-    private final AtomicLong currentFrameIndex = new AtomicLong(0L);
+    private static void popNvtxPhase(boolean pushed) {
+        if (pushed) {
+            net.chiretallyn.jing_zero.hardware.UniversalNativeFastBridge.nvtxPop();
+        }
+    }
     private final long[] slotSubmittedFrame = new long[MAX_FRAMES_IN_FLIGHT];
     private final java.util.concurrent.ConcurrentLinkedQueue<DeferredAction> deferredQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
@@ -1349,69 +1371,94 @@ public final class VulkanContext {
                     var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
                     var dhEngine = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
                     boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhEngine.hasPendingGpuDispatch();
-                    if (hasAsyncComputeWork
-                            && physicalDeviceInfo.dedicatedComputeQueue()
-                            && !computeCommandPool.equals(MemorySegment.NULL)
-                            && computeCommandBuffers[currentFrame] != null
-                            && !computeCommandBuffers[currentFrame].equals(MemorySegment.NULL)
-                            && timelineSemaphoreEnabled
-                            && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
-                        MemorySegment cCmd = computeCommandBuffers[currentFrame];
-                        long cCmdAddr = cCmd.address();
-                        VulkanFastCmd.resetCommandBuffer(cCmdAddr, 0);
-                        VulkanFastCmd.beginCommandBuffer(cCmdAddr, beginInfo.address());
-                        boolean dispatchedDibss = dibssGpu.hasQueuedComputeDispatch() && dibssGpu.flushQueuedComputePass(cCmd);
-                        boolean dispatchedDh = dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cCmd, arena, currentFrame);
-                        VulkanFastCmd.endCommandBuffer(cCmdAddr);
-                        if (dispatchedDibss || dispatchedDh) {
-                            long targetVal = ++computeTimelineValue;
-                            MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, targetVal);
-                            MemorySegment compTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
-                            VkTimelineSemaphoreSubmitInfo.sType(compTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
-                            VkTimelineSemaphoreSubmitInfo.pNext(compTimeline, MemorySegment.NULL);
-                            VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(compTimeline, 0);
-                            VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(compTimeline, MemorySegment.NULL);
-                            VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(compTimeline, 1);
-                            VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(compTimeline, pSigVals);
+                    boolean nvtxComp = pushNvtxPhase(NVTX_LBL_ASYNC_COMPUTE);
+                    try {
+                        if (hasAsyncComputeWork
+                                && physicalDeviceInfo.dedicatedComputeQueue()
+                                && !computeCommandPool.equals(MemorySegment.NULL)
+                                && computeCommandBuffers[currentFrame] != null
+                                && !computeCommandBuffers[currentFrame].equals(MemorySegment.NULL)
+                                && timelineSemaphoreEnabled
+                                && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
+                            MemorySegment cCmd = computeCommandBuffers[currentFrame];
+                            long cCmdAddr = cCmd.address();
+                            VulkanFastCmd.resetCommandBuffer(cCmdAddr, 0);
+                            VulkanFastCmd.beginCommandBuffer(cCmdAddr, beginInfo.address());
+                            boolean dispatchedDibss = dibssGpu.hasQueuedComputeDispatch() && dibssGpu.flushQueuedComputePass(cCmd);
+                            boolean dispatchedDh = dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cCmd, arena, currentFrame);
+                            VulkanFastCmd.endCommandBuffer(cCmdAddr);
+                            if (dispatchedDibss || dispatchedDh) {
+                                long targetVal = ++computeTimelineValue;
+                                MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, targetVal);
+                                MemorySegment compTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+                                VkTimelineSemaphoreSubmitInfo.sType(compTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+                                VkTimelineSemaphoreSubmitInfo.pNext(compTimeline, MemorySegment.NULL);
+                                VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(compTimeline, 0);
+                                VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(compTimeline, MemorySegment.NULL);
+                                VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(compTimeline, 1);
+                                VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(compTimeline, pSigVals);
 
-                            MemorySegment compSubmit = VkSubmitInfo.allocate(arena);
-                            VkSubmitInfo.sType(compSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
-                            VkSubmitInfo.pNext(compSubmit, compTimeline);
-                            VkSubmitInfo.waitSemaphoreCount(compSubmit, 0);
-                            VkSubmitInfo.pWaitSemaphores(compSubmit, MemorySegment.NULL);
-                            VkSubmitInfo.pWaitDstStageMask(compSubmit, MemorySegment.NULL);
-                            VkSubmitInfo.commandBufferCount(compSubmit, 1);
-                            VkSubmitInfo.pCommandBuffers(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, cCmdAddr));
-                            VkSubmitInfo.signalSemaphoreCount(compSubmit, 1);
-                            VkSubmitInfo.pSignalSemaphores(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
-                            synchronized (computeQueueLock) {
-                                if (Vulkan.vkQueueSubmit(computeQueue, 1, compSubmit, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
-                                    pendingAsyncComputeSignalVal = targetVal;
-                                    computeSlotTimelineValue[currentFrame] = targetVal;
-                                    if (dispatchedDh) {
-                                        dhEngine.markGpuComputeSubmitted(currentFrame, targetVal, true);
+                                MemorySegment compSubmit = VkSubmitInfo.allocate(arena);
+                                VkSubmitInfo.sType(compSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+                                VkSubmitInfo.pNext(compSubmit, compTimeline);
+                                VkSubmitInfo.waitSemaphoreCount(compSubmit, 0);
+                                VkSubmitInfo.pWaitSemaphores(compSubmit, MemorySegment.NULL);
+                                VkSubmitInfo.pWaitDstStageMask(compSubmit, MemorySegment.NULL);
+                                VkSubmitInfo.commandBufferCount(compSubmit, 1);
+                                VkSubmitInfo.pCommandBuffers(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, cCmdAddr));
+                                VkSubmitInfo.signalSemaphoreCount(compSubmit, 1);
+                                VkSubmitInfo.pSignalSemaphores(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
+                                synchronized (computeQueueLock) {
+                                    if (Vulkan.vkQueueSubmit(computeQueue, 1, compSubmit, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
+                                        pendingAsyncComputeSignalVal = targetVal;
+                                        computeSlotTimelineValue[currentFrame] = targetVal;
+                                        if (dispatchedDh) {
+                                            dhEngine.markGpuComputeSubmitted(currentFrame, targetVal, true);
+                                        }
                                     }
                                 }
                             }
+                        } else if (hasAsyncComputeWork) {
+                            if (dibssGpu.hasQueuedComputeDispatch()) {
+                                dibssGpu.flushQueuedComputePass(cmd);
+                            }
+                            if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
+                                dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
+                            }
                         }
-                    } else if (hasAsyncComputeWork) {
-                        if (dibssGpu.hasQueuedComputeDispatch()) {
-                            dibssGpu.flushQueuedComputePass(cmd);
-                        }
-                        if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
-                            dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
-                        }
+                    } finally {
+                        popNvtxPhase(nvtxComp);
                     }
                     // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions BEFORE TLAS & Ray Tracing
-                    net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().recordBatchedBuildsAndCompactions(cmd, arena);
+                    boolean nvtxBlas = pushNvtxPhase(NVTX_LBL_BLAS_BUILD);
+                    try {
+                        net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().recordBatchedBuildsAndCompactions(cmd, arena);
+                    } finally {
+                        popNvtxPhase(nvtxBlas);
+                    }
                     // 2.5. Hybrid Meshlet Primary G-Buffer Pass (activates RTX hardware raster units BEFORE HWRT!)
                     if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
-                        VulkanGraphicsPipeline.getInstance().recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight);
+                        boolean nvtxGbuf = pushNvtxPhase(NVTX_LBL_HYBRID_GBUF);
+                        try {
+                            VulkanGraphicsPipeline.getInstance().recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight);
+                        } finally {
+                            popNvtxPhase(nvtxGbuf);
+                        }
                     }
                     // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare + Upscaler
-                    dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
+                    boolean nvtxRt = pushNvtxPhase(NVTX_LBL_HWRT);
+                    try {
+                        dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
+                    } finally {
+                        popNvtxPhase(nvtxRt);
+                    }
                     // 4. Coalesced Graphics DrawBridge + Zero-Stall Skia 2D Composite + PRESENT_SRC_KHR transition
-                    VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
+                    boolean nvtxDraw = pushNvtxPhase(NVTX_LBL_DRAW_BRIDGE);
+                    try {
+                        VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
+                    } finally {
+                        popNvtxPhase(nvtxDraw);
+                    }
                     if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
                         VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(), timestampQueryPool.address(), qBase + 1);
                         recordedTimestamps = true;
@@ -1537,8 +1584,13 @@ public final class VulkanContext {
             if (lowLatency2Enabled) {
                 setLowLatency2Marker(arena, presentId, 4 /* PRESENT_START */);
             }
-            synchronized (QUEUE_LOCK) {
-                res = swapchain.present(presentQueue, presentSem, imageIndex);
+            boolean nvtxPres = pushNvtxPhase(NVTX_LBL_PRESENT);
+            try {
+                synchronized (QUEUE_LOCK) {
+                    res = swapchain.present(presentQueue, presentSem, imageIndex);
+                }
+            } finally {
+                popNvtxPhase(nvtxPres);
             }
             if (lowLatency2Enabled) {
                 setLowLatency2Marker(arena, presentId, 5 /* PRESENT_END */);

@@ -74,7 +74,53 @@ void main() {
     if (use5Ch) {
         float diffSlice = float(sliceId);
         float physSlice = ((pbrFlags & 512u) != 0u && physId > 0u) ? float(physId) : diffSlice;
-        vec4 diff = textureGrad(BlockTextures, vec3(inUv, diffSlice), dUdx, dUdy);
+        vec2 uv = inUv;
+        vec3 upRef = abs(geomN.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(upRef, geomN));
+        vec3 B = cross(geomN, T);
+        vec3 viewW = scene.camPosTime.xyz - inWorldPos;
+        float hitDist = length(viewW);
+
+        // Continuous 50%-Centered 3D Relief POM inside Hybrid G-Buffer so DLSS/XeSS/AA toggles NEVER strip/break POM!
+        if ((pbrFlags & 256u) != 0u && hitDist < 20.0) {
+            vec3 Vw = viewW / max(hitDist, 1e-4);
+            vec3 viewTS = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, geomN));
+            float vz = abs(viewTS.z);
+            float distFade = 1.0 - smoothstep(12.0, 20.0, hitDist);
+            float angleTaper = smoothstep(0.06, 0.24, vz);
+            float depthPom = 0.075 * distFade * angleTaper;
+            if (depthPom > 1e-4) {
+                vec2 dirUV = vec2(-viewTS.x, -viewTS.y) * (depthPom / max(vz, 0.24));
+                vec2 uvTop = uv - dirUV * 0.5;
+                float tPrev = 0.0, tCurr = 0.0, hPrev = texture(BlockRHGSBMTextures, vec3(uvTop, physSlice)).r;
+                float hCurr = hPrev;
+                bool hit = (hPrev >= 1.0 - 1e-4);
+                const int STEPS = 12;
+                float dt = 1.0 / float(STEPS);
+                if (!hit) {
+                    for (int s = 1; s <= STEPS; ++s) {
+                        tCurr = float(s) * dt;
+                        hCurr = texture(BlockRHGSBMTextures, vec3(uvTop + dirUV * tCurr, physSlice)).r;
+                        if (hCurr >= (1.0 - tCurr)) { hit = true; break; }
+                        tPrev = tCurr;
+                        hPrev = hCurr;
+                    }
+                }
+                float tHit = hit ? tCurr : 1.0;
+                if (hit && tCurr > tPrev) {
+                    float loDiff = hPrev - (1.0 - tPrev);
+                    float hiDiff = hCurr - (1.0 - tCurr);
+                    float sec = (abs(hiDiff - loDiff) > 1e-4) ? clamp(-loDiff / (hiDiff - loDiff), 0.0, 1.0) : 0.5;
+                    tHit = mix(tPrev, tCurr, sec);
+                    vec2 midUV = uvTop + dirUV * tHit;
+                    float hM = texture(BlockRHGSBMTextures, vec3(midUV, physSlice)).r;
+                    if (hM >= (1.0 - tHit)) tHit = mix(tPrev, tHit, 0.5); else tHit = mix(tHit, tCurr, 0.5);
+                }
+                uv = uvTop + dirUV * tHit;
+            }
+        }
+
+        vec4 diff = textureGrad(BlockTextures, vec3(uv, diffSlice), dUdx, dUdy);
         albedo = diff.rgb;
         alpha = diff.a;
         if ((pbrFlags & 16u) == 0u) {
@@ -85,17 +131,14 @@ void main() {
         }
 
         if ((pbrFlags & 32u) != 0u) {
-            vec3 rawN = textureGrad(BlockNormalTextures, vec3(inUv, physSlice), dUdx, dUdy).rgb * 2.0 - 1.0;
-            vec3 upRef = abs(geomN.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-            vec3 T = normalize(cross(upRef, geomN));
-            vec3 B = cross(geomN, T);
+            vec3 rawN = textureGrad(BlockNormalTextures, vec3(uv, physSlice), dUdx, dUdy).rgb * 2.0 - 1.0;
             shadingN = normalize(T * rawN.x + B * rawN.y + geomN * max(0.15, rawN.z));
         }
         if ((pbrFlags & 64u) != 0u) {
-            ao = clamp(textureGrad(BlockAoTextures, vec3(inUv, physSlice), dUdx, dUdy).r, 0.25, 1.0);
+            ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physSlice), dUdx, dUdy).r, 0.25, 1.0);
         }
         if ((pbrFlags & 256u) != 0u) {
-            vec3 rhg = textureGrad(BlockRHGSBMTextures, vec3(inUv, physSlice), dUdx, dUdy).rgb;
+            vec3 rhg = textureGrad(BlockRHGSBMTextures, vec3(uv, physSlice), dUdx, dUdy).rgb;
             roughness = clamp(1.0 - rhg.g, 0.06, 0.96);
             metalness = clamp(rhg.b, 0.0, 1.0);
         }
@@ -112,8 +155,10 @@ void main() {
     // Analytical Screen-Space Motion Vector (prevUV - currUV) for Zero-Ghosting Reprojection & XeSS/DLSS
     vec2 motionUv = vec2(0.0);
     if (scene.dimFlags.w > 0.5 && abs(inCurrClipPos.w) > 1e-5 && abs(inPrevClipPos.w) > 1e-5) {
-        vec2 currUv = (inCurrClipPos.xy / inCurrClipPos.w) * 0.5 + 0.5;
-        vec2 prevUv = (inPrevClipPos.xy / inPrevClipPos.w) * 0.5 + 0.5;
+        vec2 currNdc = inCurrClipPos.xy / inCurrClipPos.w;
+        vec2 prevNdc = inPrevClipPos.xy / inPrevClipPos.w;
+        vec2 currUv = vec2(currNdc.x * 0.5 + 0.5, 0.5 - currNdc.y * 0.5);
+        vec2 prevUv = vec2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
         vec2 mv = prevUv - currUv;
         motionUv = all(equal(mv, mv)) ? clamp(mv, vec2(-1.0), vec2(1.0)) : vec2(0.0);
     }

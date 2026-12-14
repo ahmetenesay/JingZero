@@ -884,6 +884,56 @@ public final class VulkanDrawBridge {
      * Queues opaque terrain chunk meshlets specifically for the Faz 2 Hybrid Meshlet Primary G-Buffer Pass
      * (runs before HWRT RayGen without adding a forward swapchain raster batch marker).
      */
+    public synchronized int submitCachedHybridGbufferMeshlets(
+            VulkanGraphicsPipeline.CachedChunkMeshlets cached,
+            Object camViewProj,
+            int textureId,
+            float relOffX,
+            float relOffY,
+            float relOffZ) {
+        if (cached == null || camViewProj == null) {
+            return 0;
+        }
+        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
+        float[] mat = new float[16];
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
+        return VulkanGraphicsPipeline.getInstance().queueCachedChunkMeshlets(
+                cached, mat, textureId, relOffX, relOffY, relOffZ);
+    }
+
+    public synchronized int submitCachedTerrainMeshlets(
+            VulkanGraphicsPipeline.CachedChunkMeshlets cached,
+            Object camViewProj,
+            int textureId,
+            float relOffX,
+            float relOffY,
+            float relOffZ) {
+        if (cached == null || camViewProj == null) {
+            return 0;
+        }
+        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
+        float[] mat = new float[16];
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
+        int added = VulkanGraphicsPipeline.getInstance().queueCachedChunkMeshlets(
+                cached, mat, textureId, relOffX, relOffY, relOffZ);
+        if (added > 0 && !meshletMarkerEmittedThisFrame) {
+            meshletMarkerEmittedThisFrame = true;
+            ensureBatchCapacity(batchCount + 1);
+            int idx = batchCount++;
+            batchFirstIndex[idx] = 0;
+            batchIndexCount[idx] = 0;
+            batchVertexOffset[idx] = 0;
+            batchTextureId[idx] = 0;
+            batchPipelineKey[idx] = 0;
+            batchShaderMode[idx] = 0;
+            batchAlphaCutout[idx] = 0f;
+            batchFlags[idx] = BATCH_FLAG_FLUSH_MESHLETS;
+            batchTargetFboTexId[idx] = 0;
+            batchOffscreenSeq[idx] = 0;
+        }
+        return added;
+    }
+
     public synchronized int submitHybridGbufferMeshlets(
             MemorySegment srcVertices,
             int vertexCount,

@@ -50,6 +50,8 @@
       "ServerChunkCacheTickMixin",
       "EntityTickListMixin",
       "PersistentEntitySectionManagerCallbackMixin",
+      "DynamicGraphMinFixedPointMixin",
+      "PoiManagerMixin",
       "LegacyRandomSourceMixin",
         "ResourceLocationMixin",
       "RegionFileStorageMixin",

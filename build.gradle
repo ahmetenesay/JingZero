@@ -643,7 +643,7 @@ tasks.register('compileShaders') {
 
                         if (!dst.exists() || latestInputMod > dst.lastModified()) {
                             dst.parentFile.mkdirs()
-                            def cmd = [glslcExe.toString(), '--target-env=vulkan1.3', '-O']
+                            def cmd = [glslcExe.toString(), '--target-env=vulkan1.4', '-O']
                             if (job.stage != null) {
                                 cmd << "-fshader-stage=${job.stage}".toString()
                             }
@@ -657,6 +657,13 @@ tasks.register('compileShaders') {
                             def res = runLoggedTool("glslc:${src.name}", cmd, src.parentFile)
                             if (res.exitCode != 0 || !dst.exists()) {
                                 throw new GradleException("[JingZero-Shaders] glslc FAILED for ${src.name} (exitCode=${res.exitCode}):\n${res.output}")
+                            }
+                            if (new File(spirvOptExe.toString()).exists()) {
+                                def optTmp = new File(tempDir, "${job.baseName}.opt.spv")
+                                def optRes = runLoggedTool("spirv-opt:${dst.name}", [spirvOptExe.toString(), '-O', dst.absolutePath.toString(), '-o', optTmp.absolutePath.toString()], src.parentFile)
+                                if (optRes.exitCode == 0 && optTmp.exists() && optTmp.length() < dst.length()) {
+                                    dst.bytes = optTmp.bytes
+                                }
                             }
                             compiledCount++
                         } else {

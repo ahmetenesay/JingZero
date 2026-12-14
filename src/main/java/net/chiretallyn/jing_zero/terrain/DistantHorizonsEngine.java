@@ -54,7 +54,46 @@ public final class DistantHorizonsEngine {
     public static final int DH_MACRO_CHUNK_BLOCKS = 64;
     public static final int MAX_DH_DISTANCE_BLOCKS = 8192;
     public static final int MIN_DH_DISTANCE_BLOCKS = 256;
+    public static final int MAX_DH_REAL_TERRAIN_POLYS_PER_CHUNK = 512;
     public static final int PBR_FLAG_DH_PALETTE_NOISE = 8192;
+
+    /**
+     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk for AAA Real Terrain geometry:
+     * Level 1 = 32 polys (4x4 quads) linearly scaling up to Level 16 = 512 polys (16x16 quads).
+     */
+    public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16) {
+        int q = Math.max(1, Math.min(16, qualityLevel1To16));
+        return q * 32; // Linear: 32 .. 512 polys/macro-chunk (512 at level 16)
+    }
+
+    /**
+     * Resolves linear ring polygon count per 64x64 DH macro-chunk for ring index {@code ringIdx} in {@code [0..ringCount-1]}.
+     */
+    public static int resolveRingPolysPerDhMacroChunk(int qualityLevel1To16, int ringIdx, int ringCount) {
+        int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16);
+        int denom = Math.max(1, ringCount);
+        float frac = Math.max(0.0f, 1.0f - (float) Math.max(0, ringIdx) / (float) denom);
+        return Math.max(8, Math.round(8 + (maxPolys - 8) * frac));
+    }
+
+    /**
+     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..16).
+     */
+    public static int resolveCellSubdivisionsForRealTerrain(int cellSizeBlocks, int ringPolysPerMacroChunk) {
+        double macroChunksInCell = Math.max(0.25, ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS) * ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS));
+        double targetQuads = (ringPolysPerMacroChunk * 0.5) * macroChunksInCell;
+        int n = (int) Math.round(Math.sqrt(Math.max(1.0, targetQuads)));
+        return Math.max(1, Math.min(16, n));
+    }
+
+    private static float sampleContinuousMicroRelief(float wx, float wz, long seed, float ampBlocks) {
+        if (ampBlocks <= 0.05f) return 0f;
+        double sx = wx * 0.042 + (seed & 0xFFFFL) * 0.0013;
+        double sz = wz * 0.042 + ((seed >>> 16) & 0xFFFFL) * 0.0013;
+        double w1 = Math.sin(sx * 1.13 + Math.cos(sz * 0.87)) * Math.cos(sz * 1.09 - Math.sin(sx * 0.71));
+        double w2 = Math.sin(sx * 2.41 - sz * 1.93) * 0.45;
+        return (float) ((w1 + w2) * 0.68 * ampBlocks);
+    }
     private static final Logger LOGGER = LogManager.getLogger("JingZero-DistantHorizons");
     private static final DistantHorizonsEngine INSTANCE = new DistantHorizonsEngine();
     private static final int GRID_SIDE = 64; // 64x64 = 4096 terrain cells around camera
@@ -327,7 +366,9 @@ public final class DistantHorizonsEngine {
     }
 
     private static DhMeshCpuData buildMeshCpuFromLodGrid(
-            int originX, int originZ, int cellSizeBlocks, int textureMode, int geometryMode, int[] cells) {
+            int originX, int originZ, int cellSizeBlocks, int textureMode, int geometryMode,
+            int lodQualityLevels, int lodTransitionMacro, long worldSeed,
+            float camX, float camZ, int[] cells) {
         VulkanPbrMaterialManager pbr = VulkanPbrMaterialManager.getInstance();
         int[] tagSlices = {
                 pbr.resolveBlockStateFaceMaterial(Blocks.WATER.defaultBlockState(), Direction.UP).faceSlice(),
@@ -347,18 +388,6 @@ public final class DistantHorizonsEngine {
                 : VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY;
 
         int maxCells = GRID_SIDE * GRID_SIDE;
-        int maxQuads = maxCells * 6; // top + 4 cliff skirts + optional forest canopy
-        float[] opPos = new float[maxQuads * 12];
-        float[] opNorm = new float[maxQuads * 12];
-        float[] opUv = new float[maxQuads * 8];
-        int[] opRgba = new int[maxQuads * 4];
-        int[] opLight = new int[maxQuads * 4];
-        int[] opSlice = new int[maxQuads * 4];
-        int[] opPhys = new int[maxQuads * 4];
-        int[] opFlags = new int[maxQuads * 4];
-        int[] opIdx = new int[maxQuads * 6];
-        int opV = 0, opI = 0;
-
         float[] wPos = new float[maxCells * 12];
         float[] wNorm = new float[maxCells * 12];
         float[] wUv = new float[maxCells * 8];
@@ -374,7 +403,8 @@ public final class DistantHorizonsEngine {
         final float tileRepeat = (float) cellSizeBlocks * 0.25f;
 
         if (geometryMode == 1) {
-            // AAA REAL TERRAIN GEOMETRY MODE: continuous triangulated heightfield mesh with smooth slope normals
+            // AAA REAL TERRAIN GEOMETRY MODE: continuous multi-resolution subdivided heightfield mesh
+            // Scaling linearly 1..16 up to 512 polygons per 64x64 DH macro-chunk (16x16 quads/chunk at L16)!
             float[] gridY = new float[maxCells];
             float[] gridNx = new float[maxCells];
             float[] gridNy = new float[maxCells];
@@ -382,6 +412,7 @@ public final class DistantHorizonsEngine {
             int[] gridMat = new int[maxCells];
             int[] gridRgba = new int[maxCells];
             boolean[] gridValid = new boolean[maxCells];
+            int[] cellSubN = new int[maxCells];
 
             for (int i = 0; i < maxCells; i++) {
                 int cOff = i * 4;
@@ -400,6 +431,45 @@ public final class DistantHorizonsEngine {
                 gridNy[i] = ny;
                 gridNz[i] = nz;
             }
+
+            int totalSubVerts = 0;
+            int totalSubPrims = 0;
+            final int MAX_REAL_TERRAIN_QUADS = 120_000;
+            for (int gz = 0; gz < GRID_SIDE - 1; gz++) {
+                for (int gx = 0; gx < GRID_SIDE - 1; gx++) {
+                    int i00 = gz * GRID_SIDE + gx;
+                    int i10 = i00 + 1;
+                    int i01 = i00 + GRID_SIDE;
+                    int i11 = i01 + 1;
+                    if (!gridValid[i00] || !gridValid[i10] || !gridValid[i01] || !gridValid[i11]) continue;
+                    boolean allWater = (gridMat[i00] == 0 && gridMat[i10] == 0 && gridMat[i01] == 0 && gridMat[i11] == 0);
+                    if (allWater) continue;
+
+                    float wxCenter = originX + (gx + 1.0f) * cellSizeBlocks;
+                    float wzCenter = originZ + (gz + 1.0f) * cellSizeBlocks;
+                    float distMacro64 = Math.max(Math.abs(wxCenter - camX), Math.abs(wzCenter - camZ)) / DH_MACRO_CHUNK_BLOCKS;
+                    int ring = Math.max(0, Math.min(lodQualityLevels - 1, (int) Math.floor(distMacro64 / Math.max(1, lodTransitionMacro))));
+                    int ringPolys = resolveRingPolysPerDhMacroChunk(lodQualityLevels, ring, lodQualityLevels);
+                    int subN = resolveCellSubdivisionsForRealTerrain(cellSizeBlocks, ringPolys);
+                    while (subN > 1 && (totalSubPrims + subN * subN) > MAX_REAL_TERRAIN_QUADS) {
+                        subN--;
+                    }
+                    cellSubN[i00] = subN;
+                    totalSubVerts += (subN + 1) * (subN + 1);
+                    totalSubPrims += subN * subN;
+                }
+            }
+
+            float[] opPos = new float[Math.max(1, totalSubVerts) * 3];
+            float[] opNorm = new float[Math.max(1, totalSubVerts) * 3];
+            float[] opUv = new float[Math.max(1, totalSubVerts) * 2];
+            int[] opRgba = new int[Math.max(1, totalSubVerts)];
+            int[] opLight = new int[Math.max(1, totalSubVerts)];
+            int[] opSlice = new int[Math.max(1, totalSubVerts)];
+            int[] opPhys = new int[Math.max(1, totalSubVerts)];
+            int[] opFlags = new int[Math.max(1, totalSubVerts)];
+            int[] opIdx = new int[Math.max(1, totalSubPrims) * 6];
+            int opV = 0, opI = 0;
 
             for (int gz = 0; gz < GRID_SIDE - 1; gz++) {
                 for (int gx = 0; gx < GRID_SIDE - 1; gx++) {
@@ -430,28 +500,106 @@ public final class DistantHorizonsEngine {
                         continue;
                     }
 
+                    int subN = Math.max(1, cellSubN[i00]);
                     int matPick = (m0 != 0) ? m0 : (gridMat[i10] != 0 ? gridMat[i10] : (gridMat[i01] != 0 ? gridMat[i01] : gridMat[i11]));
                     int topSlice = tagSlices[matPick];
                     int topFlags = pbrTexFlags | ((textureMode == 0 && matPick == 1) ? VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT : 0);
 
-                    setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV,
-                            x0, gridY[i00], z0, 0f, 0f, gridNx[i00], gridNy[i00], gridNz[i00], gridRgba[i00], fullDayLight, topSlice, 0, topFlags);
-                    setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 1,
-                            x1, gridY[i10], z0, tileRepeat, 0f, gridNx[i10], gridNy[i10], gridNz[i10], gridRgba[i10], fullDayLight, topSlice, 0, topFlags);
-                    setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 2,
-                            x1, gridY[i11], z1, tileRepeat, tileRepeat, gridNx[i11], gridNy[i11], gridNz[i11], gridRgba[i11], fullDayLight, topSlice, 0, topFlags);
-                    setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 3,
-                            x0, gridY[i01], z1, 0f, tileRepeat, gridNx[i01], gridNy[i01], gridNz[i01], gridRgba[i01], fullDayLight, topSlice, 0, topFlags);
-                    opIdx[opI] = opV;
-                    opIdx[opI + 1] = opV + 3;
-                    opIdx[opI + 2] = opV + 2;
-                    opIdx[opI + 3] = opV;
-                    opIdx[opI + 4] = opV + 2;
-                    opIdx[opI + 5] = opV + 1;
-                    opV += 4;
-                    opI += 6;
+                    if (subN == 1) {
+                        setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV,
+                                x0, gridY[i00], z0, 0f, 0f, gridNx[i00], gridNy[i00], gridNz[i00], gridRgba[i00], fullDayLight, topSlice, 0, topFlags);
+                        setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 1,
+                                x1, gridY[i10], z0, tileRepeat, 0f, gridNx[i10], gridNy[i10], gridNz[i10], gridRgba[i10], fullDayLight, topSlice, 0, topFlags);
+                        setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 2,
+                                x1, gridY[i11], z1, tileRepeat, tileRepeat, gridNx[i11], gridNy[i11], gridNz[i11], gridRgba[i11], fullDayLight, topSlice, 0, topFlags);
+                        setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV + 3,
+                                x0, gridY[i01], z1, 0f, tileRepeat, gridNx[i01], gridNy[i01], gridNz[i01], gridRgba[i01], fullDayLight, topSlice, 0, topFlags);
+                        opIdx[opI] = opV;
+                        opIdx[opI + 1] = opV + 3;
+                        opIdx[opI + 2] = opV + 2;
+                        opIdx[opI + 3] = opV;
+                        opIdx[opI + 4] = opV + 2;
+                        opIdx[opI + 5] = opV + 1;
+                        opV += 4;
+                        opI += 6;
+                    } else {
+                        int baseV = opV;
+                        float reliefAmp = Math.min(10.0f, 2.5f + 0.14f * Math.abs(gridY[i11] - gridY[i00]));
+                        for (int sz = 0; sz <= subN; sz++) {
+                            float v = (float) sz / (float) subN;
+                            for (int sx = 0; sx <= subN; sx++) {
+                                float u = (float) sx / (float) subN;
+                                float su = u * u * (3.0f - 2.0f * u);
+                                float sv = v * v * (3.0f - 2.0f * v);
+                                float yTop = gridY[i00] + (gridY[i10] - gridY[i00]) * su;
+                                float yBot = gridY[i01] + (gridY[i11] - gridY[i01]) * su;
+                                float baseY = yTop + (yBot - yTop) * sv;
+
+                                float env = 16.0f * u * (1.0f - u) * v * (1.0f - v);
+                                float lx = x0 + (x1 - x0) * u;
+                                float lz = z0 + (z1 - z0) * v;
+                                float y = baseY + sampleContinuousMicroRelief(originX + lx, originZ + lz, worldSeed, reliefAmp * env);
+
+                                float nx = ((gridNx[i00] * (1f - u) + gridNx[i10] * u) * (1f - v)) + ((gridNx[i01] * (1f - u) + gridNx[i11] * u) * v);
+                                float ny = ((gridNy[i00] * (1f - u) + gridNy[i10] * u) * (1f - v)) + ((gridNy[i01] * (1f - u) + gridNy[i11] * u) * v);
+                                float nz = ((gridNz[i00] * (1f - u) + gridNz[i10] * u) * (1f - v)) + ((gridNz[i01] * (1f - u) + gridNz[i11] * u) * v);
+                                float nLen = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                                if (nLen > 1e-4f) {
+                                    nx /= nLen;
+                                    ny /= nLen;
+                                    nz /= nLen;
+                                } else {
+                                    nx = 0f;
+                                    ny = 1f;
+                                    nz = 0f;
+                                }
+
+                                int rgbaPick = (u < 0.5f) ? ((v < 0.5f) ? gridRgba[i00] : gridRgba[i01]) : ((v < 0.5f) ? gridRgba[i10] : gridRgba[i11]);
+                                setV(opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opV++,
+                                        lx, y, lz, u * tileRepeat, v * tileRepeat,
+                                        nx, ny, nz, rgbaPick, fullDayLight, topSlice, 0, topFlags);
+                            }
+                        }
+                        int stride = subN + 1;
+                        for (int sz = 0; sz < subN; sz++) {
+                            for (int sx = 0; sx < subN; sx++) {
+                                int a = baseV + sz * stride + sx;
+                                int b = a + 1;
+                                int c = a + stride;
+                                int d = c + 1;
+                                opIdx[opI] = a;
+                                opIdx[opI + 1] = c;
+                                opIdx[opI + 2] = d;
+                                opIdx[opI + 3] = a;
+                                opIdx[opI + 4] = d;
+                                opIdx[opI + 5] = b;
+                                opI += 6;
+                            }
+                        }
+                    }
                 }
             }
+
+            return new DhMeshCpuData(
+                    (float) originX, (float) originZ,
+                    opPos, opNorm, opUv, opRgba, opLight, opSlice, opPhys, opFlags, opIdx, opV, opI,
+                    wPos, wNorm, wUv, wRgba, wLight, wSlice, wPhys, wFlags, wIdx, wV, wI);
+        }
+
+        int maxQuads = maxCells * 6; // Voxel SVO mode: top + 4 cliff skirts + optional forest canopy
+        float[] opPos = new float[maxQuads * 12];
+        float[] opNorm = new float[maxQuads * 12];
+        float[] opUv = new float[maxQuads * 8];
+        int[] opRgba = new int[maxQuads * 4];
+        int[] opLight = new int[maxQuads * 4];
+        int[] opSlice = new int[maxQuads * 4];
+        int[] opPhys = new int[maxQuads * 4];
+        int[] opFlags = new int[maxQuads * 4];
+        int[] opIdx = new int[maxQuads * 6];
+        int opV = 0, opI = 0;
+
+        if (false) {
+            // Legacy placeholder kept unused
         } else {
             // VOXEL SVO MODE: stepped multi-LOD cubic terrain + forest canopy crowns + watertight cliff skirts
             for (int gz = 0; gz < GRID_SIDE; gz++) {
@@ -861,7 +1009,8 @@ public final class DistantHorizonsEngine {
                                 fCamX, fCamZ, fDist, fLevels, fThresh, fTexMode, fGeomMode,
                                 fMaskX, fMaskZ, loadedMaskBits, rawCells);
                         DhMeshCpuData built = buildMeshCpuFromLodGrid(
-                                fOriginX, fOriginZ, fCell, fTexMode, fGeomMode, rawCells);
+                                fOriginX, fOriginZ, fCell, fTexMode, fGeomMode,
+                                fLevels, fThresh, fSeed, fCamX, fCamZ, rawCells);
                         if (built != null) {
                             completedMeshUpload.set(built);
                         }
@@ -901,9 +1050,15 @@ public final class DistantHorizonsEngine {
         if (!cpuBuildInFlight.compareAndSet(false, true)) {
             return;
         }
+        final int snapLevels = this.lodLevels;
+        final int snapThresh = this.lodTransitionThreshold;
+        final long snapSeed = this.lastSeed;
+        final float snapCamX = originX + (GRID_SIDE * cellSizeBlocks) * 0.5f;
+        final float snapCamZ = originZ + (GRID_SIDE * cellSizeBlocks) * 0.5f;
         dhBuilderExecutor.execute(() -> {
             try {
-                DhMeshCpuData built = buildMeshCpuFromLodGrid(originX, originZ, cellSizeBlocks, textureMode, geometryMode, rawCells);
+                DhMeshCpuData built = buildMeshCpuFromLodGrid(originX, originZ, cellSizeBlocks, textureMode, geometryMode,
+                        snapLevels, snapThresh, snapSeed, snapCamX, snapCamZ, rawCells);
                 if (built != null) {
                     completedMeshUpload.set(built);
                 }

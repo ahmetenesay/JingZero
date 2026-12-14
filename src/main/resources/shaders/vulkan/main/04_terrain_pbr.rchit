@@ -358,34 +358,33 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
 
     int numLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
     float baseMip = getBaseTextureMip();
-    // Sample heightfield at clean continuous mip (respects user's selected Base Resolution Mip!)
-    float sampleMip = clamp(max(lod, max(baseMip, 1.0)), baseMip, float(numLevels - 1));
+    // Preserve continuous fine height detail down to user Base Mip (prevents low-mip 2D pancake layering!)
+    float sampleMip = clamp(lod, baseMip, float(numLevels - 1));
     float bevelW = clamp(heightDepth * 1.10, 0.032, 0.13);
 
     // Full UV shift across height domain h in [1.0 (peak +0.5*depth) .. 0.0 (valley -0.5*depth)]
-    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.20));
+    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.22));
 
     // 50%-CENTERED ENVELOPE:
-    // At t = 0.0 (h = 1.0, peak +0.5*depth ABOVE block face): uv = uv - 0.5 * dirUV (shifted toward camera -> outward protrusion!)
-    // At t = 0.5 (h = 0.5, exact Minecraft block bounding box): uv = uv (ZERO shift!)
-    // At t = 1.0 (h = 0.0, floor -0.5*depth BELOW block face): uv = uv + 0.5 * dirUV (shifted away from camera -> inward recession!)
     vec2 tileBase = floor(uv);
     vec2 uvTop = uv - dirUV * 0.5;
 
-    int linearSteps = (pomQual >= 3u) ? 28 : ((pomQual == 2u) ? 18 : 12);
-    int binarySteps = (pomQual >= 3u) ? 6  : ((pomQual == 2u) ? 5  : 4);
-    int shadowSteps = (pomQual >= 3u) ? 8  : ((pomQual == 2u) ? 6  : 4);
+    int linearSteps = (pomQual >= 3u) ? 24 : ((pomQual == 2u) ? 16 : 10);
+    int binarySteps = (pomQual >= 3u) ? 5  : 4;
+    int shadowSteps = (pomQual >= 3u) ? 6  : 4;
 
     float dt    = 1.0 / float(linearSteps);
+    float dither = spatioTemporalBlueNoise1D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z * 5u + 13u);
     float tPrev = 0.0;
     float tCurr = 0.0;
     float hPrev = sampleStitchedHeight(uvTop, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hCurr = hPrev;
+    float rayHPrev = 1.0;
     bool  hit   = (hPrev >= 1.0 - 1e-4);
 
     if (!hit) {
         for (int i = 1; i <= linearSteps; ++i) {
-            tCurr = float(i) * dt;
+            tCurr = clamp((float(i) - 0.5 + dither) * dt, 0.0, 1.0);
             float rayH = 1.0 - tCurr;
             hCurr = sampleStitchedHeight(uvTop + dirUV * tCurr, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
             if (hCurr >= rayH) {
@@ -394,44 +393,53 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
             }
             tPrev = tCurr;
             hPrev = hCurr;
+            rayHPrev = rayH;
         }
     }
 
     float tHit = hit ? tCurr : 1.0;
-    float hitH = 1.0 - tHit;
+    float hitH = clamp(1.0 - tHit, 0.0, 1.0);
 
-    // Exact binary search refinement inside [tPrev, tCurr] for smooth, razor-sharp 3D relief intersection
+    // Binary search + exact secant interpolation eliminates 2D contour stepping across 8-bit heightfields
     if (hit && tCurr > tPrev) {
         float lo = tPrev;
         float hi = tCurr;
+        float loDiff = hPrev - rayHPrev;
+        float hiDiff = hCurr - (1.0 - tCurr);
         for (int b = 0; b < binarySteps; ++b) {
-            float mid  = 0.5 * (lo + hi);
+            float denom = hiDiff - loDiff;
+            float fracSec = (abs(denom) > 1e-4) ? clamp(-loDiff / denom, 0.15, 0.85) : 0.5;
+            float mid  = mix(lo, hi, fracSec);
             float rayH = 1.0 - mid;
             float hMid = sampleStitchedHeight(uvTop + dirUV * mid, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
-            if (hMid >= rayH) {
+            float diffM = hMid - rayH;
+            if (diffM >= 0.0) {
                 hi = mid;
+                hiDiff = diffM;
                 hitH = hMid;
             } else {
                 lo = mid;
+                loDiff = diffM;
             }
         }
-        tHit = 0.5 * (lo + hi);
+        float finalDen = hiDiff - loDiff;
+        float finalSec = (abs(finalDen) > 1e-4) ? clamp(-loDiff / finalDen, 0.0, 1.0) : 0.5;
+        tHit = mix(lo, hi, finalSec);
         hitH = clamp(1.0 - tHit, 0.0, 1.0);
     }
 
     vec2 pomUV = clampUvToExposedCorners(uvTop + dirUV * tHit, tileBase, cornerEdgeMask);
     // Signed 3D world offset relative to Minecraft block bounding box:
-    //   h = 0.5 -> 0.0 (flush), h > 0.5 -> positive (protruding peak), h < 0.5 -> negative (sunken crevice)
     outWorldOffset = (hitH - 0.5) * heightDepth;
 
-    // Compute smooth analytic stitched heightfield + 3D corner-bevel gradient normal at displaced UV
+    // Smoothed 2-texel continuous finite-difference normal prevents 8-bit contour card banding
     ivec2 hDim = max(textureSize(BlockRHGSBMTextures, int(sampleMip)).xy, ivec2(16));
-    vec2  texStep = 1.0 / vec2(hDim);
+    vec2  texStep = 1.5 / vec2(hDim);
     float hR = sampleStitchedHeight(pomUV + vec2(texStep.x, 0.0), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hL = sampleStitchedHeight(pomUV - vec2(texStep.x, 0.0), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hD = sampleStitchedHeight(pomUV + vec2(0.0, texStep.y), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
     float hU = sampleStitchedHeight(pomUV - vec2(0.0, texStep.y), tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
-    float slopeScale = float(hDim.x) * heightDepth * 0.55;
+    float slopeScale = float(hDim.x) * heightDepth * 0.38;
     outPatchNormalTS = normalize(vec3(-(hR - hL) * slopeScale, -(hD - hU) * slopeScale, 1.0));
     outHitSteepWall = (abs(hitH - 0.5) > 0.015) || (length(outPatchNormalTS.xy) > 0.08);
 
@@ -477,6 +485,17 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
     // Decode sRGB atlas byte values (UNORM) into linear light space before PBR shading to avoid double-gamma washout
     outAlbedo = jzSrgbToLinear(baseSample.rgb);
     outAlpha  = baseSample.a;
+
+    // Fast path for secondary/GI bounces: 1 texture sample instead of 9 Sobel samples (cuts secondary bandwidth 8x!)
+    if (prd.bounceIndex > 0u) {
+        outTangentNormal = vec3(0.0, 0.0, 1.0);
+        outHeight = 0.5;
+        outRoughness = isEntityPart ? 0.55 : 0.80;
+        outMetalness = 0.0;
+        outAo = 0.85;
+        outEdge = 0.5;
+        return;
+    }
 
     float l00 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(-1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
     float l10 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2( 0.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
@@ -1132,14 +1151,15 @@ void evaluateScannedEmissive(
     if (mat.is5ChEmissive) {
         int numLevels = max(1, textureQueryLevels(BlockTextures));
         int maxMip    = numLevels - 1;
-        int scanMip   = max(0, maxMip - 2); // 4x4 mip covering 100% of the block face
+        // 2x2 mip (4 texels instead of 16) + 1x1 global average: 4x faster emissive analysis per closest-hit!
+        int scanMip   = max(0, maxMip - 1);
         ivec2 scanDim = max(textureSize(BlockTextures, scanMip).xy, ivec2(1));
         int sliceIdx  = int(mat.emissiveSliceId);
 
         float sumE = 0.0;
         float cnt  = 0.0;
-        int sxMax  = min(scanDim.x, 4);
-        int syMax  = min(scanDim.y, 4);
+        int sxMax  = min(scanDim.x, 2);
+        int syMax  = min(scanDim.y, 2);
         for (int sy = 0; sy < syMax; ++sy) {
             for (int sx = 0; sx < sxMax; ++sx) {
                 vec3 c = texelFetch(BlockTextures, ivec3(sx, sy, sliceIdx), scanMip).rgb;
@@ -1155,25 +1175,24 @@ void evaluateScannedEmissive(
         texMean   = mix(sumE / max(cnt, 1.0), globalE, 0.5);
         meanColor = globalAvg;
     } else {
-        // Vanilla atlas emissive sprite (lava, sea_lantern, torch, lantern, froglight, beacon, end_rod, etc.)
+        // Vanilla atlas emissive sprite (5-tap X kernel instead of 9-tap 3x3)
         ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(mat.emissiveSliceId)], 0), ivec2(16));
         vec2 stepUV  = 3.5 / vec2(texDim);
+        vec2 taps[5] = vec2[5](vec2(0.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
         float sumE   = 0.0;
         vec3  sumCol = vec3(0.0);
-        for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
-                vec2 tapUV = clamp(mat.emissiveUv + vec2(float(dx), float(dy)) * stepUV, vec2(0.0), vec2(1.0));
-                vec3 srgb  = textureLod(globalTextures[nonuniformEXT(mat.emissiveSliceId)], tapUV, 0.0).rgb;
-                vec3 lin   = jzSrgbToLinear(srgb);
-                float e    = computeLuminanceEnergy(lin);
-                texMin = min(texMin, e);
-                texMax = max(texMax, e);
-                sumE  += e;
-                sumCol += lin;
-            }
+        for (int ti = 0; ti < 5; ++ti) {
+            vec2 tapUV = clamp(mat.emissiveUv + taps[ti] * stepUV, vec2(0.0), vec2(1.0));
+            vec3 srgb  = textureLod(globalTextures[nonuniformEXT(mat.emissiveSliceId)], tapUV, 0.0).rgb;
+            vec3 lin   = jzSrgbToLinear(srgb);
+            float e    = computeLuminanceEnergy(lin);
+            texMin = min(texMin, e);
+            texMax = max(texMax, e);
+            sumE  += e;
+            sumCol += lin;
         }
-        texMean   = sumE / 9.0;
-        meanColor = sumCol / 9.0;
+        texMean   = sumE * 0.20;
+        meanColor = sumCol * 0.20;
     }
 
     // Smooth adaptive soft-knee HDR mask (never harsh binary: preserves smooth glow gradients and dark structural detail)
@@ -1462,11 +1481,11 @@ void main() {
         }
     }
 
-    // Direct Moon NEE (Overworld night / twilight illumination only)
+    // Direct Moon NEE (Overworld night only; skip dual Sun+Moon visibility rays during bright twilight!)
     vec3 moonLight = vec3(0.0);
     vec3 Lmoon = normalize(-L);
     float moonElevation = smoothstep(-0.02, 0.14, Lmoon.y);
-    if (hasCelestial && moonElevation > 0.01 && dot(shadingN, Lmoon) > 0.0) {
+    if (hasCelestial && sunElevationFade < 0.12 && moonElevation > 0.01 && dot(shadingN, Lmoon) > 0.0) {
         float moonVis = 0.0;
         vec3 moonTint = vec3(1.0);
         if (dot(geomNormal, Lmoon) > 0.0) {

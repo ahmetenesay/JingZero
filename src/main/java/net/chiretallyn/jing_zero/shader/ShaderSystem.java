@@ -2608,7 +2608,7 @@ public final class ShaderSystem {
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(cfgFogDensity);
         bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(cfgAmbientLevel);
         int flags = (moonPhase << 1) | 1;
-        if (cfgTaaEnabled) flags |= (1 << 4);
+        if (cfgTaaEnabled || cfgDlssEnabled || cfgXessEnabled) flags |= (1 << 4);
         flags |= ((cfgRgssMode & 3) << 5);
         if (cfgPomEnabled) flags |= (1 << 7);
         if (cfgWaterRealistic) flags |= (1 << 8);

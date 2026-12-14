@@ -196,6 +196,14 @@ public final class JZVideoConfig {
         return 1 << Math.max(0, Math.min(4, anisotropyIndex)); // 1, 2, 4, 8, 16
     }
 
+    /**
+     * Returns true when AI upscaling / native AI AA (NVIDIA DLSS/DLAA or Intel XeSS-SR/XeAA)
+     * is active, in which case conflicting secondary SS (RGSS) and AA (FMCAA/TAA/FXAA) must be disabled.
+     */
+    public boolean isAiUpscalingActive() {
+        return upscalingType == 0 || upscalingType == 1;
+    }
+
     public synchronized void load() {
         if (!Files.isRegularFile(CONFIG_PATH)) {
             return;
@@ -566,9 +574,11 @@ public final class JZVideoConfig {
             };
         };
 
+        boolean aiUpscalingActive = isAiUpscalingActive();
         int effectiveBounces = ultraPerf ? 1 : (perfProfile ? Math.min(maxBounces, 1) : maxBounces);
         int effectiveSpp = ultraPerf ? 1 : (perfProfile ? Math.min(samplesPerPixel, 1) : samplesPerPixel);
-        int effectiveRgss = perfProfile ? 0 : rgssMode;
+        // When DLSS / XeSS / DLAA / XeAA is active, automatically disable other SS (RGSS) and AA modes cleanly!
+        int effectiveRgss = aiUpscalingActive ? 0 : (perfProfile ? 0 : rgssMode);
         int effectiveDenoiserPasses = ultraPerf ? Math.min(denoiserPasses, 1) : (perfProfile ? Math.min(denoiserPasses, 2) : denoiserPasses);
         int effectiveMaxTrans = ultraPerf ? Math.min(maxTransBounces, 2) : (perfProfile ? Math.min(maxTransBounces, 3) : maxTransBounces);
         boolean effectiveRtSkyIbl = !perfProfile && rtSkyIbl;
@@ -602,9 +612,10 @@ public final class JZVideoConfig {
                 computeMathDevice
         );
 
-        boolean fmcaaOn = (aaMode == 4) && !perfProfile;
-        boolean taaOn = (aaMode == 1 || aaMode == 3 || fmcaaOn || (perfProfile && rtRenderScale < 0.99f));
-        boolean fxaaOn = (aaMode == 2 || aaMode == 3 || (aaMode == 4 && perfProfile));
+        // Mutual exclusion: DLSS/XeSS/DLAA/XeAA handle AA & Super-Sampling natively -> auto-disable FMCAA/TAA/FXAA!
+        boolean fmcaaOn = !aiUpscalingActive && (aaMode == 4) && !perfProfile;
+        boolean taaOn = !aiUpscalingActive && (aaMode == 1 || aaMode == 3 || fmcaaOn || (perfProfile && rtRenderScale < 0.99f));
+        boolean fxaaOn = !aiUpscalingActive && (aaMode == 2 || aaMode == 3 || (aaMode == 4 && perfProfile));
         float effectiveVig = vignetteEnabled ? vignetteStrength : 0.0f;
         float effectiveRcas = highResTextureEnhance ? rcasSharpness : (rcasSharpness * 0.25f);
         float effectiveAo = aoStrength;

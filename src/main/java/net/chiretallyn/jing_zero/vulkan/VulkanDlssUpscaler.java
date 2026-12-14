@@ -189,10 +189,28 @@ public final class VulkanDlssUpscaler {
 
             try (Arena arena = Arena.ofConfined()) {
                 if (!slInitialized) {
+                    var loadedPath = DlssLoader.getLoadedPath();
+                    String pluginDirStr = (loadedPath != null && loadedPath.getParent() != null)
+                            ? loadedPath.getParent().toAbsolutePath().toString()
+                            : null;
+
                     MemorySegment pref = sl_Preferences.allocate(arena);
                     pref.fill((byte) 0);
+                    // Populate sl_BaseStructure structVersion = 1 (kStructVersion1)
+                    sl_Preferences.base(pref).set(ValueLayout.JAVA_LONG, 24L, 1L);
                     sl_Preferences.showConsole(pref, false);
-                    sl_Preferences.logLevel(pref, 0 /* eOff */);
+                    sl_Preferences.logLevel(pref, DLSS.sl_LogLevel_eOff());
+                    if (pluginDirStr != null) {
+                        byte[] utf16Bytes = (pluginDirStr + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
+                        MemorySegment wDir = arena.allocate(utf16Bytes.length, 2L);
+                        MemorySegment.copy(MemorySegment.ofArray(utf16Bytes), 0L, wDir, 0L, utf16Bytes.length);
+                        MemorySegment wDirPtrs = arena.allocateFrom(ValueLayout.JAVA_LONG, wDir.address());
+                        sl_Preferences.pathsToPlugins(pref, wDirPtrs);
+                        sl_Preferences.numPathsToPlugins(pref, 1);
+                    }
+                    sl_Preferences.flags(pref,
+                            (long) DLSS.sl_PreferenceFlags_eUseManualHooking()
+                                    | (long) DLSS.sl_PreferenceFlags_eDisableDebugText());
                     MemorySegment features = arena.allocateFrom(ValueLayout.JAVA_INT,
                             DLSS.SL_FEATURE_DLSS(),
                             DLSS.SL_FEATURE_DLSS_RR(),
@@ -204,8 +222,16 @@ public final class VulkanDlssUpscaler {
                     sl_Preferences.featuresToLoad(pref, features);
                     sl_Preferences.numFeaturesToLoad(pref, 7);
                     sl_Preferences.applicationId(pref, 0x4A5A5230); // "JZR0"
+                    sl_Preferences.engine(pref, DLSS.sl_EngineType_eCustom());
+                    sl_Preferences.engineVersion(pref, arena.allocateFrom("1.20.1"));
+                    sl_Preferences.projectId(pref, arena.allocateFrom("JingZero"));
+                    sl_Preferences.renderAPI(pref, DLSS.sl_RenderAPI_eVulkan());
 
-                    int initRes = DLSS.slInit(pref, SL_SDK_VERSION);
+                    long sdkVer214 = (2L << 32) | (14L << 16) | 16L;
+                    int initRes = DLSS.slInit(pref, sdkVer214);
+                    if (initRes != SL_RESULT_OK) {
+                        initRes = DLSS.slInit(pref, SL_SDK_VERSION);
+                    }
                     if (initRes != SL_RESULT_OK) {
                         LOGGER.warn("[VulkanDlssUpscaler] slInit returned {}; falling back cleanly.", initRes);
                         return false;
