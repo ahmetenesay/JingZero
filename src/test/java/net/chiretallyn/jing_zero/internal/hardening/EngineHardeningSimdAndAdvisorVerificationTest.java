@@ -145,7 +145,17 @@ public final class EngineHardeningSimdAndAdvisorVerificationTest {
     }
 
     private static void testHybridFocusAndAdaptiveGovernor() {
-        assertTrue(TbbTaskArena.isSoftCoreFocusHintingEnabled(), "Soft core-focus hinting must be active");
+        assertTrue(TbbTaskArena.isSoftCoreFocusHintingEnabled(), "Soft core-focus hinting must be active on Windows 11");
+        assertEquals(-1, TbbTaskArena.RENDER_ARENA.getConfiguredCoreType(),
+                "Render arena uses unconstrained coreType=-1 when soft OS hinting is active");
+        assertEquals(-1, TbbTaskArena.selectCoreTypeForHint(true, true, 1),
+                "Primary soft OS hinting leaves tbbbind coreType=-1 for work-stealing");
+        assertEquals(1, TbbTaskArena.selectCoreTypeForHint(false, true, 1),
+                "Missing soft OS hinting falls back to tbbbind_2_5 coreType=1");
+        assertEquals(0, TbbTaskArena.selectCoreTypeForHint(false, true, 0),
+                "Missing soft OS hinting falls back to tbbbind_2_5 coreType=0");
+        assertEquals(-1, TbbTaskArena.selectCoreTypeForHint(false, false, 1),
+                "Inactive tbbbind_2_5 stays -1");
         assertTrue(HybridCoreFocusPolicy.WorkloadKind.values().length >= 16, "All 16 engine workloads must be mapped");
         for (HybridCoreFocusPolicy.WorkloadKind kind : HybridCoreFocusPolicy.WorkloadKind.values()) {
             assertTrue(HybridCoreFocusPolicy.specOf(kind) != null, "FocusSpec missing for " + kind);

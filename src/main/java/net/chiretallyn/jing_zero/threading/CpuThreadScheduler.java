@@ -596,6 +596,21 @@ public final class CpuThreadScheduler {
         }
     }
 
+    /**
+     * Returns {@code true} when the host OS natively supports non-blocking <b>soft</b> core-focus
+     * hinting (Windows 10/11 {@code SetThreadSelectedCpuSets} + QoS or macOS GCD QoS).
+     * When {@code false} (legacy Windows, Wine, sandboxed kernels, or Linux without soft CPU sets),
+     * {@link TbbTaskArena} automatically falls back to {@code tbbbind_2_5} {@code core_type} constraints.
+     */
+    public static boolean isSoftCoreFocusHintingAvailable() {
+        if (IS_WINDOWS) {
+            return MH_GET_CURRENT_THREAD != null
+                    && MH_SET_THREAD_SELECTED_CPU_SETS != null
+                    && CpuArchitecture.getAllCpuSetIds().length > 0;
+        }
+        return HardwareMonitor.IS_MAC;
+    }
+
     public static long getAffinityMaskForRole(ThreadRole role) {
         return switch (role) {
             case RENDER_GRAPHICS -> MASK_RENDER;

@@ -92,10 +92,14 @@ public final class HybridCoreFocusPolicy {
      */
     public static String formatFocusSummary() {
         StringBuilder sb = new StringBuilder(1024);
+        String mode = TbbTaskArena.isSoftCoreFocusHintingEnabled()
+                ? "SOFT_OS_HINT_PRIMARY"
+                : (TbbTaskArena.isTbbBindFallbackActive() ? "TBBBIND_2_5_FALLBACK" : "UNCONSTRAINED");
         sb.append("Arch=").append(CpuArchitecture.getArchitectureType())
                 .append(" (P=").append(CpuArchitecture.getPCoreCount())
                 .append(", E=").append(CpuArchitecture.getECoreCount())
                 .append(", LP-E=").append(CpuArchitecture.getLpeCoreCount())
+                .append(", mode=").append(mode)
                 .append(")\n");
         for (WorkloadKind kind : WorkloadKind.values()) {
             sb.append(" - ").append(kind.name())

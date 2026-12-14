@@ -135,6 +135,7 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private final MemorySegment handle;
     private final int maxConcurrency;
+    private final int configuredCoreType;
     private final CpuThreadScheduler.ThreadRole assignedRole;
     @SuppressWarnings("unused") // Strongly retained so GC never unregisters arena worker QoS/CPU-set observer
     private final TbbObserver roleObserver;
@@ -142,12 +143,13 @@ public final class TbbTaskArena implements AutoCloseable {
     private final Cleaner.Cleanable cleanable;
 
     private TbbTaskArena(MemorySegment handle, int maxConcurrency) {
-        this(handle, maxConcurrency, null);
+        this(handle, maxConcurrency, -1, null);
     }
 
-    private TbbTaskArena(MemorySegment handle, int maxConcurrency, CpuThreadScheduler.ThreadRole role) {
+    private TbbTaskArena(MemorySegment handle, int maxConcurrency, int configuredCoreType, CpuThreadScheduler.ThreadRole role) {
         this.handle = handle;
         this.maxConcurrency = maxConcurrency;
+        this.configuredCoreType = configuredCoreType;
         this.assignedRole = role;
         long addr = (handle != null && !handle.equals(MemorySegment.NULL)) ? handle.address() : 0L;
         this.cleanable = (addr != 0L) ? VulkanVramCleaner.getCleaner().register(this, new ArenaCleanupAction(addr)) : null;
@@ -219,7 +221,7 @@ public final class TbbTaskArena implements AutoCloseable {
         CpuThreadScheduler.disableProcessPowerThrottling();
         if (!TbbLoader.isLoaded()) {
             return new TbbTaskArena(MemorySegment.NULL,
-                    maxConcurrency > 0 ? maxConcurrency : Runtime.getRuntime().availableProcessors(), role);
+                    maxConcurrency > 0 ? maxConcurrency : Runtime.getRuntime().availableProcessors(), coreType, role);
         }
         try {
             MemorySegment h = TBBNative.tbb_task_arena_create_ex(numaId, maxConcurrency, coreType, maxThreadsPerCore, reservedSlots, priority);
@@ -228,24 +230,46 @@ public final class TbbTaskArena implements AutoCloseable {
             }
             TBBNative.tbb_task_arena_initialize(h);
             int concurrency = TBBNative.tbb_task_arena_max_concurrency(h);
-            return new TbbTaskArena(h, concurrency, role);
+            return new TbbTaskArena(h, concurrency, coreType, role);
         } catch (Throwable t) {
             LOGGER.log(Level.WARNING, "[TbbTaskArena] Failed creating arena with constraints", t);
             return create(maxConcurrency);
         }
     }
 
+    /**
+     * Selects the {@code core_type} argument for {@code tbb_task_arena_create_ex}:
+     * <ul>
+     *   <li><b>Primary (Soft OS Hinting Active):</b> Returns {@code -1} so oneTBB preserves full P+E
+     *       work-stealing while {@link CpuThreadScheduler} applies soft {@code SetThreadSelectedCpuSets} + QoS.</li>
+     *   <li><b>Fallback ({@code tbbbind_2_5}):</b> When OS soft hinting is unavailable and {@code tbbBindActive}
+     *       is {@code true}, returns {@code candidateCoreTypeId} so {@code tbbbind_2_5} enforces core placement.</li>
+     * </ul>
+     */
+    public static int selectCoreTypeForHint(boolean softOsHintAvailable, boolean tbbBindActive, int candidateCoreTypeId) {
+        if (softOsHintAvailable) {
+            return -1;
+        }
+        return (tbbBindActive && candidateCoreTypeId >= 0) ? candidateCoreTypeId : -1;
+    }
+
+    private static int resolveCoreTypeWithTbbBindFallback(int candidateCoreTypeId) {
+        return selectCoreTypeForHint(
+                CpuThreadScheduler.isSoftCoreFocusHintingAvailable(),
+                CpuArchitecture.isTbbBindActive(),
+                candidateCoreTypeId);
+    }
+
     private static TbbTaskArena createRenderArena() {
-        // STRICTLY 1 thread per physical P-core count (eliminates SMT sibling thrash),
-        // while keeping tbbbind_2_5 coreType = -1 (unconstrained work-stealing!) so idle E-Cores
-        // can steal stalled tasks during P-core IRQ/burst pressure. Soft P-Core focus + HighQoS
-        // is guided by CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS via SetThreadSelectedCpuSets.
         int threadsPerCore = 1;
         int concurrency = CpuArchitecture.getOptimalRenderTileConcurrency();
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
+        // Primary: coreType = -1 + soft Windows CPU Sets (Render P-Core focus, E-core spill on IRQ stalls).
+        // Fallback: tbbbind_2_5 P-Core type when soft OS hinting is unavailable.
+        int coreType = resolveCoreTypeWithTbbBindFallback(CpuArchitecture.getPCoreTypeId());
 
-        return createExWithRole(numaPin, concurrency, -1, threadsPerCore, 1, 2,
+        return createExWithRole(numaPin, concurrency, coreType, threadsPerCore, 1, 2,
                 CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS);
     }
 
@@ -283,11 +307,15 @@ public final class TbbTaskArena implements AutoCloseable {
     }
 
     private static TbbTaskArena createIoArena() {
+        int preferredCore = CpuArchitecture.hasLpeIsland()
+                ? CpuArchitecture.getLpeCoreTypeId()
+                : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.hasLpeIsland()
                 ? Math.max(2, Math.min(4, CpuArchitecture.getLpeCoreCount()))
                 : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
-        // Soft LP-E/E focus via OS CPU Sets + EcoQoS; tbbbind coreType = -1 preserves full TBB work-stealing
-        return createExWithRole(-1, concurrency, -1, 1, 0, 0,
+        // Primary: coreType = -1 + soft OS CPU Sets; Fallback: tbbbind_2_5 LP-E/E-Core constraint
+        int coreType = resolveCoreTypeWithTbbBindFallback(preferredCore);
+        return createExWithRole(-1, concurrency, coreType, 1, 0, 0,
                 CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
     }
 
@@ -295,32 +323,48 @@ public final class TbbTaskArena implements AutoCloseable {
         int concurrency = CpuArchitecture.getECoreCount() > 0
                 ? Math.max(2, Math.min(6, CpuArchitecture.getECoreCount()))
                 : Math.max(2, CpuArchitecture.getLogicalCores() / 2);
-
-        // Priority 1 = Low, soft E-Core focus via OS CPU Sets + EcoQoS; tbbbind coreType = -1 allows idle P-Core assist
-        return createExWithRole(-1, concurrency, -1, 1, 0, 1,
+        // Primary: coreType = -1 + soft OS CPU Sets; Fallback: tbbbind_2_5 E-Core constraint
+        int coreType = resolveCoreTypeWithTbbBindFallback(CpuArchitecture.getECoreTypeId());
+        return createExWithRole(-1, concurrency, coreType, 1, 0, 1,
                 CpuThreadScheduler.ThreadRole.BACKGROUND_WORKER);
     }
 
     /**
      * Dedicated 3rd-Core-Type Arena softly targeting Intel Nova Lake / Arrow Lake-H / Meteor Lake
      * <b>LP-E (Low-Power Efficient) SoC Island cores</b> (or E-Cores on 2-tier Hybrid),
-     * leaving {@code coreType = -1} at the TBB level for unrestricted work-stealing on spikes.
+     * leaving {@code coreType = -1} when OS soft hinting is active and falling back to
+     * {@code tbbbind_2_5} {@code core_type} when OS soft hinting is unavailable.
      */
     private static TbbTaskArena createLowPowerIslandArena() {
+        int preferredCore = CpuArchitecture.hasLpeIsland()
+                ? CpuArchitecture.getLpeCoreTypeId()
+                : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.getLpeCoreCount() > 0
                 ? Math.max(1, CpuArchitecture.getLpeCoreCount())
                 : Math.max(1, Math.min(4, CpuArchitecture.getLogicalCores() / 4));
-        return createExWithRole(-1, concurrency, -1, 1, 0, 1,
+        int coreType = resolveCoreTypeWithTbbBindFallback(preferredCore);
+        return createExWithRole(-1, concurrency, coreType, 1, 0, 1,
                 CpuThreadScheduler.ThreadRole.IO_LOW_POWER);
     }
 
     /**
-     * Returns {@code true} confirming all predefined system arenas use soft OS core-focus hints
-     * ({@code SetThreadSelectedCpuSets} + QoS) with unconstrained oneTBB work-stealing ({@code coreType = -1})
-     * rather than hard core-type affinity locks.
+     * Returns {@code true} when soft OS core-focus hinting ({@code SetThreadSelectedCpuSets} / QoS)
+     * is active, allowing TBB to keep full P+E work-stealing ({@code coreType = -1}).
      */
     public static boolean isSoftCoreFocusHintingEnabled() {
-        return true;
+        return CpuThreadScheduler.isSoftCoreFocusHintingAvailable();
+    }
+
+    /**
+     * Returns {@code true} when {@code tbbbind_2_5} {@code core_type} binding is active as a fallback
+     * because the OS lacks soft core-focus hinting support.
+     */
+    public static boolean isTbbBindFallbackActive() {
+        return !CpuThreadScheduler.isSoftCoreFocusHintingAvailable() && CpuArchitecture.isTbbBindActive();
+    }
+
+    public int getConfiguredCoreType() {
+        return configuredCoreType;
     }
 
     public CpuThreadScheduler.ThreadRole getAssignedRole() {
