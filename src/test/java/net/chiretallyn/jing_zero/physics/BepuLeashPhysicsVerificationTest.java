@@ -234,9 +234,18 @@ public final class BepuLeashPhysicsVerificationTest {
             chain.computeMobPullImpulse(0.0, 2.0, 0.0, 8.5, 2.0, 0.0, 1.0, accel);
             check(accel[0] > 0.10, "Taut 8.5m leash must pull mob along +X, got ax=" + accel[0]);
 
-            // Above 10m break distance -> zero pull
-            chain.computeMobPullImpulse(0.0, 2.0, 0.0, 11.0, 2.0, 0.0, 1.0, accel);
-            check(accel[0] == 0.0 && accel[1] == 0.0 && accel[2] == 0.0, "Over-limit >10m leash must exert 0 pull");
+            // Above configured snap break distance -> zero pull
+            float snapDist = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
+            chain.computeMobPullImpulse(0.0, 2.0, 0.0, snapDist + 1.0, 2.0, 0.0, 1.0, accel);
+            check(accel[0] == 0.0 && accel[1] == 0.0 && accel[2] == 0.0,
+                    "Over-limit >" + snapDist + "m leash must exert 0 pull");
+
+            // Check 64 radial sides and dynamic longitudinal scaling up to 512
+            check(LeashRenderer3D.CYLINDER_SIDES == 64, "Leash radial resolution must be 64 sides");
+            int shortSegs = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.computeDynamicLongitudinalSegments(1.0, snapDist);
+            int fullSegs = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.computeDynamicLongitudinalSegments(snapDist * 1.25, snapDist);
+            check(shortSegs >= 16 && shortSegs < fullSegs, "Short leash must use fewer longitudinal segments than stretched leash");
+            check(fullSegs <= 512 && fullSegs >= 256, "Stretched leash must scale up toward 512 segments, got " + fullSegs);
         }
     }
 

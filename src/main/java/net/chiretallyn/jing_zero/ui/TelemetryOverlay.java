@@ -160,6 +160,10 @@ public class TelemetryOverlay implements AutoCloseable {
     private float animatedHeapPct = 0f;
     private long lastObservedGcCount = -1; // -1 so first real GC count (even 0) doesn't trigger false flash
     private long gcEvacuateFlashTime = 0;
+    /**
+     * True only when canvas has identity transform &amp; no saveLayerAlpha, permitting zero-banding direct pixel gradient fills.
+     */
+    private boolean directPixelWriteAllowed = false;
 
     public static final int CPU_TEXT_COLOR = 0xFFCCFFFF;
     public static final int RAM_TEXT_COLOR = 0xFFCCCCCC;
@@ -408,72 +412,29 @@ public class TelemetryOverlay implements AutoCloseable {
         }
     }
 
-    private void renderOverlayLocked(TelemetryData data) {
-        if (!JZTelemetryController.shouldRenderOverlay()) {
-            canvas.clear(0);
-            return;
-        }
-        float slide = JZTelemetryController.getCrtSlideProgress();
-        float glassFade = JZTelemetryController.getGlassFadeInAlpha();
-        f3MenuAnimationProgress = slide;
+    // -------------------------------------------------------------
+    // RIGHT SIDE: HARDWARE GRAPH (LIVE WAVE/AREA PLOT WITH EXACT GRADIENTS & 35% SAT PEAK)
+    private static float catmullRom(float p0, float p1, float p2, float p3, float t) {
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float val = 0.5f * ((2f * p1) +
+                           (-p0 + p2) * t +
+                           (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
+                           (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
 
-        SkiaSurface frameSurf = prebakedFrameRef.get();
-        int shiftRows = Math.max(0, Math.min(height, Math.round((1.0f - slide) * height)));
-        if (shiftRows == 0 && glassFade >= 0.999f && frameSurf != null) {
-            // Fast path when open & idle: direct native memcpy (<0.3ms)
-            MemorySegment.copy(frameSurf.getPixelBuffer(), 0L,
-                    surface.getPixelBuffer(), 0L, (long) width * (long) height * 4L);
-        } else {
-            canvas.clear(0);
-            if (frameSurf != null && shiftRows < height) {
-                long copyRows = height - shiftRows;
-                long rowBytes = (long) width * 4L;
-                MemorySegment.copy(frameSurf.getPixelBuffer(), (long) shiftRows * rowBytes,
-                        surface.getPixelBuffer(), 0L, copyRows * rowBytes);
-            } else if (frameSurf == null && shiftRows < height) {
-                // Sleek instant procedural glass bezel while 5K telemetry_frame.png finishes baking off-thread
-                float fl = width * 0.022f;
-                float fr = width * 0.978f;
-                float ft = height * 0.036f - shiftRows;
-                float fb = height * 0.802f - shiftRows;
-                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, hwBgPaint);
-                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, dockAccentPaint);
-            }
+        // Peak sharpener math: gentle blend toward local peaks without creating flat horizontal plateaus
+        boolean p1IsPeak = (p1 > p0 && p1 >= p2);
+        boolean p2IsPeak = (p2 > p1 && p2 >= p3);
+        if (p1IsPeak || p2IsPeak) {
+            float linear = p1 + (p2 - p1) * t;
+            float sharpFactor = 0.22f;
+            val = val * (1.0f - sharpFactor) + linear * sharpFactor;
         }
 
-        if (slide <= 0.001f || glassFade <= 0.001f) {
-            return;
-        }
-
-        boolean useLayerAlpha = (glassFade < 0.90f);
-        canvas.save();
-        if (shiftRows != 0) {
-            canvas.translate(0.0f, -(float) shiftRows);
-        }
-        if (useLayerAlpha) {
-            saveLayerAlpha(glassFade);
-        }
-
-        drawF3MenuPanel(data);
-
-        // Subtle CRT phosphor horizontal sweep accent sweeping top-to-bottom during opening transition
-        float openP = JZTelemetryController.getF3OpenProgress();
-        if (openP > 0.04f && openP < 0.88f) {
-            float gLeft = data.screenWidth * 0.0288f;
-            float gRight = data.screenWidth * 0.9710f;
-            float gTop = data.screenHeight * 0.0465f;
-            float gBot = data.screenHeight * 0.7890f;
-            float sweepY = gTop + (gBot - gTop) * slide;
-            int sweepAlpha = (int) (180.0f * (1.0f - openP));
-            setPaintColor(dynStrokePaint, (sweepAlpha << 24) | 0x00E5FF);
-            SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.2f * uiScale);
-            canvas.drawLine(gLeft, sweepY, gRight, sweepY, dynStrokePaint);
-        }
-
-        if (useLayerAlpha) {
-            canvas.restore();
-        }
-        canvas.restore();
+        // Clamp bounds to prevent unbounded wild ringing
+        float minBound = Math.min(p1, p2) - Math.abs(p2 - p1) * 0.12f;
+        float maxBound = Math.max(p1, p2) + Math.abs(p2 - p1) * 0.12f;
+        return Math.max(minBound, Math.min(maxBound, val));
     }
 
     public boolean hasPrebakedSkiaFrame() {
@@ -1078,30 +1039,77 @@ public class TelemetryOverlay implements AutoCloseable {
         }
     }
 
-    // -------------------------------------------------------------
-    // RIGHT SIDE: HARDWARE GRAPH (LIVE WAVE/AREA PLOT WITH EXACT GRADIENTS & 35% SAT PEAK)
-    private static float catmullRom(float p0, float p1, float p2, float p3, float t) {
-        float t2 = t * t;
-        float t3 = t2 * t;
-        float val = 0.5f * ((2f * p1) +
-                           (-p0 + p2) * t +
-                           (2f * p0 - 5f * p1 + 4f * p2 - p3) * t2 +
-                           (-p0 + 3f * p1 - 3f * p2 + p3) * t3);
+    private void renderOverlayLocked(TelemetryData data) {
+        if (!JZTelemetryController.shouldRenderOverlay()) {
+            canvas.clear(0);
+            return;
+        }
+        float slide = JZTelemetryController.getCrtSlideProgress();
+        float glassFade = JZTelemetryController.getGlassFadeInAlpha();
+        f3MenuAnimationProgress = slide;
 
-        // Peak sharpener math: If p1 or p2 is a local peak, sharpen the transition instead of flattening it
-        boolean p1IsPeak = (p1 > p0 && p1 >= p2);
-        boolean p2IsPeak = (p2 > p1 && p2 >= p3);
-        if (p1IsPeak || p2IsPeak) {
-            // Linear cusp blend towards the peak point
-            float linear = p1 + (p2 - p1) * t;
-            float sharpFactor = 0.45f; // sharpen peak tips
-            val = val * (1.0f - sharpFactor) + linear * sharpFactor;
+        SkiaSurface frameSurf = prebakedFrameRef.get();
+        int shiftRows = Math.max(0, Math.min(height, Math.round((1.0f - slide) * height)));
+        if (shiftRows == 0 && glassFade >= 0.999f && frameSurf != null) {
+            // Fast path when open & idle: direct native memcpy (<0.3ms)
+            MemorySegment.copy(frameSurf.getPixelBuffer(), 0L,
+                    surface.getPixelBuffer(), 0L, (long) width * (long) height * 4L);
+        } else {
+            canvas.clear(0);
+            if (frameSurf != null && shiftRows < height) {
+                long copyRows = height - shiftRows;
+                long rowBytes = (long) width * 4L;
+                MemorySegment.copy(frameSurf.getPixelBuffer(), (long) shiftRows * rowBytes,
+                        surface.getPixelBuffer(), 0L, copyRows * rowBytes);
+            } else if (frameSurf == null && shiftRows < height) {
+                // Sleek instant procedural glass bezel while 5K telemetry_frame.png finishes baking off-thread
+                float fl = width * 0.022f;
+                float fr = width * 0.978f;
+                float ft = height * 0.036f - shiftRows;
+                float fb = height * 0.802f - shiftRows;
+                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, hwBgPaint);
+                canvas.drawRoundRect(fl, ft, fr, fb, 10.0f * uiScale, 10.0f * uiScale, dockAccentPaint);
+            }
         }
 
-        // Clamp bounds to prevent unbounded wild ringing
-        float minBound = Math.min(p1, p2) - Math.abs(p2 - p1) * 0.12f;
-        float maxBound = Math.max(p1, p2) + Math.abs(p2 - p1) * 0.12f;
-        return Math.max(minBound, Math.min(maxBound, val));
+        if (slide <= 0.001f || glassFade <= 0.001f) {
+            return;
+        }
+
+        boolean useLayerAlpha = (glassFade < 0.90f);
+        canvas.save();
+        if (shiftRows != 0) {
+            canvas.translate(0.0f, -(float) shiftRows);
+        }
+        if (useLayerAlpha) {
+            saveLayerAlpha(glassFade);
+        }
+
+        directPixelWriteAllowed = (shiftRows == 0 && !useLayerAlpha);
+        try {
+            drawF3MenuPanel(data);
+        } finally {
+            directPixelWriteAllowed = false;
+        }
+
+        // Subtle CRT phosphor horizontal sweep accent sweeping top-to-bottom during opening transition
+        float openP = JZTelemetryController.getF3OpenProgress();
+        if (openP > 0.04f && openP < 0.88f) {
+            float gLeft = data.screenWidth * 0.0288f;
+            float gRight = data.screenWidth * 0.9710f;
+            float gTop = data.screenHeight * 0.0465f;
+            float gBot = data.screenHeight * 0.7890f;
+            float sweepY = gTop + (gBot - gTop) * slide;
+            int sweepAlpha = (int) (180.0f * (1.0f - openP));
+            setPaintColor(dynStrokePaint, (sweepAlpha << 24) | 0x00E5FF);
+            SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 2.2f * uiScale);
+            canvas.drawLine(gLeft, sweepY, gRight, sweepY, dynStrokePaint);
+        }
+
+        if (useLayerAlpha) {
+            canvas.restore();
+        }
+        canvas.restore();
     }
 
     private void drawHardwareGraph(int idx, float x, float y, float w, float h) {
@@ -1155,22 +1163,19 @@ public class TelemetryOverlay implements AutoCloseable {
         canvas.clipRect(plotX - 0.5f, plotY - 1.5f * uiScale, plotX + plotW + 0.5f, bottomY + 1.0f, true);
 
         int N = samples.length;
+        float[] xs = new float[(int) Math.ceil(plotW) + 2];
+        float[] ys = new float[xs.length];
+        int ptCount = 0;
 
-        // Initialize first point exactly on Catmull-Rom curve (no stray lines!)
-        float p0_init = samples[0];
-        float p1_init = samples[0];
-        float p2_init = samples[1];
-        float p3_init = samples[Math.min(N - 1, 2)];
-        float v_init = Math.max(0f, Math.min(100f, catmullRom(p0_init, p1_init, p2_init, p3_init, 0f)));
-        float prevColY = bottomY - (v_init / 100f) * plotH;
-        float prevPx = plotX;
+        float colStep = directPixelWriteAllowed ? 1.0f : Math.max(2.0f, 1.5f * uiScale);
+        float v_init = Math.max(0f, Math.min(100f, catmullRom(samples[0], samples[0], samples[1], samples[Math.min(N - 1, 2)], 0f)));
+        xs[ptCount] = plotX;
+        ys[ptCount] = bottomY - (v_init / 100f) * plotH;
+        ptCount++;
 
-        // Smooth continuous Catmull-Rom waveform evaluated at adaptive 2-pixel stride with
-        // bounded vertical gradient bands (~40x fewer Skia FFM calls, zero render-thread freeze!)
-        float colStep = Math.max(2.0f, 1.5f * uiScale);
         for (float px = plotX + colStep; px <= plotX + plotW + colStep; px += colStep) {
             float curPx = Math.min(plotX + plotW, px);
-            if (curPx <= prevPx + 0.01f) break;
+            if (curPx <= xs[ptCount - 1] + 0.01f) break;
             float norm = (curPx - plotX) / plotW * (N - 1);
             int idx0 = (int) norm;
             float frac = norm - idx0;
@@ -1180,50 +1185,21 @@ public class TelemetryOverlay implements AutoCloseable {
             float p2 = samples[Math.min(N - 1, idx0 + 1)];
             float p3 = samples[Math.min(N - 1, idx0 + 2)];
 
-            float v = catmullRom(p0, p1, p2, p3, frac);
-            v = Math.max(0f, Math.min(100f, v));
+            float v = Math.max(0f, Math.min(100f, catmullRom(p0, p1, p2, p3, frac)));
+            xs[ptCount] = curPx;
+            ys[ptCount] = bottomY - (v / 100f) * plotH;
+            ptCount++;
+            if (ptCount >= xs.length) break;
+        }
 
-            float colY = bottomY - (v / 100f) * plotH;
+        // Pass 1: Zero-banding smooth 256-level vertical gradient fill
+        fillSmoothAreaCurve(plotX, plotW, plotY, bottomY, plotH, innerR, xs, ys, ptCount, bottomColor, topColor, false);
 
-            // Rounded corner mask math: round bottom-left and bottom-right corners
-            // so filled area perfectly hugs the 5px rounded corner panel
-            float colBotY = bottomY;
-            float distFromLeft = (curPx + prevPx) * 0.5f - plotX;
-            float distFromRight = (plotX + plotW) - (curPx + prevPx) * 0.5f;
-
-            if (distFromLeft < innerR) {
-                float dx = innerR - distFromLeft;
-                float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
-                colBotY = (bottomY - innerR) + dy;
-            } else if (distFromRight < innerR) {
-                float dx = innerR - distFromRight;
-                float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
-                colBotY = (bottomY - innerR) + dy;
-            }
-
-            float colH = colBotY - colY;
-
-            // Fill column from colY down to colBotY with bounded smooth vertical gradient bands (max 6 bands)
-            if (colH > 0.5f) {
-                int slices = Math.max(1, Math.min(6, (int) (colH / (10.0f * uiScale)) + 1));
-                float sliceH = colH / (float) slices;
-
-                for (int s = 0; s < slices; s++) {
-                    float sTop = colY + s * sliceH;
-                    float sBot = (s == slices - 1) ? colBotY : (sTop + sliceH);
-                    float mid = (sTop + sBot) * 0.5f;
-                    float tGrad = (bottomY - mid) / plotH;
-                    int col = lerpColor(bottomColor, topColor, tGrad);
-                    setPaintColor(dynFillPaint, col);
-                    canvas.drawRect(prevPx, sTop, curPx, sBot, dynFillPaint);
-                }
-            }
-
-            // Continuous smooth peak line (%35 saturation of base color, sitting perfectly flush on peak)
-            canvas.drawLine(prevPx, prevColY, curPx, colY, peakPaint);
-
-            prevPx = curPx;
-            prevColY = colY;
+        // Pass 2: Continuous smooth peak contour drawn STRICTLY AFTER fill so steep transitions are never clipped
+        SkiaFastCanvas.paintSetStrokeCap(peakPaint.address(), 1);
+        SkiaFastCanvas.paintSetStrokeJoin(peakPaint.address(), 1);
+        for (int i = 1; i < ptCount; i++) {
+            canvas.drawLine(xs[i - 1], ys[i - 1], xs[i], ys[i], peakPaint);
         }
 
         if (idx == 0 && JZTelemetryController.isCpuKernelTimesEnabled()) {
@@ -2018,7 +1994,7 @@ public class TelemetryOverlay implements AutoCloseable {
     private void drawCpuDetailScreen(RawRectF body) {
         boolean logicalMode = JZTelemetryController.isCpuLogicalCoresMode();
         boolean kernelTimes = JZTelemetryController.isCpuKernelTimesEnabled();
-        float footerH = 128.0f * uiScale;
+        float footerH = logicalMode ? 88.0f * uiScale : 114.0f * uiScale;
         float graphTop = body.top + 13.0f * uiScale;
         float graphBot = body.bottom - footerH - 8.0f * uiScale;
         float graphH = graphBot - graphTop;
@@ -2081,7 +2057,12 @@ public class TelemetryOverlay implements AutoCloseable {
                     } catch (Throwable ignored) {
                     }
                     String cLbl = String.format("CPU %d%s · %.0f%%", c, tierTag, HardwareMonitor.perCoreCpuPercent[c]);
-                    drawText(cLbl, fontLight, cx + 4f * uiScale, cy + 9f * uiScale, whitePaint, true);
+                    float lblW = measureTextWidth(cLbl, fontLight);
+                    setPaintColor(dynFillPaint, 0xB0060B12);
+                    canvas.drawRoundRect(cx + 2.5f * uiScale, cy + 2.0f * uiScale,
+                            cx + lblW + 7.5f * uiScale, cy + 11.5f * uiScale,
+                            2.0f * uiScale, 2.0f * uiScale, dynFillPaint);
+                    drawText(cLbl, fontLight, cx + 5f * uiScale, cy + 9.2f * uiScale, whitePaint, false);
                 }
             }
         }
@@ -2103,7 +2084,8 @@ public class TelemetryOverlay implements AutoCloseable {
         float c1A = kpiBox.left;
         float c1B = kpiBox.left + kpiBox.width() * 0.34f;
         float c1C = kpiBox.left + kpiBox.width() * 0.67f;
-        float row1Y = kpiBox.top + 2f * uiScale;
+        float kpiH = Math.max(40f * uiScale, kpiBox.height());
+        float row1Y = kpiBox.top + uiScale;
         drawKpiPair("Kullanım", String.format("%.0f%%", HardwareMonitor.cpuUsagePercent), c1A, row1Y, CPU_TEXT_COLOR);
         drawKpiPair("Anlık Hız", String.format("%.2f GHz", HardwareMonitor.cpuFreqMhz / 1000f), c1B, row1Y, 0xFFFFFFFF);
         int tCol = HardwareMonitor.cpuTemp > 80f ? 0xFFFF5555 : (HardwareMonitor.cpuTemp > 65f ? 0xFFFFAA00 : 0xFF55FF88);
@@ -2114,22 +2096,22 @@ public class TelemetryOverlay implements AutoCloseable {
                 : "Sıcaklık";
         drawKpiPair(tempLbl, tempValStr, c1C, row1Y, tCol);
 
-        float div1Y = row1Y + 29f * uiScale;
+        float div1Y = kpiBox.top + kpiH * 0.38f;
         setPaintColor(dynStrokePaint, 0x3000FFFF);
         SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), 0.8f * uiScale);
         canvas.drawLine(kpiBox.left, div1Y, kpiBox.right, div1Y, dynStrokePaint);
 
-        float row2Y = div1Y + 5f * uiScale;
+        float row2Y = div1Y + Math.max(2f * uiScale, kpiH * 0.04f);
         drawKpiPair("İşlemler", String.valueOf(HardwareMonitor.osProcessCount), c1A, row2Y, 0xFFFFFFFF);
         drawKpiPair("İş Parçacığı", String.valueOf(Math.max(HardwareMonitor.osThreadCount, HardwareMonitor.cpuThreads)), c1B, row2Y, 0xFFFFFFFF);
         drawKpiPair("Tanıtıcılar", String.valueOf(HardwareMonitor.osHandleCount), c1C, row2Y, 0xFFFFFFFF);
 
-        float div2Y = row2Y + 29f * uiScale;
+        float div2Y = kpiBox.top + kpiH * 0.77f;
         canvas.drawLine(kpiBox.left, div2Y, kpiBox.right, div2Y, dynStrokePaint);
-        float row3Y = div2Y + 6f * uiScale;
+        float row3Y = div2Y + Math.max(2f * uiScale, (kpiBox.bottom - div2Y) * 0.28f);
         setPaintColor(formatPaint, 0xFFB0BEC5);
-        drawText("Çalışma zamanı:", fontLight, c1A, row3Y + 7f * uiScale, formatPaint, true);
-        drawText(formatUptime(HardwareMonitor.systemUptimeSeconds), fontKey, c1B, row3Y + 7f * uiScale, whitePaint, true);
+        drawText("Çalışma zamanı:", fontLight, c1A, Math.min(kpiBox.bottom - uiScale, row3Y + 6f * uiScale), formatPaint, true);
+        drawText(formatUptime(HardwareMonitor.systemUptimeSeconds), fontKey, c1B, Math.min(kpiBox.bottom - uiScale, row3Y + 6f * uiScale), whitePaint, true);
 
         // Card 2: Architecture & Detailed SRAM Topology
         RawRectF sramBox = drawFooterSectionBox(x2, footTop, x2 + col2W, footBot, "MİMARİ & SRAM TOPOLOJİSİ", 0xFF00FFFF);
@@ -2535,20 +2517,19 @@ public class TelemetryOverlay implements AutoCloseable {
 
                 int N = samples.length;
                 float innerR = 2.5f * uiScale;
+                float colStep = directPixelWriteAllowed ? 1.0f : Math.max(2.0f, 1.5f * uiScale);
+                float[] xs = new float[(int) Math.ceil(plotW) + 2];
+                float[] ys = new float[xs.length];
+                int ptCount = 0;
+
                 float vInit = Math.max(0f, Math.min(1f, catmullRom(samples[0], samples[0], samples[1], samples[Math.min(N - 1, 2)], 0f) * invMax));
-                float prevColY = bottomY - vInit * plotH;
-                float prevPx = plotX;
+                xs[ptCount] = plotX;
+                ys[ptCount] = bottomY - vInit * plotH;
+                ptCount++;
 
-                // Ensure round cap & join for peak contour so steep transitions look 1:1 silky-smooth
-                SkiaFastCanvas.paintSetStrokeCap(peakPaint.address(), 1);
-                SkiaFastCanvas.paintSetStrokeJoin(peakPaint.address(), 1);
-
-                // Adaptive 2px continuous Catmull-Rom columns with bounded 6-band vertical gradient (40x faster FFM)
-                float colStep = Math.max(2.0f, 1.5f * uiScale);
-                float sliceGranularity = Math.max(8.0f * uiScale, plotH / 6.0f);
                 for (float px = plotX + colStep; px <= plotX + plotW + colStep; px += colStep) {
                     float curPx = Math.min(plotX + plotW, px);
-                    if (curPx <= prevPx + 0.01f) break;
+                    if (curPx <= xs[ptCount - 1] + 0.01f) break;
                     float norm = ((curPx - plotX) / plotW) * (N - 1);
                     int i0 = (int) norm;
                     float frac = norm - i0;
@@ -2556,43 +2537,16 @@ public class TelemetryOverlay implements AutoCloseable {
                             samples[Math.max(0, i0 - 1)], samples[i0],
                             samples[Math.min(N - 1, i0 + 1)], samples[Math.min(N - 1, i0 + 2)], frac);
                     float normV = Math.max(0f, Math.min(1f, val * invMax));
-                    float colY = bottomY - normV * plotH;
-
-                    float colBotY = bottomY;
-                    float midX = (curPx + prevPx) * 0.5f;
-                    float distFromLeft = midX - plotX;
-                    float distFromRight = (plotX + plotW) - midX;
-                    if (distFromLeft < innerR) {
-                        float dx = innerR - distFromLeft;
-                        float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
-                        colBotY = (bottomY - innerR) + dy;
-                    } else if (distFromRight < innerR) {
-                        float dx = innerR - distFromRight;
-                        float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
-                        colBotY = (bottomY - innerR) + dy;
-                    }
-
-                    float colH = colBotY - colY;
-                    if (colH > 0.5f) {
-                        int slices = Math.max(1, Math.min(6, (int) (colH / sliceGranularity) + 1));
-                        float sliceH = colH / (float) slices;
-                        for (int s = 0; s < slices; s++) {
-                            float sTop = colY + s * sliceH;
-                            float sBot = (s == slices - 1) ? colBotY : (sTop + sliceH);
-                            float mid = (sTop + sBot) * 0.5f;
-                            float tGrad = (bottomY - mid) / plotH;
-                            int col = lerpColor(bottomColor, topColor, tGrad);
-                            setPaintColor(dynFillPaint, (0xFF << 24) | (col & 0x00FFFFFF));
-                            canvas.drawRect(prevPx, sTop, curPx, sBot, dynFillPaint);
-                        }
-                    }
-
-                    canvas.drawLine(prevPx, prevColY, curPx, colY, peakPaint);
-                    prevPx = curPx;
-                    prevColY = colY;
+                    xs[ptCount] = curPx;
+                    ys[ptCount] = bottomY - normV * plotH;
+                    ptCount++;
+                    if (ptCount >= xs.length) break;
                 }
 
-                // Subtle translucent overlay grid so Task-Manager grid cells stay visible over 100% opaque gradient fills
+                // Pass 1: Zero-banding smooth 256-level vertical gradient fill
+                fillSmoothAreaCurve(plotX, plotW, plotY, bottomY, plotH, innerR, xs, ys, ptCount, bottomColor, topColor, true);
+
+                // Subtle translucent overlay grid so Task-Manager grid cells stay visible over opaque gradient fills
                 setPaintColor(dynStrokePaint, 0x22FFFFFF);
                 SkiaFastCanvas.paintSetStrokeWidth(dynStrokePaint.address(), Math.max(0.6f, 0.65f * uiScale));
                 for (int c = 1; c < gridCols; c++) {
@@ -2602,6 +2556,13 @@ public class TelemetryOverlay implements AutoCloseable {
                 for (int r = 1; r < gridRows; r++) {
                     float gy = y + (h * r) / gridRows;
                     canvas.drawLine(plotX, gy, plotX + plotW, gy, dynStrokePaint);
+                }
+
+                // Pass 2: Crisp peak contour drawn STRICTLY AFTER fill and grid so zero segments are ever clipped
+                SkiaFastCanvas.paintSetStrokeCap(peakPaint.address(), 1);
+                SkiaFastCanvas.paintSetStrokeJoin(peakPaint.address(), 1);
+                for (int i = 1; i < ptCount; i++) {
+                    canvas.drawLine(xs[i - 1], ys[i - 1], xs[i], ys[i], peakPaint);
                 }
 
                 // True Euclidean arc-length dashed secondary curve (Kernel Times / Disk Write) — never broken on spikes
@@ -2617,6 +2578,131 @@ public class TelemetryOverlay implements AutoCloseable {
         }
         if (drawBorder) {
             canvas.drawRoundRect(x, y, x + w, y + h, cornerR, cornerR, subBorderPaint);
+        }
+    }
+
+    /**
+     * Fills the area under a curve with a true pixel-exact vertical gradient directly in the off-heap
+     * Skia RGBA8888 pixel buffer when the canvas transform is identity (zero horizontal banding,
+     * zero blocky steps, zero FFM call churn), falling back cleanly to 24-band Skia rects during
+     * opening/closing slide transitions.
+     */
+    private void fillSmoothAreaCurve(
+            float plotX, float plotW, float plotY, float bottomY, float plotH,
+            float innerR, float[] xs, float[] ys, int ptCount,
+            int bottomColor, int topColor, boolean forceOpaque) {
+        if (ptCount < 2 || plotH <= 0.5f) return;
+
+        if (directPixelWriteAllowed) {
+            MemorySegment pxBuf = surface.getPixelBuffer();
+            if (pxBuf != null && !pxBuf.equals(MemorySegment.NULL)) {
+                int yMinBound = Math.max(0, (int) Math.floor(plotY));
+                int yMaxBound = Math.min(height - 1, (int) Math.ceil(bottomY));
+                int xMinBound = Math.max(0, (int) Math.floor(plotX));
+                int xMaxBound = Math.min(width - 1, (int) Math.ceil(plotX + plotW));
+                int rowSpan = yMaxBound - yMinBound + 1;
+                if (rowSpan > 0 && xMaxBound >= xMinBound) {
+                    int[] rowArgb = new int[rowSpan];
+                    for (int ry = yMinBound; ry <= yMaxBound; ry++) {
+                        float tGrad = (bottomY - (ry + 0.5f)) / plotH;
+                        int col = lerpColor(bottomColor, topColor, tGrad);
+                        if (forceOpaque) col = (0xFF << 24) | (col & 0x00FFFFFF);
+                        rowArgb[ry - yMinBound] = col;
+                    }
+
+                    long stride = (long) width * 4L;
+                    int segIdx = 0;
+                    for (int ix = xMinBound; ix <= xMaxBound; ix++) {
+                        float fx = ix + 0.5f;
+                        while (segIdx < ptCount - 2 && xs[segIdx + 1] < fx) {
+                            segIdx++;
+                        }
+                        float x0 = xs[segIdx];
+                        float x1 = xs[segIdx + 1];
+                        float tSeg = (x1 > x0 + 1e-4f) ? Math.max(0f, Math.min(1f, (fx - x0) / (x1 - x0))) : 0f;
+                        float curveY = ys[segIdx] + (ys[segIdx + 1] - ys[segIdx]) * tSeg;
+
+                        float colBotY = bottomY;
+                        float distFromLeft = fx - plotX;
+                        float distFromRight = (plotX + plotW) - fx;
+                        if (distFromLeft < innerR) {
+                            float dx = innerR - distFromLeft;
+                            float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                            colBotY = (bottomY - innerR) + dy;
+                        } else if (distFromRight < innerR) {
+                            float dx = innerR - distFromRight;
+                            float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                            colBotY = (bottomY - innerR) + dy;
+                        }
+
+                        int yStart = Math.max(yMinBound, (int) Math.floor(curveY));
+                        int yEnd = Math.min(yMaxBound, (int) Math.floor(colBotY));
+                        for (int iy = yStart; iy <= yEnd; iy++) {
+                            int c = rowArgb[iy - yMinBound];
+                            int sa = (c >>> 24) & 0xFF;
+                            if (sa == 0) continue;
+                            int sr = (c >>> 16) & 0xFF;
+                            int sg = (c >>> 8) & 0xFF;
+                            int sb = c & 0xFF;
+                            long off = (long) iy * stride + (long) ix * 4L;
+                            if (sa == 255) {
+                                int rgba = (0xFF << 24) | (sb << 16) | (sg << 8) | sr;
+                                pxBuf.set(ValueLayout.JAVA_INT_UNALIGNED, off, rgba);
+                            } else {
+                                int dst = pxBuf.get(ValueLayout.JAVA_INT_UNALIGNED, off);
+                                int dr = dst & 0xFF;
+                                int dg = (dst >>> 8) & 0xFF;
+                                int db = (dst >>> 16) & 0xFF;
+                                int da = (dst >>> 24) & 0xFF;
+                                int inv = 255 - sa;
+                                int or = (sr * sa + dr * inv) / 255;
+                                int og = (sg * sa + dg * inv) / 255;
+                                int ob = (sb * sa + db * inv) / 255;
+                                int oa = sa + (da * inv) / 255;
+                                pxBuf.set(ValueLayout.JAVA_INT_UNALIGNED, off,
+                                        (oa << 24) | (ob << 16) | (og << 8) | or);
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        // Animated slide/fade fallback: 24-band smooth gradient (4x smoother than legacy 6-band)
+        float sliceGranularity = Math.max(2.5f * uiScale, plotH / 24.0f);
+        for (int i = 1; i < ptCount; i++) {
+            float prevPx = xs[i - 1];
+            float curPx = xs[i];
+            float colY = ys[i];
+            float colBotY = bottomY;
+            float midX = (curPx + prevPx) * 0.5f;
+            float distFromLeft = midX - plotX;
+            float distFromRight = (plotX + plotW) - midX;
+            if (distFromLeft < innerR) {
+                float dx = innerR - distFromLeft;
+                float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                colBotY = (bottomY - innerR) + dy;
+            } else if (distFromRight < innerR) {
+                float dx = innerR - distFromRight;
+                float dy = (float) Math.sqrt(Math.max(0f, innerR * innerR - dx * dx));
+                colBotY = (bottomY - innerR) + dy;
+            }
+            float colH = colBotY - colY;
+            if (colH > 0.5f) {
+                int slices = Math.max(1, Math.min(24, (int) (colH / sliceGranularity) + 1));
+                float sliceH = colH / (float) slices;
+                for (int s = 0; s < slices; s++) {
+                    float sTop = colY + s * sliceH;
+                    float sBot = (s == slices - 1) ? colBotY : (sTop + sliceH);
+                    float mid = (sTop + sBot) * 0.5f;
+                    float tGrad = (bottomY - mid) / plotH;
+                    int col = lerpColor(bottomColor, topColor, tGrad);
+                    if (forceOpaque) col = (0xFF << 24) | (col & 0x00FFFFFF);
+                    setPaintColor(dynFillPaint, col);
+                    canvas.drawRect(prevPx, sTop, curPx, sBot, dynFillPaint);
+                }
+            }
         }
     }
 

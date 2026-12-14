@@ -48,6 +48,7 @@ public class JingZero {
     public JingZero() {
         LOGGER.info("[JingZero] Initializing JingZero Bare-Metal Engine (Panama FFM + Native Pipelines)...");
         MinecraftForge.EVENT_BUS.register(ClientEvents.class);
+        MinecraftForge.EVENT_BUS.register(PhysicsEvents.class);
 
         // 0. Intel oneTBB & tbbmalloc C2-Critical Memory & Threading Engine (Foundation for all native modules)
         try {
@@ -184,6 +185,38 @@ public class JingZero {
         } catch (Throwable t) {
             NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.MINIAUDIO, t.getMessage());
             LOGGER.warn("[JingZero] Miniaudio native runtime unavailable: {}", t.getMessage());
+        }
+    }
+
+    public static class PhysicsEvents {
+        @SubscribeEvent
+        public static void onLevelTick(net.minecraftforge.event.TickEvent.LevelTickEvent event) {
+            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END
+                    && event.level != null && !event.level.isClientSide()) {
+                net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer(event.level);
+            }
+        }
+
+        @SubscribeEvent
+        public static void onClientTick(net.minecraftforge.event.TickEvent.ClientTickEvent event) {
+            if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.level != null) {
+                    net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(mc.level);
+                }
+            }
+        }
+
+        @SubscribeEvent
+        public static void onLevelUnload(net.minecraftforge.event.level.LevelEvent.Unload event) {
+            if (event.getLevel() instanceof net.minecraft.world.level.Level level) {
+                net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().onWorldUnload(level);
+            }
+        }
+
+        @SubscribeEvent
+        public static void onServerStopped(net.minecraftforge.event.server.ServerStoppedEvent event) {
+            net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().shutdown();
         }
     }
 

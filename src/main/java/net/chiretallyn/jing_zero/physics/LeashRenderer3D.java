@@ -43,7 +43,15 @@ public final class LeashRenderer3D {
     public static final float ROPE_RADIUS = 0.042f;
     public static final int CYLINDER_SIDES = 64;
     public static final int MAX_LONGITUDINAL_SEGMENTS = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.MAX_LONGITUDINAL_SEGMENTS;
-    private static volatile BakedModelPart16 unitRopeCylinder;
+    /**
+     * World-space length of one square braided-rope texture tile (~1 circumference = 0.264 m).
+     */
+    public static final float UV_TILE_METERS = (float) (2.0 * Math.PI * ROPE_RADIUS);
+    /**
+     * Number of pre-baked static BLAS UV bands spanning {@code [0, 1]} so TLAS instances tile continuously across arc length.
+     */
+    private static final int UNIT_ROPE_UV_BANDS = 16;
+    private static volatile BakedModelPart16[] unitRopeCylinderBands;
     private static final ThreadLocal<double[]> NODE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[BepuLeashChain.TOTAL_NODES * 3]);
     private static final ThreadLocal<double[]> SPLINE_SCRATCH =
@@ -98,83 +106,117 @@ public final class LeashRenderer3D {
     }
 
     /**
-     * Bakes once (and caches forever) a unit 48-sided cylindrical rope prism spanning {@code [-1, 1]^3}
-     * with strictly orthogonal XY outward normals {@code (cos θ, sin θ, 0)} and clamped {@code [0, 1]} UVs
-     * compatible with {@code PackedModelVertex16}.
+     * Bakes once (and caches forever) {@link #UNIT_ROPE_UV_BANDS} unit 64-sided cylindrical rope prisms
+     * spanning {@code [-1, 1]^3}, each covering a slice {@code [b/N, (b+1)/N]} of the longitudinal UV axis
+     * so high-density TLAS instances tile seamlessly along the rope's true arc length instead of repeating
+     * the entire texture on every segment.
      */
-    private static BakedModelPart16 getOrBakeUnitRopeCylinder() {
-        BakedModelPart16 cached = unitRopeCylinder;
+    private static BakedModelPart16[] getOrBakeUnitRopeCylinderBands() {
+        BakedModelPart16[] cached = unitRopeCylinderBands;
         if (cached != null) return cached;
         synchronized (LeashRenderer3D.class) {
-            if (unitRopeCylinder != null) return unitRopeCylinder;
+            if (unitRopeCylinderBands != null) return unitRopeCylinderBands;
+            BakedModelPart16[] bands = new BakedModelPart16[UNIT_ROPE_UV_BANDS];
+            for (int b = 0; b < UNIT_ROPE_UV_BANDS; b++) {
+                float u0 = (float) b / (float) UNIT_ROPE_UV_BANDS;
+                float u1 = (float) (b + 1) / (float) UNIT_ROPE_UV_BANDS;
+                bands[b] = bakeUnitRopeCylinderBand(u0, u1);
+            }
+            unitRopeCylinderBands = bands;
+            return bands;
+        }
+    }
 
-            int vertexCount = CYLINDER_SIDES * 4; // 32 vertices
-            int indexCount = CYLINDER_SIDES * 6;  // 48 indices (16 triangles)
+    private static BakedModelPart16 bakeUnitRopeCylinderBand(float uStart, float uEnd) {
+        // Main cylinder body + tucked rounded end-bevels (3 rings along Z: [-1.0, 0..1, +1.0] -> 4 rings)
+        // so adjacent TLAS segments rotate like a smooth spine without flat coin rims poking out on bends.
+        final int zRings = 3; // 4 vertex levels -> 3 longitudinal bands (bevel-in, body, bevel-out)
+        final float[] ringZ = {-1.08f, -0.82f, 0.82f, 1.08f};
+        final float[] ringR = {0.93f, 1.00f, 1.00f, 0.93f};
+        final float[] ringNz = {-0.34f, 0.0f, 0.0f, 0.34f};
+        final float[] ringNr = {0.94f, 1.0f, 1.0f, 0.94f};
 
-            float[] posX = new float[vertexCount];
-            float[] posY = new float[vertexCount];
-            float[] posZ = new float[vertexCount];
-            float[] normX = new float[vertexCount];
-            float[] normY = new float[vertexCount];
-            float[] normZ = new float[vertexCount];
-            float[] uArr = new float[vertexCount];
-            float[] vArr = new float[vertexCount];
-            int[] indices = new int[indexCount];
+        int vertexCount = CYLINDER_SIDES * zRings * 4;
+        int indexCount = CYLINDER_SIDES * zRings * 6;
 
-            int v = 0;
-            int idx = 0;
+        float[] posX = new float[vertexCount];
+        float[] posY = new float[vertexCount];
+        float[] posZ = new float[vertexCount];
+        float[] normX = new float[vertexCount];
+        float[] normY = new float[vertexCount];
+        float[] normZ = new float[vertexCount];
+        float[] uArr = new float[vertexCount];
+        float[] vArr = new float[vertexCount];
+        int[] indices = new int[indexCount];
+
+        int v = 0;
+        int idx = 0;
+        for (int rz = 0; rz < zRings; rz++) {
+            float z0 = ringZ[rz];
+            float z1 = ringZ[rz + 1];
+            float rad0 = ringR[rz];
+            float rad1 = ringR[rz + 1];
+            float nRad0 = ringNr[rz];
+            float nRad1 = ringNr[rz + 1];
+            float nZ0 = ringNz[rz];
+            float nZ1 = ringNz[rz + 1];
+
+            float t0 = (z0 - ringZ[0]) / (ringZ[zRings] - ringZ[0]);
+            float t1 = (z1 - ringZ[0]) / (ringZ[zRings] - ringZ[0]);
+            float u0 = uStart + (uEnd - uStart) * t0;
+            float u1 = uStart + (uEnd - uStart) * t1;
+
             for (int f = 0; f < CYLINDER_SIDES; f++) {
                 double a0 = (2.0 * Math.PI * f) / CYLINDER_SIDES;
                 double a1 = (2.0 * Math.PI * ((f + 1) % CYLINDER_SIDES)) / CYLINDER_SIDES;
-                double aMid = 0.5 * (a0 + a1);
 
-                float xA = (float) Math.cos(a0);
-                float yA = (float) Math.sin(a0);
-                float xB = (float) Math.cos(a1);
-                float yB = (float) Math.sin(a1);
-                // Normal strictly perpendicular to Z so radius/length scaling never skews shading normal
-                float nx = (float) Math.cos(aMid);
-                float ny = (float) Math.sin(aMid);
+                // Smooth vertex normals per radial edge (no flat faceting across 64 sides)
+                float c0 = (float) Math.cos(a0);
+                float s0 = (float) Math.sin(a0);
+                float c1 = (float) Math.cos(a1);
+                float s1 = (float) Math.sin(a1);
 
                 float v0 = (float) f / CYLINDER_SIDES;
                 float v1 = (float) (f + 1) / CYLINDER_SIDES;
 
                 int base = v;
-                posX[v] = xA;
-                posY[v] = yA;
-                posZ[v] = -1.0f;
-                uArr[v] = 0.0f;
+                posX[v] = c0 * rad0;
+                posY[v] = s0 * rad0;
+                posZ[v] = z0;
+                uArr[v] = u0;
                 vArr[v] = v0;
-                normX[v] = nx;
-                normY[v] = ny;
-                normZ[v] = 0.0f;
+                normX[v] = c0 * nRad0;
+                normY[v] = s0 * nRad0;
+                normZ[v] = nZ0;
                 v++;
-                posX[v] = xA;
-                posY[v] = yA;
-                posZ[v] = 1.0f;
-                uArr[v] = 1.0f;
+
+                posX[v] = c0 * rad1;
+                posY[v] = s0 * rad1;
+                posZ[v] = z1;
+                uArr[v] = u1;
                 vArr[v] = v0;
-                normX[v] = nx;
-                normY[v] = ny;
-                normZ[v] = 0.0f;
+                normX[v] = c0 * nRad1;
+                normY[v] = s0 * nRad1;
+                normZ[v] = nZ1;
                 v++;
-                posX[v] = xB;
-                posY[v] = yB;
-                posZ[v] = 1.0f;
-                uArr[v] = 1.0f;
+
+                posX[v] = c1 * rad1;
+                posY[v] = s1 * rad1;
+                posZ[v] = z1;
+                uArr[v] = u1;
                 vArr[v] = v1;
-                normX[v] = nx;
-                normY[v] = ny;
-                normZ[v] = 0.0f;
+                normX[v] = c1 * nRad1;
+                normY[v] = s1 * nRad1;
+                normZ[v] = nZ1;
                 v++;
-                posX[v] = xB;
-                posY[v] = yB;
-                posZ[v] = -1.0f;
-                uArr[v] = 0.0f;
+
+                posX[v] = c1 * rad0;
+                posY[v] = s1 * rad0;
+                posZ[v] = z0;
+                uArr[v] = u0;
                 vArr[v] = v1;
-                normX[v] = nx;
-                normY[v] = ny;
-                normZ[v] = 0.0f; v++;
+                normX[v] = c1 * nRad0;
+                normY[v] = s1 * nRad0; normZ[v] = nZ0; v++;
 
                 indices[idx++] = base;
                 indices[idx++] = base + 1;
@@ -183,11 +225,10 @@ public final class LeashRenderer3D {
                 indices[idx++] = base + 2;
                 indices[idx++] = base + 3;
             }
-
-            unitRopeCylinder = GpuEntityModelCompiler.getInstance().bakeRawGeometryToFp16(
-                    posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vertexCount, indexCount);
-            return unitRopeCylinder;
         }
+
+        return GpuEntityModelCompiler.getInstance().bakeRawGeometryToFp16(
+                posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vertexCount, indexCount);
     }
 
     /**
@@ -219,13 +260,14 @@ public final class LeashRenderer3D {
         int mobSkyLight = mob.level().getBrightness(LightLayer.SKY, mobBlock);
         int holderSkyLight = mob.level().getBrightness(LightLayer.SKY, holderBlock);
 
-        // 1. Hardware Ray Tracing path: submit per-segment 8-sided cylindrical instances in world space
+        // 1. Hardware Ray Tracing path: submit arc-length-banded 64-sided cylindrical instances in world space
         if (ShaderSystem.getInstance().isRtReady()
                 && GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive()
                 && leadBinding != null && leadBinding.has5ChannelArray()) {
-            BakedModelPart16 cyl = getOrBakeUnitRopeCylinder();
-            if (cyl != null && cyl.getStaticBoneBlas() != null && cyl.getStaticBoneBlas().isBuilt()) {
-                submitSegmentsToTlas(nodes, segCount, cyl, leadBinding,
+            BakedModelPart16[] cylBands = getOrBakeUnitRopeCylinderBands();
+            if (cylBands != null && cylBands[0] != null
+                    && cylBands[0].getStaticBoneBlas() != null && cylBands[0].getStaticBoneBlas().isBuilt()) {
+                submitSegmentsToTlas(nodes, segCount, cylBands, leadBinding,
                         mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
                 if (GpuEntityModelCompiler.getInstance().isGpuDirectExclusiveMode()) {
                     return;
@@ -242,7 +284,7 @@ public final class LeashRenderer3D {
     private static void submitSegmentsToTlas(
             double[] nodes,
             int segCount,
-            BakedModelPart16 cyl,
+            BakedModelPart16[] cylBands,
             VulkanPbrMaterialManager.PbrMaterialBinding leadBinding,
             int mobBlockLight, int holderBlockLight,
             int mobSkyLight, int holderSkyLight) {
@@ -252,6 +294,7 @@ public final class LeashRenderer3D {
 
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
         boolean initBasis = false;
+        double cumLen = 0.0;
 
         for (int s = 0; s < segCount; s++) {
             int i0 = s * 3;
@@ -261,6 +304,13 @@ public final class LeashRenderer3D {
             double dz = nodes[i1 + 2] - nodes[i0 + 2];
             double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (len < 1e-4) continue;
+
+            double uMid = ((cumLen + len * 0.5) / UV_TILE_METERS) % 1.0;
+            if (uMid < 0.0) uMid += 1.0;
+            int bandIdx = Math.min(UNIT_ROPE_UV_BANDS - 1, (int) (uMid * UNIT_ROPE_UV_BANDS));
+            BakedModelPart16 cyl = cylBands[bandIdx];
+            cumLen += len;
+            if (cyl == null || cyl.getStaticBoneBlas() == null || !cyl.getStaticBoneBlas().isBuilt()) continue;
 
             float tx = (float) (dx / len);
             float ty = (float) (dy / len);
@@ -292,8 +342,8 @@ public final class LeashRenderer3D {
             float uy = tz * rx - tx * rz;
             float uz = tx * ry - ty * rx;
 
-            // Generous 10% longitudinal joint overlap keeps thick cylinder joints seamless across curved bends
-            float halfLen = (float) (len * 0.5 * 1.10);
+            // Exact segment half-length (tucked bevel shoulders inside the baked band handle curved bends seamlessly)
+            float halfLen = (float) (len * 0.5);
             float midX = (float) ((nodes[i0] + nodes[i1]) * 0.5);
             float midY = (float) ((nodes[i0 + 1] + nodes[i1 + 1]) * 0.5);
             float midZ = (float) ((nodes[i0 + 2] + nodes[i1 + 2]) * 0.5);
@@ -357,6 +407,7 @@ public final class LeashRenderer3D {
 
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
         boolean init = false;
+        double cumLen = 0.0;
         for (int s = 0; s < segCount; s++) {
             int i0 = s * 3;
             int i1 = (s + 1) * 3;
@@ -370,6 +421,10 @@ public final class LeashRenderer3D {
             float dx = x1 - x0, dy = y1 - y0, dz = z1 - z0;
             float len = Mth.sqrt(dx * dx + dy * dy + dz * dz);
             if (len < 1e-4f) continue;
+
+            float u0 = (float) (cumLen / UV_TILE_METERS);
+            float u1 = (float) ((cumLen + len) / UV_TILE_METERS);
+            cumLen += len;
 
             float tx = dx / len, ty = dy / len, tz = dz / len;
             if (!init) {
@@ -414,10 +469,10 @@ public final class LeashRenderer3D {
                 float v0 = (float) f / CYLINDER_SIDES;
                 float v1 = (float) (f + 1) / CYLINDER_SIDES;
 
-                emitTransformedRopeVertex(bb, pm, x0 + ox0, y0 + oy0, z0 + oz0, 0.0f, v0, uv2);
-                emitTransformedRopeVertex(bb, pm, x1 + ox0, y1 + oy0, z1 + oz0, 1.0f, v0, uv2);
-                emitTransformedRopeVertex(bb, pm, x1 + ox1, y1 + oy1, z1 + oz1, 1.0f, v1, uv2);
-                emitTransformedRopeVertex(bb, pm, x0 + ox1, y0 + oy1, z0 + oz1, 0.0f, v1, uv2);
+                emitTransformedRopeVertex(bb, pm, x0 + ox0, y0 + oy0, z0 + oz0, u0, v0, uv2);
+                emitTransformedRopeVertex(bb, pm, x1 + ox0, y1 + oy0, z1 + oz0, u1, v0, uv2);
+                emitTransformedRopeVertex(bb, pm, x1 + ox1, y1 + oy1, z1 + oz1, u1, v1, uv2);
+                emitTransformedRopeVertex(bb, pm, x0 + ox1, y0 + oy1, z0 + oz1, u0, v1, uv2);
             }
         }
 
