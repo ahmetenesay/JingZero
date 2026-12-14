@@ -103,12 +103,19 @@ public abstract class GuiGraphicsMixin {
                 && "textures/gui/widgets.png".equals(atlasLocation.getPath())
                 && maxU <= 0.79f && minV >= 0.17f && maxV <= 0.43f) {
             int theme = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().genericButtonTheme;
-            if (theme == 0 || theme == 1) {
+            if (theme == 0 || theme == 1 || theme == 2) {
                 boolean hovered = minV >= 0.33f;
                 float bandV0 = hovered ? (86.0f / 256.0f) : (minV >= 0.25f ? (66.0f / 256.0f) : (46.0f / 256.0f));
                 float bandH = 20.0f / 256.0f;
-                atlasLocation = new ResourceLocation("jing_zero",
-                        theme == 1 ? "textures/button/spruce_copper_button.png" : "textures/button/acacia_diamond_button.png");
+                float blitW = Math.max(1.0f, (float) (x2 - x1));
+                float blitH = Math.max(1.0f, (float) (y2 - y1));
+                float uSpanNorm = Math.max(0.05f, (maxU - minU) * (256.0f / 200.0f));
+                float fullAspect = (blitW / uSpanNorm) / blitH;
+                atlasLocation = switch (theme) {
+                    case 1 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.ACACIA_DIAMOND;
+                    case 2 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.SPRUCE_COPPER;
+                    default -> net.chiretallyn.jing_zero.ui.JZButtonTextures.selectForAspect(fullAspect);
+                };
                 minU = Math.max(0.0f, Math.min(1.0f, minU * (256.0f / 200.0f)));
                 maxU = Math.max(0.0f, Math.min(1.0f, maxU * (256.0f / 200.0f)));
                 minV = Math.max(0.0f, Math.min(1.0f, (minV - bandV0) / bandH));

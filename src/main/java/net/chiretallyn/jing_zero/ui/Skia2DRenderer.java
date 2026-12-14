@@ -89,6 +89,7 @@ public final class Skia2DRenderer implements AutoCloseable {
     private SkiaSurface cachedChromeSurface = null;
     private MemorySegment cachedChromeSnapshot = MemorySegment.NULL;
     private String cachedChromeKey = "";
+    private volatile boolean capturingBackdrop = false;
     private final SkiaTextBlobCache textBlobCache = new SkiaTextBlobCache(1024);
     private volatile boolean frameDirty = false;
     private volatile boolean fontsInitialized = false;
@@ -292,6 +293,18 @@ public final class Skia2DRenderer implements AutoCloseable {
             this.rootWidth = clampedW;
             this.rootHeight = clampedH;
             curSlotSurf = null;
+            this.cachedChromeKey = "";
+            if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+                SkiaFastCanvas.refCntUnref(cachedChromeSnapshot.address());
+                cachedChromeSnapshot = MemorySegment.NULL;
+            }
+            if (cachedChromeSurface != null) {
+                try {
+                    cachedChromeSurface.close();
+                } catch (Throwable ignored) {
+                }
+                cachedChromeSurface = null;
+            }
         }
 
         if (curSlotSurf == null || needsUpgrade) {
@@ -377,6 +390,12 @@ public final class Skia2DRenderer implements AutoCloseable {
     }
 
     public synchronized SkiaCanvas prepareScaledCanvas() {
+        if (capturingBackdrop && rootCanvas != null) {
+            if (rootCanvas.getSaveCount() > 1) {
+                rootCanvas.restoreToCount(1);
+            }
+            return rootCanvas;
+        }
         if (!fontsInitialized) {
             initEngineResources();
         }
@@ -612,38 +631,62 @@ public final class Skia2DRenderer implements AutoCloseable {
         if (canvas == null || cacheKey == null || staticDrawer == null || rootWidth <= 0 || rootHeight <= 0) {
             return false;
         }
-        String fullKey = cacheKey + ":" + rootWidth + "x" + rootHeight + "@" + getActiveGuiScale();
+        boolean wantGpu = net.chiretallyn.skia.SkiaVulkanContext.isAvailable()
+                && net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized();
+        String fullKey = cacheKey + ":" + rootWidth + "x" + rootHeight + "@" + getActiveGuiScale() + "|gpu=" + wantGpu;
         if (!fullKey.equals(cachedChromeKey) || cachedChromeSnapshot.equals(MemorySegment.NULL)) {
             if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
                 SkiaFastCanvas.refCntUnref(cachedChromeSnapshot.address());
                 cachedChromeSnapshot = MemorySegment.NULL;
             }
+            boolean backendMismatch = cachedChromeSurface != null && (cachedChromeSurface.isGpuBacked() != wantGpu);
             if (cachedChromeSurface == null
+                    || backendMismatch
                     || cachedChromeSurface.getWidth() != rootWidth
                     || cachedChromeSurface.getHeight() != rootHeight) {
-                if (cachedChromeSurface != null) cachedChromeSurface.close();
-                cachedChromeSurface = new SkiaSurface(rootWidth, rootHeight);
+                if (cachedChromeSurface != null) {
+                    try {
+                        cachedChromeSurface.close();
+                    } catch (Throwable ignored) {
+                    }
+                    cachedChromeSurface = null;
+                }
+                SkiaSurface gpuSurf = wantGpu
+                        ? SkiaSurface.createVulkanRenderTarget(
+                        rootWidth, rootHeight,
+                        net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().getSwapchainFormat())
+                        : null;
+                cachedChromeSurface = (gpuSurf != null) ? gpuSurf : new SkiaSurface(rootWidth, rootHeight);
             }
             SkiaCanvas prevCanvas = this.rootCanvas;
             boolean prevDirty = this.frameDirty;
+            this.capturingBackdrop = true;
             try {
                 SkiaCanvas bgCanvas = cachedChromeSurface.getCanvas();
+                if (bgCanvas.getSaveCount() > 1) {
+                    bgCanvas.restoreToCount(1);
+                }
+                bgCanvas.resetMatrix();
                 bgCanvas.clear(0x00000000);
                 this.rootCanvas = bgCanvas;
                 this.frameDirty = true;
                 staticDrawer.run();
                 cachedChromeSnapshot = cachedChromeSurface.makeImageSnapshot();
-                cachedChromeKey = fullKey;
+                cachedChromeKey = (cachedChromeSnapshot != null && !cachedChromeSnapshot.equals(MemorySegment.NULL))
+                        ? fullKey
+                        : "";
             } finally {
+                this.capturingBackdrop = false;
                 this.rootCanvas = prevCanvas;
                 this.frameDirty = prevDirty;
             }
         }
-        if (!cachedChromeSnapshot.equals(MemorySegment.NULL)) {
+        if (cachedChromeSnapshot != null && !cachedChromeSnapshot.equals(MemorySegment.NULL)) {
             canvas.save();
             canvas.resetMatrix();
-            canvas.drawImage(cachedChromeSnapshot, 0f, 0f, SkSamplingOptions.menuTexture(), MemorySegment.NULL);
+            canvas.drawImage(cachedChromeSnapshot, 0f, 0f, SkSamplingOptions.nearest(), MemorySegment.NULL);
             canvas.restore();
+            slotFrameDirty[activeSurfaceSlot] = true;
             this.frameDirty = true;
             return true;
         }
@@ -851,26 +894,57 @@ public final class Skia2DRenderer implements AutoCloseable {
     public java.util.List<String> wrapLines(String text, float maxWidth) {
         java.util.List<String> lines = new java.util.ArrayList<>();
         if (text == null || text.isEmpty()) return lines;
-        String[] words = text.split("\\s+");
-        StringBuilder current = new StringBuilder();
-        for (String word : words) {
-            if (current.isEmpty()) {
-                current.append(word);
-            } else {
-                String candidate = current + " " + word;
-                if (measureTextWidth(candidate) <= maxWidth) {
-                    current.append(' ').append(word);
+        float safeMaxW = Math.max(16.0f, maxWidth);
+        String[] paragraphs = text.split("\\r?\\n", -1);
+        for (String para : paragraphs) {
+            String trimmed = para.trim();
+            if (trimmed.isEmpty()) {
+                lines.add("");
+                continue;
+            }
+            String[] words = trimmed.split("\\s+");
+            StringBuilder current = new StringBuilder();
+            for (String word : words) {
+                if (current.isEmpty()) {
+                    appendWordWithFallbackBreak(lines, current, word, safeMaxW);
                 } else {
-                    lines.add(current.toString());
-                    current.setLength(0);
-                    current.append(word);
+                    String candidate = current + " " + word;
+                    if (measureTextWidth(candidate) <= safeMaxW) {
+                        current.append(' ').append(word);
+                    } else {
+                        lines.add(current.toString());
+                        current.setLength(0);
+                        appendWordWithFallbackBreak(lines, current, word, safeMaxW);
+                    }
                 }
             }
-        }
-        if (!current.isEmpty()) {
-            lines.add(current.toString());
+            if (!current.isEmpty()) {
+                lines.add(current.toString());
+            }
         }
         return lines;
+    }
+
+    private void appendWordWithFallbackBreak(java.util.List<String> outLines, StringBuilder current, String word, float maxWidth) {
+        if (measureTextWidth(word) <= maxWidth) {
+            current.append(word);
+            return;
+        }
+        StringBuilder piece = new StringBuilder();
+        for (int i = 0; i < word.length(); ) {
+            int cp = word.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            String chStr = word.substring(i, i + charCount);
+            if (!piece.isEmpty() && measureTextWidth(piece + chStr) > maxWidth) {
+                outLines.add(piece.toString());
+                piece.setLength(0);
+            }
+            piece.append(chStr);
+            i += charCount;
+        }
+        if (!piece.isEmpty()) {
+            current.append(piece);
+        }
     }
 
     private float renderFormattedInternal(SkiaCanvas canvas, String text, float x, float y,

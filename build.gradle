@@ -691,7 +691,7 @@ tasks.named('processResources').configure {
 
 tasks.named('test').configure {
     enabled = false
-    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite', 'runTbbTestSuite', 'runPerformanceOptimizationTestSuite', 'runVulkanVramCleanerTestSuite', 'runBepuPhysicsTestSuite', 'runLeashPhysicsTestSuite', 'runAlphaRobustnessTestSuite'
+    dependsOn 'runMklMathTestSuite', 'runSkiaTestSuite', 'runUiLocalizationTestSuite', 'runDibssTestSuite', 'runGameplayMechanicsTestSuite', 'runWorldEngineTestSuite', 'runPbrMaterialTestSuite', 'runTerrainPipelineTestSuite', 'runBoostTestSuite', 'runAudioTestSuite', 'runTbbTestSuite', 'runPerformanceOptimizationTestSuite', 'runVulkanVramCleanerTestSuite', 'runBepuPhysicsTestSuite', 'runLeashPhysicsTestSuite', 'runAlphaRobustnessTestSuite'
 }
 
 tasks.register('runAudioTestSuite', JavaExec) {
@@ -820,4 +820,12 @@ tasks.register('runLeashPhysicsTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.physics.BepuLeashPhysicsVerificationTest'
     jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runUiLocalizationTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.ui.JZUILocalizationAndTooltipVerificationTest'
+    jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

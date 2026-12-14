@@ -22,15 +22,16 @@ public abstract class AccessibilityOptionsScreenMixin extends Screen {
     @Inject(method = {"init", "m_7856_"}, at = @At("TAIL"), require = 0)
     private void jingZero$addButtonThemeOption(CallbackInfo ci) {
         JZVideoConfig cfg = JZVideoConfig.getInstance();
-        List<Integer> values = List.of(0, 1, 2);
+        List<Integer> values = List.of(0, 1, 2, 3);
         this.addRenderableWidget(
                 CycleButton.<Integer>builder(val -> switch (val) {
-                            case 1 -> Component.literal("Spruce Copper");
-                            case 2 -> Component.literal("Vanilla");
-                            default -> Component.literal("Acacia Diamond");
+                            case 1 -> Component.literal("Acacia Diamond");
+                            case 2 -> Component.literal("Spruce Copper");
+                            case 3 -> Component.literal("Vanilla");
+                            default -> Component.literal("Beveled Stone");
                         })
                         .withValues(values)
-                        .withInitialValue(Math.max(0, Math.min(2, cfg.genericButtonTheme)))
+                        .withInitialValue(Math.max(0, Math.min(3, cfg.genericButtonTheme)))
                         .create(this.width / 2 - 155, this.height - 52, 150, 20,
                                 Component.literal("Buton Dokusu"),
                                 (btn, val) -> {

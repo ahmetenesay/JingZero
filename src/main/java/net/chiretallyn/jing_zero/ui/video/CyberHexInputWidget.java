@@ -40,6 +40,10 @@ public class CyberHexInputWidget extends AbstractWidget {
         this.onHover = onHover;
     }
 
+    public String getDescription() {
+        return description;
+    }
+
     @Override
     public void onClick(double mouseX, double mouseY) {
         this.focusedInput = true;
