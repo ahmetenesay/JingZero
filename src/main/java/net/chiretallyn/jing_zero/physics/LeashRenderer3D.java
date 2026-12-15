@@ -128,13 +128,13 @@ public final class LeashRenderer3D {
     }
 
     private static BakedModelPart16 bakeUnitRopeCylinderBand(float uStart, float uEnd) {
-        // Main cylinder body + tucked rounded end-bevels (3 rings along Z: [-1.0, 0..1, +1.0] -> 4 rings)
-        // so adjacent TLAS segments rotate like a smooth spine without flat coin rims poking out on bends.
-        final int zRings = 3; // 4 vertex levels -> 3 longitudinal bands (bevel-in, body, bevel-out)
-        final float[] ringZ = {-1.08f, -0.82f, 0.82f, 1.08f};
-        final float[] ringR = {0.93f, 1.00f, 1.00f, 0.93f};
-        final float[] ringNz = {-0.34f, 0.0f, 0.0f, 0.34f};
-        final float[] ringNr = {0.94f, 1.0f, 1.0f, 0.94f};
+        // Clean straight cylinder (z in [-1, 1], r = 1.0, strictly radial normals nZ = 0).
+        // Zero overlap / zero inward bevel prevents black self-shadow stripes between adjacent TLAS instances.
+        final int zRings = 1;
+        final float[] ringZ = {-1.0f, 1.0f};
+        final float[] ringR = {1.0f, 1.0f};
+        final float[] ringNz = {0.0f, 0.0f};
+        final float[] ringNr = {1.0f, 1.0f};
 
         int vertexCount = CYLINDER_SIDES * zRings * 4;
         int indexCount = CYLINDER_SIDES * zRings * 6;

@@ -961,6 +961,9 @@ public final class VulkanPbrMaterialManager {
         String key = (id != null) ? id.getPath().toLowerCase(Locale.ROOT) : "default";
         PbrMaterialBinding binding = lookupRegistered5ChMaterial(key);
         if (binding == null) {
+            binding = resolveDerivedBaseMaterial(key);
+        }
+        if (binding == null) {
             binding = materialRegistry.get("minecraft:" + key);
         }
         if (binding == null) {
@@ -1034,6 +1037,81 @@ public final class VulkanPbrMaterialManager {
         }
 
         return new ResolvedBlockFace(slice, sharedPhys, flags, isCutout, isTranslucent, isWater);
+    }
+
+    /**
+     * Resolves non-full derived blocks (slabs, stairs, fences, fence gates, walls, buttons,
+     * pressure plates, carpets, glass panes, signs, beds, doors, trapdoors) to their base
+     * full-block 5-channel KTX2 material so they never fall back to sampling the full block atlas
+     * with normalized {@code [0..1]} UVs.
+     */
+    private PbrMaterialBinding resolveDerivedBaseMaterial(String key) {
+        if (key == null || key.isEmpty()) return null;
+        String k = key.startsWith("waxed_") ? key.substring("waxed_".length()) : key;
+        if (!k.equals(key)) {
+            PbrMaterialBinding b = lookupRegistered5ChMaterial(k);
+            if (b != null) return b;
+        }
+
+        // Special-case weighted pressure plates & beds
+        if ("heavy_weighted_pressure_plate".equals(k)) {
+            return lookupRegistered5ChMaterial("iron_block");
+        }
+        if ("light_weighted_pressure_plate".equals(k)) {
+            return lookupRegistered5ChMaterial("gold_block");
+        }
+        if (k.endsWith("_carpet")) {
+            String color = k.substring(0, k.length() - "_carpet".length());
+            PbrMaterialBinding b = lookupRegistered5ChMaterial(color + "_wool");
+            if (b != null) return b;
+        }
+        if (k.endsWith("_bed")) {
+            String color = k.substring(0, k.length() - "_bed".length());
+            PbrMaterialBinding b = lookupRegistered5ChMaterial(color + "_wool");
+            if (b != null) return b;
+        }
+        if (k.endsWith("_pane")) {
+            String base = k.substring(0, k.length() - "_pane".length());
+            PbrMaterialBinding b = lookupRegistered5ChMaterial(base);
+            if (b != null) return b;
+        }
+
+        // Strip common non-full shape suffixes and probe base full-block material names
+        String[] suffixes = {
+                "_wall_hanging_sign", "_hanging_sign", "_wall_sign", "_sign",
+                "_fence_gate", "_pressure_plate", "_trapdoor", "_door",
+                "_stairs", "_slab", "_fence", "_wall", "_button"
+        };
+        for (String suf : suffixes) {
+            if (k.endsWith(suf) && k.length() > suf.length()) {
+                String base = k.substring(0, k.length() - suf.length());
+                PbrMaterialBinding b = lookupBaseBlockCandidates(base);
+                if (b != null) return b;
+            }
+        }
+        return null;
+    }
+
+    private PbrMaterialBinding lookupBaseBlockCandidates(String base) {
+        if (base == null || base.isEmpty()) return null;
+        String[] candidates = {
+                base,
+                base + "_planks",
+                base + "s",
+                base + "_block",
+                base + "_wool"
+        };
+        for (String c : candidates) {
+            PbrMaterialBinding b = lookupRegistered5ChMaterial(c);
+            if (b != null && b.has5ChannelArray()) {
+                return b;
+            }
+            b = materialRegistry.get("minecraft:" + c);
+            if (b != null && b.has5ChannelArray()) {
+                return b;
+            }
+        }
+        return null;
     }
 
     public record ResolvedBlockFace(
