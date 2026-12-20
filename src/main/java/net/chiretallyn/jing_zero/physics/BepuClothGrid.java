@@ -357,9 +357,9 @@ public final class BepuClothGrid implements AutoCloseable {
                             vel.Angular));
                 }
             }
-            double wx = NaNForbidEngine.sanitizeDouble(originX + pose.Position.X, midX, NaNForbidEngine.Domain.PHYSICS, "CLOTH_X");
-            double wy = NaNForbidEngine.sanitizeDouble(originY + pose.Position.Y, midY, NaNForbidEngine.Domain.PHYSICS, "CLOTH_Y");
-            double wz = NaNForbidEngine.sanitizeDouble(originZ + pose.Position.Z, midZ, NaNForbidEngine.Domain.PHYSICS, "CLOTH_Z");
+            double wx = NaNForbidEngine.sanitizeDouble(originX + pose.Position.X, midX, NaNForbidEngine.Domain.PHYSICS_BEPU, "CLOTH_X");
+            double wy = NaNForbidEngine.sanitizeDouble(originY + pose.Position.Y, midY, NaNForbidEngine.Domain.PHYSICS_BEPU, "CLOTH_Y");
+            double wz = NaNForbidEngine.sanitizeDouble(originZ + pose.Position.Z, midZ, NaNForbidEngine.Domain.PHYSICS_BEPU, "CLOTH_Z");
             currWorldNodes[i * 3] = wx;
             currWorldNodes[i * 3 + 1] = wy;
             currWorldNodes[i * 3 + 2] = wz;
