@@ -122,8 +122,14 @@ public final class VulkanPbrMaterialManager {
     // Vulkan BC7 / Fallback Formats
     public static final int VK_FORMAT_R8G8B8A8_UNORM  = 37;
     public static final int VK_FORMAT_R8G8B8A8_SRGB   = 43;
+    public static final int VK_FORMAT_BC5_UNORM_BLOCK = 141;
+    public static final int VK_FORMAT_BC5_SNORM_BLOCK = 142;
     public static final int VK_FORMAT_BC7_UNORM_BLOCK = 145;
     public static final int VK_FORMAT_BC7_SRGB_BLOCK  = 146;
+
+    public static boolean isBc5Format(int vkFormat) {
+        return vkFormat == VK_FORMAT_BC5_UNORM_BLOCK || vkFormat == VK_FORMAT_BC5_SNORM_BLOCK;
+    }
 
     // Capacity for 370+ multi-face 4K/2K/1K PBR block materials (+ slice 0 neutral fallback)
     public static final int MAX_PBR_ARRAY_SLICES = 640;
@@ -2231,6 +2237,11 @@ public final class VulkanPbrMaterialManager {
                      ? Ktx2TextureLoader.loadFromPath(ktx2Path, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)
                      : Ktx2TextureLoader.load(ktx2Bytes, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)) {
             if (decoded == null) {
+                return false;
+            }
+            if (decoded.isBc5() && !isBc5Format(role.targetVkFormat())) {
+                LOGGER.warn("[VulkanPbrMaterialManager] Skipping BC5 asset for BC7-only block array {} ({}): target format mismatch.",
+                        faceKey, role.name());
                 return false;
             }
             // Adaptive mip-chain offset: if a 4K (4096x4096) KTX2 arrives while array is 1K (1024x1024),

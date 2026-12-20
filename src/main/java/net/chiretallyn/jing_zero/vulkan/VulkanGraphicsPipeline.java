@@ -1915,7 +1915,7 @@ public final class VulkanGraphicsPipeline {
                     0, 0, 0L, 0, 0L, 5, postBars.address());
 
             // 4. Downsample primary raster depth into conservative Hi-Z mip pyramid for next frame's Task Shader occlusion culling!
-            if (drewMeshlets) {
+            if (drewMeshlets && net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
                 VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH, 0);
                 gbufPopulatedThisFrame = true;
             }
@@ -2259,7 +2259,9 @@ public final class VulkanGraphicsPipeline {
                 .getSet1DescriptorSet().equals(MemorySegment.NULL);
 
         var hiz = VulkanHiZPyramid.getInstance();
-        boolean hizReady = hiz.isPopulated();
+        boolean cullingOn = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled;
+        boolean hizReady = cullingOn && hiz.isPopulated();
+        float dimHizFlag = !cullingOn ? -1.0f : (hizReady ? 1.0f : 0.0f);
         float hizMaxMip = Math.max(0f, (float) Math.max(0, hiz.getMipCount() - 1));
         float prevValid = hasPrevMeshletCamera ? 1.0f : 0.0f;
         float deltaCamX = hasPrevMeshletCamera ? (camX - prevMeshletCamPos[0]) : 0f;
@@ -2270,17 +2272,19 @@ public final class VulkanGraphicsPipeline {
         bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(fogD * Math.max(0.05f, cfg.fogMultiplier));
         bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(amb);
-        bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat((float) ((System.nanoTime() * 1e-9) % 10000.0));
+        bb.putFloat(camX).putFloat(camY).putFloat(camZ)
+                .putFloat(net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance().getShaderTimeSec());
         bb.putInt(tbX).putInt(tbY).putInt(tbZ).putInt(tbW);
         bb.putFloat((float) Math.max(1, gbufWidth > 0 ? gbufWidth : currentWidth))
                 .putFloat((float) Math.max(1, gbufHeight > 0 ? gbufHeight : currentHeight))
                 .putFloat(renderDist).putFloat(mipBias);
-        bb.putFloat(has5Ch ? 1.0f : 0.0f).putFloat(hizReady ? 1.0f : 0.0f).putFloat(hizMaxMip).putFloat(prevValid);
+        bb.putFloat(has5Ch ? 1.0f : 0.0f).putFloat(dimHizFlag).putFloat(hizMaxMip).putFloat(prevValid);
         float[] prevVp = hasPrevMeshletCamera ? prevMeshletViewProj16 : queuedMeshletViewProj16;
         for (int i = 0; i < 16; i++) {
             bb.putFloat(prevVp[i]);
         }
-        bb.putFloat(deltaCamX).putFloat(deltaCamY).putFloat(deltaCamZ).putFloat(0f);
+        bb.putFloat(deltaCamX).putFloat(deltaCamY).putFloat(deltaCamZ)
+                .putFloat(net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance().getWeatherWindStrength());
 
         System.arraycopy(queuedMeshletViewProj16, 0, prevMeshletViewProj16, 0, 16);
         prevMeshletCamPos[0] = camX;

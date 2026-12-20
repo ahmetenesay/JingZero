@@ -147,6 +147,18 @@ uint resolveDirectionalFaceSlice(f16vec3 geomNormal16, GeometryInstanceRecord re
     }
 }
 
+// Reconstructs tangent-space unit normal from 2-channel BC5_UNORM RG sample (Z = sqrt(max(0, 1 - x^2 - y^2)))
+vec3 jzDecodeNormalBC5(vec2 rg) {
+    vec2 xy = rg * 2.0 - 1.0;
+    float z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+    return normalize(vec3(xy, z));
+}
+
+// Unpacks 2-channel BC5_UNORM packed AO (R) + Edge/Curvature (G)
+vec2 jzUnpackAoEdgeBC5(vec2 rg) {
+    return clamp(rg, vec2(0.0), vec2(1.0));
+}
+
 // In-place 16-bit S^2 unit-vector manifold re-normalization on pure FP16 ALUs
 f16vec3 f16RenormalizeUnit(f16vec3 v) {
     float16_t lenSq = dot(v, v);

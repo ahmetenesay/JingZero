@@ -64,6 +64,37 @@ layout(location = 4) flat out uvec2 outSliceAndFlags[];
 layout(location = 5) out vec4 outCurrClipPos[];
 layout(location = 6) out vec4 outPrevClipPos[];
 
+// Synchronized analytical wind displacement matching CPU WindFieldSystem.sampleWindVelocity()
+vec3 jzComputeFoliageWindOffset(vec3 worldPos, uint pbrFlags) {
+    // Only displace foliage (leaves, tall grass, ferns, flowers, vines, saplings, crops)
+    bool isFoliage = ((pbrFlags & 16u) != 0u) || ((pbrFlags & 1024u) != 0u);
+    if (!isFoliage) {
+        return vec3(0.0);
+    }
+    float timeSec = scene.camPosTime.w;
+    float windStrength = max(0.35, scene.prevCamDelta.w);
+    float heading = 0.52 + 0.35 * sin(timeSec * 0.015) + 0.15 * cos(timeSec * 0.0073);
+    vec2 wDir = vec2(cos(heading), sin(heading));
+    vec2 wPerp = vec2(-wDir.y, wDir.x);
+
+    float proj = dot(worldPos.xz, wDir);
+    float crossP = dot(worldPos.xz, wPerp);
+    float gust1 = 0.65 + 0.35 * sin(timeSec * 1.15 - proj * 0.11 + worldPos.y * 0.04);
+    float gust2 = 0.25 * sin(timeSec * 2.45 - proj * 0.27 + crossP * 0.19);
+    float flutter = 0.22 * sin(timeSec * 4.30 + worldPos.x * 1.7 + worldPos.z * 1.3 + worldPos.y * 0.9);
+    float eddy = 0.30 * sin(timeSec * 1.85 + crossP * 0.31 - proj * 0.08);
+
+    // Anchor bottom of ground plants (grass/flowers) near fract(y) == 0 while leaves sway freely in 3D
+    float fracY = fract(worldPos.y);
+    bool isCutoutGround = ((pbrFlags & 1024u) != 0u) && ((pbrFlags & 16u) == 0u);
+    float rootAnchor = isCutoutGround ? smoothstep(0.04, 0.85, fracY) : (0.55 + 0.45 * smoothstep(0.0, 0.9, fracY));
+    float amp = (isCutoutGround ? 0.055 : 0.038) * windStrength * rootAnchor;
+
+    vec2 horiz = wDir * (amp * (gust1 + gust2 + flutter * 0.35)) + wPerp * (amp * eddy * 0.6);
+    float vert = amp * 0.22 * sin(timeSec * 2.1 + proj * 0.22 + worldPos.y * 0.7);
+    return vec3(horiz.x, vert, horiz.y);
+}
+
 void main() {
     uint meshletIdx = payload.meshletIndices[gl_WorkGroupID.x];
     MeshletDesc desc = meshlets[meshletIdx];
@@ -74,14 +105,16 @@ void main() {
 
     for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
         MeshletVertex v = vertices[desc.vertexOffset + i];
-        vec3 localPos = v.posAndUvU.xyz;
+        vec3 baseWorldPos = v.posAndUvU.xyz + scene.camPosTime.xyz;
+        vec3 windOff = jzComputeFoliageWindOffset(baseWorldPos, v.meta.y);
+        vec3 localPos = v.posAndUvU.xyz + windOff;
         vec4 currClip = push.viewProj * vec4(localPos, 1.0);
         vec4 prevClip = scene.prevViewProj * vec4(localPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;
         outNormal[i] = v.normAndUvV.xyz;
         outUv[i]     = vec2(v.posAndUvU.w, v.normAndUvV.w);
         outColor[i]  = v.colorTint;
-        outWorldPos[i] = localPos + scene.camPosTime.xyz;
+        outWorldPos[i] = baseWorldPos + windOff;
         outSliceAndFlags[i] = uvec2(v.meta.x, v.meta.y);
         outCurrClipPos[i] = currClip;
         outPrevClipPos[i] = prevClip;

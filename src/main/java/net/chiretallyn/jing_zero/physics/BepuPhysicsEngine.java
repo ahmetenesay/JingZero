@@ -20,7 +20,10 @@ public final class BepuPhysicsEngine {
 
     public void tickClient(Level clientLevel) {
         if (clientLevel != null) {
-            LeashPhysicsManager.getInstance().pruneStaleClientChains(clientLevel.getGameTime());
+            WindFieldSystem.getInstance().updateFromLevel(clientLevel);
+            long gt = clientLevel.getGameTime();
+            LeashPhysicsManager.getInstance().pruneStaleClientChains(gt);
+            ClothPhysicsManager.getInstance().pruneStale(gt);
         }
     }
 
@@ -33,12 +36,15 @@ public final class BepuPhysicsEngine {
     public void onWorldUnload(Level level) {
         if (level == null || level.isClientSide()) {
             LeashPhysicsManager.getInstance().clearClientChains();
+            ClothPhysicsManager.getInstance().clearAll();
         } else {
             LeashPhysicsManager.getInstance().clearAll();
+            ClothPhysicsManager.getInstance().clearAll();
         }
     }
 
     public void shutdown() {
         LeashPhysicsManager.getInstance().clearAll();
+        ClothPhysicsManager.getInstance().clearAll();
     }
 }

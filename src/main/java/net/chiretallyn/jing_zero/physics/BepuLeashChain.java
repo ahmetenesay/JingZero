@@ -750,16 +750,23 @@ public final class BepuLeashChain implements AutoCloseable {
             gravYDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, gravity.Y * dt);
             gravZDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, gravity.Z * dt);
 
-            float t = windTimeSec;
-            float amp = windAmplitude;
-            // Macro breeze direction rotates gently over time; calm heavy-rope sway
-            float macroX = (float) (Math.sin(t * 0.55) * 0.55 + Math.cos(t * 0.27) * 0.35) * amp;
-            float macroZ = (float) (Math.cos(t * 0.43) * 0.55 + Math.sin(t * 0.21) * 0.35) * amp;
+            // Surface-area-scaled aerodynamic wind from unified CPU-GPU WindFieldSystem:
+            // A thin cylindrical rope node has tiny projected area (~0.025 m^2) vs a 1.8 m^2 banner/cape,
+            // so normal breeze barely disturbs the rope while storm gusts sway it realistically.
+            WindFieldSystem wf = WindFieldSystem.getInstance();
+            float t = wf.getShaderTimeSec();
+            float ropeAreaM2 = 2.0f * LeashRenderer3D.ROPE_RADIUS * 0.30f; // ~0.0252 m^2 per link
+            float[] windVel = new float[3];
+            wf.sampleWindVelocity(0.0, 68.0, 0.0, t, windVel);
+            float qOverMass = (0.5f * WindFieldSystem.AIR_DENSITY * ropeAreaM2 * 1.15f / NODE_MASS) * windAmplitude;
+            float speed = (float) Math.sqrt(windVel[0] * windVel[0] + windVel[2] * windVel[2]);
+            float macroX = windVel[0] * speed * qOverMass;
+            float macroZ = windVel[2] * speed * qOverMass;
             baseWindX = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, macroX * dt);
             baseWindZ = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, macroZ * dt);
             spatialFreq = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, 0.28f);
             timePhaseVec = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.sin(t * 1.15));
-            flutterAmpDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, amp * 0.14f * dt);
+            flutterAmpDt = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, Math.min(0.12f, speed * qOverMass * 0.35f) * dt);
 
             linearDampFactor = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.pow(Math.max(0.0f, 1.0f - linearDamping), dt));
             angularDampFactor = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.pow(Math.max(0.0f, 1.0f - angularDamping), dt));

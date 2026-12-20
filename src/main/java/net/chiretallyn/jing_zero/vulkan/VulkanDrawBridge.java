@@ -434,6 +434,22 @@ public final class VulkanDrawBridge {
 
         int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
                 .getInstance().resolveShaderMode(effectiveTexId);
+        // Route Minecraft's PNG enchantment glint passes to our procedural Storm-Vortex Electric Glint (shaderMode = 6)
+        try {
+            var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
+            if (activeShader != null && activeShader.getName() != null
+                    && activeShader.getName().contains("glint")) {
+                shaderMode = 6;
+                var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+                int rgb = vCfg.resolveEnchantGlintRgb();
+                tempColorMod[0] = ((rgb >> 16) & 0xFF) / 255.0f;
+                tempColorMod[1] = ((rgb >> 8) & 0xFF) / 255.0f;
+                tempColorMod[2] = (rgb & 0xFF) / 255.0f;
+                tempColorMod[3] = vCfg.enchantGlintIntensity;
+                blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+            }
+        } catch (Throwable ignored) {
+        }
         if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
             shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
         }

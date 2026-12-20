@@ -45,6 +45,10 @@ struct MeshletTaskPayload {
 taskPayloadSharedEXT MeshletTaskPayload payload;
 
 bool isMeshletVisible(MeshletDesc d) {
+    // Allow disabling all GPU frustum/backface/Hi-Z culling from Video Settings (dimFlags.y < -0.5)
+    if (scene.dimFlags.y < -0.5) {
+        return true;
+    }
     vec3 center = d.boundingSphere.xyz;
     float radius = d.boundingSphere.w;
 

@@ -978,6 +978,11 @@ public final class DIBSS_Culler {
             int nodeCount) {
 
         if (aabbBounds6 == null || outVisibility == null || nodeCount <= 0) return 0;
+        int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
+        if (!net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
+            java.util.Arrays.fill(outVisibility, 0, n, true);
+            return n;
+        }
         int embreeVis = evaluateDualManifoldEmbreeFallback(aabbBounds6, materialFlags, outVisibility, nodeCount);
         if (embreeVis >= 0) {
             return embreeVis;
@@ -1091,6 +1096,10 @@ public final class DIBSS_Culler {
             return 0;
         }
         int n = Math.min(nodeCount, Math.min(aabbBounds6.length / 6, outVisibility.length));
+        if (!net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
+            java.util.Arrays.fill(outVisibility, 0, n, true);
+            return n;
+        }
         if (net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isInitialized()) {
             DIBSSGpuPipeline gpu = DIBSSGpuPipeline.getInstance();
             gpu.queueFrameComputePass(aabbBounds6, materialFlags, n, this.rNear, this.rHorizon,

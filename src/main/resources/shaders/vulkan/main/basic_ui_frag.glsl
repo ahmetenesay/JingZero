@@ -417,6 +417,74 @@ void main() {
         return;
     }
 
+    // Mode 6: Procedural Storm-Vortex Electric Enchantment Glint (mirrors EnchantmentGlintShader.java)
+    if (push.shaderMode == 6) {
+        float t = push.timeSec;
+        vec2 uv = fract(fragUV * 1.15);
+        vec2 c = uv - 0.5;
+        float r = length(c);
+        float theta = atan(c.y, c.x);
+
+        float swirlA = theta * 3.0 + log(r + 0.085) * 6.4 - t * 2.6;
+        float swirlB = -theta * 2.0 + log(r + 0.140) * 4.8 + t * 1.85;
+        vec2 vA = vec2(cos(swirlA), sin(swirlA)) * (r * 3.8 + 0.45) + vec2(t * 0.42, -t * 0.31);
+        vec2 vB = vec2(cos(swirlB), sin(swirlB)) * (r * 2.9 + 0.35) + vec2(-t * 0.37, t * 0.28);
+
+        // Inline 2D value noise & 4-octave ridged lightning
+        vec2 iA = floor(vA * 2.4); vec2 fA = fract(vA * 2.4); fA = fA * fA * (3.0 - 2.0 * fA);
+        float nA = mix(
+            mix(fract(sin(dot(iA, vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(iA + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453), fA.x),
+            mix(fract(sin(dot(iA + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(iA + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fA.x),
+            fA.y);
+        float stormSwirl = 0.5 + 0.5 * sin(swirlA + nA * 3.2);
+        float counterBand = 0.5 + 0.5 * cos(swirlB - nA * 2.6);
+        float funnelEnergy = smoothstep(0.18, 0.92, stormSwirl * 0.65 + counterBand * 0.55);
+
+        float rSumA = 0.0; float rSumB = 0.0; float amp = 0.55;
+        vec2 pA = vA * 2.2 + vec2(0.0, t * 1.6);
+        vec2 pB = vB * 2.8 - vec2(t * 1.4, 0.0);
+        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+        for (int oct = 0; oct < 4; oct++) {
+            vec2 ia = floor(pA); vec2 fa = fract(pA); fa = fa * fa * (3.0 - 2.0 * fa);
+            float va = mix(
+                mix(fract(sin(dot(ia, vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(ia + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453), fa.x),
+                mix(fract(sin(dot(ia + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(ia + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fa.x),
+                fa.y);
+            float na = 1.0 - abs(va * 2.0 - 1.0);
+            rSumA += na * na * amp;
+
+            vec2 ib = floor(pB); vec2 fb = fract(pB); fb = fb * fb * (3.0 - 2.0 * fb);
+            float vb = mix(
+                mix(fract(sin(dot(ib, vec2(269.5, 183.3))) * 43758.5453), fract(sin(dot(ib + vec2(1.0, 0.0), vec2(269.5, 183.3))) * 43758.5453), fb.x),
+                mix(fract(sin(dot(ib + vec2(0.0, 1.0), vec2(269.5, 183.3))) * 43758.5453), fract(sin(dot(ib + vec2(1.0, 1.0), vec2(269.5, 183.3))) * 43758.5453), fb.x),
+                fb.y);
+            float nb = 1.0 - abs(vb * 2.0 - 1.0);
+            rSumB += nb * nb * amp;
+
+            pA = rot * pA * 2.15 + vec2(1.7, 9.2);
+            pB = rot * pB * 2.15 + vec2(5.3, 2.8);
+            amp *= 0.50;
+        }
+        float arcPrimary = pow(clamp(rSumA, 0.0, 1.0), 6.5);
+        float arcBranch = pow(clamp(rSumB, 0.0, 1.0), 8.0) * 0.85;
+        float pulse = 0.72 + 0.28 * sin(t * 7.5 + r * 9.0 - theta * 2.0);
+        float spark = pow(fract(sin(dot(floor(vA * 12.0 + vec2(t * 4.5, -t * 3.8)), vec2(12.9898, 78.233))) * 43758.5453), 12.0) * 2.2;
+
+        vec3 userHex = max(push.colorModulator.rgb, vec3(0.04));
+        float intensity = clamp(push.colorModulator.a, 0.0, 2.5);
+        vec3 nebulaCol = userHex * 0.38 * funnelEnergy;
+        vec3 arcGlow = userHex * (arcPrimary * 1.9 + arcBranch * 1.4) * pulse;
+        vec3 whiteCore = mix(userHex, vec3(1.0, 0.98, 1.0), 0.86)
+        * (pow(clamp(arcPrimary + arcBranch, 0.0, 1.0), 2.2) * 2.4 + spark);
+        vec3 glintRgb = (nebulaCol + arcGlow + whiteCore) * intensity;
+        float glintAlpha = clamp((funnelEnergy * 0.32 + (arcPrimary + arcBranch) * 0.85 + spark * 0.5) * intensity, 0.0, 0.95);
+        if (glintAlpha < 0.02) {
+            discard;
+        }
+        outColor = vec4(glintRgb, glintAlpha);
+        return;
+    }
+
     vec4 finalColor = fragColor * texColor;
     if (finalColor.a < push.alphaCutout) {
         discard;

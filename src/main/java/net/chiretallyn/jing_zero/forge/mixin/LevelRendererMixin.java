@@ -287,6 +287,11 @@ public abstract class LevelRendererMixin {
             return;
         }
 
+        // Allow user to toggle culling cleanly from Video Settings
+        if (!net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
+            return;
+        }
+
         // Preserve vanilla Spectator x-ray cave visibility: skip DIBSS occlusion culling in Spectator mode
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
         if (mc.player != null && mc.player.isSpectator()) {

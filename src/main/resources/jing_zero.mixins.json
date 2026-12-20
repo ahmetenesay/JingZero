@@ -137,7 +137,10 @@
       "ClipboardManagerMixin",
       "TimerTickSkewMixin",
       "MinecraftStartupScreenMixin",
-      "FrustumSimdMixin"
+      "FrustumSimdMixin",
+      "BannerRendererMixin",
+      "CapeLayerMixin",
+      "WorldOpenFlowsMixin"
     ],
     "injectors": {
         "defaultRequire": 1

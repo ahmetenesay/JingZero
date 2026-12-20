@@ -97,6 +97,7 @@ public final class JZVideoConfig {
     public int volumetricDevice = 0;        // 0=GPU (Vulkan Hacimsel), 1=Hibrit (GPU + Open VKL), 2=CPU (Open VKL + TBB)
     public int computeMathDevice = 0;       // 0=Otomatik Hibrit (oneMKL + Vulkan), 1=Ağırlıklı CPU (oneMKL + TBB), 2=Ağırlıklı GPU (Vulkan Compute)
     public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Dual-History Compute), 1=Kalite / Fotoğraf Modu (Intel OIDN RT)
+    public boolean cullingEnabled = true;   // DIBSS + Frustum + Hi-Z Görünürlük Eleme (Culling)
     public int dhLodDevice = 1;             // 0=Embree/CPU, 1=Shader (Vulkan Async Compute 64x64 SVO LOD)
     public boolean dhLodEnabled = true;
     public int dhLodRadiusChunks = 32;      // Legacy compatibility alias
@@ -164,6 +165,8 @@ public final class JZVideoConfig {
     public float blockOutlineRgbSpeed = 1.0f; // 0.1 .. 5.0 Hz
     public String blockOutlineHex = "#00E5FF"; // #RRGGBB
     public float blockOutlineAlpha = 0.78f;   // 0.10 .. 1.00
+    public String enchantGlintHex = "#A84CFF"; // #RRGGBB — Büyü Fırtına Hortumu & Elektrik Rengi
+    public float enchantGlintIntensity = 1.15f; // 0.0 .. 2.0
     public int genericButtonTheme = 0;        // 0=Acacia Diamond, 1=Spruce Copper, 2=Vanilla
 
     private JZVideoConfig() {
@@ -275,6 +278,7 @@ public final class JZVideoConfig {
             volumetricDevice = clampInt(p.getProperty("volumetricDevice"), 0, 2, volumetricDevice);
             computeMathDevice = clampInt(p.getProperty("computeMathDevice"), 0, 2, computeMathDevice);
             denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
+            cullingEnabled = parseBool(p.getProperty("cullingEnabled"), cullingEnabled);
             dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 1, dhLodDevice);
             dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
             dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 512, dhLodRadiusChunks);
@@ -345,6 +349,8 @@ public final class JZVideoConfig {
             blockOutlineRgbSpeed = clampFloat(p.getProperty("blockOutlineRgbSpeed"), 0.1f, 5.0f, blockOutlineRgbSpeed);
             blockOutlineHex = normalizeHexColor(p.getProperty("blockOutlineHex"), blockOutlineHex);
             blockOutlineAlpha = clampFloat(p.getProperty("blockOutlineAlpha"), 0.10f, 1.0f, blockOutlineAlpha);
+            enchantGlintHex = normalizeHexColor(p.getProperty("enchantGlintHex"), enchantGlintHex);
+            enchantGlintIntensity = clampFloat(p.getProperty("enchantGlintIntensity"), 0.0f, 2.0f, enchantGlintIntensity);
         } catch (Throwable t) {
             LOGGER.warn("[JZVideoConfig] Failed reading {}: {}", CONFIG_PATH, t.getMessage());
         }
@@ -441,6 +447,7 @@ public final class JZVideoConfig {
         p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
         p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
         p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
+        p.setProperty("cullingEnabled", Boolean.toString(cullingEnabled));
         p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
         p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
         p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
@@ -504,6 +511,8 @@ public final class JZVideoConfig {
         p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
         p.setProperty("blockOutlineHex", normalizeHexColor(blockOutlineHex, "#00E5FF"));
         p.setProperty("blockOutlineAlpha", Float.toString(blockOutlineAlpha));
+        p.setProperty("enchantGlintHex", normalizeHexColor(enchantGlintHex, "#A84CFF"));
+        p.setProperty("enchantGlintIntensity", Float.toString(enchantGlintIntensity));
         p.setProperty("genericButtonTheme", Integer.toString(genericButtonTheme));
 
         try {
@@ -798,5 +807,9 @@ public final class JZVideoConfig {
         }
         int rgb = parseHexRgb(blockOutlineHex, 0x00E5FF);
         return (a << 24) | rgb;
+    }
+
+    public int resolveEnchantGlintRgb() {
+        return parseHexRgb(enchantGlintHex, 0xA84CFF);
     }
 }

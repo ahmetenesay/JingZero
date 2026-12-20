@@ -119,6 +119,9 @@ public abstract class FrustumSimdMixin {
      */
     @Overwrite(aliases = {"m_113006_"})
     private boolean cubeInFrustum(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
+        if (!net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
+            return true;
+        }
         float x0 = (float) (minX - this.camX);
         float y0 = (float) (minY - this.camY);
         float z0 = (float) (minZ - this.camZ);

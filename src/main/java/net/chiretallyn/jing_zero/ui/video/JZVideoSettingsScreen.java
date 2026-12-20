@@ -1017,6 +1017,19 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.blockOutlineAlpha = (float) (0.10 + v * 0.90);
                                     cfg.applyToEngine();
                                 }),
+                        y -> new CyberHexInputWidget(x, y, w, 20, tr("jz.video.opt.enchant_glint_hex"),
+                                cfg.enchantGlintHex,
+                                hex -> {
+                                    cfg.enchantGlintHex = hex;
+                                    cfg.applyToEngine();
+                                },
+                                tr("jz.video.opt.enchant_glint_hex.desc"), null),
+                        sliderOpt(x, w, "enchant_glint_intensity", cfg.enchantGlintIntensity / 2.0,
+                                v -> "%" + ((int) Math.round((v * 2.0) * 100.0)),
+                                v -> {
+                                    cfg.enchantGlintIntensity = (float) (v * 2.0);
+                                    cfg.applyToEngine();
+                                }),
                         dropdownOpt(x, w, "button_style",
                                 List.of("Beveled Stone", tr("jz.video.val.btntheme.0"),
                                         tr("jz.video.val.btntheme.1"), tr("jz.video.val.btntheme.2")),
@@ -1057,6 +1070,11 @@ public class JZVideoSettingsScreen extends Screen {
                         dropdownOpt(x, w, "shader_compile", trOptions("jz.video.val.compile", 2), cfg.shaderCompileType,
                                 idx -> {
                                     cfg.shaderCompileType = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        switchOpt(x, w, "culling_enabled", cfg.cullingEnabled,
+                                val -> {
+                                    cfg.cullingEnabled = val;
                                     cfg.applyToEngine();
                                 })
                 ));

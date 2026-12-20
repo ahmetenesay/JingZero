@@ -280,4 +280,209 @@ public final class DataRepairAiCoordinator {
             String summary
     ) {
     }
+
+    /**
+     * Fast pre-load forensic scan of a Minecraft world folder ({@code level.dat}, {@code playerdata/*.dat},
+     * and {@code region/*.mca} / {@code chunks.jzpack}) to decide whether {@code JZWorldRepairScreen}
+     * should offer interactive repair before entering the world.
+     */
+    public WorldCorruptionReport scanWorldCorruption(Path worldFolder) {
+        java.util.List<Path> damaged = new java.util.ArrayList<>();
+        int totalDat = 0;
+        int corruptDat = 0;
+        int totalRegions = 0;
+        int totalChunksEst = 0;
+        int corruptChunks = 0;
+
+        if (worldFolder == null || !Files.isDirectory(worldFolder)) {
+            return new WorldCorruptionReport(worldFolder, 0, 0, 0, 0, 0, damaged);
+        }
+
+        // 1. Check level.dat & playerdata/*.dat
+        java.util.List<Path> datCandidates = new java.util.ArrayList<>();
+        Path levelDat = worldFolder.resolve("level.dat");
+        if (Files.isRegularFile(levelDat)) datCandidates.add(levelDat);
+        Path playerDataDir = worldFolder.resolve("playerdata");
+        if (Files.isDirectory(playerDataDir)) {
+            try (var stream = Files.list(playerDataDir)) {
+                stream.filter(p -> p.getFileName().toString().endsWith(".dat"))
+                        .forEach(datCandidates::add);
+            } catch (IOException ignored) {
+            }
+        }
+        for (Path dat : datCandidates) {
+            totalDat++;
+            try {
+                byte[] bytes = Files.readAllBytes(dat);
+                if (bytes.length < 16 || tryStandardDatRead(bytes) == null) {
+                    corruptDat++;
+                    damaged.add(dat);
+                }
+            } catch (Throwable t) {
+                corruptDat++;
+                damaged.add(dat);
+            }
+        }
+
+        // 2. Check region/*.mca sector headers (fast header-only scan, 4KB per file)
+        Path regionDir = worldFolder.resolve("region");
+        if (Files.isDirectory(regionDir)) {
+            try (var stream = Files.list(regionDir)) {
+                java.util.List<Path> mcas = stream.filter(p -> p.getFileName().toString().endsWith(".mca")).toList();
+                for (Path mca : mcas) {
+                    totalRegions++;
+                    try {
+                        long fileSize = Files.size(mca);
+                        if (fileSize < 8192L) {
+                            corruptChunks++;
+                            damaged.add(mca);
+                            continue;
+                        }
+                        byte[] header = new byte[4096];
+                        try (var in = Files.newInputStream(mca)) {
+                            int r = in.read(header);
+                            if (r < 4096) {
+                                corruptChunks++;
+                                damaged.add(mca);
+                                continue;
+                            }
+                        }
+                        int maxSectors = (int) (fileSize / 4096L);
+                        boolean fileBad = false;
+                        for (int i = 0; i < 1024; i++) {
+                            int off = ((header[i * 4] & 0xFF) << 16)
+                                    | ((header[i * 4 + 1] & 0xFF) << 8)
+                                    | (header[i * 4 + 2] & 0xFF);
+                            int cnt = header[i * 4 + 3] & 0xFF;
+                            if (off == 0 && cnt == 0) continue;
+                            totalChunksEst++;
+                            if (off < 2 || off + cnt > maxSectors) {
+                                corruptChunks++;
+                                fileBad = true;
+                            }
+                        }
+                        if (fileBad) {
+                            damaged.add(mca);
+                        }
+                    } catch (Throwable t) {
+                        corruptChunks++;
+                        damaged.add(mca);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
+        }
+
+        return new WorldCorruptionReport(
+                worldFolder, totalDat, corruptDat, totalRegions,
+                Math.max(totalChunksEst, corruptChunks), corruptChunks, damaged);
+    }
+
+    /**
+     * Executes interactive world repair with live progress callbacks for {@code JZWorldRepairScreen}.
+     */
+    public WorldRepairSummary repairWorldFolderWithProgress(
+            WorldCorruptionReport report,
+            WorldRepairProgressListener listener) {
+        long startMs = System.currentTimeMillis();
+        if (report == null || report.worldFolder() == null) {
+            return new WorldRepairSummary(0, 0, 0, 0, 0L, 0L);
+        }
+
+        java.util.List<Path> damaged = report.damagedFiles();
+        int totalWork = Math.max(1, damaged.size());
+        int processed = 0;
+        int repairedDat = 0;
+        int repairedChunks = 0;
+        int unrecoverable = 0;
+        long nanBefore = nanValuesScrubbed.get();
+
+        for (Path file : damaged) {
+            String name = file.getFileName().toString();
+            if (listener != null) {
+                listener.onProgress(processed, totalWork, repairedChunks + repairedDat, unrecoverable, name);
+            }
+            if (name.endsWith(".dat")) {
+                NbtTreeRepairEngine.NbtRepairReport r = repairDatFile(file, true);
+                if (r != null && r.root() != null) {
+                    repairedDat++;
+                } else {
+                    unrecoverable++;
+                }
+            } else if (name.endsWith(".mca")) {
+                // Quarantine damaged region header & sanitize out-of-bounds sector pointers
+                try {
+                    byte[] raw = Files.readAllBytes(file);
+                    ZstdBitstreamCarver.quarantineSnapshot(report.worldFolder(), "region", 0, 0, raw, "corrupt_mca_header");
+                    if (raw.length >= 8192) {
+                        int maxSectors = raw.length / 4096;
+                        int fixedHere = 0;
+                        for (int i = 0; i < 1024; i++) {
+                            int off = ((raw[i * 4] & 0xFF) << 16)
+                                    | ((raw[i * 4 + 1] & 0xFF) << 8)
+                                    | (raw[i * 4 + 2] & 0xFF);
+                            int cnt = raw[i * 4 + 3] & 0xFF;
+                            if (off == 0 && cnt == 0) continue;
+                            if (off < 2 || off + cnt > maxSectors) {
+                                raw[i * 4] = 0;
+                                raw[i * 4 + 1] = 0;
+                                raw[i * 4 + 2] = 0;
+                                raw[i * 4 + 3] = 0;
+                                fixedHere++;
+                            }
+                        }
+                        if (fixedHere > 0) {
+                            Files.write(file, raw);
+                            repairedChunks += fixedHere;
+                            chunksSalvaged.addAndGet(fixedHere);
+                        }
+                    } else {
+                        // Truncated empty/corrupt region file -> remove after quarantine so MC regenerates cleanly
+                        Files.deleteIfExists(file);
+                        repairedChunks++;
+                    }
+                } catch (Throwable t) {
+                    unrecoverable++;
+                }
+            }
+            processed++;
+            if (listener != null) {
+                listener.onProgress(processed, totalWork, repairedChunks + repairedDat, unrecoverable, name);
+            }
+        }
+
+        long elapsed = Math.max(1L, System.currentTimeMillis() - startMs);
+        long nanFixed = Math.max(0L, nanValuesScrubbed.get() - nanBefore);
+        int totalChunks = Math.max(report.totalChunksEstimated(), repairedChunks + unrecoverable);
+        return new WorldRepairSummary(totalChunks, repairedChunks, unrecoverable, repairedDat, nanFixed, elapsed);
+    }
+
+    @FunctionalInterface
+    public interface WorldRepairProgressListener {
+        void onProgress(int processedItems, int totalItems, int repairedCount, int failedCount, String currentItemLabel);
+    }
+
+    public record WorldCorruptionReport(
+            Path worldFolder,
+            int totalDatFiles,
+            int corruptedDatFiles,
+            int totalRegionFiles,
+            int totalChunksEstimated,
+            int corruptedChunksDetected,
+            java.util.List<Path> damagedFiles
+    ) {
+        public boolean hasCorruption() {
+            return corruptedDatFiles > 0 || corruptedChunksDetected > 0;
+        }
+    }
+
+    public record WorldRepairSummary(
+            int totalChunks,
+            int repairedChunks,
+            int unrecoverableChunks,
+            int repairedDatFiles,
+            long nanScrubbed,
+            long elapsedMs
+    ) {
+    }
 }
