@@ -114,6 +114,7 @@
       "LeashKnotRendererMixin",
       "ItemInHandRendererMixin",
       "ItemRendererGpuMixin",
+      "BufferSourceMixin",
       "LibraryMixin",
       "ChannelMixin",
       "ListenerMixin",

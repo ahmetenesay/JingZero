@@ -313,6 +313,8 @@
   "jz.video.opt.enchant_glint_hex.desc": "Legt die #RRGGBB-Farbe des prozeduralen Sturm-Wirbel- und Elektro-Plasma-Glanzes fest.",
   "jz.video.opt.enchant_glint_intensity": "Verzauberungsglanz-Intensität",
   "jz.video.opt.enchant_glint_intensity.desc": "Steuert Helligkeit und Intensität der elektrischen Verzauberungsaura (0% - 200%).",
+  "jz.video.opt.enchant_glint_resolution": "Verzauberungsglanz-Auflösung",
+  "jz.video.opt.enchant_glint_resolution.desc": "Legt die unabhängige prozedurale Auflösung (512x–2048x) des Sturmwirbel- und Plasma-Blitzeffekts fest — unabhängig von der Item-Texturgröße.",
   "jz.repair.title": "JingZero Welt- & Chunk-Reparatur",
   "jz.repair.btn.start": "Reparatur starten",
   "jz.repair.btn.cancel": "Abbrechen",

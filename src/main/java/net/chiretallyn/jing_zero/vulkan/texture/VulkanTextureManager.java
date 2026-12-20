@@ -97,6 +97,7 @@ public final class VulkanTextureManager {
     // Celestial texture tracking for solar/lunar shader rays & black-key transparency
     private volatile int sunTextureId = -1;
     private volatile int moonTextureId = -1;
+    private final java.util.Set<Integer> glintTextureIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     // OpenGL pixelStore unpacking parameters
     private volatile int unpackRowLength = 0;
@@ -425,11 +426,18 @@ public final class VulkanTextureManager {
 
     public void tagCelestialTexture(String resourcePath, int texId) {
         if (resourcePath == null || texId <= 0) return;
-        if (resourcePath.contains("sun.png")) {
+        String lower = resourcePath.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("sun.png")) {
             this.sunTextureId = texId;
-        } else if (resourcePath.contains("moon")) {
+        } else if (lower.contains("moon")) {
             this.moonTextureId = texId;
+        } else if (lower.contains("enchanted_glint") || lower.contains("enchanted_item_glint")) {
+            this.glintTextureIds.add(texId);
         }
+    }
+
+    public boolean isGlintTexture(int textureId) {
+        return textureId > 0 && this.glintTextureIds.contains(textureId);
     }
 
     public int resolveShaderMode(int textureId) {
@@ -439,6 +447,7 @@ public final class VulkanTextureManager {
         if (textureId > 0) {
             if (textureId == this.sunTextureId) return 1;  // Solar disc + corona rays
             if (textureId == this.moonTextureId) return 2; // Lunar phase + silver aureole
+            if (this.glintTextureIds.contains(textureId)) return 6; // Procedural Storm-Vortex Electric Glint
         }
         return 0;
     }

@@ -435,33 +435,41 @@ public final class VulkanDrawBridge {
         int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
                 .getInstance().resolveShaderMode(effectiveTexId);
         // Route Minecraft's PNG enchantment glint passes to our procedural Storm-Vortex Electric Glint (shaderMode = 6)
-        try {
-            var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
-            if (activeShader != null && activeShader.getName() != null
-                    && activeShader.getName().contains("glint")) {
-                shaderMode = 6;
-                var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
-                int rgb = vCfg.resolveEnchantGlintRgb();
-                tempColorMod[0] = ((rgb >> 16) & 0xFF) / 255.0f;
-                tempColorMod[1] = ((rgb >> 8) & 0xFF) / 255.0f;
-                tempColorMod[2] = (rgb & 0xFF) / 255.0f;
-                tempColorMod[3] = vCfg.enchantGlintIntensity;
-                blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+        boolean isGlintPass = (shaderMode == 6);
+        if (!isGlintPass) {
+            try {
+                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
+                if (activeShader != null && activeShader.getName() != null
+                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
+                    isGlintPass = true;
+                }
+            } catch (Throwable ignored) {
             }
-        } catch (Throwable ignored) {
         }
-        if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
-            shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
-        }
-
         float alphaCutout;
-        if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {
-            alphaCutout = 0.002f;
-        } else if (!stateBlendEnabled && stateDepthWrite) {
-            // Cutout blocks (leaves/grass/crops) drawn opaque with depth write use 0.5 cutout threshold
-            alphaCutout = 0.5f;
+        if (isGlintPass) {
+            shaderMode = 6;
+            var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+            int rgb = vCfg.resolveEnchantGlintRgb();
+            tempColorMod[0] = ((rgb >> 16) & 0xFF) / 255.0f;
+            tempColorMod[1] = ((rgb >> 8) & 0xFF) / 255.0f;
+            tempColorMod[2] = (rgb & 0xFF) / 255.0f;
+            tempColorMod[3] = vCfg.enchantGlintIntensity;
+            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+            // Re-use unused alphaCutout push slot to carry independent virtual glint resolution (512..2048)
+            alphaCutout = (float) vCfg.resolveEnchantGlintResolution();
         } else {
-            alphaCutout = 0.004f;
+            if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
+                shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
+            }
+            if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {
+                alphaCutout = 0.002f;
+            } else if (!stateBlendEnabled && stateDepthWrite) {
+                // Cutout blocks (leaves/grass/crops) drawn opaque with depth write use 0.5 cutout threshold
+                alphaCutout = 0.5f;
+            } else {
+                alphaCutout = 0.004f;
+            }
         }
 
         int stateKey = VulkanGraphicsPipeline.makeStateKey(
@@ -685,7 +693,23 @@ public final class VulkanDrawBridge {
         }
 
         int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
-        boolean isBlockAtlasQuads = (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
+        boolean isGlintDraw = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().isGlintTexture(effectiveTexId);
+        if (!isGlintDraw) {
+            try {
+                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
+                if (activeShader != null && activeShader.getName() != null
+                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
+                    isGlintDraw = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (isGlintDraw && safeVertCount > 0) {
+            // Remap glint UVs directly from local geometry bounds so the Storm-Vortex cyclone wraps
+            // cleanly across the full item/mesh regardless of texture resolution (16x .. 1024x) or atlas sub-rect!
+            remapGlintVerticesToItemSpace(currentVertexOffset, safeVertCount);
+        }
+        boolean isBlockAtlasQuads = (!isGlintDraw && effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
                 && uvOffset >= 0 && (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS)
                 && vertexCount >= 4 && (vertexCount % 4) == 0);
 
@@ -790,6 +814,59 @@ public final class VulkanDrawBridge {
 
         currentVertexOffset += vertexCount;
         currentIndexOffset += finalIndexCount;
+    }
+
+    private void remapGlintVerticesToItemSpace(long startVert, int count) {
+        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+        float minZ = Float.POSITIVE_INFINITY, maxZ = Float.NEGATIVE_INFINITY;
+        for (int i = 0; i < count; i++) {
+            long vOff = (startVert + i) * 36L;
+            float x = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff);
+            float y = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 4L);
+            float z = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 8L);
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (z < minZ) minZ = z;
+            if (z > maxZ) maxZ = z;
+        }
+        float sx = maxX - minX;
+        float sy = maxY - minY;
+        float sz = maxZ - minZ;
+        if (sx > 24.0f || sy > 24.0f) {
+            // Coalesced multi-slot GUI glint batch: tile smoothly per 16x16 slot
+            for (int i = 0; i < count; i++) {
+                long vOff = (startVert + i) * 36L;
+                float x = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff);
+                float y = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 4L);
+                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, x * 0.0625f);
+                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, y * 0.0625f);
+            }
+            return;
+        }
+        // Choose the two dominant geometry axes so flat items, 3D blocks, and armor wrap cleanly without stretching
+        int uAxis = 0;
+        int vAxis = 1;
+        if (sz > sx && sx <= sy) {
+            uAxis = 2;
+            vAxis = 1;
+        } else if (sz > sy && sy < sx) {
+            uAxis = 0;
+            vAxis = 2;
+        }
+        float uMin = (uAxis == 0) ? minX : (uAxis == 1 ? minY : minZ);
+        float uSpan = Math.max(1e-4f, (uAxis == 0) ? sx : (uAxis == 1 ? sy : sz));
+        float vMin = (vAxis == 0) ? minX : (vAxis == 1 ? minY : minZ);
+        float vSpan = Math.max(1e-4f, (vAxis == 0) ? sx : (vAxis == 1 ? sy : sz));
+        for (int i = 0; i < count; i++) {
+            long vOff = (startVert + i) * 36L;
+            float uCoord = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + (uAxis * 4L));
+            float vCoord = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + (vAxis * 4L));
+            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, (uCoord - uMin) / uSpan);
+            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, (vCoord - vMin) / vSpan);
+        }
     }
 
     /**

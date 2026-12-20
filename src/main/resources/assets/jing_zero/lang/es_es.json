@@ -313,6 +313,8 @@
   "jz.video.opt.enchant_glint_hex.desc": "Define el color #RRGGBB del vórtice de tormenta y plasma eléctrico de encantamientos.",
   "jz.video.opt.enchant_glint_intensity": "Intensidad de Brillo Mágico",
   "jz.video.opt.enchant_glint_intensity.desc": "Controla el brillo del aura eléctrica giratoria (0% - 200%).",
+  "jz.video.opt.enchant_glint_resolution": "Resolución del Brillo de Encantamiento",
+  "jz.video.opt.enchant_glint_resolution.desc": "Define la resolución procedural independiente (512x–2048x) del vórtice de tormenta y arcos eléctricos, independiente de la resolución de textura del objeto.",
   "jz.repair.title": "Centro de Reparación de Mundos JingZero",
   "jz.repair.btn.start": "Iniciar Reparación",
   "jz.repair.btn.cancel": "Cancelar",

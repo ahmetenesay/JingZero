@@ -167,6 +167,7 @@ public final class JZVideoConfig {
     public float blockOutlineAlpha = 0.78f;   // 0.10 .. 1.00
     public String enchantGlintHex = "#A84CFF"; // #RRGGBB — Büyü Fırtına Hortumu & Elektrik Rengi
     public float enchantGlintIntensity = 1.15f; // 0.0 .. 2.0
+    public int enchantGlintResolution = 1024;  // 512, 1024, 1536, 2048 — item dokusundan bağımsız
     public int genericButtonTheme = 0;        // 0=Acacia Diamond, 1=Spruce Copper, 2=Vanilla
 
     private JZVideoConfig() {
@@ -205,6 +206,38 @@ public final class JZVideoConfig {
      */
     public boolean isAiUpscalingActive() {
         return upscalingType == 0 || upscalingType == 1;
+    }
+
+    public static int normalizeGlintResolution(int res) {
+        if (res <= 512) return 512;
+        if (res <= 1024) return 1024;
+        if (res <= 1536) return 1536;
+        return 2048;
+    }
+
+    private static int clampInt(String raw, int min, int max, int fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static float clampFloat(String raw, float min, float max, float fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            float v = Float.parseFloat(raw.trim());
+            if (Float.isNaN(v)) return fallback;
+            return Math.max(min, Math.min(max, v));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static boolean parseBool(String raw, boolean fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        return Boolean.parseBoolean(raw.trim());
     }
 
     public synchronized void load() {
@@ -351,180 +384,11 @@ public final class JZVideoConfig {
             blockOutlineAlpha = clampFloat(p.getProperty("blockOutlineAlpha"), 0.10f, 1.0f, blockOutlineAlpha);
             enchantGlintHex = normalizeHexColor(p.getProperty("enchantGlintHex"), enchantGlintHex);
             enchantGlintIntensity = clampFloat(p.getProperty("enchantGlintIntensity"), 0.0f, 2.0f, enchantGlintIntensity);
+            enchantGlintResolution = normalizeGlintResolution(clampInt(p.getProperty("enchantGlintResolution"), 512, 2048, enchantGlintResolution));
         } catch (Throwable t) {
             LOGGER.warn("[JZVideoConfig] Failed reading {}: {}", CONFIG_PATH, t.getMessage());
         }
         applyToEngine();
-    }
-
-    private static int clampInt(String raw, int min, int max, int fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        try {
-            return Math.max(min, Math.min(max, Integer.parseInt(raw.trim())));
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
-    }
-
-    private static float clampFloat(String raw, float min, float max, float fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        try {
-            float v = Float.parseFloat(raw.trim());
-            if (Float.isNaN(v)) return fallback;
-            return Math.max(min, Math.min(max, v));
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
-    }
-
-    private static boolean parseBool(String raw, boolean fallback) {
-        if (raw == null || raw.isBlank()) return fallback;
-        return Boolean.parseBoolean(raw.trim());
-    }
-
-    public synchronized void save() {
-        applyToEngine();
-        Properties p = new Properties();
-        p.setProperty("resolutionIndex", Integer.toString(resolutionIndex));
-        p.setProperty("exposure", Float.toString(exposure));
-        p.setProperty("contrast", Float.toString(contrast));
-        p.setProperty("autoExposureEnabled", Boolean.toString(autoExposureEnabled));
-        p.setProperty("autoExposureKey", Float.toString(autoExposureKey));
-
-        p.setProperty("dynamicBlockDistance", Integer.toString(dynamicBlockDistance));
-        p.setProperty("baseTextureMipLevel", Integer.toString(baseTextureMipLevel));
-        p.setProperty("mipLodBias", Float.toString(mipLodBias));
-        p.setProperty("fogMultiplier", Float.toString(fogMultiplier));
-        p.setProperty("chunkZstdLevel", Integer.toString(chunkZstdLevel));
-        p.setProperty("chunkSupercompressionEnabled", Boolean.toString(chunkSupercompressionEnabled));
-
-        p.setProperty("shaderType", Integer.toString(shaderType));
-        p.setProperty("shaderCategory", Integer.toString(shaderCategory));
-        p.setProperty("shaderCompileType", Integer.toString(shaderCompileType));
-        p.setProperty("giEnabled", Boolean.toString(giEnabled));
-        p.setProperty("shadowsEnabled", Boolean.toString(shadowsEnabled));
-        p.setProperty("shadowSoftness", Integer.toString(shadowSoftness));
-        p.setProperty("pomEnabled", Boolean.toString(pomEnabled));
-        p.setProperty("pomQuality", Integer.toString(pomQuality));
-        p.setProperty("pomHeightDepth", Float.toString(pomHeightDepth));
-        p.setProperty("materializeEdgePower", Float.toString(materializeEdgePower));
-        p.setProperty("normalStrength", Float.toString(normalStrength));
-        p.setProperty("glassIor", Float.toString(glassIor));
-        p.setProperty("aoStrength", Float.toString(aoStrength));
-        p.setProperty("maxBounces", Integer.toString(maxBounces));
-        p.setProperty("samplesPerPixel", Integer.toString(samplesPerPixel));
-        p.setProperty("volumetricShaftsQuality", Integer.toString(volumetricShaftsQuality));
-        p.setProperty("rtSpecReflections", Boolean.toString(rtSpecReflections));
-        p.setProperty("rtSkyIbl", Boolean.toString(rtSkyIbl));
-        p.setProperty("anisoGlareMode", Integer.toString(anisoGlareMode));
-        p.setProperty("maxTransBounces", Integer.toString(maxTransBounces));
-        p.setProperty("antitheticGi", Boolean.toString(antitheticGi));
-        p.setProperty("endBlackHoleEnabled", Boolean.toString(endBlackHoleEnabled));
-        p.setProperty("endBlackHoleSize", Float.toString(endBlackHoleSize));
-        p.setProperty("endBlackHoleCycleSpeed", Float.toString(endBlackHoleCycleSpeed));
-        p.setProperty("endPulsarEnabled", Boolean.toString(endPulsarEnabled));
-        p.setProperty("endPulsarSize", Float.toString(endPulsarSize));
-        p.setProperty("endPulsarPulseSpeed", Float.toString(endPulsarPulseSpeed));
-        p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
-        p.setProperty("cloudType", Integer.toString(cloudType));
-        p.setProperty("cloudGenus", Integer.toString(cloudGenus));
-        p.setProperty("cloudAltitude", Float.toString(cloudAltitude));
-        p.setProperty("cloudThickness", Float.toString(cloudThickness));
-        p.setProperty("cloudCoverage", Float.toString(cloudCoverage));
-        p.setProperty("cloudDensity", Float.toString(cloudDensity));
-        p.setProperty("cloudClustering", Float.toString(cloudClustering));
-        p.setProperty("cloudScale", Float.toString(cloudScale));
-        p.setProperty("liquidType", Integer.toString(liquidType));
-        p.setProperty("liquidWaveStrength", Float.toString(liquidWaveStrength));
-        p.setProperty("liquidCausticsStrength", Float.toString(liquidCausticsStrength));
-        p.setProperty("liquidFoamStrength", Float.toString(liquidFoamStrength));
-        p.setProperty("liquidWaterClarity", Float.toString(liquidWaterClarity));
-        p.setProperty("bloomIntensity", Float.toString(bloomIntensity));
-        p.setProperty("vignetteEnabled", Boolean.toString(vignetteEnabled));
-        p.setProperty("vignetteStrength", Float.toString(vignetteStrength));
-
-        p.setProperty("rayTracingDevice", Integer.toString(rayTracingDevice));
-        p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
-        p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
-        p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
-        p.setProperty("cullingEnabled", Boolean.toString(cullingEnabled));
-        p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
-        p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
-        p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
-        p.setProperty("dhLodLevels", Integer.toString(dhLodLevels));
-        p.setProperty("dhLodTransitionThreshold", Integer.toString(dhLodTransitionThreshold));
-        p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
-        p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));
-        p.setProperty("dhLodGeometryMode", Integer.toString(dhLodGeometryMode));
-
-        p.setProperty("aaMode", Integer.toString(aaMode));
-        p.setProperty("rgssMode", Integer.toString(rgssMode));
-        p.setProperty("anisotropyIndex", Integer.toString(anisotropyIndex));
-        p.setProperty("textureFilterMode", Integer.toString(textureFilterMode));
-        p.setProperty("rcasSharpness", Float.toString(rcasSharpness));
-        p.setProperty("upscalingType", Integer.toString(upscalingType));
-        p.setProperty("upscalingMode", Integer.toString(upscalingMode));
-        p.setProperty("qualityImprovementMode", Integer.toString(qualityImprovementMode));
-        p.setProperty("highResTextureEnhance", Boolean.toString(highResTextureEnhance));
-
-        p.setProperty("lowLatencyMode", Integer.toString(lowLatencyMode));
-        p.setProperty("lowLatencyProvider", Integer.toString(lowLatencyProvider));
-        p.setProperty("dlssRayReconstruction", Boolean.toString(dlssRayReconstruction));
-        p.setProperty("dlssFrameGenMode", Integer.toString(dlssFrameGenMode));
-        p.setProperty("deepDvcEnabled", Boolean.toString(deepDvcEnabled));
-        p.setProperty("deepDvcIntensity", Float.toString(deepDvcIntensity));
-        p.setProperty("deepDvcSaturationBoost", Float.toString(deepDvcSaturationBoost));
-        p.setProperty("xessNetworkModel", Integer.toString(xessNetworkModel));
-        p.setProperty("xessResponsiveMaskMax", Float.toString(xessResponsiveMaskMax));
-
-        p.setProperty("postPresetMode", Integer.toString(postPresetMode));
-        p.setProperty("postRetroStrength", Float.toString(postRetroStrength));
-        p.setProperty("postRetroPixelSize", Float.toString(postRetroPixelSize));
-        p.setProperty("postRetroColorLevels", Float.toString(postRetroColorLevels));
-        p.setProperty("postCrtStrength", Float.toString(postCrtStrength));
-        p.setProperty("postCrtCurvature", Float.toString(postCrtCurvature));
-        p.setProperty("postCrtScanline", Float.toString(postCrtScanline));
-        p.setProperty("postGrayscaleAmount", Float.toString(postGrayscaleAmount));
-        p.setProperty("postSepiaAmount", Float.toString(postSepiaAmount));
-        p.setProperty("postHorrorIntensity", Float.toString(postHorrorIntensity));
-        p.setProperty("postHorrorVignette", Float.toString(postHorrorVignette));
-        p.setProperty("postChromaticAberration", Float.toString(postChromaticAberration));
-        p.setProperty("postFilmGrain", Float.toString(postFilmGrain));
-        p.setProperty("postFilmGrainSize", Float.toString(postFilmGrainSize));
-        p.setProperty("postNightVision", Float.toString(postNightVision));
-        p.setProperty("postNightVisionGain", Float.toString(postNightVisionGain));
-        p.setProperty("postCelOutline", Float.toString(postCelOutline));
-        p.setProperty("postCelThreshold", Float.toString(postCelThreshold));
-        p.setProperty("postVhsGlitch", Float.toString(postVhsGlitch));
-        p.setProperty("postThermalVision", Float.toString(postThermalVision));
-        p.setProperty("postGameBoyMode", Float.toString(postGameBoyMode));
-        p.setProperty("postDreamGlow", Float.toString(postDreamGlow));
-        p.setProperty("postPosterizeLevels", Float.toString(postPosterizeLevels));
-        p.setProperty("postRadialBlur", Float.toString(postRadialBlur));
-        p.setProperty("postLetterboxAmount", Float.toString(postLetterboxAmount));
-        p.setProperty("postInvertColors", Float.toString(postInvertColors));
-        p.setProperty("postColorTemp", Float.toString(postColorTemp));
-        p.setProperty("postSaturation", Float.toString(postSaturation));
-        p.setProperty("postHalftones", Float.toString(postHalftones));
-
-        p.setProperty("blockOutlineMode", Integer.toString(blockOutlineMode));
-        p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
-        p.setProperty("blockOutlineHex", normalizeHexColor(blockOutlineHex, "#00E5FF"));
-        p.setProperty("blockOutlineAlpha", Float.toString(blockOutlineAlpha));
-        p.setProperty("enchantGlintHex", normalizeHexColor(enchantGlintHex, "#A84CFF"));
-        p.setProperty("enchantGlintIntensity", Float.toString(enchantGlintIntensity));
-        p.setProperty("genericButtonTheme", Integer.toString(genericButtonTheme));
-
-        try {
-            if (CONFIG_PATH.getParent() != null) {
-                Files.createDirectories(CONFIG_PATH.getParent());
-            }
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero Video & Hybrid Engine Configuration");
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[JZVideoConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
-        }
     }
 
     public synchronized void applyToEngine() {
@@ -811,5 +675,155 @@ public final class JZVideoConfig {
 
     public int resolveEnchantGlintRgb() {
         return parseHexRgb(enchantGlintHex, 0xA84CFF);
+    }
+
+    public synchronized void save() {
+        applyToEngine();
+        Properties p = new Properties();
+        p.setProperty("resolutionIndex", Integer.toString(resolutionIndex));
+        p.setProperty("exposure", Float.toString(exposure));
+        p.setProperty("contrast", Float.toString(contrast));
+        p.setProperty("autoExposureEnabled", Boolean.toString(autoExposureEnabled));
+        p.setProperty("autoExposureKey", Float.toString(autoExposureKey));
+
+        p.setProperty("dynamicBlockDistance", Integer.toString(dynamicBlockDistance));
+        p.setProperty("baseTextureMipLevel", Integer.toString(baseTextureMipLevel));
+        p.setProperty("mipLodBias", Float.toString(mipLodBias));
+        p.setProperty("fogMultiplier", Float.toString(fogMultiplier));
+        p.setProperty("chunkZstdLevel", Integer.toString(chunkZstdLevel));
+        p.setProperty("chunkSupercompressionEnabled", Boolean.toString(chunkSupercompressionEnabled));
+
+        p.setProperty("shaderType", Integer.toString(shaderType));
+        p.setProperty("shaderCategory", Integer.toString(shaderCategory));
+        p.setProperty("shaderCompileType", Integer.toString(shaderCompileType));
+        p.setProperty("giEnabled", Boolean.toString(giEnabled));
+        p.setProperty("shadowsEnabled", Boolean.toString(shadowsEnabled));
+        p.setProperty("shadowSoftness", Integer.toString(shadowSoftness));
+        p.setProperty("pomEnabled", Boolean.toString(pomEnabled));
+        p.setProperty("pomQuality", Integer.toString(pomQuality));
+        p.setProperty("pomHeightDepth", Float.toString(pomHeightDepth));
+        p.setProperty("materializeEdgePower", Float.toString(materializeEdgePower));
+        p.setProperty("normalStrength", Float.toString(normalStrength));
+        p.setProperty("glassIor", Float.toString(glassIor));
+        p.setProperty("aoStrength", Float.toString(aoStrength));
+        p.setProperty("maxBounces", Integer.toString(maxBounces));
+        p.setProperty("samplesPerPixel", Integer.toString(samplesPerPixel));
+        p.setProperty("volumetricShaftsQuality", Integer.toString(volumetricShaftsQuality));
+        p.setProperty("rtSpecReflections", Boolean.toString(rtSpecReflections));
+        p.setProperty("rtSkyIbl", Boolean.toString(rtSkyIbl));
+        p.setProperty("anisoGlareMode", Integer.toString(anisoGlareMode));
+        p.setProperty("maxTransBounces", Integer.toString(maxTransBounces));
+        p.setProperty("antitheticGi", Boolean.toString(antitheticGi));
+        p.setProperty("endBlackHoleEnabled", Boolean.toString(endBlackHoleEnabled));
+        p.setProperty("endBlackHoleSize", Float.toString(endBlackHoleSize));
+        p.setProperty("endBlackHoleCycleSpeed", Float.toString(endBlackHoleCycleSpeed));
+        p.setProperty("endPulsarEnabled", Boolean.toString(endPulsarEnabled));
+        p.setProperty("endPulsarSize", Float.toString(endPulsarSize));
+        p.setProperty("endPulsarPulseSpeed", Float.toString(endPulsarPulseSpeed));
+        p.setProperty("denoiserPasses", Integer.toString(denoiserPasses));
+        p.setProperty("cloudType", Integer.toString(cloudType));
+        p.setProperty("cloudGenus", Integer.toString(cloudGenus));
+        p.setProperty("cloudAltitude", Float.toString(cloudAltitude));
+        p.setProperty("cloudThickness", Float.toString(cloudThickness));
+        p.setProperty("cloudCoverage", Float.toString(cloudCoverage));
+        p.setProperty("cloudDensity", Float.toString(cloudDensity));
+        p.setProperty("cloudClustering", Float.toString(cloudClustering));
+        p.setProperty("cloudScale", Float.toString(cloudScale));
+        p.setProperty("liquidType", Integer.toString(liquidType));
+        p.setProperty("liquidWaveStrength", Float.toString(liquidWaveStrength));
+        p.setProperty("liquidCausticsStrength", Float.toString(liquidCausticsStrength));
+        p.setProperty("liquidFoamStrength", Float.toString(liquidFoamStrength));
+        p.setProperty("liquidWaterClarity", Float.toString(liquidWaterClarity));
+        p.setProperty("bloomIntensity", Float.toString(bloomIntensity));
+        p.setProperty("vignetteEnabled", Boolean.toString(vignetteEnabled));
+        p.setProperty("vignetteStrength", Float.toString(vignetteStrength));
+
+        p.setProperty("rayTracingDevice", Integer.toString(rayTracingDevice));
+        p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
+        p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
+        p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
+        p.setProperty("cullingEnabled", Boolean.toString(cullingEnabled));
+        p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
+        p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
+        p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
+        p.setProperty("dhLodLevels", Integer.toString(dhLodLevels));
+        p.setProperty("dhLodTransitionThreshold", Integer.toString(dhLodTransitionThreshold));
+        p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
+        p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));
+        p.setProperty("dhLodGeometryMode", Integer.toString(dhLodGeometryMode));
+
+        p.setProperty("aaMode", Integer.toString(aaMode));
+        p.setProperty("rgssMode", Integer.toString(rgssMode));
+        p.setProperty("anisotropyIndex", Integer.toString(anisotropyIndex));
+        p.setProperty("textureFilterMode", Integer.toString(textureFilterMode));
+        p.setProperty("rcasSharpness", Float.toString(rcasSharpness));
+        p.setProperty("upscalingType", Integer.toString(upscalingType));
+        p.setProperty("upscalingMode", Integer.toString(upscalingMode));
+        p.setProperty("qualityImprovementMode", Integer.toString(qualityImprovementMode));
+        p.setProperty("highResTextureEnhance", Boolean.toString(highResTextureEnhance));
+
+        p.setProperty("lowLatencyMode", Integer.toString(lowLatencyMode));
+        p.setProperty("lowLatencyProvider", Integer.toString(lowLatencyProvider));
+        p.setProperty("dlssRayReconstruction", Boolean.toString(dlssRayReconstruction));
+        p.setProperty("dlssFrameGenMode", Integer.toString(dlssFrameGenMode));
+        p.setProperty("deepDvcEnabled", Boolean.toString(deepDvcEnabled));
+        p.setProperty("deepDvcIntensity", Float.toString(deepDvcIntensity));
+        p.setProperty("deepDvcSaturationBoost", Float.toString(deepDvcSaturationBoost));
+        p.setProperty("xessNetworkModel", Integer.toString(xessNetworkModel));
+        p.setProperty("xessResponsiveMaskMax", Float.toString(xessResponsiveMaskMax));
+
+        p.setProperty("postPresetMode", Integer.toString(postPresetMode));
+        p.setProperty("postRetroStrength", Float.toString(postRetroStrength));
+        p.setProperty("postRetroPixelSize", Float.toString(postRetroPixelSize));
+        p.setProperty("postRetroColorLevels", Float.toString(postRetroColorLevels));
+        p.setProperty("postCrtStrength", Float.toString(postCrtStrength));
+        p.setProperty("postCrtCurvature", Float.toString(postCrtCurvature));
+        p.setProperty("postCrtScanline", Float.toString(postCrtScanline));
+        p.setProperty("postGrayscaleAmount", Float.toString(postGrayscaleAmount));
+        p.setProperty("postSepiaAmount", Float.toString(postSepiaAmount));
+        p.setProperty("postHorrorIntensity", Float.toString(postHorrorIntensity));
+        p.setProperty("postHorrorVignette", Float.toString(postHorrorVignette));
+        p.setProperty("postChromaticAberration", Float.toString(postChromaticAberration));
+        p.setProperty("postFilmGrain", Float.toString(postFilmGrain));
+        p.setProperty("postFilmGrainSize", Float.toString(postFilmGrainSize));
+        p.setProperty("postNightVision", Float.toString(postNightVision));
+        p.setProperty("postNightVisionGain", Float.toString(postNightVisionGain));
+        p.setProperty("postCelOutline", Float.toString(postCelOutline));
+        p.setProperty("postCelThreshold", Float.toString(postCelThreshold));
+        p.setProperty("postVhsGlitch", Float.toString(postVhsGlitch));
+        p.setProperty("postThermalVision", Float.toString(postThermalVision));
+        p.setProperty("postGameBoyMode", Float.toString(postGameBoyMode));
+        p.setProperty("postDreamGlow", Float.toString(postDreamGlow));
+        p.setProperty("postPosterizeLevels", Float.toString(postPosterizeLevels));
+        p.setProperty("postRadialBlur", Float.toString(postRadialBlur));
+        p.setProperty("postLetterboxAmount", Float.toString(postLetterboxAmount));
+        p.setProperty("postInvertColors", Float.toString(postInvertColors));
+        p.setProperty("postColorTemp", Float.toString(postColorTemp));
+        p.setProperty("postSaturation", Float.toString(postSaturation));
+        p.setProperty("postHalftones", Float.toString(postHalftones));
+
+        p.setProperty("blockOutlineMode", Integer.toString(blockOutlineMode));
+        p.setProperty("blockOutlineRgbSpeed", Float.toString(blockOutlineRgbSpeed));
+        p.setProperty("blockOutlineHex", normalizeHexColor(blockOutlineHex, "#00E5FF"));
+        p.setProperty("blockOutlineAlpha", Float.toString(blockOutlineAlpha));
+        p.setProperty("enchantGlintHex", normalizeHexColor(enchantGlintHex, "#A84CFF"));
+        p.setProperty("enchantGlintIntensity", Float.toString(enchantGlintIntensity));
+        p.setProperty("enchantGlintResolution", Integer.toString(normalizeGlintResolution(enchantGlintResolution)));
+        p.setProperty("genericButtonTheme", Integer.toString(genericButtonTheme));
+
+        try {
+            if (CONFIG_PATH.getParent() != null) {
+                Files.createDirectories(CONFIG_PATH.getParent());
+            }
+            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
+                p.store(out, "JingZero Video & Hybrid Engine Configuration");
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[JZVideoConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
+        }
+    }
+
+    public int resolveEnchantGlintResolution() {
+        return normalizeGlintResolution(enchantGlintResolution);
     }
 }

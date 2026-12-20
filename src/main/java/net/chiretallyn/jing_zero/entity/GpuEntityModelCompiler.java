@@ -148,6 +148,28 @@ public final class GpuEntityModelCompiler {
     private volatile double frameCamZ = 0.0;
     private final ThreadLocal<VulkanPbrMaterialManager.PbrMaterialBinding> activeEntityPbrOverride =
             new ThreadLocal<>();
+    private final Map<VertexConsumer, Integer> consumerTextureMap =
+            Collections.synchronizedMap(new IdentityHashMap<>());
+    private final ThreadLocal<Integer> activeEntityTextureId = new ThreadLocal<>();
+
+    public void bindConsumerTexture(VertexConsumer consumer, int texId) {
+        if (consumer == null || texId <= 0) {
+            return;
+        }
+        consumerTextureMap.put(consumer, texId);
+        activeEntityTextureId.set(texId);
+    }
+
+    public int resolveConsumerTexture(VertexConsumer consumer) {
+        if (consumer != null) {
+            Integer mapped = consumerTextureMap.get(consumer);
+            if (mapped != null && mapped > 0) {
+                return mapped;
+            }
+        }
+        Integer active = activeEntityTextureId.get();
+        return (active != null && active > 0) ? active : 0;
+    }
 
     public void setActiveEntityPbrOverride(VulkanPbrMaterialManager.PbrMaterialBinding binding) {
         if (binding == null) {
@@ -191,6 +213,8 @@ public final class GpuEntityModelCompiler {
     public void endFrame() {
         this.worldRecordingActive = false;
         this.viewmodelRecordingActive = false;
+        this.activeEntityTextureId.remove();
+        this.consumerTextureMap.clear();
     }
 
     public void setWorldRecording(boolean active) {
@@ -503,22 +527,29 @@ public final class GpuEntityModelCompiler {
                             instanceIdx);
                 }
             } else {
-                int bindlessTexId = VulkanTextureManager.getInstance().getBoundTexture();
-                int instanceIdx = recordGpuBoneInstance(baked, worldMat4, idNorm3, bindlessTexId,
-                        VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
-                        packedLight, packedOverlay, red, green, blue, alpha);
-                if (instanceIdx >= 0) {
-                    float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
-                    tlas.addInstance(
-                            baked.getStaticBoneBlas(),
-                            transform3x4,
-                            tlas.getInstanceCount(),
-                            0xFF,
-                            0,
-                            bindlessTexId,
-                            VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                int bindlessTexId = resolveConsumerTexture(consumer);
+                if (bindlessTexId <= 0) {
+                    bindlessTexId = VulkanTextureManager.getInstance().getBoundTexture();
+                }
+                VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
+                // Guard: never submit a pitch-black or glint-textured bone into VulkanTLAS!
+                if (bindlessTexId > 0 && texMgr.hasTexture(bindlessTexId) && !texMgr.isGlintTexture(bindlessTexId)) {
+                    int instanceIdx = recordGpuBoneInstance(baked, worldMat4, idNorm3, bindlessTexId,
                             VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
-                            instanceIdx);
+                            packedLight, packedOverlay, red, green, blue, alpha);
+                    if (instanceIdx >= 0) {
+                        float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
+                        tlas.addInstance(
+                                baked.getStaticBoneBlas(),
+                                transform3x4,
+                                tlas.getInstanceCount(),
+                                0xFF,
+                                0,
+                                bindlessTexId,
+                                VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                                VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
+                                instanceIdx);
+                    }
                 }
             }
         }
@@ -639,6 +670,9 @@ public final class GpuEntityModelCompiler {
                 instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART);
             }
         } else {
+            if (blocksAtlasId <= 0 || !VulkanTextureManager.getInstance().hasTexture(blocksAtlasId)) {
+                return false;
+            }
             pbrFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
             sbtOffset = 2;
             instFlags = VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS;

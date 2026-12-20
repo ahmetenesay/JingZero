@@ -1030,6 +1030,23 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.enchantGlintIntensity = (float) (v * 2.0);
                                     cfg.applyToEngine();
                                 }),
+                        dropdownOpt(x, w, "enchant_glint_resolution",
+                                List.of("512x", "1024x", "1536x", "2048x"),
+                                switch (cfg.resolveEnchantGlintResolution()) {
+                                    case 512 -> 0;
+                                    case 1536 -> 2;
+                                    case 2048 -> 3;
+                                    default -> 1;
+                                },
+                                idx -> {
+                                    cfg.enchantGlintResolution = switch (idx) {
+                                        case 0 -> 512;
+                                        case 2 -> 1536;
+                                        case 3 -> 2048;
+                                        default -> 1024;
+                                    };
+                                    cfg.applyToEngine();
+                                }),
                         dropdownOpt(x, w, "button_style",
                                 List.of("Beveled Stone", tr("jz.video.val.btntheme.0"),
                                         tr("jz.video.val.btntheme.1"), tr("jz.video.val.btntheme.2")),

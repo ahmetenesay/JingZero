@@ -313,6 +313,8 @@
   "jz.video.opt.enchant_glint_hex.desc": "마법 부여 아이템의 회오리 폭풍 및 전기 플라즈마 광채의 #RRGGBB 색상을 설정합니다.",
   "jz.video.opt.enchant_glint_intensity": "마법 부여 광채 강도",
   "jz.video.opt.enchant_glint_intensity.desc": "회전하는 전기 폭풍 오라의 밝기와 강도를 조절합니다 (0% - 200%).",
+  "jz.video.opt.enchant_glint_resolution": "마법 부여 광택 해상도",
+  "jz.video.opt.enchant_glint_resolution.desc": "아이템 텍스처 해상도와 무관하게 폭풍 소용돌이 및 전기 플라즈마 광택의 독립 해상도(512x~2048x)를 설정합니다.",
   "jz.repair.title": "JingZero 월드 및 청크 복구 센터",
   "jz.repair.btn.start": "복구 시작",
   "jz.repair.btn.cancel": "취소",

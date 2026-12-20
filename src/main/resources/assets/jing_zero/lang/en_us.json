@@ -313,6 +313,8 @@
   "jz.video.opt.enchant_glint_hex.desc": "Sets the #RRGGBB color of the procedural storm-vortex and electric plasma arc enchantment glint shader.",
   "jz.video.opt.enchant_glint_intensity": "Enchantment Glint Intensity",
   "jz.video.opt.enchant_glint_intensity.desc": "Controls the brightness and energy density of the swirling electric enchantment aura (0% - 200%).",
+  "jz.video.opt.enchant_glint_resolution": "Enchantment Glint Resolution",
+  "jz.video.opt.enchant_glint_resolution.desc": "Sets the independent procedural resolution (512x–2048x) of the storm-vortex and electric plasma arc glint shader, decoupled from item texture resolution.",
   "jz.repair.title": "JingZero World & Chunk Repair Center",
   "jz.repair.btn.start": "Start Repair",
   "jz.repair.btn.cancel": "Cancel",

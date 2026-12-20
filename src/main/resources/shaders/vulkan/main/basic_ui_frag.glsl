@@ -418,33 +418,50 @@ void main() {
     }
 
     // Mode 6: Procedural Storm-Vortex Electric Enchantment Glint (mirrors EnchantmentGlintShader.java)
+    // push.alphaCutout carries the independent virtual glint resolution (512.0 .. 2048.0).
     if (push.shaderMode == 6) {
         float t = push.timeSec;
-        vec2 uv = fract(fragUV * 1.15);
+        float glintRes = (push.alphaCutout >= 256.0) ? clamp(push.alphaCutout, 512.0, 2048.0) : 1024.0;
+        float resNorm = glintRes / 512.0;
+        int octaves = (glintRes >= 1536.0) ? 5 : 4;
+
+        // Item-resolution-independent virtual UV grid snapped cleanly to glintRes x glintRes
+        vec2 rawUv = fract(fragUV);
+        vec2 uv = (floor(rawUv * glintRes) + 0.5) / glintRes;
         vec2 c = uv - 0.5;
         float r = length(c);
         float theta = atan(c.y, c.x);
 
-        float swirlA = theta * 3.0 + log(r + 0.085) * 6.4 - t * 2.6;
-        float swirlB = -theta * 2.0 + log(r + 0.140) * 4.8 + t * 1.85;
-        vec2 vA = vec2(cos(swirlA), sin(swirlA)) * (r * 3.8 + 0.45) + vec2(t * 0.42, -t * 0.31);
-        vec2 vB = vec2(cos(swirlB), sin(swirlB)) * (r * 2.9 + 0.35) + vec2(-t * 0.37, t * 0.28);
+        // Domain warp for organic storm cyclone swirl
+        vec2 wi = floor(c * 4.5 + vec2(t * 0.55, -t * 0.42));
+        vec2 wf = fract(c * 4.5 + vec2(t * 0.55, -t * 0.42));
+        wf = wf * wf * (3.0 - 2.0 * wf);
+        float warp = mix(
+            mix(fract(sin(dot(wi, vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(wi + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453), wf.x),
+            mix(fract(sin(dot(wi + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(wi + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), wf.x),
+            wf.y) - 0.5;
 
-        // Inline 2D value noise & 4-octave ridged lightning
-        vec2 iA = floor(vA * 2.4); vec2 fA = fract(vA * 2.4); fA = fA * fA * (3.0 - 2.0 * fA);
+        float swirlA = theta * 3.0 + log(r + 0.055) * 7.2 - t * 2.8;
+        float swirlB = -theta * 2.0 + log(r + 0.095) * 5.4 + t * 2.05;
+        vec2 vA = vec2(cos(swirlA + warp * 1.1), sin(swirlA + warp * 1.1)) * (r * 4.2 + 0.35) + vec2(t * 0.45, -t * 0.34);
+        vec2 vB = vec2(cos(swirlB - warp * 0.9), sin(swirlB - warp * 0.9)) * (r * 3.4 + 0.28) + vec2(-t * 0.38, t * 0.31);
+
+        vec2 iA = floor(vA * 2.6); vec2 fA = fract(vA * 2.6); fA = fA * fA * (3.0 - 2.0 * fA);
         float nA = mix(
             mix(fract(sin(dot(iA, vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(iA + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453), fA.x),
             mix(fract(sin(dot(iA + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(iA + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453), fA.x),
             fA.y);
-        float stormSwirl = 0.5 + 0.5 * sin(swirlA + nA * 3.2);
-        float counterBand = 0.5 + 0.5 * cos(swirlB - nA * 2.6);
-        float funnelEnergy = smoothstep(0.18, 0.92, stormSwirl * 0.65 + counterBand * 0.55);
+        float stormSwirl = 0.5 + 0.5 * sin(swirlA + nA * 3.6);
+        float counterBand = 0.5 + 0.5 * cos(swirlB - nA * 3.1);
+        float eyeFade = smoothstep(0.02, 0.14, r);
+        float funnelEnergy = smoothstep(0.28, 0.92, stormSwirl * 0.62 + counterBand * 0.52) * (0.65 + 0.35 * eyeFade);
 
-        float rSumA = 0.0; float rSumB = 0.0; float amp = 0.55;
-        vec2 pA = vA * 2.2 + vec2(0.0, t * 1.6);
-        vec2 pB = vB * 2.8 - vec2(t * 1.4, 0.0);
+        float rSumA = 0.0; float rSumB = 0.0; float amp = 0.56; float rNorm = 0.0;
+        vec2 pA = vA * (2.6 + resNorm * 0.25) + vec2(0.0, t * 1.9);
+        vec2 pB = vB * (3.3 + resNorm * 0.30) - vec2(t * 1.6, 0.0);
         mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-        for (int oct = 0; oct < 4; oct++) {
+        for (int oct = 0; oct < 5; oct++) {
+            if (oct >= octaves) break;
             vec2 ia = floor(pA); vec2 fa = fract(pA); fa = fa * fa * (3.0 - 2.0 * fa);
             float va = mix(
                 mix(fract(sin(dot(ia, vec2(127.1, 311.7))) * 43758.5453), fract(sin(dot(ia + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453), fa.x),
@@ -461,24 +478,27 @@ void main() {
             float nb = 1.0 - abs(vb * 2.0 - 1.0);
             rSumB += nb * nb * amp;
 
-            pA = rot * pA * 2.15 + vec2(1.7, 9.2);
-            pB = rot * pB * 2.15 + vec2(5.3, 2.8);
-            amp *= 0.50;
+            rNorm += amp;
+            pA = rot * pA * 2.18 + vec2(1.73, 9.21);
+            pB = rot * pB * 2.18 + vec2(5.31, 2.84);
+            amp *= 0.52;
         }
-        float arcPrimary = pow(clamp(rSumA, 0.0, 1.0), 6.5);
-        float arcBranch = pow(clamp(rSumB, 0.0, 1.0), 8.0) * 0.85;
-        float pulse = 0.72 + 0.28 * sin(t * 7.5 + r * 9.0 - theta * 2.0);
-        float spark = pow(fract(sin(dot(floor(vA * 12.0 + vec2(t * 4.5, -t * 3.8)), vec2(12.9898, 78.233))) * 43758.5453), 12.0) * 2.2;
+        float boltPower = mix(6.5, 11.5, clamp((resNorm - 1.0) / 3.0, 0.0, 1.0));
+        float arcPrimary = pow(clamp(rSumA / max(rNorm, 1e-4), 0.0, 1.0), boltPower);
+        float arcBranch = pow(clamp(rSumB / max(rNorm, 1e-4), 0.0, 1.0), boltPower + 2.0) * 0.92;
+        float pulse = 0.72 + 0.28 * sin(t * 8.2 + r * 11.0 - theta * 3.0);
+        float sparkFreq = 10.0 + resNorm * 4.5;
+        float spark = pow(fract(sin(dot(floor(vA * sparkFreq + vec2(t * 5.2, -t * 4.1)), vec2(12.9898, 78.233))) * 43758.5453), 11.0) * 2.6;
 
         vec3 userHex = max(push.colorModulator.rgb, vec3(0.04));
         float intensity = clamp(push.colorModulator.a, 0.0, 2.5);
-        vec3 nebulaCol = userHex * 0.38 * funnelEnergy;
-        vec3 arcGlow = userHex * (arcPrimary * 1.9 + arcBranch * 1.4) * pulse;
-        vec3 whiteCore = mix(userHex, vec3(1.0, 0.98, 1.0), 0.86)
-        * (pow(clamp(arcPrimary + arcBranch, 0.0, 1.0), 2.2) * 2.4 + spark);
+        vec3 nebulaCol = userHex * 0.26 * funnelEnergy;
+        vec3 arcGlow = userHex * (arcPrimary * 2.4 + arcBranch * 1.8) * pulse;
+        vec3 whiteCore = mix(userHex, vec3(1.0, 0.99, 1.0), 0.90)
+        * (pow(clamp(arcPrimary + arcBranch, 0.0, 1.0), 1.8) * 2.8 + spark);
         vec3 glintRgb = (nebulaCol + arcGlow + whiteCore) * intensity;
-        float glintAlpha = clamp((funnelEnergy * 0.32 + (arcPrimary + arcBranch) * 0.85 + spark * 0.5) * intensity, 0.0, 0.95);
-        if (glintAlpha < 0.02) {
+        float glintAlpha = clamp((funnelEnergy * 0.24 + (arcPrimary + arcBranch) * 0.95 + spark * 0.55) * intensity, 0.0, 0.96);
+        if (glintAlpha < 0.015) {
             discard;
         }
         outColor = vec4(glintRgb, glintAlpha);
