@@ -650,18 +650,24 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
         }
 
-        // 3. AO (_ao - exact Linear BC7 .r pixel value from Materialize AO map)
-        if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
-            mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
+        // 3 & 4. AO & Edge: use packed BC5_UNORM ItemAoEdgeTextures (.r=AO, .g=Edge) when header.z < -0.5, else BC7 BlockAo/BlockEdge
+        bool usePackedBc5AoEdge = (emissiveConfigs[int(physicsSlice)].header.z < -0.5);
+        if (usePackedBc5AoEdge) {
+            vec2 aoEdge = textureGrad(ItemAoEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rg;
+            mat.ao = ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) ? clamp(aoEdge.r, 0.0, 1.0) : 1.0;
+            mat.edge = ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) ? clamp(aoEdge.g, 0.0, 1.0) : 0.5;
         } else {
-            mat.ao = 1.0;
-        }
+            if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
+                mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
+            } else {
+                mat.ao = 1.0;
+            }
 
-        // 4. Edge / Curvature (_edge - Materialize Blit_Edge_From_Normal: 0.5 = flat neutral, >0.5 = convex ridge, <0.5 = concave crease)
-        if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
-            mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
-        } else {
-            mat.edge = 0.5;
+            if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
+                mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
+            } else {
+                mat.edge = 0.5;
+            }
         }
 
         // 5. RHGSBM (_rhgsbm - 1:1 Materialize / Unity Standard PBS encoding: R=Height [0.5=flush], G=Smoothness, B=Metalness)
@@ -1340,6 +1346,12 @@ void main() {
             mat.roughness = min(mat.roughness, 0.05);
             mat.metalness = 0.0;
         }
+    } else if ((pbrFlags & PBR_FLAG_CLEARCOAT) != 0u && mat.roughness < 0.14 && mat.metalness < 0.05) {
+        // Diamond IOR (2.417) + Transmission + Spectral Dispersion (only glossy diamond pixels; matte wood handles stay opaque!)
+        prd.hitKind = 2u;
+        prd.transKind = enteringFrontFace ? 6u : 7u;
+        mat.roughness = min(mat.roughness, 0.025);
+        mat.metalness = 0.0;
     }
 
     uint packedOverlay = (rec.materialInfo.z >> 16u) & 0xFFFFu;

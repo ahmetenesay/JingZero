@@ -78,6 +78,9 @@ public final class BepuLeashChain implements AutoCloseable {
     private final double[] currNodesWorld = new double[TOTAL_NODES * 3];
     private final Object snapshotLock = new Object();
     private long envCacheHash = Long.MIN_VALUE;
+    private long lastColliderSyncTick = Long.MIN_VALUE;
+    private double lastColliderAx, lastColliderAy, lastColliderAz;
+    private double lastColliderBx, lastColliderBy, lastColliderBz;
 
     private float accumulatorSec = 0.0f;
     private float currentRestLength = MIN_REST_LENGTH;
@@ -281,10 +284,27 @@ public final class BepuLeashChain implements AutoCloseable {
         }
 
         // 4. Sync static world block colliders AND nearby Entity bounding boxes around the rope
+        // Throttle to once per world tick (20 Hz) or significant endpoint move (> 0.5 blocks)
+        // so rendering frames never waste CPU scanning 2,197 blocks repeatedly.
         if (level != null) {
-            syncLevelAndEntityColliders(level, mobEntity, holderEntity,
-                    Math.min(ax, bx), Math.min(ay, by) - 1.5, Math.min(az, bz),
-                    Math.max(ax, bx), Math.max(ay, by) + 1.2, Math.max(az, bz));
+            double moveASq = (ax - lastColliderAx) * (ax - lastColliderAx)
+                    + (ay - lastColliderAy) * (ay - lastColliderAy)
+                    + (az - lastColliderAz) * (az - lastColliderAz);
+            double moveBSq = (bx - lastColliderBx) * (bx - lastColliderBx)
+                    + (by - lastColliderBy) * (by - lastColliderBy)
+                    + (bz - lastColliderBz) * (bz - lastColliderBz);
+            if (nowTick != lastColliderSyncTick || moveASq > 0.25 || moveBSq > 0.25) {
+                lastColliderSyncTick = nowTick;
+                lastColliderAx = ax;
+                lastColliderAy = ay;
+                lastColliderAz = az;
+                lastColliderBx = bx;
+                lastColliderBy = by;
+                lastColliderBz = bz;
+                syncLevelAndEntityColliders(level, mobEntity, holderEntity,
+                        Math.min(ax, bx), Math.min(ay, by) - 1.5, Math.min(az, bz),
+                        Math.max(ax, bx), Math.max(ay, by) + 1.2, Math.max(az, bz));
+            }
         } else if (explicitBoxes != null) {
             syncExplicitColliders(explicitBoxes);
         }

@@ -200,6 +200,15 @@ public final class BepuClothGrid implements AutoCloseable {
      * Evaluates a smooth bicubic Catmull-Rom point on the cloth surface at normalized {@code (u, v) in [0, 1]^2}.
      */
     public static void sampleBicubicSurface(double[] nodes, float u, float v, double[] outPos3) {
+        sampleBicubicSurface(nodes, u, v, outPos3, new double[4], new double[4], new double[4]);
+    }
+
+    /**
+     * Zero-allocation overload of {@link #sampleBicubicSurface(double[], float, float, double[])}.
+     */
+    public static void sampleBicubicSurface(
+            double[] nodes, float u, float v, double[] outPos3,
+            double[] colX, double[] colY, double[] colZ) {
         double su = Math.max(0.0, Math.min(1.0, u)) * (SIM_COLS - 1);
         double sv = Math.max(0.0, Math.min(1.0, v)) * (SIM_ROWS - 1);
         int c1 = Math.min(SIM_COLS - 1, Math.max(0, (int) Math.floor(su)));
@@ -207,9 +216,6 @@ public final class BepuClothGrid implements AutoCloseable {
         double tu = su - c1;
         double tv = sv - r1;
 
-        double[] colX = new double[4];
-        double[] colY = new double[4];
-        double[] colZ = new double[4];
         for (int dr = -1; dr <= 2; dr++) {
             int r = Math.max(0, Math.min(SIM_ROWS - 1, r1 + dr));
             int c0 = Math.max(0, c1 - 1);
@@ -229,17 +235,18 @@ public final class BepuClothGrid implements AutoCloseable {
     }
 
     /**
-     * Distance-adaptive volumetric cloth LOD scaling smoothly up to {@code 256 x 128 x 16} up close.
+     * Distance-adaptive volumetric cloth LOD tuned to the 10x6 BEPU physics lattice
+     * (prevents CPU VertexConsumer saturation while preserving silky-smooth bicubic curves &amp; 3D thickness).
      */
     public static int[] computeLodResolution(double cameraDistSq) {
-        if (cameraDistSq <= 36.0) { // <= 6 blocks: ultra close-up full 256x128x16
-            return new int[]{MAX_LENGTH_SEGMENTS, MAX_WIDTH_SEGMENTS, MAX_THICKNESS_SEGMENTS};
-        } else if (cameraDistSq <= 256.0) { // <= 16 blocks: high 64x32x8
-            return new int[]{64, 32, 8};
-        } else if (cameraDistSq <= 1024.0) { // <= 32 blocks: medium 32x16x4
-            return new int[]{32, 16, 4};
+        if (cameraDistSq <= 36.0) { // <= 6 blocks: smooth close-up 32x16x2
+            return new int[]{32, 16, 2};
+        } else if (cameraDistSq <= 256.0) { // <= 16 blocks: high 16x10x1
+            return new int[]{16, 10, 1};
+        } else if (cameraDistSq <= 1024.0) { // <= 32 blocks: medium 12x8x1
+            return new int[]{12, 8, 1};
         }
-        return new int[]{16, 8, 2};
+        return new int[]{8, 5, 1};
     }
 
     private static double catmullRom(double p0, double p1, double p2, double p3, double t) {

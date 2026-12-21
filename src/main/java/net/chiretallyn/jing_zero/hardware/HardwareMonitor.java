@@ -910,7 +910,7 @@ public class HardwareMonitor {
             } catch (Throwable ignored) {}
 
             try {
-                Thread.sleep(16);
+                Thread.sleep(100);
             } catch (InterruptedException e) {
                 break;
             }

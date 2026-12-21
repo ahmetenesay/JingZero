@@ -157,10 +157,17 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
 
             vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
             if (any(isnan(sCol)) || any(isinf(sCol))) continue;
+            // BUG FIX: subtract neighbor separated specular BEFORE diffuse irradiance demodulation
+            // (matches center pixel line 127 so glossy highlights never corrupt clamp bounds or cause strobe!)
+            vec3 nSpec = imageLoad(inCurrentSpecular, nCoord).rgb;
+            if (any(isnan(nSpec)) || any(isinf(nSpec))) {
+                nSpec = vec3(0.0);
+            }
+            vec3 sDiffOnly = max(sCol - max(nSpec, vec3(0.0)), vec3(0.0));
             vec3 nLinAlb = vec3(nAlbRough16.rgb * nAlbRough16.rgb);
             float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85);
             vec3 nDemod    = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
-            vec3 sIrr = sCol / nDemod;
+            vec3 sIrr = sDiffOnly / nDemod;
 
             cMin = min(cMin, sIrr);
             cMax = max(cMax, sIrr);
@@ -292,33 +299,30 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         float maxHist = isGlossy ? 6.0 : 18.0;
         localCount    = min(prevCount + 1.0, maxHist);
 
-        // Fast History (3-4 frame EMA, alpha = 0.28..0.42) responds immediately to torch/door/block GI changes!
-        float fastAlpha = clamp(0.28 + reactiveMask * 0.35, 0.28, 0.82);
+        // Fast History (smooth EMA) responds to lighting changes without letting 1-SPP noise strobe!
+        float fastAlpha = clamp(0.18 + reactiveMask * 0.22, 0.18, 0.45);
         fastIrr = mix(prevFast, centerIrr, fastAlpha);
 
-        // Dual-History Divergence Detection: if Fast History diverges sharply from Slow History,
-        // lighting changed dynamically (block broken / door opened / torch placed) -> collapse slow lag cleanly!
+        // NPU-style branchless divergence score (accumulates scalar score instead of hard reset branches)
         float fastSlowDiff = abs(luminance(fastIrr) - luminance(prevSlow))
-                / max(max(luminance(fastIrr), luminance(prevSlow)), 0.08);
-        float dynamicLightChange = smoothstep(0.18, 0.55, fastSlowDiff);
-        float effectiveReact = clamp(max(reactiveMask, dynamicLightChange), 0.0, 1.0);
-        if (effectiveReact > 0.35) {
-            localCount = max(1.0, localCount * mix(1.0, 0.20, effectiveReact));
-        }
+        / max(max(luminance(fastIrr), luminance(prevSlow)), 0.10);
+        float dynamicLightScore = smoothstep(0.28, 0.72, fastSlowDiff);
+        float effectiveReact = clamp(max(reactiveMask * 0.65, dynamicLightScore * 0.75), 0.0, 0.65);
+        float histKeepFactor = mix(1.0, 0.45, smoothstep(0.30, 0.65, effectiveReact));
+        localCount = max(2.0, localCount * histKeepFactor);
 
         float motionPx = length(motion * vec2(size));
         float minAlpha = isMirror
-                ? clamp(0.62 + motionPx * 0.12, 0.62, 0.94)
-                : clamp((isGlossy ? 0.22 : 0.070) + motionPx * 0.04 + effectiveReact * 0.35, 0.070, 0.88);
+        ? clamp(0.32 + motionPx * 0.08, 0.32, 0.72)
+        : clamp((isGlossy ? 0.14 : 0.055) + motionPx * 0.032 + effectiveReact * 0.16, 0.055, 0.58);
         float slowAlpha = max(1.0 / localCount, minAlpha);
         slowIrr = mix(prevSlow, centerIrr, slowAlpha);
-        // Blend Slow & Fast histories via reactiveMask so static scenes are noise-free while dynamic lighting has zero lag
-        slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.65);
+        slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.38);
 
-        // Separated Specular Temporal Stabilization: tight reactivity preserves mirror-sharp metallic/water reflections
+        // Separated Specular Temporal Stabilization: calm temporal filter eliminates sparkling strobe while keeping crisp highlights
         float specLumDiff = abs(luminance(currSpec) - luminance(prevSpec))
-                / max(max(luminance(currSpec), luminance(prevSpec)), 0.12);
-        float specAlpha = clamp(0.35 + reactiveMask * 0.45 + specLumDiff * 0.50 + motionPx * 0.08, 0.35, 0.96);
+        / max(max(luminance(currSpec), luminance(prevSpec)), 0.18);
+        float specAlpha = clamp(0.18 + reactiveMask * 0.22 + specLumDiff * 0.28 + motionPx * 0.06, 0.18, 0.72);
         temporalSpec = mix(prevSpec, currSpec, specAlpha);
     }
 
@@ -385,20 +389,20 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float varSum    = centerVar * (h[2] * h[2]) * (h[2] * h[2]);
     float weightSum = (h[2] * h[2]);
 
-    float grainFloor = mix(0.022, 0.055, roughFactor);
-    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.24, 1.0, roughFactor);
+    float grainFloor = mix(0.016, 0.040, roughFactor);
+    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.22, 0.88, roughFactor);
     if (centerLum > 1.8) {
-        varDenom = min(varDenom, 0.28);
+        varDenom = min(varDenom, 0.24);
     }
-    float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.07 + centerDepth * 0.032));
+    float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.065 + centerDepth * 0.028));
     float invDepthScale = 1.0 / depthScale;
-    float invPlanarRelax = 1.0 / mix(1.2, 1.8, roughFactor);
+    float invPlanarRelax = 1.0 / mix(1.15, 1.55, roughFactor);
     float invVarDenom = 1.0 / varDenom;
-    float invColDenom = 1.0 / (varDenom * 3.2 + 0.16);
+    float invColDenom = 1.0 / (varDenom * 2.8 + 0.14);
     float invCenterLumSq = 1.0 / (centerLum * centerLum + 0.02);
-    // Balanced normal stopping removes 1-SPP GI noise smoothly while keeping crisp normal-map & reflection edges
-    float normPower  = mix(64.0, 22.0, roughFactor) / max(0.25, push.phiNormal * 2.8);
-    float16_t invAlbScale16 = float16_t(1.0 / mix(0.022, 0.095, roughFactor));
+    // Tighter normal & albedo stopping preserves crisp 1K KTX2 texture relief instead of oil-paint mud
+    float normPower = mix(72.0, 28.0, roughFactor) / max(0.25, push.phiNormal * 2.6);
+    float16_t invAlbScale16 = float16_t(1.0 / mix(0.018, 0.070, roughFactor));
     const float NEG_EXP_CUTOFF = 9.21034; // -ln(1e-4)
 
     for (int dy = -2; dy <= 2; dy++) {
@@ -544,9 +548,9 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
         sceneMeteredLum = clamp(mix(logAvg, dominantPeak, 0.22), 0.020, 24.0);
     }
 
-    // 2. Optical Sensor / Biological Retina Exposure Adaptation Gain
-    float rawAutoGain     = clamp(autoExpKey / max(sceneMeteredLum, 0.040), 0.26, 2.20);
-    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.72), autoExpStrength);
+    // 2. Damped Optical Sensor Exposure Gain (eliminates instantaneous frame-to-frame full-screen strobe!)
+    float rawAutoGain = clamp(autoExpKey / max(sceneMeteredLum, 0.065), 0.58, 1.48);
+    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.36), autoExpStrength);
 
     vec3 adaptedBase = baseHdr * adaptedExposure;
     if (bloomScale <= 0.001) {

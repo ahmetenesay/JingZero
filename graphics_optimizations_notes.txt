@@ -1,0 +1,44 @@
+JingZero — Opsiyonel Arazi & Tek Vücut Hibrit Grafik Optimizasyon Notları
+===========================================================================
+
+[A] Arazi & Saf GPU Optimizasyonları
+1. 64-Bit Bitwise Sütun Maskesiyle Yüzey Çıkarma (Binary Greedy Meshing)
+   - Her (x, z) sütununda solidMask & ~(solidMask << 1) ile tek CPU çevriminde açık yüzleri bulma.
+
+2. 8-Byte Kuantize Vertex + Vertex Pulling (36B -> 8B)
+   - Sütun içi koordinat + normal + materialId + greedy W/H + AO/light bilgisini uvec2 (8 byte) içine paketleyip shader'da StorageBuffer'dan açma.
+
+3. 4x4x4 Alt-Hacim 64-Bit Doluluk Maskesi (Air/Solid Early-Skip)
+   - Tamamen hava veya kapalı taş 4x4x4 kümeleri O(1)'de meshing, DIBSS ve BLAS kurulumundan atlama.
+
+4. Task Shader Meshlet Backface Cone Culling (08_terrain_meshlet_task)
+   - Kameraya ters bakan arka/mağara yüzü meshlet'lerini Task Shader'da tek dot() ile eleme.
+
+5. Two-Speed BLAS Stratejisi + Compaction (PREFER_FAST_BUILD vs FAST_TRACE)
+   - Aktif kazılan/inşa edilen chunk'larda FAST_BUILD/UPDATE_KHR, statik chunk'larda arka planda FAST_TRACE + Compaction.
+
+6. Önceki Kare Derinliğinden Hi-Z Mip Piramidi (imgHwrtDepth -> Tier 3 Task Culling)
+   - Mevcut VulkanHiZPyramid çıktısını Tier 3 meshlet culling ve chunk AABB testine bağlama.
+
+7. 2. Sekme GI Işınları İçin 3D Irradiance Brick Cache
+   - HWRT 2. sekme GI sıçramalarında tam doku/PBR yerine VRAM 3D Irradiance Cache okuma.
+
+
+[B] Tek Vücut Hibrit (GPU + Embree + OpenVKL + GM/SVO) Optimizasyonları
+8. Tek Kaynaklı (Single-Source) Chunk & Geometri Beslemesi
+   - FullColumnGreedyMesher çıktısını tek seferde Vulkan BLAS, Embree 4 (ART/fizik/LOD) ve OpenVKL için paylaşma.
+
+9. GPU/CPU Dinamik Yük Dengeleyici (Timestamp-Driven Hybrid Scheduler)
+   - VulkanContext GPU timestamp yüküne göre (%85+) DH LOD, hacimsel sis ön-entegrasyonu ve akustik işleri TBB+Embree+OpenVKL'e kaydırma.
+
+10. Greedy Mesh <-> SVO LOD Geçiş Bandı (Zero Pop-In Stochastic Blend)
+    - Yakın arazi ile DistantHorizonsSvoEngine ufku arasında 1 chunk'lık (16 blok) blue-noise/stokastik geçiş bandı.
+
+11. Üç Kuyruklu Tam Asenkron Örtüşme (3-Queue Overlap Pipeline)
+    - Queue 0 (HWRT/Denoise), Queue 2 (Async Compute: DIBSS/Hi-Z/DH SVO) ve Queue 1 (Transfer DMA) paralel çalışması.
+
+12. Diffuse + Specular Ayrık Denoising (05_spatio_temporal_denoiser)
+    - Diffuse GI ve Specular yansımaları ayrı kanallarda denoise ederek 1 SPP'de keskin yansıma + temiz mağara elde etme.
+
+13. Tekil Fizik–Ses–PBR Malzeme Tablosu (Unified Material Properties)
+    - PBR doku katmanı + Embree ART akustik yutuculuk + BEPU fizik sürtünme/yoğunluk bilgisini tek tabloda birleştirme.

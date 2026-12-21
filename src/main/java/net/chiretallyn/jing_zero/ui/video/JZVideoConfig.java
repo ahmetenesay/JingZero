@@ -60,21 +60,21 @@ public final class JZVideoConfig {
     public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
     public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
     public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
-    public int maxBounces = 2;              // 1 .. 4 (RTX 5090 >=60 FPS: 2-sekme tam yol izlemeli GI)
-    public int samplesPerPixel = 1;         // 1 .. 4 (QMC Sobol+STBN + Antithetic GI + 3-geçiş SVGF)
-    public int volumetricShaftsQuality = 2; // 0=Kapalı, 1=Düşük (4 Adım), 2=Orta (6 Adım), 3=Yüksek (8 Adım)
+    public int maxBounces = 1;              // 1 .. 4 (2. sekme 3D Irradiance Cache'ten okunur; RTX 3060 dengeli taban)
+    public int samplesPerPixel = 1;         // 1 .. 4 (QMC Sobol+STBN + 2-geçiş SVGF)
+    public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (Hızlı), 2=Orta, 3=Yüksek
     public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
     public boolean rtSkyIbl = false;        // RT Gökyüzü Önem Örneklemeli IBL (Kapalı = sıfır gürültü + yüksek FPS)
-    public int anisoGlareMode = 2;          // 0=Kapalı, 1=4-Kol FH5, 2=6-Kol FH5, 3=8-Kol FH5 Starburst
-    public int maxTransBounces = 6;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
-    public boolean antitheticGi = true;     // Çiftlenik Antithetic Emissive GI (yarı varyans, sıfır parazit)
+    public int anisoGlareMode = 1;          // 0=Kapalı, 1=4-Kol FH5, 2=6-Kol FH5, 3=8-Kol FH5 Starburst
+    public int maxTransBounces = 3;         // 1 .. 7 (Şeffaf cam/su kırılma derinliği)
+    public boolean antitheticGi = false;    // Çiftlenik Antithetic Emissive GI (Kapalı = 2x hızlı GI)
     public boolean endBlackHoleEnabled = true; // The End Dönen Karadelik + Kütleçekimsel Merceklenme
     public float endBlackHoleSize = 1.0f;      // 0.35 .. 2.50 (The End Karadelik Boyutu)
     public float endBlackHoleCycleSpeed = 1.0f; // 0.0 .. 24.0 (Güneş/Ay Döngü Cycles Hızı)
     public boolean endPulsarEnabled = true;    // The End Sabit Konumlu Dönen Pulsar / Magnetar Radyasyon Hüzmesi
     public float endPulsarSize = 1.0f;         // 0.35 .. 2.50 (The End Pulsar Boyutu)
     public float endPulsarPulseSpeed = 1.0f;   // 0.0 .. 24.0 (Atım / Pulse Hızı)
-    public int denoiserPasses = 3;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı — 3 geçiş = sıfır termal parazit)
+    public int denoiserPasses = 2;          // 0 .. 4 (SVGF 2.0 A-Trous geçiş sayısı — 2 geçiş = keskin & hızlı)
     public int cloudType = 0;               // 0=Gerçekçi (Hacimsel WMO), 1=Voxel, 2=Kapalı
     public int cloudGenus = 0;              // 0=Karışık Dinamik, 1=Cumulus, 2=Stratocumulus, 3=Altocumulus, 4=Cirrus, 5=Cumulonimbus
     public float cloudAltitude = 220.0f;    // 140 .. 640 blok taban yüksekliği

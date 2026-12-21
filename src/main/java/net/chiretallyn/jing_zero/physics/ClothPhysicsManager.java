@@ -108,7 +108,7 @@ public final class ClothPhysicsManager {
 
         float width = 0.875f;  // ~14/16 block banner width
         float length = 1.75f;  // ~28/16 block banner length
-        float thickness = 0.018f;
+        float thickness = 0.0625f; // 1/16 block (exact 1 pixel thickness in 16x model scale)
 
         double cx = pos.getX() + 0.5;
         double cy = pos.getY() + (wallBanner ? 0.92 : 1.92);
@@ -149,7 +149,7 @@ public final class ClothPhysicsManager {
 
         float width = 0.58f;
         float length = 1.02f;
-        float thickness = 0.016f;
+        float thickness = 0.0625f; // 1/16 block (exact 1 pixel thickness in 16x model scale)
 
         double backX = Math.sin(bodyYawRad) * 0.16;
         double backZ = -Math.cos(bodyYawRad) * 0.16;

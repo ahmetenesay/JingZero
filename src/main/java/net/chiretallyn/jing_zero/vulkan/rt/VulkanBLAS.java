@@ -62,6 +62,8 @@ public final class VulkanBLAS {
             return;
         }
 
+        long _jzProfBlasStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_BLAS_BUILD);
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             long vertBytes = (long) vertexCount * vertexStride;
             int idxCount = triangleCount * 3;
@@ -76,33 +78,19 @@ public final class VulkanBLAS {
 
             boolean directRebar = false;
             boolean deviceLocalDma = false;
-            if (dma.isInitialized() && dma.hasFullRebar()
-                    && ctx.findMemoryType(-1, 1 | 2 | 4) != -1
-                    && dma.tryReserveRebar(totalMeshBytes)) {
-                try {
-                    this.gpuVertexCarrier = ctx.allocateBuffer(vertBytes, inputUsage, 1 | 2 | 4);
-                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, 1 | 2 | 4);
-                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, 1 | 2 | 4);
-                    this.reservedRebarBytes = totalMeshBytes;
-                    directRebar = true;
-                } catch (Throwable fallback) {
-                    closeCarriersAndReleaseRebar(dma, totalMeshBytes);
-                }
-            }
-
-            if (!directRebar) {
-                if (dma.isInitialized()) {
-                    var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
-                    this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, vertBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
-                    this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
-                    this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1 /* DEVICE_LOCAL */, true);
-                    deviceLocalDma = true;
-                } else {
-                    int hostFlags = 2 | 4; // HOST_VISIBLE | HOST_COHERENT fallback
-                    this.gpuVertexCarrier = ctx.allocateBuffer(vertBytes, inputUsage, hostFlags);
-                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, hostFlags);
-                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, hostFlags);
-                }
+            // Always prefer VulkanSlabAllocator + batched async DMA over per-chunk raw vkAllocateMemory +
+            // scalar PCIe BAR writes (ReBAR direct mapping caused thousands of WDDM kernel allocations and stalls during terrain loading).
+            if (dma.isInitialized()) {
+                var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+                this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, vertBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
+                this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1 /* DEVICE_LOCAL */, true);
+                this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1 /* DEVICE_LOCAL */, true);
+                deviceLocalDma = true;
+            } else {
+                int hostFlags = 2 | 4; // HOST_VISIBLE | HOST_COHERENT fallback
+                this.gpuVertexCarrier = ctx.allocateBuffer(vertBytes, inputUsage, hostFlags);
+                this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, hostFlags);
+                this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, hostFlags);
             }
 
             if (!deviceLocalDma) {
@@ -412,7 +400,12 @@ public final class VulkanBLAS {
 
                         int mmStorageUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT() | 0x00020000;
                         int mmInputUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT() | 0x00020000 | 0x2;
-                        this.gpuOmmStorageCarrier = ctx.allocateBuffer(mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */);
+                        if (deviceLocalDma) {
+                            this.gpuOmmStorageCarrier = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance()
+                                    .allocateDeviceBuffer(ctx, device, mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */, true);
+                        } else {
+                            this.gpuOmmStorageCarrier = ctx.allocateBuffer(mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */);
+                        }
 
                         MemorySegment mmCreate = VkMicromapCreateInfoEXT.allocate(arena);
                         mmCreate.fill((byte) 0);
@@ -497,6 +490,9 @@ public final class VulkanBLAS {
                     BuildProfile.STATIC_TERRAIN, totalMeshBytes, arena);
         } catch (Throwable t) {
             LOGGER.error("[BLAS] Failed building hardware BLAS:", t);
+        } finally {
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                    .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_BLAS_BUILD, _jzProfBlasStart);
         }
     }
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier gpuAsCarrier = null;
@@ -594,33 +590,18 @@ public final class VulkanBLAS {
 
             boolean directRebar = false;
             boolean deviceLocalDma = false;
-            if (dma.isInitialized() && dma.hasFullRebar()
-                    && ctx.findMemoryType(-1, 1 | 2 | 4) != -1
-                    && dma.tryReserveRebar(totalMeshBytes)) {
-                try {
-                    this.gpuVertexCarrier = ctx.allocateBuffer(posBytes, inputUsage, 1 | 2 | 4);
-                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, 1 | 2 | 4);
-                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, 1 | 2 | 4);
-                    this.reservedRebarBytes = totalMeshBytes;
-                    directRebar = true;
-                } catch (Throwable fallback) {
-                    closeCarriersAndReleaseRebar(dma, totalMeshBytes);
-                }
-            }
-
-            if (!directRebar) {
-                if (dma.isInitialized()) {
-                    var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
-                    this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, posBytes, inputUsage, 1, true);
-                    this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1, true);
-                    this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1, true);
-                    deviceLocalDma = true;
-                } else {
-                    int hostFlags = 2 | 4;
-                    this.gpuVertexCarrier = ctx.allocateBuffer(posBytes, inputUsage, hostFlags);
-                    this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, hostFlags);
-                    this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, hostFlags);
-                }
+            // Always prefer VulkanSlabAllocator + batched async DMA over per-chunk raw vkAllocateMemory + scalar PCIe writes
+            if (dma.isInitialized()) {
+                var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
+                this.gpuVertexCarrier = slab.allocateDeviceBuffer(ctx, device, posBytes, inputUsage, 1, true);
+                this.gpuIndexCarrier = slab.allocateDeviceBuffer(ctx, device, idxBytes, inputUsage, 1, true);
+                this.gpuPacked16Carrier = slab.allocateDeviceBuffer(ctx, device, packed32Bytes, packedUsage, 1, true);
+                deviceLocalDma = true;
+            } else {
+                int hostFlags = 2 | 4;
+                this.gpuVertexCarrier = ctx.allocateBuffer(posBytes, inputUsage, hostFlags);
+                this.gpuIndexCarrier = ctx.allocateBuffer(idxBytes, inputUsage, hostFlags);
+                this.gpuPacked16Carrier = ctx.allocateBuffer(packed32Bytes, packedUsage, hostFlags);
             }
 
             MemorySegment hPos = hostPosFloat32.reinterpret(posBytes);
@@ -779,7 +760,12 @@ public final class VulkanBLAS {
 
                         int mmStorageUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_STORAGE_BIT_EXT() | 0x00020000;
                         int mmInputUsage = Vulkan.VK_BUFFER_USAGE_MICROMAP_BUILD_INPUT_READ_ONLY_BIT_EXT() | 0x00020000 | 0x2;
-                        this.gpuOmmStorageCarrier = ctx.allocateBuffer(mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */);
+                        if (deviceLocalDma) {
+                            this.gpuOmmStorageCarrier = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance()
+                                    .allocateDeviceBuffer(ctx, device, mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */, true);
+                        } else {
+                            this.gpuOmmStorageCarrier = ctx.allocateBuffer(mmStorageSize, mmStorageUsage, 1 /* DEVICE_LOCAL */);
+                        }
 
                         MemorySegment mmCreate = VkMicromapCreateInfoEXT.allocate(arena);
                         mmCreate.fill((byte) 0);

@@ -106,7 +106,7 @@ vec3 evaluateVolumetricCelestialShafts(
 
     // Tight physically-based Mie forward-scattering cone so downward pit/cliff views never accumulate fake beams
     float cosTheta = dot(rayDir, celDir);
-    float minCos = endDim ? 0.38 : 0.24;
+    float minCos = endDim ? 0.46 : 0.34;
     if (cosTheta <= minCos) {
         return vec3(0.0);
     }
@@ -118,7 +118,7 @@ vec3 evaluateVolumetricCelestialShafts(
     }
 
     bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
-    int effectiveSteps = (volSteps <= 1) ? 2 : ((volSteps <= 2) ? 3 : 4);
+    int effectiveSteps = (volSteps <= 1) ? 1 : ((volSteps <= 2) ? 2 : 3);
     float maxMarchDist = isSkyRay ? (endDim ? 58.0 : 48.0) : min(hitT, endDim ? 58.0 : 48.0);
     float minMarchDist = endDim ? 4.5 : 3.0;
     if (maxMarchDist <= minMarchDist + 0.5) {
@@ -755,10 +755,16 @@ void main() {
                 bool isWaterExit = (hitTransKind == 3u);
                 bool isGlassEnter = (hitTransKind == 2u);
                 bool isGlassExit = (hitTransKind == 5u);
+                bool isDiamondEnter = (hitTransKind == 6u);
+                bool isDiamondExit = (hitTransKind == 7u);
+                bool isAnyDiamond = isDiamondEnter || isDiamondExit;
 
                 float NdotV = clamp(dot(shadingN, V), 0.001, 1.0);
                 float r0Glass = (glassIor - 1.0) / (glassIor + 1.0);
-                float F0_scalar = (isWaterEnter || isWaterExit) ? 0.02 : (r0Glass * r0Glass);
+                const float diamondIor = 2.417;
+                float r0Diamond = (diamondIor - 1.0) / (diamondIor + 1.0);
+                float F0_scalar = (isWaterEnter || isWaterExit) ? 0.02
+                        : (isAnyDiamond ? (r0Diamond * r0Diamond) : (r0Glass * r0Glass));
                 float fresnelS = F0_scalar + (1.0 - F0_scalar) * jzPow5(1.0 - NdotV);
 
                 // Analyze glass optical class from empirical KTX2 RGBA:
@@ -775,12 +781,30 @@ void main() {
                 float frameOpacity = (isGlassEnter && !isColoredGlass && !isAchromaticGlass) ? smoothstep(0.72, 0.92, hitAlpha) : 0.0;
 
                 // Physical Snell refraction:
-                //   Water: air->water 1/1.333, water->air 1.333
-                //   Glass: air->glass 1/ior (gentle thin-pane stabilization), glass->air ior
-                float effGlassIor = mix(1.0, glassIor, 0.35); // Authentic optical bending without severe block-edge clipping
+                //   Water:   air->water 1/1.333, water->air 1.333
+                //   Glass:   air->glass 1/ior (gentle thin-pane stabilization), glass->air ior
+                //   Diamond: IOR 2.417 with RGB Cauchy dispersion across R(2.407), G(2.417), B(2.451)
+                float effGlassIor = mix(1.0, glassIor, 0.35);
+                vec3 diamondDispFilter = vec3(1.0);
+                float activeDiamondIor = diamondIor;
+                if (isAnyDiamond) {
+                    uint dispChan = (uint(pixel.x) + uint(pixel.y) + s + frameIdx) % 3u;
+                    if (dispChan == 0u) {
+                        activeDiamondIor = 2.407;
+                        diamondDispFilter = vec3(1.22, 0.88, 0.88);
+                    } else if (dispChan == 1u) {
+                        activeDiamondIor = 2.417;
+                        diamondDispFilter = vec3(0.88, 1.22, 0.88);
+                    } else {
+                        activeDiamondIor = 2.451;
+                        diamondDispFilter = vec3(0.88, 0.90, 1.25);
+                    }
+                }
                 float eta = isWaterEnter ? (1.0 / 1.333)
                 : (isWaterExit ? 1.333
-                : (isGlassEnter ? (1.0 / effGlassIor) : effGlassIor));
+                : (isDiamondEnter ? (1.0 / activeDiamondIor)
+                : (isDiamondExit ? activeDiamondIor
+                : (isGlassEnter ? (1.0 / effGlassIor) : effGlassIor))));
 
                 bool isAnyGlass = isGlassEnter || isGlassExit;
                 vec3 refracted = refract(sDir, shadingN, eta);
@@ -794,15 +818,18 @@ void main() {
                         refracted = sDir;
                     } else {
                         fresnelS = 1.0;
+                        if (isAnyDiamond) {
+                            refracted = reflect(sDir, shadingN);
+                        }
                     }
                 } else if (dot(refracted, geomN) > -0.01) {
                     vec3 safeRefr = refract(sDir, geomN, eta);
                     refracted = (dot(safeRefr, safeRefr) > 0.001) ? safeRefr : sDir;
                 }
 
-                // Trace crisp Fresnel specular reflection ray on primary front translucent hit (water OR glass!)
+                // Trace crisp Fresnel specular reflection ray on primary front translucent hit (water, glass, or diamond!)
                 bool tracedFrontRefl = false;
-                if (bounce == 0u && transDepth == 0u && (isWaterEnter || isWaterExit || isGlassEnter)) {
+                if (bounce == 0u && transDepth == 0u && (isWaterEnter || isWaterExit || isGlassEnter || isAnyDiamond)) {
                     tracedFrontRefl = true;
                     vec2 sobol0 = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
                     float reflRough = (isWaterEnter || isWaterExit)
@@ -883,6 +910,9 @@ void main() {
                     sThroughput *= (1.0 - fresnelS);
                 } else if (isWaterExit) {
                     sThroughput *= (1.0 - fresnelS);
+                } else if (isAnyDiamond) {
+                    vec3 diamondTrans = mix(vec3(0.76, 0.96, 1.0), clamp(hitAlbedo, vec3(0.25), vec3(1.0)), 0.38);
+                    sThroughput *= diamondTrans * diamondDispFilter * (1.0 - fresnelS * 0.55);
                 } else if (isGlassEnter) {
                     // Entering glass: crystal clear, vivid colored stained glass, or smoked/frosted achromatic glass!
                     vec3 transFilter;
@@ -1052,14 +1082,19 @@ void main() {
                     }
 
                     // 3D Anisotropic Microfacet Arm Probes for nearby emissive blocks:
-                    //   anisoMode == 1: 1 temporally-rotated arm per frame (4x faster, SVGF-accumulated!)
-                    //   anisoMode == 2: full 4-arm synchronous probes
-                    if (anisoMode > 0u && !foundEmitFace && savedBlockLight > 0.02 && savedSmooth > 0.22) {
+                    // NPU-style branchless readiness score gates strictly 1 temporally-rotated arm per frame
+                    // (eliminates 4-ray warp divergence spikes while SVGF accumulates all 4 arms smoothly!)
+                    float anisoScore = step(0.5, float(anisoMode))
+                            * (1.0 - float(foundEmitFace))
+                            * smoothstep(0.06, 0.14, savedBlockLight)
+                            * smoothstep(0.28, 0.42, savedSmooth)
+                            * (1.0 - smoothstep(14.0, 20.0, sPrimaryHitT));
+                    if (anisoScore > 0.5) {
                         vec3 armAxes[4] = vec3[4](surfT, -surfT, surfB, -surfB);
                         float armTilt = mix(0.30, 0.18, savedRough);
-                        int kStart = (anisoMode == 1u) ? int((frameIdx + pixelIdx) & 3u) : 0;
-                        int kEnd = (anisoMode == 1u) ? (kStart + 1) : 4;
-                        float armGain = (anisoMode == 1u) ? 2.8 : 2.0;
+                        int kStart = int((frameIdx + pixelIdx) & 3u);
+                        int kEnd = kStart + 1;
+                        float armGain = 2.4;
                         for (int k = kStart; k < kEnd; ++k) {
                             vec3 tiltedH = normalize(shadingN + armAxes[k] * armTilt);
                             vec3 probeDir = reflect(-V, tiltedH);
@@ -1182,7 +1217,11 @@ void main() {
                     vec3 toLight = rWinPos - prd.worldPos;
                     float distL = length(toLight);
                     vec3 L_res = toLight / max(distL, 1e-4);
-                    if (dot(geomN, L_res) > 0.01 && distL > 0.15 && distL < 22.0) {
+                    // NPU-style branchless shadow-ray eligibility score (skips distant/negligible ReSTIR lights)
+                    float resScore = step(0.01, dot(geomN, L_res))
+                            * step(0.15, distL) * (1.0 - step(16.0, distL))
+                            * step(0.05, rEffW);
+                    if (resScore > 0.5) {
                         shadowPrd.visibility = 0.0;
                         shadowPrd.shadowColorTint = vec3(1.0);
                         traceRayEXT(topLevelAS, gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 1, 2, 1,
@@ -1369,17 +1408,16 @@ void main() {
         motion = clamp(motion, vec2(-1.0), vec2(1.0));
     }
 
-    // Reactive Mask [0..1] for Dual-History Responsive GI & XeSS/DLSS:
-    // High reactivity on water/glass waves, glowing torches/emissives, crisp metallic highlights, and fast motion!
+    // NPU-style weighted Reactive Mask [0..0.62] for calm Dual-History GI & XeSS/DLSS:
+    // Prevents raw 1-SPP noise from strobing onto water, glass, metals, and emissive edges!
     float motionMagPx = length(motion * size);
     float specLum = Luminance(primarySpecularAccum * push.exposure);
-    float metallicPeakReact = smoothstep(0.35, 0.85, primaryMetallic) * smoothstep(0.6, 3.0, specLum);
-    float reactiveMask = clamp(
-            (primaryHitWasTranslucent ? 0.88 : 0.0)
-            + primaryEmissiveMask * 0.75
-            + metallicPeakReact * 0.82
-            + clamp(motionMagPx * 0.035, 0.0, 0.45),
-            0.0, 1.0);
+    float metallicPeakReact = smoothstep(0.45, 0.90, primaryMetallic) * smoothstep(1.2, 4.5, specLum);
+    float reactiveScore = (primaryHitWasTranslucent ? 0.34 : 0.0)
+            + primaryEmissiveMask * 0.28
+            + metallicPeakReact * 0.26
+            + clamp(motionMagPx * 0.024, 0.0, 0.38);
+    float reactiveMask = clamp(reactiveScore, 0.0, 0.62);
     vec3 finalSpec = primarySpecularAccum * push.exposure;
     if (any(isnan(finalSpec)) || any(isinf(finalSpec))) {
         finalSpec = vec3(0.0);

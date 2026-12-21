@@ -56,6 +56,18 @@ public final class LeashRenderer3D {
             ThreadLocal.withInitial(() -> new double[BepuLeashChain.TOTAL_NODES * 3]);
     private static final ThreadLocal<double[]> SPLINE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[(MAX_LONGITUDINAL_SEGMENTS + 1) * 3]);
+    private static final ThreadLocal<float[]> MAT4_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[16]);
+    private static final float[] COS_TABLE = new float[CYLINDER_SIDES + 1];
+    private static final float[] SIN_TABLE = new float[CYLINDER_SIDES + 1];
+
+    static {
+        for (int f = 0; f <= CYLINDER_SIDES; f++) {
+            double a = (2.0 * Math.PI * (f % CYLINDER_SIDES)) / CYLINDER_SIDES;
+            COS_TABLE[f] = (float) Math.cos(a) * ROPE_RADIUS;
+            SIN_TABLE[f] = (float) Math.sin(a) * ROPE_RADIUS;
+        }
+    }
 
     private static double catmullRom(double p0, double p1, double p2, double p3, double t) {
         double t2 = t * t;
@@ -86,6 +98,19 @@ public final class LeashRenderer3D {
         }
         float snapDist = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
         int segCount = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.computeDynamicLongitudinalSegments(arcLen, snapDist);
+        // Cap visual TLAS/raster subdivision to keep curved 18-node rope silky smooth without spawning 512 separate TLAS instances
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        int visualCap = 64;
+        if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+            net.minecraft.world.phys.Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
+            double midX = (ctrlNodes[0] + ctrlNodes[maxIdx(ctrlCount) * 3]) * 0.5;
+            double midY = (ctrlNodes[1] + ctrlNodes[maxIdx(ctrlCount) * 3 + 1]) * 0.5;
+            double midZ = (ctrlNodes[2] + ctrlNodes[maxIdx(ctrlCount) * 3 + 2]) * 0.5;
+            double distSq = (midX - cam.x) * (midX - cam.x) + (midY - cam.y) * (midY - cam.y) + (midZ - cam.z) * (midZ - cam.z);
+            if (distSq > 256.0) visualCap = 24;
+            else if (distSq > 64.0) visualCap = 40;
+        }
+        if (segCount > visualCap) segCount = visualCap;
         int maxIdx = ctrlCount - 1;
         for (int s = 0; s <= segCount; s++) {
             double u = (double) s / (double) segCount * maxIdx;
@@ -100,6 +125,10 @@ public final class LeashRenderer3D {
             outPts[o + 2] = catmullRom(ctrlNodes[i0 * 3 + 2], ctrlNodes[i1 * 3 + 2], ctrlNodes[i2 * 3 + 2], ctrlNodes[i3 * 3 + 2], t);
         }
         return segCount;
+    }
+
+    private static int maxIdx(int count) {
+        return Math.max(0, count - 1);
     }
 
     private LeashRenderer3D() {
@@ -241,6 +270,9 @@ public final class LeashRenderer3D {
             MultiBufferSource bufferSource,
             E holder) {
         if (mob == null || holder == null) return;
+        long _jzProfLeashStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_LEASH);
+        try {
 
         double[] ctrlNodes = NODE_SCRATCH.get();
         LeashPhysicsManager.getInstance().updateAndSampleClientLeash(mob, holder, partialTick, ctrlNodes);
@@ -279,6 +311,10 @@ public final class LeashRenderer3D {
         if (poseStack == null) return;
         renderRasterFallback(mob, partialTick, poseStack, leadBinding, nodes, segCount,
                 mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
+        } finally {
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                    .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_LEASH, _jzProfLeashStart);
+        }
     }
 
     private static void submitSegmentsToTlas(
@@ -289,7 +325,7 @@ public final class LeashRenderer3D {
             int mobBlockLight, int holderBlockLight,
             int mobSkyLight, int holderSkyLight) {
         GpuEntityModelCompiler compiler = GpuEntityModelCompiler.getInstance();
-        float[] mat4 = new float[16];
+        float[] mat4 = MAT4_SCRATCH.get();
         mat4[15] = 1.0f;
 
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
@@ -459,10 +495,8 @@ public final class LeashRenderer3D {
             int uv2 = ((sLight & 0xF) << 20) | ((bLight & 0xF) << 4);
 
             for (int f = 0; f < CYLINDER_SIDES; f++) {
-                double a0 = (2.0 * Math.PI * f) / CYLINDER_SIDES;
-                double a1 = (2.0 * Math.PI * ((f + 1) % CYLINDER_SIDES)) / CYLINDER_SIDES;
-                float c0 = (float) Math.cos(a0) * ROPE_RADIUS, s0 = (float) Math.sin(a0) * ROPE_RADIUS;
-                float c1 = (float) Math.cos(a1) * ROPE_RADIUS, s1 = (float) Math.sin(a1) * ROPE_RADIUS;
+                float c0 = COS_TABLE[f], s0 = SIN_TABLE[f];
+                float c1 = COS_TABLE[f + 1], s1 = SIN_TABLE[f + 1];
 
                 float ox0 = rx * c0 + ux * s0, oy0 = ry * c0 + uy * s0, oz0 = rz * c0 + uz * s0;
                 float ox1 = rx * c1 + ux * s1, oy1 = ry * c1 + uy * s1, oz1 = rz * c1 + uz * s1;

@@ -115,6 +115,7 @@ public final class VulkanPbrMaterialManager {
     public static final int PBR_FLAG_ALPHA_CUTOUT   = 1024;
     public static final int PBR_FLAG_TRANSLUCENT    = 2048;
     public static final int PBR_FLAG_LAVA = 4096;
+    public static final int PBR_FLAG_CLEARCOAT = 32768;
 
     public static final int PBR_FLAGS_FULL_5CH = PBR_FLAG_HAS_5CH_ARRAY
             | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
@@ -131,8 +132,8 @@ public final class VulkanPbrMaterialManager {
         return vkFormat == VK_FORMAT_BC5_UNORM_BLOCK || vkFormat == VK_FORMAT_BC5_SNORM_BLOCK;
     }
 
-    // Capacity for 370+ multi-face 4K/2K/1K PBR block materials (+ slice 0 neutral fallback)
-    public static final int MAX_PBR_ARRAY_SLICES = 640;
+    // Capacity for 180+ block materials + 685 item materials (+ slice 0 neutral fallback)
+    public static final int MAX_PBR_ARRAY_SLICES = 1024;
 
     // Adaptive GPU array resolution (supports 4K/2K/1K KTX2 textures via automatic mip-level selection so 4K assets never crash 12GB GPUs)
     private static final int DEFAULT_PBR_ARRAY_RES = resolveConfiguredPbrResolution();
@@ -157,40 +158,7 @@ public final class VulkanPbrMaterialManager {
     private static final byte[] KTX2_MAGIC = new byte[]{
             (byte) 0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, (byte) 0xBB, 0x0D, 0x0A, 0x1A, 0x0A
     };
-
-    /**
-     * Enumeration of the 5 aligned PBR texture channels per block material.
-     */
-    public enum PbrChannelRole {
-        DIFFUSE(0, "DIFFUSE", "_diffuseOriginal", true,  VK_FORMAT_BC7_SRGB_BLOCK,  new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
-        NORMAL (1, "NORMAL",  "_normal",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 255, (byte) 255}),
-        AO     (2, "AO",      "_ao",              false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
-        EDGE   (3, "EDGE",    "_edge",            false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 128, (byte) 255}),
-        RHGSBM (4, "RHGSBM",  "_rhgsbm",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 77,  (byte) 0,   (byte) 255});
-
-        private final int bindingIndex;
-        private final String roleTag;
-        private final String fileSuffix;
-        private final boolean srgb;
-        private final int targetVkFormat;
-        private final byte[] neutralPixelRGBA;
-
-        PbrChannelRole(int bindingIndex, String roleTag, String fileSuffix, boolean srgb, int targetVkFormat, byte[] neutralPixelRGBA) {
-            this.bindingIndex = bindingIndex;
-            this.roleTag = roleTag;
-            this.fileSuffix = fileSuffix;
-            this.srgb = srgb;
-            this.targetVkFormat = targetVkFormat;
-            this.neutralPixelRGBA = neutralPixelRGBA;
-        }
-
-        public int bindingIndex() { return bindingIndex; }
-        public String roleTag() { return roleTag; }
-        public String fileSuffix() { return fileSuffix; }
-        public boolean isSrgb() { return srgb; }
-        public int targetVkFormat() { return targetVkFormat; }
-        public byte[] neutralPixelRGBA() { return neutralPixelRGBA; }
-    }
+    private final MemorySegment[] pbrImages = new MemorySegment[6];
 
     /**
      * Directional face orientation suffix taxonomy from the user's catalog:
@@ -332,26 +300,11 @@ public final class VulkanPbrMaterialManager {
     private MemorySegment stagingMemory = MemorySegment.NULL;
     private MemorySegment mappedStaging = MemorySegment.NULL;
     private long stagingCapacity = 32L * 1024L * 1024L; // Ephemeral staging buffer, released immediately after KTX2 VRAM upload!
-
-    private final MemorySegment[] pbrImages = new MemorySegment[5];
-    private final MemorySegment[] pbrImageViews = new MemorySegment[5];
-    private final MemorySegment[] pbrImageMemories = new MemorySegment[5];
-    private final boolean[] pbrImagesAllocated = new boolean[5];
-    private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
-    private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
-    private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
-    private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
-    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice (~60 KB total -> fits directly in ReBAR/BAR1 VRAM!)
-    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
-    private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
-    private volatile boolean emissiveConfigInVram = false;
-    private long emissiveConfigRebarBytes = 0L;
-    private final java.util.Set<String> mcmetaEmissiveBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    private volatile boolean initialized = false;
-
+    private final MemorySegment[] pbrImageViews = new MemorySegment[6];
+    private final MemorySegment[] pbrImageMemories = new MemorySegment[6];
+    private final boolean[] pbrImagesAllocated = new boolean[6];
     private VulkanPbrMaterialManager() {
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 6; i++) {
             pbrImages[i] = MemorySegment.NULL;
             pbrImageViews[i] = MemorySegment.NULL;
             pbrImageMemories[i] = MemorySegment.NULL;
@@ -368,6 +321,45 @@ public final class VulkanPbrMaterialManager {
         }
         registerCatalogAliasTable();
         registerDefaultFallbackMaterials();
+    }
+    private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
+    private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
+    private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
+    private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
+    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice (~60 KB total -> fits directly in ReBAR/BAR1 VRAM!)
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
+    private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
+    private volatile boolean emissiveConfigInVram = false;
+    private long emissiveConfigRebarBytes = 0L;
+    private final java.util.Set<String> mcmetaEmissiveBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    private volatile boolean initialized = false;
+
+    /**
+     * Links a stitched vanilla {@code TextureAtlas} block sprite UV region to its corresponding
+     * Minesharp per-block KTX2 directory &amp; 6-face suffix entry.
+     */
+    private static boolean hasOpticalDiamondMcmeta(String name) {
+        if (name == null || name.isEmpty()) return false;
+        String clean = name.toLowerCase(Locale.ROOT);
+        if (clean.startsWith("minecraft:")) clean = clean.substring("minecraft:".length());
+        String[] roots = {
+                "/assets/minecraft/textures/block/" + clean + ".png.mcmeta",
+                "/assets/minecraft/textures/item/" + clean + ".png.mcmeta",
+                "/assets/minecraft/textures/" + clean + ".png.mcmeta"
+        };
+        for (String res : roots) {
+            try (var in = VulkanPbrMaterialManager.class.getResourceAsStream(res)) {
+                if (in != null) {
+                    String txt = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
+                    if (txt.contains("\"ior\"") || txt.contains("\"dispersion\"") || txt.contains("\"diamond\"")) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
     }
 
     /**
@@ -545,23 +537,21 @@ public final class VulkanPbrMaterialManager {
     }
 
     /**
-     * Resolves packaged 1K KTX2 PBR textures from {@code /assets/jing_zero/textures/block}
-     * and {@code /assets/jing_zero/textures/entity} (either exploded dev resources or packed mod JAR)
-     * with dev source tree fallback.
+     * Strips any of the 5 PBR channel suffixes ({@code _diffuseOriginal}, {@code _normal}, {@code _ao},
+     * {@code _edge}, {@code _rhgsbm}, {@code _rhgsbmt}) and returns the face prefix.
      */
-    private void loadFromPackagedResources() {
-        loadPackagedKtx2Category(
-                PACKAGED_PBR_BLOCK_RESOURCE,
-                "",
-                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "block"),
-                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block")
-        );
-        loadPackagedKtx2Category(
-                PACKAGED_PBR_ENTITY_RESOURCE,
-                "entity/",
-                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "entity"),
-                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "entity")
-        );
+    public static String stripChannelSuffix(String fileNameWithoutExt) {
+        if (fileNameWithoutExt == null) return "";
+        if (fileNameWithoutExt.endsWith(".png")) {
+            fileNameWithoutExt = fileNameWithoutExt.substring(0, fileNameWithoutExt.length() - 4);
+        }
+        String[] suffixes = {"_diffuseOriginal", "_diffuse", "_normal", "_ao_edge", "_ao", "_edge", "_rhgsbmt", "_rhgsbm"};
+        for (String s : suffixes) {
+            if (fileNameWithoutExt.endsWith(s) && fileNameWithoutExt.length() > s.length()) {
+                return fileNameWithoutExt.substring(0, fileNameWithoutExt.length() - s.length());
+            }
+        }
+        return fileNameWithoutExt;
     }
 
     private void loadPackagedKtx2Category(String resourceRoot, String keyPrefix, Path... devFallbacks) {
@@ -616,6 +606,50 @@ public final class VulkanPbrMaterialManager {
     }
 
     /**
+     * Resolves packaged 1K KTX2 PBR textures from {@code /assets/jing_zero/textures/block}
+     * and {@code /assets/jing_zero/textures/entity} (either exploded dev resources or packed mod JAR)
+     * with dev source tree fallback.
+     */
+    private void loadFromPackagedResources() {
+        loadPackagedKtx2Category(
+                PACKAGED_PBR_BLOCK_RESOURCE,
+                "",
+                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "block"),
+                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block")
+        );
+        loadPackagedKtx2Category(
+                PACKAGED_PBR_ENTITY_RESOURCE,
+                "entity/",
+                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "entity"),
+                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "entity")
+        );
+        loadPackagedKtx2Category(
+                "/assets/jing_zero/textures/item",
+                "item/",
+                Path.of("..", "src", "main", "resources", "assets", "jing_zero", "textures", "item"),
+                Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "item")
+        );
+    }
+
+    /**
+     * Registers a uniform 5-channel PBR block material slice into the array.
+     */
+    public PbrMaterialBinding register5ChannelBlockMaterial(String materialKey, boolean enablePom, boolean isEmissive, boolean isFoliageTint) {
+        String canonicalKey = mapCatalogNameToMinecraftKey(materialKey);
+        return materialRegistry.computeIfAbsent(canonicalKey, key -> {
+            int slice = allocateSliceForFace(key);
+            if (slice == 0) {
+                return new PbrMaterialBinding(key, 0, PBR_FLAG_NONE, 0.3f, 0.0f);
+            }
+            int flags = PBR_FLAGS_FULL_5CH;
+            if (enablePom) flags |= PBR_FLAG_ENABLE_POM;
+            if (isEmissive) flags |= PBR_FLAG_EMISSIVE;
+            if (isFoliageTint) flags |= PBR_FLAG_FOLIAGE_TINT;
+            return new PbrMaterialBinding(key, slice, flags, 0.5f, 0.0f);
+        });
+    }
+
+    /**
      * Initializes Set 1 Descriptor Layout and auto-scans packaged &amp; staging KTX2 PBR directories.
      */
     public synchronized void init(MemorySegment vkDevice) {
@@ -624,13 +658,13 @@ public final class VulkanPbrMaterialManager {
 
         if (!this.device.equals(MemorySegment.NULL)) {
             try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment bindings = arena.allocate(VkDescriptorSetLayoutBinding.layout(), 7);
+                MemorySegment bindings = arena.allocate(VkDescriptorSetLayoutBinding.layout(), 8);
                 int rtAndFragStages = 16 /* VK_SHADER_STAGE_FRAGMENT_BIT */
                         | 0x00000100 /* VK_SHADER_STAGE_RAYGEN_BIT_KHR */
                         | 0x00000200 /* VK_SHADER_STAGE_ANY_HIT_BIT_KHR */
                         | 0x00000400 /* VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR */;
 
-                for (int b = 0; b < 7; b++) {
+                for (int b = 0; b < 8; b++) {
                     MemorySegment bindingSlice = bindings.asSlice((long) b * VkDescriptorSetLayoutBinding.sizeof(),
                             VkDescriptorSetLayoutBinding.sizeof());
                     VkDescriptorSetLayoutBinding.binding(bindingSlice, b);
@@ -645,7 +679,7 @@ public final class VulkanPbrMaterialManager {
                 VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
                 VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
                 VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
-                VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 7);
+                VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 8);
                 VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
 
                 MemorySegment pLayout = arena.allocate(ValueLayout.ADDRESS);
@@ -683,110 +717,6 @@ public final class VulkanPbrMaterialManager {
                 MAX_PBR_ARRAY_SLICES);
         NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
                 "6-Face 5-Channel Auto-PBR (Diffuse, Normal, AO, Edge, RHGSBM) + Procedural Rehab Fallback online.");
-    }
-
-    /**
-     * Registers a uniform 5-channel PBR block material slice into the array.
-     */
-    public PbrMaterialBinding register5ChannelBlockMaterial(String materialKey, boolean enablePom, boolean isEmissive, boolean isFoliageTint) {
-        String canonicalKey = mapCatalogNameToMinecraftKey(materialKey);
-        return materialRegistry.computeIfAbsent(canonicalKey, key -> {
-            int slice = allocateSliceForFace(key);
-            if (slice == 0) {
-                return new PbrMaterialBinding(key, 0, PBR_FLAG_NONE, 0.3f, 0.0f);
-            }
-            int flags = PBR_FLAGS_FULL_5CH;
-            if (enablePom) flags |= PBR_FLAG_ENABLE_POM;
-            if (isEmissive) flags |= PBR_FLAG_EMISSIVE;
-            if (isFoliageTint) flags |= PBR_FLAG_FOLIAGE_TINT;
-            return new PbrMaterialBinding(key, slice, flags, 0.5f, 0.0f);
-        });
-    }
-
-    /**
-     * Registers a 6-face directional PBR block material from discovered face suffixes:
-     * {@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west}.
-     *
-     * @param baseCatalogName    Base block name (e.g. {@code "ancient_debris"}, {@code "crafting_table"}, {@code "oak_log"})
-     * @param faceSlices         Map of {@link FaceOrientationSuffix} &rarr; allocated array slice index
-     * @param sharedPhysicsSlice Shared physics slice for grouped blocks ({@code wools}, {@code concretes}, {@code glass_panes}), or 0
-     * @param channelFlags       Bitmask of present PBR channels ({@code PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | ...})
-     * @param enablePom          Whether Parallax Occlusion Mapping is active
-     */
-    public PbrMaterialBinding registerDirectionalBlockMaterial(
-            String baseCatalogName,
-            Map<FaceOrientationSuffix, Integer> faceSlices,
-            int sharedPhysicsSlice,
-            int channelFlags,
-            boolean enablePom) {
-
-        String canonicalKey = mapCatalogNameToMinecraftKey(baseCatalogName);
-        int baseSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.ALL, 0);
-        int vsideSlice = faceSlices.getOrDefault(FaceOrientationSuffix.YY,
-                faceSlices.getOrDefault(FaceOrientationSuffix.VSIDE, baseSlice));
-        int hsideSlice = faceSlices.getOrDefault(FaceOrientationSuffix.HSIDE,
-                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE, baseSlice));
-
-        int topSlice    = faceSlices.getOrDefault(FaceOrientationSuffix.TOP, vsideSlice != 0 ? vsideSlice : hsideSlice);
-        int bottomSlice = faceSlices.getOrDefault(FaceOrientationSuffix.BOTTOM, vsideSlice != 0 ? vsideSlice : topSlice);
-
-        int xxSlice = faceSlices.getOrDefault(FaceOrientationSuffix.XX,
-                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE_XX, hsideSlice != 0 ? hsideSlice : topSlice));
-        int zzSlice = faceSlices.getOrDefault(FaceOrientationSuffix.ZZ,
-                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE_ZZ, hsideSlice != 0 ? hsideSlice : xxSlice));
-
-        int northSlice = faceSlices.getOrDefault(FaceOrientationSuffix.NORTH, zzSlice);
-        int southSlice = faceSlices.getOrDefault(FaceOrientationSuffix.SOUTH, zzSlice);
-        int eastSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.EAST, xxSlice);
-        int westSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.WEST, xxSlice);
-
-        if (topSlice == 0) topSlice = Math.max(northSlice, eastSlice);
-        if (bottomSlice == 0) bottomSlice = topSlice;
-
-        int flags = PBR_FLAG_HAS_5CH_ARRAY | (channelFlags & (PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM));
-        if (enablePom && (flags & PBR_FLAG_HAS_RHGSBM) != 0) {
-            flags |= PBR_FLAG_ENABLE_POM;
-        }
-        if (sharedPhysicsSlice > 0) {
-            flags |= PBR_FLAG_SHARED_PHYSICS;
-        }
-        if (canonicalKey.contains("leaves") || canonicalKey.contains("grass")) {
-            flags |= PBR_FLAG_FOLIAGE_TINT;
-        }
-        if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")) {
-            flags |= PBR_FLAG_ALPHA_CUTOUT;
-        }
-        if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {
-            flags |= PBR_FLAG_TRANSLUCENT;
-            flags &= ~PBR_FLAG_ALPHA_CUTOUT;
-        }
-        if (isEmissiveBlockName(canonicalKey)
-                || isSliceEmissiveFromVram(topSlice)
-                || isSliceEmissiveFromVram(bottomSlice)
-                || isSliceEmissiveFromVram(northSlice)
-                || isSliceEmissiveFromVram(southSlice)
-                || isSliceEmissiveFromVram(eastSlice)
-                || isSliceEmissiveFromVram(westSlice)
-                || (!emissiveConfigInVram && mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT)))) {
-            flags |= PBR_FLAG_EMISSIVE;
-        }
-        if (canonicalKey.contains("lava")) {
-            flags |= PBR_FLAG_EMISSIVE | PBR_FLAG_LAVA;
-        }
-
-        PbrMaterialBinding binding = new PbrMaterialBinding(
-                canonicalKey,
-                topSlice, bottomSlice,
-                northSlice, southSlice,
-                eastSlice, westSlice,
-                sharedPhysicsSlice,
-                flags,
-                0.5f, 0.0f
-        );
-        materialRegistry.put(canonicalKey, binding);
-        // Also index under raw catalog name so both CS Edition and Vanilla Minecraft lookups hit in O(1)
-        materialRegistry.put("minecraft:" + baseCatalogName.toLowerCase(Locale.ROOT), binding);
-        return binding;
     }
 
     private int allocateSliceForFace(String faceKey) {
@@ -1148,9 +1078,95 @@ public final class VulkanPbrMaterialManager {
     }
 
     /**
-     * Links a stitched vanilla {@code TextureAtlas} block sprite UV region to its corresponding
-     * Minesharp per-block KTX2 directory &amp; 6-face suffix entry.
+     * Registers a 6-face directional PBR block material from discovered face suffixes:
+     * {@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west}.
+     *
+     * @param baseCatalogName    Base block name (e.g. {@code "ancient_debris"}, {@code "crafting_table"}, {@code "oak_log"})
+     * @param faceSlices         Map of {@link FaceOrientationSuffix} &rarr; allocated array slice index
+     * @param sharedPhysicsSlice Shared physics slice for grouped blocks ({@code wools}, {@code concretes}, {@code glass_panes}), or 0
+     * @param channelFlags       Bitmask of present PBR channels ({@code PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | ...})
+     * @param enablePom          Whether Parallax Occlusion Mapping is active
      */
+    public PbrMaterialBinding registerDirectionalBlockMaterial(
+            String baseCatalogName,
+            Map<FaceOrientationSuffix, Integer> faceSlices,
+            int sharedPhysicsSlice,
+            int channelFlags,
+            boolean enablePom) {
+
+        String canonicalKey = mapCatalogNameToMinecraftKey(baseCatalogName);
+        int baseSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.ALL, 0);
+        int vsideSlice = faceSlices.getOrDefault(FaceOrientationSuffix.YY,
+                faceSlices.getOrDefault(FaceOrientationSuffix.VSIDE, baseSlice));
+        int hsideSlice = faceSlices.getOrDefault(FaceOrientationSuffix.HSIDE,
+                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE, baseSlice));
+
+        int topSlice    = faceSlices.getOrDefault(FaceOrientationSuffix.TOP, vsideSlice != 0 ? vsideSlice : hsideSlice);
+        int bottomSlice = faceSlices.getOrDefault(FaceOrientationSuffix.BOTTOM, vsideSlice != 0 ? vsideSlice : topSlice);
+
+        int xxSlice = faceSlices.getOrDefault(FaceOrientationSuffix.XX,
+                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE_XX, hsideSlice != 0 ? hsideSlice : topSlice));
+        int zzSlice = faceSlices.getOrDefault(FaceOrientationSuffix.ZZ,
+                faceSlices.getOrDefault(FaceOrientationSuffix.SIDE_ZZ, hsideSlice != 0 ? hsideSlice : xxSlice));
+
+        int northSlice = faceSlices.getOrDefault(FaceOrientationSuffix.NORTH, zzSlice);
+        int southSlice = faceSlices.getOrDefault(FaceOrientationSuffix.SOUTH, zzSlice);
+        int eastSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.EAST, xxSlice);
+        int westSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.WEST, xxSlice);
+
+        if (topSlice == 0) topSlice = Math.max(northSlice, eastSlice);
+        if (bottomSlice == 0) bottomSlice = topSlice;
+
+        int flags = PBR_FLAG_HAS_5CH_ARRAY | (channelFlags & (PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM));
+        if (enablePom && (flags & PBR_FLAG_HAS_RHGSBM) != 0) {
+            flags |= PBR_FLAG_ENABLE_POM;
+        }
+        if (sharedPhysicsSlice > 0) {
+            flags |= PBR_FLAG_SHARED_PHYSICS;
+        }
+        if (canonicalKey.contains("leaves") || canonicalKey.contains("grass")) {
+            flags |= PBR_FLAG_FOLIAGE_TINT;
+        }
+        if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")) {
+            flags |= PBR_FLAG_ALPHA_CUTOUT;
+        }
+        if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {
+            flags |= PBR_FLAG_TRANSLUCENT;
+            flags &= ~PBR_FLAG_ALPHA_CUTOUT;
+        }
+        if (isEmissiveBlockName(canonicalKey)
+                || isSliceEmissiveFromVram(topSlice)
+                || isSliceEmissiveFromVram(bottomSlice)
+                || isSliceEmissiveFromVram(northSlice)
+                || isSliceEmissiveFromVram(southSlice)
+                || isSliceEmissiveFromVram(eastSlice)
+                || isSliceEmissiveFromVram(westSlice)
+                || (!emissiveConfigInVram && mcmetaEmissiveBlocks.contains(baseCatalogName.toLowerCase(Locale.ROOT)))) {
+            flags |= PBR_FLAG_EMISSIVE;
+        }
+        if (canonicalKey.contains("lava")) {
+            flags |= PBR_FLAG_EMISSIVE | PBR_FLAG_LAVA;
+        }
+        if ((canonicalKey.contains("diamond") && !canonicalKey.contains("ore"))
+                || hasOpticalDiamondMcmeta(baseCatalogName)) {
+            flags |= PBR_FLAG_CLEARCOAT;
+        }
+
+        PbrMaterialBinding binding = new PbrMaterialBinding(
+                canonicalKey,
+                topSlice, bottomSlice,
+                northSlice, southSlice,
+                eastSlice, westSlice,
+                sharedPhysicsSlice,
+                flags,
+                0.5f, 0.0f
+        );
+        materialRegistry.put(canonicalKey, binding);
+        // Also index under raw catalog name so both CS Edition and Vanilla Minecraft lookups hit in O(1)
+        materialRegistry.put("minecraft:" + baseCatalogName.toLowerCase(Locale.ROOT), binding);
+        return binding;
+    }
+
     public boolean registerBlockAtlasSprite(String namespace, String rawPath, float u0, float u1, float v0, float v1) {
         return registerBlockAtlasSpriteEntry(namespace, rawPath, u0, u1, v0, v1) != null;
     }
@@ -1259,33 +1275,6 @@ public final class VulkanPbrMaterialManager {
         return null;
     }
 
-    /**
-     * Strips any of the 5 PBR channel suffixes ({@code _diffuseOriginal}, {@code _normal}, {@code _ao},
-     * {@code _edge}, {@code _rhgsbm}, {@code _rhgsbmt}) and returns the face prefix.
-     */
-    public static String stripChannelSuffix(String fileNameWithoutExt) {
-        if (fileNameWithoutExt == null) return "";
-        if (fileNameWithoutExt.endsWith(".png")) {
-            fileNameWithoutExt = fileNameWithoutExt.substring(0, fileNameWithoutExt.length() - 4);
-        }
-        String[] suffixes = {"_diffuseOriginal", "_diffuse", "_normal", "_ao", "_edge", "_rhgsbmt", "_rhgsbm"};
-        for (String s : suffixes) {
-            if (fileNameWithoutExt.endsWith(s) && fileNameWithoutExt.length() > s.length()) {
-                return fileNameWithoutExt.substring(0, fileNameWithoutExt.length() - s.length());
-            }
-        }
-        return fileNameWithoutExt;
-    }
-
-    /**
-     * Scans a directory of 1K UASTC/BC7 KTX2 block subfolders (e.g. {@code C:\Users\aziml\my_projects\JingZero\temp})
-     * and automatically groups all face suffixes ({@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west})
-     * and shared physics folders ({@code wools, concretes, concrete_powders, glass_panes}).
-     */
-    public int scanAndRegisterKtx2Directory(Path pbrDirectory) {
-        return scanAndRegisterKtx2Directory(pbrDirectory, "");
-    }
-
     public int scanAndRegisterKtx2Directory(Path pbrDirectory, String keyPrefix) {
         if (pbrDirectory == null || !Files.isDirectory(pbrDirectory)) {
             return 0;
@@ -1308,6 +1297,7 @@ public final class VulkanPbrMaterialManager {
 
                         int flag = 0;
                         if (baseName.endsWith("_normal")) flag = PBR_FLAG_HAS_NORMAL;
+                        else if (baseName.endsWith("_ao_edge")) flag = PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE;
                         else if (baseName.endsWith("_ao")) flag = PBR_FLAG_HAS_AO;
                         else if (baseName.endsWith("_edge")) flag = PBR_FLAG_HAS_EDGE;
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) flag = PBR_FLAG_HAS_RHGSBM;
@@ -1398,6 +1388,126 @@ public final class VulkanPbrMaterialManager {
         }
         LOGGER.info("[VulkanPbrMaterialManager] Registered {} 6-face PBR block materials from {}", registeredCount, pbrDirectory);
         return registeredCount;
+    }
+
+    /**
+     * Scans a directory of 1K UASTC/BC7 KTX2 block subfolders (e.g. {@code C:\Users\aziml\my_projects\JingZero\temp})
+     * and automatically groups all face suffixes ({@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west})
+     * and shared physics folders ({@code wools, concretes, concrete_powders, glass_panes}).
+     */
+    public int scanAndRegisterKtx2Directory(Path pbrDirectory) {
+        return scanAndRegisterKtx2Directory(pbrDirectory, "");
+    }
+
+    private void createDescriptorSet1() {
+        if (device.equals(MemorySegment.NULL) || set1DescriptorSetLayout.equals(MemorySegment.NULL)) return;
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(2, arena);
+            MemorySegment ps0 = VkDescriptorPoolSize.asSlice(poolSizes, 0);
+            VkDescriptorPoolSize.type(ps0, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+            VkDescriptorPoolSize.descriptorCount(ps0, 4112);
+            MemorySegment ps1 = VkDescriptorPoolSize.asSlice(poolSizes, 1);
+            VkDescriptorPoolSize.type(ps1, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
+            VkDescriptorPoolSize.descriptorCount(ps1, 2);
+
+            MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
+            VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
+            VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
+            VkDescriptorPoolCreateInfo.flags(poolInfo, 1 /* VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT */);
+            VkDescriptorPoolCreateInfo.maxSets(poolInfo, 2);
+            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
+            VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
+
+            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+            int res = Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool);
+            if (res != Vulkan.VK_SUCCESS()) return;
+            this.set1DescriptorPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+
+            MemorySegment allocInfo = VkDescriptorSetAllocateInfo.allocate(arena);
+            VkDescriptorSetAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO());
+            VkDescriptorSetAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+            VkDescriptorSetAllocateInfo.descriptorPool(allocInfo, this.set1DescriptorPool);
+            VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, 1);
+
+            MemorySegment pLayouts = arena.allocate(Vulkan.C_POINTER);
+            pLayouts.set(ValueLayout.JAVA_LONG, 0, this.set1DescriptorSetLayout.address());
+            VkDescriptorSetAllocateInfo.pSetLayouts(allocInfo, pLayouts);
+
+            MemorySegment pSet = arena.allocate(Vulkan.C_POINTER);
+            res = Vulkan.vkAllocateDescriptorSets(device, allocInfo, pSet);
+            if (res != Vulkan.VK_SUCCESS()) return;
+            this.set1DescriptorSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
+
+            // Write bindings 0..4 (PBR 2D Arrays) + binding 7 (ItemAoEdgeTextures BC5) + binding 6 (EmissiveConfigSSBO)
+            boolean hasEmSsbo = (emissiveConfigCarrier != null && !emissiveConfigCarrier.buffer().equals(MemorySegment.NULL));
+            boolean hasAoEdge = (pbrImageViews[5] != null && !pbrImageViews[5].equals(MemorySegment.NULL));
+            int writeCount = 5 + (hasAoEdge ? 1 : 0) + (hasEmSsbo ? 1 : 0);
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(writeCount, arena);
+            MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(hasAoEdge ? 6 : 5, arena);
+
+            for (int b = 0; b < 5; b++) {
+                MemorySegment imgInfoSlice = VkDescriptorImageInfo.asSlice(imageInfos, b);
+                VkDescriptorImageInfo.sampler(imgInfoSlice, this.pbrSampler);
+                VkDescriptorImageInfo.imageView(imgInfoSlice, pbrImageViews[b]);
+                VkDescriptorImageInfo.imageLayout(imgInfoSlice, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+                MemorySegment writeSlice = VkWriteDescriptorSet.asSlice(writes, b);
+                VkWriteDescriptorSet.sType(writeSlice, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeSlice, b);
+                VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
+                VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
+                VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                VkWriteDescriptorSet.pImageInfo(writeSlice, imgInfoSlice);
+                VkWriteDescriptorSet.pBufferInfo(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
+            }
+
+            int nextWrite = 5;
+            if (hasAoEdge) {
+                MemorySegment imgInfoSlice = VkDescriptorImageInfo.asSlice(imageInfos, 5);
+                VkDescriptorImageInfo.sampler(imgInfoSlice, this.pbrSampler);
+                VkDescriptorImageInfo.imageView(imgInfoSlice, pbrImageViews[5]);
+                VkDescriptorImageInfo.imageLayout(imgInfoSlice, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+                MemorySegment writeSlice = VkWriteDescriptorSet.asSlice(writes, nextWrite++);
+                VkWriteDescriptorSet.sType(writeSlice, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeSlice, 7);
+                VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
+                VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
+                VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                VkWriteDescriptorSet.pImageInfo(writeSlice, imgInfoSlice);
+                VkWriteDescriptorSet.pBufferInfo(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
+            }
+
+            if (hasEmSsbo) {
+                MemorySegment bufInfo = VkDescriptorBufferInfo.allocate(arena);
+                VkDescriptorBufferInfo.buffer(bufInfo, emissiveConfigCarrier.buffer());
+                VkDescriptorBufferInfo.offset(bufInfo, 0L);
+                VkDescriptorBufferInfo.range(bufInfo, (long) MAX_PBR_ARRAY_SLICES * EMISSIVE_SLICE_CONFIG_STRIDE);
+
+                MemorySegment writeEm = VkWriteDescriptorSet.asSlice(writes, nextWrite++);
+                VkWriteDescriptorSet.sType(writeEm, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeEm, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeEm, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeEm, 6);
+                VkWriteDescriptorSet.dstArrayElement(writeEm, 0);
+                VkWriteDescriptorSet.descriptorCount(writeEm, 1);
+                VkWriteDescriptorSet.descriptorType(writeEm, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
+                VkWriteDescriptorSet.pImageInfo(writeEm, MemorySegment.NULL);
+                VkWriteDescriptorSet.pBufferInfo(writeEm, bufInfo);
+                VkWriteDescriptorSet.pTexelBufferView(writeEm, MemorySegment.NULL);
+            }
+
+            VulkanFastCmd.updateDescriptorSets(device.address(), writeCount, writes.address(), 0, 0L);
+            LOGGER.info("[VulkanPbrMaterialManager] Descriptor Set 1 bound to 5 PBR 2D-Array Image Views + EmissiveConfigSSBO.");
+        }
     }
 
     /**
@@ -1989,93 +2099,142 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
-    private void createDescriptorSet1() {
-        if (device.equals(MemorySegment.NULL) || set1DescriptorSetLayout.equals(MemorySegment.NULL)) return;
-        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+    private boolean uploadKtx2SliceInternal(String faceKey, PbrChannelRole role, byte[] ktx2Bytes, Path ktx2Path, boolean keepStaging) {
+        int slice = allocateSliceForFace(faceKey);
+        if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
+        int b = role.bindingIndex();
+        MemorySegment image = pbrImages[b];
+        if (image.equals(MemorySegment.NULL)) return false;
 
-        try (Arena arena = TbbArena.ofConfined()) {
-            MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(2, arena);
-            MemorySegment ps0 = VkDescriptorPoolSize.asSlice(poolSizes, 0);
-            VkDescriptorPoolSize.type(ps0, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-            VkDescriptorPoolSize.descriptorCount(ps0, 4112);
-            MemorySegment ps1 = VkDescriptorPoolSize.asSlice(poolSizes, 1);
-            VkDescriptorPoolSize.type(ps1, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
-            VkDescriptorPoolSize.descriptorCount(ps1, 2);
-
-            MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
-            VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
-            VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
-            VkDescriptorPoolCreateInfo.flags(poolInfo, 1 /* VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT */);
-            VkDescriptorPoolCreateInfo.maxSets(poolInfo, 2);
-            VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
-            VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
-
-            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool);
-            if (res != Vulkan.VK_SUCCESS()) return;
-            this.set1DescriptorPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
-
-            MemorySegment allocInfo = VkDescriptorSetAllocateInfo.allocate(arena);
-            VkDescriptorSetAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO());
-            VkDescriptorSetAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
-            VkDescriptorSetAllocateInfo.descriptorPool(allocInfo, this.set1DescriptorPool);
-            VkDescriptorSetAllocateInfo.descriptorSetCount(allocInfo, 1);
-
-            MemorySegment pLayouts = arena.allocate(Vulkan.C_POINTER);
-            pLayouts.set(ValueLayout.JAVA_LONG, 0, this.set1DescriptorSetLayout.address());
-            VkDescriptorSetAllocateInfo.pSetLayouts(allocInfo, pLayouts);
-
-            MemorySegment pSet = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkAllocateDescriptorSets(device, allocInfo, pSet);
-            if (res != Vulkan.VK_SUCCESS()) return;
-            this.set1DescriptorSet = MemorySegment.ofAddress(pSet.get(ValueLayout.JAVA_LONG, 0));
-
-            // Write bindings 0..4 (PBR 2D Arrays) + binding 6 (EmissiveConfigSSBO)
-            boolean hasEmSsbo = (emissiveConfigCarrier != null && !emissiveConfigCarrier.buffer().equals(MemorySegment.NULL));
-            int writeCount = hasEmSsbo ? 6 : 5;
-            MemorySegment writes = VkWriteDescriptorSet.allocateArray(writeCount, arena);
-            MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(5, arena);
-
-            for (int b = 0; b < 5; b++) {
-                MemorySegment imgInfoSlice = VkDescriptorImageInfo.asSlice(imageInfos, b);
-                VkDescriptorImageInfo.sampler(imgInfoSlice, this.pbrSampler);
-                VkDescriptorImageInfo.imageView(imgInfoSlice, pbrImageViews[b]);
-                VkDescriptorImageInfo.imageLayout(imgInfoSlice, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
-
-                MemorySegment writeSlice = VkWriteDescriptorSet.asSlice(writes, b);
-                VkWriteDescriptorSet.sType(writeSlice, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-                VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
-                VkWriteDescriptorSet.dstBinding(writeSlice, b);
-                VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
-                VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
-                VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-                VkWriteDescriptorSet.pImageInfo(writeSlice, imgInfoSlice);
-                VkWriteDescriptorSet.pBufferInfo(writeSlice, MemorySegment.NULL);
-                VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
+        try (Arena loadArena = TbbArena.ofConfined();
+             Ktx2TextureLoader.LoadedKtx2 decoded = (ktx2Path != null)
+                     ? Ktx2TextureLoader.loadFromPath(ktx2Path, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)
+                     : Ktx2TextureLoader.load(ktx2Bytes, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)) {
+            if (decoded == null) {
+                return false;
             }
-
-            if (hasEmSsbo) {
-                MemorySegment bufInfo = VkDescriptorBufferInfo.allocate(arena);
-                VkDescriptorBufferInfo.buffer(bufInfo, emissiveConfigCarrier.buffer());
-                VkDescriptorBufferInfo.offset(bufInfo, 0L);
-                VkDescriptorBufferInfo.range(bufInfo, (long) MAX_PBR_ARRAY_SLICES * EMISSIVE_SLICE_CONFIG_STRIDE);
-
-                MemorySegment writeEm = VkWriteDescriptorSet.asSlice(writes, 5);
-                VkWriteDescriptorSet.sType(writeEm, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-                VkWriteDescriptorSet.pNext(writeEm, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(writeEm, this.set1DescriptorSet);
-                VkWriteDescriptorSet.dstBinding(writeEm, 6);
-                VkWriteDescriptorSet.dstArrayElement(writeEm, 0);
-                VkWriteDescriptorSet.descriptorCount(writeEm, 1);
-                VkWriteDescriptorSet.descriptorType(writeEm, Vulkan.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER());
-                VkWriteDescriptorSet.pImageInfo(writeEm, MemorySegment.NULL);
-                VkWriteDescriptorSet.pBufferInfo(writeEm, bufInfo);
-                VkWriteDescriptorSet.pTexelBufferView(writeEm, MemorySegment.NULL);
+            if (role == PbrChannelRole.AO_EDGE && mappedEmissiveConfig != null && !mappedEmissiveConfig.equals(MemorySegment.NULL)) {
+                long cfgOff = (long) slice * EMISSIVE_SLICE_CONFIG_STRIDE + 8L;
+                if (mappedEmissiveConfig.get(ValueLayout.JAVA_FLOAT, cfgOff) >= 0.0f) {
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, cfgOff, -1.0f);
+                }
             }
+            if (decoded.isBc5() && !isBc5Format(role.targetVkFormat())) {
+                LOGGER.warn("[VulkanPbrMaterialManager] Skipping BC5 asset for BC7-only block array {} ({}): target format mismatch.",
+                        faceKey, role.name());
+                return false;
+            }
+            // Adaptive mip-chain offset: if a 4K (4096x4096) KTX2 arrives while array is 1K (1024x1024),
+            // automatically start at source mip 2 -> destination mip 0 so copies never exceed VkImage extent.
+            int baseMipOffset = 0;
+            while (baseMipOffset < decoded.mipLevels() - 1
+                    && (Math.max(1, decoded.width() >> baseMipOffset) > DEFAULT_PBR_ARRAY_RES
+                    || Math.max(1, decoded.height() >> baseMipOffset) > DEFAULT_PBR_ARRAY_RES)) {
+                baseMipOffset++;
+            }
+            int levelsToUpload = Math.min(DEFAULT_PBR_MIP_LEVELS, decoded.mipLevels() - baseMipOffset);
+            MemorySegment gpuData = decoded.dataPtr();
 
-            VulkanFastCmd.updateDescriptorSets(device.address(), writeCount, writes.address(), 0, 0L);
-            LOGGER.info("[VulkanPbrMaterialManager] Descriptor Set 1 bound to 5 PBR 2D-Array Image Views + EmissiveConfigSSBO.");
+            // Pack the entire embedded mip chain into one contiguous DMA staging batch and upload atomically
+            // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel TBB UASTC->BC7 workers)
+            synchronized (transferLock) {
+                ensureStagingBuffer();
+                if (mappedStaging.equals(MemorySegment.NULL)) {
+                    return false;
+                }
+                long[] batchBufOffsets = new long[levelsToUpload];
+                int[]  batchDstMips    = new int[levelsToUpload];
+                int[]  batchWidths     = new int[levelsToUpload];
+                int[]  batchHeights    = new int[levelsToUpload];
+                int    batchCount      = 0;
+                long   stagingCursor   = 0L;
+
+                for (int dstMip = 0; dstMip < levelsToUpload; dstMip++) {
+                    int srcMip = dstMip + baseMipOffset;
+                    long byteOffset = decoded.mipOffsets()[srcMip];
+                    long byteLength = decoded.mipByteSize(srcMip);
+                    if (byteLength <= 0 || byteOffset + byteLength > decoded.totalDataSize()) {
+                        continue;
+                    }
+                    int mipW = Math.max(1, decoded.width() >> srcMip);
+                    int mipH = Math.max(1, decoded.height() >> srcMip);
+                    int dstMaxDim = Math.max(1, DEFAULT_PBR_ARRAY_RES >> dstMip);
+                    if (mipW > dstMaxDim || mipH > dstMaxDim) {
+                        continue;
+                    }
+
+                    // 16-byte align each BC7 mip offset in staging buffer (Vulkan optimalBufferCopyOffsetAlignment requirement)
+                    long alignedCursor = (stagingCursor + 15L) & ~15L;
+                    if (alignedCursor + byteLength > stagingCapacity) {
+                        break;
+                    }
+                    MemorySegment.copy(gpuData, byteOffset, mappedStaging, alignedCursor, byteLength);
+                    batchBufOffsets[batchCount] = alignedCursor;
+                    batchDstMips[batchCount]    = dstMip;
+                    batchWidths[batchCount]     = mipW;
+                    batchHeights[batchCount]    = mipH;
+                    batchCount++;
+                    stagingCursor = alignedCursor + byteLength;
+                }
+
+                if (batchCount == 0) {
+                    return false;
+                }
+
+                final int regionCount = batchCount;
+                final int firstDstMip = batchDstMips[0];
+                final int mipSpan = (batchDstMips[regionCount - 1] - firstDstMip) + 1;
+
+                executeTransfer(cmd -> {
+                    try (Arena trArena = TbbArena.ofConfined()) {
+                        transitionImageLayout(cmd, image,
+                                5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
+                                0x00000020 /* VK_ACCESS_SHADER_READ_BIT */, 0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
+                                0x00010000 /* ALL_COMMANDS_BIT */, 0x00001000 /* TRANSFER_BIT */,
+                                firstDstMip, mipSpan, slice, 1, trArena);
+
+                        MemorySegment regions = VkBufferImageCopy.allocateArray(regionCount, trArena);
+                        for (int rIdx = 0; rIdx < regionCount; rIdx++) {
+                            MemorySegment region = VkBufferImageCopy.asSlice(regions, rIdx);
+                            VkBufferImageCopy.bufferOffset(region, batchBufOffsets[rIdx]);
+                            VkBufferImageCopy.bufferRowLength(region, 0);
+                            VkBufferImageCopy.bufferImageHeight(region, 0);
+
+                            MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
+                            VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
+                            VkImageSubresourceLayers.mipLevel(subres, batchDstMips[rIdx]);
+                            VkImageSubresourceLayers.baseArrayLayer(subres, slice);
+                            VkImageSubresourceLayers.layerCount(subres, 1);
+
+                            MemorySegment offset = VkBufferImageCopy.imageOffset(region);
+                            VkOffset3D.x(offset, 0);
+                            VkOffset3D.y(offset, 0);
+                            VkOffset3D.z(offset, 0);
+
+                            MemorySegment extent = VkBufferImageCopy.imageExtent(region);
+                            VkExtent3D.width(extent, batchWidths[rIdx]);
+                            VkExtent3D.height(extent, batchHeights[rIdx]);
+                            VkExtent3D.depth(extent, 1);
+                        }
+
+                        VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), stagingBuffer.address(), image.address(),
+                                7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions.address());
+
+                        transitionImageLayout(cmd, image,
+                                7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
+                                0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */, 0x00000020 /* VK_ACCESS_SHADER_READ_BIT */,
+                                0x00001000 /* TRANSFER_BIT */, 0x00010000 /* ALL_COMMANDS_BIT */,
+                                firstDstMip, mipSpan, slice, 1, trArena);
+                    }
+                });
+                if (!keepStaging) {
+                    releaseStagingBuffer();
+                }
+                return true;
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanPbrMaterialManager] Failed uploading KTX2 slice {}: {}", faceKey, t.getMessage());
+            return false;
         }
     }
 
@@ -2225,145 +2384,6 @@ public final class VulkanPbrMaterialManager {
         return uploadKtx2SliceInternal(faceKey, role, null, ktx2Path, keepStaging);
     }
 
-    private boolean uploadKtx2SliceInternal(String faceKey, PbrChannelRole role, byte[] ktx2Bytes, Path ktx2Path, boolean keepStaging) {
-        int slice = allocateSliceForFace(faceKey);
-        if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
-        int b = role.bindingIndex();
-        MemorySegment image = pbrImages[b];
-        if (image.equals(MemorySegment.NULL)) return false;
-
-        try (Arena loadArena = TbbArena.ofConfined();
-             Ktx2TextureLoader.LoadedKtx2 decoded = (ktx2Path != null)
-                     ? Ktx2TextureLoader.loadFromPath(ktx2Path, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)
-                     : Ktx2TextureLoader.load(ktx2Bytes, Ktx2TextureLoader.TextureCategory.BLOCK, role.isSrgb(), loadArena)) {
-            if (decoded == null) {
-                return false;
-            }
-            if (decoded.isBc5() && !isBc5Format(role.targetVkFormat())) {
-                LOGGER.warn("[VulkanPbrMaterialManager] Skipping BC5 asset for BC7-only block array {} ({}): target format mismatch.",
-                        faceKey, role.name());
-                return false;
-            }
-            // Adaptive mip-chain offset: if a 4K (4096x4096) KTX2 arrives while array is 1K (1024x1024),
-            // automatically start at source mip 2 -> destination mip 0 so copies never exceed VkImage extent.
-            int baseMipOffset = 0;
-            while (baseMipOffset < decoded.mipLevels() - 1
-                    && (Math.max(1, decoded.width() >> baseMipOffset) > DEFAULT_PBR_ARRAY_RES
-                    || Math.max(1, decoded.height() >> baseMipOffset) > DEFAULT_PBR_ARRAY_RES)) {
-                baseMipOffset++;
-            }
-            int levelsToUpload = Math.min(DEFAULT_PBR_MIP_LEVELS, decoded.mipLevels() - baseMipOffset);
-            MemorySegment gpuData = decoded.dataPtr();
-
-            // Pack the entire embedded mip chain into one contiguous DMA staging batch and upload atomically
-            // with ONE single vkCmdCopyBufferToImage call (thread-safe across parallel TBB UASTC->BC7 workers)
-            synchronized (transferLock) {
-                ensureStagingBuffer();
-                if (mappedStaging.equals(MemorySegment.NULL)) {
-                    return false;
-                }
-                long[] batchBufOffsets = new long[levelsToUpload];
-                int[]  batchDstMips    = new int[levelsToUpload];
-                int[]  batchWidths     = new int[levelsToUpload];
-                int[]  batchHeights    = new int[levelsToUpload];
-                int    batchCount      = 0;
-                long   stagingCursor   = 0L;
-
-                for (int dstMip = 0; dstMip < levelsToUpload; dstMip++) {
-                    int srcMip = dstMip + baseMipOffset;
-                    long byteOffset = decoded.mipOffsets()[srcMip];
-                    long byteLength = decoded.mipByteSize(srcMip);
-                    if (byteLength <= 0 || byteOffset + byteLength > decoded.totalDataSize()) {
-                        continue;
-                    }
-                    int mipW = Math.max(1, decoded.width() >> srcMip);
-                    int mipH = Math.max(1, decoded.height() >> srcMip);
-                    int dstMaxDim = Math.max(1, DEFAULT_PBR_ARRAY_RES >> dstMip);
-                    if (mipW > dstMaxDim || mipH > dstMaxDim) {
-                        continue;
-                    }
-
-                    // 16-byte align each BC7 mip offset in staging buffer (Vulkan optimalBufferCopyOffsetAlignment requirement)
-                    long alignedCursor = (stagingCursor + 15L) & ~15L;
-                    if (alignedCursor + byteLength > stagingCapacity) {
-                        break;
-                    }
-                    MemorySegment.copy(gpuData, byteOffset, mappedStaging, alignedCursor, byteLength);
-                    batchBufOffsets[batchCount] = alignedCursor;
-                    batchDstMips[batchCount]    = dstMip;
-                    batchWidths[batchCount]     = mipW;
-                    batchHeights[batchCount]    = mipH;
-                    batchCount++;
-                    stagingCursor = alignedCursor + byteLength;
-                }
-
-                if (batchCount == 0) {
-                    return false;
-                }
-
-                final int regionCount = batchCount;
-                final int firstDstMip = batchDstMips[0];
-                final int mipSpan = (batchDstMips[regionCount - 1] - firstDstMip) + 1;
-
-                executeTransfer(cmd -> {
-                    try (Arena trArena = TbbArena.ofConfined()) {
-                        transitionImageLayout(cmd, image,
-                                5 /* SHADER_READ_ONLY_OPTIMAL */, 7 /* TRANSFER_DST_OPTIMAL */,
-                                0x00000020 /* VK_ACCESS_SHADER_READ_BIT */, 0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */,
-                                0x00010000 /* ALL_COMMANDS_BIT */, 0x00001000 /* TRANSFER_BIT */,
-                                firstDstMip, mipSpan, slice, 1, trArena);
-
-                        MemorySegment regions = VkBufferImageCopy.allocateArray(regionCount, trArena);
-                        for (int rIdx = 0; rIdx < regionCount; rIdx++) {
-                            MemorySegment region = VkBufferImageCopy.asSlice(regions, rIdx);
-                            VkBufferImageCopy.bufferOffset(region, batchBufOffsets[rIdx]);
-                            VkBufferImageCopy.bufferRowLength(region, 0);
-                            VkBufferImageCopy.bufferImageHeight(region, 0);
-
-                            MemorySegment subres = VkBufferImageCopy.imageSubresource(region);
-                            VkImageSubresourceLayers.aspectMask(subres, 1 /* COLOR */);
-                            VkImageSubresourceLayers.mipLevel(subres, batchDstMips[rIdx]);
-                            VkImageSubresourceLayers.baseArrayLayer(subres, slice);
-                            VkImageSubresourceLayers.layerCount(subres, 1);
-
-                            MemorySegment offset = VkBufferImageCopy.imageOffset(region);
-                            VkOffset3D.x(offset, 0);
-                            VkOffset3D.y(offset, 0);
-                            VkOffset3D.z(offset, 0);
-
-                            MemorySegment extent = VkBufferImageCopy.imageExtent(region);
-                            VkExtent3D.width(extent, batchWidths[rIdx]);
-                            VkExtent3D.height(extent, batchHeights[rIdx]);
-                            VkExtent3D.depth(extent, 1);
-                        }
-
-                        VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), stagingBuffer.address(), image.address(),
-                                7 /* TRANSFER_DST_OPTIMAL */, regionCount, regions.address());
-
-                        transitionImageLayout(cmd, image,
-                                7 /* TRANSFER_DST_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
-                                0x00001000 /* VK_ACCESS_TRANSFER_WRITE_BIT */, 0x00000020 /* VK_ACCESS_SHADER_READ_BIT */,
-                                0x00001000 /* TRANSFER_BIT */, 0x00010000 /* ALL_COMMANDS_BIT */,
-                                firstDstMip, mipSpan, slice, 1, trArena);
-                    }
-                });
-                if (!keepStaging) {
-                    releaseStagingBuffer();
-                }
-                return true;
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[VulkanPbrMaterialManager] Failed uploading KTX2 slice {}: {}", faceKey, t.getMessage());
-            return false;
-        }
-    }
-
-    private record Ktx2UploadItem(String faceKey, PbrChannelRole role, Path file) {}
-
-    public int uploadScannedTextures(Path pbrDir) {
-        return uploadScannedTextures(pbrDir, "");
-    }
-
     public int uploadScannedTextures(Path pbrDir, String keyPrefix) {
         if (pbrDir == null || !Files.isDirectory(pbrDir) || device.equals(MemorySegment.NULL)) {
             return 0;
@@ -2385,6 +2405,7 @@ public final class VulkanPbrMaterialManager {
                         PbrChannelRole role = null;
                         if (baseName.endsWith("_diffuseOriginal") || baseName.endsWith("_diffuse")) role = PbrChannelRole.DIFFUSE;
                         else if (baseName.endsWith("_normal")) role = PbrChannelRole.NORMAL;
+                        else if (baseName.endsWith("_ao_edge")) role = PbrChannelRole.AO_EDGE;
                         else if (baseName.endsWith("_ao")) role = PbrChannelRole.AO;
                         else if (baseName.endsWith("_edge")) role = PbrChannelRole.EDGE;
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) role = PbrChannelRole.RHGSBM;
@@ -2439,36 +2460,10 @@ public final class VulkanPbrMaterialManager {
         return uploadedCount;
     }
 
-    public MemorySegment getSet1DescriptorSet() {
-        return set1DescriptorSet;
-    }
+    private record Ktx2UploadItem(String faceKey, PbrChannelRole role, Path file) {}
 
-    public MemorySegment getPbrSampler() {
-        return pbrSampler;
-    }
-
-    public MemorySegment getImageView(PbrChannelRole role) {
-        return (role != null) ? pbrImageViews[role.bindingIndex()] : MemorySegment.NULL;
-    }
-
-    public MemorySegment getImage(PbrChannelRole role) {
-        return (role != null) ? pbrImages[role.bindingIndex()] : MemorySegment.NULL;
-    }
-
-    public MemorySegment getNeutralFallbackSliceData() {
-        return neutralFallbackSliceData;
-    }
-
-    public MemorySegment getSet1DescriptorSetLayout() {
-        return set1DescriptorSetLayout;
-    }
-
-    public int getAllocatedSliceCount() {
-        return nextSliceAllocator.get();
-    }
-
-    public boolean isInitialized() {
-        return initialized;
+    public int uploadScannedTextures(Path pbrDir) {
+        return uploadScannedTextures(pbrDir, "");
     }
 
     public synchronized void destroy() {
@@ -2520,7 +2515,7 @@ public final class VulkanPbrMaterialManager {
                 }
                 slice2dDiffuseTexIds[s] = 0;
             }
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 6; i++) {
                 if (!pbrImageViews[i].equals(MemorySegment.NULL)) {
                     Vulkan.vkDestroyImageView(device, pbrImageViews[i], vkAlloc);
                     pbrImageViews[i] = MemorySegment.NULL;
@@ -2538,6 +2533,73 @@ public final class VulkanPbrMaterialManager {
             }
         }
         initialized = false;
+    }
+
+    public MemorySegment getSet1DescriptorSet() {
+        return set1DescriptorSet;
+    }
+
+    public MemorySegment getPbrSampler() {
+        return pbrSampler;
+    }
+
+    public MemorySegment getImageView(PbrChannelRole role) {
+        return (role != null) ? pbrImageViews[role.bindingIndex()] : MemorySegment.NULL;
+    }
+
+    public MemorySegment getImage(PbrChannelRole role) {
+        return (role != null) ? pbrImages[role.bindingIndex()] : MemorySegment.NULL;
+    }
+
+    public MemorySegment getNeutralFallbackSliceData() {
+        return neutralFallbackSliceData;
+    }
+
+    public MemorySegment getSet1DescriptorSetLayout() {
+        return set1DescriptorSetLayout;
+    }
+
+    public int getAllocatedSliceCount() {
+        return nextSliceAllocator.get();
+    }
+
+    public boolean isInitialized() {
+        return initialized;
+    }
+
+    /**
+     * Enumeration of the 5 aligned PBR texture channels per block material.
+     */
+    public enum PbrChannelRole {
+        DIFFUSE(0, "DIFFUSE", "_diffuseOriginal", true,  VK_FORMAT_BC7_SRGB_BLOCK,  new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
+        NORMAL (1, "NORMAL",  "_normal",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 255, (byte) 255}),
+        AO     (2, "AO",      "_ao",              false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
+        EDGE   (3, "EDGE",    "_edge",            false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 128, (byte) 255}),
+        RHGSBM(4, "RHGSBM", "_rhgsbm", false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 77, (byte) 0, (byte) 255}),
+        AO_EDGE(5, "AO_EDGE", "_ao_edge", false, VK_FORMAT_BC5_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 128, (byte) 0, (byte) 255});
+
+        private final int bindingIndex;
+        private final String roleTag;
+        private final String fileSuffix;
+        private final boolean srgb;
+        private final int targetVkFormat;
+        private final byte[] neutralPixelRGBA;
+
+        PbrChannelRole(int bindingIndex, String roleTag, String fileSuffix, boolean srgb, int targetVkFormat, byte[] neutralPixelRGBA) {
+            this.bindingIndex = bindingIndex;
+            this.roleTag = roleTag;
+            this.fileSuffix = fileSuffix;
+            this.srgb = srgb;
+            this.targetVkFormat = targetVkFormat;
+            this.neutralPixelRGBA = neutralPixelRGBA;
+        }
+
+        public int bindingIndex() { return bindingIndex; }
+        public String roleTag() { return roleTag; }
+        public String fileSuffix() { return fileSuffix; }
+        public boolean isSrgb() { return srgb; }
+        public int targetVkFormat() { return targetVkFormat; }
+        public byte[] neutralPixelRGBA() { return neutralPixelRGBA; }
     }
 
     /**

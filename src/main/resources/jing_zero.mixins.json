@@ -115,6 +115,7 @@
       "ItemInHandRendererMixin",
       "ItemRendererGpuMixin",
       "BufferSourceMixin",
+      "ScreenshotMixin",
       "LibraryMixin",
       "ChannelMixin",
       "ListenerMixin",

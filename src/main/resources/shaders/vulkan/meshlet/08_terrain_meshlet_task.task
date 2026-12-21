@@ -12,6 +12,7 @@ struct MeshletDesc {
     uint vertexCount;
     uint primitiveOffset;
     uint primitiveCount;
+    vec4 chunkOffset;    // xyz = camera-relative chunk offset
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {

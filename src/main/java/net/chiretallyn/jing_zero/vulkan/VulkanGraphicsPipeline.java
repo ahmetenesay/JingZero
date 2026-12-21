@@ -59,7 +59,7 @@ public final class VulkanGraphicsPipeline {
     private static final int MESHLET_MAX_MESHLETS = 16384;
     private static final int MESHLET_MAX_VERTICES = 524288;
     private static final int MESHLET_MAX_PRIMITIVES = 1048576;
-    private static final long MESHLET_DESC_STRIDE = 48L;
+    private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
     private final float[] queuedMeshletViewProj16 = new float[16];
@@ -1471,6 +1471,8 @@ public final class VulkanGraphicsPipeline {
         int estMaxVerts = Math.min(MESHLET_MAX_VERTICES, triCount * 3);
         int estMaxPrims = Math.min(MESHLET_MAX_PRIMITIVES, triCount);
 
+        long _jzProfMeshStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_MESHLET_BUILD);
         Arena scratchArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined();
         try {
             MemorySegment tmpDesc = scratchArena.allocate((long) estMaxMeshlets * MESHLET_DESC_STRIDE, 16L);
@@ -1483,6 +1485,8 @@ public final class VulkanGraphicsPipeline {
             int triCursor = 0;
             int[] localVertRemap = new int[64];
             int[] localVertSlice = new int[64];
+            int[] globalPair = new int[3];
+            int[] localOut = new int[3];
             float[] triNormalsX = new float[124];
             float[] triNormalsY = new float[124];
             float[] triNormalsZ = new float[124];
@@ -1560,8 +1564,9 @@ public final class VulkanGraphicsPipeline {
                         break;
                     }
 
-                    int[] globalPair = {i0, i1, i2};
-                    int[] localOut = new int[3];
+                    globalPair[0] = i0;
+                    globalPair[1] = i1;
+                    globalPair[2] = i2;
                     for (int t = 0; t < 3; t++) {
                         int gIdx = globalPair[t];
                         int found = -1;
@@ -1669,6 +1674,10 @@ public final class VulkanGraphicsPipeline {
                 tmpDesc.set(ValueLayout.JAVA_INT, descOff + 36L, mVertCount);
                 tmpDesc.set(ValueLayout.JAVA_INT, descOff + 40L, pStart);
                 tmpDesc.set(ValueLayout.JAVA_INT, descOff + 44L, mPrimCount);
+                tmpDesc.set(ValueLayout.JAVA_FLOAT, descOff + 48L, 0.0f);
+                tmpDesc.set(ValueLayout.JAVA_FLOAT, descOff + 52L, 0.0f);
+                tmpDesc.set(ValueLayout.JAVA_FLOAT, descOff + 56L, 0.0f);
+                tmpDesc.set(ValueLayout.JAVA_FLOAT, descOff + 60L, 0.0f);
 
                 vTotal += mVertCount;
                 pTotal += mPrimCount;
@@ -1691,6 +1700,8 @@ public final class VulkanGraphicsPipeline {
                 scratchArena.close();
             } catch (Throwable ignored) {
             }
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                    .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_MESHLET_BUILD, _jzProfMeshStart);
         }
     }
 
@@ -1720,17 +1731,11 @@ public final class VulkanGraphicsPipeline {
         int vStart = queuedMeshletVertCount;
         int pStart = queuedMeshletPrimCount;
 
+        long _jzProfQueueStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_MESHLET_QUEUE);
+        try {
         MemorySegment.copy(cached.primSeg, 0L, meshletPrimMapped, (long) pStart * 4L, (long) cached.primCount * 4L);
         MemorySegment.copy(cached.vertSeg, 0L, meshletVertMapped, (long) vStart * 64L, (long) cached.vertCount * 64L);
-        if (relOffX != 0f || relOffY != 0f || relOffZ != 0f) {
-            long baseV = (long) vStart * 64L;
-            for (int v = 0; v < cached.vertCount; v++) {
-                long off = baseV + (long) v * 64L;
-                meshletVertMapped.set(ValueLayout.JAVA_FLOAT, off, cached.vertSeg.get(ValueLayout.JAVA_FLOAT, (long) v * 64L) + relOffX);
-                meshletVertMapped.set(ValueLayout.JAVA_FLOAT, off + 4L, cached.vertSeg.get(ValueLayout.JAVA_FLOAT, (long) v * 64L + 4L) + relOffY);
-                meshletVertMapped.set(ValueLayout.JAVA_FLOAT, off + 8L, cached.vertSeg.get(ValueLayout.JAVA_FLOAT, (long) v * 64L + 8L) + relOffZ);
-            }
-        }
 
         long baseD = (long) mStart * MESHLET_DESC_STRIDE;
         MemorySegment.copy(cached.descSeg, 0L, meshletDescMapped, baseD, (long) cached.meshletCount * MESHLET_DESC_STRIDE);
@@ -1742,12 +1747,20 @@ public final class VulkanGraphicsPipeline {
             meshletDescMapped.set(ValueLayout.JAVA_FLOAT, dstD + 8L, cached.descSeg.get(ValueLayout.JAVA_FLOAT, srcD + 8L) + relOffZ);
             meshletDescMapped.set(ValueLayout.JAVA_INT, dstD + 32L, cached.descSeg.get(ValueLayout.JAVA_INT, srcD + 32L) + vStart);
             meshletDescMapped.set(ValueLayout.JAVA_INT, dstD + 40L, cached.descSeg.get(ValueLayout.JAVA_INT, srcD + 40L) + pStart);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, dstD + 48L, relOffX);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, dstD + 52L, relOffY);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, dstD + 56L, relOffZ);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, dstD + 60L, 0.0f);
         }
 
         queuedMeshletCount += cached.meshletCount;
         queuedMeshletVertCount += cached.vertCount;
         queuedMeshletPrimCount += cached.primCount;
         return cached.meshletCount;
+        } finally {
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                    .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_MESHLET_QUEUE, _jzProfQueueStart);
+        }
     }
 
     /**
@@ -2166,6 +2179,10 @@ public final class VulkanGraphicsPipeline {
             meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 36L, mVertCount);
             meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 40L, pStart);
             meshletDescMapped.set(ValueLayout.JAVA_INT, descOff + 44L, mPrimCount);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 48L, 0.0f);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 52L, 0.0f);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 56L, 0.0f);
+            meshletDescMapped.set(ValueLayout.JAVA_FLOAT, descOff + 60L, 0.0f);
 
             queuedMeshletVertCount += mVertCount;
             queuedMeshletPrimCount += mPrimCount;

@@ -123,6 +123,8 @@ public final class VulkanContext {
     private boolean invocationReorderEnabled = false;
     private boolean opacityMicromapEnabled = false;
     private boolean meshShaderEnabled = false;
+    private boolean cooperativeMatrixEnabled = false;
+    private volatile int lastPresentedImageIndex = -1;
     private int subgroupSize = 32;
     private int subgroupSupportedOperations = 0;
     private MemorySegment pfnVkCmdTraceRaysKHR = null;
@@ -528,6 +530,11 @@ public final class VulkanContext {
                 if (supportedExts.contains("VK_KHR_shader_float_controls")) {
                     extNames.add(arena.allocateFrom("VK_KHR_shader_float_controls"));
                 }
+            }
+            if (supportedExts.contains("VK_KHR_cooperative_matrix")) {
+                extNames.add(arena.allocateFrom("VK_KHR_cooperative_matrix"));
+                this.cooperativeMatrixEnabled = true;
+                LOGGER.info("[VulkanContext] Hardware VK_KHR_cooperative_matrix enabled (Tensor Core / WMMA / XMX ready for NRC & SH).");
             }
 
             MemorySegment pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
@@ -1588,6 +1595,9 @@ public final class VulkanContext {
             try {
                 synchronized (QUEUE_LOCK) {
                     res = swapchain.present(presentQueue, presentSem, imageIndex);
+                    if (res == Vulkan.VK_SUCCESS() || res == 1000001003 /* VK_SUBOPTIMAL_KHR */) {
+                        this.lastPresentedImageIndex = imageIndex;
+                    }
                 }
             } finally {
                 popNvtxPhase(nvtxPres);
@@ -1625,6 +1635,7 @@ public final class VulkanContext {
             }
 
             long totalFrames = currentFrameIndex.getAndIncrement();
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().markFramePresent();
             slotSubmittedFrame[currentFrame] = totalFrames;
             if (totalFrames > 0 && totalFrames % 300 == 0) {
                 LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%) | {}.",
@@ -2386,6 +2397,128 @@ public final class VulkanContext {
     }
     public MemorySegment getCommandPool() { return commandPool; }
     public VulkanSwapchain getSwapchain() { return swapchain; }
+
+    public boolean isCooperativeMatrixEnabled() {
+        return cooperativeMatrixEnabled;
+    }
+
+    /**
+     * Captures the last presented Vulkan swapchain frame (already GPU-denoised + composited with HUD/Skia UI)
+     * as packed top-down {@code 0xAABBGGRR} pixels suitable for {@code NativeImage.setPixelRGBA}.
+     */
+    public synchronized int[] captureLastPresentedFrameAbgr(int[] outSize2) {
+        if (!initialized || swapchain == null || deviceLost) {
+            return null;
+        }
+        int imgIdx = this.lastPresentedImageIndex;
+        if (imgIdx < 0 || imgIdx >= swapchain.getImages().size()) {
+            return null;
+        }
+        int w = swapchain.getWidth();
+        int h = swapchain.getHeight();
+        if (w <= 0 || h <= 0) {
+            return null;
+        }
+        MemorySegment srcImg = swapchain.getImage(imgIdx);
+        if (srcImg == null || srcImg.equals(MemorySegment.NULL)) {
+            return null;
+        }
+        long byteSize = (long) w * (long) h * 4L;
+        int imgFmt = swapchain.getImageFormat();
+        boolean isBgra = (imgFmt == 44 /* B8G8R8A8_UNORM */ || imgFmt == 50 /* B8G8R8A8_SRGB */);
+
+        try (var staging = createBufferCarrier(
+                byteSize,
+                2 /* VK_BUFFER_USAGE_TRANSFER_DST_BIT */,
+                2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */);
+             Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+
+            submitOneShotCommand((cmd, cmdArena) -> {
+                MemorySegment bar = VkImageMemoryBarrier.allocate(cmdArena);
+                VkImageMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER());
+                VkImageMemoryBarrier.pNext(bar, MemorySegment.NULL);
+                VkImageMemoryBarrier.srcQueueFamilyIndex(bar, -1);
+                VkImageMemoryBarrier.dstQueueFamilyIndex(bar, -1);
+                VkImageMemoryBarrier.image(bar, srcImg);
+                MemorySegment sub = VkImageMemoryBarrier.subresourceRange(bar);
+                VkImageSubresourceRange.aspectMask(sub, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+                VkImageSubresourceRange.baseMipLevel(sub, 0);
+                VkImageSubresourceRange.levelCount(sub, 1);
+                VkImageSubresourceRange.baseArrayLayer(sub, 0);
+                VkImageSubresourceRange.layerCount(sub, 1);
+
+                // PRESENT_SRC_KHR -> TRANSFER_SRC_OPTIMAL
+                VkImageMemoryBarrier.oldLayout(bar, 1000001002);
+                VkImageMemoryBarrier.newLayout(bar, 6);
+                VkImageMemoryBarrier.srcAccessMask(bar, 0);
+                VkImageMemoryBarrier.dstAccessMask(bar, 0x00000800 /* TRANSFER_READ */);
+                VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
+                        Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                        0x00001000 /* TRANSFER */,
+                        0, 0, 0L, 0, 0L, 1, bar.address());
+
+                MemorySegment region = VkBufferImageCopy.allocate(cmdArena);
+                VkBufferImageCopy.bufferOffset(region, 0L);
+                VkBufferImageCopy.bufferRowLength(region, 0);
+                VkBufferImageCopy.bufferImageHeight(region, 0);
+                MemorySegment imgSub = VkBufferImageCopy.imageSubresource(region);
+                VkImageSubresourceLayers.aspectMask(imgSub, Vulkan.VK_IMAGE_ASPECT_COLOR_BIT());
+                VkImageSubresourceLayers.mipLevel(imgSub, 0);
+                VkImageSubresourceLayers.baseArrayLayer(imgSub, 0);
+                VkImageSubresourceLayers.layerCount(imgSub, 1);
+                MemorySegment imgOff = VkBufferImageCopy.imageOffset(region);
+                VkOffset3D.x(imgOff, 0);
+                VkOffset3D.y(imgOff, 0);
+                VkOffset3D.z(imgOff, 0);
+                MemorySegment imgExt = VkBufferImageCopy.imageExtent(region);
+                VkExtent3D.width(imgExt, w);
+                VkExtent3D.height(imgExt, h);
+                VkExtent3D.depth(imgExt, 1);
+
+                Vulkan.vkCmdCopyImageToBuffer(cmd, srcImg, 6 /* TRANSFER_SRC_OPTIMAL */, staging.buffer(), 1, region);
+
+                // TRANSFER_SRC_OPTIMAL -> PRESENT_SRC_KHR
+                VkImageMemoryBarrier.oldLayout(bar, 6);
+                VkImageMemoryBarrier.newLayout(bar, 1000001002);
+                VkImageMemoryBarrier.srcAccessMask(bar, 0x00000800 /* TRANSFER_READ */);
+                VkImageMemoryBarrier.dstAccessMask(bar, 0);
+                VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
+                        0x00001000 /* TRANSFER */,
+                        Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(),
+                        0, 0, 0L, 0, 0L, 1, bar.address());
+            });
+
+            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
+            if (Vulkan.vkMapMemory(device, staging.memory(), 0L, byteSize, 0, pMap) != Vulkan.VK_SUCCESS()) {
+                return null;
+            }
+            try {
+                MemorySegment mapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(byteSize);
+                int pixelCount = w * h;
+                int[] abgr = new int[pixelCount];
+                for (int i = 0; i < pixelCount; i++) {
+                    long off = (long) i * 4L;
+                    int c0 = mapped.get(ValueLayout.JAVA_BYTE, off) & 0xFF;
+                    int c1 = mapped.get(ValueLayout.JAVA_BYTE, off + 1L) & 0xFF;
+                    int c2 = mapped.get(ValueLayout.JAVA_BYTE, off + 2L) & 0xFF;
+                    int r = isBgra ? c2 : c0;
+                    int g = c1;
+                    int b = isBgra ? c0 : c2;
+                    abgr[i] = (0xFF << 24) | (b << 16) | (g << 8) | r;
+                }
+                if (outSize2 != null && outSize2.length >= 2) {
+                    outSize2[0] = w;
+                    outSize2[1] = h;
+                }
+                return abgr;
+            } finally {
+                Vulkan.vkUnmapMemory(device, staging.memory());
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanContext] Screenshot capture failed: {}", t.getMessage());
+            return null;
+        }
+    }
 
     public int getSwapchainFormat() {
         return swapchain != null ? swapchain.getImageFormat() : 44 /* VK_FORMAT_B8G8R8A8_UNORM */;

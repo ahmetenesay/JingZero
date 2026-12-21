@@ -11,6 +11,7 @@ struct MeshletDesc {
     uint vertexCount;
     uint primitiveOffset;
     uint primitiveCount;
+    vec4 chunkOffset;
 };
 
 struct MeshletVertex {
@@ -105,9 +106,10 @@ void main() {
 
     for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
         MeshletVertex v = vertices[desc.vertexOffset + i];
-        vec3 baseWorldPos = v.posAndUvU.xyz + scene.camPosTime.xyz;
+        vec3 shiftedPos = v.posAndUvU.xyz + desc.chunkOffset.xyz;
+        vec3 baseWorldPos = shiftedPos + scene.camPosTime.xyz;
         vec3 windOff = jzComputeFoliageWindOffset(baseWorldPos, v.meta.y);
-        vec3 localPos = v.posAndUvU.xyz + windOff;
+        vec3 localPos = shiftedPos + windOff;
         vec4 currClip = push.viewProj * vec4(localPos, 1.0);
         vec4 prevClip = scene.prevViewProj * vec4(localPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;

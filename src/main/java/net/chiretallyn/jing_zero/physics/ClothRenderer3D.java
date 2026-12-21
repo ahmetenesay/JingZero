@@ -19,8 +19,19 @@ import org.joml.Matrix4f;
  */
 public final class ClothRenderer3D {
 
+    private static final int MAX_RENDER_GRID = 33 * 17; // >= (32+1)*(16+1)
     private static final ThreadLocal<double[]> SIM_NODE_SCRATCH =
             ThreadLocal.withInitial(() -> new double[BepuClothGrid.TOTAL_SIM_NODES * 3]);
+    private static final ThreadLocal<float[]> PX_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<float[]> PY_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<float[]> PZ_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<float[]> NX_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<float[]> NY_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<float[]> NZ_SCRATCH = ThreadLocal.withInitial(() -> new float[MAX_RENDER_GRID]);
+    private static final ThreadLocal<double[]> TMP3_SCRATCH = ThreadLocal.withInitial(() -> new double[3]);
+    private static final ThreadLocal<double[]> COLX_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
+    private static final ThreadLocal<double[]> COLY_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
+    private static final ThreadLocal<double[]> COLZ_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
 
     private ClothRenderer3D() {
     }
@@ -44,7 +55,9 @@ public final class ClothRenderer3D {
             float uMin, float uMax, float vMin, float vMax,
             float tintR, float tintG, float tintB) {
         if (simNodes == null || poseStack == null || bufferSource == null || texture == null) return;
-
+        long _jzProfClothStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_CLOTH);
+        try {
         Minecraft mc = Minecraft.getInstance();
         Vec3 cam = (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null)
                 ? mc.gameRenderer.getMainCamera().getPosition()
@@ -53,25 +66,29 @@ public final class ClothRenderer3D {
         double dy = originWorldY - cam.y;
         double dz = originWorldZ - cam.z;
         int[] lod = BepuClothGrid.computeLodResolution(dx * dx + dy * dy + dz * dz);
-        int segL = lod[0]; // up to 256
-        int segW = lod[1]; // up to 128
-        int segT = lod[2]; // up to 16
+            int segL = lod[0];
+            int segW = lod[1];
+            int segT = lod[2];
 
         int rows = segL + 1;
         int cols = segW + 1;
-        float[] px = new float[rows * cols];
-        float[] py = new float[rows * cols];
-        float[] pz = new float[rows * cols];
-        float[] nx = new float[rows * cols];
-        float[] ny = new float[rows * cols];
-        float[] nz = new float[rows * cols];
+            int totalPts = rows * cols;
+            float[] px = (totalPts <= MAX_RENDER_GRID) ? PX_SCRATCH.get() : new float[totalPts];
+            float[] py = (totalPts <= MAX_RENDER_GRID) ? PY_SCRATCH.get() : new float[totalPts];
+            float[] pz = (totalPts <= MAX_RENDER_GRID) ? PZ_SCRATCH.get() : new float[totalPts];
+            float[] nx = (totalPts <= MAX_RENDER_GRID) ? NX_SCRATCH.get() : new float[totalPts];
+            float[] ny = (totalPts <= MAX_RENDER_GRID) ? NY_SCRATCH.get() : new float[totalPts];
+            float[] nz = (totalPts <= MAX_RENDER_GRID) ? NZ_SCRATCH.get() : new float[totalPts];
 
-        double[] tmp = new double[3];
+            double[] tmp = TMP3_SCRATCH.get();
+            double[] colX = COLX_SCRATCH.get();
+            double[] colY = COLY_SCRATCH.get();
+            double[] colZ = COLZ_SCRATCH.get();
         for (int r = 0; r < rows; r++) {
             float v = (float) r / (float) segL;
             for (int c = 0; c < cols; c++) {
                 float u = (float) c / (float) segW;
-                BepuClothGrid.sampleBicubicSurface(simNodes, u, v, tmp);
+                BepuClothGrid.sampleBicubicSurface(simNodes, u, v, tmp, colX, colY, colZ);
                 int i = r * cols + c;
                 px[i] = (float) (tmp[0] - originWorldX);
                 py[i] = (float) (tmp[1] - originWorldY);
@@ -162,13 +179,20 @@ public final class ClothRenderer3D {
                 emitThicknessQuad(vc, poseMat, normMat, px, py, pz, nx, ny, nz, r1, r0, s0, s1,
                         tintR, tintG, tintB, uMax, v1, v0, packedLight, 1f, 0f, 0f);
             }
-            // Bottom hem
+            // Top & Bottom hems
             for (int c = 0; c < segW; c++) {
                 float u0 = uMin + (uMax - uMin) * ((float) c / segW);
+                int t0 = c, t1 = c + 1;
+                emitThicknessQuad(vc, poseMat, normMat, px, py, pz, nx, ny, nz, t1, t0, s0, s1,
+                        tintR, tintG, tintB, u0, vMin, vMin, packedLight, 0f, 1f, 0f);
                 int b0 = segL * cols + c, b1 = b0 + 1;
                 emitThicknessQuad(vc, poseMat, normMat, px, py, pz, nx, ny, nz, b0, b1, s0, s1,
                         tintR, tintG, tintB, u0, vMax, vMax, packedLight, 0f, -1f, 0f);
             }
+        }
+        } finally {
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
+                    .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_CLOTH, _jzProfClothStart);
         }
     }
 
