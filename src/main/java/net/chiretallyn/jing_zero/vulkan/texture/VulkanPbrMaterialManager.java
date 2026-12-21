@@ -332,6 +332,7 @@ public final class VulkanPbrMaterialManager {
     private volatile boolean emissiveConfigInVram = false;
     private long emissiveConfigRebarBytes = 0L;
     private final java.util.Set<String> mcmetaEmissiveBlocks = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final java.util.Set<String> mcmetaOpticalMaterials = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private volatile boolean initialized = false;
 
@@ -339,27 +340,13 @@ public final class VulkanPbrMaterialManager {
      * Links a stitched vanilla {@code TextureAtlas} block sprite UV region to its corresponding
      * Minesharp per-block KTX2 directory &amp; 6-face suffix entry.
      */
-    private static boolean hasOpticalDiamondMcmeta(String name) {
-        if (name == null || name.isEmpty()) return false;
-        String clean = name.toLowerCase(Locale.ROOT);
-        if (clean.startsWith("minecraft:")) clean = clean.substring("minecraft:".length());
-        String[] roots = {
-                "/assets/minecraft/textures/block/" + clean + ".png.mcmeta",
-                "/assets/minecraft/textures/item/" + clean + ".png.mcmeta",
-                "/assets/minecraft/textures/" + clean + ".png.mcmeta"
-        };
-        for (String res : roots) {
-            try (var in = VulkanPbrMaterialManager.class.getResourceAsStream(res)) {
-                if (in != null) {
-                    String txt = new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
-                    if (txt.contains("\"ior\"") || txt.contains("\"dispersion\"") || txt.contains("\"diamond\"")) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {
-            }
+    private static boolean isOpticalMcmeta(Path mcmetaPath) {
+        try {
+            String txt = Files.readString(mcmetaPath, java.nio.charset.StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
+            return txt.contains("\"jing_zero_optics\"") || (txt.contains("\"ior\"") && txt.contains("\"dispersion\""));
+        } catch (Throwable ignored) {
+            return false;
         }
-        return false;
     }
 
     /**
@@ -1147,8 +1134,8 @@ public final class VulkanPbrMaterialManager {
         if (canonicalKey.contains("lava")) {
             flags |= PBR_FLAG_EMISSIVE | PBR_FLAG_LAVA;
         }
-        if ((canonicalKey.contains("diamond") && !canonicalKey.contains("ore"))
-                || hasOpticalDiamondMcmeta(baseCatalogName)) {
+        if (mcmetaOpticalMaterials.contains(canonicalKey)
+                || mcmetaOpticalMaterials.contains(baseCatalogName.toLowerCase(Locale.ROOT))) {
             flags |= PBR_FLAG_CLEARCOAT;
         }
 
@@ -1312,6 +1299,12 @@ public final class VulkanPbrMaterialManager {
                                     mcmetaEmissiveBlocks.add(prefix.toLowerCase(Locale.ROOT));
                                     ParsedFacePrefix parsedPfx = FaceOrientationSuffix.parse(prefix);
                                     mcmetaEmissiveBlocks.add(parsedPfx.baseBlockName().toLowerCase(Locale.ROOT));
+                                }
+                                if (isOpticalMcmeta(mcmetaPath)) {
+                                    String lowPrefix = prefix.toLowerCase(Locale.ROOT);
+                                    mcmetaOpticalMaterials.add(lowPrefix);
+                                    mcmetaOpticalMaterials.add(folderName.toLowerCase(Locale.ROOT));
+                                    mcmetaOpticalMaterials.add(FaceOrientationSuffix.parse(prefix).baseBlockName().toLowerCase(Locale.ROOT));
                                 }
                             }
                         }

@@ -1,0 +1,7 @@
+{
+  "jing_zero_optics": {
+    "ior": 2.417,
+    "transmission": 0.90,
+    "dispersion": 0.044
+  }
+}
