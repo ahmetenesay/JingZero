@@ -1,4 +1,4 @@
-package net.chiretallyn.jing_zero.physics.fracture;
+package net.chiretallyn.jing_zero.internal.physics.fracture;
 
 import net.chiretallyn.bepu.physics.collidables.ConvexHull;
 import net.chiretallyn.bepu.utilities.Vector3;

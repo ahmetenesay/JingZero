@@ -1,4 +1,4 @@
-package net.chiretallyn.jing_zero.terrain;
+package net.chiretallyn.jing_zero.internal.terrain;
 
 import net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig;
 import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;

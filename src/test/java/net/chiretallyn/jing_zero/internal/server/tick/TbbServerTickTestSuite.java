@@ -1,4 +1,4 @@
-package net.chiretallyn.jing_zero.server.tick;
+package net.chiretallyn.jing_zero.internal.server.tick;
 
 import java.util.ArrayList;
 import java.util.List;

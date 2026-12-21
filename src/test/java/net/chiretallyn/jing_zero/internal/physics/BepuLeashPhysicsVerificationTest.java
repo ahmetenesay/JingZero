@@ -1,4 +1,4 @@
-package net.chiretallyn.jing_zero.physics;
+package net.chiretallyn.jing_zero.internal.physics;
 
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader;
