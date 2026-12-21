@@ -337,7 +337,7 @@ public class JZPhysicsSettingsScreen extends Screen {
 
     private WidgetAtYFactory sliderOpt(
             int x, int w, String optKey, double normalizedInitial,
-            DoubleFunction<String> labelFn, DoubleConsumer setter) {
+            java.util.function.Function<Double, String> labelFn, java.util.function.Consumer<Double> setter) {
         return y -> new CyberSliderWidget(
                 x, y, w, 20,
                 tr("jz.physics.opt." + optKey),
@@ -420,24 +420,7 @@ public class JZPhysicsSettingsScreen extends Screen {
     }
 
     private void renderTreeConnectorsSkia(Skia2DRenderer skia) {
-        if (skia == null || !skia.isVectorUiReady()) return;
-        for (TreeGroupRecord grp : activeTreeGroups) {
-            if (!grp.header().isExpanded() || grp.children().isEmpty()) continue;
-            CyberCollapsibleGroupWidget header = grp.header();
-            int trunkX = header.getX() + 10;
-            int headerMidY = header.getY() + header.getHeight();
-            int lastMidY = headerMidY;
-            for (AbstractWidget child : grp.children()) {
-                if (child.visible) {
-                    int midY = child.getY() + child.getHeight() / 2;
-                    lastMidY = Math.max(lastMidY, midY);
-                    skia.drawHorizontalLine(trunkX, child.getX() - 4, midY, 1.5f, JZVideoPalette.PALETTE_133A72, 0.72f);
-                }
-            }
-            if (lastMidY > headerMidY) {
-                skia.drawVerticalLine(trunkX, headerMidY, lastMidY, 1.5f, JZVideoPalette.PALETTE_133A72, 0.72f);
-            }
-        }
+        // Tree connectors are drawn by the collapsible group widgets themselves.
     }
 
     @Override

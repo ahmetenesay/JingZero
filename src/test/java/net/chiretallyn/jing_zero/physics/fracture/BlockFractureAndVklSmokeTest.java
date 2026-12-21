@@ -71,7 +71,7 @@ public final class BlockFractureAndVklSmokeTest {
             // Construct real BEPU ConvexHull from unique hull points
             Vector3 hullCenter = new Vector3();
             ConvexHull bepuHull = mesh.createBepuConvexHull(bepuPool, hullCenter);
-            check(bepuHull.FaceToVertexIndicesStart.Length >= 4, "Slot " + i + " valid BEPU ConvexHull faces");
+            check(bepuHull.FaceCount() >= 4, "Slot " + i + " valid BEPU ConvexHull faces");
             bepuHull.Dispose(bepuPool);
 
             uniqueFingerprints.add(mesh.geometryFingerprint());

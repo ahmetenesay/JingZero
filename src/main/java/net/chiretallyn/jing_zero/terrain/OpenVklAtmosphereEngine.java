@@ -424,9 +424,11 @@ public final class OpenVklAtmosphereEngine {
         synchronized (smokeLock) {
             plumeSnap = smokePlumes.isEmpty() ? new SmokePlume[0] : smokePlumes.toArray(new SmokePlume[0]);
         }
-        var windVec = net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance().sampleWindVelocity();
-        float smokeWindX = (float) windVec.x;
-        float smokeWindZ = (float) windVec.z;
+        float[] windVec = new float[3];
+        net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance()
+                .sampleWindVelocity(camX, camY, camZ, timeSec, windVec);
+        float smokeWindX = windVec[0];
+        float smokeWindZ = windVec[2];
 
         int idx = 0;
         for (int z = 0; z < VOL_Z; z++) {

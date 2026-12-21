@@ -532,9 +532,10 @@ public final class BlockFractureManager {
     }
 
     private void stepFixed(Level level, float dt) {
-        Vec3 wind = WindFieldSystem.getInstance().sampleWindVelocity();
-        float windX = (float) wind.x;
-        float windZ = (float) wind.z;
+        float[] windVel = new float[3];
+        WindFieldSystem.getInstance().sampleWindVelocity(0.0, 64.0, 0.0, WindFieldSystem.getInstance().getShaderTimeSec(), windVel);
+        float windX = windVel[0];
+        float windZ = windVel[2];
 
         synchronized (shardLock) {
             if (activeShards.isEmpty()) return;

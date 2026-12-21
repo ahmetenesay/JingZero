@@ -4,7 +4,7 @@ import net.chiretallyn.bepu.physics.collidables.ConvexHull;
 import net.chiretallyn.bepu.utilities.Vector3;
 import net.chiretallyn.bepu.utilities.memory.BufferPool;
 import net.chiretallyn.jing_zero.memory.TbbArena;
-import net.chiretallyn.jing_zero.parallel.TbbThreadingBridge;
+import net.chiretallyn.jing_zero.threading.TbbThreadingBridge;
 import net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS;
@@ -548,7 +548,7 @@ public final class VoronoiShardPrototypePool {
         final int targetIdx = Math.floorMod(rotatingCursor++, activeCount);
         final int triCap = cachedTriangleCap;
         try {
-            TbbThreadingBridge.getComputeExecutor().execute(() -> {
+            TbbThreadingBridge.enqueueCompute(() -> {
                 try {
                     ShardMeshData next = generateNonDeterministicConvexShard(triCap);
                     ShardSlot target = slots[targetIdx];
