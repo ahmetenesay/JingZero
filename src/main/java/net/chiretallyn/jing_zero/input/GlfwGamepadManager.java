@@ -773,7 +773,11 @@ public final class GlfwGamepadManager {
             }
         }
 
+        if (current != null && current != target) {
+            current.setFocused(false);
+        }
         screen.setFocused(target);
+        target.setFocused(true);
         long win = mc.getWindow().getWindow();
         double guiScale = Math.max(1.0, mc.getWindow().getGuiScale());
         double tx = (target.getX() + target.getWidth() * 0.5) * guiScale;
@@ -865,8 +869,16 @@ public final class GlfwGamepadManager {
 
             // 3. Dedicated JingZero Controls & General GUI Actions: A=Click, B=Back, X=Reset/RightClick, Y=Save&Exit/QuickMove, LB/RB=Tabs, R3=GroupToggle
             if (rawBtnJustPressed(0)) { // A
-                screen.mouseClicked(mx, my, 0);
-                screen.mouseReleased(mx, my, 0);
+                double clickX = mx;
+                double clickY = my;
+                if (!(screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen)
+                        && screen.getFocused() instanceof net.minecraft.client.gui.components.AbstractWidget fw
+                        && fw.visible && fw.active) {
+                    clickX = fw.getX() + fw.getWidth() * 0.5;
+                    clickY = fw.getY() + fw.getHeight() * 0.5;
+                }
+                screen.mouseClicked(clickX, clickY, 0);
+                screen.mouseReleased(clickX, clickY, 0);
                 triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.35f, 30);
             }
             if (rawBtnJustPressed(1) || rawBtnJustPressed(7)) { // B or Start

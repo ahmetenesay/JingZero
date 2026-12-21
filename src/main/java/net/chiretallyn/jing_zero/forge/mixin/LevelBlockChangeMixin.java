@@ -23,6 +23,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 @Mixin(value = Level.class, remap = false)
 public abstract class LevelBlockChangeMixin {
 
+    @org.spongepowered.asm.mixin.Unique
+    private static final ThreadLocal<BlockState> JZ_PRE_BREAK_STATE = new ThreadLocal<>();
+
     @Inject(method = {"getProfiler", "m_46473_"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void onGetProfilerHead(CallbackInfoReturnable<ProfilerFiller> cir) {
         if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
@@ -32,11 +35,19 @@ public abstract class LevelBlockChangeMixin {
 
     @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void onSetBlockHead(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
-        if (pos == null || !DeferredServerMutationQueue.isOnParallelTickWorker()) {
+        if (pos == null) {
             return;
         }
         Level level = (Level) (Object) this;
         if (level.isClientSide) {
+            if (state != null && !state.blocksMotion()) {
+                JZ_PRE_BREAK_STATE.set(level.getBlockState(pos));
+            } else {
+                JZ_PRE_BREAK_STATE.remove();
+            }
+            return;
+        }
+        if (!DeferredServerMutationQueue.isOnParallelTickWorker()) {
             return;
         }
         String dimId = level.dimension().location().toString();
@@ -50,7 +61,14 @@ public abstract class LevelBlockChangeMixin {
 
     @Inject(method = {"setBlock(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/state/BlockState;II)Z", "m_6933_"}, at = @At("RETURN"))
     private void onSetBlockReturn(BlockPos pos, BlockState state, int flags, int recursionLeft, CallbackInfoReturnable<Boolean> cir) {
+        BlockState prev = JZ_PRE_BREAK_STATE.get();
+        JZ_PRE_BREAK_STATE.remove();
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
+            Level level = (Level) (Object) this;
+            if (level.isClientSide && prev != null && prev != state && prev.blocksMotion() && (state == null || !state.blocksMotion())) {
+                net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
+                        .onBlockBrokenByHand(level, pos, prev);
+            }
             jingZero$invalidatePos(pos);
         }
     }

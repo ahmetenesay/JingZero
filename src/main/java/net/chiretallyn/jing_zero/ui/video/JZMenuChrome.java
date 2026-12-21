@@ -199,6 +199,12 @@ public final class JZMenuChrome {
             anim.actionHover = new float[actionLabels.length];
         }
 
+        net.minecraft.client.Minecraft mcFocus = net.minecraft.client.Minecraft.getInstance();
+        net.minecraft.client.gui.components.AbstractWidget focusedWidget =
+                (mcFocus != null && mcFocus.screen != null
+                        && mcFocus.screen.getFocused() instanceof net.minecraft.client.gui.components.AbstractWidget aw)
+                        ? aw : null;
+
         int btnPad = 8;
         int[] activeRect = null;
         for (int i = 0; i < categories.length; i++) {
@@ -209,7 +215,11 @@ public final class JZMenuChrome {
             int catH = rect[3];
             boolean active = (i == activeCategory);
             if (active) activeRect = rect;
-            boolean hovered = mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + catH;
+            boolean focusedHere = focusedWidget != null
+                    && Math.abs(focusedWidget.getX() - bx) <= 2
+                    && Math.abs(focusedWidget.getY() - by) <= 2;
+            boolean hovered = focusedHere
+                    || (mouseX >= bx && mouseX <= bx + bw && mouseY >= by && mouseY <= by + catH);
 
             anim.tabHover[i] = JZUiAnimator.approach(anim.tabHover[i], hovered ? 1.0f : 0.0f, dtSec, 15.0f);
             anim.tabActive[i] = JZUiAnimator.approach(anim.tabActive[i], active ? 1.0f : 0.0f, dtSec, 14.0f);
@@ -218,11 +228,11 @@ public final class JZMenuChrome {
 
             int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
             int fillCol = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_001D45, aT);
-            int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, 0xFF0080FF, hT);
+            int baseBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, 0xFF4FD1FF, hT);
             int borderCol = JZUiAnimator.lerpArgb(baseBorder, JZVideoPalette.PALETTE_8D8477, aT * (1.0f - hT));
             int textCol = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, aT));
 
-            skia.drawVectorCard(bx, by, bw, catH, 4.0f, fillCol, borderCol, 1.0f + 0.35f * aT + 0.15f * hT, false);
+            skia.drawVectorCard(bx, by, bw, catH, 4.0f, fillCol, borderCol, 1.0f + 0.35f * aT + 0.45f * hT, false);
             if (!active && hT > 0.02f) {
                 skia.drawVectorRoundRect(bx + 2.5f, by + 5.0f, 2.0f, catH - 10.0f, 1.0f,
                         JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_003D7C, hT));
@@ -283,15 +293,19 @@ public final class JZMenuChrome {
         for (int b = 0; b < actionLabels.length; b++) {
             int bx = bounds[b][0];
             int by = bounds[b][1];
-            boolean hovered = mouseX >= bx && mouseX <= bx + btnW && mouseY >= by && mouseY <= by + btnH;
+            boolean focusedHere = focusedWidget != null
+                    && Math.abs(focusedWidget.getX() - bx) <= 2
+                    && Math.abs(focusedWidget.getY() - by) <= 2;
+            boolean hovered = focusedHere
+                    || (mouseX >= bx && mouseX <= bx + btnW && mouseY >= by && mouseY <= by + btnH);
             anim.actionHover[b] = JZUiAnimator.approach(anim.actionHover[b], hovered ? 1.0f : 0.0f, dtSec, 15.0f);
             float ah = JZUiAnimator.smoothstep(anim.actionHover[b]);
 
             int fillCol = JZUiAnimator.lerpArgb(baseFills[b], hoverFills[b], ah);
-            int borderCol = JZUiAnimator.lerpArgb(baseBorders[b], 0xFF0080FF, ah);
+            int borderCol = JZUiAnimator.lerpArgb(baseBorders[b], 0xFF4FD1FF, ah);
             int textCol = JZVideoPalette.PALETTE_8D8477;
 
-            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, 1.0f + 0.40f * ah, false);
+            skia.drawVectorCard(bx, by, btnW, btnH, 4.0f, fillCol, borderCol, 1.0f + 0.75f * ah, false);
             String label = skia.truncateToWidth(actionLabels[b], btnW - 8.0f, true);
             skia.drawCenteredText(label, bx + btnW * 0.5f, by + (btnH - 8.0f) * 0.5f, textCol, true, true);
         }

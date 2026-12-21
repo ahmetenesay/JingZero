@@ -573,6 +573,8 @@ public abstract class LevelRendererMixin {
             boolean chunkPipelineIdle = (terrainEngine.getPendingMacroColumnCount() == 0)
                     && (blasMgrRef.getPendingAsyncStaticBuildCount() == 0)
                     && (blasMgrRef.getInFlightAsyncBatchCount() == 0);
+            net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
+                    .submitShardsToTlas(tlas, net.minecraft.client.Minecraft.getInstance().getFrameTime());
             tlas.endStaticSync(frameSyncId, chunkPipelineIdle);
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)

@@ -90,6 +90,7 @@
         "WindowMixin",
         "FaviconTextureMixin",
         "GuiGraphicsMixin",
+      "AbstractWidgetMixin",
       "AccessibilityOptionsScreenMixin",
       "OptionsScreenMixin",
         "GuiMixin",

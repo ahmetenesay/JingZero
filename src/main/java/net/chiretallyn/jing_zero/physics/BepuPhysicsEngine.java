@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.physics;
 
+import net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager;
 import net.minecraft.world.level.Level;
 
 /**
@@ -24,6 +25,7 @@ public final class BepuPhysicsEngine {
             long gt = clientLevel.getGameTime();
             LeashPhysicsManager.getInstance().pruneStaleClientChains(gt);
             ClothPhysicsManager.getInstance().pruneStale(gt);
+            BlockFractureManager.getInstance().tick(clientLevel);
         }
     }
 
@@ -37,6 +39,8 @@ public final class BepuPhysicsEngine {
         if (level == null || level.isClientSide()) {
             LeashPhysicsManager.getInstance().clearClientChains();
             ClothPhysicsManager.getInstance().clearAll();
+            BlockFractureManager.getInstance().clearAll();
+            net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().clearSmokePlumes();
         } else {
             LeashPhysicsManager.getInstance().clearAll();
             ClothPhysicsManager.getInstance().clearAll();
@@ -46,5 +50,7 @@ public final class BepuPhysicsEngine {
     public void shutdown() {
         LeashPhysicsManager.getInstance().clearAll();
         ClothPhysicsManager.getInstance().clearAll();
+        BlockFractureManager.getInstance().shutdown();
+        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().clearSmokePlumes();
     }
 }

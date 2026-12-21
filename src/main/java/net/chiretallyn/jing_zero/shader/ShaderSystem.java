@@ -552,6 +552,7 @@ public final class ShaderSystem {
     private float fluidOriginWorldX = 0.0f;
     private float fluidOriginWorldZ = 0.0f;
     private float lastFluidCamX = 0.0f;
+    private float lastFluidCamY = 80.0f;
     private float lastFluidCamZ = 0.0f;
     private float fluidCamVx = 0.0f;
     private float fluidCamVz = 0.0f;
@@ -1954,7 +1955,7 @@ public final class ShaderSystem {
         syncHybridGbufferDescriptors(arena);
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().updateAndRecordUpload(
                 cmd, arena, frameCounter,
-                lastFluidCamX, 80.0f, lastFluidCamZ,
+                lastFluidCamX, lastFluidCamY, lastFluidCamZ,
                 fluidRainStrength, cfgCloudCoverage,
                 (float) ((System.nanoTime() - postStartNanoTime) * 1e-9));
 
@@ -2736,6 +2737,7 @@ public final class ShaderSystem {
         fluidOriginWorldX = curTexX * FLUID_TEXEL_METERS;
         fluidOriginWorldZ = curTexZ * FLUID_TEXEL_METERS;
         lastFluidCamX = camX;
+        lastFluidCamY = (float) mc.gameRenderer.getMainCamera().getPosition().y;
         lastFluidCamZ = camZ;
         fluidRainStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getRainLevel(framePartialTick))) : 0.0f;
 
@@ -2879,8 +2881,10 @@ public final class ShaderSystem {
             dst.set(ValueLayout.JAVA_SHORT, off + 44L, tex16);
             dst.set(ValueLayout.JAVA_SHORT, off + 46L, tex16);
             dst.set(ValueLayout.JAVA_INT, off + 48L, (e.textureId() & 0xFFFF) | ((e.textureId() & 0xFFFF) << 16));
-            dst.set(ValueLayout.JAVA_INT, off + 52L, e.pbrFlags() & 0xFFFF);
-            dst.set(ValueLayout.JAVA_INT, off + 56L, 0);
+            int encodedLight = (e.entitySsboSlot() <= -2) ? (-(e.entitySsboSlot() + 2) & 0xFFFF) : 0;
+            int packedFlags = (e.entitySsboSlot() <= -2) ? e.pbrFlags() : (e.pbrFlags() & 0xFFFF);
+            dst.set(ValueLayout.JAVA_INT, off + 52L, packedFlags);
+            dst.set(ValueLayout.JAVA_INT, off + 56L, encodedLight);
             dst.set(ValueLayout.JAVA_INT, off + 60L, 0xFFFFFFFF);
         }
     }

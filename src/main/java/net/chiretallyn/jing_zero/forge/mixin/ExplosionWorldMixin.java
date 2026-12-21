@@ -65,6 +65,17 @@ public abstract class ExplosionWorldMixin {
 
     @Shadow public abstract DamageSource getDamageSource();
 
+    @Inject(method = {"finalizeExplosion", "m_46075_"}, at = @At("HEAD"))
+    private void onFinalizeExplosionHead(boolean spawnParticles, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        if (this.level != null && this.level.isClientSide) {
+            net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
+                    .onExplosionDetonated(this.level, this.x, this.y, this.z, this.radius, this.toBlow);
+            net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance()
+                    .spawnExplosionSmoke(this.x, this.y, this.z, this.radius,
+                            this.toBlow != null ? this.toBlow.size() : 0);
+        }
+    }
+
     @Inject(method = {"getSeenPercent", "m_46064_"}, at = @At("HEAD"), cancellable = true)
     private static void onGetSeenPercent(Vec3 explosionVector, Entity entity, CallbackInfoReturnable<Float> cir) {
         if (entity == null || entity.level() == null) return;
