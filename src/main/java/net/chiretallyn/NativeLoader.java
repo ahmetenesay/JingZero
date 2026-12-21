@@ -2,7 +2,10 @@ package net.chiretallyn;
 
 /**
  * Global accessor bridge for {@link net.chiretallyn.jing_zero.NativeLoader}.
+ *
+ * @deprecated Use {@link net.chiretallyn.jing_zero.NativeLoader} directly.
  */
+@Deprecated(since = "1.0.0")
 public final class NativeLoader {
     private NativeLoader() {}
 

@@ -1,6 +1,7 @@
 package net.chiretallyn.embree;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.platform.annotations.NativeCapability;
 import net.chiretallyn.tbb.TbbLoader;
 import java.lang.foreign.SymbolLookup;
 import java.nio.file.Path;
@@ -9,6 +10,13 @@ import java.nio.file.Path;
  * High-performance, cross-platform native library loader for Intel Embree 4 Java bindings.
  * Delegates extraction and cryptographic validation directly to {@link NativeLoader}.
  */
+@NativeCapability(
+        id = "embree",
+        platforms = {"windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64"},
+        required = false,
+        defaultTier = 0,
+        fallbackHint = "Java-BVH-VectorAPI"
+)
 public final class EmbreeLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("embree")

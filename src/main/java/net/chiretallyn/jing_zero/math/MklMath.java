@@ -92,56 +92,146 @@ public final class MklMath {
     }
     private static final int VML_OP_EXP = 0;
 
+    static {
+        if (net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_MKL) {
+            try {
+                net.chiretallyn.tbb.TbbLoader.ensureLoaded();
+                MklLoader.ensureLoaded();
+            } catch (Throwable t) {
+                // MKL fallback mode active (JDK 25 Vector API / scalar)
+            }
+        }
+
+        java.lang.foreign.SymbolLookup lookup = null;
+        java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+        try {
+            java.lang.foreign.SymbolLookup mklLookup = MklLoader.getLookup();
+            lookup = mklLookup != null ? mklLookup.or(linker.defaultLookup()) : linker.defaultLookup();
+        } catch (Throwable ignored) {
+            lookup = MklLoader.getLookup();
+        }
+
+        // 1. cblas_sgemm
+        java.lang.foreign.FunctionDescriptor descSgemm = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMM_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemm", descSgemm);
+
+        // 2. cblas_sgemv
+        java.lang.foreign.FunctionDescriptor descSgemv = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SGEMV_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemv", descSgemv);
+
+        // 3. cblas_sdot
+        java.lang.foreign.FunctionDescriptor descSdot = java.lang.foreign.FunctionDescriptor.of(
+                ValueLayout.JAVA_FLOAT,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
+        );
+        MH_SDOT_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sdot", descSdot);
+
+        // 4. VML single-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vsSin", descVmlUnaryFloat);
+        MH_VS_COS_CRITICAL = findCriticalHandle(lookup, linker, "vsCos", descVmlUnaryFloat);
+        MH_VS_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vsTan", descVmlUnaryFloat);
+        MH_VS_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsSqrt", descVmlUnaryFloat);
+        MH_VS_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsInvSqrt", descVmlUnaryFloat);
+        MH_VS_EXP_CRITICAL = findCriticalHandle(lookup, linker, "vsExp", descVmlUnaryFloat);
+        MH_VS_LN_CRITICAL = findCriticalHandle(lookup, linker, "vsLn", descVmlUnaryFloat);
+        MH_VS_TANH_CRITICAL = findCriticalHandle(lookup, linker, "vsTanh", descVmlUnaryFloat);
+
+        // 5. VML single-precision binary: op(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VS_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vsAtan2", descVmlBinaryFloat);
+        MH_VS_POW_CRITICAL = findCriticalHandle(lookup, linker, "vsPow", descVmlBinaryFloat);
+        MH_VS_FMAX_CRITICAL = findCriticalHandle(lookup, linker, "vsFmax", descVmlBinaryFloat);
+        MH_VS_FMIN_CRITICAL = findCriticalHandle(lookup, linker, "vsFmin", descVmlBinaryFloat);
+
+        // 5b. VSL single-precision RNG & LAPACK & DFTI
+        MH_VSL_NEW_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslNewStream",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+        MH_VSL_DELETE_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslDeleteStream",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
+        MH_VS_RNG_UNIFORM_CRITICAL = findCriticalHandle(lookup, linker, "vsRngUniform",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
+        MH_VS_RNG_GAUSSIAN_CRITICAL = findCriticalHandle(lookup, linker, "vsRngGaussian",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
+        MH_LAPACKE_SGESV_CRITICAL = findCriticalHandle(lookup, linker, "LAPACKE_sgesv",
+                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
+
+        MKLNative.DftiCreateDescriptor_s_1d dftiCreate = null;
+        MKLNative.DftiComputeForward dftiFwd = null;
+        MKLNative.DftiComputeBackward dftiBwd = null;
+        if (MklLoader.isLoaded()) {
+            try {
+                dftiCreate = MKLNative.DftiCreateDescriptor_s_1d.makeInvoker(MKLNative.C_LONG);
+                dftiFwd = MKLNative.DftiComputeForward.makeInvoker();
+                dftiBwd = MKLNative.DftiComputeBackward.makeInvoker();
+            } catch (Throwable ignored) {
+            }
+        }
+        MH_DFTI_CREATE_1D = dftiCreate;
+        MH_DFTI_FWD = dftiFwd;
+        MH_DFTI_BWD = dftiBwd;
+
+        // 6. VML double-precision functions: (int, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlUnaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vdSin", descVmlUnaryDouble);
+        MH_VD_COS_CRITICAL = findCriticalHandle(lookup, linker, "vdCos", descVmlUnaryDouble);
+        MH_VD_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vdTan", descVmlUnaryDouble);
+        MH_VD_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdSqrt", descVmlUnaryDouble);
+        MH_VD_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdInvSqrt", descVmlUnaryDouble);
+
+        // 7. VML double-precision binary: vdAtan2(int, Address, Address, Address) -> void
+        java.lang.foreign.FunctionDescriptor descVmlBinaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
+                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
+        );
+        MH_VD_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vdAtan2", descVmlBinaryDouble);
+    }
+
     public static void ensureLoaded() {
+        if (!net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_MKL) {
+            return;
+        }
         if (!MklLoader.isLoaded()) {
-            MklLoader.load();
+            try {
+                MklLoader.load();
+            } catch (Throwable ignored) {
+                // Cleanly stay in JDK 25 Vector API / scalar fallback mode
+            }
         }
     }
 
     public static boolean isNativeAvailable() {
+        if (!net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_MKL) {
+            return false;
+        }
         ensureLoaded();
         return MklLoader.isLoaded();
-    }
-
-    /**
-     * General row-major single-precision matrix multiplication {@code C(m x n) = A(m x k) * B(k x n)}
-     * accelerated via Intel oneMKL {@code cblas_sgemm} (critical fast-path) backed by TBBMalloc staging.
-     */
-    public static void sgemm(float[] a, float[] b, float[] c, int m, int n, int k) {
-        if (a == null || b == null || c == null || m <= 0 || n <= 0 || k <= 0) return;
-        if (a.length < m * k || b.length < k * n || c.length < m * n) return;
-        if (isNativeAvailable()) {
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment segA = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * k);
-                MemorySegment segB = arena.allocate(ValueLayout.JAVA_FLOAT, (long) k * n);
-                MemorySegment segC = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * n);
-                MemorySegment.copy(a, 0, segA, ValueLayout.JAVA_FLOAT, 0L, m * k);
-                MemorySegment.copy(b, 0, segB, ValueLayout.JAVA_FLOAT, 0L, k * n);
-                if (MH_SGEMM_CRITICAL != null) {
-                    MH_SGEMM_CRITICAL.invokeExact(
-                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
-                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
-                } else {
-                    MKLNative.cblas_sgemm(
-                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
-                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
-                }
-                MemorySegment.copy(segC, ValueLayout.JAVA_FLOAT, 0L, c, 0, m * n);
-                return;
-            } catch (Throwable ignored) {}
-        }
-        // Exact scalar fallback
-        for (int i = 0; i < m; i++) {
-            int rowA = i * k;
-            int rowC = i * n;
-            for (int j = 0; j < n; j++) {
-                float sum = 0.0f;
-                for (int p = 0; p < k; p++) {
-                    sum += a[rowA + p] * b[p * n + j];
-                }
-                c[rowC + j] = sum;
-            }
-        }
     }
 
     // Thread-confined zero-allocation memory scratchpad for scalar & batch VML/BLAS downcalls
@@ -1903,123 +1993,35 @@ public final class MklMath {
     private static final int VML_OP_FMAX = 4;
     private static final int VML_OP_FMIN = 5;
 
-    static {
-        try {
-            net.chiretallyn.tbb.TbbLoader.ensureLoaded();
-            MklLoader.ensureLoaded();
-        } catch (Throwable t) {
-            // MKL fallback mode active
+    /**
+     * General row-major single-precision matrix multiplication {@code C(m x n) = A(m x k) * B(k x n)}
+     * accelerated via Intel oneMKL {@code cblas_sgemm} (critical fast-path) backed by TBBMalloc staging.
+     */
+    public static void sgemm(float[] a, float[] b, float[] c, int m, int n, int k) {
+        if (a == null || b == null || c == null || m <= 0 || n <= 0 || k <= 0) return;
+        if (a.length < m * k || b.length < k * n || c.length < m * n) return;
+        if (isNativeAvailable()) {
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment segA = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * k);
+                MemorySegment segB = arena.allocate(ValueLayout.JAVA_FLOAT, (long) k * n);
+                MemorySegment segC = arena.allocate(ValueLayout.JAVA_FLOAT, (long) m * n);
+                MemorySegment.copy(a, 0, segA, ValueLayout.JAVA_FLOAT, 0L, m * k);
+                MemorySegment.copy(b, 0, segB, ValueLayout.JAVA_FLOAT, 0L, k * n);
+                if (MH_SGEMM_CRITICAL != null) {
+                    MH_SGEMM_CRITICAL.invokeExact(
+                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
+                } else {
+                    MKLNative.cblas_sgemm(
+                            CBLAS_ROW_MAJOR, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                            m, n, k, 1.0f, segA, k, segB, n, 0.0f, segC, n);
+                }
+                MemorySegment.copy(segC, ValueLayout.JAVA_FLOAT, 0L, c, 0, m * n);
+                return;
+            } catch (Throwable ignored) {}
         }
-
-        java.lang.foreign.SymbolLookup lookup = null;
-        java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
-        try {
-            java.lang.foreign.SymbolLookup mklLookup = MklLoader.getLookup();
-            lookup = mklLookup != null ? mklLookup.or(linker.defaultLookup()) : linker.defaultLookup();
-        } catch (Throwable ignored) {
-            lookup = MklLoader.getLookup();
-        }
-
-        // 1. cblas_sgemm
-        java.lang.foreign.FunctionDescriptor descSgemm = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SGEMM_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemm", descSgemm);
-
-        // 2. cblas_sgemv
-        java.lang.foreign.FunctionDescriptor descSgemv = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SGEMV_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sgemv", descSgemv);
-
-        // 3. cblas_sdot
-        java.lang.foreign.FunctionDescriptor descSdot = java.lang.foreign.FunctionDescriptor.of(
-                ValueLayout.JAVA_FLOAT,
-                ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS, ValueLayout.JAVA_INT
-        );
-        MH_SDOT_CRITICAL = findCriticalHandle(lookup, linker, "cblas_sdot", descSdot);
-
-        // 4. VML single-precision functions: (int, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlUnaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VS_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vsSin", descVmlUnaryFloat);
-        MH_VS_COS_CRITICAL = findCriticalHandle(lookup, linker, "vsCos", descVmlUnaryFloat);
-        MH_VS_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vsTan", descVmlUnaryFloat);
-        MH_VS_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsSqrt", descVmlUnaryFloat);
-        MH_VS_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vsInvSqrt", descVmlUnaryFloat);
-        MH_VS_EXP_CRITICAL = findCriticalHandle(lookup, linker, "vsExp", descVmlUnaryFloat);
-        MH_VS_LN_CRITICAL = findCriticalHandle(lookup, linker, "vsLn", descVmlUnaryFloat);
-        MH_VS_TANH_CRITICAL = findCriticalHandle(lookup, linker, "vsTanh", descVmlUnaryFloat);
-
-        // 5. VML single-precision binary: op(int, Address, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlBinaryFloat = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VS_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vsAtan2", descVmlBinaryFloat);
-        MH_VS_POW_CRITICAL = findCriticalHandle(lookup, linker, "vsPow", descVmlBinaryFloat);
-        MH_VS_FMAX_CRITICAL = findCriticalHandle(lookup, linker, "vsFmax", descVmlBinaryFloat);
-        MH_VS_FMIN_CRITICAL = findCriticalHandle(lookup, linker, "vsFmin", descVmlBinaryFloat);
-
-        // 5b. VSL single-precision RNG & LAPACK & DFTI
-        MH_VSL_NEW_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslNewStream",
-                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
-        MH_VSL_DELETE_STREAM_CRITICAL = findCriticalHandle(lookup, linker, "vslDeleteStream",
-                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
-        MH_VS_RNG_UNIFORM_CRITICAL = findCriticalHandle(lookup, linker, "vsRngUniform",
-                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
-        MH_VS_RNG_GAUSSIAN_CRITICAL = findCriticalHandle(lookup, linker, "vsRngGaussian",
-                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_FLOAT, ValueLayout.JAVA_FLOAT));
-        MH_LAPACKE_SGESV_CRITICAL = findCriticalHandle(lookup, linker, "LAPACKE_sgesv",
-                java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                        ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
-                        ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-
-        MKLNative.DftiCreateDescriptor_s_1d dftiCreate = null;
-        MKLNative.DftiComputeForward dftiFwd = null;
-        MKLNative.DftiComputeBackward dftiBwd = null;
-        if (MklLoader.isLoaded()) {
-            try {
-                dftiCreate = MKLNative.DftiCreateDescriptor_s_1d.makeInvoker(MKLNative.C_LONG);
-                dftiFwd = MKLNative.DftiComputeForward.makeInvoker();
-                dftiBwd = MKLNative.DftiComputeBackward.makeInvoker();
-            } catch (Throwable ignored) {
-            }
-        }
-        MH_DFTI_CREATE_1D = dftiCreate;
-        MH_DFTI_FWD = dftiFwd;
-        MH_DFTI_BWD = dftiBwd;
-
-        // 6. VML double-precision functions: (int, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlUnaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VD_SIN_CRITICAL = findCriticalHandle(lookup, linker, "vdSin", descVmlUnaryDouble);
-        MH_VD_COS_CRITICAL = findCriticalHandle(lookup, linker, "vdCos", descVmlUnaryDouble);
-        MH_VD_TAN_CRITICAL = findCriticalHandle(lookup, linker, "vdTan", descVmlUnaryDouble);
-        MH_VD_SQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdSqrt", descVmlUnaryDouble);
-        MH_VD_INVSQRT_CRITICAL = findCriticalHandle(lookup, linker, "vdInvSqrt", descVmlUnaryDouble);
-
-        // 7. VML double-precision binary: vdAtan2(int, Address, Address, Address) -> void
-        java.lang.foreign.FunctionDescriptor descVmlBinaryDouble = java.lang.foreign.FunctionDescriptor.ofVoid(
-                ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS
-        );
-        MH_VD_ATAN2_CRITICAL = findCriticalHandle(lookup, linker, "vdAtan2", descVmlBinaryDouble);
+        // High-speed JDK 25 Vector API (ARM64 NEON/SVE & non-MKL x64 AVX2/AVX-512) fallback
+        MklVectorFallback.sgemm(a, b, c, m, n, k);
     }
 
     private static void runUnaryVmlFloat(MethodHandle criticalMh, int op, float[] in, float[] out, int count) {

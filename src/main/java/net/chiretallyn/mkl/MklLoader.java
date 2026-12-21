@@ -1,6 +1,8 @@
 package net.chiretallyn.mkl;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.platform.PlatformConstants;
+import net.chiretallyn.jing_zero.platform.annotations.NativeCapability;
 import net.chiretallyn.tbb.TbbLoader;
 
 import java.lang.foreign.FunctionDescriptor;
@@ -16,6 +18,13 @@ import java.util.logging.Logger;
  * High-performance native library loader for Intel oneAPI Math Kernel Library (oneMKL) Java bindings.
  * Delegates extraction and cryptographic validation directly to {@link NativeLoader}.
  */
+@NativeCapability(
+        id = "mkl",
+        platforms = {"windows-x64", "linux-x64", "macos-x64"},
+        required = false,
+        defaultTier = 0,
+        fallbackHint = "JDK25-VectorAPI"
+)
 public final class MklLoader {
 
     private static final Logger LOGGER = Logger.getLogger(MklLoader.class.getName());
@@ -34,8 +43,8 @@ public final class MklLoader {
             .primary("linux-x64", "libmkl_rt.so.3",
                     "libtbb.so.12", "libmkl_core.so.3", "libmkl_tbb_thread.so.3",
                     "libmkl_def.so.3", "libmkl_avx2.so.3", "libmkl_avx512.so.3")
-            .primary("macos-x64", "libmkl_rt.3.dylib",
-                    "libtbb.12.dylib", "libmkl_core.3.dylib", "libmkl_tbb_thread.3.dylib")
+            .primary("macos-x64", "libmkl_rt.2.dylib",
+                    "libmkl_core.2.dylib", "libmkl_tbb_thread.2.dylib")
             .systemFallbacks("mkl_rt.3", "mkl_rt", "mkl_rt.2", "libmkl_rt.so", "libmkl_rt.dylib");
 
     private static volatile boolean loaded = false;
@@ -45,10 +54,10 @@ public final class MklLoader {
 
     public static synchronized void load() {
         if (loaded) return;
-        // Strict x64 architecture enforcement for oneMKL
-        if (NativeLoader.getCurrentPlatform().getArch() != NativeLoader.Arch.X64) {
-            throw new UnsupportedOperationException("[MklLoader] Intel oneMKL is strictly supported on x64 architectures only. Current: "
-                    + NativeLoader.getCurrentPlatform().getId());
+        // Strict x64 architecture enforcement for oneMKL (JIT-folded via PlatformConstants.ALLOW_MKL)
+        if (!PlatformConstants.ALLOW_MKL) {
+            throw new UnsupportedOperationException("[MklLoader] Intel oneMKL is disabled or unsupported on "
+                    + PlatformConstants.HOST_PLATFORM.getId() + " (falling back to JDK25 Vector API).");
         }
 
         // TBB must be active for MKL TBB threading layer

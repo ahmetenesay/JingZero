@@ -1,20 +1,26 @@
 package net.chiretallyn.xess;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.platform.annotations.NativeCapability;
 import java.lang.foreign.SymbolLookup;
 import java.nio.file.Path;
 
 /**
- * High-performance, cross-platform native library loader for Intel XeSS Java bindings.
- * Delegates extraction and cryptographic validation directly to {@link NativeLoader}.
+ * High-performance native library loader for Intel XeSS Java bindings.
+ * Shipped binaries exist strictly for {@code windows-x64}; other OS/Arch targets degrade cleanly
+ * to Vulkan SPIR-V upscaling via {@code FallbackLadder}.
  */
+@NativeCapability(
+        id = "xess",
+        platforms = {"windows-x64"},
+        required = false,
+        defaultTier = 1,
+        fallbackHint = "SPIR-V-Upscale"
+)
 public final class XessLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("xess")
-            .primary("windows-x64", "libxess.dll", "libxell.dll", "libxess_fg.dll")
-            .primary("windows-arm64", "libxess.dll", "libxell.dll", "libxess_fg.dll")
-            .primary("linux-x64", "libxess.so", "libxell.so", "libxess_fg.so")
-            .primary("linux-arm64", "libxess.so", "libxell.so", "libxess_fg.so")
+            .primary("windows-x64", "libxess.dll", "libxell.dll", "libxess_fg.dll", "libxess_dx11.dll")
             .systemFallbacks("libxess", "xess");
 
     private static volatile boolean loaded = false;

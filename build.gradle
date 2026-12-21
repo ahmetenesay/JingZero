@@ -26,6 +26,27 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty 'java.vm.version'} (${System.getProperty 'java.vendor'}), Arch: ${System.getProperty 'os.arch'}"
 
 // ==============================================================================
+// CROSS-PLATFORM NATIVE TARGET RESOLUTION (-PjzTarget)
+// ==============================================================================
+// Default: windows-x64 (100% complete primary target).
+// Supported values: windows-x64 | windows-arm64 | linux-x64 | linux-arm64 |
+//                   macos-x64 | macos-arm64 | current | all | none
+def ALL_JZ_PLATFORMS = ['windows-x64', 'windows-arm64', 'linux-x64', 'linux-arm64', 'macos-x64', 'macos-arm64']
+def detectHostJzPlatform = {
+    def osRaw = System.getProperty('os.name', '').toLowerCase(Locale.ROOT)
+    def archRaw = System.getProperty('os.arch', '').toLowerCase(Locale.ROOT)
+    def osKey = osRaw.contains('win') ? 'windows' : (osRaw.contains('mac') || osRaw.contains('darwin') ? 'macos' : 'linux')
+    def archKey = (archRaw.contains('aarch64') || archRaw.contains('arm64')) ? 'arm64' : 'x64'
+    return "${osKey}-${archKey}".toString()
+}
+def hostJzPlatform = detectHostJzPlatform()
+def rawJzTarget = (project.findProperty('jzTarget') ?: 'windows-x64').toString().trim().toLowerCase(Locale.ROOT)
+def resolvedJzTarget = (rawJzTarget == 'current') ? hostJzPlatform : rawJzTarget
+def jzAgentExt = hostJzPlatform.startsWith('windows') ? 'dll' : (hostJzPlatform.startsWith('macos') ? 'dylib' : 'so')
+def jzAgentFile = file("${projectDir}/modules/JZNativeJVMManipulator/build/dist/jz_jvm_manipulator-${hostJzPlatform}.${jzAgentExt}")
+println "[JingZero-Platform] Host=${hostJzPlatform} | Target=${resolvedJzTarget} (override with -PjzTarget=windows-x64|linux-x64|linux-arm64|macos-x64|macos-arm64|windows-arm64|current|all|none)"
+
+// ==============================================================================
 // FORGE GRADLE & RUNTIME ENVIRONMENT PIPELINE
 // ==============================================================================
 minecraft {
@@ -68,9 +89,8 @@ minecraft {
             // 3. Thread Schedulers: Enforces real-time OS thread priority policies for rendering and simulation loops.
             // 4. JEP 450: Compact Object Headers to reduce memory footprint and enhance cache locality.
             // 5. Module Reflection Overrides: Unlocks deep reflection and unrestricted native access for FFM/Panama bindings.
-            jvmArgs(
+            def clientJvmArgs = [
                     '-Dforge.earlywindow=true',
-                    "-agentpath:${projectDir}/modules/JZNativeJVMManipulator/build/dist/jz_jvm_manipulator-windows-x64.dll=telemetry=10,earlydisplay=${projectDir}/build/earlydisplay/net/minecraftforge/fml/earlydisplay/DisplayWindow.class",
                     '-XX:+IgnoreUnrecognizedVMOptions',
                     '-Djdk.module.illegalAccess.silent=true',
                     '--add-modules', 'ALL-MODULE-PATH,jdk.incubator.vector',
@@ -145,7 +165,13 @@ minecraft {
                     '-XX:+EnableDynamicAgentLoading',
                     '--enable-native-access=ALL-UNNAMED',
                     '--enable-preview'
-            )
+            ]
+            if (jzAgentFile.exists()) {
+                clientJvmArgs.add(1, "-agentpath:${jzAgentFile.absolutePath}=telemetry=10,earlydisplay=${projectDir}/build/earlydisplay/net/minecraftforge/fml/earlydisplay/DisplayWindow.class".toString())
+            } else {
+                println "[JingZero-Platform] JVMTI agent not found for ${hostJzPlatform} (${jzAgentFile.name}); launching without -agentpath."
+            }
+            jvmArgs(clientJvmArgs)
         }
 
         server {
@@ -248,6 +274,105 @@ tasks.named('processResources', ProcessResources).configure {
     // Injects dynamic build metadata into mod discovery manifests.
     filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
         expand replaceProperties + [project: project]
+    }
+
+    // Platform-sliced native binary packaging (-PjzTarget, defaults to windows-x64 100% complete)
+    if (resolvedJzTarget == 'none') {
+        exclude 'natives/**'
+    } else if (resolvedJzTarget != 'all' && ALL_JZ_PLATFORMS.contains(resolvedJzTarget)) {
+        ALL_JZ_PLATFORMS.each { plat ->
+            if (plat != resolvedJzTarget) {
+                exclude "natives/*/${plat}/**"
+            }
+        }
+    }
+}
+
+// ==============================================================================
+// COMPILE-TIME NATIVE MATRIX & FALLBACK AUDIT (Java equivalent of #ifdef checks)
+// ==============================================================================
+tasks.register('auditNativeMatrix') {
+    group = 'verification'
+    description = 'Audits @NativeCapability loaders against src/main/resources/natives/ and @FallbackProvider coverage.'
+    onlyIf { !project.hasProperty('skipNativeAudit') || project.property('skipNativeAudit').toString() != 'true' }
+
+    doLast {
+        def nativesRoot = file('src/main/resources/natives')
+        def javaRoot = file('src/main/java')
+        def fallbackCaps = [] as Set<String>
+
+        javaRoot.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+            if (!f.name.endsWith('.java')) return
+            String txt = f.getText('UTF-8')
+            def fbMatcher = (txt =~ /@FallbackProvider\s*\(([^)]*)\)/)
+            while (fbMatcher.find()) {
+                def capMatcher = (fbMatcher.group(1) =~ /capability\s*=\s*"([^"]+)"/)
+                if (capMatcher.find()) {
+                    fallbackCaps.add(capMatcher.group(1).toLowerCase(Locale.ROOT))
+                }
+            }
+        }
+
+        def errors = []
+        int checkedLoaders = 0
+        javaRoot.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+            if (!f.name.endsWith('Loader.java')) return
+            String txt = f.getText('UTF-8')
+            def ncMatcher = (txt =~ /@NativeCapability\s*\(([^)]*)\)/)
+            if (!ncMatcher.find()) return
+            checkedLoaders++
+            String body = ncMatcher.group(1)
+            def idM = (body =~ /id\s*=\s*"([^"]+)"/)
+            if (!idM.find()) return
+            String capId = idM.group(1).toLowerCase(Locale.ROOT)
+            boolean isRequired = (body =~ /required\s*=\s*true/).find()
+
+            // Verify @FallbackProvider exists for every optional capability
+            if (!isRequired && !fallbackCaps.contains(capId)) {
+                errors << "Capability '${capId}' (${f.name}) is optional (required=false) but has NO @FallbackProvider!"
+            }
+
+            // Verify every .primary("platform", "primaryLib", ...) entry matches real files in resources/natives/
+            def primM = (txt =~ /\.primary\(\s*"([^"]+)"\s*,\s*"([^"]+)"([^)]*)\)/)
+            while (primM.find()) {
+                String plat = primM.group(1)
+                String primaryFile = primM.group(2)
+                File platDir = new File(nativesRoot, "${capId}/${plat}")
+                if (!platDir.isDirectory()) {
+                    errors << "${f.name}: declares platform '${plat}' for '${capId}', but directory ${platDir.path} is MISSING!"
+                } else if (!new File(platDir, primaryFile).isFile()) {
+                    errors << "${f.name}: declares primary binary '${primaryFile}' for '${capId}/${plat}', but file is MISSING!"
+                }
+            }
+
+            // Reverse check: ensure no real binary platform folder is silently forgotten by the loader
+            def modDir = new File(nativesRoot, capId)
+            if (modDir.isDirectory()) {
+                def declaredPlats = [] as Set<String>
+                def pm2 = (txt =~ /\.primary\(\s*"([^"]+)"/)
+                while (pm2.find()) {
+                    declaredPlats.add(pm2.group(1))
+                }
+                modDir.eachDir { File pDir ->
+                    if (!declaredPlats.contains(pDir.name) && (pDir.listFiles()?.length ?: 0) > 0) {
+                        errors << "${f.name}: binary folder '${capId}/${pDir.name}' exists on disk (${pDir.listFiles().length} files) but is NOT declared in LibrarySpec!"
+                    }
+                }
+            }
+        }
+
+        if (!errors.isEmpty()) {
+            throw new GradleException("[JingZero-NativeAudit] FAILED (${errors.size()} mismatch(es)):\n  - " + errors.join('\n  - '))
+        }
+        println "[JingZero-NativeAudit] OK: ${checkedLoaders} @NativeCapability loader(s) & ${fallbackCaps.size()} @FallbackProvider capability group(s) verified against natives/."
+    }
+}
+
+// Skip redundant Mojang HTTPS check in offline mode when version.json is already cached & intact
+tasks.matching { it.name == 'downloadMCMeta' }.configureEach {
+    onlyIf {
+        def cachedJson = file("${buildDir}/downloadMCMeta/version.json")
+        !(gradle.startParameter.offline && cachedJson.exists() && cachedJson.length() > 1000L)
     }
 }
 
@@ -689,7 +814,7 @@ tasks.register('compileShaders') {
 }
 
 tasks.named('compileJava').configure {
-    dependsOn 'compileShaders'
+    dependsOn 'compileShaders', 'auditNativeMatrix'
 }
 tasks.named('processResources').configure {
     dependsOn 'compileShaders'
@@ -858,4 +983,20 @@ tasks.register('runEngineHardeningTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.hardening.EngineHardeningSimdAndAdvisorVerificationTest'
     jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runTbbChunkAsyncRtTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.terrain.TbbChunkAsyncRtPipelineTest'
+    jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runCrossPlatformFallbackTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.platform.CrossPlatformFallbackLadderTest'
+    jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

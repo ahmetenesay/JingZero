@@ -1,6 +1,7 @@
 package net.chiretallyn.dlss;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.platform.annotations.NativeCapability;
 import java.lang.foreign.SymbolLookup;
 import java.nio.file.Path;
 
@@ -8,6 +9,13 @@ import java.nio.file.Path;
  * High-performance native library loader for NVIDIA Streamline / DLSS Java bindings.
  * Delegates extraction and cryptographic validation directly to {@link NativeLoader}.
  */
+@NativeCapability(
+        id = "dlss",
+        platforms = {"windows-x64"},
+        required = false,
+        defaultTier = 0,
+        fallbackHint = "SPIR-V-Upscale"
+)
 public final class DlssLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("dlss")

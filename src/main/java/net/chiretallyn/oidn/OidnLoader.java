@@ -1,6 +1,7 @@
 package net.chiretallyn.oidn;
 
 import net.chiretallyn.jing_zero.NativeLoader;
+import net.chiretallyn.jing_zero.platform.annotations.NativeCapability;
 import net.chiretallyn.tbb.TbbLoader;
 import java.lang.foreign.SymbolLookup;
 import java.nio.file.Path;
@@ -9,6 +10,13 @@ import java.nio.file.Path;
  * High-performance, cross-platform native library loader for Intel Open Image Denoise (OIDN) Java bindings.
  * Delegates extraction and cryptographic validation directly to {@link NativeLoader}.
  */
+@NativeCapability(
+        id = "oidn",
+        platforms = {"windows-x64", "linux-x64", "linux-arm64", "macos-x64", "macos-arm64"},
+        required = false,
+        defaultTier = 1,
+        fallbackHint = "GPU-A-SVGF"
+)
 public final class OidnLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("oidn")
@@ -22,6 +30,9 @@ public final class OidnLoader {
                     "libOpenImageDenoise_device_cpu.so.2.5.1", "libOpenImageDenoise_device_cuda.so.2.5.1",
                     "libOpenImageDenoise_device_hip.so.2.5.1", "libOpenImageDenoise_device_sycl.so.2.5.1",
                     "libsycl.so.9", "libur_loader.so", "libur_adapter_level_zero.so", "libumf.so")
+            .primary("linux-arm64", "libOpenImageDenoise.so",
+                    "libOpenImageDenoise.so.2", "libOpenImageDenoise.so.2.5.1",
+                    "libOpenImageDenoise_core.so.2.5.1", "libOpenImageDenoise_device_cpu.so.2.5.1")
             .primary("macos-x64", "libOpenImageDenoise.dylib",
                     "libOpenImageDenoise.2.dylib", "libOpenImageDenoise_core.2.5.1.dylib",
                     "libOpenImageDenoise_device_cpu.2.5.1.dylib")

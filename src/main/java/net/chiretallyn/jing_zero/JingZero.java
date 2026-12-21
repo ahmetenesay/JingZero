@@ -110,63 +110,107 @@ public class JingZero {
             LOGGER.error("[JingZero] Failed initializing Skia 2D native library / fonts", t);
         }
 
-        // 3. Intel oneMKL Math Kernel Subsystem (BLAS, LAPACK, DFT, RNG - strictly x64)
-        try {
-            MklLoader.load();
-            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.MKL, true,
-                    "Intel oneMKL AVX-512 BLAS SIMD Math Engine active");
-        } catch (Throwable t) {
-            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.MKL, t.getMessage());
-            LOGGER.warn("[JingZero] Intel oneMKL native acceleration unavailable: {}", t.getMessage());
-        }
+        // 3. Intel oneMKL Math Kernel Subsystem (Tier 0 oneMKL x64 -> Tier 2 JDK 25 Vector API NEON/SVE/AVX)
+        var mklRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolveSingle(
+                "mkl",
+                "oneMKL",
+                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_MKL,
+                () -> {
+                    MklLoader.load();
+                    return MklLoader.isLoaded();
+                },
+                "Intel oneMKL AVX-512/AVX2 BLAS SIMD Math Engine active",
+                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                "JDK25-VectorAPI",
+                net.chiretallyn.jing_zero.math.MklVectorFallback.getActiveSimdDescription()
+        );
+        NativeAPIEventHandler.recordResolution(NativeAPIEventHandler.NativeAPI.MKL, mklRes);
 
-        // 4. Intel Embree 4 Ray Tracing Engine
-        try {
-            EmbreeLoader.load();
-            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.EMBREE, true,
-                    "Intel Embree 4 Ray Tracing BVH Acceleration active");
-        } catch (Throwable t) {
-            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.EMBREE, t.getMessage());
-            LOGGER.warn("[JingZero] Intel Embree 4 native runtime unavailable: {}", t.getMessage());
-        }
+        // 4. Intel Embree 4 Ray Tracing Engine (Tier 0 Embree 4 -> Tier 2 Java-BVH-VectorAPI)
+        var embreeRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolveSingle(
+                "embree",
+                "Embree4",
+                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_EMBREE,
+                () -> {
+                    EmbreeLoader.load();
+                    return EmbreeLoader.isLoaded();
+                },
+                "Intel Embree 4 Ray Tracing BVH Acceleration active",
+                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                "Java-BVH-VectorAPI",
+                "Pure Java slab-intersection BVH fallback active"
+        );
+        NativeAPIEventHandler.recordResolution(NativeAPIEventHandler.NativeAPI.EMBREE, embreeRes);
 
-        // 5. Intel Open VKL Volume Kernel Subsystem (depends on TBB and Embree)
-        try {
-            VklLoader.load();
-            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.VKL, true,
-                    "Intel Open VKL Volume Voxel Traversal & Sampling active");
-        } catch (Throwable t) {
-            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.VKL, t.getMessage());
-            LOGGER.warn("[JingZero] Intel Open VKL native runtime unavailable: {}", t.getMessage());
-        }
+        // 5. Intel Open VKL Volume Kernel Subsystem (Tier 0 OpenVKL 2 -> Tier 2 GPU-3D-Volume)
+        var vklRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolveSingle(
+                "vkl",
+                "OpenVKL2",
+                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_VKL,
+                () -> {
+                    VklLoader.load();
+                    return VklLoader.isLoaded();
+                },
+                "Intel Open VKL Volume Voxel Traversal & Sampling active",
+                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                "GPU-3D-Volume",
+                "Procedural GPU 3D volume / analytic fog fallback active"
+        );
+        NativeAPIEventHandler.recordResolution(NativeAPIEventHandler.NativeAPI.VKL, vklRes);
 
-        // 6. Intel Open Image Denoise (OIDN) AI Filtering Subsystem (depends on TBB)
-        try {
-            OidnLoader.load();
-            LOGGER.info("[JingZero] Intel Open Image Denoise (OIDN) Engine linked successfully.");
-        } catch (Throwable t) {
-            LOGGER.warn("[JingZero] Intel Open Image Denoise native runtime unavailable: {}", t.getMessage());
-        }
+        // 6. Intel Open Image Denoise (OIDN) AI Filtering Subsystem (Tier 1 OIDN -> Tier 2 GPU-A-SVGF)
+        var oidnRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolve(
+                "oidn",
+                java.util.List.of(
+                        net.chiretallyn.jing_zero.platform.FallbackLadder.Candidate.of(
+                                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_NATIVE_ALT,
+                                "OIDN",
+                                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_OIDN,
+                                () -> {
+                                    OidnLoader.load();
+                                    return OidnLoader.isLoaded();
+                                },
+                                "Intel Open Image Denoise (OIDN) Engine linked"
+                        ),
+                        net.chiretallyn.jing_zero.platform.FallbackLadder.Candidate.fallback(
+                                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                                "GPU-A-SVGF",
+                                "Built-in Vulkan SPIR-V A-SVGF denoiser active"
+                        )
+                )
+        );
+        LOGGER.info("[JingZero] Denoiser selected: {} {}", oidnRes.badge(), oidnRes.detail());
 
-        // 7. AI Super-Resolution Backends (NVIDIA DLSS Streamline & Intel XeSS)
-        try {
-            DlssLoader.load();
-            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.DLSS, true,
-                    "NVIDIA DLSS / Streamline SDK linked successfully");
-        } catch (Throwable t) {
-            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.DLSS,
-                    "Non-NVIDIA GPU or missing Streamline binaries: " + t.getMessage());
-            LOGGER.warn("[JingZero] NVIDIA DLSS runtime unavailable: {}", t.getMessage());
-        }
+        // 7. AI Super-Resolution Backends (Tier 0 NVIDIA DLSS / Tier 1 Intel XeSS -> Tier 2 SPIR-V-Upscale)
+        var dlssRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolveSingle(
+                "dlss",
+                "NVIDIA-DLSS",
+                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_DLSS,
+                () -> {
+                    DlssLoader.load();
+                    return DlssLoader.isLoaded();
+                },
+                "NVIDIA DLSS / Streamline SDK linked successfully",
+                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                "SPIR-V-Upscale",
+                "Cross-vendor Vulkan SPIR-V upscaler/CAS active"
+        );
+        NativeAPIEventHandler.recordResolution(NativeAPIEventHandler.NativeAPI.DLSS, dlssRes);
 
-        try {
-            XessLoader.load();
-            NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.XESS, true,
-                    "Intel XeSS Super Sampling SDK linked successfully");
-        } catch (Throwable t) {
-            NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.XESS, t.getMessage());
-            LOGGER.warn("[JingZero] Intel XeSS runtime unavailable: {}", t.getMessage());
-        }
+        var xessRes = net.chiretallyn.jing_zero.platform.FallbackLadder.resolveSingle(
+                "xess",
+                "Intel-XeSS",
+                net.chiretallyn.jing_zero.platform.PlatformConstants.ALLOW_XESS,
+                () -> {
+                    XessLoader.load();
+                    return XessLoader.isLoaded();
+                },
+                "Intel XeSS Super Sampling SDK linked successfully",
+                net.chiretallyn.jing_zero.platform.FallbackLadder.TIER_VECTOR_OR_SHADER,
+                "SPIR-V-Upscale",
+                "Cross-vendor Vulkan SPIR-V upscaler/CAS active"
+        );
+        NativeAPIEventHandler.recordResolution(NativeAPIEventHandler.NativeAPI.XESS, xessRes);
 
         // 8. Boot VKL-Vulkan-MKL Terrain & 3-Library World Engine (oneMKL + oneTBB + Embree 4)
         try {
@@ -186,6 +230,9 @@ public class JingZero {
             NativeAPIEventHandler.recordUnavailable(NativeAPIEventHandler.NativeAPI.MINIAUDIO, t.getMessage());
             LOGGER.warn("[JingZero] Miniaudio native runtime unavailable: {}", t.getMessage());
         }
+
+        // 10. Print unified Cross-Platform Capability Matrix for instant diagnostics
+        net.chiretallyn.jing_zero.platform.FallbackLadder.logCapabilityMatrix();
     }
 
     public static class PhysicsEvents {

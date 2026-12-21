@@ -161,7 +161,7 @@ public final class JZWorkStrategyConfig {
         if (tbbChunkWorkerBudget > 0) {
             return Math.max(2, Math.min(16, tbbChunkWorkerBudget));
         }
-        int phys = Math.max(4, CpuArchitecture.getPhysicalCoreCount());
+        int phys = Math.max(4, CpuArchitecture.getPhysicalCores());
         // Reserve 2 cores for Render/Server main threads; saturate remaining P+E cores via TBB work-stealing
         return Math.max(4, Math.min(16, phys - 2));
     }

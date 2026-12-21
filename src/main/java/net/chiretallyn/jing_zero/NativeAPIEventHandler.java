@@ -62,22 +62,33 @@ public final class NativeAPIEventHandler {
         public String getDescription() { return description; }
     }
 
-    public enum APIStatus {
-        UNINITIALIZED,
-        INITIALIZING,
-        ACTIVE,
-        FAILED,
-        UNAVAILABLE
+    /**
+     * Marks an API as running on a verified cross-platform fallback tier (e.g. JDK 25 Vector API for MKL on ARM64).
+     */
+    public static void recordFallback(NativeAPI api, int tier, String backendName, String detail) {
+        ModuleState state = STATES.get(api);
+        state.status = APIStatus.FALLBACK_ACTIVE;
+        state.activeTier = tier;
+        state.activeBackend = (backendName != null) ? backendName : "Fallback";
+        state.detail = (detail != null) ? detail : ("Running on " + state.activeBackend);
+        state.lastEventTimestamp = System.currentTimeMillis();
+
+        log(api, LogLevel.WARN, "Fallback active [T" + tier + ": " + state.activeBackend + "]: " + state.detail);
     }
 
-    public static final class ModuleState {
-        private volatile APIStatus status = APIStatus.UNINITIALIZED;
-        private volatile String detail = "Awaiting initialization";
-        private volatile long lastEventTimestamp = 0L;
-
-        public APIStatus getStatus() { return status; }
-        public String getDetail() { return detail; }
-        public long getLastEventTimestamp() { return lastEventTimestamp; }
+    /**
+     * Records a {@link net.chiretallyn.jing_zero.platform.FallbackLadder.Resolution} directly into telemetry state.
+     */
+    public static void recordResolution(NativeAPI api, net.chiretallyn.jing_zero.platform.FallbackLadder.Resolution res) {
+        if (res == null) return;
+        ModuleState state = STATES.get(api);
+        state.activeTier = res.activeTier();
+        state.activeBackend = res.backendName();
+        if (res.isFallback()) {
+            recordFallback(api, res.activeTier(), res.backendName(), res.detail());
+        } else {
+            recordInit(api, true, res.badge() + " " + res.detail());
+        }
     }
 
     private static final Map<NativeAPI, ModuleState> STATES = new EnumMap<>(NativeAPI.class);
@@ -105,6 +116,39 @@ public final class NativeAPIEventHandler {
         } else {
             log(api, LogLevel.ERROR, "Initialization failed: " + state.detail);
         }
+    }
+
+    public enum APIStatus {
+        UNINITIALIZED,
+        INITIALIZING,
+        ACTIVE,
+        FALLBACK_ACTIVE,
+        FAILED,
+        UNAVAILABLE
+    }
+
+    public static final class ModuleState {
+        private volatile APIStatus status = APIStatus.UNINITIALIZED;
+        private volatile String detail = "Awaiting initialization";
+        private volatile int activeTier = 0;
+        private volatile String activeBackend = "";
+        private volatile long lastEventTimestamp = 0L;
+
+        public APIStatus getStatus() { return status; }
+        public String getDetail() { return detail; }
+
+        public int getActiveTier() {
+            return activeTier;
+        }
+
+        public String getActiveBackend() {
+            return activeBackend;
+        }
+
+        public String getTierBadge() {
+            return activeBackend.isEmpty() ? "" : "[T" + activeTier + ": " + activeBackend + "]";
+        }
+        public long getLastEventTimestamp() { return lastEventTimestamp; }
     }
 
     /**
