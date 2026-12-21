@@ -104,12 +104,15 @@ public class CyberSliderWidget extends AbstractSliderButton {
         int w = getWidth();
         int h = getHeight();
         double clampedValue = Math.max(0.0, Math.min(1.0, this.value));
-        boolean activeHover = isHoveredOrFocused();
+        boolean enabled = this.active;
+        boolean activeHover = enabled && isHoveredOrFocused();
         hoverAnim = JZUiAnimator.approach(hoverAnim, activeHover ? 1.0f : 0.0f, dtSec, 15.0f);
         visualValue = JZUiAnimator.approach(visualValue, (float) clampedValue, dtSec, 24.0f);
         float hT = JZUiAnimator.smoothstep(hoverAnim);
 
-        int borderColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, hT);
+        int borderColor = enabled
+                ? JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, hT)
+                : JZVideoPalette.PALETTE_585349;
 
         float thumbW = 11.0f;
         float thumbX = x + (w - thumbW) * visualValue;
@@ -117,12 +120,20 @@ public class CyberSliderWidget extends AbstractSliderButton {
         int fillW = Math.round(midX - x);
         float thumbTop = y + 1.5f;
         float thumbH = Math.max(4.0f, h - 3.0f);
-        int thumbFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_17458F, hT);
-        int thumbBorder = JZVideoPalette.PALETTE_8D8477;
-        int trackBg = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT);
-        int activeFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_00337C, hT);
-        int activeRim = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_17458F, hT);
-        int textColor = JZVideoPalette.PALETTE_8D8477;
+        int thumbFill = enabled
+                ? JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_003D7D, JZVideoPalette.PALETTE_17458F, hT)
+                : JZVideoPalette.PALETTE_585349;
+        int thumbBorder = enabled ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
+        int trackBg = enabled
+                ? JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00082E, JZVideoPalette.PALETTE_001352, hT)
+                : JZVideoPalette.PALETTE_484336;
+        int activeFill = enabled
+                ? JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_00285F, JZVideoPalette.PALETTE_00337C, hT)
+                : JZVideoPalette.PALETTE_524C40;
+        int activeRim = enabled
+                ? JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_133A72, JZVideoPalette.PALETTE_17458F, hT)
+                : JZVideoPalette.PALETTE_655D53;
+        int textColor = enabled ? JZVideoPalette.PALETTE_8D8477 : JZVideoPalette.PALETTE_696259;
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {

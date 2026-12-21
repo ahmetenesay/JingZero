@@ -104,6 +104,17 @@ public final class VulkanContext {
     private boolean lowLatency2Enabled = false;
     private boolean win32FullScreenExclusiveEnabled = false;
     private boolean presentWaitEnabled = false;
+    private boolean imageViewMinLodEnabled = false;
+    private boolean descriptorBufferEnabled = false;
+    private boolean rayQueryEnabled = false;
+    private boolean dynamicRenderingLocalReadEnabled = false;
+    private boolean memoryPriorityEnabled = false;
+    private boolean pageableDeviceLocalMemoryEnabled = false;
+    private boolean shaderObjectEnabled = false;
+    private boolean opticalFlowEnabled = false;
+    private boolean calibratedTimestampsEnabled = false;
+    private boolean robustness2Enabled = false;
+    private int maxMaintenanceExtLevel = 4;
     private MemorySegment latencySleepSemaphore = MemorySegment.NULL;
     private long latencySleepSignalValue = 0L;
     private java.lang.invoke.MethodHandle mhSetLatencySleepModeNV = null;
@@ -592,6 +603,70 @@ public final class VulkanContext {
             if (hasAmdShaderCoreProps) {
                 extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties2"));
             }
+
+            // Additional RTX / Vulkan 1.4+ extensions (conditionally enabled if supported by the active GPU driver)
+            boolean hasMinLodExt = supportedExts.contains("VK_EXT_image_view_min_lod");
+            boolean hasDescBufExt = supportedExts.contains("VK_EXT_descriptor_buffer");
+            boolean hasRayQueryExt = hasRT && supportedExts.contains("VK_KHR_ray_query");
+            boolean hasDynLocalReadExt = supportedExts.contains("VK_KHR_dynamic_rendering_local_read");
+            boolean hasMemPrioExt = supportedExts.contains("VK_EXT_memory_priority");
+            boolean hasPageableMemExt = hasMemPrioExt && supportedExts.contains("VK_EXT_pageable_device_local_memory");
+            boolean hasShaderObjExt = supportedExts.contains("VK_EXT_shader_object");
+            boolean hasOpticalFlowExt = supportedExts.contains("VK_NV_optical_flow");
+            boolean hasCalibTsExt = supportedExts.contains("VK_KHR_calibrated_timestamps");
+            boolean hasRobust2Ext = supportedExts.contains("VK_EXT_robustness2");
+
+            if (hasMinLodExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_image_view_min_lod"));
+                this.imageViewMinLodEnabled = true;
+            }
+            if (hasDescBufExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_descriptor_buffer"));
+                this.descriptorBufferEnabled = true;
+            }
+            if (hasRayQueryExt) {
+                extNames.add(arena.allocateFrom("VK_KHR_ray_query"));
+                this.rayQueryEnabled = true;
+            }
+            if (hasDynLocalReadExt) {
+                extNames.add(arena.allocateFrom("VK_KHR_dynamic_rendering_local_read"));
+                this.dynamicRenderingLocalReadEnabled = true;
+            }
+            if (hasMemPrioExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_memory_priority"));
+                this.memoryPriorityEnabled = true;
+            }
+            if (hasPageableMemExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_pageable_device_local_memory"));
+                this.pageableDeviceLocalMemoryEnabled = true;
+            }
+            if (hasShaderObjExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_shader_object"));
+                this.shaderObjectEnabled = true;
+            }
+            if (hasOpticalFlowExt) {
+                extNames.add(arena.allocateFrom("VK_NV_optical_flow"));
+                this.opticalFlowEnabled = true;
+            }
+            if (hasCalibTsExt) {
+                extNames.add(arena.allocateFrom("VK_KHR_calibrated_timestamps"));
+                this.calibratedTimestampsEnabled = true;
+            }
+            if (hasRobust2Ext) {
+                extNames.add(arena.allocateFrom("VK_EXT_robustness2"));
+                this.robustness2Enabled = true;
+            }
+            for (int m = 5; m <= 11; m++) {
+                String mName = "VK_KHR_maintenance" + m;
+                if (supportedExts.contains(mName)) {
+                    extNames.add(arena.allocateFrom(mName));
+                    this.maxMaintenanceExtLevel = m;
+                }
+            }
+            LOGGER.info("[VulkanContext] Extra extensions enabled: minLod={}, descBuf={}, rayQuery={}, dynLocalRead={}, memPrio={}, pageableVram={}, shaderObj={}, opticalFlow={}, calibTs={}, robust2={}, maxMaint={}",
+                    imageViewMinLodEnabled, descriptorBufferEnabled, rayQueryEnabled, dynamicRenderingLocalReadEnabled,
+                    memoryPriorityEnabled, pageableDeviceLocalMemoryEnabled, shaderObjectEnabled, opticalFlowEnabled,
+                    calibratedTimestampsEnabled, robustness2Enabled, maxMaintenanceExtLevel);
 
             pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
             for (int i = 0; i < extNames.size(); i++) {
@@ -1855,6 +1930,50 @@ public final class VulkanContext {
 
     public boolean isPresentWaitEnabled() {
         return presentWaitEnabled;
+    }
+
+    public boolean isImageViewMinLodEnabled() {
+        return imageViewMinLodEnabled;
+    }
+
+    public boolean isDescriptorBufferEnabled() {
+        return descriptorBufferEnabled;
+    }
+
+    public boolean isRayQueryEnabled() {
+        return rayQueryEnabled;
+    }
+
+    public boolean isDynamicRenderingLocalReadEnabled() {
+        return dynamicRenderingLocalReadEnabled;
+    }
+
+    public boolean isMemoryPriorityEnabled() {
+        return memoryPriorityEnabled;
+    }
+
+    public boolean isPageableDeviceLocalMemoryEnabled() {
+        return pageableDeviceLocalMemoryEnabled;
+    }
+
+    public boolean isShaderObjectEnabled() {
+        return shaderObjectEnabled;
+    }
+
+    public boolean isOpticalFlowEnabled() {
+        return opticalFlowEnabled;
+    }
+
+    public boolean isCalibratedTimestampsEnabled() {
+        return calibratedTimestampsEnabled;
+    }
+
+    public boolean isRobustness2Enabled() {
+        return robustness2Enabled;
+    }
+
+    public int getMaxMaintenanceExtLevel() {
+        return maxMaintenanceExtLevel;
     }
 
     public boolean isPushDescriptorEnabled() {

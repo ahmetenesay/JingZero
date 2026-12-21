@@ -62,7 +62,8 @@
       "Vec3SimdMixin",
       "AabbSimdMixin",
       "DataLayerSimdMixin",
-      "FastColorSimdMixin"
+      "FastColorSimdMixin",
+      "MultiPackResourceManagerMixin"
     ],
     "client": [
         "TextureAtlasMixin",

@@ -97,7 +97,9 @@ public final class JZRichTooltipRenderer {
             }
         }
         for (AbstractWidget w : rightWidgets) {
-            if (w.visible && w.isMouseOver(mouseX, mouseY)) {
+            if (w.visible
+                    && mouseX >= w.getX() && mouseX < w.getX() + w.getWidth()
+                    && mouseY >= w.getY() && mouseY < w.getY() + w.getHeight()) {
                 String desc = descResolver.apply(w);
                 tracker.update(w, desc, mouseX, mouseY);
                 return;

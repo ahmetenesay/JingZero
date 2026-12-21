@@ -59,13 +59,13 @@ public final class JZMenuChrome {
 
             skia.drawVectorRect(0, 0, leftWidth, screenH, JZVideoPalette.PALETTE_484336);
             skia.drawVectorRect(0, 0, leftWidth, 38, JZVideoPalette.PALETTE_504B40);
-            skia.drawVectorLine(leftWidth - 2.5f, 0, leftWidth - 2.5f, screenH, JZVideoPalette.PALETTE_000020, 1.0f);
-            skia.drawVectorLine(leftWidth - 1.5f, 0, leftWidth - 1.5f, screenH, JZVideoPalette.PALETTE_003464, 1.5f);
-            skia.drawVectorLine(leftWidth - 0.5f, 0, leftWidth - 0.5f, screenH, JZVideoPalette.PALETTE_696259, 1.0f);
+            skia.drawVectorLine(leftWidth - 2.0f, 0, leftWidth - 2.0f, screenH, JZVideoPalette.PALETTE_524C40, 1.0f);
+            skia.drawVectorLine(leftWidth - 1.0f, 0, leftWidth - 1.0f, screenH, JZVideoPalette.PALETTE_696259, 1.25f);
+            skia.drawVectorLine(leftWidth - 0.25f, 0, leftWidth - 0.25f, screenH, JZVideoPalette.PALETTE_7A7164, 0.75f);
 
             float sepPadStatic = leftWidth * 0.08f;
             skia.drawVectorCard(sepPadStatic, 9.0f, leftWidth - sepPadStatic * 2.0f, 21.0f, 4.0f,
-                    JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_17458F, 1.0f, false);
+                    JZVideoPalette.PALETTE_524C40, JZVideoPalette.PALETTE_7A7164, 1.0f, false);
             skia.drawCenteredBlackText(leftTitle, leftWidth * 0.5f, 15.0f, JZVideoPalette.PALETTE_8D8477, true);
             skia.drawVectorLine(sepPadStatic, 34.5f, leftWidth - sepPadStatic, 34.5f, JZVideoPalette.PALETTE_655D53, 1.0f);
         };
@@ -111,15 +111,16 @@ public final class JZMenuChrome {
             float boxInnerH = Math.max(12.0f, cardH - blurInsetY * 2.0f);
 
             skia.drawVectorGaussianBlurBox(boxX, boxY, boxInnerW, boxInnerH, 6.0f,
-                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 228), 7.5f);
-            skia.drawVectorRoundRectOutline(boxX, boxY, boxInnerW, boxInnerH, 6.0f,
-                    JZVideoPalette.PALETTE_585349, 0.95f);
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_655D53, 220), 8.0f);
+            skia.drawVectorCard(boxX, boxY, boxInnerW, boxInnerH, 6.0f,
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_524C40, 236),
+                    JZVideoPalette.PALETTE_7A7164, 1.0f, false);
 
             float contentTop = boxY + 6.0f;
             String overviewBadge = JZLocale.tr("jz.menu.category_overview");
             float badgeW = Math.min(boxInnerW - 12.0f, Math.max(66.0f, skia.measureTextWidth(overviewBadge, true) + 12.0f));
             skia.drawVectorCard(boxX + 6.0f, contentTop, badgeW, 13.5f, 3.0f,
-                    JZVideoPalette.PALETTE_000F5C, JZVideoPalette.PALETTE_003D7C, 0.8f, false);
+                    JZVideoPalette.PALETTE_585349, JZVideoPalette.PALETTE_8D8477, 0.8f, false);
             skia.drawText(skia.truncateToWidth(overviewBadge, badgeW - 8.0f, true),
                     boxX + 11.0f, contentTop + 2.5f, JZVideoPalette.PALETTE_8D8477, true, true);
 
@@ -378,8 +379,8 @@ public final class JZMenuChrome {
             int catBotY = Math.round(getCategorySectionBottom(categories.length)) + 8;
             int botSepY = (screenH - 50) - 8;
             if (botSepY - catBotY > 28 && description != null) {
-                guiGraphics.fill(btnPad, catBotY + 2, leftWidth - btnPad, botSepY - 2, JZVideoPalette.PALETTE_00082E);
-                guiGraphics.renderOutline(btnPad, catBotY + 2, leftWidth - btnPad * 2, (botSepY - 2) - (catBotY + 2), JZVideoPalette.PALETTE_585349);
+                guiGraphics.fill(btnPad, catBotY + 2, leftWidth - btnPad, botSepY - 2, JZVideoPalette.PALETTE_524C40);
+                guiGraphics.renderOutline(btnPad, catBotY + 2, leftWidth - btnPad * 2, (botSepY - 2) - (catBotY + 2), JZVideoPalette.PALETTE_7A7164);
                 var descLines = font.split(Component.literal(description), Math.max(40, leftWidth - 24));
                 int maxL = Math.max(1, (botSepY - catBotY - 12) / 10);
                 for (int l = 0; l < Math.min(descLines.size(), maxL); l++) {

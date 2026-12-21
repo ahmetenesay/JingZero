@@ -2,6 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.input.GlfwGamepadManager;
 import net.chiretallyn.jing_zero.input.JZInputConfig;
+import net.chiretallyn.jing_zero.ui.JZLocale;
 import net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.components.Button;
@@ -25,6 +26,14 @@ public abstract class ControlsScreenMixin extends OptionsSubScreen {
         super(lastScreen, options, title);
     }
 
+    private static String localizedDeviceLabel(JZInputConfig.InputDeviceMode mode) {
+        return switch (mode) {
+            case AUTO -> JZLocale.tr("jz.controls.device.auto");
+            case KEYBOARD_MOUSE -> JZLocale.tr("jz.controls.device.kbm");
+            case GAMEPAD -> JZLocale.tr("jz.controls.device.gamepad");
+        };
+    }
+
     @Inject(method = {"init", "m_7856_"}, at = @At("TAIL"))
     private void onControlsInit(CallbackInfo ci) {
         GlfwGamepadManager.getInstance().ensureInitialized();
@@ -35,18 +44,18 @@ public abstract class ControlsScreenMixin extends OptionsSubScreen {
         int rowY = Math.min(this.height - 56, this.height / 6 + 12 + 24 * 5);
 
         this.addRenderableWidget(Button.builder(
-                Component.literal("Girdi: " + cfg.inputDeviceMode.displayName),
+                Component.literal(JZLocale.tr("jz.controls.device_short") + ": " + localizedDeviceLabel(cfg.inputDeviceMode)),
                 btn -> {
                     cfg.inputDeviceMode = cfg.inputDeviceMode.next();
                     cfg.save();
-                    btn.setMessage(Component.literal("Girdi: " + cfg.inputDeviceMode.displayName));
+                    btn.setMessage(Component.literal(JZLocale.tr("jz.controls.device_short") + ": " + localizedDeviceLabel(cfg.inputDeviceMode)));
                 }).bounds(leftX, rowY, 150, 20).build());
 
         this.addRenderableWidget(Button.builder(
-                Component.literal("Kumanda & Atamalar..."),
+                Component.literal(JZLocale.tr("jz.controls.open_button")),
                 btn -> {
                     if (this.minecraft != null) {
-                        this.minecraft.setScreen(new JZGamepadControlsScreen((Screen) this, this.options));
+                        this.minecraft.setScreen(new JZGamepadControlsScreen(this, this.options));
                     }
                 }).bounds(rightX, rowY, 150, 20).build());
     }

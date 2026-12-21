@@ -278,7 +278,7 @@ public final class VulkanPbrMaterialManager {
     private final Map<String, Integer> sliceByFaceKey = new ConcurrentHashMap<>();
     private final Map<String, String> csCatalogToMinecraftAliases = new ConcurrentHashMap<>();
 
-    // Off-heap neutral fallback pixel data for all 5 channels (Slice 0)
+    // Off-heap neutral fallback pixel data for all PBR channels (Slice 0)
     private final MemorySegment neutralFallbackSliceData;
 
     private MemorySegment device = MemorySegment.NULL;
@@ -311,7 +311,7 @@ public final class VulkanPbrMaterialManager {
             pbrImagesAllocated[i] = false;
         }
         java.util.Arrays.fill(slice2dDiffuseViews, MemorySegment.NULL);
-        this.neutralFallbackSliceData = TbbArena.ofShared().allocate(20L, 4L);
+        this.neutralFallbackSliceData = TbbArena.ofShared().allocate((long) PbrChannelRole.values().length * 4L, 4L);
         for (PbrChannelRole role : PbrChannelRole.values()) {
             long offset = (long) role.bindingIndex() * 4L;
             byte[] rgba = role.neutralPixelRGBA();
@@ -1794,9 +1794,11 @@ public final class VulkanPbrMaterialManager {
         if (device.equals(MemorySegment.NULL) || set1DescriptorSet.equals(MemorySegment.NULL) || pbrSampler.equals(MemorySegment.NULL)) {
             return;
         }
+        boolean hasAoEdge = (pbrImageViews[5] != null && !pbrImageViews[5].equals(MemorySegment.NULL));
+        int maxWrites = hasAoEdge ? 6 : 5;
         try (Arena arena = TbbArena.ofConfined()) {
-            MemorySegment writes = VkWriteDescriptorSet.allocateArray(5, arena);
-            MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(5, arena);
+            MemorySegment writes = VkWriteDescriptorSet.allocateArray(maxWrites, arena);
+            MemorySegment imageInfos = VkDescriptorImageInfo.allocateArray(maxWrites, arena);
             int writeCount = 0;
             for (int b = 0; b < 5; b++) {
                 if (pbrImageViews[b] == null || pbrImageViews[b].equals(MemorySegment.NULL)) continue;
@@ -1810,6 +1812,25 @@ public final class VulkanPbrMaterialManager {
                 VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
                 VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
                 VkWriteDescriptorSet.dstBinding(writeSlice, b);
+                VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
+                VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
+                VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+                VkWriteDescriptorSet.pImageInfo(writeSlice, imgInfoSlice);
+                VkWriteDescriptorSet.pBufferInfo(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(writeSlice, MemorySegment.NULL);
+                writeCount++;
+            }
+            if (hasAoEdge) {
+                MemorySegment imgInfoSlice = VkDescriptorImageInfo.asSlice(imageInfos, writeCount);
+                VkDescriptorImageInfo.sampler(imgInfoSlice, this.pbrSampler);
+                VkDescriptorImageInfo.imageView(imgInfoSlice, pbrImageViews[5]);
+                VkDescriptorImageInfo.imageLayout(imgInfoSlice, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+                MemorySegment writeSlice = VkWriteDescriptorSet.asSlice(writes, writeCount);
+                VkWriteDescriptorSet.sType(writeSlice, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(writeSlice, MemorySegment.NULL);
+                VkWriteDescriptorSet.dstSet(writeSlice, this.set1DescriptorSet);
+                VkWriteDescriptorSet.dstBinding(writeSlice, 7);
                 VkWriteDescriptorSet.dstArrayElement(writeSlice, 0);
                 VkWriteDescriptorSet.descriptorCount(writeSlice, 1);
                 VkWriteDescriptorSet.descriptorType(writeSlice, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());

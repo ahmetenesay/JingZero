@@ -29,7 +29,8 @@ public final class JZInputConfig {
     private static final JZInputConfig INSTANCE = new JZInputConfig();
     private final EnumMap<GamepadAction, GamepadBinding> bindings = new EnumMap<>(GamepadAction.class);
     public InputDeviceMode inputDeviceMode = InputDeviceMode.AUTO;
-    public int activeGamepadSlot = -1; // -1 = Auto first connected GLFW gamepad, 0..15 = explicit slot
+    private final EnumMap<HapticEvent, Float> eventIntensities = new EnumMap<>(HapticEvent.class);
+    private final EnumMap<HapticEvent, Float> eventBalances = new EnumMap<>(HapticEvent.class);
     public boolean rawMouseInput = true;
     public float stickDeadzone = 0.16f;      // 0.05 .. 0.40
     public float triggerThreshold = 0.30f;   // 0.10 .. 0.90
@@ -38,9 +39,14 @@ public final class JZInputConfig {
     public boolean invertLookY = false;
     public float guiCursorSpeed = 620.0f;    // 200 .. 1400 px/sec
     public boolean hapticsEnabled = true;    // SDL3 Gamepad Rumble & Trigger Haptics
-    public float hapticIntensity = 0.85f;    // 0.10 .. 1.00
+    public InputApiBackend inputApiBackend = InputApiBackend.SDL3;
+    public int activeGamepadSlot = -1; // -1 = Auto first connected gamepad, 0..15 = explicit slot
+    public boolean impulseTriggersEnabled = true;
+    public boolean directionalHapticsEnabled = true;
+    public float hapticIntensity = 0.85f;    // 0.00 .. 1.00 master gain
     private JZInputConfig() {
         resetBindingsToDefaults();
+        resetHapticsToDefaults();
         load();
     }
 
@@ -100,15 +106,118 @@ public final class JZInputConfig {
         return inputDeviceMode == InputDeviceMode.AUTO || inputDeviceMode == InputDeviceMode.KEYBOARD_MOUSE;
     }
 
+    public static float computeLeftGain(float balance) {
+        float b = Math.max(-1.0f, Math.min(1.0f, balance));
+        return b <= 0.0f ? 1.0f : (1.0f - b);
+    }
+
+    public static float computeRightGain(float balance) {
+        float b = Math.max(-1.0f, Math.min(1.0f, balance));
+        return b >= 0.0f ? 1.0f : (1.0f + b);
+    }
+
     public synchronized void clampAll() {
         if (inputDeviceMode == null) inputDeviceMode = InputDeviceMode.AUTO;
+        if (inputApiBackend == null) inputApiBackend = InputApiBackend.SDL3;
         activeGamepadSlot = Math.max(-1, Math.min(15, activeGamepadSlot));
         stickDeadzone = clampFloat(stickDeadzone, 0.05f, 0.40f, 0.16f);
         triggerThreshold = clampFloat(triggerThreshold, 0.10f, 0.90f, 0.30f);
         lookSensitivity = clampFloat(lookSensitivity, 0.25f, 4.00f, 1.25f);
         lookCurveExponent = clampFloat(lookCurveExponent, 1.00f, 3.00f, 1.85f);
         guiCursorSpeed = clampFloat(guiCursorSpeed, 200.0f, 1400.0f, 620.0f);
-        hapticIntensity = clampFloat(hapticIntensity, 0.10f, 1.00f, 0.85f);
+        hapticIntensity = clampFloat(hapticIntensity, 0.00f, 1.00f, 0.85f);
+        for (HapticEvent evt : HapticEvent.values()) {
+            eventIntensities.put(evt, clampFloat(getEventIntensity(evt), 0.0f, 1.0f, evt.defaultIntensity));
+            eventBalances.put(evt, clampFloat(getEventBalance(evt), -1.0f, 1.0f, evt.defaultBalance));
+        }
+    }
+
+    public synchronized void resetHapticsToDefaults() {
+        hapticsEnabled = true;
+        impulseTriggersEnabled = true;
+        directionalHapticsEnabled = true;
+        hapticIntensity = 0.85f;
+        for (HapticEvent evt : HapticEvent.values()) {
+            eventIntensities.put(evt, evt.defaultIntensity);
+            eventBalances.put(evt, evt.defaultBalance);
+        }
+    }
+
+    public synchronized float getEventIntensity(HapticEvent event) {
+        if (event == null) return 0.0f;
+        Float v = eventIntensities.get(event);
+        return v != null ? v : event.defaultIntensity;
+    }
+
+    public synchronized void setEventIntensity(HapticEvent event, float intensity) {
+        if (event == null) return;
+        eventIntensities.put(event, clampFloat(intensity, 0.0f, 1.0f, event.defaultIntensity));
+    }
+
+    public synchronized float getEventBalance(HapticEvent event) {
+        if (event == null) return 0.0f;
+        Float v = eventBalances.get(event);
+        return v != null ? v : event.defaultBalance;
+    }
+
+    public synchronized void setEventBalance(HapticEvent event, float balance) {
+        if (event == null) return;
+        eventBalances.put(event, clampFloat(balance, -1.0f, 1.0f, event.defaultBalance));
+    }
+
+    public boolean isSdl3ApiSelected() {
+        return inputApiBackend == InputApiBackend.SDL3;
+    }
+
+    public boolean isRumbleEffectiveEnabled() {
+        return isSdl3ApiSelected() && hapticsEnabled && hapticIntensity > 0.001f;
+    }
+
+    public synchronized ConfigSnapshot captureSnapshot() {
+        return new ConfigSnapshot(
+                inputDeviceMode,
+                inputApiBackend,
+                activeGamepadSlot,
+                rawMouseInput,
+                stickDeadzone,
+                triggerThreshold,
+                lookSensitivity,
+                lookCurveExponent,
+                invertLookY,
+                guiCursorSpeed,
+                hapticsEnabled,
+                impulseTriggersEnabled,
+                directionalHapticsEnabled,
+                hapticIntensity,
+                new EnumMap<>(bindings),
+                new EnumMap<>(eventIntensities),
+                new EnumMap<>(eventBalances)
+        );
+    }
+
+    public synchronized void restoreSnapshot(ConfigSnapshot s) {
+        if (s == null) return;
+        inputDeviceMode = s.inputDeviceMode();
+        inputApiBackend = s.inputApiBackend();
+        activeGamepadSlot = s.activeGamepadSlot();
+        rawMouseInput = s.rawMouseInput();
+        stickDeadzone = s.stickDeadzone();
+        triggerThreshold = s.triggerThreshold();
+        lookSensitivity = s.lookSensitivity();
+        lookCurveExponent = s.lookCurveExponent();
+        invertLookY = s.invertLookY();
+        guiCursorSpeed = s.guiCursorSpeed();
+        hapticsEnabled = s.hapticsEnabled();
+        impulseTriggersEnabled = s.impulseTriggersEnabled();
+        directionalHapticsEnabled = s.directionalHapticsEnabled();
+        hapticIntensity = s.hapticIntensity();
+        bindings.clear();
+        bindings.putAll(s.bindings());
+        eventIntensities.clear();
+        eventIntensities.putAll(s.eventIntensities());
+        eventBalances.clear();
+        eventBalances.putAll(s.eventBalances());
+        clampAll();
     }
 
     public synchronized void load() {
@@ -120,6 +229,7 @@ public final class JZInputConfig {
         try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
             p.load(in);
             inputDeviceMode = InputDeviceMode.fromId(parseInt(p.getProperty("inputDeviceMode"), 0, 2, 0));
+            inputApiBackend = InputApiBackend.fromId(parseInt(p.getProperty("inputApiBackend"), 0, 1, 1));
             activeGamepadSlot = parseInt(p.getProperty("activeGamepadSlot"), -1, 15, -1);
             rawMouseInput = Boolean.parseBoolean(p.getProperty("rawMouseInput", "true"));
             stickDeadzone = parseFloat(p.getProperty("stickDeadzone"), 0.05f, 0.40f, 0.16f);
@@ -129,12 +239,24 @@ public final class JZInputConfig {
             invertLookY = Boolean.parseBoolean(p.getProperty("invertLookY", "false"));
             guiCursorSpeed = parseFloat(p.getProperty("guiCursorSpeed"), 200.0f, 1400.0f, 620.0f);
             hapticsEnabled = Boolean.parseBoolean(p.getProperty("hapticsEnabled", "true"));
-            hapticIntensity = parseFloat(p.getProperty("hapticIntensity"), 0.10f, 1.00f, 0.85f);
+            impulseTriggersEnabled = Boolean.parseBoolean(p.getProperty("impulseTriggersEnabled", "true"));
+            directionalHapticsEnabled = Boolean.parseBoolean(p.getProperty("directionalHapticsEnabled", "true"));
+            hapticIntensity = parseFloat(p.getProperty("hapticIntensity"), 0.00f, 1.00f, 0.85f);
 
             for (GamepadAction a : GamepadAction.values()) {
                 String v = p.getProperty("bind." + a.name());
                 if (v != null) {
                     bindings.put(a, GamepadBinding.parse(v, a.defaultBinding));
+                }
+            }
+            for (HapticEvent evt : HapticEvent.values()) {
+                String iv = p.getProperty("haptic." + evt.configKey + ".intensity");
+                if (iv != null) {
+                    eventIntensities.put(evt, parseFloat(iv, 0.0f, 1.0f, evt.defaultIntensity));
+                }
+                String bv = p.getProperty("haptic." + evt.configKey + ".balance");
+                if (bv != null) {
+                    eventBalances.put(evt, parseFloat(bv, -1.0f, 1.0f, evt.defaultBalance));
                 }
             }
             clampAll();
@@ -148,6 +270,7 @@ public final class JZInputConfig {
         clampAll();
         Properties p = new Properties();
         p.setProperty("inputDeviceMode", String.valueOf(inputDeviceMode.id));
+        p.setProperty("inputApiBackend", String.valueOf(inputApiBackend.id));
         p.setProperty("activeGamepadSlot", String.valueOf(activeGamepadSlot));
         p.setProperty("rawMouseInput", String.valueOf(rawMouseInput));
         p.setProperty("stickDeadzone", String.format(Locale.ROOT, "%.3f", stickDeadzone));
@@ -157,16 +280,22 @@ public final class JZInputConfig {
         p.setProperty("invertLookY", String.valueOf(invertLookY));
         p.setProperty("guiCursorSpeed", String.format(Locale.ROOT, "%.1f", guiCursorSpeed));
         p.setProperty("hapticsEnabled", String.valueOf(hapticsEnabled));
+        p.setProperty("impulseTriggersEnabled", String.valueOf(impulseTriggersEnabled));
+        p.setProperty("directionalHapticsEnabled", String.valueOf(directionalHapticsEnabled));
         p.setProperty("hapticIntensity", String.format(Locale.ROOT, "%.2f", hapticIntensity));
         for (GamepadAction a : GamepadAction.values()) {
             p.setProperty("bind." + a.name(), getBinding(a).name());
+        }
+        for (HapticEvent evt : HapticEvent.values()) {
+            p.setProperty("haptic." + evt.configKey + ".intensity", String.format(Locale.ROOT, "%.2f", getEventIntensity(evt)));
+            p.setProperty("haptic." + evt.configKey + ".balance", String.format(Locale.ROOT, "%.2f", getEventBalance(evt)));
         }
         try {
             if (CONFIG_PATH.getParent() != null) {
                 Files.createDirectories(CONFIG_PATH.getParent());
             }
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero Native Panama GLFW Input & Gamepad Configuration");
+                p.store(out, "JingZero Native Panama GLFW/SDL3 Input & Gamepad Configuration");
             }
         } catch (Exception e) {
             LOGGER.warn("[JZInputConfig] Failed to save {}: {}", CONFIG_PATH, e.getMessage());
@@ -294,5 +423,73 @@ public final class JZInputConfig {
             this.label = label;
             this.defaultBinding = defaultBinding;
         }
+    }
+
+    public enum InputApiBackend {
+        GLFW(0, "GLFW 3.4"),
+        SDL3(1, "SDL3");
+
+        public final int id;
+        public final String displayName;
+
+        InputApiBackend(int id, String displayName) {
+            this.id = id;
+            this.displayName = displayName;
+        }
+
+        public static InputApiBackend fromId(int id) {
+            return id == GLFW.id ? GLFW : SDL3;
+        }
+    }
+
+    public enum HapticEvent {
+        MELEE_HIT("attack", 0.85f, 0.25f, 0.55f, 0.90f, 0.75f, 85),
+        DAMAGE_TAKEN("damage", 1.00f, 0.00f, 0.95f, 0.65f, 0.55f, 175),
+        EXPLOSION("explosion", 1.00f, -0.10f, 1.00f, 0.55f, 0.65f, 260),
+        BOW_CROSSBOW("bow", 0.70f, 0.45f, 0.22f, 0.68f, 0.90f, 70),
+        MINING_BREAK("mining", 0.65f, 0.35f, 0.35f, 0.60f, 0.55f, 60),
+        FALL_ELYTRA("fall", 0.90f, 0.00f, 0.88f, 0.40f, 0.45f, 140),
+        SHIELD_BLOCK("shield", 0.95f, -0.65f, 0.85f, 0.70f, 0.95f, 115),
+        GUI_WHEEL("gui", 0.35f, 0.00f, 0.15f, 0.40f, 0.20f, 35);
+
+        public final String configKey;
+        public final float defaultIntensity;
+        public final float defaultBalance;
+        public final float baseLowFreq;
+        public final float baseHighFreq;
+        public final float baseTrigger;
+        public final int defaultDurationMs;
+
+        HapticEvent(String configKey, float defaultIntensity, float defaultBalance,
+                    float baseLowFreq, float baseHighFreq, float baseTrigger, int defaultDurationMs) {
+            this.configKey = configKey;
+            this.defaultIntensity = defaultIntensity;
+            this.defaultBalance = defaultBalance;
+            this.baseLowFreq = baseLowFreq;
+            this.baseHighFreq = baseHighFreq;
+            this.baseTrigger = baseTrigger;
+            this.defaultDurationMs = defaultDurationMs;
+        }
+    }
+
+    public record ConfigSnapshot(
+            InputDeviceMode inputDeviceMode,
+            InputApiBackend inputApiBackend,
+            int activeGamepadSlot,
+            boolean rawMouseInput,
+            float stickDeadzone,
+            float triggerThreshold,
+            float lookSensitivity,
+            float lookCurveExponent,
+            boolean invertLookY,
+            float guiCursorSpeed,
+            boolean hapticsEnabled,
+            boolean impulseTriggersEnabled,
+            boolean directionalHapticsEnabled,
+            float hapticIntensity,
+            EnumMap<GamepadAction, GamepadBinding> bindings,
+            EnumMap<HapticEvent, Float> eventIntensities,
+            EnumMap<HapticEvent, Float> eventBalances
+    ) {
     }
 }

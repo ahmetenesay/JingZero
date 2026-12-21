@@ -161,20 +161,91 @@ public final class GlfwGamepadManager {
     }
 
     public boolean isHapticsSupported() {
-        return hapticBackend.isSupported();
+        return JZInputConfig.getInstance().isSdl3ApiSelected() && hapticBackend.isSupported();
     }
 
     public String getHapticStatusLabel() {
+        if (!JZInputConfig.getInstance().isSdl3ApiSelected()) {
+            return "GLFW 3.4 (Rumble Locked)";
+        }
         return hapticBackend.getBackendLabel();
     }
 
     public void triggerRumble(float lowFreq, float highFreq, int durationMs) {
-        if (activeSlot >= 0 && hapticBackend.isSupported()) {
-            hapticBackend.triggerRumble(activeSlot,
+        JZInputConfig cfg = JZInputConfig.getInstance();
+        if (!cfg.isRumbleEffectiveEnabled() || !hapticBackend.isSupported()) {
+            return;
+        }
+        int targetSlot = activeSlot >= 0 ? activeSlot : 0;
+        if (activeSlot >= 0) {
+            hapticBackend.triggerRumble(targetSlot,
                     Math.max(0f, Math.min(1f, lowFreq)),
                     Math.max(0f, Math.min(1f, highFreq)),
                     Math.max(0, durationMs));
         }
+    }
+
+    public void triggerHapticEvent(JZInputConfig.HapticEvent event, float strengthScale, int durationMs) {
+        triggerHapticEventWithPan(event, strengthScale, Float.NaN, durationMs);
+    }
+
+    public void triggerHapticEventWithPan(JZInputConfig.HapticEvent event, float strengthScale, float panOverride, int durationMs) {
+        if (event == null) return;
+        JZInputConfig cfg = JZInputConfig.getInstance();
+        if (!cfg.isRumbleEffectiveEnabled() || !hapticBackend.isSupported()) {
+            return;
+        }
+        float evIntensity = cfg.getEventIntensity(event);
+        if (evIntensity <= 0.001f) {
+            return;
+        }
+        int targetSlot = activeSlot >= 0 ? activeSlot : -1;
+        if (targetSlot < 0) {
+            return;
+        }
+        float balance = Float.isFinite(panOverride)
+                ? Math.max(-1.0f, Math.min(1.0f, panOverride))
+                : cfg.getEventBalance(event);
+        float combinedScale = evIntensity * Math.max(0f, Math.min(1.5f, strengthScale));
+        hapticBackend.triggerStereoRumble(
+                targetSlot,
+                event.baseLowFreq,
+                event.baseHighFreq,
+                event.baseTrigger,
+                balance,
+                combinedScale,
+                durationMs > 0 ? durationMs : event.defaultDurationMs
+        );
+    }
+
+    public int getActiveMotorCount() {
+        return isHapticsSupported() ? hapticBackend.getMotorCount(Math.max(0, activeSlot)) : 0;
+    }
+
+    public boolean hasActiveTriggerRumble() {
+        return isHapticsSupported() && hapticBackend.hasTriggerRumble(Math.max(0, activeSlot));
+    }
+
+    public void testHapticEvent(JZInputConfig.HapticEvent event) {
+        if (event == null) return;
+        JZInputConfig cfg = JZInputConfig.getInstance();
+        if (!cfg.isSdl3ApiSelected() || !cfg.hapticsEnabled || !hapticBackend.isSupported()) {
+            return;
+        }
+        float evIntensity = cfg.getEventIntensity(event);
+        if (evIntensity <= 0.001f) {
+            return;
+        }
+        int targetSlot = activeSlot >= 0 ? activeSlot : 0;
+        hapticBackend.triggerStereoRumble(
+                targetSlot,
+                event.baseLowFreq,
+                event.baseHighFreq,
+                event.baseTrigger,
+                cfg.getEventBalance(event),
+                Math.max(0.25f, evIntensity),
+                Math.max(120, event.defaultDurationMs)
+        );
     }
 
     /**
@@ -481,11 +552,11 @@ public final class GlfwGamepadManager {
         // 4. Edge-Triggered Actions
         if (justPressed(GamepadAction.ATTACK)) {
             KeyMapping.click(opt.keyAttack.getKey());
-            triggerRumble(0.28f, 0.45f, 55);
+            triggerHapticEvent(JZInputConfig.HapticEvent.MINING_BREAK, 0.45f, 45);
         }
         if (justPressed(GamepadAction.USE_ITEM)) {
             KeyMapping.click(opt.keyUse.getKey());
-            triggerRumble(0.18f, 0.25f, 40);
+            triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.35f, 35);
         }
         if (justPressed(GamepadAction.DROP_ITEM)) KeyMapping.click(opt.keyDrop.getKey());
         if (justPressed(GamepadAction.SWAP_OFFHAND)) KeyMapping.click(opt.keySwapOffhand.getKey());
@@ -493,9 +564,11 @@ public final class GlfwGamepadManager {
 
         if (justPressed(GamepadAction.HOTBAR_NEXT)) {
             mc.player.getInventory().selected = (mc.player.getInventory().selected + 1) % 9;
+            triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.40f, 30);
         }
         if (justPressed(GamepadAction.HOTBAR_PREV)) {
             mc.player.getInventory().selected = (mc.player.getInventory().selected + 8) % 9;
+            triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.40f, 30);
         }
         if (justPressed(GamepadAction.INVENTORY)) {
             mc.setScreen(new InventoryScreen(mc.player));
@@ -580,6 +653,31 @@ public final class GlfwGamepadManager {
         String getBackendLabel();
 
         void triggerRumble(int slot, float lowFreqMotor, float highFreqMotor, int durationMs);
+
+        default void triggerStereoRumble(
+                int slot,
+                float lowFreqMotor,
+                float highFreqMotor,
+                float triggerBase,
+                float lrBalance,
+                float eventScale,
+                int durationMs
+        ) {
+            float leftGain = JZInputConfig.computeLeftGain(lrBalance);
+            float rightGain = JZInputConfig.computeRightGain(lrBalance);
+            triggerRumble(slot,
+                    Math.max(0f, Math.min(1f, lowFreqMotor * leftGain * eventScale)),
+                    Math.max(0f, Math.min(1f, highFreqMotor * rightGain * eventScale)),
+                    durationMs);
+        }
+
+        default int getMotorCount(int slot) {
+            return isSupported() ? 2 : 0;
+        }
+
+        default boolean hasTriggerRumble(int slot) {
+            return false;
+        }
     }
 
     public record ConnectedController(int slot, String name, String guid, boolean isMappedGamepad) {
