@@ -98,17 +98,23 @@ public final class LeashRenderer3D {
         }
         float snapDist = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance().leashSnapDistance;
         int segCount = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.computeDynamicLongitudinalSegments(arcLen, snapDist);
-        // Cap visual TLAS/raster subdivision to keep curved 18-node rope silky smooth without spawning 512 separate TLAS instances
+        // Chunk-based LOD (1 chunk = 16 blocks): keeps full 64-sided braided cylinder smoothness while preventing
+        // thousands of redundant TLAS instances (7 leashes x 512 instances was burning 1,200+ ms/frame!).
         net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
-        int visualCap = 64;
+        int visualCap = 48; // 0..1 chunk: 48 miter-joined smooth segments (~12cm each) x 64 radial sides
         if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
             net.minecraft.world.phys.Vec3 cam = mc.gameRenderer.getMainCamera().getPosition();
             double midX = (ctrlNodes[0] + ctrlNodes[maxIdx(ctrlCount) * 3]) * 0.5;
             double midY = (ctrlNodes[1] + ctrlNodes[maxIdx(ctrlCount) * 3 + 1]) * 0.5;
             double midZ = (ctrlNodes[2] + ctrlNodes[maxIdx(ctrlCount) * 3 + 2]) * 0.5;
-            double distSq = (midX - cam.x) * (midX - cam.x) + (midY - cam.y) * (midY - cam.y) + (midZ - cam.z) * (midZ - cam.z);
-            if (distSq > 256.0) visualCap = 24;
-            else if (distSq > 64.0) visualCap = 40;
+            double distBlocks = Math.sqrt(
+                    (midX - cam.x) * (midX - cam.x)
+                            + (midY - cam.y) * (midY - cam.y)
+                            + (midZ - cam.z) * (midZ - cam.z));
+            double distChunks = distBlocks / 16.0;
+            if (distChunks > 4.0) visualCap = 12;
+            else if (distChunks > 2.0) visualCap = 20;
+            else if (distChunks > 1.0) visualCap = 32;
         }
         if (segCount > visualCap) segCount = visualCap;
         int maxIdx = ctrlCount - 1;
@@ -292,7 +298,8 @@ public final class LeashRenderer3D {
         int mobSkyLight = mob.level().getBrightness(LightLayer.SKY, mobBlock);
         int holderSkyLight = mob.level().getBrightness(LightLayer.SKY, holderBlock);
 
-        // 1. Hardware Ray Tracing path: submit arc-length-banded 64-sided cylindrical instances in world space
+            // 1. Hardware Ray Tracing path: submit arc-length-banded 64-sided cylindrical instances in world space.
+            // Never fall through to the heavy CPU rasterizer when RT is active (eliminates 900K+ wasted CPU vertices/frame!).
         if (ShaderSystem.getInstance().isRtReady()
                 && GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive()
                 && leadBinding != null && leadBinding.has5ChannelArray()) {
@@ -301,10 +308,8 @@ public final class LeashRenderer3D {
                     && cylBands[0].getStaticBoneBlas() != null && cylBands[0].getStaticBoneBlas().isBuilt()) {
                 submitSegmentsToTlas(nodes, segCount, cylBands, leadBinding,
                         mobBlockLight, holderBlockLight, mobSkyLight, holderSkyLight);
-                if (GpuEntityModelCompiler.getInstance().isGpuDirectExclusiveMode()) {
-                    return;
-                }
             }
+            return;
         }
 
         // 2. Vulkan Rasterization / Hybrid fallback path using KTX2 2D BC7_SRGB slice view
@@ -329,6 +334,7 @@ public final class LeashRenderer3D {
         mat4[15] = 1.0f;
 
         float rx = 0.0f, ry = 1.0f, rz = 0.0f;
+        float prevTx = 0.0f, prevTy = 0.0f, prevTz = 0.0f;
         boolean initBasis = false;
         double cumLen = 0.0;
 
@@ -352,6 +358,7 @@ public final class LeashRenderer3D {
             float ty = (float) (dy / len);
             float tz = (float) (dz / len);
 
+            float bendOverlap = 0.0f;
             if (!initBasis) {
                 float refX = (Math.abs(ty) < 0.92f) ? 0.0f : 1.0f;
                 float refY = (Math.abs(ty) < 0.92f) ? 1.0f : 0.0f;
@@ -360,11 +367,20 @@ public final class LeashRenderer3D {
                 rz = refX * ty - refY * tx;
                 initBasis = true;
             } else {
+                float cosBend = Math.max(-0.99f, Math.min(1.0f, prevTx * tx + prevTy * ty + prevTz * tz));
+                float sinHalf = (float) Math.sqrt(Math.max(0.0, (1.0 - cosBend) * 0.5));
+                float cosHalf = (float) Math.sqrt(Math.max(1e-4, (1.0 + cosBend) * 0.5));
+                bendOverlap = ROPE_RADIUS * Math.min(2.0f, sinHalf / cosHalf);
+
                 float dot = rx * tx + ry * ty + rz * tz;
                 rx -= tx * dot;
                 ry -= ty * dot;
                 rz -= tz * dot;
             }
+            prevTx = tx;
+            prevTy = ty;
+            prevTz = tz;
+
             float rLen = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
             if (rLen < 1e-4f) {
                 rx = 1.0f;
@@ -378,8 +394,9 @@ public final class LeashRenderer3D {
             float uy = tz * rx - tx * rz;
             float uz = tx * ry - ty * rx;
 
-            // Exact segment half-length (tucked bevel shoulders inside the baked band handle curved bends seamlessly)
-            float halfLen = (float) (len * 0.5);
+            // Seal outer curve joints mathematically (exact miter overlap = R * tan(bend/2) + base seam margin)
+            // so adjacent 64-sided rope segments form one continuous, gap-free braided body at every curve angle.
+            float halfLen = (float) (len * 0.5 + Math.max(ROPE_RADIUS * 0.35f, bendOverlap + 0.006f));
             float midX = (float) ((nodes[i0] + nodes[i1]) * 0.5);
             float midY = (float) ((nodes[i0 + 1] + nodes[i1 + 1]) * 0.5);
             float midZ = (float) ((nodes[i0 + 2] + nodes[i1 + 2]) * 0.5);

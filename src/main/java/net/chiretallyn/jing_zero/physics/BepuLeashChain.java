@@ -67,6 +67,8 @@ public final class BepuLeashChain implements AutoCloseable {
     private final BodyHandle[] nodeHandles = new BodyHandle[INTERIOR_NODES];
     private final ConstraintHandle[] linkHandles = new ConstraintHandle[SEGMENT_COUNT];
     private final List<StaticHandle> activeEnvStatics = new ArrayList<>();
+    private final List<TypedIndex> activeCustomShapes = new ArrayList<>();
+    private final TypedIndex sharedUnitCubeShape;
     // Double-buffered world-space node snapshots (prev/curr) for tear-free partialTick render interpolation
     private final double[] prevNodesWorld = new double[TOTAL_NODES * 3];
     private final TypedIndex nodeShapeIndex;
@@ -101,6 +103,7 @@ public final class BepuLeashChain implements AutoCloseable {
 
         Sphere nodeSphere = new Sphere(NODE_RADIUS);
         this.nodeShapeIndex = simulation.Shapes.Add(nodeSphere);
+        this.sharedUnitCubeShape = simulation.Shapes.Add(new Box(1.0f, 1.0f, 1.0f));
         BodyInertia nodeInertia = nodeSphere.ComputeInertia(NODE_MASS);
         CollidableDescription nodeCollidable = new CollidableDescription(nodeShapeIndex, 0.05f);
         CollidableDescription anchorCollidable = new CollidableDescription(new TypedIndex(), 0.0f);
@@ -283,9 +286,9 @@ public final class BepuLeashChain implements AutoCloseable {
             }
         }
 
-        // 4. Sync static world block colliders AND nearby Entity bounding boxes around the rope
-        // Throttle to once per world tick (20 Hz) or significant endpoint move (> 0.5 blocks)
-        // so rendering frames never waste CPU scanning 2,197 blocks repeatedly.
+        // 4. Sync static world block colliders AND nearby Entity bounding boxes around the rope.
+        // Throttled to 5 Hz (every 4 world ticks) or significant endpoint move (> 0.75 blocks)
+        // so rendering frames never stall rebuilding hundreds of BEPU static broadphase boxes per leash.
         if (level != null) {
             double moveASq = (ax - lastColliderAx) * (ax - lastColliderAx)
                     + (ay - lastColliderAy) * (ay - lastColliderAy)
@@ -293,7 +296,9 @@ public final class BepuLeashChain implements AutoCloseable {
             double moveBSq = (bx - lastColliderBx) * (bx - lastColliderBx)
                     + (by - lastColliderBy) * (by - lastColliderBy)
                     + (bz - lastColliderBz) * (bz - lastColliderBz);
-            if (nowTick != lastColliderSyncTick || moveASq > 0.25 || moveBSq > 0.25) {
+            if (lastColliderSyncTick == Long.MIN_VALUE
+                    || Math.abs(nowTick - lastColliderSyncTick) >= 4L
+                    || moveASq > 0.56 || moveBSq > 0.56) {
                 lastColliderSyncTick = nowTick;
                 lastColliderAx = ax;
                 lastColliderAy = ay;
@@ -302,17 +307,15 @@ public final class BepuLeashChain implements AutoCloseable {
                 lastColliderBy = by;
                 lastColliderBz = bz;
                 syncLevelAndEntityColliders(level, mobEntity, holderEntity,
-                        Math.min(ax, bx), Math.min(ay, by) - 1.5, Math.min(az, bz),
-                        Math.max(ax, bx), Math.max(ay, by) + 1.2, Math.max(az, bz));
+                        Math.min(ax, bx), Math.min(ay, by) - 1.0, Math.min(az, bz),
+                        Math.max(ax, bx), Math.max(ay, by) + 1.0, Math.max(az, bz));
             }
         } else if (explicitBoxes != null) {
             syncExplicitColliders(explicitBoxes);
         }
 
-        // 5. Sub-step BEPU Simulation at fixed 60 Hz steps for rock-solid chain & bend constraint stability
-        accumulatorSec += clampedDt;
-        int subSteps = Math.max(1, Math.min(4, Math.round(accumulatorSec / FIXED_STEP_DT)));
-        float subDt = Math.min(0.025f, Math.max(1.0f / 120.0f, clampedDt / subSteps));
+        // 5. Single bounded BEPU Simulation step per call (prevents frame-time spiral of death under load!)
+        float subDt = Math.min(0.025f, Math.max(1.0f / 120.0f, clampedDt));
         accumulatorSec = 0.0f;
 
         Vector3 velA = new Vector3((targetA.X - curA.X) / clampedDt, (targetA.Y - curA.Y) / clampedDt, (targetA.Z - curA.Z) / clampedDt);
@@ -326,11 +329,9 @@ public final class BepuLeashChain implements AutoCloseable {
         // Calm, subtle atmospheric breeze attenuated strongly when pulled taut
         float snapDist = Math.max(4.0f, getConfiguredSnapDistance());
         float tension = Math.max(0.0f, Math.min(1.0f, (endDist - snapDist * 0.35f) / Math.max(1.0f, snapDist * 0.45f)));
-        poseCallbacks.updateWindField((1.0f - 0.90f * tension) * 0.10f, subDt * subSteps);
+        poseCallbacks.updateWindField((1.0f - 0.90f * tension) * 0.10f, subDt);
 
-        for (int s = 0; s < subSteps; s++) {
-            simulation.Timestep(subDt, null);
-        }
+        simulation.Timestep(subDt, null);
 
         // Clamp residual bead speeds so rapid player turns or teleports never cause comical flinging
         for (BodyHandle bh : nodeHandles) {
@@ -413,20 +414,20 @@ public final class BepuLeashChain implements AutoCloseable {
         int y1 = (int) Math.floor(maxY) + 1;
         int z1 = (int) Math.floor(maxZ) + 1;
 
-        if (x1 - x0 > 12) {
+        if (x1 - x0 > 8) {
             int mx = (x0 + x1) >> 1;
-            x0 = mx - 6;
-            x1 = mx + 6;
+            x0 = mx - 4;
+            x1 = mx + 4;
         }
-        if (y1 - y0 > 12) {
+        if (y1 - y0 > 6) {
             int my = (y0 + y1) >> 1;
-            y0 = my - 6;
-            y1 = my + 6;
+            y0 = my - 3;
+            y1 = my + 3;
         }
-        if (z1 - z0 > 12) {
+        if (z1 - z0 > 8) {
             int mz = (z0 + z1) >> 1;
-            z0 = mz - 6;
-            z1 = mz + 6;
+            z0 = mz - 4;
+            z1 = mz + 4;
         }
 
         long hash = ((long) x0 * 73856093L) ^ ((long) y0 * 19349663L) ^ ((long) z0 * 83492791L)
@@ -453,13 +454,14 @@ public final class BepuLeashChain implements AutoCloseable {
                 e != null && e != mobEntity && e != holderEntity
                         && e.isAlive() && !e.isSpectator()
                         && !(e instanceof LeashFenceKnotEntity));
-        int entityLimit = Math.min(24, nearbyEntities.size());
+        int entityLimit = Math.min(8, nearbyEntities.size());
         for (int ei = 0; ei < entityLimit; ei++) {
             AABB ebb = nearbyEntities.get(ei).getBoundingBox();
+            // Coarse 0.25-block quantization prevents rebuilding the entire static BVH on tiny micro-movements
             hash = hash * 31L
-                    + Math.round(ebb.minX * 16.0)
-                    ^ (Math.round(ebb.minY * 16.0) << 12)
-                    ^ (Math.round(ebb.maxZ * 16.0) << 24);
+                    + Math.round(ebb.minX * 4.0)
+                    ^ (Math.round(ebb.minY * 4.0) << 12)
+                    ^ (Math.round(ebb.maxZ * 4.0) << 24);
         }
 
         if (hash == envCacheHash) {
@@ -472,11 +474,10 @@ public final class BepuLeashChain implements AutoCloseable {
             return;
         }
 
-        TypedIndex unitCubeShape = new TypedIndex();
         int added = 0;
-        for (int bx = x0; bx <= x1 && added < 240; bx++) {
-            for (int by = y0; by <= y1 && added < 240; by++) {
-                for (int bz = z0; bz <= z1 && added < 240; bz++) {
+        for (int bx = x0; bx <= x1 && added < 64; bx++) {
+            for (int by = y0; by <= y1 && added < 64; by++) {
+                for (int bz = z0; bz <= z1 && added < 64; bz++) {
                     mpos.set(bx, by, bz);
                     BlockState state = level.getBlockState(mpos);
                     if (state.isAir()) continue;
@@ -494,17 +495,15 @@ public final class BepuLeashChain implements AutoCloseable {
 
                         TypedIndex boxIdx;
                         if (Math.abs(sx - 1.0f) < 1e-3f && Math.abs(sy - 1.0f) < 1e-3f && Math.abs(sz - 1.0f) < 1e-3f) {
-                            if (!unitCubeShape.Exists()) {
-                                unitCubeShape = simulation.Shapes.Add(new Box(1.0f, 1.0f, 1.0f));
-                            }
-                            boxIdx = unitCubeShape;
+                            boxIdx = sharedUnitCubeShape;
                         } else {
                             boxIdx = simulation.Shapes.Add(new Box(sx, sy, sz));
+                            activeCustomShapes.add(boxIdx);
                         }
                         activeEnvStatics.add(simulation.Statics.Add(
                                 new StaticDescription(toLocal(cx, cy, cz), Quaternion.Identity(), boxIdx)));
                         added++;
-                        if (added >= 240) break;
+                        if (added >= 64) break;
                     }
                 }
             }
@@ -520,6 +519,7 @@ public final class BepuLeashChain implements AutoCloseable {
             double cy = (ebb.minY + ebb.maxY) * 0.5;
             double cz = (ebb.minZ + ebb.maxZ) * 0.5;
             TypedIndex entBox = simulation.Shapes.Add(new Box(sx, sy, sz));
+            activeCustomShapes.add(entBox);
             activeEnvStatics.add(simulation.Statics.Add(
                     new StaticDescription(toLocal(cx, cy, cz), Quaternion.Identity(), entBox)));
         }
@@ -539,6 +539,7 @@ public final class BepuLeashChain implements AutoCloseable {
                     Math.max(0.05f, b.sizeY()),
                     Math.max(0.05f, b.sizeZ())
             ));
+            activeCustomShapes.add(idx);
             activeEnvStatics.add(simulation.Statics.Add(
                     new StaticDescription(toLocal(b.centerX(), b.centerY(), b.centerZ()), Quaternion.Identity(), idx)));
         }
@@ -551,6 +552,15 @@ public final class BepuLeashChain implements AutoCloseable {
             }
         }
         activeEnvStatics.clear();
+        for (TypedIndex customIdx : activeCustomShapes) {
+            if (customIdx != null && customIdx.Exists()) {
+                try {
+                    simulation.Shapes.Remove(customIdx);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        activeCustomShapes.clear();
     }
 
     /**

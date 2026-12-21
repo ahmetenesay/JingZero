@@ -9,7 +9,6 @@ plugins {
     id 'org.parchmentmc.librarian.forgegradle' version '1.+'
     id 'net.chiretallyn.gradle.zstd'
     id 'net.chiretallyn.gradle.autoworkers'
-    id 'net.chiretallyn.gradle.televiewer'
 }
 
 version = mod_version

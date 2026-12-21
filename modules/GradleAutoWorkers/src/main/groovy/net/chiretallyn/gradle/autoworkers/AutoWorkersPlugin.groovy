@@ -68,10 +68,10 @@ class AutoWorkersPlugin implements Plugin<Project> {
         }
         println "[GradleAutoWorkers] =========================================="
 
-        // Reserve 2 cores on >= 8 core machines so Windows DWM, Audio, and OS never lock up during builds/tests!
-        def safeWorkerCount = (workerCount >= 8) ? (workerCount - 2) : Math.max(1, workerCount - 1)
+        // Reserve headroom so Windows Explorer, DWM, Audio, and IDE stay responsive during heavy compiles
+        def safeWorkerCount = (workerCount >= 10) ? Math.min(8, workerCount - 4) : ((workerCount >= 6) ? (workerCount - 2) : Math.max(1, workerCount - 1))
         System.setProperty('org.gradle.workers.max', String.valueOf(safeWorkerCount))
-        println "[GradleAutoWorkers] Set org.gradle.workers.max=${safeWorkerCount} at runtime (reserved OS/Audio headroom from ${workerCount} physical cores)"
+        println "[GradleAutoWorkers] Set org.gradle.workers.max=${safeWorkerCount} at runtime (reserved OS/Explorer/Audio headroom from ${workerCount} physical cores)"
 
         // Keep process at Normal priority (NEVER High priority — High priority starves Windows DWM/Audio and freezes the desktop!)
         // Apply hybrid-aware task distribution

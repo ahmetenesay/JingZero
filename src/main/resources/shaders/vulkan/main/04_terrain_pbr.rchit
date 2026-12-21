@@ -350,7 +350,7 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     }
 
     float vz          = abs(viewDirTS.z);
-    float angleTaper = smoothstep(0.04, 0.22, vz);
+    float angleTaper = smoothstep(0.08, 0.28, vz);
     float heightDepth = getPomHeightDepth() * distFade * angleTaper;
     if (heightDepth <= 1e-4) {
         return uv;
@@ -358,23 +358,34 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
 
     int numLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
     float baseMip = getBaseTextureMip();
-    // Preserve continuous fine height detail down to user Base Mip (prevents low-mip 2D pancake layering!)
-    float sampleMip = clamp(lod, baseMip, float(numLevels - 1));
+    // Neutralize negative DLSS/XeSS upscale mip bias for heightfield marching so low internal res never jumps sharp mip texels
+    float unbiasLod = lod - min(0.0, getMipLodBias());
+    float sampleMip = clamp(unbiasLod + 0.5, baseMip, float(numLevels - 1));
     float bevelW = clamp(heightDepth * 1.10, 0.032, 0.13);
 
     // Full UV shift across height domain h in [1.0 (peak +0.5*depth) .. 0.0 (valley -0.5*depth)]
-    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.22));
+    vec2 dirUV = vec2(-viewDirTS.x, -viewDirTS.y) * (heightDepth / max(vz, 0.28));
+    // Cap maximum grazing parallax span so a single step never leaps dozens of texels across steep slopes
+    float maxShift = max(0.08, heightDepth * 3.0) * distFade;
+    float shiftLen = length(dirUV);
+    if (shiftLen > maxShift) {
+        dirUV *= (maxShift / shiftLen);
+    }
 
     // 50%-CENTERED ENVELOPE:
     vec2 tileBase = floor(uv);
     vec2 uvTop = uv - dirUV * 0.5;
 
-    int linearSteps = (pomQual >= 3u) ? 24 : ((pomQual == 2u) ? 16 : 10);
-    int binarySteps = (pomQual >= 3u) ? 5  : 4;
-    int shadowSteps = (pomQual >= 3u) ? 6  : 4;
+    // Angle-adaptive linear steps: fewer steps looking straight down (faster!), more at grazing angles (zero slicing!)
+    int maxLinSteps = (pomQual >= 3u) ? 32 : ((pomQual == 2u) ? 24 : 14);
+    int minLinSteps = (pomQual >= 3u) ? 12 : ((pomQual == 2u) ? 10 : 8);
+    int linearSteps = int(mix(float(maxLinSteps), float(minLinSteps), clamp(vz, 0.0, 1.0)));
+    int binarySteps = (pomQual >= 3u) ? 6 : 5;
+    int shadowSteps = (pomQual >= 3u) ? 5 : 3;
 
     float dt    = 1.0 / float(linearSteps);
-    float dither = spatioTemporalBlueNoise1D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z * 5u + 13u);
+    // Avoid per-frame temporal blue-noise dither when TAA/DLSS/XeSS is active to prevent temporal layer slicing
+    float dither = isTaaEnabled() ? 0.5 : spatioTemporalBlueNoise1D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z * 5u + 13u);
     float tPrev = 0.0;
     float tCurr = 0.0;
     float hPrev = sampleStitchedHeight(uvTop, tileBase, physicsSlice, sampleMip, cornerEdgeMask, bevelW);
@@ -1219,7 +1230,7 @@ void evaluateScannedEmissive(
     float finalMask    = blindMask;
 
     // Check .ktx2.mcmeta per-slice Hue-range & light-level (1..15) emissive config in EmissiveConfigSSBO
-    if (mat.is5ChEmissive && mat.emissiveSliceId > 0u && mat.emissiveSliceId < 640u) {
+    if (mat.is5ChEmissive && mat.emissiveSliceId > 0u && mat.emissiveSliceId < 1024u) {
         EmissiveSliceConfig cfg = emissiveConfigs[mat.emissiveSliceId];
         if (cfg.header.x > 0.001) {
             lightNorm   = clamp(cfg.header.x, 0.0, 1.0);

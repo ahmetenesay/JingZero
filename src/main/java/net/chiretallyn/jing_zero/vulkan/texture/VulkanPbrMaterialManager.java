@@ -1048,7 +1048,24 @@ public final class VulkanPbrMaterialManager {
     }
 
     public PbrMaterialBinding lookupEntityPbrMaterial(String entityTextureKey) {
-        return lookupRegistered5ChMaterial(entityTextureKey);
+        if (entityTextureKey == null || entityTextureKey.isEmpty()) return null;
+        String lower = entityTextureKey.toLowerCase(Locale.ROOT);
+        String stripped = lower.startsWith("entity/") ? lower.substring("entity/".length()) : lower;
+        if (stripped.endsWith(".png")) {
+            stripped = stripped.substring(0, stripped.length() - 4);
+        }
+        int lastSlash = stripped.lastIndexOf('/');
+        String baseName = (lastSlash >= 0) ? stripped.substring(lastSlash + 1) : stripped;
+
+        PbrMaterialBinding b = materialRegistry.get("entity/" + stripped);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:entity/" + stripped);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("entity/" + baseName);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:entity/" + baseName);
+        if (b != null && b.has5ChannelArray()) return b;
+        return lookupRegistered5ChMaterial(lower);
     }
 
     private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
@@ -1080,8 +1097,21 @@ public final class VulkanPbrMaterialManager {
             int sharedPhysicsSlice,
             int channelFlags,
             boolean enablePom) {
+        return registerDirectionalMaterialWithPrefix("", baseCatalogName, faceSlices, sharedPhysicsSlice, channelFlags, enablePom);
+    }
 
-        String canonicalKey = mapCatalogNameToMinecraftKey(baseCatalogName);
+    public PbrMaterialBinding registerDirectionalMaterialWithPrefix(
+            String safePrefix,
+            String baseCatalogName,
+            Map<FaceOrientationSuffix, Integer> faceSlices,
+            int sharedPhysicsSlice,
+            int channelFlags,
+            boolean enablePom) {
+
+        String pfx = (safePrefix != null) ? safePrefix.toLowerCase(Locale.ROOT) : "";
+        boolean isNamespacedItemOrEntity = pfx.equals("item/") || pfx.equals("entity/");
+        String rawLower = baseCatalogName.toLowerCase(Locale.ROOT);
+        String canonicalKey = isNamespacedItemOrEntity ? (pfx + rawLower) : mapCatalogNameToMinecraftKey(baseCatalogName);
         int baseSlice  = faceSlices.getOrDefault(FaceOrientationSuffix.ALL, 0);
         int vsideSlice = faceSlices.getOrDefault(FaceOrientationSuffix.YY,
                 faceSlices.getOrDefault(FaceOrientationSuffix.VSIDE, baseSlice));
@@ -1149,8 +1179,14 @@ public final class VulkanPbrMaterialManager {
                 0.5f, 0.0f
         );
         materialRegistry.put(canonicalKey, binding);
-        // Also index under raw catalog name so both CS Edition and Vanilla Minecraft lookups hit in O(1)
-        materialRegistry.put("minecraft:" + baseCatalogName.toLowerCase(Locale.ROOT), binding);
+        if (isNamespacedItemOrEntity) {
+            materialRegistry.put("minecraft:" + pfx + rawLower, binding);
+            // Preserve dedicated block/entity entries; only populate bare key if empty
+            materialRegistry.putIfAbsent("minecraft:" + rawLower, binding);
+        } else {
+            // Also index under raw catalog name so both CS Edition and Vanilla Minecraft lookups hit in O(1)
+            materialRegistry.put("minecraft:" + rawLower, binding);
+        }
         return binding;
     }
 
@@ -1161,15 +1197,22 @@ public final class VulkanPbrMaterialManager {
     public AtlasSpriteKtx2Entry registerBlockAtlasSpriteEntry(String namespace, String rawPath, float u0, float u1, float v0, float v1) {
         if (rawPath == null || rawPath.isEmpty()) return null;
         String clean = rawPath.toLowerCase(Locale.ROOT);
+        boolean isItemSprite = false;
         if (clean.startsWith("block/")) {
             clean = clean.substring("block/".length());
         } else if (clean.startsWith("blocks/")) {
             clean = clean.substring("blocks/".length());
+        } else if (clean.startsWith("item/")) {
+            clean = clean.substring("item/".length());
+            isItemSprite = true;
+        } else if (clean.startsWith("items/")) {
+            clean = clean.substring("items/".length());
+            isItemSprite = true;
         }
 
         // Suppress vanilla's redundant grayscale grass_block_side_overlay cutout quad when Minesharp's
         // full-color 1K grass_block_side KTX2 texture is active
-        if ("grass_block_side_overlay".equals(clean)) {
+        if (!isItemSprite && "grass_block_side_overlay".equals(clean)) {
             PbrMaterialBinding grassBinding = lookupRegistered5ChMaterial("grass_block");
             if (grassBinding != null) {
                 AtlasSpriteKtx2Entry entry = new AtlasSpriteKtx2Entry(
@@ -1180,7 +1223,16 @@ public final class VulkanPbrMaterialManager {
             }
         }
 
-        PbrMaterialBinding binding = lookupRegistered5ChMaterial(clean);
+        PbrMaterialBinding binding = null;
+        if (isItemSprite) {
+            binding = materialRegistry.get("item/" + clean);
+            if (binding == null) {
+                binding = materialRegistry.get("minecraft:item/" + clean);
+            }
+        }
+        if (binding == null) {
+            binding = lookupRegistered5ChMaterial(clean);
+        }
         FaceOrientationSuffix faceHint = FaceOrientationSuffix.ALL;
 
         if (binding == null) {
@@ -1371,7 +1423,7 @@ public final class VulkanPbrMaterialManager {
                     for (var bEntry : blockFaces.entrySet()) {
                         String baseBlock = bEntry.getKey();
                         int flags = blockCombinedFlags.getOrDefault(baseBlock, PBR_FLAGS_FULL_5CH);
-                        registerDirectionalBlockMaterial(baseBlock, bEntry.getValue(), 0, flags, true);
+                        registerDirectionalMaterialWithPrefix(safePrefix, baseBlock, bEntry.getValue(), 0, flags, true);
                         registeredCount++;
                     }
                 }

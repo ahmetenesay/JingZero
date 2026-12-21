@@ -62,6 +62,18 @@ public class CyberDropdownWidget extends AbstractWidget {
         this.selectedIndex = Math.max(0, Math.min(index, options.size() - 1));
     }
 
+    public void cycleOption(int delta) {
+        if (options.isEmpty()) return;
+        int next = (selectedIndex + delta) % options.size();
+        if (next < 0) next += options.size();
+        if (next != selectedIndex) {
+            selectedIndex = next;
+            if (onSelect != null) {
+                onSelect.accept(selectedIndex);
+            }
+        }
+    }
+
     public String getSelectedValue() {
         return (selectedIndex >= 0 && selectedIndex < options.size()) ? options.get(selectedIndex) : "";
     }

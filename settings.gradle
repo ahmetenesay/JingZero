@@ -29,6 +29,3 @@ includeBuild('modules/GradleJargenZstd')
 
 // Include the auto CPU workers plugin for automatic worker count detection
 includeBuild('modules/GradleAutoWorkers')
-
-// Include the system televiewer plugin for real-time resource monitoring and colorful logs
-includeBuild('modules/GradleSystemTeleviewer')

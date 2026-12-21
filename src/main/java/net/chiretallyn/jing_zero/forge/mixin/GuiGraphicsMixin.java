@@ -73,16 +73,21 @@ public abstract class GuiGraphicsMixin {
         if (!skia.isVectorUiReady()) {
             return;
         }
-        int wash = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0x280080FF, alpha);
+        int wash = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0x5538B6FF, alpha);
         skia.drawVectorRect(sx1, sy1, w, h, wash);
-        int outline = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xFF0080FF, alpha);
-        skia.drawVectorLine(sx1, sy1 + 0.7f, sx1 + w, sy1 + 0.7f, outline, 1.4f);
-        skia.drawVectorLine(sx1, sy1 + h - 0.7f, sx1 + w, sy1 + h - 0.7f, outline, 1.4f);
+        int outerOutline = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xFF4FD1FF, alpha);
+        int innerGlow = net.chiretallyn.jing_zero.ui.video.JZUiAnimator.scaleAlpha(0xCCE0F7FF, alpha);
+        // Crisp 2px outer focus/hover rim + 1px bright inner highlight so stone textures unmistakably light up
+        skia.drawVectorLine(sx1, sy1 + 1.0f, sx1 + w, sy1 + 1.0f, outerOutline, 2.0f);
+        skia.drawVectorLine(sx1, sy1 + h - 1.0f, sx1 + w, sy1 + h - 1.0f, outerOutline, 2.0f);
+        skia.drawVectorLine(sx1, sy1 + 2.2f, sx1 + w, sy1 + 2.2f, innerGlow, 0.9f);
         if (minU <= 0.02f) {
-            skia.drawVectorLine(sx1 + 0.7f, sy1, sx1 + 0.7f, sy1 + h, outline, 1.4f);
+            skia.drawVectorLine(sx1 + 1.0f, sy1, sx1 + 1.0f, sy1 + h, outerOutline, 2.0f);
+            skia.drawVectorLine(sx1 + 2.2f, sy1 + 2.0f, sx1 + 2.2f, sy1 + h - 2.0f, innerGlow, 0.9f);
         }
         if (maxU >= 0.98f) {
-            skia.drawVectorLine(sx1 + w - 0.7f, sy1, sx1 + w - 0.7f, sy1 + h, outline, 1.4f);
+            skia.drawVectorLine(sx1 + w - 1.0f, sy1, sx1 + w - 1.0f, sy1 + h, outerOutline, 2.0f);
+            skia.drawVectorLine(sx1 + w - 2.2f, sy1 + 2.0f, sx1 + w - 2.2f, sy1 + h - 2.0f, innerGlow, 0.9f);
         }
     }
 
@@ -144,6 +149,38 @@ public abstract class GuiGraphicsMixin {
     public void innerBlit(ResourceLocation atlasLocation, int x1, int x2, int y1, int y2, int blitOffset,
                           float minU, float maxU, float minV, float maxV,
                           float red, float green, float blue, float alpha) {
+        boolean jingZero$isButtonBlit = false;
+        boolean jingZero$buttonHovered = false;
+        float jingZero$buttonMinU = minU;
+        float jingZero$buttonMaxU = maxU;
+        if (atlasLocation != null
+                && "minecraft".equals(atlasLocation.getNamespace())
+                && "textures/gui/widgets.png".equals(atlasLocation.getPath())
+                && maxU <= 0.79f && minV >= 0.17f && maxV <= 0.43f) {
+            int theme = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().genericButtonTheme;
+            if (theme == 0 || theme == 1 || theme == 2) {
+                boolean hovered = minV >= 0.33f;
+                jingZero$isButtonBlit = true;
+                jingZero$buttonHovered = hovered;
+                float bandV0 = hovered ? (86.0f / 256.0f) : (minV >= 0.25f ? (66.0f / 256.0f) : (46.0f / 256.0f));
+                float bandH = 20.0f / 256.0f;
+                float blitW = Math.max(1.0f, (float) (x2 - x1));
+                float blitH = Math.max(1.0f, (float) (y2 - y1));
+                float uSpanNorm = Math.max(0.05f, (maxU - minU) * (256.0f / 200.0f));
+                float fullAspect = (blitW / uSpanNorm) / blitH;
+                atlasLocation = switch (theme) {
+                    case 1 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.ACACIA_DIAMOND;
+                    case 2 -> net.chiretallyn.jing_zero.ui.JZButtonTextures.SPRUCE_COPPER;
+                    default -> net.chiretallyn.jing_zero.ui.JZButtonTextures.selectForAspect(fullAspect);
+                };
+                minU = Math.max(0.0f, Math.min(1.0f, minU * (256.0f / 200.0f)));
+                maxU = Math.max(0.0f, Math.min(1.0f, maxU * (256.0f / 200.0f)));
+                minV = Math.max(0.0f, Math.min(1.0f, (minV - bandV0) / bandH));
+                maxV = Math.max(0.0f, Math.min(1.0f, (maxV - bandV0) / bandH));
+                jingZero$buttonMinU = minU;
+                jingZero$buttonMaxU = maxU;
+            }
+        }
         if (atlasLocation != null) {
             SkiaImagePipeline skiaImg = SkiaImagePipeline.getInstance();
             if (skiaImg.isSkiaManagedGuiTexture(atlasLocation)) {
@@ -161,9 +198,17 @@ public abstract class GuiGraphicsMixin {
                     float g = green * ((sc != null && sc.length >= 4) ? sc[1] : 1.0f);
                     float b = blue * ((sc != null && sc.length >= 4) ? sc[2] : 1.0f);
                     float a = alpha * ((sc != null && sc.length >= 4) ? sc[3] : 1.0f);
+                    if (jingZero$isButtonBlit && jingZero$buttonHovered) {
+                        r = Math.min(1.0f, r * 1.18f + 0.08f);
+                        g = Math.min(1.0f, g * 1.20f + 0.10f);
+                        b = Math.min(1.0f, b * 1.25f + 0.14f);
+                    }
                     self.flush();
                     if (skiaImg.renderSubRegion(atlasLocation, sx1, sy1, w, h,
                             minU, minV, maxU, maxV, r, g, b, a, self.guiWidth(), self.guiHeight())) {
+                        if (jingZero$isButtonBlit) {
+                            jingZero$renderSmoothButtonHoverEdge(sx1, sy1, w, h, jingZero$buttonMinU, jingZero$buttonMaxU, jingZero$buttonHovered, a);
+                        }
                         return;
                     }
                 }
@@ -241,6 +286,11 @@ public abstract class GuiGraphicsMixin {
                 float g = (sc != null && sc.length >= 4) ? sc[1] : 1.0f;
                 float b = (sc != null && sc.length >= 4) ? sc[2] : 1.0f;
                 float a = (sc != null && sc.length >= 4) ? sc[3] : 1.0f;
+                if (jingZero$isButtonBlit && jingZero$buttonHovered) {
+                    r = Math.min(1.0f, r * 1.18f + 0.08f);
+                    g = Math.min(1.0f, g * 1.20f + 0.10f);
+                    b = Math.min(1.0f, b * 1.25f + 0.14f);
+                }
                 self.flush();
                 if (skiaImg.renderSubRegion(atlasLocation, sx1, sy1, w, h,
                         minU, minV, maxU, maxV, r, g, b, a, self.guiWidth(), self.guiHeight())) {

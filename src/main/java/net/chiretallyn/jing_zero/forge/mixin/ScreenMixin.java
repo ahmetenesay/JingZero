@@ -1,6 +1,8 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.font.FontRouter;
+import net.chiretallyn.jing_zero.input.GlfwGamepadManager;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
@@ -14,6 +16,7 @@ public class ScreenMixin {
 
     @Inject(method = {"render", "m_88315_"}, at = @At("HEAD"))
     private void onRenderHead(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
+        GlfwGamepadManager.getInstance().pollGuiFrameIfNeeded(Minecraft.getInstance());
         Screen self = (Screen) (Object) this;
         if (FontRouter.isBookOrSignScreen(self)) {
             FontRouter.pushContext(FontRouter.FontContext.BOOK_SIGN);

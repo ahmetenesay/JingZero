@@ -163,8 +163,10 @@ public final class Sdl3GameplayHaptics {
         if (event.phase != TickEvent.Phase.END) {
             return;
         }
+        Sdl3HapticBackend.getInstance().tickStopWatchdog();
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.player == null || mc.level == null || mc.isPaused()) {
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             resetTracking();
             return;
         }

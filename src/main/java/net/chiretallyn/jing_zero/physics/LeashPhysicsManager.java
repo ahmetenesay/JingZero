@@ -24,6 +24,7 @@ public final class LeashPhysicsManager {
     private static final LeashPhysicsManager INSTANCE = new LeashPhysicsManager();
     private static final long STALE_TTL_TICKS = 10L;
     private final Map<Long, BepuLeashChain> clientChains = new ConcurrentHashMap<>();
+    private final Map<Long, Long> clientChainLastStepNanos = new ConcurrentHashMap<>();
     private final Map<Long, BepuLeashChain> serverChains = new ConcurrentHashMap<>();
     private final AtomicLong clientTickCounter = new AtomicLong(0L);
     private final AtomicLong serverTickCounter = new AtomicLong(0L);
@@ -121,14 +122,13 @@ public final class LeashPhysicsManager {
         }
 
         long nowNanos = System.nanoTime();
-        long prevNanos = lastClientStepNanos;
-        float dt = (prevNanos == 0L)
-                ? (1.0f / 60.0f)
-                : (float) Math.max(1e-4, Math.min(0.05, (nowNanos - prevNanos) * 1e-9));
-        // Step at frame cadence when time delta is non-zero; safe for multiple leashes rendered in the same frame
-        if (dt > 0.001f || chain.getLastTickTimestamp() != nowTick) {
-            // Step BEPU leash against BOTH world blocks and nearby entities (excluding mob & holder)
-            chain.step(level, mob, holder, Math.max(dt, 1.0f / 120.0f),
+        Long prevChainNanos = clientChainLastStepNanos.get(key);
+        long elapsedNanos = (prevChainNanos == null) ? 16_666_667L : (nowNanos - prevChainNanos);
+        // Step each leash at most once per ~15ms (60 Hz cap) so multi-pass rendering or high FPS never over-steps BEPU
+        if (prevChainNanos == null || elapsedNanos >= 15_000_000L) {
+            clientChainLastStepNanos.put(key, nowNanos);
+            float dt = (float) Math.max(1.0 / 120.0, Math.min(0.025, elapsedNanos * 1e-9));
+            chain.step(level, mob, holder, dt,
                     mobAttach.x, mobAttach.y, mobAttach.z,
                     holderAttach.x, holderAttach.y, holderAttach.z,
                     nowTick);
@@ -214,11 +214,13 @@ public final class LeashPhysicsManager {
 
     public void clearClientChains() {
         clearMap(clientChains);
+        clientChainLastStepNanos.clear();
         lastClientStepNanos = 0L;
     }
 
     public void clearAll() {
         clearMap(clientChains);
+        clientChainLastStepNanos.clear();
         clearMap(serverChains);
         lastClientStepNanos = 0L;
         LOGGER.debug("[LeashPhysicsManager] Released all BEPU leash simulations.");

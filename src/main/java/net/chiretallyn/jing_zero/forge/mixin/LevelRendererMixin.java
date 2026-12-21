@@ -97,6 +97,7 @@ public abstract class LevelRendererMixin {
                 }
                 net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().clearPendingQueues();
             }
+            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.clear();
             TerrainRenderEngine.getInstance().clearAllMeshes();
             net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine.getInstance().clearWorldState();
             net.chiretallyn.jing_zero.physics.LeashPhysicsManager.getInstance().clearClientChains();
@@ -424,7 +425,8 @@ public abstract class LevelRendererMixin {
             tlas.beginStaticSync(frameSyncId);
 
             // Full-Column Y-Axis Macro Greedy Meshing (16 x fullWorldHeight x 16) + KTX2 REPEAT tiling:
-            // Process up to 3 column rebuilds per frame and prefer whole-column macro BLASes when ready.
+            // Process up to 3 column rebuilds per frame and drain deferred per-section GPU builds within a strict 3ms budget.
+            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(3_000_000L, 6);
             net.minecraft.client.Minecraft mcCol = net.minecraft.client.Minecraft.getInstance();
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine terrainEngine =
                     net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();

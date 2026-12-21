@@ -76,6 +76,19 @@ public class CyberSliderWidget extends AbstractSliderButton {
         return description;
     }
 
+    public double getNormalizedValue() {
+        return this.value;
+    }
+
+    public void setNormalizedValue(double next) {
+        double clamped = Math.max(0.0, Math.min(1.0, next));
+        if (Math.abs(clamped - this.value) > 1e-6) {
+            this.value = clamped;
+            applyValue();
+            updateMessage();
+        }
+    }
+
     @Override
     protected void updateMessage() {
         String formatted = valueFormatter != null ? valueFormatter.apply(this.value) : String.format("%.2f", this.value);

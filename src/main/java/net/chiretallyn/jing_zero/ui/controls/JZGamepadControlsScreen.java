@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.ui.controls;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.chiretallyn.jing_zero.input.GlfwGamepadManager;
 import net.chiretallyn.jing_zero.input.JZInputConfig;
 import net.chiretallyn.jing_zero.input.JZInputConfig.ConfigSnapshot;
@@ -19,6 +20,8 @@ import net.chiretallyn.jing_zero.ui.video.JZMenuChrome;
 import net.chiretallyn.jing_zero.ui.video.JZRichTooltipRenderer;
 import net.chiretallyn.jing_zero.ui.video.JZUiAnimator;
 import net.chiretallyn.jing_zero.ui.video.JZVideoPalette;
+import net.chiretallyn.jing_zero.vulkan.PanamaGlfwBridge;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphics;
@@ -32,6 +35,7 @@ import org.lwjgl.glfw.GLFW;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,8 +44,14 @@ import java.util.function.Supplier;
 
 /**
  * <h1>JZGamepadControlsScreen</h1>
- * JingZero Skia Acacia Bark &amp; Dark Diamond Blue Gamepad, Input API (GLFW vs SDL3),
- * Analog Curve, Per-Event Stereo Haptics (-1.0 Left &lt;&gt; +1.0 Right), and Key-Binding Screen.
+ * Complete JingZero Skia Acacia Bark &amp; Dark Diamond Blue Controls Screen replacing vanilla
+ * {@code ControlsScreen}, {@code MouseSettingsScreen}, and {@code KeyBindsScreen}:
+ * <ul>
+ *   <li>Tab 0: Input API ({@code GLFW} vs {@code SDL3}), Input Device, Mouse &amp; Movement Options</li>
+ *   <li>Tab 1: Gamepad Analog Curves, Deadzone &amp; Per-Event Stereo Haptics ({@code -1.00 .. +1.00})</li>
+ *   <li>Tab 2: Full Vanilla + Modded Keyboard &amp; Mouse Key Bindings</li>
+ *   <li>Tab 3: Full 19-Action Gamepad Button &amp; Trigger Bindings</li>
+ * </ul>
  */
 public class JZGamepadControlsScreen extends Screen {
 
@@ -52,32 +62,40 @@ public class JZGamepadControlsScreen extends Screen {
     private final Options options;
     private final JZInputConfig cfg = JZInputConfig.getInstance();
     private final GlfwGamepadManager gamepad = GlfwGamepadManager.getInstance();
+    private ConfigSnapshot savedSnapshot;
     private final List<AbstractWidget> rightWidgets = new ArrayList<>();
     private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
-    private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
-    private final Map<AbstractWidget, Supplier<String>> dynamicDescriptions = new IdentityHashMap<>();
-    private final List<AbstractWidget> rumbleControlledWidgets = new ArrayList<>();
-    private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
-    private ConfigSnapshot savedSnapshot;
-
-    private GamepadAction waitingForAction = null;
-    private int activeCategory = 0; // 0 = Input & Devices, 1 = Analog & Haptics, 2 = Key Bindings
     private int scrollOffset = 0;
     private float visualScrollOffset = 0.0f;
     private int maxScroll = 0;
     private long lastLayoutAnimNanos = 0L;
     private String actionToast = null;
+    private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
+    private final Map<AbstractWidget, Supplier<String>> dynamicDescriptions = new IdentityHashMap<>();
+    private final List<AbstractWidget> rumbleControlledWidgets = new ArrayList<>();
+    private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
+    private McControlSnapshot savedMcSnapshot;
+    private int activeCategory; // 0 = Input & Mouse, 1 = Analog & Haptics, 2 = Keyboard Binds, 3 = Gamepad Binds
+    private GamepadAction waitingForAction = null;
+    private KeyMapping waitingForKeyMapping = null;
 
     public JZGamepadControlsScreen(Screen parent) {
-        this(parent, Minecraft.getInstance() != null ? Minecraft.getInstance().options : null);
+        this(parent, Minecraft.getInstance() != null ? Minecraft.getInstance().options : null, 0);
     }
 
     public JZGamepadControlsScreen(Screen parent, Options options) {
+        this(parent, options, 0);
+    }
+
+    public JZGamepadControlsScreen(Screen parent, Options options, int initialCategory) {
         super(Component.literal(JZLocale.tr("jz.controls.title")));
         this.parent = parent;
-        this.options = options;
+        this.options = (options != null) ? options : (Minecraft.getInstance() != null ? Minecraft.getInstance().options : null);
+        this.activeCategory = Math.max(0, Math.min(3, initialCategory));
         this.savedSnapshot = cfg.captureSnapshot();
+        this.savedMcSnapshot = captureMcSnapshot();
         gamepad.ensureInitialized();
+        gamepad.scanActiveController();
     }
 
     private static String tr(String key, Object... args) {
@@ -88,7 +106,8 @@ public class JZGamepadControlsScreen extends Screen {
         return new String[]{
                 tr("jz.controls.cat.0"),
                 tr("jz.controls.cat.1"),
-                tr("jz.controls.cat.2")
+                tr("jz.controls.cat.2"),
+                tr("jz.controls.cat.3")
         };
     }
 
@@ -110,10 +129,61 @@ public class JZGamepadControlsScreen extends Screen {
         return GROUP_EXPANDED.computeIfAbsent(groupId, k -> defaultOpen);
     }
 
+    private McControlSnapshot captureMcSnapshot() {
+        if (options == null) return null;
+        Map<KeyMapping, InputConstants.Key> keys = new IdentityHashMap<>();
+        if (options.keyMappings != null) {
+            for (KeyMapping km : options.keyMappings) {
+                keys.put(km, km.getKey());
+            }
+        }
+        return new McControlSnapshot(
+                options.sensitivity().get(),
+                options.invertYMouse().get(),
+                options.mouseWheelSensitivity().get(),
+                options.discreteMouseScroll().get(),
+                options.rawMouseInput().get(),
+                options.toggleCrouch().get(),
+                options.toggleSprint().get(),
+                options.autoJump().get(),
+                options.touchscreen().get(),
+                options.operatorItemsTab().get(),
+                keys
+        );
+    }
+
     @Override
     protected void init() {
         super.init();
         rebuildUI();
+    }
+
+    private void restoreMcSnapshot(McControlSnapshot s) {
+        if (options == null || s == null) return;
+        options.sensitivity().set(s.sensitivity());
+        options.invertYMouse().set(s.invertYMouse());
+        options.mouseWheelSensitivity().set(s.mouseWheelSensitivity());
+        options.discreteMouseScroll().set(s.discreteMouseScroll());
+        options.rawMouseInput().set(s.rawMouseInput());
+        options.toggleCrouch().set(s.toggleCrouch());
+        options.toggleSprint().set(s.toggleSprint());
+        options.autoJump().set(s.autoJump());
+        options.touchscreen().set(s.touchscreen());
+        options.operatorItemsTab().set(s.operatorItemsTab());
+        for (Map.Entry<KeyMapping, InputConstants.Key> e : s.keyMap().entrySet()) {
+            e.getKey().setKey(e.getValue());
+        }
+        KeyMapping.resetMapping();
+    }
+
+    private void saveAllConfigs() {
+        cfg.save();
+        if (options != null) {
+            KeyMapping.resetMapping();
+            options.save();
+        }
+        this.savedSnapshot = cfg.captureSnapshot();
+        this.savedMcSnapshot = captureMcSnapshot();
     }
 
     private void rebuildUI() {
@@ -133,22 +203,24 @@ public class JZGamepadControlsScreen extends Screen {
 
         String[] actions = localizedActions();
         addRenderableWidget(new HitboxButton(btnPad, btnY1, btnW, btnH, actions[0], btn -> {
-            cfg.save();
-            this.savedSnapshot = cfg.captureSnapshot();
+            saveAllConfigs();
             this.actionToast = tr("jz.controls.saved_feedback");
         }));
         addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY1, btnW, btnH, actions[1], btn -> {
-            cfg.save();
-            this.savedSnapshot = cfg.captureSnapshot();
+            saveAllConfigs();
             gamepad.cancelCaptureBinding();
+            waitingForAction = null;
+            waitingForKeyMapping = null;
             if (minecraft != null) {
                 minecraft.setScreen(parent);
             }
         }));
         addRenderableWidget(new HitboxButton(btnPad, btnY2, btnW, btnH, actions[2], btn -> {
             waitingForAction = null;
+            waitingForKeyMapping = null;
             gamepad.cancelCaptureBinding();
             cfg.restoreSnapshot(savedSnapshot);
+            restoreMcSnapshot(savedMcSnapshot);
             this.actionToast = null;
             rebuildUI();
         }));
@@ -165,6 +237,7 @@ public class JZGamepadControlsScreen extends Screen {
                     categories[i],
                     btn -> {
                         this.waitingForAction = null;
+                        this.waitingForKeyMapping = null;
                         this.gamepad.cancelCaptureBinding();
                         this.activeCategory = catIdx;
                         this.scrollOffset = 0;
@@ -183,11 +256,13 @@ public class JZGamepadControlsScreen extends Screen {
         int[] cursorY = {48};
 
         if (activeCategory == 0) {
-            buildInputAndDeviceTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
+            buildInputAndMouseTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
         } else if (activeCategory == 1) {
             buildAnalogAndHapticsTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
+        } else if (activeCategory == 2) {
+            buildKeyboardBindingsTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
         } else {
-            buildKeyBindingsTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
+            buildGamepadBindingsTab(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
         }
 
         int totalRowsH = Math.max(0, cursorY[0] - 48);
@@ -196,7 +271,7 @@ public class JZGamepadControlsScreen extends Screen {
         updateAnimatedLayout(0.0f);
     }
 
-    private void buildInputAndDeviceTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
+    private void buildInputAndMouseTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
         addTreeGroup(
                 "ctrl_api_device",
                 tr("jz.controls.grp.api"),
@@ -221,6 +296,7 @@ public class JZGamepadControlsScreen extends Screen {
                                         Sdl3HapticBackend.getInstance().ensureInitialized();
                                         this.actionToast = tr("jz.controls.toast.sdl3_enabled");
                                     } else {
+                                        Sdl3HapticBackend.getInstance().stopAllRumble();
                                         this.actionToast = tr("jz.controls.toast.glfw_locked");
                                     }
                                     syncRumbleWidgetLockStates();
@@ -267,30 +343,114 @@ public class JZGamepadControlsScreen extends Screen {
                                     tr("jz.controls.opt.gamepad_slot.desc"),
                                     null
                             );
-                        },
-                        y -> new CyberSwitchWidget(
-                                childLeft, y, childWidth, 20,
-                                Component.literal(tr("jz.controls.opt.raw_mouse")),
-                                cfg.rawMouseInput,
-                                val -> {
-                                    cfg.rawMouseInput = val;
-                                    if (options != null) {
-                                        options.rawMouseInput().set(val);
-                                    }
-                                },
-                                tr("jz.controls.opt.raw_mouse.desc"),
-                                null
-                        ),
-                        y -> new CyberSwitchWidget(
-                                childLeft, y, childWidth, 20,
-                                Component.literal(tr("jz.controls.opt.invert_y")),
-                                cfg.invertLookY,
-                                val -> cfg.invertLookY = val,
-                                tr("jz.controls.opt.invert_y.desc"),
-                                null
-                        )
+                        }
                 )
         );
+
+        if (options != null) {
+            addTreeGroup(
+                    "ctrl_mouse_settings",
+                    tr("jz.controls.grp.mouse_movement"),
+                    () -> tr("jz.controls.grp.mouse_movement.desc"),
+                    true,
+                    contentLeft,
+                    contentWidth,
+                    rowH,
+                    cursorY,
+                    Arrays.asList(
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    tr("jz.controls.opt.mouse_sens"),
+                                    options.sensitivity().get(),
+                                    v -> {
+                                        int pct = (int) Math.round(v * 200.0);
+                                        if (pct == 0) return "*yawn*";
+                                        if (pct >= 200) return "HYPERSPEED!!!";
+                                        return pct + "%";
+                                    },
+                                    v -> options.sensitivity().set(v),
+                                    tr("jz.controls.opt.mouse_sens.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.invert_mouse")),
+                                    options.invertYMouse().get(),
+                                    val -> options.invertYMouse().set(val),
+                                    tr("jz.controls.opt.invert_mouse.desc"),
+                                    null
+                            ),
+                            y -> new CyberSliderWidget(
+                                    childLeft, y, childWidth, 20,
+                                    tr("jz.controls.opt.wheel_sens"),
+                                    (options.mouseWheelSensitivity().get() - 0.10) / 9.90,
+                                    v -> String.format(Locale.ROOT, "%.2f", 0.10 + v * 9.90),
+                                    v -> options.mouseWheelSensitivity().set(0.10 + v * 9.90),
+                                    tr("jz.controls.opt.wheel_sens.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.discrete_scroll")),
+                                    options.discreteMouseScroll().get(),
+                                    val -> options.discreteMouseScroll().set(val),
+                                    tr("jz.controls.opt.discrete_scroll.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.raw_mouse")),
+                                    options.rawMouseInput().get(),
+                                    val -> {
+                                        cfg.rawMouseInput = val;
+                                        options.rawMouseInput().set(val);
+                                    },
+                                    tr("jz.controls.opt.raw_mouse.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.toggle_crouch")),
+                                    options.toggleCrouch().get(),
+                                    val -> options.toggleCrouch().set(val),
+                                    tr("jz.controls.opt.toggle_crouch.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.toggle_sprint")),
+                                    options.toggleSprint().get(),
+                                    val -> options.toggleSprint().set(val),
+                                    tr("jz.controls.opt.toggle_sprint.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.auto_jump")),
+                                    options.autoJump().get(),
+                                    val -> options.autoJump().set(val),
+                                    tr("jz.controls.opt.auto_jump.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.operator_items")),
+                                    options.operatorItemsTab().get(),
+                                    val -> options.operatorItemsTab().set(val),
+                                    tr("jz.controls.opt.operator_items.desc"),
+                                    null
+                            ),
+                            y -> new CyberSwitchWidget(
+                                    childLeft, y, childWidth, 20,
+                                    Component.literal(tr("jz.controls.opt.touchscreen")),
+                                    options.touchscreen().get(),
+                                    val -> options.touchscreen().set(val),
+                                    tr("jz.controls.opt.touchscreen.desc"),
+                                    null
+                            )
+                    )
+            );
+        }
     }
 
     private void buildAnalogAndHapticsTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
@@ -340,6 +500,14 @@ public class JZGamepadControlsScreen extends Screen {
                                 tr("jz.controls.opt.look_curve.desc"),
                                 null
                         ),
+                        y -> new CyberSwitchWidget(
+                                childLeft, y, childWidth, 20,
+                                Component.literal(tr("jz.controls.opt.invert_y")),
+                                cfg.invertLookY,
+                                val -> cfg.invertLookY = val,
+                                tr("jz.controls.opt.invert_y.desc"),
+                                null
+                        ),
                         y -> new CyberSliderWidget(
                                 childLeft, y, childWidth, 20,
                                 tr("jz.controls.opt.gui_cursor_speed"),
@@ -369,6 +537,9 @@ public class JZGamepadControlsScreen extends Screen {
                                     cfg.hapticsEnabled,
                                     val -> {
                                         cfg.hapticsEnabled = val;
+                                        if (!val) {
+                                            Sdl3HapticBackend.getInstance().stopAllRumble();
+                                        }
                                         syncRumbleWidgetLockStates();
                                     },
                                     tr("jz.controls.opt.haptics_enabled.desc"),
@@ -488,7 +659,101 @@ public class JZGamepadControlsScreen extends Screen {
         syncRumbleWidgetLockStates();
     }
 
-    private void buildKeyBindingsTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
+    private List<WidgetAtYFactory> buildBindingFactories(int childLeft, int childWidth, GamepadAction... actions) {
+        List<WidgetAtYFactory> list = new ArrayList<>(actions.length);
+        for (GamepadAction action : actions) {
+            list.add(y -> createBindingRow(childLeft, y, childWidth, action));
+        }
+        return list;
+    }
+
+    private void buildKeyboardBindingsTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
+        if (options == null || options.keyMappings == null) {
+            return;
+        }
+        Map<String, List<KeyMapping>> byCategory = new LinkedHashMap<>();
+        KeyMapping[] sorted = options.keyMappings.clone();
+        Arrays.sort(sorted);
+        for (KeyMapping km : sorted) {
+            byCategory.computeIfAbsent(km.getCategory(), k -> new ArrayList<>()).add(km);
+        }
+
+        // Top reset group
+        addTreeGroup(
+                "ctrl_kb_actions",
+                tr("jz.controls.grp.kb_actions"),
+                () -> tr("jz.controls.grp.kb_actions.desc"),
+                true,
+                contentLeft,
+                contentWidth,
+                rowH,
+                cursorY,
+                List.of(y -> new CyberInlineActionButton(
+                        childLeft, y, childWidth, 20,
+                        () -> tr("jz.controls.opt.reset_kb_defaults"),
+                        () -> {
+                            waitingForKeyMapping = null;
+                            for (KeyMapping km : options.keyMappings) {
+                                km.setKey(km.getDefaultKey());
+                            }
+                            KeyMapping.resetMapping();
+                            this.actionToast = tr("jz.controls.toast.kb_reset_done");
+                        },
+                        tr("jz.controls.opt.reset_kb_defaults.desc")
+                ))
+        );
+
+        int idx = 0;
+        for (Map.Entry<String, List<KeyMapping>> entry : byCategory.entrySet()) {
+            String catKey = entry.getKey();
+            String catLabel = Component.translatable(catKey).getString();
+            List<KeyMapping> kms = entry.getValue();
+            List<WidgetAtYFactory> factories = new ArrayList<>(kms.size());
+            for (KeyMapping km : kms) {
+                factories.add(y -> new CyberKeyboardBindingWidget(
+                        childLeft, y, childWidth, 20,
+                        km,
+                        () -> waitingForKeyMapping == km,
+                        () -> {
+                            waitingForAction = null;
+                            gamepad.cancelCaptureBinding();
+                            waitingForKeyMapping = km;
+                        },
+                        tr("jz.controls.kb_bind_desc", Component.translatable(km.getName()).getString())
+                ));
+            }
+            addTreeGroup(
+                    "ctrl_kb_cat_" + catKey,
+                    catLabel,
+                    () -> catLabel,
+                    idx < 2,
+                    contentLeft,
+                    contentWidth,
+                    rowH,
+                    cursorY,
+                    factories
+            );
+            idx++;
+        }
+    }
+
+    private String localizedActionName(GamepadAction action) {
+        return tr("jz.controls.act." + action.name().toLowerCase(Locale.ROOT));
+    }
+
+    private String buildTestButtonLabel(HapticEvent evt) {
+        if (!cfg.isSdl3ApiSelected()) {
+            return tr("jz.controls.test_locked_glfw");
+        }
+        if (!cfg.hapticsEnabled) {
+            return tr("jz.controls.test_locked_disabled");
+        }
+        int pct = Math.round(cfg.getEventIntensity(evt) * 100.0f);
+        String bal = formatStereoBalance(cfg.getEventBalance(evt));
+        return tr("jz.controls.test_rumble_fmt", pct + "%", bal);
+    }
+
+    private void buildGamepadBindingsTab(int contentLeft, int contentWidth, int childLeft, int childWidth, int rowH, int[] cursorY) {
         addTreeGroup(
                 "ctrl_binds_combat",
                 tr("jz.controls.grp.binds_combat"),
@@ -501,6 +766,7 @@ public class JZGamepadControlsScreen extends Screen {
                 buildBindingFactories(childLeft, childWidth,
                         GamepadAction.ATTACK,
                         GamepadAction.USE_ITEM,
+                        GamepadAction.INTERACT,
                         GamepadAction.JUMP,
                         GamepadAction.SNEAK,
                         GamepadAction.SPRINT,
@@ -559,43 +825,6 @@ public class JZGamepadControlsScreen extends Screen {
         );
     }
 
-    private List<WidgetAtYFactory> buildBindingFactories(int childLeft, int childWidth, GamepadAction... actions) {
-        List<WidgetAtYFactory> list = new ArrayList<>(actions.length);
-        for (GamepadAction action : actions) {
-            list.add(y -> createBindingRow(childLeft, y, childWidth, action));
-        }
-        return list;
-    }
-
-    private CyberBindingWidget createBindingRow(int x, int y, int w, GamepadAction action) {
-        return new CyberBindingWidget(
-                x, y, w, 20,
-                action,
-                () -> waitingForAction == action,
-                () -> {
-                    waitingForAction = action;
-                    gamepad.beginCaptureBinding();
-                },
-                tr("jz.controls.bind_desc", localizedActionName(action))
-        );
-    }
-
-    private String localizedActionName(GamepadAction action) {
-        return tr("jz.controls.act." + action.name().toLowerCase(Locale.ROOT));
-    }
-
-    private String buildTestButtonLabel(HapticEvent evt) {
-        if (!cfg.isSdl3ApiSelected()) {
-            return tr("jz.controls.test_locked_glfw");
-        }
-        if (!cfg.hapticsEnabled) {
-            return tr("jz.controls.test_locked_disabled");
-        }
-        int pct = Math.round(cfg.getEventIntensity(evt) * 100.0f);
-        String bal = formatStereoBalance(cfg.getEventBalance(evt));
-        return tr("jz.controls.test_rumble_fmt", pct + "%", bal);
-    }
-
     private String formatStereoBalance(float balance) {
         float b = Math.max(-1.0f, Math.min(1.0f, balance));
         if (Math.abs(b) < 0.02f) {
@@ -612,14 +841,38 @@ public class JZGamepadControlsScreen extends Screen {
         boolean sdlAllowed = cfg.isSdl3ApiSelected();
         for (int i = 0; i < rumbleControlledWidgets.size(); i++) {
             AbstractWidget w = rumbleControlledWidgets.get(i);
-            // Index 0 in rumbleControlledWidgets is Master Haptics switch: active iff SDL3 is selected.
-            // Subsequent widgets require both SDL3 and hapticsEnabled.
             if (i == 0) {
                 w.active = sdlAllowed;
             } else {
                 w.active = sdlAllowed && cfg.hapticsEnabled;
             }
         }
+    }
+
+    private CyberBindingWidget createBindingRow(int x, int y, int w, GamepadAction action) {
+        return new CyberBindingWidget(
+                x, y, w, 20,
+                action,
+                () -> waitingForAction == action,
+                () -> {
+                    waitingForKeyMapping = null;
+                    waitingForAction = action;
+                    gamepad.beginCaptureBinding();
+                },
+                tr("jz.controls.bind_desc", localizedActionName(action))
+        );
+    }
+
+    private boolean isKeyMappingConflicting(KeyMapping target) {
+        if (options == null || options.keyMappings == null || target == null || target.isUnbound()) {
+            return false;
+        }
+        for (KeyMapping other : options.keyMappings) {
+            if (other != target && target.same(other)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void toggleGroup(String groupId, boolean defaultOpen) {
@@ -777,6 +1030,9 @@ public class JZGamepadControlsScreen extends Screen {
         if (widget instanceof CyberBindingWidget bw) {
             return bw.getDescription();
         }
+        if (widget instanceof CyberKeyboardBindingWidget kbw) {
+            return kbw.getDescription();
+        }
         return JZRichTooltipRenderer.defaultWidgetDescription(widget);
     }
 
@@ -803,6 +1059,18 @@ public class JZGamepadControlsScreen extends Screen {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (waitingForKeyMapping != null) {
+            if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
+                waitingForKeyMapping.setKey(InputConstants.UNKNOWN);
+            } else {
+                waitingForKeyMapping.setKey(InputConstants.getKey(keyCode, scanCode));
+            }
+            KeyMapping.resetMapping();
+            this.actionToast = Component.translatable(waitingForKeyMapping.getName()).getString()
+                    + " -> " + waitingForKeyMapping.getTranslatedKeyMessage().getString();
+            waitingForKeyMapping = null;
+            return true;
+        }
         if (waitingForAction != null) {
             if (keyCode == GLFW.GLFW_KEY_ESCAPE) {
                 gamepad.cancelCaptureBinding();
@@ -840,6 +1108,14 @@ public class JZGamepadControlsScreen extends Screen {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (waitingForKeyMapping != null) {
+            waitingForKeyMapping.setKey(InputConstants.Type.MOUSE.getOrCreate(button));
+            KeyMapping.resetMapping();
+            this.actionToast = Component.translatable(waitingForKeyMapping.getName()).getString()
+                    + " -> " + waitingForKeyMapping.getTranslatedKeyMessage().getString();
+            waitingForKeyMapping = null;
+            return true;
+        }
         for (CyberDropdownWidget drop : openDropdowns) {
             if (drop.isOpen()) {
                 drop.mouseClicked(mouseX, mouseY, button);
@@ -862,18 +1138,27 @@ public class JZGamepadControlsScreen extends Screen {
         String leftOverview = tr("jz.controls.cat_overview." + activeCategory);
 
         List<GlfwGamepadManager.ConnectedController> ctrls = gamepad.listConnectedControllers();
+        if (!ctrls.isEmpty() && gamepad.getActiveSlot() < 0) {
+            gamepad.scanActiveController();
+        }
         int motorCount = gamepad.getActiveMotorCount();
         String apiBadge = cfg.isSdl3ApiSelected()
                 ? (motorCount > 0 ? ("SDL3 " + motorCount + "M") : (gamepad.isHapticsSupported() ? "SDL3 Haptics" : "SDL3"))
                 : "GLFW (No Rumble)";
         String ctrlBadge = ctrls.isEmpty()
                 ? tr("jz.controls.badge.no_pad")
-                : ("#" + (gamepad.getActiveSlot() + 1) + " " + gamepad.getActiveControllerName());
-        String rightDetail = (waitingForAction != null)
-                ? tr("jz.controls.capture_prompt", localizedActionName(waitingForAction))
-                : (actionToast != null
-                ? actionToast
-                : (categories[activeCategory] + "  [" + apiBadge + " | " + ctrlBadge + "]"));
+                : ("#" + (Math.max(0, gamepad.getActiveSlot()) + 1) + " " + gamepad.getActiveControllerName());
+
+        String rightDetail;
+        if (waitingForKeyMapping != null) {
+            rightDetail = tr("jz.controls.kb_capture_prompt", Component.translatable(waitingForKeyMapping.getName()).getString());
+        } else if (waitingForAction != null) {
+            rightDetail = tr("jz.controls.capture_prompt", localizedActionName(waitingForAction));
+        } else if (actionToast != null) {
+            rightDetail = actionToast;
+        } else {
+            rightDetail = categories[activeCategory] + "  [" + apiBadge + " | " + ctrlBadge + "]";
+        }
 
         JZRichTooltipRenderer.updateHoverFromWidgets(
                 hoverTracker, rightWidgets, openDropdowns, this::resolveWidgetDescription, mouseX, mouseY);
@@ -907,11 +1192,114 @@ public class JZGamepadControlsScreen extends Screen {
                 null, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
     }
 
+    public void switchCategory(int delta) {
+        this.waitingForAction = null;
+        this.waitingForKeyMapping = null;
+        this.gamepad.cancelCaptureBinding();
+        int count = localizedCategories().length;
+        int next = (this.activeCategory + delta) % count;
+        if (next < 0) next += count;
+        if (next != this.activeCategory) {
+            this.activeCategory = next;
+            this.scrollOffset = 0;
+            this.visualScrollOffset = 0.0f;
+            this.actionToast = null;
+            rebuildUI();
+        }
+    }
+
+    public void gamepadSaveAndExit() {
+        saveAllConfigs();
+        gamepad.cancelCaptureBinding();
+        waitingForAction = null;
+        waitingForKeyMapping = null;
+        if (minecraft != null) {
+            minecraft.setScreen(parent);
+        }
+    }
+
+    public void gamepadResetAll() {
+        waitingForAction = null;
+        waitingForKeyMapping = null;
+        gamepad.cancelCaptureBinding();
+        cfg.resetBindingsToDefaults();
+        cfg.resetHapticsToDefaults();
+        if (options != null && options.keyMappings != null) {
+            for (KeyMapping km : options.keyMappings) {
+                km.setKey(km.getDefaultKey());
+            }
+            KeyMapping.resetMapping();
+        }
+        this.actionToast = tr("jz.controls.toast.reset_done");
+        rebuildUI();
+    }
+
+    public void gamepadNavigateDpad(int dx, int dy, double mx, double my) {
+        AbstractWidget hovered = findRightWidgetAt(mx, my);
+        if (dx != 0 && hovered != null && hovered.active) {
+            if (hovered instanceof CyberSliderWidget slider) {
+                slider.setNormalizedValue(slider.getNormalizedValue() + dx * 0.05);
+                return;
+            }
+            if (hovered instanceof CyberSwitchWidget sw) {
+                sw.onClick(mx, my);
+                return;
+            }
+            if (hovered instanceof CyberDropdownWidget drop) {
+                drop.cycleOption(dx);
+                return;
+            }
+        }
+        if (dy != 0 && !rightWidgets.isEmpty()) {
+            List<AbstractWidget> navList = new ArrayList<>();
+            for (AbstractWidget w : rightWidgets) {
+                if (w.visible) navList.add(w);
+            }
+            if (navList.isEmpty()) return;
+            int idx = (hovered != null) ? navList.indexOf(hovered) : -1;
+            int nextIdx = (idx < 0) ? (dy > 0 ? 0 : navList.size() - 1) : Math.max(0, Math.min(navList.size() - 1, idx + dy));
+            if (idx == navList.size() - 1 && dy > 0 && scrollOffset < maxScroll) {
+                scrollOffset = Math.min(maxScroll, scrollOffset + 24);
+                updateAnimatedLayout(0.0f);
+            } else if (idx == 0 && dy < 0 && scrollOffset > 0) {
+                scrollOffset = Math.max(0, scrollOffset - 24);
+                updateAnimatedLayout(0.0f);
+            }
+            AbstractWidget target = navList.get(nextIdx);
+            this.setFocused(target);
+            if (minecraft != null && minecraft.getWindow() != null) {
+                double guiScale = Math.max(1.0, minecraft.getWindow().getGuiScale());
+                double tx = (target.getX() + target.getWidth() * 0.5) * guiScale;
+                double ty = (target.getY() + target.getHeight() * 0.5) * guiScale;
+                gamepad.setCursorPosSynthetic(minecraft.getWindow().getWindow(), tx, ty);
+            }
+        }
+    }
+
+    public void gamepadActivateR3(double mx, double my) {
+        AbstractWidget hovered = findRightWidgetAt(mx, my);
+        if (hovered instanceof CyberCollapsibleGroupWidget || hovered instanceof CyberInlineActionButton) {
+            hovered.onClick(mx, my);
+        }
+    }
+
+    private AbstractWidget findRightWidgetAt(double mx, double my) {
+        for (AbstractWidget w : rightWidgets) {
+            if (w.visible && mx >= w.getX() && mx < w.getX() + w.getWidth()
+                    && my >= w.getY() && my < w.getY() + w.getHeight()) {
+                return w;
+            }
+        }
+        return null;
+    }
+
     @Override
     public void onClose() {
         waitingForAction = null;
+        waitingForKeyMapping = null;
         gamepad.cancelCaptureBinding();
         cfg.restoreSnapshot(savedSnapshot);
+        restoreMcSnapshot(savedMcSnapshot);
         if (minecraft != null) {
             minecraft.setScreen(parent);
         }
@@ -925,6 +1313,21 @@ public class JZGamepadControlsScreen extends Screen {
     private record TreeGroupRecord(CyberCollapsibleGroupWidget header, List<AbstractWidget> children, int rowH) {
     }
 
+    private record McControlSnapshot(
+            double sensitivity,
+            boolean invertYMouse,
+            double mouseWheelSensitivity,
+            boolean discreteMouseScroll,
+            boolean rawMouseInput,
+            boolean toggleCrouch,
+            boolean toggleSprint,
+            boolean autoJump,
+            boolean touchscreen,
+            boolean operatorItemsTab,
+            Map<KeyMapping, InputConstants.Key> keyMap
+    ) {
+    }
+
     private static final class HitboxButton extends Button {
         HitboxButton(int x, int y, int w, int h, String label, OnPress onPress) {
             super(x, y, w, h, Component.literal(label), onPress, DEFAULT_NARRATION);
@@ -932,13 +1335,9 @@ public class JZGamepadControlsScreen extends Screen {
 
         @Override
         protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
-            // Rendered via JZMenuChrome / Skia2DRenderer
         }
     }
 
-    /**
-     * Inline Skia Acacia + Dark Diamond Blue action button inside collapsible tree rows (e.g. Test Rumble / Reset).
-     */
     private static final class CyberInlineActionButton extends AbstractWidget {
         private final Supplier<String> labelSupplier;
         private final Runnable onPress;
@@ -1005,9 +1404,6 @@ public class JZGamepadControlsScreen extends Screen {
         }
     }
 
-    /**
-     * Inline Skia key-binding row with action name on left and interactive gamepad button badge on right.
-     */
     private final class CyberBindingWidget extends AbstractWidget {
         private final GamepadAction action;
         private final Supplier<Boolean> isWaiting;
@@ -1060,6 +1456,11 @@ public class JZGamepadControlsScreen extends Screen {
                     : (current == GamepadBinding.UNBOUND ? JZVideoPalette.PALETTE_484336 : JZVideoPalette.PALETTE_001D45);
             int badgeBorder = waiting ? 0xFF0080FF : JZVideoPalette.PALETTE_133A72;
 
+            renderBindingRow(guiGraphics, localizedActionName(action), badgeText, rowBg, rowBorder, badgeFill, badgeBorder, hovered, waiting);
+        }
+
+        private void renderBindingRow(GuiGraphics guiGraphics, String leftText, String badgeText,
+                                      int rowBg, int rowBorder, int badgeFill, int badgeBorder, boolean hovered, boolean waiting) {
             float badgeW = Math.min(138.0f, Math.max(92.0f, getWidth() * 0.42f));
             float badgeX = getX() + getWidth() - badgeW - 4.0f;
             float badgeY = getY() + 2.0f;
@@ -1068,8 +1469,8 @@ public class JZGamepadControlsScreen extends Screen {
             Skia2DRenderer skia = Skia2DRenderer.getInstance();
             if (skia.isVectorUiReady()) {
                 skia.drawVectorCard(getX(), getY(), getWidth(), getHeight(), 4.0f,
-                        rowBg, rowBorder, waiting ? 1.4f : (0.95f + 0.25f * hT), false);
-                String leftLabel = skia.truncateToWidth(localizedActionName(action), getWidth() - badgeW - 18.0f, true);
+                        rowBg, rowBorder, waiting ? 1.4f : (0.95f + 0.25f * hoverAnim), false);
+                String leftLabel = skia.truncateToWidth(leftText, getWidth() - badgeW - 18.0f, true);
                 skia.drawText(leftLabel, getX() + 8.0f, getY() + (getHeight() - 8.0f) * 0.5f,
                         JZVideoPalette.PALETTE_8D8477, hovered || waiting, true);
 
@@ -1082,12 +1483,105 @@ public class JZGamepadControlsScreen extends Screen {
 
             guiGraphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), rowBg);
             guiGraphics.renderOutline(getX(), getY(), getWidth(), getHeight(), rowBorder);
-            guiGraphics.drawString(Minecraft.getInstance().font, localizedActionName(action),
+            guiGraphics.drawString(Minecraft.getInstance().font, leftText,
                     getX() + 8, getY() + (getHeight() - 8) / 2, JZVideoPalette.PALETTE_8D8477, true);
             guiGraphics.fill((int) badgeX, (int) badgeY, (int) (badgeX + badgeW), (int) (badgeY + badgeH), badgeFill);
             guiGraphics.renderOutline((int) badgeX, (int) badgeY, (int) badgeW, (int) badgeH, badgeBorder);
             guiGraphics.drawCenteredString(Minecraft.getInstance().font, badgeText,
                     (int) (badgeX + badgeW * 0.5f), (int) (badgeY + (badgeH - 8) * 0.5f), JZVideoPalette.PALETTE_8D8477);
+        }
+
+        @Override
+        protected void updateWidgetNarration(NarrationElementOutput narrationElementOutput) {
+            defaultButtonNarrationText(narrationElementOutput);
+        }
+    }
+
+    private final class CyberKeyboardBindingWidget extends AbstractWidget {
+        private final KeyMapping keyMapping;
+        private final Supplier<Boolean> isWaiting;
+        private final Runnable onStartCapture;
+        private final String description;
+        private float hoverAnim = 0.0f;
+        private long lastAnimNanos = 0L;
+
+        CyberKeyboardBindingWidget(int x, int y, int w, int h, KeyMapping keyMapping,
+                                   Supplier<Boolean> isWaiting, Runnable onStartCapture, String description) {
+            super(x, y, w, h, Component.empty());
+            this.keyMapping = keyMapping;
+            this.isWaiting = isWaiting;
+            this.onStartCapture = onStartCapture;
+            this.description = description;
+        }
+
+        public String getDescription() {
+            return description;
+        }
+
+        @Override
+        public void onClick(double mouseX, double mouseY) {
+            if (this.active && onStartCapture != null) {
+                onStartCapture.run();
+            }
+        }
+
+        @Override
+        protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+            long now = System.nanoTime();
+            float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
+            lastAnimNanos = now;
+
+            boolean waiting = isWaiting.get();
+            boolean conflict = !waiting && isKeyMappingConflicting(keyMapping);
+            boolean hovered = this.active && isHoveredOrFocused();
+            hoverAnim = JZUiAnimator.approach(hoverAnim, (hovered || waiting) ? 1.0f : 0.0f, dtSec, 15.0f);
+            float hT = JZUiAnimator.smoothstep(hoverAnim);
+
+            int rowBg = JZUiAnimator.lerpArgb(
+                    JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00082E, 150),
+                    JZVideoPalette.PALETTE_000E3C, hT);
+            int rowBorder = waiting ? 0xFF0080FF
+                    : (conflict ? 0xFFB83A3A : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_003D7C, hT));
+
+            String badgeText = waiting
+                    ? tr("jz.controls.press_keyboard_key")
+                    : keyMapping.getTranslatedKeyMessage().getString();
+            int badgeFill = waiting ? JZVideoPalette.PALETTE_00337C
+                    : (keyMapping.isUnbound() ? JZVideoPalette.PALETTE_484336
+                    : (conflict ? 0xFF5A1C1C : JZVideoPalette.PALETTE_001D45));
+            int badgeBorder = waiting ? 0xFF0080FF
+                    : (conflict ? 0xFFE05252 : JZVideoPalette.PALETTE_133A72);
+
+            String leftText = Component.translatable(keyMapping.getName()).getString();
+            float badgeW = Math.min(138.0f, Math.max(92.0f, getWidth() * 0.42f));
+            float badgeX = getX() + getWidth() - badgeW - 4.0f;
+            float badgeY = getY() + 2.0f;
+            float badgeH = getHeight() - 4.0f;
+
+            Skia2DRenderer skia = Skia2DRenderer.getInstance();
+            if (skia.isVectorUiReady()) {
+                skia.drawVectorCard(getX(), getY(), getWidth(), getHeight(), 4.0f,
+                        rowBg, rowBorder, waiting ? 1.4f : (0.95f + 0.25f * hT), false);
+                String leftLabel = skia.truncateToWidth(leftText, getWidth() - badgeW - 18.0f, true);
+                skia.drawText(leftLabel, getX() + 8.0f, getY() + (getHeight() - 8.0f) * 0.5f,
+                        JZVideoPalette.PALETTE_8D8477, hovered || waiting, true);
+
+                skia.drawVectorCard(badgeX, badgeY, badgeW, badgeH, 3.5f, badgeFill, badgeBorder, 1.0f, false);
+                String fitBadge = skia.truncateToWidth(badgeText, badgeW - 8.0f, true);
+                skia.drawCenteredText(fitBadge, badgeX + badgeW * 0.5f, badgeY + (badgeH - 8.0f) * 0.5f,
+                        conflict ? 0xFFFFB0B0 : JZVideoPalette.PALETTE_8D8477, waiting, true);
+                return;
+            }
+
+            guiGraphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), rowBg);
+            guiGraphics.renderOutline(getX(), getY(), getWidth(), getHeight(), rowBorder);
+            guiGraphics.drawString(Minecraft.getInstance().font, leftText,
+                    getX() + 8, getY() + (getHeight() - 8) / 2, JZVideoPalette.PALETTE_8D8477, true);
+            guiGraphics.fill((int) badgeX, (int) badgeY, (int) (badgeX + badgeW), (int) (badgeY + badgeH), badgeFill);
+            guiGraphics.renderOutline((int) badgeX, (int) badgeY, (int) badgeW, (int) badgeH, badgeBorder);
+            guiGraphics.drawCenteredString(Minecraft.getInstance().font, badgeText,
+                    (int) (badgeX + badgeW * 0.5f), (int) (badgeY + (badgeH - 8) * 0.5f),
+                    conflict ? 0xFFFFB0B0 : JZVideoPalette.PALETTE_8D8477);
         }
 
         @Override

@@ -11,10 +11,9 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Prevents camera rotation and block interaction while holding Alt to click F3 telemetry graphs,
- * drives native Panama GLFW 3.4 gamepad polling each frame, and enforces the Controls menu
- * Input Device Mode selector (Keyboard &amp; Mouse vs Gamepad vs Auto).
- * Uses only cancellable @Inject (zero @Redirect/@ModifyVariable).
+ * Prevents camera rotation and physical mouse input when Alt telemetry cursor is unlocked
+ * OR when Input Device Mode is set to Gamepad-only ({@link JZInputConfig.InputDeviceMode#GAMEPAD}),
+ * while driving native Panama GLFW/SDL3 gamepad polling each frame.
  */
 @Mixin(value = MouseHandler.class, remap = false)
 public class MouseHandlerMixin {
@@ -27,7 +26,7 @@ public class MouseHandlerMixin {
             ci.cancel();
             return;
         }
-        if (mc != null && mc.screen == null && !JZInputConfig.getInstance().isKeyboardMouseGameplayAllowed()) {
+        if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()) {
             ci.cancel();
         }
     }
@@ -39,8 +38,22 @@ public class MouseHandlerMixin {
             ci.cancel();
             return;
         }
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null && mc.screen == null && !JZInputConfig.getInstance().isKeyboardMouseGameplayAllowed()) {
+        if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"onMove", "m_91561_"}, at = @At("HEAD"), cancellable = true)
+    private void onMouseMove(long windowPointer, double xpos, double ypos, CallbackInfo ci) {
+        if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()
+                && !GlfwGamepadManager.getInstance().isSyntheticMouseMove(xpos, ypos)) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"onScroll", "m_91526_"}, at = @At("HEAD"), cancellable = true)
+    private void onMouseScroll(long windowPointer, double xoffset, double yoffset, CallbackInfo ci) {
+        if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()) {
             ci.cancel();
         }
     }

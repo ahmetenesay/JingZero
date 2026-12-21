@@ -12,4 +12,6 @@ public interface JingZeroVertexBufferAccess {
     int jingZero$getBakedIndexCount();
 
     void jingZero$releaseChunkBlas();
+
+    boolean jingZero$processDeferredGpuBuild(int expectedGeneration);
 }

@@ -63,6 +63,10 @@ public final class GlfwGamepadManager {
     };
     private final AtomicBoolean initialized = new AtomicBoolean(false);
     private final byte[] buttons = new byte[15];
+    private final byte[] prevGuiButtons = new byte[15];
+    private boolean prevGuiLt = false;
+    private boolean prevGuiRt = false;
+    private float dpadRepeatTimerSec = 0.0f;
     private final float[] axes = new float[6];
     private final EnumMap<GamepadAction, Boolean> prevActionState = new EnumMap<>(GamepadAction.class);
     private final EnumMap<GamepadAction, Boolean> currActionState = new EnumMap<>(GamepadAction.class);
@@ -90,6 +94,14 @@ public final class GlfwGamepadManager {
     // Live capture state for JZGamepadControlsScreen rebinding
     private volatile boolean captureModeActive = false;
     private volatile GamepadBinding capturedBinding = null;
+    private volatile boolean syntheticMouseMove = false;
+    private volatile double lastSyntheticMouseX = -1.0;
+    private volatile double lastSyntheticMouseY = -1.0;
+    private volatile long lastSyntheticMouseNs = 0L;
+    private int lastAppliedCursorMode = -1;
+    private float stickNavRepeatTimerSec = 0.0f;
+    private int prevStickNavDx = 0;
+    private int prevStickNavDy = 0;
     private GlfwGamepadManager() {
         for (GamepadAction a : GamepadAction.values()) {
             prevActionState.put(a, Boolean.FALSE);
@@ -99,6 +111,35 @@ public final class GlfwGamepadManager {
 
     public static GlfwGamepadManager getInstance() {
         return INSTANCE;
+    }
+
+    public boolean isSyntheticMouseMove(double xpos, double ypos) {
+        if (syntheticMouseMove) return true;
+        if ((System.nanoTime() - lastSyntheticMouseNs) <= 200_000_000L) {
+            return Math.abs(xpos - lastSyntheticMouseX) < 2.0 && Math.abs(ypos - lastSyntheticMouseY) < 2.0;
+        }
+        return false;
+    }
+
+    public void setCursorPosSynthetic(long window, double xpos, double ypos) {
+        if (window == 0L) return;
+        lastSyntheticMouseX = xpos;
+        lastSyntheticMouseY = ypos;
+        lastSyntheticMouseNs = System.nanoTime();
+        syntheticMouseMove = true;
+        try {
+            PanamaGlfwBridge.glfwSetCursorPos(window, xpos, ypos);
+        } finally {
+            syntheticMouseMove = false;
+        }
+    }
+
+    public void pollGuiFrameIfNeeded(Minecraft mc) {
+        if (mc == null || mc.screen == null) return;
+        long nowNs = System.nanoTime();
+        if (lastPollTimeNs == 0L || (nowNs - lastPollTimeNs) >= 4_000_000L) {
+            pollFrame(mc);
+        }
     }
 
     /**
@@ -297,20 +338,38 @@ public final class GlfwGamepadManager {
     }
 
     /**
-     * Enumerates all currently connected GLFW joysticks/gamepads (slots 0..15).
+     * Enumerates all currently connected GLFW and SDL3 joysticks/gamepads (slots 0..15).
      */
     public List<ConnectedController> listConnectedControllers() {
         List<ConnectedController> list = new ArrayList<>();
+        List<Sdl3HapticBackend.SdlControllerInfo> sdlList = Sdl3HapticBackend.getInstance().listSdl3Controllers();
         try {
             for (int jid = 0; jid <= 15; jid++) {
                 if (PanamaGlfwBridge.glfwJoystickPresent(jid)) {
                     boolean isGp = PanamaGlfwBridge.glfwJoystickIsGamepad(jid);
-                    String name = isGp ? PanamaGlfwBridge.glfwGetGamepadName(jid) : PanamaGlfwBridge.glfwGetJoystickName(jid);
+                    String name = isGp ? PanamaGlfwBridge.glfwGetGamepadName(jid) : null;
+                    if (name == null || name.isBlank()) {
+                        name = PanamaGlfwBridge.glfwGetJoystickName(jid);
+                    }
+                    String sdlName = (list.size() < sdlList.size()) ? sdlList.get(list.size()).name() : null;
+                    // Prefer specific SDL3 hardware name if GLFW returned null/blank or generic Xbox name
+                    if ((name == null || name.isBlank() || name.toLowerCase(java.util.Locale.ROOT).contains("xbox 360")) && sdlName != null) {
+                        name = sdlName;
+                    }
+                    if (name == null || name.isBlank()) {
+                        name = "Controller #" + (jid + 1);
+                    }
                     String guid = PanamaGlfwBridge.glfwGetJoystickGUID(jid);
                     list.add(new ConnectedController(jid, name, guid != null ? guid : "", isGp));
                 }
             }
         } catch (Throwable ignored) {
+        }
+        // If GLFW didn't enumerate any slots (e.g. BLE/HID pads seen only by SDL3), expose SDL3 controllers directly
+        if (list.isEmpty() && !sdlList.isEmpty()) {
+            for (Sdl3HapticBackend.SdlControllerInfo s : sdlList) {
+                list.add(new ConnectedController(s.slot(), s.name(), "SDL3-" + s.instanceId(), s.mappedGamepad()));
+            }
         }
         return list;
     }
@@ -338,6 +397,20 @@ public final class GlfwGamepadManager {
             }
         } catch (Throwable ignored) {
         }
+        // Fallback: check SDL3 controller list when SDL3 API is active
+        if (cfg.isSdl3ApiSelected()) {
+            List<Sdl3HapticBackend.SdlControllerInfo> sdlList = Sdl3HapticBackend.getInstance().listSdl3Controllers();
+            if (!sdlList.isEmpty()) {
+                int target = (cfg.activeGamepadSlot >= 0 && cfg.activeGamepadSlot < sdlList.size())
+                        ? cfg.activeGamepadSlot : 0;
+                Sdl3HapticBackend.SdlControllerInfo info = sdlList.get(target);
+                this.activeSlot = info.slot();
+                this.activeMappedGamepad = info.mappedGamepad();
+                this.activeName = info.name();
+                this.activeGuid = "SDL3-" + info.instanceId();
+                return this.activeSlot;
+            }
+        }
         activeSlot = -1;
         activeName = "Bağlı Kumanda Yok";
         activeGuid = "";
@@ -348,10 +421,17 @@ public final class GlfwGamepadManager {
     private void updateActiveSlotMeta(int jid) {
         this.activeSlot = jid;
         this.activeMappedGamepad = PanamaGlfwBridge.glfwJoystickIsGamepad(jid);
-        String n = this.activeMappedGamepad
-                ? PanamaGlfwBridge.glfwGetGamepadName(jid)
-                : PanamaGlfwBridge.glfwGetJoystickName(jid);
-        this.activeName = (n != null && !n.isBlank()) ? n : ("GLFW Controller #" + (jid + 1));
+        String n = this.activeMappedGamepad ? PanamaGlfwBridge.glfwGetGamepadName(jid) : null;
+        if (n == null || n.isBlank()) {
+            n = PanamaGlfwBridge.glfwGetJoystickName(jid);
+        }
+        if (n == null || n.isBlank() || n.toLowerCase(java.util.Locale.ROOT).contains("xbox 360")) {
+            String sdlName = Sdl3HapticBackend.getInstance().getControllerName(jid);
+            if (sdlName != null && !sdlName.isBlank()) {
+                n = sdlName;
+            }
+        }
+        this.activeName = (n != null && !n.isBlank()) ? n : ("Controller #" + (jid + 1));
         String g = PanamaGlfwBridge.glfwGetJoystickGUID(jid);
         this.activeGuid = (g != null) ? g : "";
     }
@@ -434,12 +514,25 @@ public final class GlfwGamepadManager {
     }
 
     private boolean pollHardwareState() {
-        if (activeSlot < 0 || !PanamaGlfwBridge.glfwJoystickPresent(activeSlot)) {
+        JZInputConfig cfg = JZInputConfig.getInstance();
+        if (activeSlot < 0 || (!PanamaGlfwBridge.glfwJoystickPresent(activeSlot) && !cfg.isSdl3ApiSelected())) {
             if (scanActiveController() < 0) {
                 Arrays.fill(buttons, (byte) 0);
                 Arrays.fill(axes, 0f);
                 axes[4] = -1f;
                 axes[5] = -1f;
+                return false;
+            }
+        }
+        // When SDL3 Input API is selected, try SDL3 native controller polling first (supports wireless/BLE/custom PID/VID & exact device names)
+        if (cfg.isSdl3ApiSelected() && Sdl3HapticBackend.getInstance().pollGamepadState(Math.max(0, activeSlot), buttons, axes)) {
+            if (activeSlot < 0) {
+                scanActiveController();
+            }
+            return true;
+        }
+        if (activeSlot < 0 || !PanamaGlfwBridge.glfwJoystickPresent(activeSlot)) {
+            if (scanActiveController() < 0 || !PanamaGlfwBridge.glfwJoystickPresent(activeSlot)) {
                 return false;
             }
         }
@@ -488,12 +581,14 @@ public final class GlfwGamepadManager {
     public void pollFrame(Minecraft mc) {
         if (mc == null) return;
         ensureInitialized();
+        Sdl3HapticBackend.getInstance().tickStopWatchdog();
 
         long nowNs = System.nanoTime();
         float dt = (lastPollTimeNs == 0L) ? 0.016f : Math.max(0.001f, Math.min(0.10f, (nowNs - lastPollTimeNs) * 1e-9f));
         lastPollTimeNs = nowNs;
 
         JZInputConfig cfg = JZInputConfig.getInstance();
+        syncCursorVisibility(mc, mc.screen != null, cfg);
         if (!cfg.isGamepadActive()) {
             releaseAllHeldGamepadKeys(mc);
             return;
@@ -558,6 +653,13 @@ public final class GlfwGamepadManager {
             KeyMapping.click(opt.keyUse.getKey());
             triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.35f, 35);
         }
+        if (justPressed(GamepadAction.INTERACT)
+                && cfg.getBinding(GamepadAction.INTERACT) != cfg.getBinding(GamepadAction.USE_ITEM)) {
+            if (mc.hitResult != null && mc.hitResult.getType() != net.minecraft.world.phys.HitResult.Type.MISS) {
+                KeyMapping.click(opt.keyUse.getKey());
+                triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.35f, 35);
+            }
+        }
         if (justPressed(GamepadAction.DROP_ITEM)) KeyMapping.click(opt.keyDrop.getKey());
         if (justPressed(GamepadAction.SWAP_OFFHAND)) KeyMapping.click(opt.keySwapOffhand.getKey());
         if (justPressed(GamepadAction.PICK_BLOCK)) KeyMapping.click(opt.keyPickItem.getKey());
@@ -588,34 +690,239 @@ public final class GlfwGamepadManager {
         }
     }
 
+    private boolean rawBtnJustPressed(int btnIdx) {
+        return btnIdx >= 0 && btnIdx < buttons.length && buttons[btnIdx] != 0 && prevGuiButtons[btnIdx] == 0;
+    }
+
+    private void syncCursorVisibility(Minecraft mc, boolean inGuiScreen, JZInputConfig cfg) {
+        if (mc == null || mc.getWindow() == null) return;
+        long win = mc.getWindow().getWindow();
+        if (win == 0L) return;
+        if (!inGuiScreen) {
+            // In-game camera lock is owned by Minecraft MouseHandler; reset tracker so re-entering GUI reapplies cleanly.
+            lastAppliedCursorMode = -1;
+            return;
+        }
+        boolean hideCursor = cfg.isPhysicalKeyboardMouseBlocked()
+                && !net.chiretallyn.jing_zero.ui.JZTelemetryController.isAltCursorUnlocked();
+        int desired = hideCursor ? GLFW.GLFW_CURSOR_HIDDEN() : GLFW.GLFW_CURSOR_NORMAL();
+        if (desired != lastAppliedCursorMode) {
+            PanamaGlfwBridge.glfwSetInputMode(win, GLFW.GLFW_CURSOR(), desired);
+            lastAppliedCursorMode = desired;
+        }
+    }
+
+    private void navigateVanillaScreenFocus(Minecraft mc, Screen screen, int dx, int dy) {
+        if (mc == null || screen == null || (dx == 0 && dy == 0)) return;
+        List<net.minecraft.client.gui.components.AbstractWidget> candidates = new ArrayList<>();
+        for (var listener : screen.children()) {
+            if (listener instanceof net.minecraft.client.gui.components.AbstractWidget w
+                    && w.visible && w.active && w.getWidth() > 0 && w.getHeight() > 0) {
+                candidates.add(w);
+            }
+        }
+        if (candidates.isEmpty()) return;
+
+        net.minecraft.client.gui.components.AbstractWidget current = null;
+        if (screen.getFocused() instanceof net.minecraft.client.gui.components.AbstractWidget fw
+                && candidates.contains(fw)) {
+            current = fw;
+        } else {
+            double guiScale = Math.max(1.0, mc.getWindow().getGuiScale());
+            double mx = mc.mouseHandler.xpos() / guiScale;
+            double my = mc.mouseHandler.ypos() / guiScale;
+            for (var w : candidates) {
+                if (mx >= w.getX() && mx < w.getX() + w.getWidth()
+                        && my >= w.getY() && my < w.getY() + w.getHeight()) {
+                    current = w;
+                    break;
+                }
+            }
+        }
+
+        net.minecraft.client.gui.components.AbstractWidget target;
+        if (current == null) {
+            target = (dy < 0 || dx < 0) ? candidates.get(candidates.size() - 1) : candidates.get(0);
+        } else {
+            double cx = current.getX() + current.getWidth() * 0.5;
+            double cy = current.getY() + current.getHeight() * 0.5;
+            net.minecraft.client.gui.components.AbstractWidget best = null;
+            double bestScore = Double.MAX_VALUE;
+            for (var w : candidates) {
+                if (w == current) continue;
+                double wx = w.getX() + w.getWidth() * 0.5;
+                double wy = w.getY() + w.getHeight() * 0.5;
+                double vx = wx - cx;
+                double vy = wy - cy;
+                double primary = vx * dx + vy * dy;
+                if (primary <= 1.0) continue;
+                double perp = (dx != 0) ? Math.abs(vy) : Math.abs(vx);
+                double score = primary + perp * 2.25;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = w;
+                }
+            }
+            if (best != null) {
+                target = best;
+            } else {
+                // Wrap cleanly along candidate list order
+                int idx = candidates.indexOf(current);
+                int step = (dy > 0 || dx > 0) ? 1 : -1;
+                target = candidates.get(Math.floorMod(idx + step, candidates.size()));
+            }
+        }
+
+        screen.setFocused(target);
+        long win = mc.getWindow().getWindow();
+        double guiScale = Math.max(1.0, mc.getWindow().getGuiScale());
+        double tx = (target.getX() + target.getWidth() * 0.5) * guiScale;
+        double ty = (target.getY() + target.getHeight() * 0.5) * guiScale;
+        setCursorPosSynthetic(win, tx, ty);
+    }
+
     private void driveGuiScreen(Minecraft mc, Screen screen, JZInputConfig cfg, float dt) {
         if (mc.getWindow() == null) return;
         long win = mc.getWindow().getWindow();
         if (win == 0L) return;
 
-        // Left or Right stick smoothly moves native GLFW cursor on GUI screens
-        float[] stick = applyRadialDeadzoneAndCurve(axes[0], axes[1], cfg.stickDeadzone, 1.4f);
-        if (stick[0] == 0f && stick[1] == 0f) {
-            stick = applyRadialDeadzoneAndCurve(axes[2], axes[3], cfg.stickDeadzone, 1.4f);
-        }
-        if (stick[0] != 0f || stick[1] != 0f) {
-            double[] cx = new double[1];
-            double[] cy = new double[1];
-            PanamaGlfwBridge.glfwGetCursorPos(win, cx, cy);
-            double nx = Math.max(0.0, Math.min(mc.getWindow().getScreenWidth(), cx[0] + stick[0] * cfg.guiCursorSpeed * dt));
-            double ny = Math.max(0.0, Math.min(mc.getWindow().getScreenHeight(), cy[0] + stick[1] * cfg.guiCursorSpeed * dt));
-            PanamaGlfwBridge.glfwSetCursorPos(win, nx, ny);
-        }
+        try {
+            // Keep OS cursor completely hidden in Gamepad mode so navigation is purely highlight/focus driven
+            syncCursorVisibility(mc, true, cfg);
 
-        if (justPressed(GamepadAction.GUI_CLICK)) {
             double guiScale = Math.max(1.0, mc.getWindow().getGuiScale());
             double mx = mc.mouseHandler.xpos() / guiScale;
             double my = mc.mouseHandler.ypos() / guiScale;
-            screen.mouseClicked(mx, my, 0);
-            screen.mouseReleased(mx, my, 0);
-        }
-        if (justPressed(GamepadAction.GUI_BACK) || justPressed(GamepadAction.PAUSE_MENU)) {
-            screen.onClose();
+
+            // Right stick Y scrolls lists smoothly
+            float[] rightStick = applyRadialDeadzoneAndCurve(axes[2], axes[3], cfg.stickDeadzone, 1.25f);
+            if (Math.abs(rightStick[1]) > 0.05f) {
+                screen.mouseScrolled(mx, my, -rightStick[1] * dt * 8.0);
+            }
+
+            // 1. D-Pad AND Left Stick drive discrete focus/highlight navigation (no visible cursor dragging!)
+            boolean anyDpad = buttons[11] != 0 || buttons[12] != 0 || buttons[13] != 0 || buttons[14] != 0;
+            boolean dpadEdge = rawBtnJustPressed(11) || rawBtnJustPressed(12) || rawBtnJustPressed(13) || rawBtnJustPressed(14);
+            boolean dpadRepeat = false;
+            if (anyDpad) {
+                dpadRepeatTimerSec += dt;
+                if (!dpadEdge && dpadRepeatTimerSec >= 0.30f) {
+                    dpadRepeat = true;
+                    dpadRepeatTimerSec = 0.20f;
+                }
+            } else {
+                dpadRepeatTimerSec = 0.0f;
+            }
+
+            int stickDx = 0;
+            int stickDy = 0;
+            float[] leftStick = applyRadialDeadzoneAndCurve(axes[0], axes[1], Math.max(0.35f, cfg.stickDeadzone), 1.0f);
+            if (Math.abs(leftStick[0]) > 0.55f || Math.abs(leftStick[1]) > 0.55f) {
+                if (Math.abs(leftStick[0]) > Math.abs(leftStick[1])) {
+                    stickDx = leftStick[0] > 0 ? 1 : -1;
+                } else {
+                    stickDy = leftStick[1] > 0 ? 1 : -1;
+                }
+            }
+            boolean stickEdge = (stickDx != 0 || stickDy != 0) && (stickDx != prevStickNavDx || stickDy != prevStickNavDy);
+            boolean stickRepeat = false;
+            if (stickDx != 0 || stickDy != 0) {
+                stickNavRepeatTimerSec += dt;
+                if (!stickEdge && stickNavRepeatTimerSec >= 0.32f) {
+                    stickRepeat = true;
+                    stickNavRepeatTimerSec = 0.20f;
+                }
+            } else {
+                stickNavRepeatTimerSec = 0.0f;
+            }
+            prevStickNavDx = stickDx;
+            prevStickNavDy = stickDy;
+
+            if (dpadEdge || dpadRepeat || stickEdge || stickRepeat) {
+                int dx = (dpadEdge || dpadRepeat)
+                        ? ((buttons[12] != 0 ? 1 : 0) - (buttons[14] != 0 ? 1 : 0))
+                        : stickDx;
+                int dy = (dpadEdge || dpadRepeat)
+                        ? ((buttons[13] != 0 ? 1 : 0) - (buttons[11] != 0 ? 1 : 0))
+                        : stickDy;
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.gamepadNavigateDpad(dx, dy, mx, my);
+                } else {
+                    navigateVanillaScreenFocus(mc, screen, dx, dy);
+                }
+                // Refresh synthetic pointer coords for immediate click/scroll after focus move
+                mx = mc.mouseHandler.xpos() / guiScale;
+                my = mc.mouseHandler.ypos() / guiScale;
+            }
+
+            // If nothing is focused yet on a vanilla screen when entering with gamepad, auto-highlight the first widget
+            if (!(screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen)
+                    && screen.getFocused() == null) {
+                navigateVanillaScreenFocus(mc, screen, 0, 1);
+                mx = mc.mouseHandler.xpos() / guiScale;
+                my = mc.mouseHandler.ypos() / guiScale;
+            }
+
+            // 3. Dedicated JingZero Controls & General GUI Actions: A=Click, B=Back, X=Reset/RightClick, Y=Save&Exit/QuickMove, LB/RB=Tabs, R3=GroupToggle
+            if (rawBtnJustPressed(0)) { // A
+                screen.mouseClicked(mx, my, 0);
+                screen.mouseReleased(mx, my, 0);
+                triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.35f, 30);
+            }
+            if (rawBtnJustPressed(1) || rawBtnJustPressed(7)) { // B or Start
+                screen.onClose();
+                triggerHapticEvent(JZInputConfig.HapticEvent.GUI_WHEEL, 0.25f, 25);
+            }
+            if (rawBtnJustPressed(2)) { // X: Reset in Settings, Right-Click in other screens
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.gamepadResetAll();
+                } else {
+                    screen.mouseClicked(mx, my, 1);
+                    screen.mouseReleased(mx, my, 1);
+                }
+            }
+            if (rawBtnJustPressed(3)) { // Y: Save & Exit in Settings, Shift+Click in Container GUI
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.gamepadSaveAndExit();
+                } else {
+                    screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0);
+                    screen.mouseClicked(mx, my, 0);
+                    screen.mouseReleased(mx, my, 0);
+                    screen.keyReleased(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0);
+                }
+            }
+            if (rawBtnJustPressed(4)) { // LB: Prev Tab
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.switchCategory(-1);
+                }
+            }
+            if (rawBtnJustPressed(5)) { // RB: Next Tab
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.switchCategory(1);
+                }
+            }
+            if (rawBtnJustPressed(10)) { // R3: Toggle collapsible group or trigger test rumble
+                if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
+                    jzCtrl.gamepadActivateR3(mx, my);
+                }
+            }
+
+            boolean ltDown = normalizeTrigger(axes[4]) >= cfg.triggerThreshold;
+            boolean rtDown = normalizeTrigger(axes[5]) >= cfg.triggerThreshold;
+            if (ltDown && !prevGuiLt) {
+                screen.mouseClicked(mx, my, 1);
+                screen.mouseReleased(mx, my, 1);
+            }
+            if (rtDown && !prevGuiRt) {
+                screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0);
+                screen.mouseClicked(mx, my, 0);
+                screen.mouseReleased(mx, my, 0);
+                screen.keyReleased(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0);
+            }
+            prevGuiLt = ltDown;
+            prevGuiRt = rtDown;
+        } finally {
+            System.arraycopy(buttons, 0, prevGuiButtons, 0, buttons.length);
         }
     }
 

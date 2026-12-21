@@ -75,32 +75,59 @@ void main() {
         float diffSlice = float(sliceId);
         float physSlice = ((pbrFlags & 512u) != 0u && physId > 0u) ? float(physId) : diffSlice;
         vec2 uv = inUv;
-        vec3 upRef = abs(geomN.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 T = normalize(cross(upRef, geomN));
-        vec3 B = cross(geomN, T);
+        // Exact Minecraft cube face tangent basis matching 04_terrain_pbr.rchit (fixes 90-deg swapped T/B on +/-Y faces!)
+        vec3 absN = abs(geomN);
+        vec3 T;
+        vec3 B;
+        if (absN.x > 0.5) {
+            T = (geomN.x > 0.0) ? vec3(0.0, 0.0, -1.0) : vec3(0.0, 0.0, 1.0);
+            B = vec3(0.0, -1.0, 0.0);
+        } else if (absN.z > 0.5) {
+            T = (geomN.z > 0.0) ? vec3(1.0, 0.0, 0.0) : vec3(-1.0, 0.0, 0.0);
+            B = vec3(0.0, -1.0, 0.0);
+        } else {
+            T = vec3(1.0, 0.0, 0.0);
+            B = (geomN.y > 0.0) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
+        }
         vec3 viewW = scene.camPosTime.xyz - inWorldPos;
         float hitDist = length(viewW);
 
-        // Continuous 50%-Centered 3D Relief POM inside Hybrid G-Buffer so DLSS/XeSS/AA toggles NEVER strip/break POM!
+        // Compute explicit heightfield mip LOD BEFORE any divergent loop (implicit texture() inside a break loop breaks dFdx/dFdy!)
+        int rhgLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
+        ivec2 rhgDim = max(textureSize(BlockRHGSBMTextures, 0).xy, ivec2(16));
+        // Use un-sharpened derivatives for POM height marching so negative DLSS/XeSS upscale mip bias never causes pancake stepping
+        vec2 rawDdx = dFdx(inUv) * vec2(rhgDim);
+        vec2 rawDdy = dFdy(inUv) * vec2(rhgDim);
+        float rawRho2 = max(dot(rawDdx, rawDdx), dot(rawDdy, rawDdy));
+        float pomLod = clamp(0.5 * log2(max(rawRho2, 1.0)) + 0.5, 0.0, float(rhgLevels - 1));
+
+        // Continuous 50%-Centered 3D Relief POM inside Hybrid G-Buffer (angle-adaptive + binary/secant refined)
         if ((pbrFlags & 256u) != 0u && hitDist < 20.0) {
             vec3 Vw = viewW / max(hitDist, 1e-4);
             vec3 viewTS = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, geomN));
             float vz = abs(viewTS.z);
-            float distFade = 1.0 - smoothstep(12.0, 20.0, hitDist);
-            float angleTaper = smoothstep(0.06, 0.24, vz);
-            float depthPom = 0.075 * distFade * angleTaper;
+            float distFade = 1.0 - smoothstep(11.0, 20.0, hitDist);
+            float angleTaper = smoothstep(0.08, 0.28, vz);
+            float depthPom = 0.065 * distFade * angleTaper;
             if (depthPom > 1e-4) {
-                vec2 dirUV = vec2(-viewTS.x, -viewTS.y) * (depthPom / max(vz, 0.24));
+                vec2 dirUV = vec2(-viewTS.x, -viewTS.y) * (depthPom / max(vz, 0.28));
+                float maxShift = 0.22 * distFade;
+                float shiftLen = length(dirUV);
+                if (shiftLen > maxShift) {
+                    dirUV *= (maxShift / shiftLen);
+                }
                 vec2 uvTop = uv - dirUV * 0.5;
-                float tPrev = 0.0, tCurr = 0.0, hPrev = texture(BlockRHGSBMTextures, vec3(uvTop, physSlice)).r;
+                int steps = int(mix(28.0, 10.0, clamp(vz, 0.0, 1.0)));
+                float dt = 1.0 / float(steps);
+                float tPrev = 0.0;
+                float tCurr = 0.0;
+                float hPrev = textureLod(BlockRHGSBMTextures, vec3(uvTop, physSlice), pomLod).r;
                 float hCurr = hPrev;
                 bool hit = (hPrev >= 1.0 - 1e-4);
-                const int STEPS = 12;
-                float dt = 1.0 / float(STEPS);
                 if (!hit) {
-                    for (int s = 1; s <= STEPS; ++s) {
+                    for (int s = 1; s <= steps; ++s) {
                         tCurr = float(s) * dt;
-                        hCurr = texture(BlockRHGSBMTextures, vec3(uvTop + dirUV * tCurr, physSlice)).r;
+                        hCurr = textureLod(BlockRHGSBMTextures, vec3(uvTop + dirUV * tCurr, physSlice), pomLod).r;
                         if (hCurr >= (1.0 - tCurr)) { hit = true; break; }
                         tPrev = tCurr;
                         hPrev = hCurr;
@@ -108,13 +135,27 @@ void main() {
                 }
                 float tHit = hit ? tCurr : 1.0;
                 if (hit && tCurr > tPrev) {
+                    float lo = tPrev;
+                    float hi = tCurr;
                     float loDiff = hPrev - (1.0 - tPrev);
                     float hiDiff = hCurr - (1.0 - tCurr);
-                    float sec = (abs(hiDiff - loDiff) > 1e-4) ? clamp(-loDiff / (hiDiff - loDiff), 0.0, 1.0) : 0.5;
-                    tHit = mix(tPrev, tCurr, sec);
-                    vec2 midUV = uvTop + dirUV * tHit;
-                    float hM = texture(BlockRHGSBMTextures, vec3(midUV, physSlice)).r;
-                    if (hM >= (1.0 - tHit)) tHit = mix(tPrev, tHit, 0.5); else tHit = mix(tHit, tCurr, 0.5);
+                    for (int b = 0; b < 5; ++b) {
+                        float den = hiDiff - loDiff;
+                        float sec = (abs(den) > 1e-4) ? clamp(-loDiff / den, 0.15, 0.85) : 0.5;
+                        float mid = mix(lo, hi, sec);
+                        float hM = textureLod(BlockRHGSBMTextures, vec3(uvTop + dirUV * mid, physSlice), pomLod).r;
+                        float diffM = hM - (1.0 - mid);
+                        if (diffM >= 0.0) {
+                            hi = mid;
+                            hiDiff = diffM;
+                        } else {
+                            lo = mid;
+                            loDiff = diffM;
+                        }
+                    }
+                    float finalDen = hiDiff - loDiff;
+                    float finalSec = (abs(finalDen) > 1e-4) ? clamp(-loDiff / finalDen, 0.0, 1.0) : 0.5;
+                    tHit = mix(lo, hi, finalSec);
                 }
                 uv = uvTop + dirUV * tHit;
             }

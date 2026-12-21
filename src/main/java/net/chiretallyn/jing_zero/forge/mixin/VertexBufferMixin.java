@@ -80,6 +80,12 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
     @Unique
     private boolean jingZero$closed = false;
 
+    @Unique
+    private int jingZero$uploadGeneration = 0;
+
+    @Unique
+    private volatile boolean jingZero$gpuUploadPending = false;
+
     @Override
     public synchronized VulkanBLAS jingZero$getChunkBlas() {
         return this.jingZero$chunkBlas;
@@ -100,6 +106,43 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         if (this.jingZero$chunkBlas != null || this.jingZero$arena != null) {
             jingZero$clearBuffers();
         }
+    }
+
+    @Override
+    public synchronized boolean jingZero$processDeferredGpuBuild(int expectedGeneration) {
+        if (this.jingZero$closed || !this.jingZero$gpuUploadPending || this.jingZero$uploadGeneration != expectedGeneration) {
+            return false;
+        }
+        this.jingZero$gpuUploadPending = false;
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!ctx.isInitialized() || this.jingZero$bakedVertexCount <= 0 || this.jingZero$bakedIndexCount < 3
+                || this.jingZero$bakedVertices == null || this.jingZero$bakedVertices.equals(MemorySegment.NULL)
+                || this.jingZero$bakedIndices == null || this.jingZero$bakedIndices.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try {
+            this.jingZero$cachedMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
+                    this.jingZero$bakedVertices, this.jingZero$bakedVertexCount,
+                    this.jingZero$bakedIndices, this.jingZero$bakedIndexCount);
+        } catch (Throwable ignored) {
+            this.jingZero$cachedMeshlets = null;
+        }
+        try {
+            this.jingZero$chunkBlas = new VulkanBLAS(ctx.getDevice());
+            this.jingZero$chunkBlas.buildFromHostMesh(
+                    this.jingZero$bakedVertices,
+                    this.jingZero$bakedLights,
+                    this.jingZero$bakedVertexCount,
+                    36,
+                    this.jingZero$bakedIndices,
+                    this.jingZero$bakedIndexCount / 3
+            );
+        } catch (Throwable t) {
+            org.slf4j.LoggerFactory.getLogger(VertexBufferMixin.class)
+                    .warn("[VertexBufferMixin] Deferred chunk BLAS build failed: {}", t.getMessage());
+            this.jingZero$chunkBlas = null;
+        }
+        return true;
     }
 
     /**
@@ -240,30 +283,13 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             this.jingZero$bakedIndexCount = finalIndexCount;
             this.indexCount = finalIndexCount;
 
-            // 3. Build hardware BLAS for Ray Tracing & pre-bake chunk meshlet blob ONCE
+            // 3. Defer heavy Meshlet + hardware BLAS builds to a strict 3ms/frame Render-Thread budget queue
+            // so loading 100+ chunk sections in one tick never stalls the frame (previously 218ms+ spike!).
             VulkanContext ctx = VulkanContext.getInstance();
             if (ctx.isInitialized() && finalIndexCount >= 3) {
-                try {
-                    this.jingZero$cachedMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
-                            this.jingZero$bakedVertices, vertexCount, this.jingZero$bakedIndices, finalIndexCount);
-                } catch (Throwable ignored) {
-                    this.jingZero$cachedMeshlets = null;
-                }
-                try {
-                    this.jingZero$chunkBlas = new VulkanBLAS(ctx.getDevice());
-                    this.jingZero$chunkBlas.buildFromHostMesh(
-                            this.jingZero$bakedVertices,
-                            this.jingZero$bakedLights,
-                            vertexCount,
-                            36,
-                            this.jingZero$bakedIndices,
-                            finalIndexCount / 3
-                    );
-                } catch (Throwable t) {
-                    org.slf4j.LoggerFactory.getLogger(VertexBufferMixin.class)
-                            .warn("[VertexBufferMixin] Chunk BLAS build failed: {}", t.getMessage());
-                    this.jingZero$chunkBlas = null;
-                }
+                int gen = ++this.jingZero$uploadGeneration;
+                this.jingZero$gpuUploadPending = true;
+                net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.enqueue(this, gen);
             }
         } finally {
             renderedBuffer.release();
@@ -272,6 +298,8 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
 
     @Unique
     private synchronized void jingZero$clearBuffers() {
+        this.jingZero$uploadGeneration++;
+        this.jingZero$gpuUploadPending = false;
         if (jingZero$cachedMeshlets != null) {
             try {
                 jingZero$cachedMeshlets.close();
@@ -348,10 +376,6 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                     offZ = coBuf.get(2);
                 }
                 Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
-                if (this.jingZero$cachedMeshlets == null) {
-                    this.jingZero$cachedMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
-                            this.jingZero$bakedVertices, this.jingZero$bakedVertexCount, this.jingZero$bakedIndices, this.jingZero$bakedIndexCount);
-                }
                 if (this.jingZero$cachedMeshlets != null) {
                     VulkanDrawBridge.getInstance().submitCachedHybridGbufferMeshlets(
                             this.jingZero$cachedMeshlets, camViewProj, textureId, offX, offY, offZ);
@@ -378,10 +402,6 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                         }
                     }
                     Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
-                    if (this.jingZero$cachedMeshlets == null) {
-                        this.jingZero$cachedMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
-                                this.jingZero$bakedVertices, this.jingZero$bakedVertexCount, this.jingZero$bakedIndices, this.jingZero$bakedIndexCount);
-                    }
                     if (this.jingZero$cachedMeshlets != null) {
                         dispatchedMeshlets = drawBridge.submitCachedTerrainMeshlets(
                                 this.jingZero$cachedMeshlets, camViewProj, textureId, offX, offY, offZ) > 0;

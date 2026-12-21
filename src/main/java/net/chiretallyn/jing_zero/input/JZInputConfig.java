@@ -106,6 +106,10 @@ public final class JZInputConfig {
         return inputDeviceMode == InputDeviceMode.AUTO || inputDeviceMode == InputDeviceMode.KEYBOARD_MOUSE;
     }
 
+    public boolean isPhysicalKeyboardMouseBlocked() {
+        return inputDeviceMode == InputDeviceMode.GAMEPAD;
+    }
+
     public static float computeLeftGain(float balance) {
         float b = Math.max(-1.0f, Math.min(1.0f, balance));
         return b <= 0.0f ? 1.0f : (1.0f - b);
@@ -399,20 +403,21 @@ public final class JZInputConfig {
     public enum GamepadAction {
         ATTACK("Saldır / Blok Kır", GamepadBinding.AXIS_RT),
         USE_ITEM("Kullan / Blok Koy", GamepadBinding.AXIS_LT),
-        JUMP("Zıpla", GamepadBinding.BTN_A),
-        SNEAK("Eğil / Gizlen", GamepadBinding.BTN_B),
-        SPRINT("Koş (Sprint)", GamepadBinding.BTN_L3),
-        INVENTORY("Envanter", GamepadBinding.BTN_Y),
-        SWAP_OFFHAND("El Değiştir (F)", GamepadBinding.BTN_X),
+        INTERACT("Etkileşime Geç", GamepadBinding.AXIS_LT),
+        JUMP("Zıpla", GamepadBinding.BTN_L3),
+        SNEAK("Eğil / Gizlen", GamepadBinding.BTN_R3),
+        SPRINT("Koş (Sprint)", GamepadBinding.BTN_A),
+        INVENTORY("Envanter", GamepadBinding.BTN_B),
+        SWAP_OFFHAND("El Değiştir (F)", GamepadBinding.BTN_DPAD_UP),
         HOTBAR_PREV("Önceki Slot", GamepadBinding.BTN_LB),
         HOTBAR_NEXT("Sonraki Slot", GamepadBinding.BTN_RB),
-        DROP_ITEM("Eşya At (Q)", GamepadBinding.BTN_DPAD_DOWN),
-        PERSPECTIVE("Kamera Açısı (F5)", GamepadBinding.BTN_DPAD_UP),
-        PICK_BLOCK("Blok Seç (Orta Tık)", GamepadBinding.BTN_R3),
+        DROP_ITEM("Eşya At (Q)", GamepadBinding.BTN_X),
+        PERSPECTIVE("Kamera Açısı (F5)", GamepadBinding.BTN_BACK),
+        PICK_BLOCK("Blok Seç (Orta Tık)", GamepadBinding.BTN_DPAD_RIGHT),
         PAUSE_MENU("Duraklat / Menü (ESC)", GamepadBinding.BTN_START),
-        CHAT("Sohbet (T)", GamepadBinding.BTN_BACK),
-        TELEMETRY_F3("Telemetri (F3)", GamepadBinding.BTN_DPAD_LEFT),
-        PLAYER_LIST("Oyuncu Listesi (Tab)", GamepadBinding.BTN_DPAD_RIGHT),
+        CHAT("Sohbet (T)", GamepadBinding.BTN_DPAD_DOWN),
+        TELEMETRY_F3("Telemetri (F3)", GamepadBinding.BTN_Y),
+        PLAYER_LIST("Oyuncu Listesi (Tab)", GamepadBinding.BTN_DPAD_LEFT),
         GUI_CLICK("Menü Seç / Tıkla", GamepadBinding.BTN_A),
         GUI_BACK("Menü Geri / Kapat", GamepadBinding.BTN_B);
 
