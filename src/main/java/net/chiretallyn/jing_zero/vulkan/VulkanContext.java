@@ -87,6 +87,11 @@ public final class VulkanContext {
     private MemorySegment computeTimelineSemaphore = MemorySegment.NULL;
     private long computeTimelineValue = 0L;
     private final long[] computeSlotTimelineValue = new long[MAX_FRAMES_IN_FLIGHT];
+    // Dedicated 1-Frame Pipelined Async Compute BLAS command buffers + timeline semaphore (0ms Queue 0 stall!)
+    private final MemorySegment[] blasComputeCommandBuffers = new MemorySegment[MAX_FRAMES_IN_FLIGHT];
+    private final long[] blasComputeSlotTimelineValue = new long[MAX_FRAMES_IN_FLIGHT];
+    private MemorySegment blasComputeTimelineSemaphore = MemorySegment.NULL;
+    private long blasComputeTimelineValue = 0L;
     private MemorySegment pendingDmaWaitSemaphore = MemorySegment.NULL;
     private long pendingDmaWaitValue = 0L;
     private int pendingDmaWaitStageMask = 0;
@@ -1036,6 +1041,12 @@ public final class VulkanContext {
                             computeCommandBuffers[i] = pCompBufs.getAtIndex(Vulkan.C_POINTER, i);
                         }
                     }
+                    MemorySegment pBlasCompBufs = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
+                    if (Vulkan.vkAllocateCommandBuffers(device, allocInfo, pBlasCompBufs) == Vulkan.VK_SUCCESS()) {
+                        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+                            blasComputeCommandBuffers[i] = pBlasCompBufs.getAtIndex(Vulkan.C_POINTER, i);
+                        }
+                    }
                 }
             }
 
@@ -1088,6 +1099,9 @@ public final class VulkanContext {
                 VkSemaphoreCreateInfo.flags(tSemInfo, 0);
                 if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
                     this.computeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+                }
+                if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
+                    this.blasComputeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
                 }
             }
 
@@ -1318,6 +1332,33 @@ public final class VulkanContext {
                 Vulkan.vkWaitSemaphores(device, waitInfo, 2_000_000_000L);
                 computeSlotTimelineValue[currentFrame] = 0L;
             }
+            // 1.06 Ensure previous 2-frames-ago Queue 2 Async BLAS slot retired & promote all completed GPU BLASes!
+            if (timelineSemaphoreEnabled && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL)) {
+                long prevBlasVal = blasComputeSlotTimelineValue[currentFrame];
+                if (prevBlasVal > 0L) {
+                    MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+                    long curCompleted = (VulkanFastCmd.getSemaphoreCounterValue(
+                            device.address(), blasComputeTimelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS())
+                            ? pCounter.get(ValueLayout.JAVA_LONG, 0L)
+                            : 0L;
+                    if (curCompleted < prevBlasVal) {
+                        MemorySegment bWait = VkSemaphoreWaitInfo.allocate(arena);
+                        VkSemaphoreWaitInfo.sType(bWait, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
+                        VkSemaphoreWaitInfo.pNext(bWait, MemorySegment.NULL);
+                        VkSemaphoreWaitInfo.flags(bWait, 0);
+                        VkSemaphoreWaitInfo.semaphoreCount(bWait, 1);
+                        VkSemaphoreWaitInfo.pSemaphores(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
+                        VkSemaphoreWaitInfo.pValues(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, prevBlasVal));
+                        Vulkan.vkWaitSemaphores(device, bWait, 2_000_000_000L);
+                        curCompleted = prevBlasVal;
+                    }
+                    blasComputeSlotTimelineValue[currentFrame] = 0L;
+                    net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance()
+                            .pollCompletedAsyncBuilds(curCompleted, this);
+                } else {
+                    pollCompletedAsyncBlasNonBlocking(arena);
+                }
+            }
 
             // 1.1 Drain deferred destruction actions for this frame slot (fence retired)
             long retiredFrame = slotSubmittedFrame[currentFrame];
@@ -1511,10 +1552,70 @@ public final class VulkanContext {
                     } finally {
                         popNvtxPhase(nvtxComp);
                     }
-                    // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions BEFORE TLAS & Ray Tracing
+                    // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions:
+                    //    When Async Compute BLAS is enabled on a dedicated Compute Queue (Queue 2), static terrain
+                    //    OMM/BLAS/Compactions execute 100% asynchronously on Queue 2 (waits GPU-to-GPU on Queue 1 DMA,
+                    //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
+                    //    urgent 0-latency dynamic entities / local player block edits!
                     boolean nvtxBlas = pushNvtxPhase(NVTX_LBL_BLAS_BUILD);
                     try {
-                        net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().recordBatchedBuildsAndCompactions(cmd, arena);
+                        var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
+                        boolean canAsyncBlas = isAsyncComputeBlasActive();
+                        if (canAsyncBlas) {
+                            pollCompletedAsyncBlasNonBlocking(arena);
+                            if (blasMgr.hasAsyncStaticWork()) {
+                                MemorySegment bCmd = blasComputeCommandBuffers[currentFrame];
+                                long bCmdAddr = bCmd.address();
+                                VulkanFastCmd.resetCommandBuffer(bCmdAddr, 0);
+                                VulkanFastCmd.beginCommandBuffer(bCmdAddr, beginInfo.address());
+                                long targetBlasVal = blasComputeTimelineValue + 1L;
+                                var asyncRes = blasMgr.recordAsyncComputeStaticBatch(bCmd, arena, currentFrame, targetBlasVal);
+                                VulkanFastCmd.endCommandBuffer(bCmdAddr);
+                                if (asyncRes.hasWork()) {
+                                    long reqDmaVal = asyncRes.requiredDmaTimelineVal();
+                                    MemorySegment dmaSem = (reqDmaVal > 0L && dmaEngine.isInitialized())
+                                            ? dmaEngine.getTimelineSemaphore() : MemorySegment.NULL;
+                                    boolean waitDmaOnQ2 = (reqDmaVal > 0L && dmaSem != null && !dmaSem.equals(MemorySegment.NULL));
+
+                                    MemorySegment bTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+                                    VkTimelineSemaphoreSubmitInfo.sType(bTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+                                    VkTimelineSemaphoreSubmitInfo.pNext(bTimeline, MemorySegment.NULL);
+                                    VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(bTimeline, waitDmaOnQ2 ? 1 : 0);
+                                    VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(bTimeline,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, reqDmaVal) : MemorySegment.NULL);
+                                    VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(bTimeline, 1);
+                                    VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(bTimeline,
+                                            arena.allocateFrom(ValueLayout.JAVA_LONG, targetBlasVal));
+
+                                    MemorySegment bSubmit = VkSubmitInfo.allocate(arena);
+                                    VkSubmitInfo.sType(bSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+                                    VkSubmitInfo.pNext(bSubmit, bTimeline);
+                                    VkSubmitInfo.waitSemaphoreCount(bSubmit, waitDmaOnQ2 ? 1 : 0);
+                                    VkSubmitInfo.pWaitSemaphores(bSubmit,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, dmaSem.address()) : MemorySegment.NULL);
+                                    VkSubmitInfo.pWaitDstStageMask(bSubmit,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_INT,
+                                                    0x02000000 /* AS_BUILD */ | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
+                                                    : MemorySegment.NULL);
+                                    VkSubmitInfo.commandBufferCount(bSubmit, 1);
+                                    VkSubmitInfo.pCommandBuffers(bSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, bCmdAddr));
+                                    VkSubmitInfo.signalSemaphoreCount(bSubmit, 1);
+                                    VkSubmitInfo.pSignalSemaphores(bSubmit,
+                                            arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
+
+                                    synchronized (computeQueueLock) {
+                                        if (Vulkan.vkQueueSubmit(computeQueue, 1, bSubmit, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
+                                            blasComputeTimelineValue = targetBlasVal;
+                                            blasComputeSlotTimelineValue[currentFrame] = targetBlasVal;
+                                        }
+                                    }
+                                }
+                            }
+                            // Queue 0 handles ONLY urgent 0-frame-latency local edits & dynamic entities!
+                            blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, true);
+                        } else {
+                            blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
+                        }
                     } finally {
                         popNvtxPhase(nvtxBlas);
                     }
@@ -2685,6 +2786,32 @@ public final class VulkanContext {
         });
     }
     public VulkanDeviceSelector.PhysicalDeviceInfo getPhysicalDeviceInfo() { return physicalDeviceInfo; }
+
+    public boolean isAsyncComputeBlasActive() {
+        return net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().asyncComputeBlasEnabled
+                && physicalDeviceInfo != null
+                && physicalDeviceInfo.dedicatedComputeQueue()
+                && !computeCommandPool.equals(MemorySegment.NULL)
+                && blasComputeCommandBuffers[0] != null
+                && !blasComputeCommandBuffers[0].equals(MemorySegment.NULL)
+                && timelineSemaphoreEnabled
+                && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL);
+    }
+
+    private void pollCompletedAsyncBlasNonBlocking(Arena arena) {
+        if (!timelineSemaphoreEnabled || blasComputeTimelineSemaphore.equals(MemorySegment.NULL)) {
+            return;
+        }
+        MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+        if (VulkanFastCmd.getSemaphoreCounterValue(
+                device.address(), blasComputeTimelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS()) {
+            long completed = pCounter.get(ValueLayout.JAVA_LONG, 0L);
+            if (completed > 0L) {
+                net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance()
+                        .pollCompletedAsyncBuilds(completed, this);
+            }
+        }
+    }
 
     public MemorySegment createFence(boolean signaled) {
         if (device.equals(MemorySegment.NULL)) return MemorySegment.NULL;

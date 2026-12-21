@@ -60,8 +60,21 @@ public abstract class RegionFileStorageMixin {
             return;
         }
         try {
+            // Fast O(1) hit from TBB IO_ARENA parallel prefetch cache
+            CompoundTag prefetched = store.pollPrefetchedChunk(chunkPos.x, chunkPos.z);
+            if (prefetched != null) {
+                cir.setReturnValue(prefetched);
+                return;
+            }
             byte[] raw = store.readRawChunkRecovered(chunkPos.x, chunkPos.z);
             if (raw != null) {
+                // Opportunistically prefetch immediate 4-neighbors in parallel on TBB IO_ARENA
+                store.prefetchChunksParallel(new long[]{
+                        SqliteWalChunkStorage.packChunkKey(chunkPos.x + 1, chunkPos.z),
+                        SqliteWalChunkStorage.packChunkKey(chunkPos.x - 1, chunkPos.z),
+                        SqliteWalChunkStorage.packChunkKey(chunkPos.x, chunkPos.z + 1),
+                        SqliteWalChunkStorage.packChunkKey(chunkPos.x, chunkPos.z - 1)
+                });
                 try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
                     CompoundTag tag = NbtIo.read(dis);
                     if (tag != null) {

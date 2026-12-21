@@ -876,6 +876,8 @@ public final class GlfwGamepadManager {
             if (rawBtnJustPressed(2)) { // X: Reset in Settings, Right-Click in other screens
                 if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
                     jzCtrl.gamepadResetAll();
+                } else if (screen instanceof net.chiretallyn.jing_zero.ui.work.JZWorkStrategySettingsScreen jzWork) {
+                    jzWork.gamepadResetDefaults();
                 } else {
                     screen.mouseClicked(mx, my, 1);
                     screen.mouseReleased(mx, my, 1);
@@ -884,6 +886,8 @@ public final class GlfwGamepadManager {
             if (rawBtnJustPressed(3)) { // Y: Save & Exit in Settings, Shift+Click in Container GUI
                 if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
                     jzCtrl.gamepadSaveAndExit();
+                } else if (screen instanceof net.chiretallyn.jing_zero.ui.work.JZWorkStrategySettingsScreen jzWork) {
+                    jzWork.gamepadSaveAndExit();
                 } else {
                     screen.keyPressed(org.lwjgl.glfw.GLFW.GLFW_KEY_LEFT_SHIFT, 0, 0);
                     screen.mouseClicked(mx, my, 0);
@@ -894,11 +898,15 @@ public final class GlfwGamepadManager {
             if (rawBtnJustPressed(4)) { // LB: Prev Tab
                 if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
                     jzCtrl.switchCategory(-1);
+                } else if (screen instanceof net.chiretallyn.jing_zero.ui.work.JZWorkStrategySettingsScreen jzWork) {
+                    jzWork.switchCategory(-1);
                 }
             }
             if (rawBtnJustPressed(5)) { // RB: Next Tab
                 if (screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen jzCtrl) {
                     jzCtrl.switchCategory(1);
+                } else if (screen instanceof net.chiretallyn.jing_zero.ui.work.JZWorkStrategySettingsScreen jzWork) {
+                    jzWork.switchCategory(1);
                 }
             }
             if (rawBtnJustPressed(10)) { // R3: Toggle collapsible group or trigger test rumble

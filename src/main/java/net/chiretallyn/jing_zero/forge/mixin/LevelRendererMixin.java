@@ -425,13 +425,15 @@ public abstract class LevelRendererMixin {
             tlas.beginStaticSync(frameSyncId);
 
             // Full-Column Y-Axis Macro Greedy Meshing (16 x fullWorldHeight x 16) + KTX2 REPEAT tiling:
-            // Process up to 3 column rebuilds per frame and drain deferred per-section GPU builds within a strict 3ms budget.
+            // Feed camera frustum direction into Intel oneTBB priority queue & drain non-blocking uploads.
             net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(3_000_000L, 6);
             net.minecraft.client.Minecraft mcCol = net.minecraft.client.Minecraft.getInstance();
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine terrainEngine =
                     net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();
+            org.joml.Vector3f lookVec = camera.getLookVector();
+            terrainEngine.updateCameraHint(cx, cy, cz, lookVec.x, lookVec.z);
             if (mcCol != null && mcCol.level != null) {
-                terrainEngine.processMacroColumnsForFrame(mcCol.level, 3);
+                terrainEngine.processMacroColumnsForFrame(mcCol.level, 8);
             }
             java.util.HashSet<Long> macroCoveredColumns = new java.util.HashSet<>();
 
@@ -471,6 +473,7 @@ public abstract class LevelRendererMixin {
                                 terrainEngine.getOrQueueMacroColumn(mcCol.level, colX, colZ);
                         if (macroCol != null) {
                             if (macroCoveredColumns.add(colKey2D)) {
+                                boolean immediateLocalEdit = terrainEngine.consumeImmediateEditFlag(colKey2D);
                                 long colStaticBase = 0x8000000000000000L
                                         | ((((long) colX & 0xFFFFFL) << 36)
                                         | (((long) colZ & 0xFFFFFL) << 4));
@@ -480,7 +483,8 @@ public abstract class LevelRendererMixin {
                                     tlas.touchStaticChunkInstance(
                                             colStaticBase, macroCol.opaqueBlas(),
                                             (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
-                                            0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE, 0, frameSyncId);
+                                            0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE, 0, frameSyncId,
+                                            immediateLocalEdit);
                                     staticBudgetRemaining--;
                                 }
                                 if (macroCol.cutoutBlas() != null && macroCol.cutoutBlas().isBuilt()
@@ -491,7 +495,7 @@ public abstract class LevelRendererMixin {
                                             (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
                                             2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
                                             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT,
-                                            frameSyncId);
+                                            frameSyncId, immediateLocalEdit);
                                     staticBudgetRemaining--;
                                 }
                                 if (macroCol.translucentBlas() != null && macroCol.translucentBlas().isBuilt()
@@ -502,7 +506,7 @@ public abstract class LevelRendererMixin {
                                             (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
                                             2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
                                             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT,
-                                            frameSyncId);
+                                            frameSyncId, immediateLocalEdit);
                                     staticBudgetRemaining--;
                                 }
                             }
@@ -564,7 +568,12 @@ public abstract class LevelRendererMixin {
                         mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId);
             }
             // Automatically evicts chunks that unloaded or moved outside the 288-block open-world horizon
-            tlas.endStaticSync(frameSyncId);
+            // and commits coalesced bulk TLAS static waves when count/timeout/pipeline-idle triggers fire.
+            var blasMgrRef = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
+            boolean chunkPipelineIdle = (terrainEngine.getPendingMacroColumnCount() == 0)
+                    && (blasMgrRef.getPendingAsyncStaticBuildCount() == 0)
+                    && (blasMgrRef.getInFlightAsyncBatchCount() == 0);
+            tlas.endStaticSync(frameSyncId, chunkPipelineIdle);
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());

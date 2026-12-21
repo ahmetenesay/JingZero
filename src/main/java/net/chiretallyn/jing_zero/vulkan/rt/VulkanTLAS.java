@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.vulkan.rt;
 import net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig;
 import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine;
@@ -124,6 +125,12 @@ public final class VulkanTLAS {
 
     // Tier 1: Persistent Static Terrain Chunks (keyed by packed origin + render layer)
     private final LinkedHashMap<Long, StaticChunkSlot> staticChunks = new LinkedHashMap<>(2048);
+    // Coalesced Bulk Wave Staging Pool: accumulates newly built static chunks and commits them in ONE TLAS wave
+    private final LinkedHashMap<Long, StaticChunkSlot> pendingStaticWave = new LinkedHashMap<>(256);
+    private boolean pendingWaveHasImmediateEdit = false;
+    private long pendingWaveFirstQueuedMs = 0L;
+    private volatile long totalTlasWaveCommits = 0L;
+    private volatile long totalCoalescedStaticChunks = 0L;
     private long staticTopologyVersion = 1L;
     private boolean staticListDirty = true;
     private final List<TlasInstanceEntry> cachedCombinedInstances = new ArrayList<>(2048);
@@ -178,9 +185,37 @@ public final class VulkanTLAS {
     }
 
     /**
+     * Pure deterministic wave-flush decision helper (directly verifiable via JUnit 5 tests).
+     */
+    public static boolean shouldFlushStaticWave(
+            int pendingCount,
+            boolean hasImmediateEdit,
+            long firstQueuedMs,
+            long nowMs,
+            boolean pipelineIdle,
+            int waveMode,
+            int chunkThreshold,
+            int maxDelayMs) {
+        if (pendingCount <= 0) {
+            return false;
+        }
+        if (hasImmediateEdit || waveMode == JZWorkStrategyConfig.TLAS_WAVE_INSTANT) {
+            return true;
+        }
+        if (pendingCount >= Math.max(1, chunkThreshold)) {
+            return true;
+        }
+        if (pipelineIdle) {
+            return true;
+        }
+        long elapsed = (firstQueuedMs > 0L) ? Math.max(0L, nowMs - firstQueuedMs) : 0L;
+        return elapsed >= Math.max(0, maxDelayMs);
+    }
+
+    /**
      * Upserts or refreshes a persistent static chunk layer in Tier 1 without per-frame array allocation.
-     * Bumps {@link #staticTopologyVersion} ONLY if the chunk is newly added, its BLAS was rebuilt/compacted,
-     * its origin moved, or its flags changed.
+     * Delegates to {@link #touchStaticChunkInstance(long, VulkanBLAS, float, float, float, int, int, int, int, long, boolean)}
+     * with {@code immediateLocalEdit = false}.
      */
     public synchronized void touchStaticChunkInstance(
             long staticKey,
@@ -191,9 +226,35 @@ public final class VulkanTLAS {
             int instanceFlags,
             int pbrFlags,
             long frameId) {
-        if (blas == null || !blas.isBuilt()) return;
+        touchStaticChunkInstance(staticKey, blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId, false);
+    }
+
+    /**
+     * Upserts or stages a persistent static chunk layer in Tier 1.
+     * <p>
+     * When coalesced TLAS wave accumulation is enabled ({@link JZWorkStrategyConfig#tlasCommitWaveMode}),
+     * newly streamed chunks accumulate inside {@link #pendingStaticWave} and flush into {@link #staticChunks}
+     * in bulk waves so intermediate frames keep using fast hardware {@code MODE_UPDATE_KHR} TLAS refit.
+     * Local player block edits ({@code immediateLocalEdit == true}) ALWAYS bypass wave delay and commit
+     * immediately on the very next frame; destroyed old BLAS handles also swap immediately for VRAM safety.
+     */
+    public synchronized void touchStaticChunkInstance(
+            long staticKey,
+            VulkanBLAS blas,
+            float tx, float ty, float tz,
+            int sbtRecordOffset,
+            int textureId,
+            int instanceFlags,
+            int pbrFlags,
+            long frameId,
+            boolean immediateLocalEdit) {
+        if (blas == null || !blas.isBuilt() || blas.isDestroyed()) return;
         int gen = blas.getGeneration();
         long addr = blas.getDeviceAddress();
+        JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
+        boolean waveAccumulate = !immediateLocalEdit
+                && cfg.tlasCommitWaveMode != JZWorkStrategyConfig.TLAS_WAVE_INSTANT;
+
         StaticChunkSlot existing = staticChunks.get(staticKey);
         if (existing != null) {
             existing.lastSeenFrame = frameId;
@@ -205,7 +266,15 @@ public final class VulkanTLAS {
                     || (existing.textureId != textureId)
                     || (existing.instanceFlags != (instanceFlags & 0xFF))
                     || (existing.pbrFlags != pbrFlags);
-            if (changed) {
+            if (!changed) {
+                pendingStaticWave.remove(staticKey);
+                return;
+            }
+            // Safety invariant: never leave a destroyed BLAS in active staticChunks!
+            boolean mustApplyNow = immediateLocalEdit || !waveAccumulate
+                    || existing.blas == null || existing.blas.isDestroyed() || !existing.blas.isBuilt();
+            if (mustApplyNow) {
+                pendingStaticWave.remove(staticKey);
                 existing.blas = blas;
                 existing.blasGeneration = gen;
                 existing.blasDeviceAddress = addr;
@@ -222,19 +291,49 @@ public final class VulkanTLAS {
                 existing.rebuildCachedEntry();
                 staticTopologyVersion++;
                 staticListDirty = true;
+            } else {
+                stagePendingStaticSlot(staticKey, new StaticChunkSlot(
+                        blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId), false);
             }
             return;
         }
-        staticChunks.put(staticKey, new StaticChunkSlot(
-                blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId));
-        staticTopologyVersion++;
-        staticListDirty = true;
+
+        // Brand-new chunk: commit immediately if local edit, Instant mode, or world is currently empty
+        if (!waveAccumulate || staticChunks.isEmpty()) {
+            pendingStaticWave.remove(staticKey);
+            staticChunks.put(staticKey, new StaticChunkSlot(
+                    blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId));
+            staticTopologyVersion++;
+            staticListDirty = true;
+            return;
+        }
+
+        stagePendingStaticSlot(staticKey, new StaticChunkSlot(
+                blas, tx, ty, tz, sbtRecordOffset, textureId, instanceFlags, pbrFlags, frameId), false);
+    }
+
+    private void stagePendingStaticSlot(long staticKey, StaticChunkSlot slot, boolean immediateEdit) {
+        if (pendingStaticWave.isEmpty()) {
+            pendingWaveFirstQueuedMs = System.currentTimeMillis();
+        }
+        pendingStaticWave.put(staticKey, slot);
+        if (immediateEdit) {
+            pendingWaveHasImmediateEdit = true;
+        }
     }
 
     /**
-     * Prunes any static chunk layers that were unloaded or left the active view ring during this frame.
+     * Prunes unloaded chunks and flushes accumulated static chunk waves when threshold/timeout/idle triggers.
      */
     public synchronized int endStaticSync(long frameId) {
+        return endStaticSync(frameId, false);
+    }
+
+    /**
+     * Prunes unloaded chunks from active + staging pools and commits the accumulated bulk TLAS wave
+     * if any trigger fires (chunk count threshold, max delay timeout, pipeline idle, or immediate local edit).
+     */
+    public synchronized int endStaticSync(long frameId, boolean chunkPipelineIdle) {
         int removed = 0;
         Iterator<Map.Entry<Long, StaticChunkSlot>> it = staticChunks.entrySet().iterator();
         while (it.hasNext()) {
@@ -244,11 +343,63 @@ public final class VulkanTLAS {
                 removed++;
             }
         }
-        if (removed > 0) {
+        if (!pendingStaticWave.isEmpty()) {
+            Iterator<Map.Entry<Long, StaticChunkSlot>> pit = pendingStaticWave.entrySet().iterator();
+            while (pit.hasNext()) {
+                StaticChunkSlot pSlot = pit.next().getValue();
+                if (pSlot.lastSeenFrame != frameId || pSlot.blas.isDestroyed() || !pSlot.blas.isBuilt()) {
+                    pit.remove();
+                }
+            }
+            if (pendingStaticWave.isEmpty()) {
+                pendingWaveFirstQueuedMs = 0L;
+                pendingWaveHasImmediateEdit = false;
+            }
+        }
+
+        boolean topologyChanged = (removed > 0);
+        if (!pendingStaticWave.isEmpty()) {
+            JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
+            long nowMs = System.currentTimeMillis();
+            boolean shouldFlush = shouldFlushStaticWave(
+                    pendingStaticWave.size(),
+                    pendingWaveHasImmediateEdit,
+                    pendingWaveFirstQueuedMs,
+                    nowMs,
+                    chunkPipelineIdle,
+                    cfg.tlasCommitWaveMode,
+                    cfg.getEffectiveTlasWaveChunkThreshold(),
+                    cfg.getEffectiveTlasWaveMaxDelayMs()
+            );
+            if (shouldFlush) {
+                int flushed = pendingStaticWave.size();
+                staticChunks.putAll(pendingStaticWave);
+                pendingStaticWave.clear();
+                pendingWaveFirstQueuedMs = 0L;
+                pendingWaveHasImmediateEdit = false;
+                totalTlasWaveCommits++;
+                totalCoalescedStaticChunks += flushed;
+                topologyChanged = true;
+            }
+        }
+
+        if (topologyChanged) {
             staticTopologyVersion++;
             staticListDirty = true;
         }
         return removed;
+    }
+
+    public synchronized int getPendingStaticWaveCount() {
+        return pendingStaticWave.size();
+    }
+
+    public long getTotalTlasWaveCommits() {
+        return totalTlasWaveCommits;
+    }
+
+    public long getTotalCoalescedStaticChunks() {
+        return totalCoalescedStaticChunks;
     }
 
     public synchronized int getStaticInstanceCount() {
@@ -332,6 +483,9 @@ public final class VulkanTLAS {
             staticChunks.clear();
             staticTopologyVersion++;
         }
+        pendingStaticWave.clear();
+        pendingWaveFirstQueuedMs = 0L;
+        pendingWaveHasImmediateEdit = false;
         dynamicInstances.clear();
         dynamicTopologyHash = 0L;
         cachedCombinedInstances.clear();

@@ -127,20 +127,27 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         } catch (Throwable ignored) {
             this.jingZero$cachedMeshlets = null;
         }
-        try {
-            this.jingZero$chunkBlas = new VulkanBLAS(ctx.getDevice());
-            this.jingZero$chunkBlas.buildFromHostMesh(
-                    this.jingZero$bakedVertices,
-                    this.jingZero$bakedLights,
-                    this.jingZero$bakedVertexCount,
-                    36,
-                    this.jingZero$bakedIndices,
-                    this.jingZero$bakedIndexCount / 3
-            );
-        } catch (Throwable t) {
-            org.slf4j.LoggerFactory.getLogger(VertexBufferMixin.class)
-                    .warn("[VertexBufferMixin] Deferred chunk BLAS build failed: {}", t.getMessage());
-            this.jingZero$chunkBlas = null;
+        // Eliminate duplicate per-section terrain BLAS builds when Intel oneTBB Full-Column Macro Greedy Mesher owns HWRT!
+        boolean isTerrainBlockFormat = (this.format == com.mojang.blaze3d.vertex.DefaultVertexFormat.BLOCK);
+        boolean macroOwnsTerrainRt = isTerrainBlockFormat
+                && ctx.isRayTracingEnabled()
+                && net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().tbbParallelChunkLoading;
+        if (!macroOwnsTerrainRt) {
+            try {
+                this.jingZero$chunkBlas = new VulkanBLAS(ctx.getDevice());
+                this.jingZero$chunkBlas.buildFromHostMesh(
+                        this.jingZero$bakedVertices,
+                        this.jingZero$bakedLights,
+                        this.jingZero$bakedVertexCount,
+                        36,
+                        this.jingZero$bakedIndices,
+                        this.jingZero$bakedIndexCount / 3
+                );
+            } catch (Throwable t) {
+                org.slf4j.LoggerFactory.getLogger(VertexBufferMixin.class)
+                        .warn("[VertexBufferMixin] Deferred chunk BLAS build failed: {}", t.getMessage());
+                this.jingZero$chunkBlas = null;
+            }
         }
         return true;
     }
@@ -361,7 +368,11 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
 
             boolean rtReady = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady();
             boolean isChunkMesh = (shader != null && shader.CHUNK_OFFSET != null);
-            boolean skipChunkInRt = rtReady && isChunkMesh && this.jingZero$chunkBlas != null && this.jingZero$chunkBlas.isBuilt();
+            boolean macroTerrainOwned = isChunkMesh
+                    && net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().tbbParallelChunkLoading
+                    && net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().hasAnyMacroColumns();
+            boolean skipChunkInRt = rtReady && isChunkMesh
+                    && ((this.jingZero$chunkBlas != null && this.jingZero$chunkBlas.isBuilt()) || macroTerrainOwned);
 
             // Faz 2 Hybrid Meshlet Primary G-Buffer: when HWRT is active AND VK_EXT_mesh_shader G-Buffer is ready,
             // feed opaque solid terrain chunks to RTX hardware raster units for primary visibility + Hi-Z occlusion!

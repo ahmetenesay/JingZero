@@ -9,7 +9,9 @@ import net.chiretallyn.jing_zero.repair.ChunkSpatialAiReconstructor;
 import net.chiretallyn.jing_zero.repair.DataRepairAiCoordinator;
 import net.chiretallyn.jing_zero.repair.ZstdBitstreamCarver;
 import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
+import net.chiretallyn.jing_zero.threading.TbbThreadingBridge;
 import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
+import net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig;
 import net.chiretallyn.ktx.annotations.ZstdLevel;
 import net.chiretallyn.zstd.Zstd;
 import net.chiretallyn.zstd.ZstdLoader;
@@ -42,6 +44,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.zip.CRC32;
 
@@ -96,6 +100,21 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     private PreparedStatement stmtDelete;
     private volatile boolean closed = false;
 
+    // Lock-free SQLite WAL concurrent multi-reader pool (zero read contention across TBB IO workers!)
+    private static final int PREFETCH_CACHE_MAX_ENTRIES = 512;
+    private static final ThreadLocal<CRC32> TL_CRC32 = ThreadLocal.withInitial(CRC32::new);
+    private final Set<ReadSession> activeReadSessions = ConcurrentHashMap.newKeySet();
+    private final ThreadLocal<ReadSession> threadReadSession = new ThreadLocal<>();
+    private final ConcurrentHashMap<Long, CompoundTag> prefetchCache = new ConcurrentHashMap<>(256);
+    private final Set<Long> prefetchInFlight = ConcurrentHashMap.newKeySet();
+
+    public static int computeCrc32(byte[] data) {
+        CRC32 crc = TL_CRC32.get();
+        crc.reset();
+        crc.update(data);
+        return (int) crc.getValue();
+    }
+
     public SqliteWalChunkStorage(Path folder, boolean syncMode) throws IOException {
         this.folder = folder;
         this.syncMode = syncMode;
@@ -126,7 +145,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                 st.execute(syncMode ? "PRAGMA synchronous = FULL" : "PRAGMA synchronous = NORMAL");
                 st.execute("PRAGMA temp_store = MEMORY");
                 st.execute("PRAGMA cache_size = -16384");
-                st.execute("PRAGMA mmap_size = 67108864");
+                st.execute("PRAGMA mmap_size = 268435456");
                 st.execute("PRAGMA busy_timeout = 5000");
                 st.execute("""
                         CREATE TABLE IF NOT EXISTS chunks (
@@ -186,6 +205,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
             throw new IOException("SqliteWalChunkStorage already closed: " + sqlitePath);
         }
         long key = packChunkKey(chunkX, chunkZ);
+        prefetchCache.remove(key);
         if (rawNbtBytes == null) {
             rwLock.writeLock().lock();
             try {
@@ -224,7 +244,48 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     }
 
     /**
+     * Acquires or opens a dedicated per-thread read-only SQLite WAL connection so TBB IO workers
+     * read concurrently from memory-mapped WAL pages with zero cross-thread lock serialization.
+     */
+    private ReadSession getOrOpenReadSession() {
+        ReadSession s = threadReadSession.get();
+        if (s != null && !s.closed) {
+            return s;
+        }
+        if (closed) {
+            return null;
+        }
+        try {
+            String jdbcUrl = "jdbc:sqlite:" + sqlitePath.toAbsolutePath();
+            java.util.Properties props = new java.util.Properties();
+            // SQLITE_OPEN_READONLY (1) enables concurrent non-blocking WAL snapshots
+            props.setProperty("open_mode", "1");
+            Connection rConn = org.sqlite.JDBC.createConnection(jdbcUrl, props);
+            try (Statement st = rConn.createStatement()) {
+                st.execute("PRAGMA query_only = ON");
+                st.execute("PRAGMA temp_store = MEMORY");
+                st.execute("PRAGMA cache_size = -8192");
+                st.execute("PRAGMA mmap_size = 268435456");
+                st.execute("PRAGMA busy_timeout = 5000");
+            }
+            PreparedStatement ps = rConn.prepareStatement(
+                    "SELECT payload, raw_len, crc32 FROM chunks WHERE chunk_key = ?");
+            ReadSession created = new ReadSession(rConn, ps);
+            if (closed) {
+                created.close();
+                return null;
+            }
+            activeReadSessions.add(created);
+            threadReadSession.set(created);
+            return created;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
      * Reads and decompresses a single independent chunk block from SQLite WAL, verifying its CRC32 checksum.
+     * Uses per-thread read-only WAL connections for lock-free parallel TBB IO throughput.
      * If this single chunk is corrupted, throws {@link ChunkCorruptionException} without affecting any other chunk.
      *
      * @return raw uncompressed NBT bytes, or {@code null} if the chunk is absent
@@ -241,15 +302,31 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
 
         rwLock.readLock().lock();
         try {
-            synchronized (stmtRead) {
-                stmtRead.setLong(1, key);
-                try (ResultSet rs = stmtRead.executeQuery()) {
+            if (closed) {
+                throw new IOException("SqliteWalChunkStorage already closed: " + sqlitePath);
+            }
+            ReadSession reader = getOrOpenReadSession();
+            if (reader != null && !reader.closed) {
+                reader.stmtRead.setLong(1, key);
+                try (ResultSet rs = reader.stmtRead.executeQuery()) {
                     if (!rs.next()) {
                         return null;
                     }
                     compressed = rs.getBytes(1);
                     rawLen = rs.getInt(2);
                     expectedCrc = rs.getInt(3);
+                }
+            } else {
+                synchronized (stmtRead) {
+                    stmtRead.setLong(1, key);
+                    try (ResultSet rs = stmtRead.executeQuery()) {
+                        if (!rs.next()) {
+                            return null;
+                        }
+                        compressed = rs.getBytes(1);
+                        rawLen = rs.getInt(2);
+                        expectedCrc = rs.getInt(3);
+                    }
                 }
             }
         } catch (SQLException e) {
@@ -500,7 +577,74 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         }
     }
 
+    /**
+     * Non-blocking O(1) lookup of a chunk already prefetched &amp; NBT-decoded on TBB IO workers.
+     */
+    @WorkerThreadSafe
+    public CompoundTag pollPrefetchedChunk(int chunkX, int chunkZ) {
+        return prefetchCache.remove(packChunkKey(chunkX, chunkZ));
+    }
+
+    /**
+     * Dispatches asynchronous parallel SQLite WAL read + Zstd decompression + NBT decoding
+     * onto Intel oneTBB {@code IO_ARENA} for a batch of upcoming chunk coordinates.
+     */
+    @WorkerThreadSafe
+    public void prefetchChunksParallel(long[] chunkKeys) {
+        if (closed || chunkKeys == null || chunkKeys.length == 0) {
+            return;
+        }
+        if (!JZWorkStrategyConfig.getInstance().tbbParallelChunkLoading) {
+            return;
+        }
+        if (prefetchCache.size() >= PREFETCH_CACHE_MAX_ENTRIES) {
+            return;
+        }
+        var ioExec = TbbThreadingBridge.getIoExecutor();
+        for (long key : chunkKeys) {
+            if (prefetchCache.containsKey(key) || !prefetchInFlight.add(key)) {
+                continue;
+            }
+            final int cx = unpackChunkX(key);
+            final int cz = unpackChunkZ(key);
+            ioExec.execute(() -> {
+                try {
+                    if (closed || prefetchCache.size() >= PREFETCH_CACHE_MAX_ENTRIES) {
+                        return;
+                    }
+                    byte[] raw = readRawChunkRecovered(cx, cz);
+                    if (raw != null && raw.length > 0) {
+                        try (DataInputStream dis = new DataInputStream(new ByteArrayInputStream(raw))) {
+                            CompoundTag tag = NbtIo.read(dis);
+                            if (tag != null) {
+                                NaNForbidEngine.sanitizeCompoundTag(tag);
+                                if (!closed && prefetchCache.size() < PREFETCH_CACHE_MAX_ENTRIES) {
+                                    prefetchCache.put(key, tag);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    prefetchInFlight.remove(key);
+                }
+            });
+        }
+    }
+
     private void closeJdbcQuietly() {
+        prefetchCache.clear();
+        prefetchInFlight.clear();
+        for (ReadSession rs : activeReadSessions) {
+            if (rs != null) {
+                rs.close();
+            }
+        }
+        activeReadSessions.clear();
+        try {
+            threadReadSession.remove();
+        } catch (Throwable ignored) {
+        }
         try {
             if (connection != null && !connection.isClosed()) {
                 try (Statement st = connection.createStatement()) {
@@ -550,10 +694,26 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         return Math.max(1, Math.min(22, level));
     }
 
-    public static int computeCrc32(byte[] data) {
-        CRC32 crc = new CRC32();
-        crc.update(data);
-        return (int) crc.getValue();
+    private static final class ReadSession implements AutoCloseable {
+        final Connection conn;
+        final PreparedStatement stmtRead;
+        volatile boolean closed = false;
+
+        ReadSession(Connection conn, PreparedStatement stmtRead) {
+            this.conn = conn;
+            this.stmtRead = stmtRead;
+        }
+
+        @Override
+        public void close() {
+            if (closed) return;
+            closed = true;
+            closeStmtQuietly(stmtRead);
+            try {
+                if (conn != null) conn.close();
+            } catch (SQLException ignored) {
+            }
+        }
     }
 
     private RawBlobMeta readRawBlobMeta(int chunkX, int chunkZ) throws IOException {

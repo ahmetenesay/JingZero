@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.vulkan;
 import net.chiretallyn.jing_zero.ffm.FfmCallBatchRegistry;
 import net.chiretallyn.jing_zero.hardware.HardwareMonitor;
 import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig;
 import net.chiretallyn.vulkan.VkBufferCopy;
 import net.chiretallyn.vulkan.VkImageMemoryBarrier;
 import net.chiretallyn.vulkan.VkWriteDescriptorSet;
@@ -35,6 +36,9 @@ public final class VulkanBatchCallScheduler {
 
     public static final int FIXED_BLAS_BUILDS_PER_FRAME = 12;
     public static final int FIXED_BLAS_COMPACTIONS_PER_FRAME = 8;
+    public static final long DEFAULT_ASYNC_BLAS_SCRATCH_BUDGET_BYTES = 32L * 1024L * 1024L;
+    public static final long BURST_ASYNC_BLAS_SCRATCH_BUDGET_BYTES = 48L * 1024L * 1024L;
+    private volatile int lastEffectiveBlasBatchSize = FIXED_BLAS_BUILDS_PER_FRAME;
     public static final int FIXED_TEXTURE_UPLOADS_PER_FRAME = 64;
     public static final long FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME = 16L * 1024L * 1024L;
     public static final int FIXED_INDIRECT_DRAW_MERGE_THRESHOLD = 4;
@@ -202,12 +206,72 @@ public final class VulkanBatchCallScheduler {
                 FfmCallBatchRegistry.CallKind.VK_TLAS_REFIT, 1, instanceBytes, 1);
     }
 
+    /**
+     * Pure deterministic adaptive batch computation (also directly verifiable via unit tests).
+     */
+    public static int computeAdaptiveBlasBatchSize(
+            int policy, int manualBatchSize, float gpuFrameMs, int pendingQueueDepth, boolean asyncComputeActive) {
+        if (policy == JZWorkStrategyConfig.BLAS_BATCH_MANUAL) {
+            return Math.max(4, Math.min(64, manualBatchSize));
+        }
+        float ms = (gpuFrameMs > 0.01f && Float.isFinite(gpuFrameMs)) ? gpuFrameMs : 12.0f;
+        boolean burst = pendingQueueDepth >= 48;
+        if (asyncComputeActive) {
+            if (burst && ms < 10.5f) return 48;
+            if (burst && ms < 16.0f) return 36;
+            if (ms < 8.5f) return 32;
+            if (ms < 14.0f) return 24;
+            if (ms < 20.0f) return 16;
+            return 10;
+        } else {
+            if (burst && ms < 8.5f) return 24;
+            if (ms < 10.0f) return 16;
+            if (ms < 16.0f) return 12;
+            if (ms < 22.0f) return 8;
+            return 6;
+        }
+    }
+
     public int getMaxBlasBuildsPerFrame() {
-        return FIXED_BLAS_BUILDS_PER_FRAME;
+        return getEffectiveBlasBatchSize(0);
+    }
+
+    /**
+     * Hybrid BLAS Batch Policy:
+     * <ul>
+     *   <li><b>Auto Adaptive (default):</b> Scales BLAS builds per batch dynamically using live hardware GPU
+     *       timestamps ({@link #lastGpuFrameMs}), pending queue depth (burst acceleration), and whether
+     *       dedicated Async Compute Queue 2 offload is active.</li>
+     *   <li><b>Manual Override:</b> Honors the exact user-configured batch cap ({@code 4..64}) from
+     *       {@link JZWorkStrategyConfig#blasManualBatchSize}.</li>
+     * </ul>
+     */
+    public int getEffectiveBlasBatchSize(int pendingQueueDepth) {
+        JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
+        int batch = computeAdaptiveBlasBatchSize(
+                cfg.blasBatchPolicy,
+                cfg.blasManualBatchSize,
+                lastGpuFrameMs,
+                pendingQueueDepth,
+                cfg.asyncComputeBlasEnabled
+        );
+        lastEffectiveBlasBatchSize = batch;
+        return batch;
+    }
+
+    public long getMaxBlasScratchBytesPerBatch(int pendingQueueDepth, boolean asyncComputeActive) {
+        if (asyncComputeActive && pendingQueueDepth >= 32) {
+            return BURST_ASYNC_BLAS_SCRATCH_BUDGET_BYTES;
+        }
+        return DEFAULT_ASYNC_BLAS_SCRATCH_BUDGET_BYTES;
+    }
+
+    public int getLastEffectiveBlasBatchSize() {
+        return lastEffectiveBlasBatchSize;
     }
 
     public int getMaxBlasCompactionsPerFrame() {
-        return FIXED_BLAS_COMPACTIONS_PER_FRAME;
+        return JZWorkStrategyConfig.getInstance().asyncComputeBlasEnabled ? 12 : FIXED_BLAS_COMPACTIONS_PER_FRAME;
     }
 
     // =========================================================================

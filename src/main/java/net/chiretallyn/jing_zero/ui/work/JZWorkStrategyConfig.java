@@ -28,6 +28,17 @@ public final class JZWorkStrategyConfig {
      */
     public static final int STRATEGY_TBBBIND_2_5 = 1;
 
+    // BLAS Batch Size Policies
+    public static final int BLAS_BATCH_AUTO = 0;
+    public static final int BLAS_BATCH_MANUAL = 1;
+
+    // Coalesced TLAS Static Commit Wave Modes
+    public static final int TLAS_WAVE_INSTANT = 0;
+    public static final int TLAS_WAVE_BALANCED = 1;
+    public static final int TLAS_WAVE_AGGRESSIVE = 2;
+    public static final int TLAS_WAVE_BURST_END = 3;
+    public static final int TLAS_WAVE_CUSTOM = 4;
+
     private static final Path CONFIG_PATH = Paths.get("config", "jing_zero_work_strategy.properties");
     private static volatile JZWorkStrategyConfig instance;
 
@@ -45,6 +56,52 @@ public final class JZWorkStrategyConfig {
      * Allows cross-tier TBB work-stealing across P/E/LP-E cores during burst stalls.
      */
     public boolean hybridWorkStealing = true;
+
+    // --- Tab 2: Chunk & RT Streaming (Intel oneTBB + 3-Queue Async Vulkan BLAS/TLAS) ---
+
+    /**
+     * Enables full Intel oneTBB parallel chunk I/O prefetch, lock-free snapshot &amp; bitboard greedy meshing,
+     * and eliminates duplicate per-section terrain BLAS builds.
+     */
+    public boolean tbbParallelChunkLoading = true;
+
+    /**
+     * TBB concurrent chunk meshing worker cap: 0 = Auto (scales to physical cores), or explicit 2..16.
+     */
+    public int tbbChunkWorkerBudget = 0;
+
+    /**
+     * Offloads batched OMM + BLAS builds and static BLAS compactions onto dedicated Vulkan Async Compute Queue 2
+     * using 1-frame pipelined timeline semaphore sync (0ms Queue 0 stall).
+     */
+    public boolean asyncComputeBlasEnabled = true;
+
+    /**
+     * 0 = Auto Adaptive (GPU timestamp + queue depth + scratch byte budget), 1 = Manual fixed cap.
+     */
+    public int blasBatchPolicy = BLAS_BATCH_AUTO;
+
+    /**
+     * Manual BLAS builds per batch when {@code blasBatchPolicy == BLAS_BATCH_MANUAL} (range 4..64).
+     */
+    public int blasManualBatchSize = 16;
+
+    /**
+     * Coalesced TLAS static chunk commit wave profile:
+     * 0 = Instant, 1 = Balanced Wave (16 chunks / 150ms), 2 = Aggressive Bulk (48 chunks / 350ms),
+     * 3 = Burst-End Only (128 chunks / 750ms), 4 = Custom.
+     */
+    public int tlasCommitWaveMode = TLAS_WAVE_BALANCED;
+
+    /**
+     * Custom wave chunk accumulation threshold (4..128) when {@code tlasCommitWaveMode == TLAS_WAVE_CUSTOM}.
+     */
+    public int tlasWaveChunkThreshold = 16;
+
+    /**
+     * Custom wave max accumulation delay in milliseconds (50..1000) when {@code tlasCommitWaveMode == TLAS_WAVE_CUSTOM}.
+     */
+    public int tlasWaveMaxDelayMs = 150;
 
     private JZWorkStrategyConfig() {
         load();
@@ -100,8 +157,43 @@ public final class JZWorkStrategyConfig {
                 : (CpuArchitecture.isTbbBindActive() ? "tbbbind_2_5 (Auto Fallback)" : "Unconstrained TBB");
     }
 
+    public int getEffectiveTbbChunkWorkers() {
+        if (tbbChunkWorkerBudget > 0) {
+            return Math.max(2, Math.min(16, tbbChunkWorkerBudget));
+        }
+        int phys = Math.max(4, CpuArchitecture.getPhysicalCoreCount());
+        // Reserve 2 cores for Render/Server main threads; saturate remaining P+E cores via TBB work-stealing
+        return Math.max(4, Math.min(16, phys - 2));
+    }
+
+    public int getEffectiveTlasWaveChunkThreshold() {
+        return switch (tlasCommitWaveMode) {
+            case TLAS_WAVE_INSTANT -> 1;
+            case TLAS_WAVE_BALANCED -> 16;
+            case TLAS_WAVE_AGGRESSIVE -> 48;
+            case TLAS_WAVE_BURST_END -> 128;
+            default -> Math.max(4, Math.min(128, tlasWaveChunkThreshold));
+        };
+    }
+
+    public int getEffectiveTlasWaveMaxDelayMs() {
+        return switch (tlasCommitWaveMode) {
+            case TLAS_WAVE_INSTANT -> 0;
+            case TLAS_WAVE_BALANCED -> 150;
+            case TLAS_WAVE_AGGRESSIVE -> 350;
+            case TLAS_WAVE_BURST_END -> 750;
+            default -> Math.max(50, Math.min(1000, tlasWaveMaxDelayMs));
+        };
+    }
+
     public void applyToEngine() {
         strategyMode = (strategyMode == STRATEGY_TBBBIND_2_5) ? STRATEGY_TBBBIND_2_5 : STRATEGY_SOFT_OS_FOCUS;
+        tbbChunkWorkerBudget = Math.max(0, Math.min(16, tbbChunkWorkerBudget));
+        blasBatchPolicy = (blasBatchPolicy == BLAS_BATCH_MANUAL) ? BLAS_BATCH_MANUAL : BLAS_BATCH_AUTO;
+        blasManualBatchSize = Math.max(4, Math.min(64, blasManualBatchSize));
+        tlasCommitWaveMode = Math.max(TLAS_WAVE_INSTANT, Math.min(TLAS_WAVE_CUSTOM, tlasCommitWaveMode));
+        tlasWaveChunkThreshold = Math.max(4, Math.min(128, tlasWaveChunkThreshold));
+        tlasWaveMaxDelayMs = Math.max(50, Math.min(1000, tlasWaveMaxDelayMs));
         CpuThreadScheduler.setPreferTbbBindMode(strategyMode == STRATEGY_TBBBIND_2_5);
         TbbTaskArena.setPreferredWorkStrategy(strategyMode);
     }
@@ -111,6 +203,14 @@ public final class JZWorkStrategyConfig {
         this.strategyMode = other.strategyMode;
         this.adaptiveTickPriorityBoost = other.adaptiveTickPriorityBoost;
         this.hybridWorkStealing = other.hybridWorkStealing;
+        this.tbbParallelChunkLoading = other.tbbParallelChunkLoading;
+        this.tbbChunkWorkerBudget = other.tbbChunkWorkerBudget;
+        this.asyncComputeBlasEnabled = other.asyncComputeBlasEnabled;
+        this.blasBatchPolicy = other.blasBatchPolicy;
+        this.blasManualBatchSize = other.blasManualBatchSize;
+        this.tlasCommitWaveMode = other.tlasCommitWaveMode;
+        this.tlasWaveChunkThreshold = other.tlasWaveChunkThreshold;
+        this.tlasWaveMaxDelayMs = other.tlasWaveMaxDelayMs;
     }
 
     public JZWorkStrategyConfig snapshot() {
@@ -123,6 +223,14 @@ public final class JZWorkStrategyConfig {
         this.strategyMode = STRATEGY_SOFT_OS_FOCUS;
         this.adaptiveTickPriorityBoost = true;
         this.hybridWorkStealing = true;
+        this.tbbParallelChunkLoading = true;
+        this.tbbChunkWorkerBudget = 0;
+        this.asyncComputeBlasEnabled = true;
+        this.blasBatchPolicy = BLAS_BATCH_AUTO;
+        this.blasManualBatchSize = 16;
+        this.tlasCommitWaveMode = TLAS_WAVE_BALANCED;
+        this.tlasWaveChunkThreshold = 16;
+        this.tlasWaveMaxDelayMs = 150;
     }
 
     public void load() {
@@ -135,6 +243,14 @@ public final class JZWorkStrategyConfig {
             strategyMode = parseInt(p.getProperty("strategyMode"), STRATEGY_SOFT_OS_FOCUS, 0, 1);
             adaptiveTickPriorityBoost = parseBool(p.getProperty("adaptiveTickPriorityBoost"), true);
             hybridWorkStealing = parseBool(p.getProperty("hybridWorkStealing"), true);
+            tbbParallelChunkLoading = parseBool(p.getProperty("tbbParallelChunkLoading"), true);
+            tbbChunkWorkerBudget = parseInt(p.getProperty("tbbChunkWorkerBudget"), 0, 0, 16);
+            asyncComputeBlasEnabled = parseBool(p.getProperty("asyncComputeBlasEnabled"), true);
+            blasBatchPolicy = parseInt(p.getProperty("blasBatchPolicy"), BLAS_BATCH_AUTO, 0, 1);
+            blasManualBatchSize = parseInt(p.getProperty("blasManualBatchSize"), 16, 4, 64);
+            tlasCommitWaveMode = parseInt(p.getProperty("tlasCommitWaveMode"), TLAS_WAVE_BALANCED, 0, 4);
+            tlasWaveChunkThreshold = parseInt(p.getProperty("tlasWaveChunkThreshold"), 16, 4, 128);
+            tlasWaveMaxDelayMs = parseInt(p.getProperty("tlasWaveMaxDelayMs"), 150, 50, 1000);
         } catch (IOException ignored) {
         }
     }
@@ -147,8 +263,16 @@ public final class JZWorkStrategyConfig {
             p.setProperty("strategyMode", Integer.toString(strategyMode));
             p.setProperty("adaptiveTickPriorityBoost", Boolean.toString(adaptiveTickPriorityBoost));
             p.setProperty("hybridWorkStealing", Boolean.toString(hybridWorkStealing));
+            p.setProperty("tbbParallelChunkLoading", Boolean.toString(tbbParallelChunkLoading));
+            p.setProperty("tbbChunkWorkerBudget", Integer.toString(tbbChunkWorkerBudget));
+            p.setProperty("asyncComputeBlasEnabled", Boolean.toString(asyncComputeBlasEnabled));
+            p.setProperty("blasBatchPolicy", Integer.toString(blasBatchPolicy));
+            p.setProperty("blasManualBatchSize", Integer.toString(blasManualBatchSize));
+            p.setProperty("tlasCommitWaveMode", Integer.toString(tlasCommitWaveMode));
+            p.setProperty("tlasWaveChunkThreshold", Integer.toString(tlasWaveChunkThreshold));
+            p.setProperty("tlasWaveMaxDelayMs", Integer.toString(tlasWaveMaxDelayMs));
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero CPU Work Strategy & Thread Scheduling Configuration");
+                p.store(out, "JingZero CPU Work Strategy, Chunk TBB & Async RT Streaming Configuration");
             }
         } catch (IOException ignored) {
         }

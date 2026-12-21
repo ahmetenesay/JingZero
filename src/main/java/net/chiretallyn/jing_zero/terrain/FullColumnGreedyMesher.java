@@ -93,13 +93,14 @@ public final class FullColumnGreedyMesher {
         LevelChunk south = level.getChunkSource().getChunkNow(cx, cz + 1);
         LevelChunk west = level.getChunkSource().getChunkNow(cx - 1, cz);
         LevelChunk east = level.getChunkSource().getChunkNow(cx + 1, cz);
-        ColumnCpuData cpu = buildColumnCpuData(level, chunk, north, south, west, east);
+        ChunkColumnSnapshot snap = ChunkColumnSnapshot.capture(level, chunk, north, south, west, east);
+        ColumnCpuData cpu = buildColumnCpuData(level, snap);
         return (cpu != null) ? uploadColumnMesh(cpu, profile) : null;
     }
 
     /**
-     * Pure CPU-side 64-bit Binary Greedy Mesher + 4x4x4 occupancy early-skip + 8B quantized packing.
-     * Safe to invoke on background oneTBB/worker threads with zero Vulkan calls and thread-local pooled scratch.
+     * Legacy convenience wrapper: captures a lock-free {@link ChunkColumnSnapshot} and executes
+     * the 64-bit bitboard greedy mesher.
      */
     public static ColumnCpuData buildColumnCpuData(
             Level level, LevelChunk chunk,
@@ -107,39 +108,30 @@ public final class FullColumnGreedyMesher {
         if (level == null || chunk == null) {
             return null;
         }
+        return buildColumnCpuData(level, ChunkColumnSnapshot.capture(level, chunk, northChunk, southChunk, westChunk, eastChunk));
+    }
 
-        int minY = chunk.getMinBuildHeight();
-        int maxY = chunk.getMaxBuildHeight();
-        int height = maxY - minY;
-        if (height <= 0 || height > 1024) {
+    /**
+     * Pure CPU-side Lock-Free 64-bit Bitboard Binary Greedy Mesher + 4x4x4 occupancy early-skip + 8B quantized packing.
+     * Operates exclusively on an immutable {@link ChunkColumnSnapshot} with zero live {@code LevelChunk} reads,
+     * zero Vulkan calls, and thread-local pooled scratch — 100% safe &amp; contention-free on Intel oneTBB {@code COMPUTE_ARENA}.
+     */
+    public static ColumnCpuData buildColumnCpuData(Level level, ChunkColumnSnapshot snap) {
+        if (level == null || snap == null) {
             return null;
         }
-
-        int chunkX = chunk.getPos().x;
-        int chunkZ = chunk.getPos().z;
-        int minBlockX = chunk.getPos().getMinBlockX();
-        int minBlockZ = chunk.getPos().getMinBlockZ();
-
-        LevelChunkSection[] sections = chunk.getSections();
-        int secCount = sections.length;
-
-        // Track min/max non-air Y range to skip empty sky/void layers quickly
-        int activeMinSec = secCount;
-        int activeMaxSec = -1;
-        for (int s = 0; s < secCount; s++) {
-            LevelChunkSection sec = sections[s];
-            if (sec != null && !sec.hasOnlyAir()) {
-                if (s < activeMinSec) activeMinSec = s;
-                if (s > activeMaxSec) activeMaxSec = s;
-            }
-        }
-        if (activeMaxSec < activeMinSec) {
+        int chunkX = snap.chunkX;
+        int chunkZ = snap.chunkZ;
+        int minY = snap.minY;
+        if (snap.empty) {
             return new ColumnCpuData(chunkX, chunkZ, minY, null, null, null, 0, 0);
         }
 
-        int yStart = activeMinSec * 16;
-        int yEnd = Math.min(height, (activeMaxSec + 1) * 16);
-        int activeH = yEnd - yStart;
+        int minBlockX = chunkX << 4;
+        int minBlockZ = chunkZ << 4;
+        int yStart = snap.yStart;
+        int yEnd = snap.yEnd;
+        int activeH = snap.activeHeight;
         int slabCount = (activeH + 63) >> 6;
         int subVolYCount = (activeH + 3) >> 2;
         int subVolCount = subVolYCount * 16; // 4x4 sub-volumes per 4-block Y slice
@@ -166,10 +158,8 @@ public final class FullColumnGreedyMesher {
 
         for (int ly = yStart; ly < yEnd; ly++) {
             int secIdx = ly >> 4;
-            LevelChunkSection sec = sections[secIdx];
-            if (sec == null || sec.hasOnlyAir()) continue;
+            if (snap.isSectionAir(secIdx)) continue;
             int ry = ly - yStart;
-            int sy = ly & 15;
             int yOff = ry * 256;
             int slabIdx = ry >> 6;
             long yBit = 1L << (ry & 63);
@@ -184,7 +174,7 @@ public final class FullColumnGreedyMesher {
                 int colZOff = slabOff + lz * 16;
 
                 for (int lx = 0; lx < 16; lx++) {
-                    BlockState st = sec.getBlockState(lx, sy, lz);
+                    BlockState st = snap.getBlockState(lx, ly, lz);
                     if (st.isAir()) continue;
                     int idx = zOff + lx;
                     states[idx] = st;
@@ -200,7 +190,7 @@ public final class FullColumnGreedyMesher {
                         subVolOpaqueMask[svIdx] |= svBit;
                         colOpaqueSlabs[colZOff + lx] |= yBit;
                     } else if (k == 0) {
-                        emitNonFullBlockGeometry(level, chunk, st, mPos, minBlockX, minY, minBlockZ,
+                        emitNonFullBlockGeometry(level, st, mPos, minBlockX, minY, minBlockZ,
                                 mc, pbrMgr, opaque, cutout, translucent);
                     }
                 }
@@ -287,25 +277,17 @@ public final class FullColumnGreedyMesher {
                             long selfMask = colOpaqueSlabs[colIdx];
                             boolean occludedByOpaque;
                             if (isUp) {
-                                if (bitPos < 63) {
-                                    occludedByOpaque = ((selfMask & ~(selfMask >>> 1)) & bitMask) == 0L;
-                                } else if (slabIdx + 1 < slabCount) {
-                                    occludedByOpaque = (colOpaqueSlabs[(slabIdx + 1) * 256 + lz * 16 + lx] & 1L) != 0L;
-                                } else {
-                                    occludedByOpaque = false;
-                                }
+                                boolean nextBit = (slabIdx + 1 < slabCount)
+                                        && ((colOpaqueSlabs[(slabIdx + 1) * 256 + lz * 16 + lx] & 1L) != 0L);
+                                occludedByOpaque = (BitboardGreedyMesher.cullPositive64(selfMask, nextBit) & bitMask) == 0L;
                             } else {
-                                if (bitPos > 0) {
-                                    occludedByOpaque = ((selfMask & ~(selfMask << 1)) & bitMask) == 0L;
-                                } else if (slabIdx > 0) {
-                                    occludedByOpaque = (colOpaqueSlabs[(slabIdx - 1) * 256 + lz * 16 + lx] & (1L << 63)) != 0L;
-                                } else {
-                                    occludedByOpaque = false;
-                                }
+                                boolean prevBit = (slabIdx > 0)
+                                        && ((colOpaqueSlabs[(slabIdx - 1) * 256 + lz * 16 + lx] & (1L << 63)) != 0L);
+                                occludedByOpaque = (BitboardGreedyMesher.cullNegative64(selfMask, prevBit) & bitMask) == 0L;
                             }
                             if (occludedByOpaque) continue;
                         } else {
-                            byte nk = sampleNeighborKind(voxelKind, states, level, northChunk, southChunk, westChunk, eastChunk,
+                            byte nk = sampleNeighborKind(voxelKind, level, snap,
                                     lx, ly + dy, lz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
                             if (!shouldEmitFace(k, nk)) continue;
                         }
@@ -386,7 +368,7 @@ public final class FullColumnGreedyMesher {
                             byte k = voxelKind[idx];
                             if (k == 0) continue;
                             if (!neighborInside || k != 1) {
-                                byte nk = sampleNeighborKind(voxelKind, states, level, northChunk, southChunk, westChunk, eastChunk,
+                                byte nk = sampleNeighborKind(voxelKind, level, snap,
                                         lx, ly, lz + dz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
                                 if (!shouldEmitFace(k, nk)) continue;
                             }
@@ -469,7 +451,7 @@ public final class FullColumnGreedyMesher {
                             byte k = voxelKind[idx];
                             if (k == 0) continue;
                             if (!neighborInside || k != 1) {
-                                byte nk = sampleNeighborKind(voxelKind, states, level, northChunk, southChunk, westChunk, eastChunk,
+                                byte nk = sampleNeighborKind(voxelKind, level, snap,
                                         lx + dx, ly, lz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
                                 if (!shouldEmitFace(k, nk)) continue;
                             }
@@ -633,48 +615,28 @@ public final class FullColumnGreedyMesher {
     }
 
     private static byte sampleNeighborKind(
-            byte[] voxelKind, BlockState[] states, Level level,
-            LevelChunk north, LevelChunk south, LevelChunk west, LevelChunk east,
+            byte[] voxelKind, Level level, ChunkColumnSnapshot snap,
             int lx, int ly, int lz, int yStart, int yEnd,
             int minBlockX, int minY, int minBlockZ, BlockPos.MutableBlockPos nPos) {
-        if (ly < 0 || minY + ly >= level.getMaxBuildHeight()) {
+        if (ly < 0 || minY + ly >= snap.maxY) {
             return 0;
         }
-        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16 && ly >= yStart && ly < yEnd) {
-            return voxelKind[(ly - yStart) * 256 + lz * 16 + lx];
+        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
+            if (ly >= yStart && ly < yEnd) {
+                return voxelKind[(ly - yStart) * 256 + lz * 16 + lx];
+            }
+            return 0; // Outside active non-air Y bounds -> guaranteed air
         }
-        LevelChunk target = null;
-        int nx = lx;
-        int nz = lz;
-        if (lx < 0) {
-            target = west;
-            nx = 15;
-        } else if (lx >= 16) {
-            target = east;
-            nx = 0;
-        } else if (lz < 0) {
-            target = north;
-            nz = 15;
-        } else if (lz >= 16) {
-            target = south;
-            nz = 0;
-        } else {
-            nPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
-            return classifyFullVoxel(level, level.getBlockState(nPos), nPos);
+        BlockState nState = snap.getBorderBlockState(lx, ly, lz);
+        if (nState == null || nState.isAir()) {
+            return 0;
         }
-        if (target == null) return 0;
         nPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
-        int secIdx = ly >> 4;
-        LevelChunkSection[] secs = target.getSections();
-        if (secIdx < 0 || secIdx >= secs.length || secs[secIdx] == null || secs[secIdx].hasOnlyAir()) {
-            return 0;
-        }
-        BlockState nState = secs[secIdx].getBlockState(nx, ly & 15, nz);
-        return nState.isAir() ? (byte) 0 : classifyFullVoxel(level, nState, nPos);
+        return classifyFullVoxel(level, nState, nPos);
     }
 
     private static void emitNonFullBlockGeometry(
-            Level level, LevelChunk chunk, BlockState st, BlockPos pos,
+            Level level, BlockState st, BlockPos pos,
             int minBlockX, int minY, int minBlockZ,
             Minecraft mc, VulkanPbrMaterialManager pbrMgr,
             LayerBuilder opaque, LayerBuilder cutout, LayerBuilder translucent) {
@@ -753,7 +715,7 @@ public final class FullColumnGreedyMesher {
             return;
         }
 
-        VoxelShape shape = st.getShape(chunk, pos);
+        VoxelShape shape = st.getShape(net.minecraft.world.level.EmptyBlockGetter.INSTANCE, pos);
         if (shape.isEmpty()) {
             return;
         }

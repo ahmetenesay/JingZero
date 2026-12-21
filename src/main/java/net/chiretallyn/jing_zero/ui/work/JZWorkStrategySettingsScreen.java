@@ -1,13 +1,17 @@
 package net.chiretallyn.jing_zero.ui.work;
 
+import net.chiretallyn.jing_zero.terrain.TerrainRenderEngine;
 import net.chiretallyn.jing_zero.threading.CpuArchitecture;
 import net.chiretallyn.jing_zero.ui.JZLocale;
 import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
 import net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget;
+import net.chiretallyn.jing_zero.ui.video.CyberSliderWidget;
 import net.chiretallyn.jing_zero.ui.video.CyberSwitchWidget;
 import net.chiretallyn.jing_zero.ui.video.JZMenuChrome;
 import net.chiretallyn.jing_zero.ui.video.JZRichTooltipRenderer;
-import net.chiretallyn.jing_zero.ui.video.JZUiAnimator;
+import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -34,6 +38,7 @@ public class JZWorkStrategySettingsScreen extends Screen {
     private final List<AbstractWidget> rightWidgets = new ArrayList<>();
     private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
     private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
+    private int activeCategory = 0; // 0 = Core Scheduling, 1 = Chunk & RT Streaming
     private String actionToast = null;
 
     public JZWorkStrategySettingsScreen(Screen parent, Options options) {
@@ -52,7 +57,33 @@ public class JZWorkStrategySettingsScreen extends Screen {
     }
 
     private String[] localizedCategories() {
-        return new String[]{tr("jz.work.cat.0")};
+        return new String[]{
+                tr("jz.work.cat.0"),
+                tr("jz.work.cat.1")
+        };
+    }
+
+    public void switchCategory(int delta) {
+        int next = (activeCategory + delta) % 2;
+        if (next < 0) next += 2;
+        if (next != activeCategory) {
+            activeCategory = next;
+            rebuildUI();
+        }
+    }
+
+    public void gamepadResetDefaults() {
+        cfg.resetDefaults();
+        cfg.applyToEngine();
+        this.actionToast = null;
+        rebuildUI();
+    }
+
+    public void gamepadSaveAndExit() {
+        cfg.save();
+        initialSnapshot.copyFrom(cfg);
+        if (options != null) options.save();
+        if (minecraft != null) minecraft.setScreen(parent);
     }
 
     private String[] localizedActions() {
@@ -109,55 +140,212 @@ public class JZWorkStrategySettingsScreen extends Screen {
         }));
 
         String[] categories = localizedCategories();
-        int[] catRect = JZMenuChrome.computeCategoryBounds(0, categories.length, leftWidth);
-        addRenderableWidget(new HitboxButton(catRect[0], catRect[1], catRect[2], catRect[3], categories[0], btn -> {
-        }));
+        for (int ci = 0; ci < categories.length; ci++) {
+            final int catIdx = ci;
+            int[] catRect = JZMenuChrome.computeCategoryBounds(ci, categories.length, leftWidth);
+            addRenderableWidget(new HitboxButton(catRect[0], catRect[1], catRect[2], catRect[3], categories[ci], btn -> {
+                if (activeCategory != catIdx) {
+                    activeCategory = catIdx;
+                    rebuildUI();
+                }
+            }));
+        }
 
         int contentLeft = leftWidth + 24;
         int contentWidth = Math.max(160, (this.width - leftWidth) - 48);
         int rowY = 52;
         int rowStep = 26;
 
-        List<String> strategyOptions = List.of(
-                tr("jz.work.strategy.soft_os"),
-                tr("jz.work.strategy.tbbbind")
-        );
-        CyberDropdownWidget strategyDrop = new CyberDropdownWidget(
-                contentLeft, rowY, contentWidth, 20,
-                tr("jz.work.opt.strategy"),
-                strategyOptions,
-                cfg.strategyMode,
-                idx -> {
-                    cfg.strategyMode = idx;
-                    cfg.applyToEngine();
-                    this.actionToast = null;
-                },
-                tr("jz.work.desc.strategy"),
-                null
-        );
-        registerRightWidget(strategyDrop);
-        rowY += rowStep;
+        if (activeCategory == 0) {
+            List<String> strategyOptions = List.of(
+                    tr("jz.work.strategy.soft_os"),
+                    tr("jz.work.strategy.tbbbind")
+            );
+            CyberDropdownWidget strategyDrop = new CyberDropdownWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    tr("jz.work.opt.strategy"),
+                    strategyOptions,
+                    cfg.strategyMode,
+                    idx -> {
+                        cfg.strategyMode = idx;
+                        cfg.applyToEngine();
+                        this.actionToast = null;
+                    },
+                    tr("jz.work.desc.strategy"),
+                    null
+            );
+            registerRightWidget(strategyDrop);
+            rowY += rowStep;
 
-        CyberSwitchWidget workStealSwitch = new CyberSwitchWidget(
-                contentLeft, rowY, contentWidth, 20,
-                Component.literal(tr("jz.work.opt.work_stealing")),
-                cfg.hybridWorkStealing,
-                val -> cfg.hybridWorkStealing = val,
-                tr("jz.work.desc.work_stealing"),
-                null
-        );
-        registerRightWidget(workStealSwitch);
-        rowY += rowStep;
+            CyberSwitchWidget workStealSwitch = new CyberSwitchWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    Component.literal(tr("jz.work.opt.work_stealing")),
+                    cfg.hybridWorkStealing,
+                    val -> cfg.hybridWorkStealing = val,
+                    tr("jz.work.desc.work_stealing"),
+                    null
+            );
+            registerRightWidget(workStealSwitch);
+            rowY += rowStep;
 
-        CyberSwitchWidget boostSwitch = new CyberSwitchWidget(
-                contentLeft, rowY, contentWidth, 20,
-                Component.literal(tr("jz.work.opt.adaptive_tick")),
-                cfg.adaptiveTickPriorityBoost,
-                val -> cfg.adaptiveTickPriorityBoost = val,
-                tr("jz.work.desc.adaptive_tick"),
-                null
-        );
-        registerRightWidget(boostSwitch);
+            CyberSwitchWidget boostSwitch = new CyberSwitchWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    Component.literal(tr("jz.work.opt.adaptive_tick")),
+                    cfg.adaptiveTickPriorityBoost,
+                    val -> cfg.adaptiveTickPriorityBoost = val,
+                    tr("jz.work.desc.adaptive_tick"),
+                    null
+            );
+            registerRightWidget(boostSwitch);
+        } else {
+            // Tab 1: Chunk & RT Streaming (Intel oneTBB + 3-Queue Async Vulkan BLAS/TLAS)
+            CyberSwitchWidget tbbChunkSwitch = new CyberSwitchWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    Component.literal(tr("jz.work.opt.tbb_chunks")),
+                    cfg.tbbParallelChunkLoading,
+                    val -> {
+                        cfg.tbbParallelChunkLoading = val;
+                        this.actionToast = null;
+                    },
+                    tr("jz.work.desc.tbb_chunks"),
+                    null
+            );
+            registerRightWidget(tbbChunkSwitch);
+            rowY += rowStep;
+
+            double workerNorm = cfg.tbbChunkWorkerBudget / 16.0;
+            CyberSliderWidget workerSlider = new CyberSliderWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    tr("jz.work.opt.tbb_chunk_workers"),
+                    workerNorm,
+                    v -> {
+                        int n = (int) Math.round(v * 16.0);
+                        if (n <= 1) {
+                            return tr("jz.work.val.auto") + " (" + cfg.getEffectiveTbbChunkWorkers() + ")";
+                        }
+                        return Integer.toString(n);
+                    },
+                    v -> {
+                        int n = (int) Math.round(v * 16.0);
+                        cfg.tbbChunkWorkerBudget = (n <= 1) ? 0 : Math.max(2, Math.min(16, n));
+                        this.actionToast = null;
+                    },
+                    tr("jz.work.desc.tbb_chunk_workers"),
+                    null
+            );
+            registerRightWidget(workerSlider);
+            rowY += rowStep;
+
+            CyberSwitchWidget asyncBlasSwitch = new CyberSwitchWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    Component.literal(tr("jz.work.opt.async_blas")),
+                    cfg.asyncComputeBlasEnabled,
+                    val -> {
+                        cfg.asyncComputeBlasEnabled = val;
+                        this.actionToast = null;
+                    },
+                    tr("jz.work.desc.async_blas"),
+                    null
+            );
+            registerRightWidget(asyncBlasSwitch);
+            rowY += rowStep;
+
+            List<String> blasPolicyOptions = List.of(
+                    tr("jz.work.blas_policy.auto"),
+                    tr("jz.work.blas_policy.manual")
+            );
+            CyberDropdownWidget blasPolicyDrop = new CyberDropdownWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    tr("jz.work.opt.blas_policy"),
+                    blasPolicyOptions,
+                    cfg.blasBatchPolicy,
+                    idx -> {
+                        cfg.blasBatchPolicy = idx;
+                        cfg.applyToEngine();
+                        this.actionToast = null;
+                        rebuildUI();
+                    },
+                    tr("jz.work.desc.blas_policy"),
+                    null
+            );
+            registerRightWidget(blasPolicyDrop);
+            rowY += rowStep;
+
+            if (cfg.blasBatchPolicy == JZWorkStrategyConfig.BLAS_BATCH_MANUAL) {
+                double manualNorm = (cfg.blasManualBatchSize - 4.0) / 60.0;
+                CyberSliderWidget manualBatchSlider = new CyberSliderWidget(
+                        contentLeft, rowY, contentWidth, 20,
+                        tr("jz.work.opt.blas_manual_size"),
+                        manualNorm,
+                        v -> Integer.toString(4 + (int) Math.round(v * 30.0) * 2),
+                        v -> {
+                            cfg.blasManualBatchSize = Math.max(4, Math.min(64, 4 + (int) Math.round(v * 30.0) * 2));
+                            this.actionToast = null;
+                        },
+                        tr("jz.work.desc.blas_manual_size"),
+                        null
+                );
+                registerRightWidget(manualBatchSlider);
+                rowY += rowStep;
+            }
+
+            List<String> waveOptions = List.of(
+                    tr("jz.work.tlas_wave.instant"),
+                    tr("jz.work.tlas_wave.balanced"),
+                    tr("jz.work.tlas_wave.aggressive"),
+                    tr("jz.work.tlas_wave.burst_end"),
+                    tr("jz.work.tlas_wave.custom")
+            );
+            CyberDropdownWidget waveDrop = new CyberDropdownWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    tr("jz.work.opt.tlas_wave"),
+                    waveOptions,
+                    cfg.tlasCommitWaveMode,
+                    idx -> {
+                        cfg.tlasCommitWaveMode = idx;
+                        cfg.applyToEngine();
+                        this.actionToast = null;
+                        rebuildUI();
+                    },
+                    tr("jz.work.desc.tlas_wave"),
+                    null
+            );
+            registerRightWidget(waveDrop);
+            rowY += rowStep;
+
+            if (cfg.tlasCommitWaveMode == JZWorkStrategyConfig.TLAS_WAVE_CUSTOM) {
+                double threshNorm = (cfg.tlasWaveChunkThreshold - 4.0) / 124.0;
+                CyberSliderWidget threshSlider = new CyberSliderWidget(
+                        contentLeft, rowY, contentWidth, 20,
+                        tr("jz.work.opt.tlas_wave_chunks"),
+                        threshNorm,
+                        v -> Integer.toString(4 + (int) Math.round(v * 31.0) * 4),
+                        v -> {
+                            cfg.tlasWaveChunkThreshold = Math.max(4, Math.min(128, 4 + (int) Math.round(v * 31.0) * 4));
+                            this.actionToast = null;
+                        },
+                        tr("jz.work.desc.tlas_wave_chunks"),
+                        null
+                );
+                registerRightWidget(threshSlider);
+                rowY += rowStep;
+
+                double delayNorm = (cfg.tlasWaveMaxDelayMs - 50.0) / 950.0;
+                CyberSliderWidget delaySlider = new CyberSliderWidget(
+                        contentLeft, rowY, contentWidth, 20,
+                        tr("jz.work.opt.tlas_wave_delay"),
+                        delayNorm,
+                        v -> (50 + (int) Math.round(v * 19.0) * 50) + " ms",
+                        v -> {
+                            cfg.tlasWaveMaxDelayMs = Math.max(50, Math.min(1000, 50 + (int) Math.round(v * 19.0) * 50));
+                            this.actionToast = null;
+                        },
+                        tr("jz.work.desc.tlas_wave_delay"),
+                        null
+                );
+                registerRightWidget(delaySlider);
+            }
+        }
     }
 
     private void registerRightWidget(AbstractWidget widget) {
@@ -173,13 +361,26 @@ public class JZWorkStrategySettingsScreen extends Screen {
         int leftWidth = computeLeftPanelWidth();
         String[] categories = localizedCategories();
         String[] actions = localizedActions();
-        String overview = tr("jz.work.cat_overview.0");
+        String overview = tr("jz.work.cat_overview." + activeCategory);
 
-        String archSummary = CpuArchitecture.getArchitectureType().name()
-                + " P=" + CpuArchitecture.getPCoreCount()
-                + " E=" + CpuArchitecture.getECoreCount()
-                + " · " + cfg.getEffectiveActiveModeLabel();
-        String rightDetail = (actionToast != null) ? actionToast : archSummary;
+        String statusSummary;
+        if (activeCategory == 0) {
+            statusSummary = CpuArchitecture.getArchitectureType().name()
+                    + " P=" + CpuArchitecture.getPCoreCount()
+                    + " E=" + CpuArchitecture.getECoreCount()
+                    + " · " + cfg.getEffectiveActiveModeLabel();
+        } else {
+            boolean q2Active = VulkanContext.getInstance().isAsyncComputeBlasActive();
+            int effBatch = VulkanBatchCallScheduler.getInstance().getLastEffectiveBlasBatchSize();
+            float colsPerSec = TerrainRenderEngine.getInstance().getTbbColumnsPerSec();
+            VulkanTLAS tlas = VulkanContext.getInstance().getOrCreateFrameTlas();
+            int pendingWave = (tlas != null) ? tlas.getPendingStaticWaveCount() : 0;
+            statusSummary = (q2Active ? "Q2 Async BLAS" : "Q0 Inline BLAS")
+                    + " · Batch=" + effBatch
+                    + " · TBB=" + cfg.getEffectiveTbbChunkWorkers() + "w (" + String.format(java.util.Locale.ROOT, "%.0f", colsPerSec) + "/s)"
+                    + " · Wave=" + pendingWave;
+        }
+        String rightDetail = (actionToast != null) ? actionToast : statusSummary;
 
         JZRichTooltipRenderer.updateHoverFromWidgets(
                 hoverTracker, rightWidgets, openDropdowns,
@@ -190,7 +391,7 @@ public class JZWorkStrategySettingsScreen extends Screen {
             JZMenuChrome.renderSkiaChrome(
                     skia, this.width, this.height, leftWidth,
                     tr("jz.work.title"), tr("jz.menu.workspace"), rightDetail,
-                    categories, 0, overview, actions, mouseX, mouseY);
+                    categories, activeCategory, overview, actions, mouseX, mouseY);
             super.render(guiGraphics, mouseX, mouseY, partialTick);
             for (CyberDropdownWidget drop : openDropdowns) {
                 drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
@@ -203,7 +404,7 @@ public class JZWorkStrategySettingsScreen extends Screen {
         JZMenuChrome.renderFallbackChrome(
                 guiGraphics, this.font, this.width, this.height, leftWidth,
                 tr("jz.work.title"), tr("jz.menu.workspace"), rightDetail,
-                categories, 0, overview, actions);
+                categories, activeCategory, overview, actions);
         super.render(guiGraphics, mouseX, mouseY, partialTick);
         for (CyberDropdownWidget drop : openDropdowns) {
             drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
