@@ -1,0 +1,67 @@
+Lithium — Forge 1.20.1 / Java 25 Selective Port (JingZero)
+==========================================================
+
+This product includes software derived from Lithium (CaffeineMC / lithium-develop),
+originally developed by JellySquid, 2No2Name, Maity, Space Walker, gegy1000, and
+Lithium contributors (https://github.com/CaffeineMC/lithium) and licensed under
+the GNU Lesser General Public License, Version 3 (LGPLv3; see LICENSE_LITHIUM.txt).
+
+Copyright (c) CaffeineMC / Lithium Contributors
+JingZero Adaptation Copyright (c) 2026 JingZero Contributors
+
+Ported & Adapted Modules under net.caffeinemc.lithium (MC 1.20.1 + Forge 47.4.10 + Java 25):
+
+1. Core Helpers & Data Structures (common.*):
+   - common.util.DirectionConstants / ArrayConstants (alloc/enum_values, zero-alloc constants)
+   - common.util.collections.Object2BooleanCacheTable (lock-free lossy HashCommon cache)
+   - common.shapes.VoxelShapeCubeMatcher / LithiumVoxelShapeAccessor (epsilon-exact cuboid matching)
+   - common.world.BiomeTemperatureCache (1024-slot thread-local temperature cache)
+   - common.world.ChunkRandomSource / ServerWorldExtended (zero-alloc chunk pos + active nav tracking)
+   - common.world.scheduler.OrderedTickQueue (array-backed lazy-sorted scheduled tick queue)
+   - common.entity.NavigatingEntity & common.ai.WeightedListIterable / RunningPolicyNoStream
+
+2. Allocation Reductions (mixin.alloc.*):
+   - alloc/enum_values: PistonBaseBlockMixin, PistonStructureResolverMixin, RedStoneWireBlockMixin
+   - alloc/nbt: CompoundTagMixin (FastUtil Object2ObjectOpenHashMap in CompoundTag.copy)
+   - alloc/composter: ComposterEmpty/Input/OutputContainerMixin (zero-alloc getSlotsForFace)
+   - alloc/chunk_random: LevelMixin, ServerLevelMixin (mutable BlockPos sampling in tickChunk)
+   - alloc/entity_tracker: ChunkMapTrackedEntityMixin (FastUtil ReferenceOpenHashSet seenBy)
+
+3. Collections Optimization (mixin.collections.*):
+   - collections/attributes: AttributeMapMixin (ReferenceOpenHashSet dirtyAttributes)
+   - collections/block_entity_tickers: LevelChunkTickersMixin (Object2ObjectOpenHashMap tickersInLevel)
+   - collections/brain: BrainMixin (Reference2Object / Reference2ReferenceLinked / Object2Object maps)
+   - collections/chunk_tickets: SortedArraySetMixin (in-place linear compaction removeIf)
+   - collections/entity_by_type: ClassInstanceMultiMapMixin (Reference2ReferenceOpenHashMap byClass)
+   - collections/mob_spawning: MobSpawnSettingsMixin (EnumMap<MobCategory, ...> spawners)
+
+4. Shapes & Collision Caches (mixin.shapes.*):
+   - shapes/blockstate_cache: BlockMixin (lock-free Object2BooleanCacheTable in isShapeFullBlock)
+   - shapes/optimized_matching: ShapesMatchMixin, VoxelShapeMixin (cuboid joinIsNotEmpty fast path)
+   - shapes/precompute_shape_arrays: CubePointRangeMixin (reciprocal multiply), CubeVoxelShapeMixin
+
+5. Block & Redstone Optimizations (mixin.block.*):
+   - block/redstone_wire: RedStoneWireBlockPowerMixin (deduplicated conductor check + chunk-interior reads)
+   - block/hopper: HopperContainerCheckMixin (zero-IntStream isFullContainer/isEmptyContainer, Forge hooks preserved)
+
+6. Entity & AI Optimizations (mixin.entity.*, mixin.ai.*):
+   - entity/inactive_navigations: LivingEntityMixin, MobMixin, PathNavigationAccess/Mixin,
+     ServerLevelEntityCallbacksMixin, ServerLevelNavMixin (track active paths; skip idle mobs)
+   - entity/replace_entitytype_predicates: ArmorStandMixin, GolemRandomStrollInVillageGoalMixin, LlamaFollowCaravanGoalMixin
+   - ai/raid: RaidMixin (once-per-tick bossbar updates), RaiderMixin (cached leader banner)
+   - ai/sensor: TemptingSensorMixin (stream-free player loop), SecondaryPoiSensorMixin (skip empty secondaryPoi)
+   - ai/task/replace_streams: GateBehaviorMixin, RunningPolicyRunOneMixin, RunningPolicyTryAllMixin, ShufflingListMixin
+
+7. World Ticking & Scheduling (mixin.world.*):
+   - world/temperature_cache: BiomeTemperatureMixin (thread-local direct-mapped temperature cache)
+   - world/tick_scheduler: LevelChunkTicksMixin (time/priority bucketed OrderedTickQueue + IntOpenHashSet)
+
+Omitted / Cut Modules (Already Handled by JingZero Native/SIMD/TBB/BEPU/Embree Subsystems):
+- math/sine_lut, math/fast_util -> MthMixin, Vec3SimdMixin, AabbSimdMixin, DataLayerSimdMixin, FastColorSimdMixin (Vector API / MKL)
+- world/raycast -> EmbreeWorldAccelerator (Intel Embree 4)
+- world/explosions -> ExplosionWorldMixin + BlockFractureManager + BepuPhysicsEngine
+- world/heightmap -> HeightmapWorldMixin
+- chunk/no_locking, server ticking, entity_ticking -> TbbServerTickCoordinator, ServerChunkCacheTickMixin, EntityTickListMixin, EntitySectionStorageMixin
+- ai/pathing, ai/poi -> PathFinderMixin, PoiManagerMixin
+- gen/cached_generator_settings -> NoiseBasedChunkGeneratorMixin, DensityFunctions*Mixin, SurfaceSystemMixin, BiomeManagerMixin
+- MixinExtras-only / 1.21-exclusive patches (DefaultRedstoneWireEvaluator, DataComponent ItemStack listeners, OldMinecartBehavior) -> omitted or cleanly adapted for MC 1.20.1 + Forge 47.4.10

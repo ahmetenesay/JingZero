@@ -18,13 +18,30 @@ Source-Available License (JZ-SAL v1.1)** (`LICENSE.md`).
 JingZero incorporates, ports, or interfaces with the following third-party technologies. All respective owners retain
 full intellectual property rights over their components:
 
-### A. Physics & Math Simulation
+### A. Physics, Math & Engine Optimization Ports
 
 * **BepuPhysics v2 (`bepu`)**
     * **Copyright:** Copyright (c) Ross Nordby / Bepu Entertainment LLC.
     * **License:** Apache License 2.0.
     * **Notice:** JingZero includes an extended, off-heap SIMD and hardware-accelerated Java 25 port of BepuPhysics v2,
       integrating custom native acceleration hooks while preserving upstream physics logic.
+* **Lithium (`lithium`)**
+    * **Copyright:** Copyright (c) CaffeineMC / JellySquid, 2No2Name & Contributors.
+    * **License:** GNU Lesser General Public License v3.0 (LGPLv3; see
+      `src/main/java/net/caffeinemc/lithium/LICENSE_LITHIUM.txt` and `NOTICE_LITHIUM.txt`).
+    * **Notice:** JingZero ports Minecraft 1.20.1 + Forge 47.4.10 optimizations cleanly under
+      `net.caffeinemc.lithium` via `lithium.mixins.json` (zero-allocation enum/composter/chunk-random helpers,
+      FastUtil collections across NBT/attributes/brains/chunk tickers/entity trackers/chunk tickets,
+      VoxelShape/CubePointRange/full-block caches, active-only pathfinding navigation tracking, bucketed
+      `OrderedTickQueue` scheduler, chunk-interior redstone wire evaluation, Forge-safe zero-stream hopper
+      checks, and stream-free AI/raid optimizations), while omitting subsystems already superseded by JingZero's
+      TBB/MKL/Embree/BEPU/Vector-API engines.
+* **FerriteCore (`malte0811.ferritecore`)** — Minecraft memory usage optimizations (`FastMap` state/property
+  storage, collision/occlusion `BlockStateCache` VoxelShape deduplication, `ModelResourceLocation` string
+  sharing, `BakedQuad` vertex interning, multipart model & predicate canonicalization).
+    * **Source:** FerriteCore (`https://github.com/malte0811/FerriteCore`) by malte0811 and contributors.
+    * **License:** MIT License (see `src/main/java/malte0811/ferritecore/LICENSE_FERRITECORE.txt` and
+      `NOTICE_FERRITECORE.txt`).
 
 ### B. Intel® oneAPI, Ray Tracing & Upscaling Technologies
 

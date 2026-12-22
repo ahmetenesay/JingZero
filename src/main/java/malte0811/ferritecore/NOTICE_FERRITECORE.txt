@@ -1,0 +1,36 @@
+FerriteCore — Forge 1.20.1 / Java 25 Port (JingZero)
+====================================================
+
+This product includes software derived from FerriteCore (malte0811 / FerriteCore-main),
+developed by malte0811 and contributors (https://github.com/malte0811/FerriteCore)
+and licensed under the MIT License (see LICENSE_FERRITECORE.txt).
+
+Copyright (c) 2020 malte0811
+JingZero Adaptation Copyright (c) 2026 JingZero Contributors
+
+Ported & Adapted Modules under malte0811.ferritecore (MC 1.20.1 + Forge 47.4.10 + Java 25):
+
+1. FastMap & StateHolder Memory Reduction (fastmap):
+   - fastmap.FastMap, FastMapKey, BinaryFastMapKey, CompactFastMapKey, PropertyIndexer
+   - fastmap.immutable.FastMapEntryImmutableMap, FastMapEntryEntrySet, FastMapEntryIterator
+   - classloading.FastImmutableMapDefiner (ModLauncher + JavaExec classloader-safe Guava access bridge)
+   - fastmap.table.CrashNeighborTable, FastmapNeighborTable, NeighborTableBase
+   - mixin.fastmap.FastMapStateHolderMixin (StateHolder.values / neighbours replacement)
+
+2. BlockState Cache & VoxelShape Deduplication (blockstatecache):
+   - impl.BlockStateCacheImpl, hash.VoxelShapeHash, VoxelShapeArrayHash, VoxelShapePartHash, VoxelShapeSplitHash
+   - ducks.BlockStateBaseAccess, BlockStateCacheAccess, VoxelShapeAccess, VSArrayAccess, VSPartAccess,
+     VSPBitSetAccess, VSPSplitAccess, VSSplitAccess
+   - mixin.blockstatecache.* (reflection-free BlockStateBase$Cache collision & occlusion deduplication)
+
+3. Client Model, Predicate & ResourceLocation Deduplication:
+   - mrl: ResourceLocationSetMixin, ModelResourceLocationMixin (shares namespace/path + interns variants;
+     fully isolated from JingZero's ResourceLocationMixin.isValidPath KTX2 override)
+   - dedupbakedquad: BakedQuadMixin, SimpleModelBuilderMixin (interns BakedQuad vertex int[] arrays)
+   - dedupmultipart: MixinMultipartBuilder, MixinMultipartModel (reuses identical multipart models + thread-safe cache)
+   - predicates: AndConditionMixin, OrConditionMixin, PropertyValueConditionMixin (canonical predicate interning)
+   - FerriteClientReloadHooks (RegisterClientReloadListenersEvent cache clear on resource reload)
+
+Omitted / Obsolete Module:
+- chunknbt (ChunkSerializerMixin): Obsolete in Minecraft 1.20.1 because Mojang's ChunkSerializer.postLoadChunk
+  already extracts only entities/block_entities ListTags instead of retaining full chunk NBT compounds.

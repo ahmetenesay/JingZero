@@ -1,0 +1,33 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "malte0811.ferritecore.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "refmap": "jing_zero.refmap.json",
+  "mixins": [
+    "blockstatecache.AbstractBlockStateMixin",
+    "blockstatecache.ArrayVoxelShapeMixin",
+    "blockstatecache.BitSetDiscreteVoxelShapeMixin",
+    "blockstatecache.BlockStateCacheMixin",
+    "blockstatecache.DiscreteVoxelShapeMixin",
+    "blockstatecache.SliceShapeMixin",
+    "blockstatecache.SubShapeMixin",
+    "blockstatecache.VoxelShapeMixin",
+    "fastmap.FastMapStateHolderMixin"
+  ],
+  "client": [
+    "dedupbakedquad.BakedQuadMixin",
+    "dedupbakedquad.SimpleModelBuilderMixin",
+    "dedupmultipart.MixinMultipartBuilder",
+    "dedupmultipart.MixinMultipartModel",
+    "mrl.ModelResourceLocationMixin",
+    "mrl.ResourceLocationSetMixin",
+    "predicates.AndConditionMixin",
+    "predicates.OrConditionMixin",
+    "predicates.PropertyValueConditionMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}
