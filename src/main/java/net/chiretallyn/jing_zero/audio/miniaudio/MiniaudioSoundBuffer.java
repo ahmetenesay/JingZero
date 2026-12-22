@@ -66,13 +66,21 @@ public final class MiniaudioSoundBuffer {
             return null;
         }
 
-        // Normalize all inputs (8-bit unsigned/signed, 16-bit LE/BE, 32-bit float) to native s16 LE
-        long dstBytes = frameCount * channels * 2L;
+        // Preserve full >120 dB float32 dynamic range for 24-bit / 32-bit-float / hi-res (>=48 kHz) studio assets
+        boolean useFloat32 = (format.getEncoding() == AudioFormat.Encoding.PCM_FLOAT)
+                || bits >= 24
+                || sampleRate >= 48000;
+        long dstBytes = frameCount * channels * (useFloat32 ? 4L : 2L);
         Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
         try {
             MemorySegment pcmSeg = arena.allocate(dstBytes, 16L);
-            convertPcmToNativeS16(dup, format, pcmSeg, frameCount, channels);
-            MiniaudioSoundBuffer buf = new MiniaudioSoundBuffer(arena, pcmSeg, Miniaudio.ma_format_s16(), channels, sampleRate, frameCount);
+            if (useFloat32) {
+                convertPcmToNativeF32(dup, format, pcmSeg, frameCount, channels);
+            } else {
+                convertPcmToNativeS16(dup, format, pcmSeg, frameCount, channels);
+            }
+            int maFmt = useFloat32 ? Miniaudio.ma_format_f32() : Miniaudio.ma_format_s16();
+            MiniaudioSoundBuffer buf = new MiniaudioSoundBuffer(arena, pcmSeg, maFmt, channels, sampleRate, frameCount);
             MiniaudioResourceManager rm = MiniaudioAudioEngine.getInstance().getResourceManager();
             if (rm != null && rm.isReady() && rm.registerDecodedBuffer(buf.resourceKey, buf)) {
                 buf.registeredManager = rm;
@@ -130,6 +138,19 @@ public final class MiniaudioSoundBuffer {
             return;
         }
 
+        if (bits == 24) {
+            boolean bigEndian = format.isBigEndian();
+            for (long i = 0; i < sampleCount; i++) {
+                int b0 = src.get() & 0xFF;
+                int b1 = src.get() & 0xFF;
+                int b2 = src.get() & 0xFF;
+                int s24 = bigEndian ? ((b0 << 16) | (b1 << 8) | b2) : ((b2 << 16) | (b1 << 8) | b0);
+                if ((s24 & 0x800000) != 0) s24 |= 0xFF000000;
+                dstS16.setAtIndex(ValueLayout.JAVA_SHORT, i, (short) (s24 >> 8));
+            }
+            return;
+        }
+
         if (bits == 32 && enc == AudioFormat.Encoding.PCM_FLOAT) {
             src.order(format.isBigEndian() ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
             for (long i = 0; i < sampleCount; i++) {
@@ -141,6 +162,72 @@ public final class MiniaudioSoundBuffer {
 
         // Generic fallback silence
         dstS16.fill((byte) 0);
+    }
+
+    public static void convertPcmToNativeF32(
+            ByteBuffer src,
+            AudioFormat format,
+            MemorySegment dstF32,
+            long frameCount,
+            int channels) {
+        long sampleCount = frameCount * channels;
+        int bits = format.getSampleSizeInBits();
+        AudioFormat.Encoding enc = format.getEncoding();
+
+        if (bits == 32 && enc == AudioFormat.Encoding.PCM_FLOAT) {
+            if (!format.isBigEndian()) {
+                long byteLen = sampleCount * 4L;
+                if (src.isDirect()) {
+                    MemorySegment.copy(MemorySegment.ofBuffer(src), 0L, dstF32, 0L, byteLen);
+                    return;
+                } else if (src.hasArray()) {
+                    MemorySegment.copy(src.array(), src.arrayOffset() + src.position(),
+                            dstF32, ValueLayout.JAVA_BYTE, 0L, (int) byteLen);
+                    return;
+                }
+            }
+            src.order(format.isBigEndian() ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+            for (long i = 0; i < sampleCount; i++) {
+                float f = src.getFloat();
+                dstF32.setAtIndex(ValueLayout.JAVA_FLOAT, i, Float.isFinite(f) ? f : 0.0f);
+            }
+            return;
+        }
+
+        if (bits == 24) {
+            boolean bigEndian = format.isBigEndian();
+            for (long i = 0; i < sampleCount; i++) {
+                int b0 = src.get() & 0xFF;
+                int b1 = src.get() & 0xFF;
+                int b2 = src.get() & 0xFF;
+                int s24 = bigEndian ? ((b0 << 16) | (b1 << 8) | b2) : ((b2 << 16) | (b1 << 8) | b0);
+                if ((s24 & 0x800000) != 0) s24 |= 0xFF000000;
+                dstF32.setAtIndex(ValueLayout.JAVA_FLOAT, i, s24 * (1.0f / 8388608.0f));
+            }
+            return;
+        }
+
+        if (bits == 16) {
+            src.order(format.isBigEndian() ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN);
+            boolean unsigned = (enc == AudioFormat.Encoding.PCM_UNSIGNED);
+            for (long i = 0; i < sampleCount; i++) {
+                int s = unsigned ? ((src.getShort() & 0xFFFF) - 32768) : src.getShort();
+                dstF32.setAtIndex(ValueLayout.JAVA_FLOAT, i, s * (1.0f / 32768.0f));
+            }
+            return;
+        }
+
+        if (bits == 8) {
+            boolean unsigned = (enc == AudioFormat.Encoding.PCM_UNSIGNED);
+            for (long i = 0; i < sampleCount; i++) {
+                int b = src.get();
+                int s = unsigned ? ((b & 0xFF) - 128) : b;
+                dstF32.setAtIndex(ValueLayout.JAVA_FLOAT, i, s * (1.0f / 128.0f));
+            }
+            return;
+        }
+
+        dstF32.fill((byte) 0);
     }
 
     public boolean retain() {

@@ -323,6 +323,15 @@ float getFluidRainStrength() { return clamp(camera.fluidDomain.w, 0.0, 1.0); }
 float getCloudTimeSec() { return camera.cloudParams2.x; }
 float getDayPhaseRad() { return camera.cloudParams2.y; }
 float getCloudThunderStrength() { return clamp(camera.cloudParams2.z, 0.0, 1.0); }
+int getWeatherClimateMode() {
+    float p = max(0.0, camera.cloudParams2.w);
+    return int(clamp(floor(p * 0.25 + 0.05), 0.0, 2.0)); // 0=Rain/Clear, 1=Snow/Blizzard, 2=Desert Sandstorm
+}
+float getCloudLightningFlash() {
+    float p = max(0.0, camera.cloudParams2.w);
+    float m = floor(p * 0.25 + 0.05);
+    return clamp(p - m * 4.0, 0.0, 2.0);
+}
 
 // G-Buffer Output Storage Images
 layout(binding = 2, set = 0, rgba16f) uniform image2D imgRadiance;
@@ -1296,7 +1305,8 @@ float volValueNoise2D(vec2 p) {
 }
 
 bool intersectCloudShell(vec3 origin, vec3 dir, float altMin, float altMax, out float tEnter, out float tExit);
-float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float timeSec, bool detailErosion, out float outHeightFrac);
+void resolveCloudGenusStratum(int genus, float baseAlt, float baseThick, float rain, float thunder, out float outAltMin, out float outAltMax, out float outScaleMult, out float outDensityMult);
+float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float scaleMult, float timeSec, bool detailErosion, out float outHeightFrac, out int outEffGenus);
 
 // Computes true 3D cloud-deck optical transmittance from samplePos along celDir (Sun or Moon)
 // using the exact WMO volumetric / voxel cloud field so godrays break realistically through cloud gaps!
@@ -1305,9 +1315,10 @@ float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
     if (cType == 2 || isEndDimension() || isNetherDimension() || celDir.y <= -0.04) {
         return 1.0;
     }
-    float altMin = getCloudAltitude();
-    float thick = (cType == 1) ? clamp(getCloudThickness() * 0.32, 8.0, 48.0) : getCloudThickness();
-    float altMax = altMin + thick;
+    int genus = getCloudGenus();
+    float altMin, altMax, sMult, dMult;
+    resolveCloudGenusStratum(genus, getCloudAltitude(), getCloudThickness(), getFluidRainStrength(), getCloudThunderStrength(),
+            altMin, altMax, sMult, dMult);
     float tEnter, tExit;
     if (!intersectCloudShell(samplePos, celDir, altMin, altMax, tEnter, tExit)) {
         return 1.0;
@@ -1318,28 +1329,28 @@ float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
     }
 
     float coverage = getCloudCoverage();
-    float densityScl = getCloudDensity();
+    float densityScl = getCloudDensity() * dMult;
     float clustering = getCloudClustering();
     float scale = getCloudScale();
-    int genus = getCloudGenus();
 
     const int SHADOW_TAPS = 3;
     float dt = slabLen / float(SHADOW_TAPS);
     float opticalDepth = 0.0;
     float unusedH;
+    int unusedG;
 
     if (cType == 1) {
-        float cellXZ = 14.0 * clamp(scale, 0.4, 2.5);
-        float cellY = max(6.0, thick * 0.5);
+        float cellXZ = ((genus == 4) ? 28.0 : (genus == 2 ? 20.0 : 11.0)) * clamp(scale * mix(1.0, sMult, 0.35), 0.4, 3.2);
+        float cellY = (genus == 4) ? 5.0 : ((genus == 2) ? 7.0 : 8.5);
         for (int i = 0; i < SHADOW_TAPS; i++) {
             float t = tEnter + (float(i) + 0.5) * dt;
             vec3 p = samplePos + celDir * t;
             vec3 voxelCenter = vec3(
-            (floor(p.x / cellXZ) + 0.5) * cellXZ,
-            (floor((p.y - altMin) / cellY) + 0.5) * cellY + altMin,
-            (floor(p.z / cellXZ) + 0.5) * cellXZ
+                (floor(p.x / cellXZ) + 0.5) * cellXZ,
+                (floor(p.y / cellY) + 0.5) * cellY,
+                (floor(p.z / cellXZ) + 0.5) * cellXZ
             );
-            float d = sampleCloudDensity(voxelCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+            float d = sampleCloudDensity(voxelCenter, altMin, altMax, genus, coverage, clustering, scale, sMult, timeSec, false, unusedH, unusedG);
             if (d > 0.14) {
                 opticalDepth += d * densityScl * 0.065 * dt;
             }
@@ -1348,7 +1359,7 @@ float evaluateCloudApertureShaft(vec3 samplePos, vec3 celDir, float timeSec) {
         for (int i = 0; i < SHADOW_TAPS; i++) {
             float t = tEnter + (float(i) + 0.5) * dt;
             vec3 p = samplePos + celDir * t;
-            float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
+            float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, sMult, timeSec, false, unusedH, unusedG);
             opticalDepth += d * densityScl * 0.048 * dt;
         }
     }
@@ -2100,253 +2111,375 @@ bool intersectCloudShell(vec3 origin, vec3 dir, float altMin, float altMax, out 
     return tExit > tEnter + 0.5;
 }
 
-float cloudHeightProfile(float h, int genus, out float anvilExpand) {
+// Resolves real meteorological altitude bands, scale multipliers & density per WMO cloud genus + live weather
+void resolveCloudGenusStratum(
+    int genus, float baseAlt, float baseThick, float rain, float thunder,
+out float outAltMin, out float outAltMax, out float outScaleMult, out float outDensityMult
+) {
+    if (genus == 1) {
+        // Cumulus: crisp flat base at mid-low altitude; swells vertically into Congestus when rain builds
+        outAltMin = baseAlt;
+        outAltMax = outAltMin + baseThick * mix(1.25, 1.85, rain);
+        outScaleMult = 1.05;
+        outDensityMult = 1.10;
+    } else if (genus == 2) {
+        // Stratocumulus / Nimbostratus: wide, lower rolling overcast blanket sheets
+        outAltMin = max(130.0, baseAlt * 0.78);
+        outAltMax = outAltMin + clamp(baseThick * mix(0.75, 1.15, rain), 44.0, 130.0);
+        outScaleMult = 2.25;
+        outDensityMult = mix(0.92, 1.45, rain);
+    } else if (genus == 3) {
+        // Altocumulus: elevated mid-tropospheric mackerel-sky cellular wavelets
+        outAltMin = max(baseAlt + 125.0, 350.0);
+        outAltMax = outAltMin + clamp(baseThick * 0.85, 52.0, 110.0);
+        outScaleMult = 0.78;
+        outDensityMult = 0.85;
+    } else if (genus == 4) {
+        // Cirrus / Cirrostratus: GIANT high-altitude stratospheric ice-crystal ribbons (3.6x horizontal span!)
+        outAltMin = max(baseAlt + 250.0, 535.0);
+        outAltMax = outAltMin + clamp(baseThick * 1.10, 80.0, 145.0);
+        outScaleMult = 3.60;
+        outDensityMult = 0.40;
+    } else if (genus == 5) {
+        // Cumulonimbus (Storm Anvil / Incus): massive towering vertical supercell from low base to tropopause
+        outAltMin = max(125.0, baseAlt * 0.72);
+        outAltMax = outAltMin + clamp(baseThick * 3.10 + thunder * 90.0, 210.0, 440.0);
+        outScaleMult = 1.65;
+        outDensityMult = 1.55;
+    } else {
+        // Genus 0 lower storm/weather deck: lowers slightly & thickens vertically as storms form
+        outAltMin = mix(baseAlt, max(135.0, baseAlt * 0.76), clamp(rain * 0.7 + thunder * 0.3, 0.0, 1.0));
+        outAltMax = outAltMin + mix(baseThick * 1.35, clamp(baseThick * 2.9, 190.0, 390.0), max(thunder, rain * 0.55));
+        outScaleMult = mix(1.20, 1.95, rain);
+        outDensityMult = mix(1.05, 1.48, max(rain, thunder));
+    }
+}
+
+float cloudHeightProfile(float h, int genus, float rain, float thunder, out float anvilExpand) {
     anvilExpand = 0.0;
     if (genus == 1) {
-        // Cumulus: sharp flat convective base, puffy rounded cauliflower dome top
-        return smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.58, h);
+        // Cumulus: sharp flat convective base, boiling stacked cauliflower turrets
+        return smoothstep(0.0, 0.10, h) * smoothstep(1.0, 0.48, h);
     }
     if (genus == 2) {
-        // Stratocumulus / Stratus: lower flat sheet peaking in lower half
-        return smoothstep(0.0, 0.10, h) * smoothstep(0.72, 0.34, h);
+        // Stratocumulus / Nimbostratus: broad continuous flat sheet
+        float virgaBase = (rain > 0.25) ? smoothstep(-0.18, 0.08, h) * (0.38 * rain) : 0.0;
+        return max(virgaBase, smoothstep(0.0, 0.09, h) * smoothstep(0.92, 0.30, h));
     }
     if (genus == 3) {
-        // Altocumulus: mid-band thin puffed mackerel deck
-        return smoothstep(0.28, 0.42, h) * smoothstep(0.86, 0.62, h);
+        // Altocumulus: compact mid-deck cellular cushion layer
+        return smoothstep(0.12, 0.34, h) * smoothstep(0.96, 0.62, h);
     }
     if (genus == 4) {
-        // Cirrus / Cirrostratus: thin high ice-crystal veil in upper band
-        return smoothstep(0.55, 0.72, h) * smoothstep(1.0, 0.84, h);
+        // Cirrus: ethereal high ice streak profile
+        return smoothstep(0.10, 0.38, h) * smoothstep(1.0, 0.58, h);
     }
     if (genus == 5) {
-        // Cumulonimbus (Anvil / Incus): massive vertical storm tower fanning out near tropopause top
-        float column = smoothstep(0.0, 0.08, h) * smoothstep(1.0, 0.88, h);
-        anvilExpand = smoothstep(0.72, 0.90, h) * smoothstep(1.0, 0.93, h) * 0.34;
-        return max(column, anvilExpand * 2.2);
+        // Cumulonimbus: dense low storm wall + rising updraft column + GIANT flat spreading tropopause anvil!
+        float column = smoothstep(0.03, 0.11, h) * smoothstep(0.98, 0.80, h);
+        float anvilDisk = smoothstep(0.68, 0.82, h) * smoothstep(1.0, 0.90, h);
+        anvilExpand = anvilDisk * (0.48 + 0.18 * thunder);
+        float virga = (rain > 0.15) ? smoothstep(0.0, 0.06, h) * 0.15 : 0.0;
+        return max(max(column, anvilDisk * 0.95), virga);
     }
-    return smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.62, h);
+    return smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.58, h);
 }
 
 // Samples WMO cloud optical extinction at 3D world position p inside [altMin, altMax]
-float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float timeSec, bool detailErosion, out float outHeightFrac) {
+float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float scaleMult, float timeSec, bool detailErosion, out float outHeightFrac, out int outEffGenus) {
     const float R_EARTH = 637100.0;
     vec3 planetCenter = vec3(camera.camPos.x, 64.0 - R_EARTH, camera.camPos.z);
     float altAtP = length(p - planetCenter) - R_EARTH + 64.0;
     float h = clamp((altAtP - altMin) / max(1.0, altMax - altMin), 0.0, 1.0);
     outHeightFrac = h;
 
-    // Day-cycle synced wind velocity: shifts cleanly with Minecraft DayTime & solar diurnal thermal cycle
     float dayPhase = getDayPhaseRad();
+    float rain = getFluidRainStrength();
     float thunder = getCloudThunderStrength();
-    vec2 windDir = normalize(vec2(0.91, -0.41) + vec2(sin(dayPhase), cos(dayPhase)) * 0.22);
-    float windSpeed = mix(2.35, 3.35, 0.5 - 0.5 * cos(dayPhase)) * (1.0 + thunder * 0.45);
+    vec2 windDir = normalize(vec2(0.91, -0.41) + vec2(sin(dayPhase), cos(dayPhase)) * 0.24);
+    float windSpeed = mix(2.35, 3.45, 0.5 - 0.5 * cos(dayPhase)) * (1.0 + rain * 0.55 + thunder * 0.75);
     vec2 windVec = windDir * (timeSec * windSpeed);
-    float invScale = 1.0 / max(0.35, scale);
+    float effScale = max(0.30, scale * scaleMult);
+    float invScale = 1.0 / effScale;
 
-    // Synoptic weather clustering field (evolves slowly with time so superclusters split & reform)
-    vec2 clusterXZ = (p.xz + windVec * 0.48) * (0.0022 * invScale);
-    vec2 clusterMorph = vec2(-timeSec * 0.018, timeSec * 0.013);
+    // Synoptic weather clustering field (slow broad fronts)
+    vec2 clusterXZ = (p.xz + windVec * 0.45) * (0.0020 * invScale);
+    vec2 clusterMorph = vec2(-timeSec * 0.014, timeSec * 0.011);
     float macro0 = volValueNoise2D(clusterXZ + clusterMorph);
-    float macro1 = volValueNoise2D(clusterXZ * 2.15 + vec2(9.3, 4.7) - clusterMorph * 1.45);
+    float macro1 = volValueNoise2D(clusterXZ * 2.15 + vec2(9.3, 4.7) - clusterMorph * 1.35);
     float weatherCluster = mix(0.55, macro0 * 0.68 + macro1 * 0.32, clustering);
-    float effCov = clamp(coverage + thunder * 0.22, 0.05, 0.96);
-    float localCoverage = clamp(effCov + (weatherCluster - 0.5) * mix(0.18, 0.72, clustering), 0.02, 0.98);
 
-    // Dynamic Mixed WMO mode picks genus seamlessly across weather zones & altitude
+    // Rain & Thunder physically drive synoptic sky coverage outward into overcast decks
+    float weatherCovBoost = rain * 0.36 + thunder * 0.28;
+    float effCov = clamp(coverage + weatherCovBoost, 0.05, 0.98);
+    float localCoverage = clamp(effCov + (weatherCluster - 0.5) * mix(0.16, 0.74, clustering), 0.02, 0.99);
+
     int effGenus = genus;
     if (genus == 0) {
-        if (weatherCluster > 0.76) {
-            effGenus = 5; // Storm Cumulonimbus clusters
-        } else if (weatherCluster > 0.52) {
-            effGenus = 1; // Classic Cumulus fields
-        } else if (weatherCluster > 0.32) {
-            effGenus = 2; // Stratocumulus bands
+        if (thunder > 0.25 && weatherCluster > 0.46) {
+            effGenus = 5; // Towering storm Cumulonimbus anvils during thunderstorms
+        } else if (rain > 0.22) {
+            effGenus = (weatherCluster > 0.68 && thunder > 0.05) ? 5 : 2; // Wide brooding gray Stratus/Nimbostratus rain deck
+        } else if (weatherCluster > 0.76) {
+            effGenus = 5; // Isolated distant anvil towers
+        } else if (weatherCluster > 0.44) {
+            effGenus = 1; // Classic billowing Cumulus fields
         } else {
-            effGenus = (h > 0.55) ? 4 : 3; // Altocumulus & high Cirrus wisps in drier zones
+            effGenus = 2; // Rolling Stratocumulus shelves
         }
     }
+    outEffGenus = effGenus;
 
     float anvilExpand;
-    float hGrad = cloudHeightProfile(h, effGenus, anvilExpand);
+    float hGrad = cloudHeightProfile(h, effGenus, rain, thunder, anvilExpand);
     if (hGrad <= 0.001) {
         return 0.0;
     }
 
-    // Altitude-dependent wind shear tilts tops forward and shears Cumulonimbus anvils & Cirrus filaments
-    vec2 shear = windDir * (h * h * mix(22.0, 56.0, (effGenus == 4 || effGenus == 5) ? 1.0 : 0.35));
-    // Vertical buoyancy upwelling + multi-directional warp morphs cloud shapes continuously over the day cycle
-    float buoyY = timeSec * ((effGenus == 5 || effGenus == 1) ? 0.55 : 0.24);
-    vec3 q = (p + vec3(windVec.x + shear.x, -buoyY, windVec.y + shear.y)) * (0.0065 * invScale);
+    vec2 shear = windDir * (h * h * mix(18.0, 74.0, (effGenus == 4 || effGenus == 5) ? 1.0 : 0.32));
+    float buoyY = timeSec * ((effGenus == 5 || effGenus == 1) ? 0.58 : 0.20);
+    vec3 q = (p + vec3(windVec.x + shear.x, -buoyY, windVec.y + shear.y)) * (0.0062 * invScale);
 
-    if (effGenus == 3) {
-        q.xz *= 1.45; // Tighter Altocumulus mackerel cells
+    float waveBandMask = 1.0;
+    if (effGenus == 2) {
+        // Stratocumulus / Nimbostratus: broad continuous flat sheets
+        q.y *= 0.52;
+        q.xz *= 0.68;
+    } else if (effGenus == 3) {
+        // Altocumulus: distinct mackerel-sky gravity wave bands perpendicular to wind!
+        vec2 perpDir = vec2(-windDir.y, windDir.x);
+        float waveArg = dot(q.xz, perpDir) * 7.5 + sin(dot(q.xz, windDir) * 3.2) * 1.4;
+        waveBandMask = smoothstep(-0.35, 0.55, cos(waveArg));
+        q.xz *= 1.48;
     } else if (effGenus == 4) {
-        // Fibrous Cirrus mares' tails stretching along jet stream
-        vec2 jet = vec2(q.x * 0.45 + q.z * 0.85, -q.x * 0.85 + q.z * 0.45);
-        q.xz = vec2(jet.x * 0.55, jet.y * 2.15);
+        // Cirrus / Cirrostratus: HUGE swept jet-stream ice filaments & uncinus hooked tails!
+        vec2 jet = vec2(dot(q.xz, windDir), dot(q.xz, vec2(-windDir.y, windDir.x)));
+        float hook = sin(jet.x * 2.4 + timeSec * 0.015) * 0.35;
+        q.xz = vec2(jet.x * 0.34, (jet.y + hook) * 2.65);
     }
 
-    // Dynamic 3D turbulent domain warp (morphing towers & splitting large patches)
     vec3 warpQ = vec3(
-    cloudValueNoise3D(q * 0.72 + vec3(timeSec * 0.022, timeSec * 0.012, 0.0)) - 0.5,
-    (cloudValueNoise3D(q * 0.85 + vec3(7.1, timeSec * 0.019, 3.4)) - 0.5) * 0.65,
-    cloudValueNoise3D(q * 0.72 + vec3(0.0, -timeSec * 0.015, -timeSec * 0.020)) - 0.5
+    cloudValueNoise3D(q * 0.72 + vec3(timeSec * 0.020, timeSec * 0.010, 0.0)) - 0.5,
+    (cloudValueNoise3D(q * 0.85 + vec3(7.1, timeSec * 0.017, 3.4)) - 0.5) * (effGenus == 2 ? 0.30 : 0.68),
+    cloudValueNoise3D(q * 0.72 + vec3(0.0, -timeSec * 0.013, -timeSec * 0.018)) - 0.5
     );
-    vec3 qMorphed = q + warpQ * 0.68;
+    vec3 qMorphed = q + warpQ * ((effGenus == 4) ? 0.85 : 0.65);
 
-    // Schneider Nubis Perlin-Worley synthesis: Perlin flow modulated by inverted Worley domes
-    float perlinBase = cloudValueNoise3D(qMorphed) * 0.65 + cloudValueNoise3D(qMorphed * 2.07 + vec3(5.2, 1.3 + timeSec * 0.008, 9.7)) * 0.35;
-    float worleyLow = cloudWorley3D(qMorphed * 1.45 + vec3(-timeSec * 0.011, timeSec * 0.009, timeSec * 0.014));
-    // Splitting / fragmentation wave that cleaves aging cloud shelves into drifted sub-cells
-    float splitMask = cloudValueNoise3D(q * vec3(1.15, 0.75, 1.15) + vec3(-timeSec * 0.024, timeSec * 0.014, timeSec * 0.018));
-    float baseShape = clamp(mix(perlinBase, worleyLow, (effGenus == 4) ? 0.25 : 0.46) * 1.16 - max(0.0, 0.52 - splitMask) * 0.28, 0.0, 1.0);
-    baseShape *= hGrad;
+    // Multi-octave Perlin-Worley synthesis tuned per genus (cauliflower domes vs silky ice ribbons vs wave cells)
+    float perlinBase = cloudValueNoise3D(qMorphed) * 0.62 + cloudValueNoise3D(qMorphed * 2.13 + vec3(5.2, 1.3, 9.7)) * 0.38;
+    float worleyLow = cloudWorley3D(qMorphed * 1.42 + vec3(-timeSec * 0.010, timeSec * 0.008, timeSec * 0.012));
+    float worleyMid = cloudWorley3D(qMorphed * 2.85 + vec3(3.1, -timeSec * 0.012, 6.4));
+    float cauliflower = worleyLow * 0.66 + worleyMid * 0.34;
 
-    float threshold = clamp(1.0 - (localCoverage + anvilExpand), 0.05, 0.92);
-    float rawCloud = smoothstep(threshold, min(0.99, threshold + 0.34), baseShape);
+    float worleyWeight = (effGenus == 1 || effGenus == 5) ? 0.58 : ((effGenus == 3) ? 0.52 : ((effGenus == 2) ? 0.28 : 0.14));
+    float splitMask = cloudValueNoise3D(q * vec3(1.15, 0.75, 1.15) + vec3(-timeSec * 0.020, 0.0, timeSec * 0.016));
+    float baseShape = clamp(mix(perlinBase, cauliflower, worleyWeight) * 1.18 - max(0.0, 0.50 - splitMask) * 0.24, 0.0, 1.0);
+
+    // In Cumulonimbus anvils (h > 0.72), mushroom anvil spreads horizontally across wide sky area
+    float shapeWithProfile = baseShape * hGrad * waveBandMask;
+    if (effGenus == 5 && anvilExpand > 0.01) {
+        shapeWithProfile = max(shapeWithProfile, mix(perlinBase, 0.78, 0.35) * anvilExpand * 1.55);
+    }
+
+    float threshold = clamp(1.0 - (localCoverage + anvilExpand), 0.04, 0.90);
+    float edgeSoftness = (effGenus == 4) ? 0.38 : ((effGenus == 1 || effGenus == 5) ? 0.26 : 0.34);
+    float rawCloud = smoothstep(threshold, min(0.99, threshold + edgeSoftness), shapeWithProfile);
     if (rawCloud <= 0.002) {
         return 0.0;
     }
 
     if (detailErosion) {
-        // Turbulent counter-drifting edge erosion actively crumbles cloud fringes into ragged wisps
-        vec3 erodeFlow = vec3(timeSec * 0.026, timeSec * 0.016, -timeSec * 0.021);
-        float detailW = cloudWorley3D(qMorphed * 3.85 + erodeFlow);
-        float detailF = cloudValueNoise3D(qMorphed * 6.5 - erodeFlow * 1.35);
-        float erode = mix(detailW, detailF, (effGenus == 4) ? 0.68 : 0.34);
-        float rimCrumble = mix(0.26, 0.54, 1.0 - smoothstep(0.05, 0.48, rawCloud));
-        rawCloud = clamp(rawCloud - (1.0 - erode) * mix(rimCrumble, rimCrumble * 1.25, 1.0 - h), 0.0, 1.0);
+        vec3 erodeFlow = vec3(timeSec * 0.024, timeSec * 0.014, -timeSec * 0.019);
+        float detailW = cloudWorley3D(qMorphed * 3.95 + erodeFlow);
+        float detailF = cloudValueNoise3D(qMorphed * 7.2 - erodeFlow * 1.35);
+        float erode = mix(detailW, detailF, (effGenus == 4 || effGenus == 2) ? 0.65 : 0.30);
+        float rimCrumble = mix(0.20, 0.48, 1.0 - smoothstep(0.05, 0.50, rawCloud));
+        rawCloud = clamp(rawCloud - (1.0 - erode) * rimCrumble, 0.0, 1.0);
     }
 
-    // Thin wispy translucent ice attenuation for Cirrus
-    float iceScale = (effGenus == 4) ? 0.38 : 1.0;
-    return rawCloud * iceScale;
+    // Virga precipitation curtains dangling slightly below storm cloud bases
+    if (detailErosion && rain > 0.25 && (effGenus == 5 || effGenus == 2) && h < 0.14) {
+        float virgaStreak = cloudValueNoise3D(vec3(p.xz * 0.065, p.y * 0.012 - timeSec * 0.6));
+        rawCloud = max(rawCloud, virgaStreak * smoothstep(0.0, 0.10, h) * rain * 0.22);
+    }
+
+    return rawCloud;
 }
 
-vec3 shadeCloudScatter(vec3 p, float hFrac, float stepDens, vec3 rayDir, vec3 sunDir, float twilight, float altMin, float altMax, int genus, float coverage, float clustering, float scale, float densityScale, float timeSec) {
-    // 3-tap sun-shadow optical depth march for silver lining & self-shadowing
+vec3 shadeCloudScatter(vec3 p, float hFrac, float stepDens, vec3 rayDir, vec3 sunDir, float twilight, float altMin, float altMax, int genus, int effGenus, float coverage, float clustering, float scale, float scaleMult, float densityScale, float timeSec) {
+    float rain = getFluidRainStrength();
+    float thunder = getCloudThunderStrength();
+    float flash = getCloudLightningFlash();
+
     float sunOptical = 0.0;
     float unusedH;
-    float shadowSteps[3] = float[3](18.0, 48.0, 110.0);
+    int unusedG;
+    float shadowSteps[3] = float[3](22.0, 58.0, 130.0);
     for (int si = 0; si < 3; si++) {
         vec3 sp = p + sunDir * shadowSteps[si];
-        float sd = sampleCloudDensity(sp, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
-        sunOptical += sd * densityScale * (si == 2 ? 0.045 : 0.025);
+        float sd = sampleCloudDensity(sp, altMin, altMax, genus, coverage, clustering, scale, scaleMult, timeSec, false, unusedH, unusedG);
+        sunOptical += sd * densityScale * (si == 2 ? 0.050 : 0.028);
     }
 
     float cosTheta = dot(rayDir, sunDir);
-    float hgFwd = evaluateHenyeyGreensteinPhase(cosTheta, 0.76);
+    float hgFwd = evaluateHenyeyGreensteinPhase(cosTheta, (effGenus == 4) ? 0.84 : 0.74);
     float hgBack = evaluateHenyeyGreensteinPhase(cosTheta, -0.26);
     float phase = mix(hgBack, hgFwd, 0.74) * 3.4 + 0.16;
 
-    // Beer-Lambert + Schneider "Sugar Powder" multi-scattering inner glow
-    float beer = exp(-sunOptical * 1.65);
+    // Beer-Lambert + Schneider multi-scattering powder
+    float beer = exp(-sunOptical * mix(1.65, 2.35, rain * 0.6 + thunder * 0.4));
     float powder = 1.0 - exp(-sunOptical * 2.2 + 0.12);
-    float directTrans = mix(beer, beer * powder * 2.0, 0.55);
+    float directTrans = mix(beer, beer * powder * 2.0, (effGenus == 4) ? 0.25 : 0.55);
 
+    // Storm sky attenuates sunlight & shifts clouds toward brooding slate-gray underbellies!
+    float stormOvercast = clamp(rain * 0.68 + thunder * 0.32, 0.0, 1.0);
     vec3 noonSunCol = vec3(3.15, 2.98, 2.75);
     vec3 sunsetSunCol = vec3(3.40, 1.05, 0.36);
-    vec3 sunCol = mix(noonSunCol, sunsetSunCol, clamp(twilight * 1.15, 0.0, 1.0)) * smoothstep(-0.08, 0.16, sunDir.y) * max(0.30, camera.sunDirection.w);
+    vec3 sunCol = mix(noonSunCol, sunsetSunCol, clamp(twilight * 1.15, 0.0, 1.0))
+    * smoothstep(-0.08, 0.16, sunDir.y)
+    * max(0.28, camera.sunDirection.w)
+    * mix(1.0, 0.28, stormOvercast);
 
-    // Ambient sky dome illumination (darker rain base on Cumulonimbus, airy white-blue on tops)
     float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
-    vec3 skyTopAmb = mix(vec3(0.05, 0.07, 0.14), vec3(0.72, 0.84, 1.05), dayVis);
-    vec3 skyBotAmb = mix(vec3(0.02, 0.03, 0.06), vec3(0.26, 0.32, 0.44), dayVis);
-    vec3 ambCol = mix(skyBotAmb, skyTopAmb, mix(0.25, 1.0, hFrac));
-    if (genus == 5 || (genus == 0 && coverage > 0.60)) {
-        ambCol *= mix(0.55, 1.0, hFrac); // Darker storm cloud underbellies
+    vec3 clearTop = mix(vec3(0.05, 0.07, 0.14), vec3(0.74, 0.86, 1.06), dayVis);
+    vec3 clearBot = mix(vec3(0.02, 0.03, 0.06), vec3(0.28, 0.35, 0.48), dayVis);
+    vec3 stormBot = mix(vec3(0.012, 0.015, 0.024), vec3(0.09, 0.105, 0.13), dayVis);
+    vec3 stormTop = mix(vec3(0.03, 0.038, 0.06), vec3(0.32, 0.36, 0.44), dayVis);
+
+    vec3 topAmb = mix(clearTop, stormTop, (effGenus == 5 || effGenus == 2) ? max(stormOvercast, 0.48) : stormOvercast * 0.75);
+    vec3 botAmb = mix(clearBot, stormBot, (effGenus == 5 || effGenus == 2) ? max(stormOvercast, 0.62) : stormOvercast * 0.82);
+    vec3 ambCol = mix(botAmb, topAmb, mix(0.18, 1.0, hFrac));
+
+    // Synchronized volumetric intra-cloud lightning flash glow!
+    vec3 lightningGlow = vec3(0.0);
+    if (flash > 0.01 && effGenus != 4) {
+        float cellBurst = cloudValueNoise3D(p * 0.0085 + vec3(timeSec * 0.4, 0.0, timeSec * 0.3));
+        float innerMask = smoothstep(0.25, 0.82, cellBurst) * mix(0.55, 1.35, 1.0 - abs(hFrac - 0.38));
+        lightningGlow = vec3(1.55, 1.92, 3.15) * (flash * innerMask * 2.4);
     }
 
-    // Subtle moonlight bounce on clouds at night
     vec3 moonDir = -sunDir;
     float moonPhaseVis = smoothstep(-0.04, 0.18, moonDir.y);
-    vec3 moonLit = vec3(0.16, 0.24, 0.42) * moonPhaseVis * (0.45 + 0.55 * evaluateHenyeyGreensteinPhase(dot(rayDir, moonDir), 0.55)) * exp(-sunOptical * 0.75);
+    vec3 moonLit = vec3(0.16, 0.24, 0.42) * moonPhaseVis * (0.45 + 0.55 * evaluateHenyeyGreensteinPhase(dot(rayDir, moonDir), 0.55)) * exp(-sunOptical * 0.75) * mix(1.0, 0.35, stormOvercast);
 
-    return sunCol * directTrans * phase + ambCol + moonLit;
+    return sunCol * directTrans * phase + ambCol + moonLit + lightningGlow;
 }
 
-vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
-    float altMin = getCloudAltitude();
-    float thick = getCloudThickness();
-    float altMax = altMin + thick;
-    float coverage = getCloudCoverage();
-    float densityScl = getCloudDensity();
-    float clustering = getCloudClustering();
-    float scale = getCloudScale();
-    int genus = getCloudGenus();
-    float timeSec = getCloudTimeSec();
-
+void raymarchCloudStratum(
+    vec3 origin, vec3 rayDir, vec3 sunDir, float twilight,
+    int stratumGenus, float altMin, float altMax, float scaleMult, float densityMult,
+    float coverage, float clustering, float scale, float densityScl, float timeSec,
+    bool isPrimaryRay, bool isSpecRefl, float ditherNoise,
+inout vec3 accumLight, inout float trans
+) {
     float tEnter, tExit;
     if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
-        return skyBase;
+        return;
     }
 
-    int steps = isPrimaryRay ? 22 : (isSpecRefl ? 8 : 4);
-    float marchDist = min(tExit - tEnter, isPrimaryRay ? 1850.0 : 900.0);
+    float maxSpan = (stratumGenus == 4) ? 2600.0 : 2100.0;
+    int steps = isPrimaryRay ? ((stratumGenus == 4) ? 14 : 34) : (isSpecRefl ? 10 : 5);
+    float marchDist = min(tExit - tEnter, isPrimaryRay ? maxSpan : 1100.0);
     if (marchDist <= 1.0) {
-        return skyBase;
+        return;
     }
 
     float dt = marchDist / float(steps);
     float t = tEnter + dt * ditherNoise;
-    vec3 accumLight = vec3(0.0);
-    float trans = 1.0;
+    float hazeDistRef = tEnter + marchDist * 0.35;
+    float horizonFade = exp(-max(0.0, hazeDistRef - 460.0) * 0.00048);
+
+    vec3 stratumLight = vec3(0.0);
+    float stratumTrans = 1.0;
 
     for (int i = 0; i < steps; i++) {
         vec3 p = origin + rayDir * t;
         float hFrac;
-        float dens = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, isPrimaryRay, hFrac);
+        int effGenus;
+        float dens = sampleCloudDensity(p, altMin, altMax, stratumGenus, coverage, clustering, scale, scaleMult, timeSec, isPrimaryRay, hFrac, effGenus);
         if (dens > 0.002) {
-            float sigma = dens * densityScl * 0.055;
-            vec3 stepLight = shadeCloudScatter(p, hFrac, dens, rayDir, sunDir, twilight, altMin, altMax, genus, coverage, clustering, scale, densityScl, timeSec);
+            float sigma = dens * densityScl * densityMult * 0.055;
+            vec3 stepLight = shadeCloudScatter(p, hFrac, dens, rayDir, sunDir, twilight, altMin, altMax, stratumGenus, effGenus, coverage, clustering, scale, scaleMult, densityScl * densityMult, timeSec);
             float stepTrans = exp(-sigma * dt);
-            // Energy-conserving analytical step integral
             vec3 integ = stepLight * (1.0 - stepTrans);
-            accumLight += trans * integ;
-            trans *= stepTrans;
-            if (trans < 0.015) {
-                trans = 0.0;
+            stratumLight += stratumTrans * integ;
+            stratumTrans *= stepTrans;
+            if (stratumTrans < 0.015) {
+                stratumTrans = 0.0;
                 break;
             }
         }
         t += dt;
     }
 
-    if (trans > 0.998) {
-        return skyBase;
+    if (stratumTrans < 0.998) {
+        float effAlpha = (1.0 - stratumTrans) * clamp(horizonFade, 0.08, 1.0);
+        accumLight += trans * stratumLight * clamp(horizonFade, 0.08, 1.0);
+        trans *= (1.0 - effAlpha);
     }
-
-    // Smooth atmospheric haze blending near grazing horizons
-    float distToCloud = tEnter + marchDist * 0.35;
-    float horizonFade = exp(-max(0.0, distToCloud - 420.0) * 0.00055);
-    vec3 cloudResult = mix(skyBase, accumLight + skyBase * trans, clamp(horizonFade, 0.08, 1.0));
-    return cloudResult;
 }
 
-vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight) {
-    float altMin = getCloudAltitude();
-    float thick = clamp(getCloudThickness() * 0.45, 12.0, 72.0);
-    float altMax = altMin + thick;
+vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+    float baseAlt = getCloudAltitude();
+    float baseThick = getCloudThickness();
     float coverage = getCloudCoverage();
     float densityScl = getCloudDensity();
     float clustering = getCloudClustering();
     float scale = getCloudScale();
     int genus = getCloudGenus();
     float timeSec = getCloudTimeSec();
+    float rain = getFluidRainStrength();
+    float thunder = getCloudThunderStrength();
+
+    vec3 accumLight = vec3(0.0);
+    float trans = 1.0;
+
+    if (genus == 0) {
+        // True Multi-Stratum Atmosphere:
+        //  1) Lower Weather Deck (Cumulus -> Storm Gray Stratus -> Towering Cumulonimbus Anvils)
+        float lowMin, lowMax, lowScale, lowDens;
+        resolveCloudGenusStratum(0, baseAlt, baseThick, rain, thunder, lowMin, lowMax, lowScale, lowDens);
+        raymarchCloudStratum(origin, rayDir, sunDir, twilight, 0, lowMin, lowMax, lowScale, lowDens,
+                             coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, accumLight, trans);
+
+        //  2) High-Altitude Giant Cirrus Ice Stratum visible above/between lower weather bands!
+        if (trans > 0.03 && isPrimaryRay) {
+            float hiMin, hiMax, hiScale, hiDens;
+            resolveCloudGenusStratum(4, baseAlt, baseThick, rain, thunder, hiMin, hiMax, hiScale, hiDens);
+            raymarchCloudStratum(origin, rayDir, sunDir, twilight, 4, hiMin, hiMax, hiScale, hiDens,
+                                 clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec, true, false, ditherNoise, accumLight, trans);
+        }
+    } else {
+        float altMin, altMax, sMult, dMult;
+        resolveCloudGenusStratum(genus, baseAlt, baseThick, rain, thunder, altMin, altMax, sMult, dMult);
+        raymarchCloudStratum(origin, rayDir, sunDir, twilight, genus, altMin, altMax, sMult, dMult,
+                             coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, accumLight, trans);
+    }
+
+    if (trans > 0.998) {
+        return skyBase;
+    }
+    return accumLight + skyBase * trans;
+}
+
+vec3 evaluateVoxelCloudStratum(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, int stratumGenus, float altMin, float altMax, float scaleMult, float densityMult, float coverage, float clustering, float scale, float densityScl, float timeSec) {
+    float rain = getFluidRainStrength();
+    float thunder = getCloudThunderStrength();
+    float flash = getCloudLightningFlash();
 
     float tEnter, tExit;
     if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
         return skyBase;
     }
     tEnter = max(0.0, tEnter);
-    tExit = min(tExit, tEnter + 2200.0);
+    tExit = min(tExit, tEnter + 2400.0);
     if (tExit <= tEnter + 0.5) {
         return skyBase;
     }
 
-    // Exact 3D Amanatides-Woo DDA Voxel Grid Traversal (multi-tier 3D cubes with crisp analytical face normals!)
-    float cellXZ = 14.0 * clamp(scale, 0.4, 2.5);
-    float cellY = clamp(thick * 0.25, 4.0, 12.0);
+    // Per-genus crisp 3D Voxel grid dimensions so every cloud type is unmistakably distinct even in Voxel mode!
+    float cellXZ = ((stratumGenus == 4) ? 28.0 : (stratumGenus == 2 ? 20.0 : 11.0)) * clamp(scale * mix(1.0, scaleMult, 0.35), 0.4, 3.2);
+    float cellY = (stratumGenus == 4) ? 5.0 : ((stratumGenus == 2) ? 7.0 : 8.5);
     vec3 cellSize = vec3(cellXZ, cellY, cellXZ);
 
     vec3 startPos = origin + rayDir * (tEnter + 0.05);
@@ -2371,32 +2504,44 @@ vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, fl
 
     vec3 faceNormal = normalize(-rayDir);
     float tCurr = tEnter;
-    const int MAX_DDA_STEPS = 32;
+    const int MAX_DDA_STEPS = 56;
 
     for (int i = 0; i < MAX_DDA_STEPS; i++) {
         vec3 vCenter = (vec3(vox) + vec3(0.5)) * cellSize;
         if (vCenter.y >= altMin - cellY * 0.5 && vCenter.y <= altMax + cellY * 0.5) {
             float hFrac;
-            float d = sampleCloudDensity(vCenter, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, hFrac);
-            if (d > 0.14) {
-                // Analytical 3D voxel cube face shading + 2-tap sun self-shadow
+            int effGenus;
+            float d = sampleCloudDensity(vCenter, altMin, altMax, stratumGenus, coverage, clustering, scale, scaleMult, timeSec, false, hFrac, effGenus);
+            if (d > ((stratumGenus == 4) ? 0.10 : 0.14)) {
                 float sunOccl = 0.0;
                 float uH;
-                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 1.4, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, uH);
-                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 3.2, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, uH);
-                float selfShadow = exp(-sunOccl * densityScl * 1.15);
+                int uG;
+                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 1.6, altMin, altMax, stratumGenus, coverage, clustering, scale, scaleMult, timeSec, false, uH, uG);
+                sunOccl += sampleCloudDensity(vCenter + sunDir * cellXZ * 3.6, altMin, altMax, stratumGenus, coverage, clustering, scale, scaleMult, timeSec, false, uH, uG);
+                float selfShadow = exp(-sunOccl * densityScl * densityMult * 1.15);
 
+                float stormDark = clamp(rain * 0.65 + thunder * 0.35, 0.0, 1.0);
                 float dayVis = smoothstep(-0.20, 0.25, sunDir.y);
                 float ndl = max(0.0, dot(faceNormal, sunDir));
-                float faceShade = mix(0.46, 1.0, ndl) * mix(0.72, 1.0, max(0.0, faceNormal.y * 0.5 + 0.5));
-                float topBright = mix(0.66, 1.0, hFrac);
+                float faceShade = mix(0.42, 1.0, ndl) * mix(0.68, 1.0, max(0.0, faceNormal.y * 0.5 + 0.5));
+                float topBright = mix(0.62, 1.0, hFrac);
 
                 vec3 sunTint = mix(vec3(2.25, 2.15, 2.02), vec3(2.55, 0.94, 0.38), clamp(twilight * 1.15, 0.0, 1.0))
-                * max(0.25, camera.sunDirection.w) * dayVis * selfShadow;
-                vec3 ambTint = mix(vec3(0.08, 0.11, 0.20), vec3(0.56, 0.65, 0.82), dayVis);
-                vec3 voxelCol = (sunTint * (0.35 + 0.65 * faceShade) * topBright + ambTint * (0.68 + 0.32 * max(0.0, faceNormal.y)))
-                * clamp(0.72 + 0.28 * d, 0.72, 1.12);
-                float alpha = clamp(d * densityScl * 0.95, 0.22, 0.96) * exp(-max(0.0, tCurr - 420.0) * 0.00055);
+                * max(0.25, camera.sunDirection.w) * dayVis * selfShadow * mix(1.0, 0.35, stormDark);
+                vec3 clearAmb = mix(vec3(0.08, 0.11, 0.20), vec3(0.56, 0.65, 0.82), dayVis);
+                vec3 stormAmb = mix(vec3(0.03, 0.035, 0.05), vec3(0.22, 0.25, 0.30), dayVis);
+                vec3 ambTint = mix(clearAmb, stormAmb, (effGenus == 5 || effGenus == 2) ? max(stormDark, 0.50) : stormDark * 0.8);
+
+                vec3 voxFlash = vec3(0.0);
+                if (flash > 0.01 && stratumGenus != 4) {
+                    float fCell = cloudHash31(vec3(vox) * 0.21 + vec3(floor(timeSec * 3.0)));
+                    voxFlash = vec3(1.1, 1.4, 2.4) * (flash * smoothstep(0.35, 0.9, fCell));
+                }
+
+                vec3 voxelCol = (sunTint * (0.35 + 0.65 * faceShade) * topBright + ambTint * (0.64 + 0.36 * max(0.0, faceNormal.y)))
+                * clamp(0.72 + 0.28 * d, 0.72, 1.12) + voxFlash;
+                float alpha = clamp(d * densityScl * densityMult * ((stratumGenus == 4) ? 0.52 : 0.95), 0.18, 0.97)
+                * exp(-max(0.0, tCurr - 460.0) * 0.00048);
                 return mix(skyBase, voxelCol, alpha);
             }
         }
@@ -2424,15 +2569,47 @@ vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, fl
     return skyBase;
 }
 
+vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight) {
+    float baseAlt = getCloudAltitude();
+    float baseThick = getCloudThickness();
+    float coverage = getCloudCoverage();
+    float densityScl = getCloudDensity();
+    float clustering = getCloudClustering();
+    float scale = getCloudScale();
+    int genus = getCloudGenus();
+    float timeSec = getCloudTimeSec();
+    float rain = getFluidRainStrength();
+    float thunder = getCloudThunderStrength();
+
+    if (genus == 0) {
+        // High stratospheric Cirrus voxel streaks first (background), then lower Storm/Cumulus voxel deck!
+        float hiMin, hiMax, hiScale, hiDens;
+        resolveCloudGenusStratum(4, baseAlt, baseThick, rain, thunder, hiMin, hiMax, hiScale, hiDens);
+        vec3 res = evaluateVoxelCloudStratum(origin, rayDir, sunDir, skyBase, twilight, 4, hiMin, hiMax, hiScale, hiDens,
+                                             clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec);
+
+        float lowMin, lowMax, lowScale, lowDens;
+        resolveCloudGenusStratum(0, baseAlt, baseThick, rain, thunder, lowMin, lowMax, lowScale, lowDens);
+        return evaluateVoxelCloudStratum(origin, rayDir, sunDir, res, twilight, 0, lowMin, lowMax, lowScale, lowDens,
+                                         coverage, clustering, scale, densityScl, timeSec);
+    }
+
+    float altMin, altMax, sMult, dMult;
+    resolveCloudGenusStratum(genus, baseAlt, baseThick, rain, thunder, altMin, altMax, sMult, dMult);
+    return evaluateVoxelCloudStratum(origin, rayDir, sunDir, skyBase, twilight, genus, altMin, altMax, sMult, dMult,
+                                     coverage, clustering, scale, densityScl, timeSec);
+}
+
 // Evaluates how much a sky ray passes through opaque clouds vs cloud apertures/fringes for crepuscular godrays
 float evaluateCloudDeckCrepuscularAtten(vec3 origin, vec3 rayDir, float jitter) {
     int cType = getCloudType();
     if (cType == 2 || isEndDimension() || isNetherDimension()) {
         return 1.0;
     }
-    float altMin = getCloudAltitude();
-    float thick = (cType == 1) ? clamp(getCloudThickness() * 0.32, 8.0, 48.0) : getCloudThickness();
-    float altMax = altMin + thick;
+    int genus = getCloudGenus();
+    float altMin, altMax, sMult, dMult;
+    resolveCloudGenusStratum(genus, getCloudAltitude(), getCloudThickness(), getFluidRainStrength(), getCloudThunderStrength(),
+                             altMin, altMax, sMult, dMult);
     float tEnter, tExit;
     if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
         return 1.0;
@@ -2446,21 +2623,20 @@ float evaluateCloudDeckCrepuscularAtten(vec3 origin, vec3 rayDir, float jitter) 
     float densityScl = getCloudDensity();
     float clustering = getCloudClustering();
     float scale = getCloudScale();
-    int genus = getCloudGenus();
     float timeSec = getCloudTimeSec();
 
     const int STEPS = 4;
     float dt = marchDist / float(STEPS);
     float tau = 0.0;
     float unusedH;
+    int unusedG;
     for (int i = 0; i < STEPS; i++) {
         float t = tEnter + (float(i) + jitter) * dt;
         vec3 p = origin + rayDir * t;
-        float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, timeSec, false, unusedH);
-        tau += d * densityScl * 0.048 * dt;
+        float d = sampleCloudDensity(p, altMin, altMax, genus, coverage, clustering, scale, sMult, timeSec, false, unusedH, unusedG);
+        tau += d * densityScl * dMult * 0.048 * dt;
     }
     float viewTrans = exp(-tau);
-    // Peak glow on translucent edges / openings; smoothly extinguished deep inside opaque cloud cores
     return clamp(viewTrans * (1.0 + 0.55 * (1.0 - viewTrans) * viewTrans), 0.04, 1.15);
 }
 

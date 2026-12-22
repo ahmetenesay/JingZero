@@ -1176,6 +1176,35 @@ public final class BlockFractureManager {
     }
 
     /**
+     * Applies a radial air-blast shockwave impulse (e.g. from close-range lightning strikes) to nearby
+     * active BEPU fracture shards so debris visibly jumps on impact.
+     */
+    public void applyRadialAirBlast(double wx, double wy, double wz, float radius, float impulseStrength) {
+        if (radius <= 0.5f || impulseStrength <= 0.01f) return;
+        synchronized (simLock) {
+            if (activeShards.isEmpty() || simulation == null) return;
+            double rSq = (double) radius * (double) radius;
+            for (ShardRigidBody b : activeShards) {
+                double dx = b.posX - wx;
+                double dy = b.posY - wy;
+                double dz = b.posZ - wz;
+                double dSq = dx * dx + dy * dy + dz * dz;
+                if (dSq > rSq || !simulation.Bodies.BodyExists(b.bodyHandle)) continue;
+                float d = (float) Math.max(0.4, Math.sqrt(dSq));
+                float falloff = 1.0f - (d / radius);
+                float imp = impulseStrength * falloff * falloff;
+                BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
+                simulation.Awakener.AwakenBody(b.bodyHandle);
+                ref.ApplyLinearImpulse(new Vector3(
+                        (float) (dx / d) * imp,
+                        (float) ((dy / d) * 0.45 + 0.55) * imp,
+                        (float) (dz / d) * imp
+                ));
+            }
+        }
+    }
+
+    /**
      * Diagnostic helper returning minimum resting Y of active shards (verifies zero maglev gap in tests!).
      */
     public double getMinActiveShardCenterY() {

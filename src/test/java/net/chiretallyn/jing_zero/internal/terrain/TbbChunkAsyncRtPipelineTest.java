@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.internal.terrain;
 
+import net.chiretallyn.jing_zero.terrain.*;
 import net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig;
 import net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler;
 import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;

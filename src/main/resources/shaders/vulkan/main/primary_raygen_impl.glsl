@@ -343,6 +343,106 @@ vec4 evaluateOpenVklSmokeDustFire(
     return vec4(accumRad, transmittance);
 }
 
+// 3D Parallax Depth-Tested Wind-Tilted Precipitation (Rain Streaks, Fluttering Snowflakes & Desert Sandstorm)
+vec3 evaluate3DPrecipitationAndLightning(
+    vec3 rayOrigin,
+    vec3 rayDir,
+    float primaryHitT,
+    float primarySkyLight,
+    vec3 sunDirNorm,
+    float timeSec
+) {
+    if (isEndDimension() || isNetherDimension()) {
+        return vec3(0.0);
+    }
+    float rain = getFluidRainStrength();
+    float flash = getCloudLightningFlash();
+    if (rain < 0.02 && flash < 0.02) {
+        return vec3(0.0);
+    }
+
+    // Roof/cave shelter occlusion: suppress near-eye drops when primary ray hits a dark indoor ceiling/wall close by
+    float shelterVis = (primaryHitT < 16.0) ? smoothstep(0.18, 0.65, primarySkyLight) : 1.0;
+    if (shelterVis < 0.01) {
+        return vec3(0.0);
+    }
+
+    int climate = getWeatherClimateMode();
+    float thunder = getCloudThunderStrength();
+    float dayVis = smoothstep(-0.18, 0.25, sunDirNorm.y);
+    float dayPhase = getDayPhaseRad();
+    vec2 windDir2D = normalize(vec2(0.91, -0.41) + vec2(sin(dayPhase), cos(dayPhase)) * 0.24);
+    float windTilt = (climate == 1 ? 0.52 : (climate == 2 ? 1.15 : 0.34)) * (1.0 + thunder * 0.65);
+
+    // Cylindrical ray intersection on 4 parallax world-anchored shells surrounding the camera
+    vec2 horizDir = rayDir.xz;
+    float horizLen = length(horizDir);
+    if (horizLen < 1e-4) {
+        return vec3(0.0);
+    }
+
+    float radii[4] = float[4](2.4, 5.2, 9.6, 16.0);
+    vec3 precipAccum = vec3(0.0);
+    vec3 rainLit = mix(vec3(0.16, 0.22, 0.32), vec3(0.75, 0.84, 0.94), dayVis) + vec3(0.65, 0.85, 1.35) * flash;
+    vec3 snowLit = mix(vec3(0.32, 0.42, 0.60), vec3(1.18, 1.24, 1.32), dayVis) + vec3(0.85, 1.0, 1.45) * flash;
+    vec3 sandLit = mix(vec3(0.30, 0.22, 0.14), vec3(1.15, 0.88, 0.52), dayVis) * 0.85;
+
+    for (int l = 0; l < 4; l++) {
+        float rad = radii[l];
+        float tCyl = rad / horizLen;
+        if (tCyl >= primaryHitT - 0.15) {
+            continue;
+        }
+        vec3 p = rayOrigin + rayDir * tCyl;
+        float theta = atan(p.z - rayOrigin.z, p.x - rayOrigin.x);
+        float layerFade = exp(-tCyl * 0.085) * shelterVis;
+
+        if (climate == 0) {
+            // Wind-tilted slender rain streaks
+            float alongWind = dot(p.xz, windDir2D);
+            float u = theta * rad * 1.15 + alongWind * 0.15 + float(l) * 3.7;
+            float shearOffset = alongWind * windTilt;
+            float v = (p.y + shearOffset) + timeSec * (16.5 + float(l) * 1.8);
+
+            vec2 cell = vec2(u * 4.2, v * 0.62);
+            vec2 id = floor(cell);
+            vec2 f = fract(cell) - vec2(0.5);
+            float h = vklHash31(vec3(id, float(l) * 11.3));
+            if (h > mix(0.96, 0.64, rain)) {
+                float dx = abs(f.x - (h - 0.8) * 0.15) * 6.5;
+                float dy = abs(f.y) * 2.1;
+                float streak = exp(-(dx * dx + dy * dy) * 3.5);
+                precipAccum += rainLit * (streak * rain * layerFade * 0.22);
+            }
+        } else if (climate == 1) {
+            // Swirling fluttering 3D snowflakes
+            float flutter = sin(timeSec * 2.4 + theta * 5.0 + p.y * 0.8 + float(l)) * 0.45;
+            float u = theta * rad + flutter + timeSec * windTilt * 1.8 + float(l) * 2.9;
+            float v = p.y + timeSec * (2.6 + float(l) * 0.25);
+
+            vec2 cell = vec2(u * 2.4, v * 1.8);
+            vec2 id = floor(cell);
+            vec2 f = fract(cell) - vec2(0.5);
+            float h = vklHash31(vec3(id, float(l) * 7.1));
+            if (h > mix(0.95, 0.56, rain)) {
+                float d2 = dot(f, f);
+                float flake = exp(-d2 * 26.0);
+                precipAccum += snowLit * (flake * rain * layerFade * 0.36);
+            }
+        } else {
+            // Swirling golden Desert Sandstorm streaks
+            float alongWind = dot(p.xz, windDir2D);
+            float u = theta * rad * 0.75 + alongWind * 0.55 - timeSec * (11.0 + windTilt * 3.0);
+            float v = p.y * 1.15 + sin(u * 0.35 + timeSec * 2.0) * 0.6;
+            float wisp = vklNoise3(vec3(u * 0.8, v * 1.4, float(l) * 5.2));
+            float sandAlpha = smoothstep(0.55, 0.88, wisp) * rain * layerFade * 0.14;
+            precipAccum += sandLit * sandAlpha;
+        }
+    }
+
+    return precipAccum;
+}
+
 // =============================================================================
 // 1. RNG, Spatiotemporal Blue Noise (STBN) & Owen-Scrambled Sobol
 // =============================================================================
@@ -1550,8 +1650,10 @@ void main() {
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
     vec4 vklSmokeFire = evaluateOpenVklSmokeDustFire(
         rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 32);
+    vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
+        rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, camera.camPos.w);
 
-    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts;
+    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts + weatherPrecip;
     vec3 finalColor = baseRadiance * push.exposure;
     if (any(isnan(finalColor)) || any(isinf(finalColor))) {
         finalColor = vec3(0.0);

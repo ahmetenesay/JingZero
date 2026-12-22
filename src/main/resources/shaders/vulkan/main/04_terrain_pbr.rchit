@@ -1378,8 +1378,55 @@ void main() {
         mat.albedo = mix(mat.albedo, vec3(1.0, 1.0, 1.0), 0.75);
     }
 
-    // Ensure shading normal lies in front hemisphere wrt geometric normal
     vec3 shadingN = mat.worldNormal;
+
+    // Dynamic Weather Wetness, Mirror Puddles, Raindrop Ripples & Storm Snow Frost (only on sky-exposed terrain!)
+    vec3 weatherLightningAdd = vec3(0.0);
+    if (!endDim && !netherDim && !mat.isWater && !isGlass) {
+        float rain = getFluidRainStrength();
+        int climate = getWeatherClimateMode();
+        float skyOpen = smoothstep(0.48, 0.90, skyLightNorm);
+        float topFace = smoothstep(0.60, 0.86, geomNormal.y);
+
+        if (rain > 0.02 && skyOpen > 0.01) {
+            if (climate == 0) {
+                // Warm/Temperate Rain: porous darkening + world-space mirror puddles + concentric raindrop ripples
+                float wetFactor = rain * skyOpen;
+                float puddlePatch = clamp(volValueNoise2D(worldPos.xz * 0.16) * 0.72 + volValueNoise2D(worldPos.xz * 0.48 + vec2(3.7)) * 0.28, 0.0, 1.0);
+                float puddleMask = smoothstep(mix(0.74, 0.46, rain), 0.78, puddlePatch) * topFace * wetFactor;
+
+                mat.albedo *= mix(1.0, 0.58, wetFactor * (1.0 - mat.metalness) * 0.85);
+                mat.roughness = mix(mat.roughness, mix(0.28, 0.032, puddleMask), wetFactor * (0.45 + 0.55 * topFace));
+
+                // Animated multi-cell concentric raindrop splash ripple perturbation on flat puddles
+                if (puddleMask > 0.08 && gl_HitTEXT < 36.0) {
+                    vec2 cellId = floor(worldPos.xz * 2.2);
+                    vec2 cellUv = fract(worldPos.xz * 2.2) - vec2(0.5);
+                    float rndPhase = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+                    float cycle = fract(camera.camPos.w * 2.4 + rndPhase * 4.0);
+                    float rDist = length(cellUv) * 2.1;
+                    float ring = sin((rDist - cycle * 1.1) * 26.0) * exp(-abs(rDist - cycle * 1.1) * 6.0) * (1.0 - cycle);
+                    float rippleFade = puddleMask * smoothstep(36.0, 8.0, gl_HitTEXT) * 0.22;
+                    vec2 dir2 = (length(cellUv) > 1e-3) ? normalize(cellUv) : vec2(0.0);
+                    shadingN = normalize(shadingN + vec3(dir2.x * ring, 0.0, dir2.y * ring) * rippleFade);
+                }
+            } else if (climate == 1) {
+                // Cold Biome / Blizzard: sparkling ice-snow frost accumulation on exposed upward surfaces
+                float frostNoise = volValueNoise2D(worldPos.xz * 0.55 + vec2(9.1));
+                float frostMask = topFace * skyOpen * rain * smoothstep(0.25, 0.72, frostNoise) * 0.65;
+                mat.albedo = mix(mat.albedo, vec3(0.84, 0.90, 0.98), frostMask);
+                mat.roughness = mix(mat.roughness, 0.34, frostMask);
+            }
+        }
+
+        float flash = getCloudLightningFlash();
+        if (flash > 0.01 && skyOpen > 0.02) {
+            float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.15, 1.0);
+            weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * skyOpen * skyFacing * 0.65);
+        }
+    }
+
+    // Ensure shading normal lies in front hemisphere wrt geometric normal
     if (dot(shadingN, geomNormal) < 0.0) {
         shadingN = normalize(mix(geomNormal, shadingN - geomNormal * dot(shadingN, geomNormal), 0.5));
     }
@@ -1685,7 +1732,7 @@ void main() {
         }
     }
 
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce) * darkDamp + emissive) * prd.transmittanceTint;
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd) * darkDamp + emissive) * prd.transmittanceTint;
 
     // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {

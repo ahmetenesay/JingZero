@@ -16,6 +16,8 @@ public interface MiniaudioChannelAccessor {
 
     void jingZero$setCategoryBus(MiniaudioAudioEngine.CategoryBus bus);
 
+    void jingZero$setAcousticProfile(MiniaudioVoice.AcousticProfile profile);
+
     void jingZero$setDirectionalCone(
             float dirX, float dirY, float dirZ,
             float innerAngleDeg, float outerAngleDeg, float outerGain);

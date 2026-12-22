@@ -50,6 +50,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class MiniaudioVoice {
 
+    private volatile AcousticProfile acousticProfile = AcousticProfile.NORMAL;
+
     public static final int STATE_INITIAL = 4113; // AL_INITIAL
     public static final int STATE_PLAYING = 4114; // AL_PLAYING
     public static final int STATE_PAUSED = 4115; // AL_PAUSED
@@ -76,6 +78,10 @@ public final class MiniaudioVoice {
     private float prevPosZ = 0.0f;
     private boolean hasPrevPos = false;
     private volatile boolean bypassAcousticDsp = false;
+
+    public AcousticProfile getAcousticProfile() {
+        return acousticProfile;
+    }
     private volatile CategoryBus categoryBus = CategoryBus.MASTER;
     private volatile boolean trimLeadingSilence = false;
     private volatile float trimThreshold = 0.002f;
@@ -179,6 +185,59 @@ public final class MiniaudioVoice {
     public void setTrimLeadingSilence(boolean enabled, float threshold) {
         this.trimLeadingSilence = enabled;
         this.trimThreshold = clamp(threshold, 0.0f, 0.25f);
+    }
+
+    /**
+     * Specializes acoustic DSP behavior for atmospheric weather beds (suppressing comb-filter delay echoes
+     * and Doppler pitch wobble on continuous rain while keeping shelter LPF occlusion &amp; thunder sub-bass).
+     */
+    public void setAcousticProfile(@Nullable AcousticProfile profile) {
+        AcousticProfile next = (profile != null) ? profile : AcousticProfile.NORMAL;
+        this.acousticProfile = next;
+        boolean locked = engine.acquireNativeReadLock();
+        try {
+            synchronized (voiceLock) {
+                if (locked && hasSound && soundSeg != null) {
+                    applySpatialSettingsLocked(JZAudioConfig.getInstance());
+                    evaluateTargets(JZAudioConfig.getInstance(), true);
+                }
+            }
+        } finally {
+            if (locked) {
+                engine.releaseNativeReadLock();
+            }
+        }
+    }
+
+    private void applySpatialSettingsLocked(JZAudioConfig cfg) {
+        if (!hasSound || soundSeg == null) return;
+        boolean spatial = !relative && cfg.maSpatializationEnabled;
+        Miniaudio.ma_sound_set_spatialization_enabled(soundSeg, spatial ? 1 : 0);
+        Miniaudio.ma_sound_set_positioning(
+                soundSeg, relative ? Miniaudio.ma_positioning_relative() : Miniaudio.ma_positioning_absolute());
+
+        if (!attenuationEnabled || !spatial) {
+            Miniaudio.ma_sound_set_attenuation_model(soundSeg, Miniaudio.ma_attenuation_model_none());
+            Miniaudio.ma_sound_set_doppler_factor(soundSeg, 0.0f);
+        } else {
+            int model = switch (cfg.maAttenuationModel) {
+                case 0 -> Miniaudio.ma_attenuation_model_none();
+                case 1 -> Miniaudio.ma_attenuation_model_inverse();
+                case 3 -> Miniaudio.ma_attenuation_model_exponential();
+                default -> Miniaudio.ma_attenuation_model_linear();
+            };
+            Miniaudio.ma_sound_set_attenuation_model(soundSeg, model);
+            Miniaudio.ma_sound_set_min_distance(soundSeg, (acousticProfile == AcousticProfile.WEATHER_THUNDER) ? 24.0f : 1.0f);
+            float effectiveMaxDist = (acousticProfile == AcousticProfile.WEATHER_THUNDER)
+                    ? Math.max(maxDistance, 420.0f)
+                    : Math.max(1.5f, maxDistance);
+            Miniaudio.ma_sound_set_max_distance(soundSeg, effectiveMaxDist);
+            Miniaudio.ma_sound_set_rolloff(soundSeg, (acousticProfile == AcousticProfile.WEATHER_THUNDER)
+                    ? Math.min(cfg.maRolloff, 0.72f)
+                    : cfg.maRolloff);
+            float effDoppler = (acousticProfile == AcousticProfile.WEATHER_CONTINUOUS) ? 0.0f : cfg.maDopplerFactor;
+            Miniaudio.ma_sound_set_doppler_factor(soundSeg, effDoppler);
+        }
     }
 
     public void setBypassAcousticDsp(boolean bypass) {
@@ -745,28 +804,108 @@ public final class MiniaudioVoice {
         }
     }
 
-    private void applySpatialSettingsLocked(JZAudioConfig cfg) {
-        if (!hasSound || soundSeg == null) return;
-        boolean spatial = !relative && cfg.maSpatializationEnabled;
-        Miniaudio.ma_sound_set_spatialization_enabled(soundSeg, spatial ? 1 : 0);
-        Miniaudio.ma_sound_set_positioning(
-                soundSeg, relative ? Miniaudio.ma_positioning_relative() : Miniaudio.ma_positioning_absolute());
+    private void evaluateTargets(JZAudioConfig cfg, boolean forceArtTrace) {
+        float openAirCeilHz = cfg.maHfsEnabled
+                ? Math.min(40000.0f, Math.max(20000.0f, engine.getSampleRate() * 0.45f))
+                : 12000.0f;
+        if (bypassAcousticDsp || relative || !attenuationEnabled) {
+            targetLpfCutoffHz = openAirCeilHz;
+            targetDirectGain = 1.0f;
+            targetEarlySend = 0.0f;
+            targetReverbSend = 0.0f;
+            targetFluidSend = 0.0f;
+            return;
+        }
 
-        if (!attenuationEnabled || !spatial) {
-            Miniaudio.ma_sound_set_attenuation_model(soundSeg, Miniaudio.ma_attenuation_model_none());
-            Miniaudio.ma_sound_set_doppler_factor(soundSeg, 0.0f);
+        if (cfg.embreeArtEnabled && EmbreeAcousticEngine.getInstance().isAvailable()) {
+            EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
+            EnvironmentMetrics env = art.getCurrentMetrics();
+            OcclusionMetrics occ = art.solveSourceOcclusion(posX, posY, posZ);
+
+            // Preserve full 96 kHz ultrasonic brilliance when open-air path is completely clear & HFS is enabled
+            float rawCutoff = occ.lowPassCutoffHz();
+            if (cfg.maHfsEnabled && occ.occlusionFraction() <= 0.01f && rawCutoff >= 19500.0f) {
+                rawCutoff = openAirCeilHz;
+            }
+
+            if (acousticProfile == AcousticProfile.WEATHER_CONTINUOUS) {
+                // Continuous Rain / Snow Wind / Sandstorm:
+                //   - ZERO early-delay comb taps (eliminates artificial tube/bathroom echo!)
+                //   - ZERO open-air reverb (pure direct atmospheric texture outdoors)
+                //   - Smooth Embree canopy/roof LPF muffling + soft portal room bloom when sheltered indoors
+                float diffBoost = occ.diffractionFactor();
+                targetDirectGain = cfg.artOcclusionEnabled
+                        ? clamp(occ.directGain() * 0.72f + 0.28f + diffBoost * 0.12f, 0.26f, 1.0f)
+                        : 1.0f;
+                targetLpfCutoffHz = (cfg.artOcclusionEnabled || cfg.artAirAndFluidDamping)
+                        ? clamp(rawCutoff, 380.0f, openAirCeilHz) : openAirCeilHz;
+                targetEarlySend = 0.0f;
+                boolean sheltered = env.enclosureFactor() >= 0.30f || occ.occlusionFraction() >= 0.18f;
+                targetReverbSend = (cfg.artReverbEnabled && sheltered)
+                        ? clamp(env.reverbWet() * cfg.artReverbWetScale * 0.26f, 0.0f, 0.18f)
+                        : 0.0f;
+            } else if (acousticProfile == AcousticProfile.WEATHER_THUNDER) {
+                // Distant & Overhead Thunder:
+                //   - Distance-based atmospheric dispersion LPF: <22m razor-sharp crack (20-40 kHz),
+                //     2-4s distant bolts (680-1350m) roll down into 320-550 Hz deep sub-bass rumble!
+                //   - Studio 96 kHz thunder already carries natural sky tail: suppress open-air artificial reverb/slap-back.
+                //   - Seismic low-frequency floor preserves sub-bass rumble indoors even behind stone walls/roofs.
+                float ldx = posX - engine.getListenerPosX();
+                float ldy = posY - engine.getListenerPosY();
+                float ldz = posZ - engine.getListenerPosZ();
+                float dist = (float) Math.sqrt(ldx * ldx + ldy * ldy + ldz * ldz);
+                float thunderAirCutoff = (dist <= 22.0f)
+                        ? openAirCeilHz
+                        : clamp(320.0f + (openAirCeilHz - 320.0f) * (float) Math.exp(-0.0052 * (dist - 22.0f)),
+                        320.0f, openAirCeilHz);
+                float diffBoost = occ.diffractionFactor();
+                targetDirectGain = cfg.artOcclusionEnabled
+                        ? clamp(Math.max(0.28f, occ.directGain() + diffBoost * 0.10f), 0.28f, 1.0f)
+                        : 1.0f;
+                targetLpfCutoffHz = (cfg.artOcclusionEnabled || cfg.artAirAndFluidDamping)
+                        ? Math.min(thunderAirCutoff, clamp(rawCutoff, 320.0f, openAirCeilHz))
+                        : thunderAirCutoff;
+                float canyonScale = (env.enclosureFactor() > 0.28f && env.meanFreePathBlocks() > 20.0f)
+                        ? 0.45f
+                        : (env.enclosureFactor() > 0.45f ? 0.30f : 0.08f);
+                targetEarlySend = cfg.artEarlyReflectionsEnabled
+                        ? clamp(env.earlyReflectionWet() * cfg.artEarlyReflectionScale * canyonScale, 0.0f, 0.22f)
+                        : 0.0f;
+                float thunderRevScale = (env.enclosureFactor() >= 0.32f) ? 0.35f : 0.10f;
+                targetReverbSend = cfg.artReverbEnabled
+                        ? clamp(env.reverbWet() * cfg.artReverbWetScale * thunderRevScale, 0.0f, 0.24f)
+                        : 0.0f;
+            } else {
+                // Standard World Point Source: 7-ray hexagonal Fresnel occlusion & diffraction + room ART
+                float diffBoost = occ.diffractionFactor();
+                targetDirectGain = cfg.artOcclusionEnabled
+                        ? clamp(occ.directGain() + diffBoost * 0.08f, 0.08f, 1.0f)
+                        : 1.0f;
+                targetLpfCutoffHz = (cfg.artOcclusionEnabled || cfg.artAirAndFluidDamping)
+                        ? rawCutoff : openAirCeilHz;
+                targetEarlySend = cfg.artEarlyReflectionsEnabled
+                        ? clamp((env.earlyReflectionWet() + diffBoost * 0.06f) * cfg.artEarlyReflectionScale
+                        * (1.0f - occ.occlusionFraction() * 0.35f), 0.0f, 0.70f)
+                        : 0.0f;
+                targetReverbSend = cfg.artReverbEnabled
+                        ? clamp(env.reverbWet() * cfg.artReverbWetScale * (1.0f - occ.occlusionFraction() * 0.25f), 0.0f, 0.85f)
+                        : 0.0f;
+            }
+            targetFluidSend = (cfg.artAirAndFluidDamping && (env.listenerUnderwater() || env.listenerUnderLava()))
+                    ? (env.listenerUnderLava() ? 0.55f : 0.42f)
+                    : 0.0f;
+        } else if (cfg.maBuiltInDspEnabled) {
+            targetDirectGain = 1.0f;
+            targetLpfCutoffHz = Math.min(cfg.maManualLpfCutoffHz, openAirCeilHz);
+            targetEarlySend = (acousticProfile == AcousticProfile.WEATHER_CONTINUOUS) ? 0.0f : cfg.maManualDelayWet;
+            targetReverbSend = (acousticProfile != AcousticProfile.NORMAL) ? cfg.maManualReverbWet * 0.25f : cfg.maManualReverbWet;
+            targetFluidSend = 0.0f;
         } else {
-            int model = switch (cfg.maAttenuationModel) {
-                case 0 -> Miniaudio.ma_attenuation_model_none();
-                case 1 -> Miniaudio.ma_attenuation_model_inverse();
-                case 3 -> Miniaudio.ma_attenuation_model_exponential();
-                default -> Miniaudio.ma_attenuation_model_linear();
-            };
-            Miniaudio.ma_sound_set_attenuation_model(soundSeg, model);
-            Miniaudio.ma_sound_set_min_distance(soundSeg, 1.0f);
-            Miniaudio.ma_sound_set_max_distance(soundSeg, Math.max(1.5f, maxDistance));
-            Miniaudio.ma_sound_set_rolloff(soundSeg, cfg.maRolloff);
-            Miniaudio.ma_sound_set_doppler_factor(soundSeg, cfg.maDopplerFactor);
+            targetDirectGain = 1.0f;
+            targetLpfCutoffHz = openAirCeilHz;
+            targetEarlySend = 0.0f;
+            targetReverbSend = 0.0f;
+            targetFluidSend = 0.0f;
         }
     }
 
@@ -898,51 +1037,10 @@ public final class MiniaudioVoice {
         }
     }
 
-    private void evaluateTargets(JZAudioConfig cfg, boolean forceArtTrace) {
-        if (bypassAcousticDsp || relative || !attenuationEnabled) {
-            targetLpfCutoffHz = 20000.0f;
-            targetDirectGain = 1.0f;
-            targetEarlySend = 0.0f;
-            targetReverbSend = 0.0f;
-            targetFluidSend = 0.0f;
-            return;
-        }
-
-        if (cfg.embreeArtEnabled && EmbreeAcousticEngine.getInstance().isAvailable()) {
-            EmbreeAcousticEngine art = EmbreeAcousticEngine.getInstance();
-            EnvironmentMetrics env = art.getCurrentMetrics();
-            OcclusionMetrics occ = art.solveSourceOcclusion(posX, posY, posZ);
-
-            // Acoustic edge diffraction around corners/doorways slightly preserves direct presence & couples portal reflections
-            float diffBoost = occ.diffractionFactor();
-            targetDirectGain = cfg.artOcclusionEnabled
-                    ? clamp(occ.directGain() + diffBoost * 0.08f, 0.08f, 1.0f)
-                    : 1.0f;
-            targetLpfCutoffHz = (cfg.artOcclusionEnabled || cfg.artAirAndFluidDamping)
-                    ? occ.lowPassCutoffHz() : 20000.0f;
-            targetEarlySend = cfg.artEarlyReflectionsEnabled
-                    ? clamp((env.earlyReflectionWet() + diffBoost * 0.06f) * cfg.artEarlyReflectionScale
-                    * (1.0f - occ.occlusionFraction() * 0.35f), 0.0f, 0.70f)
-                    : 0.0f;
-            targetReverbSend = cfg.artReverbEnabled
-                    ? clamp(env.reverbWet() * cfg.artReverbWetScale * (1.0f - occ.occlusionFraction() * 0.25f), 0.0f, 0.85f)
-                    : 0.0f;
-            targetFluidSend = (cfg.artAirAndFluidDamping && (env.listenerUnderwater() || env.listenerUnderLava()))
-                    ? (env.listenerUnderLava() ? 0.55f : 0.42f)
-                    : 0.0f;
-        } else if (cfg.maBuiltInDspEnabled) {
-            targetDirectGain = 1.0f;
-            targetLpfCutoffHz = cfg.maManualLpfCutoffHz;
-            targetEarlySend = cfg.maManualDelayWet;
-            targetReverbSend = cfg.maManualReverbWet;
-            targetFluidSend = 0.0f;
-        } else {
-            targetDirectGain = 1.0f;
-            targetLpfCutoffHz = 20000.0f;
-            targetEarlySend = 0.0f;
-            targetReverbSend = 0.0f;
-            targetFluidSend = 0.0f;
-        }
+    public enum AcousticProfile {
+        NORMAL,
+        WEATHER_CONTINUOUS,
+        WEATHER_THUNDER
     }
 
     public float getCurLpfCutoffHz() {

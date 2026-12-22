@@ -141,8 +141,9 @@ public final class MiniaudioResourceManager implements AutoCloseable {
     }
 
     /**
-     * Decodes an encoded WAV / FLAC / MP3 payload preserving its native channel count and sample rate
-     * as 16-bit signed little-endian PCM for {@link com.mojang.blaze3d.audio.SoundBuffer}.
+     * Decodes an encoded WAV / FLAC / MP3 payload preserving its native channel count and sample rate,
+     * decoding in full 32-bit IEEE float ({@code ma_format_f32}) when source bit depth >= 24, float, or hi-res
+     * (>= 48 kHz such as 96 kHz SoXR weather WAVs) so zero quantization noise enters the mixer.
      */
     @Nullable
     public static DecodedPcm decodeMemoryNative(byte[] encodedBytes) {
@@ -151,7 +152,25 @@ public final class MiniaudioResourceManager implements AutoCloseable {
             MemorySegment rawSeg = tmp.allocate(encodedBytes.length, 16L);
             MemorySegment.copy(encodedBytes, 0, rawSeg, ValueLayout.JAVA_BYTE, 0L, encodedBytes.length);
 
-            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(tmp, Miniaudio.ma_format_s16(), 0, 0);
+            // First probe native sampleRate & format so hi-res / 24-bit / float32 assets preserve full f32 precision
+            MemorySegment probeCfg = Miniaudio.ma_decoder_config_init(tmp, Miniaudio.ma_format_unknown(), 0, 0);
+            MemorySegment probeDec = tmp.allocate(ma_decoder.layout());
+            boolean useFloat32 = isHiResOrFloatWav(encodedBytes);
+            int nativeSr = 48000;
+            int nativeCh = 2;
+            if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, probeCfg, probeDec) == Miniaudio.MA_SUCCESS()) {
+                nativeCh = Math.max(1, ma_decoder.outputChannels(probeDec));
+                nativeSr = Math.max(8000, ma_decoder.outputSampleRate(probeDec));
+                int outFmt = ma_decoder.outputFormat(probeDec);
+                if (outFmt == Miniaudio.ma_format_f32() || outFmt == Miniaudio.ma_format_s24()
+                        || outFmt == Miniaudio.ma_format_s32() || nativeSr >= 48000) {
+                    useFloat32 = true;
+                }
+                Miniaudio.ma_decoder_uninit(probeDec);
+            }
+
+            int decFmt = useFloat32 ? Miniaudio.ma_format_f32() : Miniaudio.ma_format_s16();
+            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(tmp, decFmt, 0, 0);
             MemorySegment decoder = tmp.allocate(ma_decoder.layout());
             if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, decCfg, decoder) != Miniaudio.MA_SUCCESS()) {
                 return null;
@@ -165,11 +184,11 @@ public final class MiniaudioResourceManager implements AutoCloseable {
                     estFrames = pLen.get(ValueLayout.JAVA_LONG, 0L);
                 }
                 int chunkFrames = (int) Math.max(1024L, Math.min(65536L, estFrames > 0 ? estFrames : 8192L));
-                long frameStride = (long) ch * 2L;
+                long frameStride = (long) ch * (useFloat32 ? 4L : 2L);
                 MemorySegment chunkBuf = tmp.allocate((long) chunkFrames * frameStride, 16L);
                 MemorySegment pRead = tmp.allocate(ValueLayout.JAVA_LONG);
                 java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream(
-                        (int) Math.min(8 * 1024 * 1024L, Math.max(4096L, estFrames * frameStride)));
+                        (int) Math.min(32 * 1024 * 1024L, Math.max(4096L, estFrames * frameStride)));
                 byte[] copyTmp = new byte[(int) (chunkFrames * frameStride)];
                 while (true) {
                     pRead.set(ValueLayout.JAVA_LONG, 0L, 0L);
@@ -186,7 +205,10 @@ public final class MiniaudioResourceManager implements AutoCloseable {
                 if (pcmBytes.length == 0) return null;
                 ByteBuffer direct = ByteBuffer.allocateDirect(pcmBytes.length).order(ByteOrder.LITTLE_ENDIAN);
                 direct.put(pcmBytes).flip();
-                return new DecodedPcm(direct, new AudioFormat((float) sr, 16, ch, true, false));
+                AudioFormat outAudioFmt = useFloat32
+                        ? new AudioFormat(AudioFormat.Encoding.PCM_FLOAT, (float) sr, 32, ch, ch * 4, (float) sr, false)
+                        : new AudioFormat((float) sr, 16, ch, true, false);
+                return new DecodedPcm(direct, outAudioFmt);
             } finally {
                 Miniaudio.ma_decoder_uninit(decoder);
             }
@@ -196,9 +218,33 @@ public final class MiniaudioResourceManager implements AutoCloseable {
         }
     }
 
+    private static boolean isHiResOrFloatWav(byte[] data) {
+        if (data == null || data.length < 36) return false;
+        // Quick RIFF/WAVE fmt scan for IEEE_FLOAT (3), 24/32-bit depth, or >= 48 kHz sample rate
+        if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                && data[8] == 'W' && data[9] == 'A' && data[10] == 'V' && data[11] == 'E') {
+            int pos = 12;
+            while (pos + 8 <= data.length) {
+                int cLen = (data[pos + 4] & 0xFF) | ((data[pos + 5] & 0xFF) << 8)
+                        | ((data[pos + 6] & 0xFF) << 16) | ((data[pos + 7] & 0xFF) << 24);
+                if (data[pos] == 'f' && data[pos + 1] == 'm' && data[pos + 2] == 't' && data[pos + 3] == ' '
+                        && pos + 24 <= data.length) {
+                    int audioFmt = (data[pos + 8] & 0xFF) | ((data[pos + 9] & 0xFF) << 8);
+                    int sr = (data[pos + 12] & 0xFF) | ((data[pos + 13] & 0xFF) << 8)
+                            | ((data[pos + 14] & 0xFF) << 16) | ((data[pos + 15] & 0xFF) << 24);
+                    int bps = (data[pos + 22] & 0xFF) | ((data[pos + 23] & 0xFF) << 8);
+                    return audioFmt == 3 || bps >= 24 || sr >= 48000;
+                }
+                if (cLen < 0) break;
+                pos += 8 + cLen + (cLen & 1);
+            }
+        }
+        return false;
+    }
+
     /**
      * Opens a streaming {@link net.minecraft.client.sounds.AudioStream} over an in-memory
-     * WAV / FLAC / MP3 payload via {@code ma_decoder_init_memory} (zero full-track PCM allocation).
+     * WAV / FLAC / MP3 payload via {@code ma_decoder_init_memory} (preserving float32 on hi-res assets).
      */
     @Nullable
     public static net.minecraft.client.sounds.AudioStream openStream(byte[] encodedBytes) {
@@ -207,7 +253,10 @@ public final class MiniaudioResourceManager implements AutoCloseable {
         try {
             MemorySegment rawSeg = arena.allocate(encodedBytes.length, 16L);
             MemorySegment.copy(encodedBytes, 0, rawSeg, ValueLayout.JAVA_BYTE, 0L, encodedBytes.length);
-            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(arena, Miniaudio.ma_format_s16(), 0, 0);
+
+            boolean useFloat32 = isHiResOrFloatWav(encodedBytes);
+            MemorySegment decCfg = Miniaudio.ma_decoder_config_init(
+                    arena, useFloat32 ? Miniaudio.ma_format_f32() : Miniaudio.ma_format_s16(), 0, 0);
             MemorySegment decoder = arena.allocate(ma_decoder.layout());
             if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, decCfg, decoder) != Miniaudio.MA_SUCCESS()) {
                 arena.close();
@@ -215,8 +264,20 @@ public final class MiniaudioResourceManager implements AutoCloseable {
             }
             int ch = Math.max(1, ma_decoder.outputChannels(decoder));
             int sr = Math.max(8000, ma_decoder.outputSampleRate(decoder));
-            AudioFormat fmt = new AudioFormat((float) sr, 16, ch, true, false);
-            return new MiniaudioDecodedStream(arena, decoder, fmt, ch);
+            // If format was unknown/compressed (FLAC/OGG) at >=48 kHz, reopen as f32 for full headroom
+            if (!useFloat32 && sr >= 48000) {
+                Miniaudio.ma_decoder_uninit(decoder);
+                decCfg = Miniaudio.ma_decoder_config_init(arena, Miniaudio.ma_format_f32(), 0, 0);
+                if (Miniaudio.ma_decoder_init_memory(rawSeg, encodedBytes.length, decCfg, decoder) != Miniaudio.MA_SUCCESS()) {
+                    arena.close();
+                    return null;
+                }
+                useFloat32 = true;
+            }
+            AudioFormat fmt = useFloat32
+                    ? new AudioFormat(AudioFormat.Encoding.PCM_FLOAT, (float) sr, 32, ch, ch * 4, (float) sr, false)
+                    : new AudioFormat((float) sr, 16, ch, true, false);
+            return new MiniaudioDecodedStream(arena, decoder, fmt, ch, useFloat32 ? 4 : 2);
         } catch (Throwable t) {
             try {
                 arena.close();
@@ -237,11 +298,11 @@ public final class MiniaudioResourceManager implements AutoCloseable {
         private final MemorySegment pRead;
         private final AtomicBoolean closed = new AtomicBoolean(false);
 
-        MiniaudioDecodedStream(Arena arena, MemorySegment decoder, AudioFormat format, int channels) {
+        MiniaudioDecodedStream(Arena arena, MemorySegment decoder, AudioFormat format, int channels, int bytesPerSample) {
             this.arena = arena;
             this.decoder = decoder;
             this.format = format;
-            this.frameStride = channels * 2;
+            this.frameStride = channels * bytesPerSample;
             this.pRead = arena.allocate(ValueLayout.JAVA_LONG);
         }
 

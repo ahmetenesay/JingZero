@@ -1,9 +1,11 @@
-package net.chiretallyn.jing_zero.physics.fracture;
+package net.chiretallyn.jing_zero.internal.physics;
 
 import net.chiretallyn.bepu.physics.collidables.ConvexHull;
 import net.chiretallyn.bepu.utilities.Vector3;
 import net.chiretallyn.jing_zero.input.JZInputConfig;
+import net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager;
 import net.chiretallyn.jing_zero.physics.fracture.ShardMaterialProfile.ShardMorphology;
+import net.chiretallyn.jing_zero.physics.fracture.VoronoiShardPrototypePool;
 import net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine;
 import net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig;
 

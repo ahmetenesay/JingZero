@@ -278,6 +278,28 @@ public abstract class LevelRendererMixin {
         }
     }
 
+    /**
+     * Suppresses vanilla 2D rain/snow curtain billboards when JingZero HWRT renders 3D wind-tilted
+     * depth-tested precipitation, ripples, puddles, and OpenVKL storm haze directly in ray tracing.
+     */
+    @Inject(
+            method = {"renderSnowAndRain", "m_109703_"},
+            at = @At("HEAD"),
+            cancellable = true,
+            require = 0
+    )
+    private void jingZero$onRenderSnowAndRainHead(
+            net.minecraft.client.renderer.LightTexture lightTexture,
+            float partialTick,
+            double camX,
+            double camY,
+            double camZ,
+            CallbackInfo ci) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+            ci.cancel();
+        }
+    }
+
     @Inject(
             method = {"applyFrustum", "m_109789_"},
             at = @At("RETURN")
@@ -575,6 +597,8 @@ public abstract class LevelRendererMixin {
                     && (blasMgrRef.getInFlightAsyncBatchCount() == 0);
             net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
                     .submitShardsToTlas(tlas, net.minecraft.client.Minecraft.getInstance().getFrameTime());
+            net.chiretallyn.jing_zero.physics.ProceduralLightningManager.getInstance()
+                    .submitBoltsToTlas(tlas);
             tlas.endStaticSync(frameSyncId, chunkPipelineIdle);
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)

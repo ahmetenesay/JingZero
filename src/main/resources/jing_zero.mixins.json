@@ -146,7 +146,8 @@
       "BannerRendererMixin",
       "CapeLayerMixin",
       "WorldOpenFlowsMixin",
-      "ParticleEngineMixin"
+      "ParticleEngineMixin",
+      "LightningBoltRendererMixin"
     ],
     "injectors": {
         "defaultRequire": 1

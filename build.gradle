@@ -989,7 +989,7 @@ tasks.register('runTbbChunkAsyncRtTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.terrain.TbbChunkAsyncRtPipelineTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.terrain.TbbChunkAsyncRtPipelineTest'
     jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -997,7 +997,7 @@ tasks.register('runCrossPlatformFallbackTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.platform.CrossPlatformFallbackLadderTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.platform.CrossPlatformFallbackLadderTest'
     jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -1005,6 +1005,6 @@ tasks.register('runBlockFractureTestSuite', JavaExec) {
     dependsOn 'compileTestJava'
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
-    mainClass = 'net.chiretallyn.jing_zero.physics.fracture.BlockFractureAndVklSmokeTest'
+    mainClass = 'net.chiretallyn.jing_zero.internal.physics.fracture.BlockFractureAndVklSmokeTest'
     jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

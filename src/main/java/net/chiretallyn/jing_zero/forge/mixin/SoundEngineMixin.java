@@ -1,10 +1,13 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.audio.JZAudioConfig;
+import net.chiretallyn.jing_zero.audio.WeatherAudioEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioChannelAccessor;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager;
+import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioVoice;
+import net.chiretallyn.jing_zero.physics.WeatherSystem;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -54,6 +57,7 @@ public abstract class SoundEngineMixin {
 
     @Inject(method = {"loadLibrary", "m_120323_"}, at = @At("HEAD"))
     private void onLoadLibraryHead(CallbackInfo ci) {
+        WeatherAudioEngine.getInstance().markNeedsRescan();
         if (options != null && options.soundDevice() != null) {
             String raw = options.soundDevice().get();
             String clean = MiniaudioDeviceManager.normalizeDeviceName(raw);
@@ -73,6 +77,7 @@ public abstract class SoundEngineMixin {
             return;
         }
         MiniaudioAudioEngine.getInstance().tick();
+        WeatherAudioEngine.getInstance().tick(isGamePaused);
     }
 
     @Inject(method = {"updateSource", "m_120270_"}, at = @At("HEAD"))
@@ -130,6 +135,25 @@ public abstract class SoundEngineMixin {
         return (bestTyped != null) ? bestTyped : bestAny;
     }
 
+    @Inject(method = {"play", "m_120312_"}, at = @At("HEAD"), cancellable = true)
+    private void onPlayHead(SoundInstance sound, CallbackInfo ci) {
+        if (sound == null || sound.getSource() != SoundSource.WEATHER) return;
+        String path = (sound.getLocation() != null) ? sound.getLocation().getPath() : "";
+        // Cancel vanilla instant duplicate thunder when WeatherSystem handles single 343 m/s delayed spatial thunder
+        if (path.contains("lightning_bolt.thunder")
+                && !WeatherSystem.isAllowingVanillaThunderFallback()
+                && WeatherSystem.getInstance().isManagingThunderAudio()) {
+            ci.cancel();
+            return;
+        }
+        // Suppress vanilla choppy 0.5x pitch-shifted rain point spam when 96 kHz custom weather beds are active
+        if (path.startsWith("ambient.weather.rain")
+                && WeatherAudioEngine.getInstance().hasCustomRain()
+                && MiniaudioAudioEngine.getInstance().isEngineReady()) {
+            ci.cancel();
+        }
+    }
+
     @Inject(method = {"play", "m_120312_"}, at = @At("RETURN"))
     private void onPlayReturn(SoundInstance sound, CallbackInfo ci) {
         if (sound == null) return;
@@ -143,6 +167,19 @@ public abstract class SoundEngineMixin {
                 MiniaudioChannelAccessor acc = (MiniaudioChannelAccessor) ch;
                 acc.jingZero$setCategoryBus(catBus);
                 acc.jingZero$setBypassAcousticDsp(true);
+            });
+            return;
+        }
+
+        if (src == SoundSource.WEATHER) {
+            String path = (sound.getLocation() != null) ? sound.getLocation().getPath() : "";
+            MiniaudioVoice.AcousticProfile prof = (path.contains("thunder") || path.contains("lightning"))
+                    ? MiniaudioVoice.AcousticProfile.WEATHER_THUNDER
+                    : MiniaudioVoice.AcousticProfile.WEATHER_CONTINUOUS;
+            handle.execute(ch -> {
+                MiniaudioChannelAccessor acc = (MiniaudioChannelAccessor) ch;
+                acc.jingZero$setCategoryBus(catBus);
+                acc.jingZero$setAcousticProfile(prof);
             });
             return;
         }
@@ -173,6 +210,7 @@ public abstract class SoundEngineMixin {
 
     @Inject(method = {"destroy", "m_120304_"}, at = @At("HEAD"))
     private void onDestroyHead(CallbackInfo ci) {
+        WeatherAudioEngine.getInstance().shutdown();
         EmbreeAcousticEngine.getInstance().clearWorldState();
     }
 }

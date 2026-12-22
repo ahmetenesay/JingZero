@@ -98,6 +98,7 @@ public final class OpenVklAtmosphereEngine {
     private MemorySegment vklHostDensityFloats = MemorySegment.NULL;
     private MemorySegment vklHostFireFloats = MemorySegment.NULL;
     private volatile boolean smokeFinalZeroFlushPending = false;
+    private volatile boolean weatherMistWasActive = false;
     private volatile float lastUpdateTimeSec = 0.0f;
 
     private static void accumulateEventsAtVoxel(
@@ -221,8 +222,13 @@ public final class OpenVklAtmosphereEngine {
         }
     }
 
+    private boolean hasActiveWeatherMist() {
+        var ws = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance();
+        return ws.getRainStrength() > 0.22f || ws.getThunderStrength() > 0.15f;
+    }
+
     public boolean isActive() {
-        return (volumetricDeviceMode != 0 || hasActiveVolumetricEvents() || smokeFinalZeroFlushPending) && gpuVolumeReady;
+        return (volumetricDeviceMode != 0 || hasActiveVolumetricEvents() || hasActiveWeatherMist() || smokeFinalZeroFlushPending) && gpuVolumeReady;
     }
 
     private OpenVklAtmosphereEngine() {
@@ -365,7 +371,13 @@ public final class OpenVklAtmosphereEngine {
                 dustPuffs.removeIf(d -> d.isExpired(timeSec));
             }
         }
-        boolean activeEvents = hasActiveVolumetricEvents();
+        boolean weatherMistNow = hasActiveWeatherMist();
+        if (weatherMistWasActive && !weatherMistNow) {
+            smokeFinalZeroFlushPending = true;
+        }
+        weatherMistWasActive = weatherMistNow;
+
+        boolean activeEvents = hasActiveVolumetricEvents() || weatherMistNow;
         if (!gpuVolumeReady || (volumetricDeviceMode == 0 && !activeEvents && !smokeFinalZeroFlushPending)) {
             return;
         }
@@ -625,12 +637,63 @@ public final class OpenVklAtmosphereEngine {
                 && vklHostDensityFloats != null && !vklHostDensityFloats.equals(MemorySegment.NULL)
                 && vklHostFireFloats != null && !vklHostFireFloats.equals(MemorySegment.NULL);
 
+        var weatherSys = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance();
+        int climateMode = weatherSys.getActiveClimateMode();
+        float thunderVal = weatherSys.getThunderStrength();
+        float stormDriver = Math.max(rain, thunderVal * 0.85f);
+        boolean activeWeatherMist = !weatherSys.isCameraUnderRoof() && stormDriver > 0.22f;
+
         if (!includeAtmo) {
-            // Fast sparse evaluation: zero volume in <0.1ms and ONLY voxelize active plume/dust AABBs!
-            Arrays.fill(localHalf, (short) 0);
-            if (hasNativeBufs) {
-                vklHostDensityFloats.fill((byte) 0);
-                vklHostFireFloats.fill((byte) 0);
+            if (activeWeatherMist) {
+                // Volumetric Storm Mist / Cold Blizzard Spindrift / Arid Desert Sandstorm gusts advected by WindFieldSystem
+                float windAdvX = timeSec * (2.6f + smokeWindX * 0.85f);
+                float windAdvZ = timeSec * (1.8f + smokeWindZ * 0.85f);
+                float baseDensityScale = (climateMode == 2 ? 0.015f : (climateMode == 1 ? 0.011f : 0.0085f))
+                        * Math.max(0.0f, Math.min(1.0f, (stormDriver - 0.18f) * 1.25f));
+                float atmoLum = (climateMode == 2) ? 0.72f : ((climateMode == 1) ? 0.90f : 0.56f);
+                float atmoWarm = (climateMode == 2) ? 0.68f : ((climateMode == 1) ? -0.35f : -0.25f);
+                short zeroS = Float.floatToFloat16(0.0f);
+                short lumS = Float.floatToFloat16(atmoLum);
+                short warmS = Float.floatToFloat16(atmoWarm);
+
+                int vIdx = 0;
+                for (int z = 0; z < VOL_Z; z++) {
+                    float wzRaw = originZ + (z + 0.5f) * VOXEL_SPACING_M;
+                    float wz = wzRaw - windAdvZ;
+                    for (int y = 0; y < VOL_Y; y++) {
+                        float wy = originY + (y + 0.5f) * VOXEL_SPACING_M;
+                        float relY = wy - camY;
+                        // Sandstorms & blizzards hug terrain contours strongly; rain mist fills lower valley canopy
+                        float yBand = (climateMode == 2)
+                                ? (float) Math.exp(-Math.max(0.0, relY - 2.0) / 9.5)
+                                : (float) Math.exp(-Math.max(0.0, wy - 64.0) / 20.0);
+                        float dBase = baseDensityScale * yBand;
+                        for (int x = 0; x < VOL_X; x++) {
+                            float wxRaw = originX + (x + 0.5f) * VOXEL_SPACING_M;
+                            float wx = wxRaw - windAdvX;
+                            float gustA = (float) (0.5 + 0.5 * Math.sin(wx * 0.065 + wz * 0.045));
+                            float gustB = (float) (0.5 + 0.5 * Math.cos(wx * 0.13 - wz * 0.11 + wy * 0.07));
+                            float d = Math.max(0.0f, Math.min(0.055f, dBase * (0.28f + 0.72f * gustA * gustB)));
+                            int hIdx = vIdx * CHANNELS;
+                            localHalf[hIdx] = Float.floatToFloat16(d);
+                            localHalf[hIdx + 1] = zeroS;
+                            localHalf[hIdx + 2] = lumS;
+                            localHalf[hIdx + 3] = warmS;
+                            if (hasNativeBufs) {
+                                vklHostDensityFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, d);
+                                vklHostFireFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, 0.0f);
+                            }
+                            vIdx++;
+                        }
+                    }
+                }
+            } else {
+                // Fast sparse evaluation: zero volume in <0.1ms and ONLY voxelize active plume/dust AABBs!
+                Arrays.fill(localHalf, (short) 0);
+                if (hasNativeBufs) {
+                    vklHostDensityFloats.fill((byte) 0);
+                    vklHostFireFloats.fill((byte) 0);
+                }
             }
             if (plumeSnap.length > 0 || puffSnap.length > 0) {
                 int minVx = VOL_X, maxVx = -1;
@@ -688,12 +751,26 @@ public final class OpenVklAtmosphereEngine {
                             if (rgba[0] > 1e-4f || rgba[1] > 1e-4f) {
                                 int vIdx = yzBase + x;
                                 int hIdx = vIdx * CHANNELS;
-                                localHalf[hIdx] = Float.floatToFloat16(rgba[0]);
+                                float combDens = rgba[0];
+                                float combLum = rgba[2];
+                                float combWarm = rgba[3];
+                                if (activeWeatherMist) {
+                                    float mistDens = Float.float16ToFloat(localHalf[hIdx]);
+                                    if (mistDens > 1e-5f) {
+                                        float mistLum = Float.float16ToFloat(localHalf[hIdx + 2]);
+                                        float mistWarm = Float.float16ToFloat(localHalf[hIdx + 3]);
+                                        combDens = mistDens + rgba[0];
+                                        float invD = 1.0f / Math.max(1e-4f, combDens);
+                                        combLum = (mistDens * mistLum + rgba[0] * rgba[2]) * invD;
+                                        combWarm = (mistDens * mistWarm + rgba[0] * rgba[3]) * invD;
+                                    }
+                                }
+                                localHalf[hIdx] = Float.floatToFloat16(combDens);
                                 localHalf[hIdx + 1] = Float.floatToFloat16(rgba[1]);
-                                localHalf[hIdx + 2] = Float.floatToFloat16(rgba[2]);
-                                localHalf[hIdx + 3] = Float.floatToFloat16(rgba[3]);
+                                localHalf[hIdx + 2] = Float.floatToFloat16(combLum);
+                                localHalf[hIdx + 3] = Float.floatToFloat16(combWarm);
                                 if (hasNativeBufs) {
-                                    vklHostDensityFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, rgba[0]);
+                                    vklHostDensityFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, combDens);
                                     vklHostFireFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, rgba[1]);
                                 }
                             }
@@ -727,16 +804,18 @@ public final class OpenVklAtmosphereEngine {
                         rgba[1] = 0.0f;
                         rgba[2] = 0.78f;
                         rgba[3] = -0.15f;
+                        float atmoLum = (climateMode == 2 && rain > 0.15f) ? 0.72f : ((climateMode == 1 && rain > 0.15f) ? 0.90f : 0.80f);
+                        float atmoWarm = (climateMode == 2 && rain > 0.15f) ? 0.68f : ((climateMode == 1 && rain > 0.15f) ? -0.35f : -0.15f);
                         if (plumeSnap.length > 0 || puffSnap.length > 0) {
                             accumulateEventsAtVoxel(plumeSnap, puffSnap, wxRaw, wy, wzRaw, timeSec, smokeWindX, smokeWindZ, rgba);
                         }
                         float finalDens = atmoD + rgba[0];
                         float finalLum = (rgba[0] > 1e-4f)
-                                ? (atmoD * 0.80f + rgba[0] * rgba[2]) / Math.max(1e-4f, finalDens)
-                                : 0.80f;
+                                ? (atmoD * atmoLum + rgba[0] * rgba[2]) / Math.max(1e-4f, finalDens)
+                                : atmoLum;
                         float finalWarm = (rgba[0] > 1e-4f)
-                                ? (atmoD * (-0.15f) + rgba[0] * rgba[3]) / Math.max(1e-4f, finalDens)
-                                : -0.15f;
+                                ? (atmoD * atmoWarm + rgba[0] * rgba[3]) / Math.max(1e-4f, finalDens)
+                                : atmoWarm;
 
                         int hIdx = vIdx * CHANNELS;
                         localHalf[hIdx] = Float.floatToFloat16(finalDens);

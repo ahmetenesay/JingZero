@@ -2739,9 +2739,15 @@ public final class ShaderSystem {
         lastFluidCamX = camX;
         lastFluidCamY = (float) mc.gameRenderer.getMainCamera().getPosition().y;
         lastFluidCamZ = camZ;
+        if (mc != null && mc.level != null) {
+            net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().updateClient(
+                    mc.level, lastFluidCamX, lastFluidCamY, lastFluidCamZ,
+                    mc.gameRenderer.getMainCamera().getYRot(), framePartialTick);
+        }
         fluidRainStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getRainLevel(framePartialTick))) : 0.0f;
 
         float thunderStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getThunderLevel(framePartialTick))) : 0.0f;
+        float weatherPacked = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().packWeatherUboFloat();
         long rawDayTime = (mc.level != null) ? mc.level.getDayTime() : 0L;
         long wrappedDayTicks = Math.floorMod(rawDayTime, 192000L); // 8 full MC days monotonic span
         float cloudDayTimeSec = (float) ((wrappedDayTicks + (double) framePartialTick) / 20.0);
@@ -2768,7 +2774,7 @@ public final class ShaderSystem {
         bb.putFloat(cloudDayTimeSec)
                 .putFloat(dayPhaseRad)
                 .putFloat(thunderStrength)
-                .putFloat(0.0f);
+                .putFloat(weatherPacked);
 
         // GPU Crosshair Targeted Block Isolation (ivec4 targetedBlockPos: bytes 480..495)
         int targetBx = 0, targetBy = 0, targetBz = 0, targetMode = 0;

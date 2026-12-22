@@ -1,0 +1,265 @@
+package net.chiretallyn.jing_zero.physics;
+
+import net.chiretallyn.jing_zero.input.GlfwGamepadManager;
+import net.chiretallyn.jing_zero.input.JZInputConfig;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LightningBolt;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.levelgen.Heightmap;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+
+/**
+ * <h1>WeatherSystem</h1>
+ * Unified JingZero Meteorological, Lightning &amp; Microclimate Controller.
+ * <p>
+ * <ul>
+ *   <li><b>Biome Microclimate Detection:</b> Classifies live local precipitation type around the camera into
+ *       <b>Rain / Thunderstorm (0)</b>, <b>Snow / Blizzard (1)</b>, or <b>Desert Sandstorm (2)</b>.</li>
+ *   <li><b>Physically Delayed Thunder (Speed of Sound ~343 m/s):</b> Tracks live {@link LightningBolt} entities
+ *       and high-altitude intra-cloud lightning flashes, triggering delayed boom audio and distance-attenuated
+ *       SDL3 directional rumble haptics proportional to storm proximity.</li>
+ *   <li><b>Synchronized Wind &amp; Shelter Heuristics:</b> Samples sky exposure overhead so roofs shield interiors
+ *       cleanly while storms howl across open terrain.</li>
+ * </ul>
+ */
+public final class WeatherSystem {
+
+    public static final int CLIMATE_RAIN = 0;
+    public static final int CLIMATE_SNOW = 1;
+    public static final int CLIMATE_SANDSTORM = 2;
+    private static final WeatherSystem INSTANCE = new WeatherSystem();
+    private static final float SPEED_OF_SOUND_MPS = 343.0f;
+    private static final ThreadLocal<Boolean> ALLOW_VANILLA_THUNDER_FALLBACK = ThreadLocal.withInitial(() -> Boolean.FALSE);
+    private final Set<Integer> seenBoltIds = new HashSet<>();
+    private final List<DelayedThunderCue> pendingThunder = new ArrayList<>();
+    private volatile int activeClimateMode = CLIMATE_RAIN;
+    private volatile float lightningFlashIntensity = 0.0f;
+    private volatile float rainStrength = 0.0f;
+    private volatile float thunderStrength = 0.0f;
+    private volatile boolean cameraUnderRoof = false;
+    private long lastUpdateNanos = 0L;
+    private long nextCloudLightningNanos = 0L;
+
+    private WeatherSystem() {
+    }
+
+    public static WeatherSystem getInstance() {
+        return INSTANCE;
+    }
+
+    public static boolean isAllowingVanillaThunderFallback() {
+        return Boolean.TRUE.equals(ALLOW_VANILLA_THUNDER_FALLBACK.get());
+    }
+
+    public void updateClient(ClientLevel level, double camX, double camY, double camZ, float yawDeg, float partialTick) {
+        if (level == null) {
+            reset();
+            return;
+        }
+        long now = System.nanoTime();
+        float dt = (lastUpdateNanos == 0L) ? 0.016f : Math.max(0.001f, Math.min(0.10f, (now - lastUpdateNanos) * 1e-9f));
+        lastUpdateNanos = now;
+
+        float rain = Math.max(0.0f, Math.min(1.0f, level.getRainLevel(partialTick)));
+        float thunder = Math.max(0.0f, Math.min(1.0f, level.getThunderLevel(partialTick)));
+        this.rainStrength = rain;
+        this.thunderStrength = thunder;
+
+        // 1. Classify Biome Microclimate (Rain vs Snow/Blizzard vs Desert Sandstorm)
+        BlockPos camPos = BlockPos.containing(camX, camY, camZ);
+        int climate = CLIMATE_RAIN;
+        boolean underRoof = false;
+        try {
+            Holder<Biome> biomeHolder = level.getBiome(camPos);
+            Biome biome = biomeHolder.value();
+            Biome.Precipitation precip = biome.getPrecipitationAt(camPos);
+            if (precip == Biome.Precipitation.SNOW || biome.coldEnoughToSnow(camPos)) {
+                climate = CLIMATE_SNOW;
+            } else if (precip == Biome.Precipitation.NONE && biome.getBaseTemperature() >= 1.2f) {
+                climate = CLIMATE_SANDSTORM;
+            }
+            int topMotionY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, camPos.getX(), camPos.getZ());
+            underRoof = camY < (topMotionY - 0.5);
+        } catch (Throwable ignored) {
+        }
+        this.activeClimateMode = climate;
+        this.cameraUnderRoof = underRoof;
+
+        // 2. Track real world LightningBolts + intra-cloud storm sheet flashes
+        if (lightningFlashIntensity > 0.0f) {
+            lightningFlashIntensity = Math.max(0.0f, lightningFlashIntensity - dt * 3.8f);
+        }
+
+        if (level.getSkyFlashTime() > 0) {
+            lightningFlashIntensity = Math.max(lightningFlashIntensity, 1.35f);
+        }
+
+        try {
+            for (Entity e : level.entitiesForRendering()) {
+                if (e instanceof LightningBolt bolt && seenBoltIds.add(bolt.getId())) {
+                    double dx = bolt.getX() - camX;
+                    double dy = bolt.getY() - camY;
+                    double dz = bolt.getZ() - camZ;
+                    double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    double invH = Math.hypot(dx, dz) > 1e-3 ? (1.0 / Math.hypot(dx, dz)) : 0.0;
+                    double rad = Math.toRadians(yawDeg);
+                    float pan = (float) Math.max(-1.0, Math.min(1.0, (dx * invH) * (-Math.cos(rad)) + (dz * invH) * (-Math.sin(rad))));
+                    float proxGain = (float) Math.max(0.20, Math.min(1.60, 1.45 - dist / 140.0));
+                    lightningFlashIntensity = Math.max(lightningFlashIntensity, Math.min(1.85f, 0.9f + proxGain * 0.65f));
+
+                    // 0 ms Visual HDR Branching Midpoint-Displacement Bolt + BEPU Radial Air-Blast Shockwave
+                    ProceduralLightningManager.getInstance().spawnStrikeBolt(
+                            bolt.getId(), bolt.getX(), bolt.getY(), bolt.getZ());
+                    if (dist < 36.0) {
+                        net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
+                                .applyRadialAirBlast(bolt.getX(), bolt.getY(), bolt.getZ(), 14.0f, 16.0f);
+                    }
+
+                    // True speed-of-sound delay (~343 m/s) for distant thunder crack!
+                    long delayNs = (long) (Math.min(5.0, dist / SPEED_OF_SOUND_MPS) * 1_000_000_000.0);
+                    pendingThunder.add(new DelayedThunderCue(
+                            now + Math.max(40_000_000L, delayNs),
+                            bolt.getX(), bolt.getY(), bolt.getZ(),
+                            proxGain, pan
+                    ));
+                }
+            }
+            if (seenBoltIds.size() > 256) {
+                seenBoltIds.clear();
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Intra-cloud sheet lightning pulses during active thunderstorms
+        if (thunder > 0.12f) {
+            if (nextCloudLightningNanos == 0L) {
+                nextCloudLightningNanos = now + (long) ((2.2 + ThreadLocalRandom.current().nextDouble() * 5.5) * 1e9);
+            } else if (now >= nextCloudLightningNanos) {
+                float pulse = 0.55f + ThreadLocalRandom.current().nextFloat() * 0.85f * thunder;
+                lightningFlashIntensity = Math.max(lightningFlashIntensity, pulse);
+                double ang = ThreadLocalRandom.current().nextDouble(0.0, Math.PI * 2.0);
+                // Mix close/mid bolts (55-315m) with distant rolling storm-front thunder (680-1240m -> 2.0-3.6s delay!)
+                boolean farRumble = ThreadLocalRandom.current().nextDouble() < 0.45;
+                double dist = farRumble
+                        ? (680.0 + ThreadLocalRandom.current().nextDouble(560.0))
+                        : (55.0 + ThreadLocalRandom.current().nextDouble(260.0));
+                if (!farRumble) {
+                    ProceduralLightningManager.getInstance().spawnCloudArc(
+                            camX + Math.cos(ang) * Math.min(dist, 160.0),
+                            camY + 115.0,
+                            camZ + Math.sin(ang) * Math.min(dist, 160.0));
+                }
+                long delayNs = (long) ((dist / SPEED_OF_SOUND_MPS) * 1_000_000_000.0);
+                pendingThunder.add(new DelayedThunderCue(
+                        now + delayNs,
+                        camX + Math.cos(ang) * dist,
+                        camY + 45.0,
+                        camZ + Math.sin(ang) * dist,
+                        0.45f * thunder,
+                        (float) Math.sin(ang)
+                ));
+                long baseMs = (long) Math.max(1400, (1.0f - thunder * 0.65f) * 7500.0f);
+                nextCloudLightningNanos = now + (baseMs + ThreadLocalRandom.current().nextLong(baseMs)) * 1_000_000L;
+            }
+        } else {
+            nextCloudLightningNanos = 0L;
+        }
+
+        // 3. Drain delayed thunder sound & directional stereo controller haptic
+        if (!pendingThunder.isEmpty()) {
+            Iterator<DelayedThunderCue> it = pendingThunder.iterator();
+            while (it.hasNext()) {
+                DelayedThunderCue cue = it.next();
+                if (now >= cue.triggerNanos()) {
+                    it.remove();
+                    try {
+                        float thunderPitch = 0.88f + ThreadLocalRandom.current().nextFloat() * 0.20f;
+                        boolean playedHiRes = net.chiretallyn.jing_zero.audio.WeatherAudioEngine.getInstance()
+                                .playThunderAt(cue.x(), cue.y(), cue.z(), cue.intensity(), thunderPitch);
+                        if (!playedHiRes) {
+                            ALLOW_VANILLA_THUNDER_FALLBACK.set(Boolean.TRUE);
+                            try {
+                                level.playLocalSound(
+                                        cue.x(), cue.y(), cue.z(),
+                                        SoundEvents.LIGHTNING_BOLT_THUNDER,
+                                        SoundSource.WEATHER,
+                                        Math.min(2.0f, 0.8f + cue.intensity()),
+                                        0.78f + ThreadLocalRandom.current().nextFloat() * 0.25f,
+                                        false
+                                );
+                            } finally {
+                                ALLOW_VANILLA_THUNDER_FALLBACK.set(Boolean.FALSE);
+                            }
+                        }
+                        GlfwGamepadManager.getInstance().triggerHapticEventWithPan(
+                                JZInputConfig.HapticEvent.EXPLOSION,
+                                Math.min(0.85f, cue.intensity() * 0.55f),
+                                cue.pan(),
+                                220
+                        );
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    public boolean isManagingThunderAudio() {
+        return net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine.getInstance().isEngineReady();
+    }
+
+    public int getActiveClimateMode() {
+        return activeClimateMode;
+    }
+
+    public float getLightningFlashIntensity() {
+        return lightningFlashIntensity;
+    }
+
+    public float getRainStrength() {
+        return rainStrength;
+    }
+
+    public float getThunderStrength() {
+        return thunderStrength;
+    }
+
+    public boolean isCameraUnderRoof() {
+        return cameraUnderRoof;
+    }
+
+    /**
+     * Encodes both biome precipitation mode (0=Rain, 1=Snow, 2=Sandstorm) and instantaneous lightning flash
+     * intensity {@code [0..2.0]} losslessly into a single float slot ({@code camera.cloudParams2.w}).
+     */
+    public float packWeatherUboFloat() {
+        float flash = Math.max(0.0f, Math.min(2.0f, lightningFlashIntensity));
+        return activeClimateMode * 4.0f + flash;
+    }
+
+    public void reset() {
+        activeClimateMode = CLIMATE_RAIN;
+        lightningFlashIntensity = 0.0f;
+        rainStrength = 0.0f;
+        thunderStrength = 0.0f;
+        cameraUnderRoof = false;
+        seenBoltIds.clear();
+        pendingThunder.clear();
+        nextCloudLightningNanos = 0L;
+        lastUpdateNanos = 0L;
+    }
+
+    private record DelayedThunderCue(long triggerNanos, double x, double y, double z, float intensity, float pan) {
+    }
+}

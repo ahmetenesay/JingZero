@@ -161,6 +161,8 @@ public final class EmbreeAcousticRayTracer {
         int totalRaySegments = 0;
 
         int primaryHits = 0;
+        int upperRays = 0;
+        int upperHits = 0;
         double primaryHitDistSum = 0.0;
         double primaryReflWeightSum = 0.0;
         double weightedEarlyDistSum = 0.0;
@@ -213,6 +215,10 @@ public final class EmbreeAcousticRayTracer {
                 int face = outFace[i];
                 float t = outT[i];
 
+                if (b == 0 && dirs[origIdx[i]][1] >= -0.05f) {
+                    upperRays++;
+                }
+
                 if (box < 0 || face < 0 || face > 5) {
                     // Sky escape: weight by pre-miss ray energy so setting artMaxRange=10000 does NOT decay sky weight
                     float preW = energyLow[i] * 0.25f + energyMid[i] * 0.45f + energyHigh[i] * 0.30f;
@@ -220,6 +226,10 @@ public final class EmbreeAcousticRayTracer {
                     weightedPathDist += seg * preW * 0.35;
                     totalPathWeight += preW * 0.35;
                     continue;
+                }
+
+                if (b == 0 && dirs[origIdx[i]][1] >= -0.05f) {
+                    upperHits++;
                 }
 
                 float eLow = energyLow[i] * airLow[i];
@@ -344,8 +354,10 @@ public final class EmbreeAcousticRayTracer {
             activeCount = nextActive;
         }
 
-        // Compute aggregate acoustic metrics
-        float enclosure = (float) primaryHits / (float) N;
+        // Compute aggregate acoustic metrics: distinguish open-sky ground hits from true enclosed ceilings/walls
+        float rawPrimaryEnclosure = (float) primaryHits / (float) N;
+        float upperEnclosure = (upperRays > 0) ? ((float) upperHits / (float) upperRays) : rawPrimaryEnclosure;
+        float enclosure = clamp(rawPrimaryEnclosure * (0.20f + 0.80f * upperEnclosure), 0.04f, 1.0f);
         float meanFreePath = (totalPathWeight > 1e-5)
                 ? (float) Math.max(1.5, Math.min(range, weightedPathDist / totalPathWeight))
                 : Math.min(64.0f, range);

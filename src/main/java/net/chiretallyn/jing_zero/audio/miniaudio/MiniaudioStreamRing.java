@@ -25,12 +25,18 @@ public final class MiniaudioStreamRing implements AutoCloseable {
     private final int channels;
     private final int sampleRate;
     private final int capacityFrames;
+    private final boolean float32;
+    private final int frameStrideBytes;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile boolean streamEof = false;
 
     public MiniaudioStreamRing(AudioFormat format, int capacitySeconds) {
         this.channels = Math.max(1, format.getChannels());
         this.sampleRate = Math.max(8000, Math.round(format.getSampleRate()));
+        this.float32 = (format.getEncoding() == AudioFormat.Encoding.PCM_FLOAT)
+                || format.getSampleSizeInBits() >= 24
+                || this.sampleRate >= 48000;
+        this.frameStrideBytes = this.channels * (this.float32 ? 4 : 2);
         this.capacityFrames = Math.max(sampleRate * Math.max(2, capacitySeconds), sampleRate * 4);
 
         this.arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
@@ -40,7 +46,7 @@ public final class MiniaudioStreamRing implements AutoCloseable {
             this.tmpBufferPtr = arena.allocate(ValueLayout.ADDRESS);
 
             int rc = Miniaudio.ma_pcm_rb_init(
-                    Miniaudio.ma_format_s16(),
+                    this.float32 ? Miniaudio.ma_format_f32() : Miniaudio.ma_format_s16(),
                     this.channels,
                     this.capacityFrames,
                     MemorySegment.NULL,
@@ -111,16 +117,19 @@ public final class MiniaudioStreamRing implements AutoCloseable {
             return 0;
         }
 
-        // Convert incoming chunk into native LE s16 off-heap staging segment once, then wrap-copy into ring
-        long stagingBytes = (long) totalFrames * channels * 2L;
+        // Convert incoming chunk into native LE s16 or f32 off-heap staging segment once, then wrap-copy into ring
+        long stagingBytes = (long) totalFrames * frameStrideBytes;
         try (Arena stageArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment staging = stageArena.allocate(stagingBytes, 16L);
-            MiniaudioSoundBuffer.convertPcmToNativeS16(rawChunk.slice(), format, staging, totalFrames, channels);
+            if (float32) {
+                MiniaudioSoundBuffer.convertPcmToNativeF32(rawChunk.slice(), format, staging, totalFrames, channels);
+            } else {
+                MiniaudioSoundBuffer.convertPcmToNativeS16(rawChunk.slice(), format, staging, totalFrames, channels);
+            }
 
             int writtenTotal = 0;
             int remaining = totalFrames;
             long byteOffset = 0L;
-            long frameStrideBytes = (long) channels * 2L;
 
             while (remaining > 0 && !closed.get()) {
                 int availWrite = availableWriteFrames();

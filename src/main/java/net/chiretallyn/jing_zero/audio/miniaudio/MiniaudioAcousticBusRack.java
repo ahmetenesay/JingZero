@@ -63,9 +63,10 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
     private final MemorySegment masterHfsLpfNode;
     private MemorySegment lfeCrossoverLpf;
     private final MemorySegment dryOutputTarget;
-    // Early reflections rack (5-tap delay -> material color peak -> dryOutputTarget)
+    // Early reflections rack (5-tap delay -> material color peak -> 140 Hz sub-bass cleanup HPF -> dryOutputTarget)
     private final MemorySegment earlyInputSplitter;
     private final MemorySegment earlyColorPeakNode;
+    private final MemorySegment earlyHpfNode;
 
     // Reverb rack (HPF -> Notch -> Material LoShelf -> Material Peak -> Material HiShelf -> Multichannel verblib -> endpoint)
     private final MemorySegment reverbInputNode;
@@ -202,13 +203,21 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                 this.dryOutputTarget = hpfNode;
             }
 
-            // 2. Build 5-tap Early Reflections & Canyon Echo Delay Bank -> Material Color Peak -> dryOutputTarget
+            // 2. Build 5-tap Early Reflections & Canyon Echo Delay Bank -> Material Color Peak -> 140 Hz HPF -> dryOutputTarget
+            // Sub-bass (<140 Hz) bypasses discrete 16..420 ms delay taps so thunder & explosions keep punchy LFE weight with zero comb mud!
+            MemorySegment eHpf = arena.allocate(ma_hpf_node.layout());
+            checkRc(Miniaudio.ma_hpf_node_init(
+                    nodeGraph, Miniaudio.ma_hpf_node_config_init(arena, this.channels, this.sampleRate, 140.0, 2),
+                    MemorySegment.NULL, eHpf), "earlyHpfInit");
+            this.earlyHpfNode = eHpf;
+            checkRc(Miniaudio.ma_node_attach_output_bus(eHpf, 0, dryOutputTarget, 0), "earlyHpf->dryTarget");
+
             MemorySegment earlyPeak = arena.allocate(ma_peak_node.layout());
             checkRc(Miniaudio.ma_peak_node_init(
                     nodeGraph, Miniaudio.ma_peak_node_config_init(arena, this.channels, this.sampleRate, 0.0, 1.2, 1200.0),
                     MemorySegment.NULL, earlyPeak), "earlyColorPeakInit");
             this.earlyColorPeakNode = earlyPeak;
-            checkRc(Miniaudio.ma_node_attach_output_bus(earlyPeak, 0, dryOutputTarget, 0), "earlyPeak->dryTarget");
+            checkRc(Miniaudio.ma_node_attach_output_bus(earlyPeak, 0, eHpf, 0), "earlyPeak->earlyHpf");
 
             MemorySegment splitCfg = Miniaudio.ma_splitter_node_config_init(arena, this.channels);
             ma_splitter_node_config.outputBusCount(splitCfg, TAP_COUNT);
@@ -678,6 +687,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                 if (d != null) Miniaudio.ma_node_detach_all_output_buses(d);
             }
             if (earlyColorPeakNode != null) Miniaudio.ma_node_detach_all_output_buses(earlyColorPeakNode);
+            if (earlyHpfNode != null) Miniaudio.ma_node_detach_all_output_buses(earlyHpfNode);
             if (fluidResonanceBpfNode != null) Miniaudio.ma_node_detach_all_output_buses(fluidResonanceBpfNode);
             if (reverbHpfNode != null) Miniaudio.ma_node_detach_all_output_buses(reverbHpfNode);
             if (reverbNotchNode != null) Miniaudio.ma_node_detach_all_output_buses(reverbNotchNode);
@@ -699,6 +709,7 @@ public final class MiniaudioAcousticBusRack implements AutoCloseable {
                 if (d != null) Miniaudio.ma_delay_node_uninit(d, MemorySegment.NULL);
             }
             if (earlyColorPeakNode != null) Miniaudio.ma_peak_node_uninit(earlyColorPeakNode, MemorySegment.NULL);
+            if (earlyHpfNode != null) Miniaudio.ma_hpf_node_uninit(earlyHpfNode, MemorySegment.NULL);
             if (fluidResonanceBpfNode != null) Miniaudio.ma_bpf_node_uninit(fluidResonanceBpfNode, MemorySegment.NULL);
             if (reverbHpfNode != null) Miniaudio.ma_hpf_node_uninit(reverbHpfNode, MemorySegment.NULL);
             if (reverbNotchNode != null) Miniaudio.ma_notch_node_uninit(reverbNotchNode, MemorySegment.NULL);

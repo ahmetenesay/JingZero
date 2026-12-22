@@ -55,6 +55,8 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     @Unique
     private MiniaudioAudioEngine.CategoryBus jingZero$categoryBus = MiniaudioAudioEngine.CategoryBus.MASTER;
     @Unique
+    private MiniaudioVoice.AcousticProfile jingZero$acousticProfile = MiniaudioVoice.AcousticProfile.NORMAL;
+    @Unique
     private boolean jingZero$destroyed = false;
 
     /**
@@ -95,6 +97,9 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
             if (this.jingZero$categoryBus != MiniaudioAudioEngine.CategoryBus.MASTER) {
                 voice.setCategoryBus(this.jingZero$categoryBus);
             }
+            if (this.jingZero$acousticProfile != MiniaudioVoice.AcousticProfile.NORMAL) {
+                voice.setAcousticProfile(this.jingZero$acousticProfile);
+            }
         }
     }
 
@@ -112,6 +117,15 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
         this.jingZero$categoryBus = resolved;
         if (this.jingZero$voice != null) {
             this.jingZero$voice.setCategoryBus(resolved);
+        }
+    }
+
+    @Override
+    public void jingZero$setAcousticProfile(MiniaudioVoice.AcousticProfile profile) {
+        MiniaudioVoice.AcousticProfile resolved = (profile != null) ? profile : MiniaudioVoice.AcousticProfile.NORMAL;
+        this.jingZero$acousticProfile = resolved;
+        if (this.jingZero$voice != null) {
+            this.jingZero$voice.setAcousticProfile(resolved);
         }
     }
 
@@ -137,6 +151,9 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
                 }
                 if (this.jingZero$categoryBus != MiniaudioAudioEngine.CategoryBus.MASTER) {
                     this.jingZero$voice.setCategoryBus(this.jingZero$categoryBus);
+                }
+                if (this.jingZero$acousticProfile != MiniaudioVoice.AcousticProfile.NORMAL) {
+                    this.jingZero$voice.setAcousticProfile(this.jingZero$acousticProfile);
                 }
             }
         }

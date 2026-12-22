@@ -40,6 +40,8 @@ public final class BepuPhysicsEngine {
             LeashPhysicsManager.getInstance().clearClientChains();
             ClothPhysicsManager.getInstance().clearAll();
             BlockFractureManager.getInstance().clearAll();
+            ProceduralLightningManager.getInstance().clearAll();
+            WeatherSystem.getInstance().reset();
             net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().clearSmokePlumes();
         } else {
             LeashPhysicsManager.getInstance().clearAll();
@@ -51,6 +53,7 @@ public final class BepuPhysicsEngine {
         LeashPhysicsManager.getInstance().clearAll();
         ClothPhysicsManager.getInstance().clearAll();
         BlockFractureManager.getInstance().shutdown();
+        ProceduralLightningManager.getInstance().shutdown();
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().clearSmokePlumes();
     }
 }
