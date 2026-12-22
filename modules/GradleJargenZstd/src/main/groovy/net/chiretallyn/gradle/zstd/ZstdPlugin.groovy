@@ -86,7 +86,7 @@ class ZstdPlugin implements Plugin<Project> {
             }
         }
 
-        println "[GradleJargenZstd] Zstd plugin applied to ${project.name} — tasks: zstdJar(22), zstdFast(3), zstdBalanced(9), zstdUltra(19), zstdSuper(22)"
+        println "[GradleJargenZstd] Zstd plugin applied to ${project.name} — tasks: zstdJar(22), zstdFast(3), zstdBalanced(9), zstdUltra(19), zstdSuper(22), zstdDist(-22 --ultra --long=31)"
         println "[GradleJargenZstd] Mode: Direct zstd compression (no ZIP intermediate)"
     }
 }

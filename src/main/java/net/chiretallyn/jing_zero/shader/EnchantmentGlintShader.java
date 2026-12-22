@@ -70,52 +70,43 @@ public final class EnchantmentGlintShader {
             void main() {
                 float t = push.timeSec;
                 float glintRes = (push.alphaCutout >= 256.0) ? clamp(push.alphaCutout, 512.0, 2048.0) : 1024.0;
-                float resNorm = glintRes / 512.0;
+                float resNorm = clamp(glintRes / 512.0, 1.0, 4.0);
                 int octaves = (glintRes >= 1536.0) ? 5 : 4;
             
-                // Item-resolution-independent virtual UV grid snapped cleanly to glintRes x glintRes
-                vec2 rawUv = fract(fragUV);
-                vec2 uv = (floor(rawUv * glintRes) + 0.5) / glintRes;
-                vec2 centered = uv - 0.5;
+                vec2 uvGrad = max(abs(dFdx(fragUV)), abs(dFdy(fragUV)));
+                float maxGrad = max(uvGrad.x, uvGrad.y);
+                vec2 rawUv = (maxGrad > 1e-5 && maxGrad < 0.0028)
+                        ? fract(gl_FragCoord.xy * 0.022 + fragUV * 48.0)
+                        : fract(fragUV);
+                vec2 centered = rawUv - 0.5;
                 float r = length(centered);
                 float theta = atan(centered.y, centered.x);
             
-                // Dual counter-rotating storm-vortex cyclone funnels wrapping the surface
-                float swirlA = theta * 3.0 + log(r + 0.055) * 7.2 - t * 2.8;
-                float swirlB = -theta * 2.0 + log(r + 0.095) * 5.4 + t * 2.05;
-                float warp = jzGlintNoise(centered * 4.5 + vec2(t * 0.55, -t * 0.42)) - 0.5;
-                vec2 vortexUvA = vec2(cos(swirlA + warp * 1.1), sin(swirlA + warp * 1.1)) * (r * 4.2 + 0.35) + vec2(t * 0.45, -t * 0.34);
-                vec2 vortexUvB = vec2(cos(swirlB - warp * 0.9), sin(swirlB - warp * 0.9)) * (r * 3.4 + 0.28) + vec2(-t * 0.38, t * 0.31);
+                float w1 = sin(centered.x * 6.283 + t * 1.45) * cos(centered.y * 6.283 - t * 1.15) * 0.42;
+                float swirlA = theta * 3.0 + r * 11.5 - t * 3.4 + w1;
+                float swirlB = -theta * 2.0 + r * 8.5 + t * 2.35 - w1 * 0.85;
             
-                float stormBandA = 0.5 + 0.5 * sin(swirlA + jzGlintNoise(vortexUvA * 2.6) * 3.6);
-                float stormBandB = 0.5 + 0.5 * cos(swirlB - jzGlintNoise(vortexUvB * 2.3) * 3.1);
-                float eyeFade = smoothstep(0.02, 0.14, r);
-                float funnelEnergy = smoothstep(0.28, 0.92, stormBandA * 0.62 + stormBandB * 0.52) * (0.65 + 0.35 * eyeFade);
+                float nSw = jzGlintNoise(centered * 4.5 + vec2(t * 0.6, -t * 0.4));
+                float armA = smoothstep(0.18, 0.94, 0.5 + 0.5 * sin(swirlA + nSw * 2.4));
+                float armB = smoothstep(0.22, 0.92, 0.5 + 0.5 * cos(swirlB - nSw * 2.1));
+                float cycloneAura = clamp(armA * 0.65 + armB * 0.45, 0.0, 1.0);
             
-                // Sharpness tightens at higher glint resolution (512x -> 2048x)
-                float boltPower = mix(6.5, 11.5, clamp((resNorm - 1.0) / 3.0, 0.0, 1.0));
-                float branchPower = boltPower + 2.0;
-                float ridgeA = jzRidgedLightning(vortexUvA * (2.6 + resNorm * 0.25) + vec2(0.0, t * 1.9), octaves);
-                float ridgeB = jzRidgedLightning(vortexUvB * (3.3 + resNorm * 0.30) - vec2(t * 1.6, 0.0), octaves);
-                float arcPrimary = pow(clamp(ridgeA, 0.0, 1.0), boltPower);
-                float arcBranch  = pow(clamp(ridgeB, 0.0, 1.0), branchPower) * 0.92;
-            
-                // High-voltage traveling pulse & crackling resolution-scaled micro-sparks
-                float pulse = 0.72 + 0.28 * sin(t * 8.2 + r * 11.0 - theta * 3.0);
-                float sparkFreq = 10.0 + resNorm * 4.5;
-                float sparkField = pow(jzGlintNoise(vortexUvA * sparkFreq + vec2(t * 5.2, -t * 4.1)), 11.0) * 2.6;
+                vec2 vortexUvA = vec2(cos(swirlA), sin(swirlA)) * (r * 3.2 + 0.45) + centered * 3.6 + vec2(0.0, t * 0.95);
+                vec2 vortexUvB = vec2(cos(swirlB), sin(swirlB)) * (r * 2.7 + 0.38) - centered * 3.0 - vec2(t * 0.78, 0.0);
+                float ridgeA = jzRidgedLightning(vortexUvA * (1.25 + resNorm * 0.12), octaves);
+                float ridgeB = jzRidgedLightning(vortexUvB * (1.55 + resNorm * 0.15) + vec2(4.2, -3.1), octaves);
+                float arcA = smoothstep(0.54, 0.93, ridgeA);
+                float arcB = smoothstep(0.58, 0.94, ridgeB) * 0.88;
+                float haloA = pow(clamp(ridgeA, 0.0, 1.0), 2.4);
+                float pulse = 0.78 + 0.22 * sin(t * 6.5 + r * 9.0 - theta * 2.0);
             
                 vec3 userHex = max(push.colorModulator.rgb, vec3(0.04));
                 float intensity = clamp(push.colorModulator.a, 0.0, 2.5);
+                vec3 plasmaBody = userHex * (cycloneAura * 0.85 + haloA * 1.45 + (arcA + arcB) * 2.20) * pulse;
+                vec3 arcCore = mix(userHex, vec3(1.0, 0.99, 1.0), 0.45) * pow(clamp(max(arcA, arcB), 0.0, 1.0), 2.4) * 1.55;
             
-                // 3-tier ionized plasma spectrum: subtle cyclone mist -> electric filaments -> white-hot lightning core
-                vec3 nebulaCol = userHex * 0.26 * funnelEnergy;
-                vec3 arcGlow   = userHex * (arcPrimary * 2.4 + arcBranch * 1.8) * pulse;
-                vec3 whiteCore = mix(userHex, vec3(1.0, 0.99, 1.0), 0.90)
-                               * (pow(clamp(arcPrimary + arcBranch, 0.0, 1.0), 1.8) * 2.8 + sparkField);
-            
-                vec3 finalRgb = (nebulaCol + arcGlow + whiteCore) * intensity;
-                float alpha = clamp((funnelEnergy * 0.24 + (arcPrimary + arcBranch) * 0.95 + sparkField * 0.55) * intensity, 0.0, 0.96);
+                vec3 finalRgb = (plasmaBody + arcCore) * intensity;
+                float alpha = clamp((cycloneAura * 0.26 + max(arcA, arcB) * 0.85) * intensity, 0.0, 0.94);
                 if (alpha < 0.015) {
                     discard;
                 }

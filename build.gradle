@@ -40,7 +40,8 @@ def detectHostJzPlatform = {
     return "${osKey}-${archKey}".toString()
 }
 def hostJzPlatform = detectHostJzPlatform()
-def rawJzTarget = (project.findProperty('jzTarget') ?: 'windows-x64').toString().trim().toLowerCase(Locale.ROOT)
+def isDistBuild = gradle.startParameter.taskNames.any { it.toLowerCase(Locale.ROOT).contains('dist') } || project.hasProperty('dist')
+def rawJzTarget = isDistBuild ? 'all' : (project.findProperty('jzTarget') ?: 'windows-x64').toString().trim().toLowerCase(Locale.ROOT)
 def resolvedJzTarget = (rawJzTarget == 'current') ? hostJzPlatform : rawJzTarget
 def jzAgentExt = hostJzPlatform.startsWith('windows') ? 'dll' : (hostJzPlatform.startsWith('macos') ? 'dylib' : 'so')
 def jzAgentFile = file("${projectDir}/modules/JZNativeJVMManipulator/build/dist/jz_jvm_manipulator-${hostJzPlatform}.${jzAgentExt}")
@@ -295,6 +296,9 @@ tasks.register('auditNativeMatrix') {
     group = 'verification'
     description = 'Audits @NativeCapability loaders against src/main/resources/natives/ and @FallbackProvider coverage.'
     onlyIf { !project.hasProperty('skipNativeAudit') || project.property('skipNativeAudit').toString() != 'true' }
+    inputs.files(fileTree('src/main/java') { include '**/*.java' })
+    inputs.dir('src/main/resources/natives')
+    outputs.file(layout.buildDirectory.file('reports/native-matrix-audit.ok'))
 
     doLast {
         def nativesRoot = file('src/main/resources/natives')
@@ -364,6 +368,9 @@ tasks.register('auditNativeMatrix') {
         if (!errors.isEmpty()) {
             throw new GradleException("[JingZero-NativeAudit] FAILED (${errors.size()} mismatch(es)):\n  - " + errors.join('\n  - '))
         }
+        def stamp = layout.buildDirectory.file('reports/native-matrix-audit.ok').get().asFile
+        stamp.parentFile.mkdirs()
+        stamp.text = "OK: ${checkedLoaders} loaders, ${fallbackCaps.size()} fallbacks\n"
         println "[JingZero-NativeAudit] OK: ${checkedLoaders} @NativeCapability loader(s) & ${fallbackCaps.size()} @FallbackProvider capability group(s) verified against natives/."
     }
 }
@@ -380,6 +387,10 @@ tasks.matching { it.name == 'downloadMCMeta' }.configureEach {
 // ARTIFACT ASSEMBLY & RE-OBFUSCATION TASK GRAPH
 // ==============================================================================
 tasks.named('jar', Jar).configure {
+    if (isDistBuild) {
+        // Zero-Deflate passthrough so reobfJar -> zstdDist compresses raw data directly with -22 --ultra --long=31
+        entryCompression = ZipEntryCompression.STORED
+    }
     manifest {
         attributes([
                 'Specification-Title'     : mod_id,
@@ -441,6 +452,26 @@ tasks.named('assemble').configure {
     if (!project.hasProperty('noZstd') || project.property('noZstd').toString() != 'true') {
         finalizedBy 'zstdJar'
     }
+}
+
+// ==============================================================================
+// ASSEMBLE DIST — Full Unexcluded Multi-Platform Solid .jar.zst (-22 --ultra --long=31)
+// ==============================================================================
+tasks.register('zstdDist', net.chiretallyn.gradle.zstd.ZstdSolidDistTask) {
+    group = 'distribution'
+    description = 'Packages the STORED SRG-remapped JAR into a solid *.jar.zst using zstd -22 --ultra --long=31.'
+    dependsOn 'reobfJar'
+    inputArchive.set(tasks.named('jar', Jar).flatMap { it.archiveFile })
+    outputArchive.set(layout.buildDirectory.file("distributions/${mod_id}-${mod_version}.jar.zst"))
+    compressionLevel.set(22)
+    longWindowLog.set(31)
+    workers.set(Runtime.getRuntime().availableProcessors())
+}
+
+tasks.register('assembleDist') {
+    group = 'distribution'
+    description = 'Full unexcluded release build (all platforms, zero Deflate, solid zstd -22 --ultra --long=31 *.jar.zst).'
+    dependsOn 'reobfJar', 'zstdDist'
 }
 
 publishing {
@@ -546,8 +577,9 @@ java {
 // ==============================================================================
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
+    options.incremental = true
     options.fork = true
-    options.forkOptions.memoryMaximumSize = '8g'
+    options.forkOptions.memoryMaximumSize = '3g'
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
     // targeting the Java 25 virtual machine bytecode spec.
     // --release is handled by the toolchain above; --enable-preview is still needed.

@@ -243,16 +243,27 @@ abstract class ZstdJarTask extends DefaultTask {
         def entryMetadata = new ArrayList<EntryMetadata>()
         long totalUncompressedSize = 0
 
-        // Create ForkJoinPool for parallel compression workers
-        def forkJoinPool = new ForkJoinPool(compressionParallelism)
+        // Create work-stealing ForkJoinPool (asyncMode = true) for parallel compression workers
+        def forkJoinPool = new ForkJoinPool(
+                compressionParallelism,
+                ForkJoinPool.defaultForkJoinWorkerThreadFactory,
+                null,
+                true)
+        def ctxCache = new java.util.concurrent.ConcurrentLinkedQueue<ZstdCompressCtx>()
+        def threadCtx = ThreadLocal.withInitial({
+            ZstdCompressCtx c = new ZstdCompressCtx()
+            ctxCache.add(c)
+            return c
+        })
 
         try {
-            logger.lifecycle("[GradleJargenZstd] Compressing ${totalEntries} entries with ${compressionParallelism} workers (work-stealing)")
+            logger.lifecycle("[GradleJargenZstd] Compressing ${totalEntries} entries with ${compressionParallelism} workers (async work-stealing)")
 
-            // Start worker threads — each pulls from workQueue and pushes to resultsQueue
+            // Start worker tasks — each pulls from workQueue and reuses its thread-local ZstdCompressCtx
             def workerFutures = []
             for (int w = 0; w < compressionParallelism; w++) {
-                def future = CompletableFuture.runAsync(() -> {
+                def future = CompletableFuture.runAsync({
+                    ZstdCompressCtx workerCtx = threadCtx.get()
                     while (!Thread.currentThread().isInterrupted()) {
                         int[] seqAndEntry = workQueue.poll()
                         if (seqAndEntry == null) break // Queue empty, all work done
@@ -261,23 +272,20 @@ abstract class ZstdJarTask extends DefaultTask {
                         def entry = entryList.get(seq)
                         
                         try {
-                            def task = new CompressionTask(entry, level, manifestContent, useSuperCompression)
+                            def task = new CompressionTask(entry, level, manifestContent, useSuperCompression, workerCtx)
                             def result = task.compute()
                             
                             if (result != null) {
-                                // Write compressed data to temp file immediately
+                                // Write compressed data to temp file without per-entry fsync stalls
                                 // Format: 4 bytes CRC32 + compressed data
                                 def tempFile = new File(tempDir, String.format('entry_%06d.dat', seq))
                                 def fos = new FileOutputStream(tempFile)
                                 def ch = fos.getChannel()
-                                // Write CRC-32 header
                                 def crcBuf = java.nio.ByteBuffer.allocate(4).putInt(result.value.crc32)
                                 crcBuf.flip()
                                 ch.write(crcBuf)
-                                // Write compressed data directly from byte array
                                 def dataBuf = java.nio.ByteBuffer.wrap(result.value.compressedData)
                                 ch.write(dataBuf)
-                                ch.force(true)
                                 ch.close()
                                 fos.close()
                                 
@@ -404,6 +412,12 @@ abstract class ZstdJarTask extends DefaultTask {
             logger.lifecycle("[GradleJargenZstd] Progress: ${formatSize(finalBytes)}/${formatSize(totalBytesToCompress)} (${percent}%) — " +
                 "Elapsed: ${elapsed / 1000}s (all entries complete)")
         } finally {
+            for (ZstdCompressCtx c : ctxCache) {
+                try {
+                    c.close()
+                } catch (Throwable ignored) {
+                }
+            }
             forkJoinPool.shutdown()
         }
 
@@ -500,12 +514,14 @@ abstract class ZstdJarTask extends DefaultTask {
         final int compressionLevel
         final String manifestContent
         final boolean useSuperCompression
+        final ZstdCompressCtx sharedCtx
 
-        CompressionTask(Map.Entry<String, File> entry, int compressionLevel, String manifestContent, boolean useSuperCompression) {
+        CompressionTask(Map.Entry<String, File> entry, int compressionLevel, String manifestContent, boolean useSuperCompression, ZstdCompressCtx sharedCtx = null) {
             this.entry = entry
             this.compressionLevel = compressionLevel
             this.manifestContent = manifestContent
             this.useSuperCompression = useSuperCompression
+            this.sharedCtx = sharedCtx
         }
 
         @Override
@@ -596,41 +612,25 @@ abstract class ZstdJarTask extends DefaultTask {
          * These are the most aggressive settings zstd supports.
          */
         private byte[] compressWithMaxParams(byte[] data, int level) {
-            ZstdCompressCtx ctx = new ZstdCompressCtx()
+            ZstdCompressCtx ctx = (sharedCtx != null) ? sharedCtx : new ZstdCompressCtx()
+            boolean ownsCtx = (sharedCtx == null)
             try {
+                ctx.reset()
                 ctx.setLevel(level)
-                
-                // Set maximum compression parameters
-                // windowLog: 27 = 128MB (maximum back-reference distance)
-                // Higher values increase compression ratio but require more memory
-                ctx.setWindowLog(27)
-                
-                // chainLog: 27 (fully searched segment — more compression, slower)
-                ctx.setChainLog(27)
-                
-                // hashLog: 27 (dispatch table — larger = faster but more memory)
-                ctx.setHashLog(27)
-                
-                // searchLog: 10 (number of searches — more = better compression, slower)
+                // Per-entry windowLog=24 (16MB) covers individual assets while keeping 8-14 parallel workers within RAM
+                ctx.setWindowLog(24)
+                ctx.setChainLog(24)
+                ctx.setHashLog(24)
                 ctx.setSearchLog(10)
-                
-                // minMatch: 3 (minimum match length — smaller = better compression)
                 ctx.setMinMatch(3)
-                
-                // targetLength: 16384 (acceptable match size for optimal parser)
                 ctx.setTargetLength(16384)
-                
-                // strategy: 9 = btultra2 (strongest strategy available)
                 ctx.setStrategy(9)
-                
-                // Set workers to 0 for single-threaded compression within each task
-                // (parallelism is handled by ForkJoinPool at task level)
                 ctx.setWorkers(0)
-                
-                // Compress the data
                 return ctx.compress(data)
             } finally {
-                ctx.close()
+                if (ownsCtx) {
+                    ctx.close()
+                }
             }
         }
 

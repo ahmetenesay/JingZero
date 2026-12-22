@@ -65,6 +65,11 @@ public final class GpuEntityModelCompiler {
 
     /** Size in bytes of {@code GeometryInstanceRecord} in {@code common.glsl} (Set 0, Binding 8). */
     public static final int INSTANCE_RECORD_BYTES = 64;
+    /**
+     * Bit 31 of GeometryInstanceRecord.materialInfo.y marks enchanted objects for 3D RT Emissive Storm-Vortex Glint + GI.
+     */
+    public static final int INSTANCE_FLAG_ENCHANT_GLINT = 0x80000000;
+
     /** Maximum active bone/part instances per frame in {@code InstanceGeometrySSBO} (16,384 bones = 1 MB). */
     public static final int MAX_FRAME_BONE_INSTANCES = 16384;
 
@@ -650,6 +655,8 @@ public final class GpuEntityModelCompiler {
 
         // Use pre-resolved Materialize 5-channel PBR binding if this BakedModel maps onto a known KTX2 block sprite
         var preBinding = bakedItemPbrBindings.get(model);
+        boolean isEnchanted = (stack != null && stack.hasFoil());
+        int enchantBit = isEnchanted ? INSTANCE_FLAG_ENCHANT_GLINT : 0;
 
         int instanceIdx;
         int pbrFlags;
@@ -668,11 +675,11 @@ public final class GpuEntityModelCompiler {
             instFlags = isAlphaOrTrans ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE;
             instanceIdx = recordGpuDirectionalBlockInstance(
                     baked, worldMat4, idNorm3, binding, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);
-            // Preserve PBR_FLAG_IS_ENTITY_PART (+ PBR_FLAG_ALPHA_CUTOUT for 2D/flat items) so AnyHit discards alpha=0 borders!
+            // Preserve PBR_FLAG_IS_ENTITY_PART (+ PBR_FLAG_ALPHA_CUTOUT for 2D/flat items) + INSTANCE_FLAG_ENCHANT_GLINT
             if (instanceIdx >= 0) {
                 long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
                 int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | extraFlags);
+                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, (prevFlags & 0x7FFFFFFF) | extraFlags | enchantBit);
             }
         } else {
             if (blocksAtlasId <= 0 || !VulkanTextureManager.getInstance().hasTexture(blocksAtlasId)) {
@@ -683,6 +690,11 @@ public final class GpuEntityModelCompiler {
             instFlags = VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS;
             instanceIdx = recordGpuBoneInstance(
                     baked, worldMat4, idNorm3, blocksAtlasId, pbrFlags, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);
+            if (instanceIdx >= 0 && isEnchanted) {
+                long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
+                int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
+                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | enchantBit);
+            }
         }
 
         if (instanceIdx >= 0) {

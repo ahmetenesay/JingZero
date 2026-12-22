@@ -1391,7 +1391,9 @@ void main() {
                             if (prd.hitKind != 0u && prd.emissiveMask > 0.01
                             && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.01) {
                                 vec3 emitN = normalize(prd.geomNormal);
-                                vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
+                                vec3 emitCenter = (prd.transKind == 10u)
+                                        ? (prd.worldPos + emitN * 0.03)
+                                        : (floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5);
                                 if (!foundEmitFace || distance(emitCenter, foundEmitCenter) > 0.55) {
                                     vec3 toEmit = emitCenter - savedHitPos;
                                     float distEmit = max(0.35, length(toEmit));
@@ -1584,9 +1586,11 @@ void main() {
                         && ((prd.emissiveMask > 0.05 && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.02)
                             || isBrightIndirectGi)) {
                             vec3 emitN = normalize(prd.geomNormal);
-                            vec3 candPos = (prd.emissiveMask > 0.05)
-                                    ? (floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5)
-                                    : (prd.worldPos + emitN * 0.04);
+                            vec3 candPos = (prd.transKind == 10u)
+                                    ? (prd.worldPos + emitN * 0.03)
+                                    : ((prd.emissiveMask > 0.05)
+                                            ? (floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5)
+                                            : (prd.worldPos + emitN * 0.04));
                             vec3 candCol = (prd.emissiveMask > 0.05) ? prd.waterColor : min(probeRad * 0.65, vec3(6.0));
                             float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, candPos, candCol);
                             if (pProbe > 1e-4) {

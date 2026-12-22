@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 512L; // 480B base + ivec4 targetedBlockPos (16B) + vec4 mipAdaptiveParams (16B)
+    private static final long CAMERA_UBO_SIZE = 528L; // 480B base + targetedBlockPos (16B) + mipAdaptiveParams (16B) + enchantGlintConfig (16B)
     private static final int FLUID_GRID_SIZE = 256;
     private static final float FLUID_DOMAIN_METERS = 64.0f;
     private static final float FLUID_TEXEL_METERS = FLUID_DOMAIN_METERS / FLUID_GRID_SIZE; // 0.25m/texel
@@ -2646,6 +2646,10 @@ public final class ShaderSystem {
         int aoIdx = Math.max(0, Math.min(15, Math.round(cfgAoStrength * 10.0f)));
         flags |= (aoIdx << 18);
         if (cfgFmcaaEnabled) flags |= (1 << 22);
+        var vCfgGlint = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+        int glintRgb = vCfgGlint.resolveEnchantGlintRgb();
+        int glintResTier = Math.max(0, Math.min(3, (vCfgGlint.resolveEnchantGlintResolution() - 512) / 512));
+        flags |= (glintResTier << 23);
         bb.putInt(width).putInt(height).putInt(frameCounter++).putInt(flags);
 
         // Live Dynamic Shader Performance, Materialize PBR & Camera Auto-Exposure UBO tail (bytes 272..319)
@@ -2797,6 +2801,13 @@ public final class ShaderSystem {
                 .putFloat((float) Math.max(1, height))
                 .putFloat(renderDistBlocks)
                 .putFloat(tanHalfFovY);
+
+        // Enchantment Glint linear RGB + HDR intensity (vec4 enchantGlintConfig: bytes 512..527)
+        float gR = (float) Math.pow(((glintRgb >> 16) & 0xFF) / 255.0, 2.2);
+        float gG = (float) Math.pow(((glintRgb >> 8) & 0xFF) / 255.0, 2.2);
+        float gB = (float) Math.pow((glintRgb & 0xFF) / 255.0, 2.2);
+        float gInt = Math.max(0.0f, Math.min(2.5f, vCfgGlint.enchantGlintIntensity));
+        bb.putFloat(gR).putFloat(gG).putFloat(gB).putFloat(gInt);
 
         System.arraycopy(scratchCurViewProj, 0, prevViewProj, 0, 16);
     }

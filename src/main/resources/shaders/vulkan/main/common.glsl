@@ -239,6 +239,7 @@ struct CameraData {
     vec4 cloudParams2; // x = dayTimeSec (monotonic 8-day wrap synced to DayTime), y = dayPhaseRad (0..2*PI), z = thunderStrength (0..1), w = reserved
     ivec4 targetedBlockPos; // xyz = crosshair BlockHitResult coords, w = bit0 valid | bit1 isolateMode
     vec4 mipAdaptiveParams; // x = active viewport width, y = active viewport height, z = renderDistanceBlocks, w = tanHalfFovY
+    vec4 enchantGlintConfig;// rgb = linear Hex glint color, w = HDR intensity (0.0 .. 2.0)
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -274,6 +275,9 @@ uint  getTexFilterMode()      { return (camera.screenDim.w >> 11u) & 3u; } // 0=
 float getMipLodBias()         { return (float((camera.screenDim.w >> 14u) & 15u) - 4.0) * 0.25; }
 float getAoStrength()         { return float((camera.screenDim.w >> 18u) & 15u) * 0.1; }
 bool isFmcaaEnabled() { return (JZ_ENABLE_FMCAA != 0) && ((camera.screenDim.w & (1u << 22)) != 0u); }
+float getEnchantGlintRes() { return float(512u + (((camera.screenDim.w >> 23u) & 3u) * 512u)); }
+vec3 getEnchantGlintColor() { return max(camera.enchantGlintConfig.rgb, vec3(0.02)); }
+float getEnchantGlintIntensity() { return clamp(camera.enchantGlintConfig.w, 0.0, 2.5); }
 
 float getAutoExposureKey()    { return clamp(camera.shaderParams0.x, 0.08, 0.60); }
 float getMaterializeEdgePow() { return clamp(camera.shaderParams0.y, 0.0, 2.0); }
@@ -2649,6 +2653,83 @@ vec3 evaluateAtmosphereClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBas
         return evaluateVoxelClouds(origin, rayDir, sunDir, skyBase, twilight);
     }
     return evaluateVolumetricClouds(origin, rayDir, sunDir, skyBase, twilight, isPrimaryRay, isSpecRefl, ditherNoise);
+}
+
+// Smooth 2D value noise & ridged multifractal plasma evaluator for Storm-Vortex Electric Enchantment Glint
+float jzGlintHash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float jzGlintNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = jzGlintHash21(i);
+    float b = jzGlintHash21(i + vec2(1.0, 0.0));
+    float c = jzGlintHash21(i + vec2(0.0, 1.0));
+    float d = jzGlintHash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float jzGlintRidged(vec2 p, int octaves) {
+    float sum = 0.0;
+    float amp = 0.56;
+    float norm = 0.0;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 5; i++) {
+        if (i >= octaves) break;
+        float n = 1.0 - abs(jzGlintNoise(p) * 2.0 - 1.0);
+        sum += (n * n) * amp;
+        norm += amp;
+        p = rot * p * 2.05 + vec2(1.73, 9.21);
+        amp *= 0.52;
+    }
+    return sum / max(norm, 1e-4);
+}
+
+void evaluateStormVortexGlint(
+    vec2 uv,
+    float fresnel,
+    vec2 viewShift,
+    float timeSec,
+    float glintRes,
+    vec3 glintColor,
+    float glintIntensity,
+out vec3 outEmissive,
+out float outEnergy
+) {
+    float resNorm = clamp(glintRes / 512.0, 1.0, 4.0);
+    int octaves = (glintRes >= 1536.0) ? 5 : 4;
+    vec2 c = fract(uv + viewShift * 0.14) - 0.5;
+    float r = length(c);
+    float theta = atan(c.y, c.x);
+
+    float w1 = sin(c.x * 6.283 + timeSec * 1.45) * cos(c.y * 6.283 - timeSec * 1.15) * 0.42;
+    float swirlA = theta * 3.0 + r * 11.5 - timeSec * 3.4 + w1;
+    float swirlB = -theta * 2.0 + r * 8.5 + timeSec * 2.35 - w1 * 0.85;
+
+    float armA = smoothstep(0.18, 0.94, 0.5 + 0.5 * sin(swirlA + jzGlintNoise(c * 4.5 + vec2(timeSec * 0.6, -timeSec * 0.4)) * 2.4));
+    float armB = smoothstep(0.22, 0.92, 0.5 + 0.5 * cos(swirlB - jzGlintNoise(c * 3.8 - vec2(timeSec * 0.5, timeSec * 0.35)) * 2.1));
+    float cycloneAura = clamp(armA * 0.65 + armB * 0.45, 0.0, 1.0);
+
+    vec2 pA = vec2(cos(swirlA), sin(swirlA)) * (r * 3.2 + 0.45) + c * 3.6 + vec2(0.0, timeSec * 0.95);
+    vec2 pB = vec2(cos(swirlB), sin(swirlB)) * (r * 2.7 + 0.38) - c * 3.0 - vec2(timeSec * 0.78, 0.0);
+    float ridgeA = jzGlintRidged(pA * (1.25 + resNorm * 0.12), octaves);
+    float ridgeB = jzGlintRidged(pB * (1.55 + resNorm * 0.15) + vec2(4.2, -3.1), octaves);
+
+    float arcA = smoothstep(0.54, 0.93, ridgeA);
+    float arcB = smoothstep(0.58, 0.94, ridgeB) * 0.88;
+    float haloA = pow(clamp(ridgeA, 0.0, 1.0), 2.4);
+    float pulse = 0.78 + 0.22 * sin(timeSec * 6.5 + r * 9.0 - theta * 2.0);
+    float fresnelRim = pow(clamp(fresnel, 0.0, 1.0), 1.65);
+
+    vec3 plasmaBody = glintColor * (cycloneAura * 1.15 + haloA * 2.25 + (arcA + arcB) * 3.60 + fresnelRim * 1.35) * pulse;
+    vec3 arcCore = mix(glintColor, vec3(1.0, 0.99, 1.0), 0.46) * pow(clamp(max(arcA, arcB), 0.0, 1.0), 2.4) * 2.35;
+
+    outEmissive = (plasmaBody + arcCore) * glintIntensity;
+    outEnergy = clamp((cycloneAura * 0.35 + max(arcA, arcB) * 0.85 + fresnelRim * 0.35) * glintIntensity, 0.0, 1.0);
 }
 
 #endif // JING_COMMON_HWRT_GLSL

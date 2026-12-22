@@ -121,21 +121,8 @@ public abstract class ItemRendererGpuMixin {
         if (!compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay)) {
             return;
         }
-        // If enchanted, still emit the glint-only pass so our Storm-Vortex Electric Glint renders over the ray-traced item
-        if (itemStack.hasFoil()) {
-            MultiBufferSource src = JZ_BUFFER_SRC_STACK.get().isEmpty() ? null : JZ_BUFFER_SRC_STACK.get().peek();
-            if (src != null) {
-                try {
-                    JZ_EMITTING_GLINT_ONLY.set(Boolean.TRUE);
-                    VertexConsumer glintBuf = src.getBuffer(RenderType.glintDirect());
-                    ((ItemRenderer) (Object) this).renderModelLists(
-                            model, itemStack, combinedLight, combinedOverlay, poseStack, glintBuf);
-                } finally {
-                    JZ_EMITTING_GLINT_ONLY.set(Boolean.FALSE);
-                }
-            }
-        }
-        // Cancel duplicate albedo-only vanilla raster draw so ONLY the ray-traced PBR BLAS/TLAS item renders!
+        // Cancel duplicate albedo-only vanilla raster draw (and broken GL_EQUAL 2D glint overlay)
+        // so ONLY the ray-traced PBR + HDR Storm-Vortex Electric Glint + Emissive GI renders!
         ci.cancel();
     }
 }

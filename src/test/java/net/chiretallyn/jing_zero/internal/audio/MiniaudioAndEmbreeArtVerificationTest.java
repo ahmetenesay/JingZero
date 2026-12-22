@@ -804,9 +804,9 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                 String engineText = java.nio.file.Files.readString(engineSrc);
                 assertTrue(screenText.contains("JZVideoPalette") && screenText.contains("options.directionalAudio()")
                                 && screenText.contains("options.showSubtitles()") && screenText.contains("SoundSource.values()")
-                                && screenText.contains("updateCurrentDescriptionForFrame")
+                                && screenText.contains("JZRichTooltipRenderer.updateHoverFromWidgets")
                                 && screenText.contains("captureVanillaSoundSnapshot")
-                                && screenText.contains("Hazırlanıyor"),
+                                && screenText.contains("JZLocale.tr"),
                         "JZAudioSettingsScreen must use JZVideoPalette, vanilla SoundSource/subtitles/directionalAudio, snapshot revert & hover fix");
                 assertTrue(!engineText.contains("TbbExecutor") && !engineText.contains("TbbTaskArena"),
                         "EmbreeAcousticEngine must not carry extra TbbExecutor/TbbTaskArena coupling");

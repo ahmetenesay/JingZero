@@ -572,7 +572,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     // Resolve directional face slice from hit normal (_top, _bottom, _yy, _vside, _north, _south, _east, _west, _xx, _zz, _hside)
     uint faceSliceId = resolveDirectionalFaceSlice(surf.geomNormal16, rec);
     uint pbrFlags    = rec.materialInfo.y & 0xFFFFu;
-    uint sharedPhys  = (rec.materialInfo.y >> 16u) & 0xFFFFu;
+    uint sharedPhys  = (rec.materialInfo.y >> 16u) & 0x7FFFu;
 
     if (surf.ktx2FaceSlice > 0u || (surf.ktx2PbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         faceSliceId = surf.ktx2FaceSlice;
@@ -1696,6 +1696,7 @@ void main() {
     vec3  unifiedMeanColor = vec3(0.0);
     float unifiedLightNorm = 0.0;
     bool  isEmissiveBlock  = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u);
+    bool  isEnchantGlint   = ((rec.materialInfo.y & 0x80000000u) != 0u);
     if (isEmissiveBlock) {
         evaluateScannedEmissive(mat, emissive, emissiveMask, darkDamp, unifiedMeanColor, unifiedLightNorm);
         if ((pbrFlags & PBR_FLAG_LAVA) != 0u && isWaterRealistic()) {
@@ -1714,17 +1715,36 @@ void main() {
             emissive *= vec3(1.15, 1.02, 1.28);
         }
     }
+    if (isEnchantGlint) {
+        float glintIntensity = getEnchantGlintIntensity();
+        if (glintIntensity > 0.005) {
+            vec3 glintCol = getEnchantGlintColor();
+            float glintFresnel = pow(clamp(1.0 - max(0.0, dot(shadingN, V)), 0.0, 1.0), 1.65);
+            vec2 viewShift = vec2(dot(V, mat.worldTangent), dot(V, mat.worldBitangent));
+            vec2 glintUv = mix(mat.emissiveUv, fract(vec2(dot(worldPos, mat.worldTangent), dot(worldPos, mat.worldBitangent)) * 0.85), 0.35);
+            vec3 glintHdr = vec3(0.0);
+            float glintEnergy = 0.0;
+            evaluateStormVortexGlint(glintUv, glintFresnel, viewShift, camera.camPos.w, getEnchantGlintRes(), glintCol, glintIntensity, glintHdr, glintEnergy);
+            emissive += glintHdr;
+            emissiveMask = max(emissiveMask, clamp(glintEnergy * 0.95 + 0.35 * glintIntensity, 0.0, 1.0));
+            unifiedMeanColor = max(unifiedMeanColor, glintCol * clamp(0.95 * glintIntensity, 0.15, 2.5));
+            unifiedLightNorm = max(unifiedLightNorm, clamp(0.85 * glintIntensity, 0.0, 1.0));
+        }
+    }
 
     if (prd.bounceIndex == 0u && !mat.isWater) {
         // Export real 3D normal-mapped & relief-twisted surface tangent into unused waterColor slot for raygen anisotropic reflection shading
         prd.waterColor = mat.worldTangent;
-    } else if (prd.bounceIndex > 0u && isEmissiveBlock) {
+    } else if (prd.bounceIndex > 0u && (isEmissiveBlock || isEnchantGlint)) {
         // Export unified, slightly brightened & saturated diffuse-map mean color across the entire 1x1 block face
         prd.waterColor = unifiedMeanColor;
         emissiveMask   = max(emissiveMask, unifiedLightNorm);
         // Smooth, non-blotchy colored illumination onto neighboring GI surfaces
         if (!incomingSpecRefl) {
-            emissive = mix(emissive, unifiedMeanColor, 0.72);
+            emissive = mix(emissive, unifiedMeanColor * (isEnchantGlint ? 2.2 : 1.0), 0.72);
+        }
+        if (isEnchantGlint) {
+            prd.transKind = 10u;
         }
     }
 
