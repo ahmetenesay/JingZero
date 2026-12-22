@@ -394,13 +394,18 @@ void depositIrradianceBrickCache(vec3 worldPos, vec3 irr) {
     }
 }
 
-float sampleOpenVklAtmoDensity(vec3 worldPos) {
-    if (!isOpenVklVolumeActive()) return 0.0;
-    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(256.0, 128.0, 256.0) + vec3(0.5);
+vec4 sampleOpenVklVolumeRGBA(vec3 worldPos) {
+    if (!isOpenVklVolumeActive()) return vec4(0.0);
+    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(96.0, 48.0, 96.0) + vec3(0.5);
     if (any(lessThan(rel, vec3(0.0))) || any(greaterThan(rel, vec3(1.0)))) {
-        return 0.0;
+        return vec4(0.0);
     }
-    return max(0.0, textureLod(openVklVolumeSampler, rel, 0.0).r);
+    vec4 s = textureLod(openVklVolumeSampler, rel, 0.0);
+    return vec4(max(0.0, s.r), max(0.0, s.g), clamp(s.b, 0.05, 0.98), clamp(s.a, -1.0, 1.0));
+}
+
+float sampleOpenVklAtmoDensity(vec3 worldPos) {
+    return sampleOpenVklVolumeRGBA(worldPos).r;
 }
 
 // -----------------------------------------------------------------------------

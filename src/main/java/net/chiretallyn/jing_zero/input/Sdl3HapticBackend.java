@@ -263,7 +263,9 @@ public final class Sdl3HapticBackend implements GlfwGamepadManager.HapticBackend
     public void tickStopWatchdog() {
         if (!rumbleActive) return;
         JZInputConfig cfg = JZInputConfig.getInstance();
-        if (!cfg.isSdl3ApiSelected() || !cfg.hapticsEnabled || System.nanoTime() >= rumbleStopDeadlineNs) {
+        if (!cfg.isRumbleEffectiveEnabled()
+                || !GlfwGamepadManager.getInstance().isGamepadDrivingInput()
+                || System.nanoTime() >= rumbleStopDeadlineNs) {
             stopAllRumble();
         }
     }

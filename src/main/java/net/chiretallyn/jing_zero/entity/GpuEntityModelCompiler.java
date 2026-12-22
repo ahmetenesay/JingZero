@@ -657,17 +657,22 @@ public final class GpuEntityModelCompiler {
         int instFlags;
         if (preBinding != null && preBinding.has5ChannelArray()) {
             var binding = preBinding;
-            pbrFlags = binding.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
-            boolean isAlphaOrTrans = ((pbrFlags & (VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT | VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)) != 0);
+            boolean isFlatSpriteItem = (stack != null && !(stack.getItem() instanceof net.minecraft.world.item.BlockItem))
+                    || !model.isGui3d();
+            int extraFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                    | (isFlatSpriteItem ? VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT : 0);
+            pbrFlags = binding.packFlagsAndSharedPhysics() | extraFlags;
+            boolean isAlphaOrTrans = isFlatSpriteItem
+                    || ((pbrFlags & (VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT | VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)) != 0);
             sbtOffset = isAlphaOrTrans ? 2 : 0;
             instFlags = isAlphaOrTrans ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE;
             instanceIdx = recordGpuDirectionalBlockInstance(
                     baked, worldMat4, idNorm3, binding, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);
-            // Preserve PBR_FLAG_IS_ENTITY_PART so shader reads PackedModelVertex16 BDA
+            // Preserve PBR_FLAG_IS_ENTITY_PART (+ PBR_FLAG_ALPHA_CUTOUT for 2D/flat items) so AnyHit discards alpha=0 borders!
             if (instanceIdx >= 0) {
                 long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
                 int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART);
+                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | extraFlags);
             }
         } else {
             if (blocksAtlasId <= 0 || !VulkanTextureManager.getInstance().hasTexture(blocksAtlasId)) {

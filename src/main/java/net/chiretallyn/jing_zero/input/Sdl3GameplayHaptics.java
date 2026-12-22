@@ -172,7 +172,19 @@ public final class Sdl3GameplayHaptics {
         }
         LocalPlayer player = mc.player;
         GlfwGamepadManager gp = GlfwGamepadManager.getInstance();
-        if (!JZInputConfig.getInstance().isRumbleEffectiveEnabled() || !gp.isHapticsSupported()) {
+        // In AUTO mode, any live keyboard/mouse action immediately hands control off the gamepad and silences motors
+        if (JZInputConfig.getInstance().inputDeviceMode == JZInputConfig.InputDeviceMode.AUTO
+                && !gp.isGamepadHoldingMovementOrCombat()
+                && (mc.mouseHandler.isLeftPressed() || mc.mouseHandler.isRightPressed()
+                || mc.options.keyUp.isDown() || mc.options.keyDown.isDown()
+                || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown()
+                || mc.options.keyJump.isDown())) {
+            gp.notifyKeyboardMouseActivity();
+        }
+        if (!JZInputConfig.getInstance().isRumbleEffectiveEnabled()
+                || !gp.isGamepadDrivingInput()
+                || !gp.isHapticsSupported()) {
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             captureBaseline(player);
             return;
         }

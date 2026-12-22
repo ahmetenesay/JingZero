@@ -10,7 +10,8 @@ import java.util.Properties;
 
 /**
  * Configuration and persistence for JingZero's BepuPhysics v2 parameters
- * (ropes, non-deterministic 3D block fracture shards, explosion kinematics, and OpenVKL explosion smoke).
+ * (ropes, non-deterministic 3D block fracture shards, secondary momentum breaking,
+ * impact audio, distance culling, and Intel OpenVKL 2.0 3D smoke/dust/fire).
  */
 public final class JZPhysicsConfig {
 
@@ -20,85 +21,90 @@ public final class JZPhysicsConfig {
     public static final int MIN_LONGITUDINAL_SEGMENTS = 16;
     public static final int MAX_LONGITUDINAL_SEGMENTS = 512;
 
-    public static final int MIN_SHARDS_PER_BLOCK = 3;
-    public static final int MAX_SHARDS_PER_BLOCK = 12;
+    public static final int MIN_SHARDS_PER_BLOCK = 6;
+    public static final int MAX_SHARDS_PER_BLOCK = 48;
     public static final int MIN_ACTIVE_SHARDS = 128;
-    public static final int MAX_ACTIVE_SHARDS = 1024;
+    public static final int MAX_ACTIVE_SHARDS = 2048;
     public static final int MIN_SHARD_TRIANGLES = 32;
     public static final int MAX_SHARD_TRIANGLES = 128;
     public static final int MIN_PROTOTYPE_COUNT = 16;
     public static final int MAX_PROTOTYPE_COUNT = 64;
     public static final float MIN_HAND_LIFETIME_SEC = 1.0f;
-    public static final float MAX_HAND_LIFETIME_SEC = 8.0f;
+    public static final float MAX_HAND_LIFETIME_SEC = 10.0f;
     public static final float MIN_EXPLOSION_LIFETIME_SEC = 2.0f;
-    public static final float MAX_EXPLOSION_LIFETIME_SEC = 15.0f;
+    public static final float MAX_EXPLOSION_LIFETIME_SEC = 18.0f;
     public static final float MIN_EXPLOSION_FORCE_SCALE = 0.25f;
     public static final float MAX_EXPLOSION_FORCE_SCALE = 3.0f;
     public static final float MIN_SMOKE_DENSITY_SCALE = 0.25f;
     public static final float MAX_SMOKE_DENSITY_SCALE = 3.0f;
+    public static final float MIN_FRACTURE_RENDER_DIST = 16.0f;
+    public static final float MAX_FRACTURE_RENDER_DIST = 128.0f;
 
     private static final Path CONFIG_PATH = Paths.get("config", "jing_zero_physics.properties");
     private static volatile JZPhysicsConfig instance;
 
-    /**
-     * Distance (blocks) at which an over-stretched leash snaps.
-     */
     public float leashSnapDistance = 12.0f;
-
-    /**
-     * Maximum dynamic longitudinal rope segments (16..512), scaled by actual rope length + stretch.
-     */
     public int leashMaxLongitudinalSegments = MAX_LONGITUDINAL_SEGMENTS;
 
     /**
-     * Enables real-time BEPU v2 rigid-body 3D block fracture shards on hand break &amp; explosions.
+     * Enables real-time BEPUphysics v2 Simulation 3D convex block fracture shards.
      */
     public boolean blockFractureEnabled = true;
 
     /**
-     * Base convex shards spawned per fractured block (non-deterministically jittered at runtime).
+     * Base non-deterministic shards spawned per broken block (6..48, default 18).
      */
-    public int fractureShardsPerBlock = 6;
+    public int fractureShardsPerBlock = 18;
 
     /**
-     * Maximum concurrent active 3D rigid-body fracture shards in VulkanTLAS Tier 2.
+     * Maximum concurrent active 3D BEPU shards in VulkanTLAS Tier 2 (128..2048, default 1024).
      */
-    public int fractureMaxActiveShards = 512;
+    public int fractureMaxActiveShards = 1024;
 
-    /**
-     * Upper triangle budget per watertight convex fracture shard (32..128).
-     */
+    /** Upper triangle budget per watertight convex shard (32..128, default 96). */
     public int fractureShardMaxTriangles = 96;
 
-    /**
-     * Number of rolling non-deterministic shard BLAS/ConvexHull slots (16..64).
-     */
+    /** Rolling non-deterministic 7-morphology shard BLAS/ConvexHull slots (16..64, default 64). */
     public int fracturePrototypeCount = 64;
 
     /**
-     * Lifetime of hand-broken block shards in seconds (1.0..8.0).
+     * Hand-broken shard lifetime in seconds (1.0..10.0, default 4.0).
      */
-    public float fractureHandLifetimeSec = 3.5f;
+    public float fractureHandLifetimeSec = 4.0f;
 
     /**
-     * Lifetime of explosion-ejected block shards in seconds (2.0..15.0).
+     * Explosion debris lifetime in seconds (2.0..18.0, default 8.0).
      */
-    public float fractureExplosionLifetimeSec = 7.0f;
+    public float fractureExplosionLifetimeSec = 8.0f;
 
-    /**
-     * Radial impulse &amp; spin multiplier for explosion debris (0.25x..3.0x).
-     */
-    public float explosionForceScale = 1.0f;
+    /** Radial blast impulse &amp; spin multiplier (0.25x..3.0x). */
+    public float explosionForceScale = 1.15f;
 
-    /**
-     * Enables Intel OpenVKL 2.0 3D volumetric explosion smoke plumes.
-     */
+    /** Enables Intel OpenVKL 2.0 3D RGBA16F volumetric smoke, block-colored dust, and blackbody fire. */
     public boolean explosionSmokeVklEnabled = true;
 
     /**
-     * Density multiplier for volumetric OpenVKL explosion smoke (0.25x..3.0x).
+     * Optical density &amp; fire glow multiplier for OpenVKL 3D smoke/dust/fire (0.25x..3.0x).
      */
-    public float explosionSmokeDensityScale = 1.2f;
+    public float explosionSmokeDensityScale = 1.35f;
+
+    /**
+     * Enables momentum-based secondary shattering of fragile blocks (glass, ice, lanterns, leaves).
+     */
+    public boolean fractureSecondaryBreakEnabled = true;
+
+    /**
+     * Enables throttled physical block impact &amp; clatter sounds when shards collide.
+     */
+    public boolean fractureImpactAudioEnabled = true;
+
+    /**
+     * Suppresses vanilla 2D billboard block-break &amp; explosion sprites when 3D shards &amp; OpenVKL dust are active.
+     */
+    public boolean suppressVanillaBreakParticles = true;
+
+    /** Maximum distance (blocks) from camera at which fractured blocks spawn 3D debris (16..128). */
+    public float fractureMaxRenderDistance = 56.0f;
 
     private JZPhysicsConfig() {
         load();
@@ -124,15 +130,10 @@ public final class JZPhysicsConfig {
         return cur;
     }
 
-    /**
-     * Computes dynamic longitudinal rope segments in {@code [16 .. leashMaxLongitudinalSegments]}
-     * scaled proportionally by rope arc length and stretch margin (reaching 512 near full stretch/snap).
-     */
     public static int computeDynamicLongitudinalSegments(double ropeLength, float snapDistance) {
         float safeSnap = Math.max(MIN_LEASH_SNAP_DISTANCE, Math.min(MAX_LEASH_SNAP_DISTANCE, snapDistance));
         int maxSeg = Math.max(MIN_LONGITUDINAL_SEGMENTS,
                 Math.min(MAX_LONGITUDINAL_SEGMENTS, getInstance().leashMaxLongitudinalSegments));
-        // Scale smoothly with length (~32 segs/block at medium length, capped at 512)
         double frac = Math.max(0.0, Math.min(1.0, ropeLength / Math.max(1.0, safeSnap * 0.85)));
         int dynamic = (int) Math.round(MIN_LONGITUDINAL_SEGMENTS + frac * (maxSeg - MIN_LONGITUDINAL_SEGMENTS));
         return Math.max(MIN_LONGITUDINAL_SEGMENTS, Math.min(maxSeg, dynamic));
@@ -180,21 +181,29 @@ public final class JZPhysicsConfig {
         this.explosionForceScale = other.explosionForceScale;
         this.explosionSmokeVklEnabled = other.explosionSmokeVklEnabled;
         this.explosionSmokeDensityScale = other.explosionSmokeDensityScale;
+        this.fractureSecondaryBreakEnabled = other.fractureSecondaryBreakEnabled;
+        this.fractureImpactAudioEnabled = other.fractureImpactAudioEnabled;
+        this.suppressVanillaBreakParticles = other.suppressVanillaBreakParticles;
+        this.fractureMaxRenderDistance = other.fractureMaxRenderDistance;
     }
 
     public void resetDefaults() {
         this.leashSnapDistance = 12.0f;
         this.leashMaxLongitudinalSegments = MAX_LONGITUDINAL_SEGMENTS;
         this.blockFractureEnabled = true;
-        this.fractureShardsPerBlock = 6;
-        this.fractureMaxActiveShards = 512;
+        this.fractureShardsPerBlock = 18;
+        this.fractureMaxActiveShards = 1024;
         this.fractureShardMaxTriangles = 96;
         this.fracturePrototypeCount = 64;
-        this.fractureHandLifetimeSec = 3.5f;
-        this.fractureExplosionLifetimeSec = 7.0f;
-        this.explosionForceScale = 1.0f;
+        this.fractureHandLifetimeSec = 4.0f;
+        this.fractureExplosionLifetimeSec = 8.0f;
+        this.explosionForceScale = 1.15f;
         this.explosionSmokeVklEnabled = true;
-        this.explosionSmokeDensityScale = 1.2f;
+        this.explosionSmokeDensityScale = 1.35f;
+        this.fractureSecondaryBreakEnabled = true;
+        this.fractureImpactAudioEnabled = true;
+        this.suppressVanillaBreakParticles = true;
+        this.fractureMaxRenderDistance = 56.0f;
     }
 
     public JZPhysicsConfig snapshot() {
@@ -213,23 +222,28 @@ public final class JZPhysicsConfig {
             leashMaxLongitudinalSegments = parseInt(p.getProperty("leashMaxLongitudinalSegments"),
                     MAX_LONGITUDINAL_SEGMENTS, MIN_LONGITUDINAL_SEGMENTS, MAX_LONGITUDINAL_SEGMENTS);
             blockFractureEnabled = parseBool(p.getProperty("blockFractureEnabled"), true);
-            fractureShardsPerBlock = parseInt(p.getProperty("fractureShardsPerBlock"), 6,
+            fractureShardsPerBlock = parseInt(p.getProperty("fractureShardsPerBlock"), 18,
                     MIN_SHARDS_PER_BLOCK, MAX_SHARDS_PER_BLOCK);
-            fractureMaxActiveShards = parseInt(p.getProperty("fractureMaxActiveShards"), 512,
+            fractureMaxActiveShards = parseInt(p.getProperty("fractureMaxActiveShards"), 1024,
                     MIN_ACTIVE_SHARDS, MAX_ACTIVE_SHARDS);
             fractureShardMaxTriangles = parseInt(p.getProperty("fractureShardMaxTriangles"), 96,
                     MIN_SHARD_TRIANGLES, MAX_SHARD_TRIANGLES);
             fracturePrototypeCount = parseInt(p.getProperty("fracturePrototypeCount"), 64,
                     MIN_PROTOTYPE_COUNT, MAX_PROTOTYPE_COUNT);
-            fractureHandLifetimeSec = parseFloat(p.getProperty("fractureHandLifetimeSec"), 3.5f,
+            fractureHandLifetimeSec = parseFloat(p.getProperty("fractureHandLifetimeSec"), 4.0f,
                     MIN_HAND_LIFETIME_SEC, MAX_HAND_LIFETIME_SEC);
-            fractureExplosionLifetimeSec = parseFloat(p.getProperty("fractureExplosionLifetimeSec"), 7.0f,
+            fractureExplosionLifetimeSec = parseFloat(p.getProperty("fractureExplosionLifetimeSec"), 8.0f,
                     MIN_EXPLOSION_LIFETIME_SEC, MAX_EXPLOSION_LIFETIME_SEC);
-            explosionForceScale = parseFloat(p.getProperty("explosionForceScale"), 1.0f,
+            explosionForceScale = parseFloat(p.getProperty("explosionForceScale"), 1.15f,
                     MIN_EXPLOSION_FORCE_SCALE, MAX_EXPLOSION_FORCE_SCALE);
             explosionSmokeVklEnabled = parseBool(p.getProperty("explosionSmokeVklEnabled"), true);
-            explosionSmokeDensityScale = parseFloat(p.getProperty("explosionSmokeDensityScale"), 1.2f,
+            explosionSmokeDensityScale = parseFloat(p.getProperty("explosionSmokeDensityScale"), 1.35f,
                     MIN_SMOKE_DENSITY_SCALE, MAX_SMOKE_DENSITY_SCALE);
+            fractureSecondaryBreakEnabled = parseBool(p.getProperty("fractureSecondaryBreakEnabled"), true);
+            fractureImpactAudioEnabled = parseBool(p.getProperty("fractureImpactAudioEnabled"), true);
+            suppressVanillaBreakParticles = parseBool(p.getProperty("suppressVanillaBreakParticles"), true);
+            fractureMaxRenderDistance = parseFloat(p.getProperty("fractureMaxRenderDistance"), 56.0f,
+                    MIN_FRACTURE_RENDER_DIST, MAX_FRACTURE_RENDER_DIST);
         } catch (IOException ignored) {
         }
     }
@@ -248,6 +262,8 @@ public final class JZPhysicsConfig {
         explosionForceScale = Math.max(MIN_EXPLOSION_FORCE_SCALE, Math.min(MAX_EXPLOSION_FORCE_SCALE, explosionForceScale));
         explosionSmokeDensityScale = Math.max(MIN_SMOKE_DENSITY_SCALE,
                 Math.min(MAX_SMOKE_DENSITY_SCALE, explosionSmokeDensityScale));
+        fractureMaxRenderDistance = Math.max(MIN_FRACTURE_RENDER_DIST,
+                Math.min(MAX_FRACTURE_RENDER_DIST, fractureMaxRenderDistance));
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
             Properties p = new Properties();
@@ -263,6 +279,10 @@ public final class JZPhysicsConfig {
             p.setProperty("explosionForceScale", Float.toString(explosionForceScale));
             p.setProperty("explosionSmokeVklEnabled", Boolean.toString(explosionSmokeVklEnabled));
             p.setProperty("explosionSmokeDensityScale", Float.toString(explosionSmokeDensityScale));
+            p.setProperty("fractureSecondaryBreakEnabled", Boolean.toString(fractureSecondaryBreakEnabled));
+            p.setProperty("fractureImpactAudioEnabled", Boolean.toString(fractureImpactAudioEnabled));
+            p.setProperty("suppressVanillaBreakParticles", Boolean.toString(suppressVanillaBreakParticles));
+            p.setProperty("fractureMaxRenderDistance", Float.toString(fractureMaxRenderDistance));
             try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
                 p.store(out, "JingZero BepuPhysics v2 Configuration");
             }

@@ -145,7 +145,8 @@
       "FrustumSimdMixin",
       "BannerRendererMixin",
       "CapeLayerMixin",
-      "WorldOpenFlowsMixin"
+      "WorldOpenFlowsMixin",
+      "ParticleEngineMixin"
     ],
     "injectors": {
         "defaultRequire": 1

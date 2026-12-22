@@ -96,6 +96,7 @@ public abstract class LevelBlockChangeMixin {
         if (level.isClientSide) {
             EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnBlockDirty(pos);
+            net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance().invalidateWorldStatic(pos);
         }
     }
 

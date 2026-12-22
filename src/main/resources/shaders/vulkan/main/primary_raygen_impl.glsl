@@ -197,6 +197,152 @@ vec3 evaluateVolumetricCelestialShafts(
     return shafts * contrastGate;
 }
 
+// Smooth 3D value-noise FBM for volumetric OpenVKL smoke, mineral dust, and roaring explosion flames
+float vklHash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float vklNoise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n000 = vklHash31(i + vec3(0.0, 0.0, 0.0));
+    float n100 = vklHash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = vklHash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = vklHash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = vklHash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = vklHash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = vklHash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = vklHash31(i + vec3(1.0, 1.0, 1.0));
+    float nx00 = mix(n000, n100, f.x);
+    float nx10 = mix(n010, n110, f.x);
+    float nx01 = mix(n001, n101, f.x);
+    float nx11 = mix(n011, n111, f.x);
+    return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+
+float vklBillowFbm(vec3 p, float t) {
+    vec3 q = p * 0.85 - vec3(0.0, t * 1.15, 0.0);
+    float a = vklNoise3(q);
+    float b = vklNoise3(q * 2.13 + vec3(4.1, -t * 1.7, 2.7));
+    return a * 0.65 + b * 0.35;
+}
+
+// Physical Blackbody radiation ramp: dark crimson ember -> roaring orange flame -> incandescent yellow-white blast
+vec3 evaluateBlackbodyFireColor(float temp) {
+    float t = max(0.0, temp);
+    vec3 crimson = vec3(0.95, 0.08, 0.01);
+    vec3 orange  = vec3(2.40, 0.62, 0.06);
+    vec3 gold    = vec3(4.80, 2.60, 0.55);
+    vec3 white   = vec3(8.50, 7.60, 5.80);
+    if (t < 0.45) {
+        return mix(vec3(0.0), crimson, smoothstep(0.04, 0.45, t));
+    } else if (t < 1.05) {
+        return mix(crimson, orange, (t - 0.45) / 0.60);
+    } else if (t < 1.75) {
+        return mix(orange, gold, (t - 1.05) / 0.70);
+    }
+    return mix(gold, white, clamp((t - 1.75) / 1.10, 0.0, 1.0));
+}
+
+// True 3D Beer-Lambert volumetric integration of OpenVKL RGBA16F smoke, block-colored mineral dust, and internal fire.
+// Returns vec4(inScatteredAndFireRGB, transmittance) so bright fire shines visibly THROUGH and BEHIND swirling dark smoke!
+vec4 evaluateOpenVklSmokeDustFire(
+    vec3 rayOrigin,
+    vec3 rayDir,
+    float primaryHitT,
+    vec3 sunDirNorm,
+    float jitter,
+    float timeSec,
+    int stepCount
+) {
+    if (!isOpenVklVolumeActive()) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+
+    vec3 boxHalf = vec3(48.0, 24.0, 48.0);
+    vec3 boxMin = camera.camPos.xyz - boxHalf;
+    vec3 boxMax = camera.camPos.xyz + boxHalf;
+    vec3 invDir = 1.0 / mix(rayDir, vec3(1e-6), lessThan(abs(rayDir), vec3(1e-6)));
+    vec3 t0s = (boxMin - rayOrigin) * invDir;
+    vec3 t1s = (boxMax - rayOrigin) * invDir;
+    vec3 tSmall = min(t0s, t1s);
+    vec3 tBig   = max(t0s, t1s);
+    float tEnter = max(0.20, max(tSmall.x, max(tSmall.y, tSmall.z)));
+    float tExit  = min(min(primaryHitT, 72.0), min(tBig.x, min(tBig.y, tBig.z)));
+    if (tExit <= tEnter + 0.05) {
+        return vec4(0.0, 0.0, 0.0, 1.0);
+    }
+
+    int steps = max(4, min(48, stepCount));
+    float span = tExit - tEnter;
+    float dt = span / float(steps);
+
+    float sunElev = clamp(sunDirNorm.y, -0.25, 1.0);
+    float dayFactor = smoothstep(-0.12, 0.25, sunElev);
+    vec3 sunCol = mix(vec3(0.09, 0.12, 0.22), mix(vec3(1.15, 0.62, 0.34), vec3(1.35, 1.28, 1.18), smoothstep(0.05, 0.45, sunElev)), dayFactor);
+    vec3 ambCol = mix(vec3(0.04, 0.06, 0.11), vec3(0.28, 0.35, 0.48), dayFactor);
+
+    float cosTheta = dot(rayDir, sunDirNorm);
+    float hgG = 0.52;
+    float hgPhase = (1.0 - hgG * hgG) / (4.0 * 3.14159265 * pow(max(0.05, 1.0 + hgG * hgG - 2.0 * hgG * cosTheta), 1.5));
+    float forwardGain = 0.55 + clamp(hgPhase * 2.2, 0.0, 2.2);
+
+    vec3 accumRad = vec3(0.0);
+    float transmittance = 1.0;
+
+    for (int i = 0; i < steps; ++i) {
+        float t = tEnter + (float(i) + jitter) * dt;
+        vec3 p = rayOrigin + rayDir * t;
+        vec4 vkl = sampleOpenVklVolumeRGBA(p);
+        float rawDens = vkl.r;
+        float rawFire = vkl.g;
+        if (rawDens < 0.004 && rawFire < 0.008) {
+            continue;
+        }
+
+        // High-frequency 3D animated curl-billow detail so smoke/dust/fire have crisp volumetric silhouettes
+        float detail = vklBillowFbm(p, timeSec);
+        float effDens = rawDens * mix(0.45, 1.55, detail);
+        float effFire = rawFire * mix(0.55, 1.55, vklBillowFbm(p * 1.45 + vec3(1.7), timeSec * 1.8));
+
+        // Reconstruct colored mineral dust / dark explosion soot albedo from packed (lum, warmth)
+        float lum = vkl.b;
+        float warmth = vkl.a;
+        vec3 dustTint = vec3(
+            clamp(1.0 + warmth * 0.28, 0.65, 1.30),
+            clamp(1.0 + warmth * 0.06, 0.80, 1.15),
+            clamp(1.0 - warmth * 0.32, 0.58, 1.32)
+        );
+        vec3 smokeAlbedo = clamp(dustTint * lum, vec3(0.04), vec3(0.96));
+
+        // Lightweight directional self-shadowing along Sun direction inside the 3D volume (1 tap!)
+        vec4 sunProbe = sampleOpenVklVolumeRGBA(p + sunDirNorm * 2.2);
+        float selfShadow = exp(-sunProbe.r * 1.45);
+
+        // Internal fire-to-smoke scattering: hot blast core glows orange through surrounding smoke billows!
+        vec3 fireGlow = evaluateBlackbodyFireColor(effFire);
+        vec3 scatterColor = smokeAlbedo * (ambCol + sunCol * (selfShadow * forwardGain) + fireGlow * 0.38);
+
+        float sigmaT = effDens * 0.68;
+        float stepTrans = exp(-sigmaT * dt);
+        float scatterWeight = (1.0 - stepTrans);
+
+        // True volumetric composition: foreground smoke attenuates fire behind it via `transmittance`,
+        // while fire inside/behind translucent smoke radiates warmly straight through!
+        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 0.42 * dt));
+        transmittance *= stepTrans;
+
+        if (transmittance < 0.02) {
+            break;
+        }
+    }
+
+    return vec4(accumRad, transmittance);
+}
+
 // =============================================================================
 // 1. RNG, Spatiotemporal Blue Noise (STBN) & Owen-Scrambled Sobol
 // =============================================================================
@@ -873,6 +1019,13 @@ void main() {
                             sunDirNorm, prd.skyLight
                         );
                     }
+                    if (!isWaterExit) {
+                        float rDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+                        vec4 rVol = evaluateOpenVklSmokeDustFire(
+                            hitWorldPos + geomN * 0.02, reflDir, rDist, sunDirNorm,
+                            SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 10);
+                        reflRad = reflRad * rVol.a + rVol.rgb;
+                    }
                     float rLum = Luminance(reflRad);
                     if (rLum > 42.0) {
                         reflRad *= (42.0 / rLum);
@@ -1047,6 +1200,15 @@ void main() {
                                 specRad, savedHitPos, specDir, prd.hitT, push.rayMaxDist,
                                 sunDirNorm, prd.skyLight
                             );
+                        }
+                        if (savedRough < 0.45) {
+                            float sDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+                            vec4 sVol = evaluateOpenVklSmokeDustFire(
+                                savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
+                                SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 8);
+                            specRad = specRad * sVol.a + sVol.rgb;
+                        }
+                        if (prd.hitKind != 0u) {
                             if (anisoMode > 0u && prd.emissiveMask > 0.01 && max(prd.waterColor.r, max(prd.waterColor.g, prd.waterColor.b)) > 0.01) {
                                 vec3 emitN = normalize(prd.geomNormal);
                                 vec3 emitCenter = floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5;
@@ -1383,10 +1545,14 @@ void main() {
 
     // Real 3D Ray-Marched Volumetric Sun & Moon Crepuscular Light Shafts (dynamically controlled via CameraUBO!)
     float volJitter = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx * 7u + 19u);
+    vec3 unjitRayDir = normalize(unjitDir.xyz);
     vec3 volShafts = evaluateVolumetricCelestialShafts(
-        rayOrigin, normalize(unjitDir.xyz), primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
+        rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
+    vec4 vklSmokeFire = evaluateOpenVklSmokeDustFire(
+        rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 32);
 
-    vec3 finalColor = ((radianceAccum / float(dynSamples)) + volShafts) * push.exposure;
+    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts;
+    vec3 finalColor = baseRadiance * push.exposure;
     if (any(isnan(finalColor)) || any(isinf(finalColor))) {
         finalColor = vec3(0.0);
     }

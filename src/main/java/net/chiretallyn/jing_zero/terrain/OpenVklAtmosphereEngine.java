@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.terrain;
 import net.chiretallyn.jing_zero.memory.TbbArena;
 import net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks;
 import net.chiretallyn.jing_zero.memory.VulkanVramCleaner;
+import net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig;
 import net.chiretallyn.jing_zero.vulkan.VulkanContext;
 import net.chiretallyn.jing_zero.vulkan.VulkanFastCmd;
 import net.chiretallyn.vkl.VKLNative;
@@ -14,48 +15,74 @@ import org.apache.logging.log4j.Logger;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * <h1>OpenVklAtmosphereEngine</h1>
- * Low-frequency CPU + Intel OpenVKL 2.0 3D Atmospheric / Fog / Cloud Density Volume Engine.
+ * Real-Time Intel OpenVKL 2.0 Multi-Attribute 3D Volumetric Field Engine powering:
+ * <ul>
+ *   <li><b>Explosion Fireballs &amp; Rising Charcoal Smoke Mushrooms:</b> Thermal buoyancy, vortex-ring expansion,
+ *       incandescent blackbody fire temperature ({@code .g}) radiating from inside/behind swirling dark soot ({@code .r}),
+ *       and ground shockwave dust rings.</li>
+ *   <li><b>Hand-Break &amp; Impact Mineral Dust Clouds:</b> Block-colored 3D volumetric mineral dust puffs
+ *       ({@code .b} = albedo luminance, {@code .a} = warm/cool mineral tint) advected by {@code WindFieldSystem}.</li>
+ *   <li><b>Atmospheric Ground Mist &amp; Troposphere Haze:</b> Optional OpenVKL hybrid atmospheric field.</li>
+ * </ul>
  * <p>
- * Follows the JingZero Hybrid Golden Rule: runs asynchronously on a dedicated background thread
- * (zero Render Thread stalls, zero per-pixel CPU work) evaluating a camera-anchored
- * {@code 64x32x64} structured 3D volume ({@code R16_SFLOAT}, 256 KB) backed by a real
- * Intel OpenVKL structured-regular volume + sampler when {@code openvkl.dll} is available,
- * and uploads updated slices via a host-coherent staging buffer into a Vulkan 3D {@code VkImage}
- * sampled by GPU raygen volumetrics ({@code openVklVolumeSampler}, Set 0 Binding 22).
+ * Uses a camera-anchored {@code 96x48x96} (1.0 block/voxel) {@code VK_FORMAT_R16G16B16A16_SFLOAT} 3D {@code VkImage}
+ * backed by a native Intel OpenVKL 2.0 multi-attribute {@code structuredRegular} volume (Attribute 0: optical density,
+ * Attribute 1: fire temperature) uploaded asynchronously with zero Render Thread stalls.
  */
 public final class OpenVklAtmosphereEngine {
 
-    public static final int VOL_X = 64;
-    public static final int VOL_Y = 32;
-    public static final int VOL_Z = 64;
+    public static final int VOL_X = 96;
+    public static final int VOL_Y = 48;
+    public static final int VOL_Z = 96;
+    public static final float VOXEL_SPACING_M = 1.0f;
+    public static final float WORLD_EXTENT_X = VOL_X * VOXEL_SPACING_M; // 96m
+    public static final float WORLD_EXTENT_Y = VOL_Y * VOXEL_SPACING_M; // 48m
+    public static final float WORLD_EXTENT_Z = VOL_Z * VOXEL_SPACING_M; // 96m
+
     private static final Logger LOGGER = LogManager.getLogger("JingZero-OpenVKL");
     private static final OpenVklAtmosphereEngine INSTANCE = new OpenVklAtmosphereEngine();
-    private static final int TOTAL_VOXELS = VOL_X * VOL_Y * VOL_Z; // 131,072 voxels
-    private static final long STAGING_BYTES = (long) TOTAL_VOXELS * 2L; // R16_SFLOAT = 256 KB
+    private static final int TOTAL_VOXELS = VOL_X * VOL_Y * VOL_Z; // 442,368 voxels
+    private static final int CHANNELS = 4; // RGBA16F: R=density, G=fireTemp, B=albedoLum, A=dustWarmth
+    private static final int TOTAL_HALF_SHORTS = TOTAL_VOXELS * CHANNELS;
+    private static final long STAGING_BYTES = (long) TOTAL_HALF_SHORTS * 2L; // 3.53 MB
+
+    private static final int MAX_SMOKE_PLUMES = 24;
+    private static final int MAX_DUST_PUFFS = 48;
+
     private final AtomicBoolean workerRunning = new AtomicBoolean(false);
-    private final short[] readyHalfVoxels = new short[TOTAL_VOXELS];
+    private final short[] readyHalfVoxels = new short[TOTAL_HALF_SHORTS];
+    private final short[] scratchHalfVoxels = new short[TOTAL_HALF_SHORTS];
     private final ExecutorService vklExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "JingZero-OpenVKL-Atmosphere");
+        Thread t = new Thread(r, "JingZero-OpenVKL-Volumetrics");
         t.setDaemon(true);
         t.setPriority(Thread.NORM_PRIORITY - 1);
         return t;
     });
-    private volatile int volumetricDeviceMode = 0; // 0=GPU only, 1=Hybrid GPU+OpenVKL, 2=CPU OpenVKL+TBB
+    private final List<SmokePlume> smokePlumes = new ArrayList<>(MAX_SMOKE_PLUMES);
     private volatile boolean vklNativeReady = false;
     private volatile boolean gpuVolumeReady = false;
     private volatile boolean uploadPending = false;
+
     private MemorySegment vklDevice = MemorySegment.NULL;
     private MemorySegment vklVolume = MemorySegment.NULL;
     private MemorySegment vklSampler = MemorySegment.NULL;
-    private MemorySegment vklData = MemorySegment.NULL;
+    private final List<DustPuff> dustPuffs = new ArrayList<>(MAX_DUST_PUFFS);
+    private volatile int volumetricDeviceMode = 0; // 0=GPU only (+on-demand VKL smoke/dust/fire), 1=Hybrid, 2=CPU OpenVKL
+    private MemorySegment vklDensityData = MemorySegment.NULL;
     private Arena vklArena = null;
-    private MemorySegment vklHostFloats = MemorySegment.NULL;
+    private MemorySegment vklFireData = MemorySegment.NULL;
+    private MemorySegment vklAttrArrayData = MemorySegment.NULL;
+
     private MemorySegment vkDevice = MemorySegment.NULL;
     private MemorySegment volImage = MemorySegment.NULL;
     private MemorySegment volMemory = MemorySegment.NULL;
@@ -67,44 +94,135 @@ public final class OpenVklAtmosphereEngine {
     private long lastDispatchFrame = -1000L;
     private float lastCamX = Float.NaN, lastCamY = Float.NaN, lastCamZ = Float.NaN;
 
-    // =========================================================================
-    // Explosion 3D Volumetric Smoke Plumes (OpenVKL 2.0 + R16_SFLOAT 3D Volume)
-    // =========================================================================
-    private static final int MAX_SMOKE_PLUMES = 24;
     private final Object smokeLock = new Object();
-    private final java.util.List<SmokePlume> smokePlumes = new java.util.ArrayList<>(MAX_SMOKE_PLUMES);
+    private MemorySegment vklHostDensityFloats = MemorySegment.NULL;
+    private MemorySegment vklHostFireFloats = MemorySegment.NULL;
     private volatile boolean smokeFinalZeroFlushPending = false;
     private volatile float lastUpdateTimeSec = 0.0f;
 
-    private static float evaluateSmokeDensityArray(
-            SmokePlume[] snap, float wx, float wy, float wz, float nowSec, float windVelX, float windVelZ) {
-        if (snap.length == 0) return 0.0f;
-        float sum = 0.0f;
-        for (SmokePlume p : snap) {
+    private static void accumulateEventsAtVoxel(
+            SmokePlume[] plumes,
+            DustPuff[] puffs,
+            float wx, float wy, float wz,
+            float nowSec, float windVelX, float windVelZ,
+            float[] outRgba) {
+        float totalDens = 0.0f;
+        float totalFire = 0.0f;
+        float weightedLum = 0.0f;
+        float weightedWarm = 0.0f;
+
+        // 1. Explosion Fireballs, Rising Soot Mushrooms & Ground Shockwave Dust Rings
+        for (SmokePlume p : plumes) {
             float env = p.currentEnvelope(nowSec);
             if (env <= 0.002f) continue;
 
             float age = p.age(nowSec);
-            // Advect plume core softly with wind as it rises
-            float cx = (float) p.originX + windVelX * age * 0.65f;
+            float cx = (float) p.originX + windVelX * age * 0.60f;
             float cy = p.currentCenterY(nowSec);
-            float cz = (float) p.originZ + windVelZ * age * 0.65f;
+            float cz = (float) p.originZ + windVelZ * age * 0.60f;
             float rad = p.currentRadius(nowSec);
 
+            // (A) Rising buoyant mushroom cap + turbulent stem
             float dx = wx - cx;
-            float dy = (wy - cy) * 0.82f; // Vertically elongated buoyant anvil column
+            float dy = wy - cy;
+            float dz = wz - cz;
+            float horiz2 = dx * dx + dz * dz;
+            float cutoff = rad * 2.25f;
+
+            if (horiz2 + dy * dy * 0.55f <= cutoff * cutoff) {
+                float normR2 = (horiz2 + dy * dy * 0.72f) / Math.max(0.25f, rad * rad);
+                float falloff = (float) Math.exp(-normR2 * 1.40f);
+                // Turbulent 3D billow curl
+                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.62f + p.curlSeed + age * 2.1f)
+                        * Math.cos(wz * 0.58f - wy * 0.48f + age * 1.6f));
+                float smokeD = p.peakDensity * env * falloff * curl;
+
+                // Incandescent fire core sits inside & slightly lower in the swirling mushroom so fire shines THROUGH smoke!
+                float fireEnv = p.currentFireEnvelope(nowSec);
+                float fireD = 0.0f;
+                if (fireEnv > 0.004f) {
+                    float fDy = wy - (cy - rad * 0.16f);
+                    float fRad = rad * (0.68f + 0.14f * (float) Math.sin(age * 6.0f + p.curlSeed));
+                    float fNorm2 = (horiz2 + fDy * fDy * 0.85f) / Math.max(0.18f, fRad * fRad);
+                    float fireFalloff = (float) Math.exp(-fNorm2 * 1.85f);
+                    float flicker = (float) (0.72 + 0.28 * Math.sin(wx * 1.35f - wy * 1.15f + age * 9.5f + p.curlSeed));
+                    fireD = p.peakFireTemp * fireEnv * fireFalloff * flicker;
+                }
+
+                // Dark charcoal soot in the explosion core (albedoLum ~ 0.11..0.18), slightly warmer when embers glow
+                float sootLum = 0.12f + 0.06f * (1.0f - env);
+                totalDens += smokeD;
+                totalFire += fireD;
+                weightedLum += smokeD * sootLum;
+                weightedWarm += smokeD * (0.18f * fireEnv);
+            }
+
+            // (B) Expanding low-altitude ground shockwave dust torus (first 4 seconds)
+            if (age < 4.5f) {
+                float ringDy = wy - (float) (p.originY + 0.55 + age * 0.25);
+                if (Math.abs(ringDy) < 2.8f) {
+                    float ringRad = p.initialRadius * (0.75f + age * 1.15f);
+                    float hDist = (float) Math.sqrt(Math.max(0.0f, horiz2));
+                    float tubeDist = hDist - ringRad;
+                    float tubeR = 1.15f + age * 0.35f;
+                    float tubeNorm2 = (tubeDist * tubeDist + ringDy * ringDy * 1.35f) / (tubeR * tubeR);
+                    if (tubeNorm2 < 4.5f) {
+                        float ringFade = (1.0f - age / 4.5f);
+                        float ringD = p.peakDensity * 0.55f * ringFade * ringFade * (float) Math.exp(-tubeNorm2 * 1.55f);
+                        totalDens += ringD;
+                        weightedLum += ringD * 0.48f; // Lighter earthy shockwave dust
+                        weightedWarm += ringD * 0.35f;
+                    }
+                }
+            }
+        }
+
+        // 2. Block-Break Mineral Dust Puffs (colored to exact broken block!)
+        for (DustPuff dp : puffs) {
+            float age = dp.age(nowSec);
+            if (age >= dp.maxLifetimeSec) continue;
+            float t = age / dp.maxLifetimeSec;
+            float env = Math.min(1.0f, (age + 0.03f) / 0.14f) * (1.0f - t) * (1.0f - t);
+            if (env <= 0.004f) continue;
+
+            float cx = (float) dp.originX + windVelX * age * 0.45f;
+            float cy = (float) dp.originY - 0.18f * age * age + 0.22f * age; // Slight pop then mineral settling
+            float cz = (float) dp.originZ + windVelZ * age * 0.45f;
+            float rad = 0.58f + 1.25f * (float) Math.sqrt(t);
+
+            float dx = wx - cx;
+            float dy = wy - cy;
             float dz = wz - cz;
             float d2 = dx * dx + dy * dy + dz * dz;
-            float cutoff = rad * 2.15f;
-            if (d2 > cutoff * cutoff) continue;
+            if (d2 > (rad * 2.1f) * (rad * 2.1f)) continue;
 
-            float normR2 = d2 / Math.max(0.25f, rad * rad);
-            float falloff = (float) Math.exp(-normR2 * 1.45f);
-            float swirl = (float) (0.72 + 0.28 * Math.sin(wx * 0.55f + p.curlSeed + age * 1.7f)
-                    * Math.cos(wz * 0.52f - wy * 0.44f + age * 1.2f));
-            sum += p.peakDensity * env * falloff * swirl;
+            float norm2 = d2 / Math.max(0.15f, rad * rad);
+            float swirl = (float) (0.70 + 0.30 * Math.sin(wx * 1.8f + dp.curlSeed + age * 2.5f)
+                    * Math.cos(wz * 1.7f - wy * 1.4f));
+            float dustD = dp.peakDensity * env * (float) Math.exp(-norm2 * 1.55f) * swirl;
+            totalDens += dustD;
+            weightedLum += dustD * dp.albedoLum;
+            weightedWarm += dustD * dp.warmth;
+            if (dp.emissiveFire > 0.0f) {
+                totalFire += dp.emissiveFire * env * (float) Math.exp(-norm2 * 2.1f);
+            }
         }
-        return Math.min(72.0f, sum);
+
+        if (totalDens > 1e-4f) {
+            outRgba[0] = Math.min(8.0f, totalDens);
+            outRgba[1] = Math.min(5.0f, totalFire);
+            outRgba[2] = Math.max(0.06f, Math.min(0.96f, weightedLum / totalDens));
+            outRgba[3] = Math.max(-1.0f, Math.min(1.0f, weightedWarm / totalDens));
+        } else if (totalFire > 1e-4f) {
+            outRgba[0] = 0.0f;
+            outRgba[1] = Math.min(5.0f, totalFire);
+            outRgba[2] = 0.20f;
+            outRgba[3] = 0.45f;
+        }
+    }
+
+    public boolean isActive() {
+        return (volumetricDeviceMode != 0 || hasActiveVolumetricEvents() || smokeFinalZeroFlushPending) && gpuVolumeReady;
     }
 
     private OpenVklAtmosphereEngine() {
@@ -122,8 +240,10 @@ public final class OpenVklAtmosphereEngine {
         this.volumetricDeviceMode = Math.max(0, Math.min(2, mode));
     }
 
-    public boolean isActive() {
-        return (volumetricDeviceMode != 0 || hasActiveSmoke() || smokeFinalZeroFlushPending) && gpuVolumeReady;
+    public boolean hasActiveVolumetricEvents() {
+        synchronized (smokeLock) {
+            return !smokePlumes.isEmpty() || !dustPuffs.isEmpty();
+        }
     }
 
     public boolean isNativeVklActive() {
@@ -136,6 +256,12 @@ public final class OpenVklAtmosphereEngine {
         }
     }
 
+    public int getActiveDustCount() {
+        synchronized (smokeLock) {
+            return dustPuffs.size();
+        }
+    }
+
     public int getActiveSmokeCount() {
         synchronized (smokeLock) {
             return smokePlumes.size();
@@ -143,75 +269,115 @@ public final class OpenVklAtmosphereEngine {
     }
 
     /**
-     * Spawns a rising, wind-advected OpenVKL 2.0 3D volumetric smoke plume at an explosion epicenter.
+     * Spawns a full 3D volumetric explosion fireball + dark swirling soot mushroom + ground shockwave dust ring.
      */
     public void spawnExplosionSmoke(double x, double y, double z, float explosionRadius, int brokenBlocksCount) {
-        var cfg = net.chiretallyn.jing_zero.ui.physics.JZPhysicsConfig.getInstance();
+        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
         if (!cfg.explosionSmokeVklEnabled) {
             return;
         }
-        float r = Math.max(3.2f, explosionRadius * 1.45f + Math.min(3.0f, brokenBlocksCount * 0.05f));
-        float lifeSec = 7.5f + Math.min(6.0f, explosionRadius * 0.75f);
-        float density = 42.0f * cfg.explosionSmokeDensityScale;
-        float rise = 2.6f + Math.min(2.4f, explosionRadius * 0.22f);
-        float seed = (float) ((java.util.concurrent.ThreadLocalRandom.current().nextDouble() * 6.2831853));
+        float r = Math.max(2.6f, explosionRadius * 1.15f + Math.min(2.5f, brokenBlocksCount * 0.03f));
+        float lifeSec = 8.5f + Math.min(6.5f, explosionRadius * 0.85f);
+        float density = 1.95f * cfg.explosionSmokeDensityScale;
+        float fireTemp = 2.65f * cfg.explosionSmokeDensityScale;
+        float rise = 2.8f + Math.min(2.6f, explosionRadius * 0.25f);
+        float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
         synchronized (smokeLock) {
             while (smokePlumes.size() >= MAX_SMOKE_PLUMES) {
                 smokePlumes.remove(0);
             }
-            smokePlumes.add(new SmokePlume(x, y, z, r, lastUpdateTimeSec, lifeSec, density, rise, seed));
+            smokePlumes.add(new SmokePlume(x, y, z, r, lastUpdateTimeSec, lifeSec, density, fireTemp, rise, seed));
             smokeFinalZeroFlushPending = true;
         }
-        // Wake VKL worker on the very next frame
+        lastDispatchFrame = -1000L;
+    }
+
+    /**
+     * Spawns a 3D block-colored volumetric mineral dust cloud (replacing flat 2D Minecraft break particles).
+     */
+    public void spawnBlockBreakDust(
+            double x, double y, double z,
+            float r, float g, float b,
+            float opacityScale,
+            boolean emissive) {
+        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
+        if (!cfg.explosionSmokeVklEnabled) {
+            return;
+        }
+        float lum = Math.max(0.14f, Math.min(0.94f, 0.299f * r + 0.587f * g + 0.114f * b));
+        float warmth = Math.max(-1.0f, Math.min(1.0f, (r - b) * 2.2f));
+        float density = Math.max(0.25f, Math.min(2.2f, 0.92f * opacityScale * cfg.explosionSmokeDensityScale));
+        float lifeSec = 1.85f + ThreadLocalRandom.current().nextFloat() * 0.85f;
+        float fire = emissive ? 0.85f : 0.0f;
+        float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
+        synchronized (smokeLock) {
+            while (dustPuffs.size() >= MAX_DUST_PUFFS) {
+                dustPuffs.remove(0);
+            }
+            dustPuffs.add(new DustPuff(x, y, z, lastUpdateTimeSec, lifeSec, density, lum, warmth, fire, seed));
+            smokeFinalZeroFlushPending = true;
+        }
         lastDispatchFrame = -1000L;
     }
 
     public void clearSmokePlumes() {
         synchronized (smokeLock) {
             smokePlumes.clear();
+            dustPuffs.clear();
             smokeFinalZeroFlushPending = false;
         }
     }
 
     /**
-     * Evaluates instantaneous OpenVKL explosion smoke density at a world point across all active plumes.
+     * Evaluates instantaneous volumetric smoke/dust density at a world point (backwards-compatible test helper).
      */
     public float evaluateSmokeDensityAt(float wx, float wy, float wz, float nowSec, float windVelX, float windVelZ) {
-        SmokePlume[] snap;
-        synchronized (smokeLock) {
-            if (smokePlumes.isEmpty()) return 0.0f;
-            snap = smokePlumes.toArray(new SmokePlume[0]);
-        }
-        return evaluateSmokeDensityArray(snap, wx, wy, wz, nowSec, windVelX, windVelZ);
+        float[] rgba = new float[4];
+        evaluateVolumetricEventsAt(wx, wy, wz, nowSec, windVelX, windVelZ, rgba);
+        return rgba[0];
     }
 
     /**
-     * Schedules an asynchronous background 3D atmospheric density update when due, and records
-     * a zero-stall {@code vkCmdCopyBufferToImage} onto {@code cmd} whenever a fresh volume is ready.
+     * Evaluates all 4 physical OpenVKL channels {@code [density, fireTemp, albedoLum, warmth]} at world XYZ.
      */
+    public void evaluateVolumetricEventsAt(
+            float wx, float wy, float wz, float nowSec, float windVelX, float windVelZ, float[] outRgba4) {
+        SmokePlume[] pSnap;
+        DustPuff[] dSnap;
+        synchronized (smokeLock) {
+            pSnap = smokePlumes.isEmpty() ? new SmokePlume[0] : smokePlumes.toArray(new SmokePlume[0]);
+            dSnap = dustPuffs.isEmpty() ? new DustPuff[0] : dustPuffs.toArray(new DustPuff[0]);
+        }
+        outRgba4[0] = 0.0f;
+        outRgba4[1] = 0.0f;
+        outRgba4[2] = 0.25f;
+        outRgba4[3] = 0.0f;
+        accumulateEventsAtVoxel(pSnap, dSnap, wx, wy, wz, nowSec, windVelX, windVelZ, outRgba4);
+    }
+
     public void updateAndRecordUpload(
             MemorySegment cmd, Arena arena, long frameCounter,
             float camX, float camY, float camZ, float rainStrength, float cloudCoverage, float timeSec) {
         this.lastUpdateTimeSec = timeSec;
-        boolean hadSmokeBeforePrune = hasActiveSmoke();
-        if (hadSmokeBeforePrune) {
+        if (hasActiveVolumetricEvents()) {
             synchronized (smokeLock) {
                 smokePlumes.removeIf(p -> p.isExpired(timeSec));
+                dustPuffs.removeIf(d -> d.isExpired(timeSec));
             }
         }
-        boolean activeSmoke = hasActiveSmoke();
-        if (!gpuVolumeReady || (volumetricDeviceMode == 0 && !activeSmoke && !smokeFinalZeroFlushPending)) {
+        boolean activeEvents = hasActiveVolumetricEvents();
+        if (!gpuVolumeReady || (volumetricDeviceMode == 0 && !activeEvents && !smokeFinalZeroFlushPending)) {
             return;
         }
 
-        // 1. If background worker completed a fresh 64x32x64 volume, upload non-blockingly via vkCmdCopyBufferToImage
+        // 1. Non-blocking vkCmdCopyBufferToImage upload whenever background OpenVKL worker finished
         if (uploadPending && cmd != null && !cmd.equals(MemorySegment.NULL) && !mappedStaging.equals(MemorySegment.NULL)) {
             uploadPending = false;
-            if (!activeSmoke && smokeFinalZeroFlushPending) {
+            if (!activeEvents && smokeFinalZeroFlushPending) {
                 smokeFinalZeroFlushPending = false;
             }
             synchronized (readyHalfVoxels) {
-                MemorySegment.copy(readyHalfVoxels, 0, mappedStaging, ValueLayout.JAVA_SHORT, 0L, TOTAL_VOXELS);
+                MemorySegment.copy(readyHalfVoxels, 0, mappedStaging, ValueLayout.JAVA_SHORT, 0L, TOTAL_HALF_SHORTS);
             }
             long cmdAddr = cmd.address();
             var sched = net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.getInstance();
@@ -251,16 +417,16 @@ public final class OpenVklAtmosphereEngine {
             volLayoutInitialized = true;
         }
 
-        // 2. Schedule next async background volume evaluation according to HybridWorkloadScheduler cadence
+        // 2. Schedule async background OpenVKL volume update (every frame during active explosions/dust!)
         int interval = HybridWorkloadScheduler.getInstance().getRecommendedOpenVklUpdateIntervalFrames();
-        if (activeSmoke) {
-            interval = Math.min(interval, 2);
+        if (activeEvents) {
+            interval = 1;
         } else if (smokeFinalZeroFlushPending) {
             interval = 0;
         }
         float moveSq = Float.isNaN(lastCamX) ? 1e6f
                 : ((camX - lastCamX) * (camX - lastCamX) + (camY - lastCamY) * (camY - lastCamY) + (camZ - lastCamZ) * (camZ - lastCamZ));
-        if ((frameCounter - lastDispatchFrame >= interval || moveSq > 64.0f) && workerRunning.compareAndSet(false, true)) {
+        if ((frameCounter - lastDispatchFrame >= interval || moveSq > 16.0f) && workerRunning.compareAndSet(false, true)) {
             lastDispatchFrame = frameCounter;
             lastCamX = camX;
             lastCamY = camY;
@@ -285,26 +451,48 @@ public final class OpenVklAtmosphereEngine {
         this.vkDevice = ctx.getDevice();
         if (vkDevice == null || vkDevice.equals(MemorySegment.NULL)) return false;
 
-        // 1. Prime Intel OpenVKL 2.0 native CPU volume device + structuredRegular volume (non-fatal if DLL missing)
+        // 1. Prime Intel OpenVKL 2.0 native CPU multi-attribute structuredRegular volume (Attr 0: Density, Attr 1: Fire Temp)
         if (!vklNativeReady && VklLoader.isAvailable()) {
             try {
                 vklArena = TbbArena.ofShared();
                 vklDevice = VKLNative.vklNewDevice(vklArena.allocateFrom("cpu"));
                 if (!vklDevice.equals(MemorySegment.NULL)) {
                     VKLNative.vklCommitDevice(vklDevice);
-                    vklHostFloats = vklArena.allocate((long) TOTAL_VOXELS * 4L, 16L);
+                    vklHostDensityFloats = vklArena.allocate((long) TOTAL_VOXELS * 4L, 16L);
+                    vklHostFireFloats = vklArena.allocate((long) TOTAL_VOXELS * 4L, 16L);
+                    vklHostDensityFloats.fill((byte) 0);
+                    vklHostFireFloats.fill((byte) 0);
+
                     vklVolume = VKLNative.vklNewVolume(vklArena, vklDevice, vklArena.allocateFrom("structuredRegular"));
                     VKLNative.vklSetVec3i(vklVolume, vklArena.allocateFrom("dimensions"), VOL_X, VOL_Y, VOL_Z);
-                    VKLNative.vklSetVec3f(vklVolume, vklArena.allocateFrom("gridOrigin"), -128.0f, -64.0f, -128.0f);
-                    VKLNative.vklSetVec3f(vklVolume, vklArena.allocateFrom("gridSpacing"), 4.0f, 4.0f, 4.0f);
-                    vklData = VKLNative.vklNewData(vklArena, vklDevice, TOTAL_VOXELS,
-                            VKLNative.VKL_FLOAT(), vklHostFloats, VKLNative.VKL_DATA_SHARED_BUFFER(), 4L);
-                    VKLNative.vklSetData(vklVolume, vklArena.allocateFrom("data"), vklData);
+                    VKLNative.vklSetVec3f(vklVolume, vklArena.allocateFrom("gridOrigin"),
+                            -WORLD_EXTENT_X * 0.5f, -WORLD_EXTENT_Y * 0.5f, -WORLD_EXTENT_Z * 0.5f);
+                    VKLNative.vklSetVec3f(vklVolume, vklArena.allocateFrom("gridSpacing"),
+                            VOXEL_SPACING_M, VOXEL_SPACING_M, VOXEL_SPACING_M);
+
+                    vklDensityData = VKLNative.vklNewData(vklArena, vklDevice, TOTAL_VOXELS,
+                            VKLNative.VKL_FLOAT(), vklHostDensityFloats, VKLNative.VKL_DATA_SHARED_BUFFER(), 4L);
+                    vklFireData = VKLNative.vklNewData(vklArena, vklDevice, TOTAL_VOXELS,
+                            VKLNative.VKL_FLOAT(), vklHostFireFloats, VKLNative.VKL_DATA_SHARED_BUFFER(), 4L);
+
+                    // Bind multi-attribute VKL_DATA array [density, fireTemperature] (with single-attr fallback)
+                    try {
+                        MemorySegment ptrArr = vklArena.allocate(ValueLayout.ADDRESS, 2L);
+                        ptrArr.setAtIndex(ValueLayout.ADDRESS, 0L, vklDensityData);
+                        ptrArr.setAtIndex(ValueLayout.ADDRESS, 1L, vklFireData);
+                        vklAttrArrayData = VKLNative.vklNewData(vklArena, vklDevice, 2L,
+                                VKLNative.VKL_DATA(), ptrArr, VKLNative.VKL_DATA_DEFAULT(), 8L);
+                        VKLNative.vklSetData(vklVolume, vklArena.allocateFrom("data"), vklAttrArrayData);
+                    } catch (Throwable singleAttrFallback) {
+                        VKLNative.vklSetData(vklVolume, vklArena.allocateFrom("data"), vklDensityData);
+                    }
+
                     VKLNative.vklCommit(vklVolume);
                     vklSampler = VKLNative.vklNewSampler(vklArena, vklVolume);
                     VKLNative.vklCommit(vklSampler);
                     vklNativeReady = true;
-                    LOGGER.info("[OpenVklAtmosphereEngine] Intel OpenVKL 2.0 structuredRegular 64x32x64 volume armed.");
+                    LOGGER.info("[OpenVklAtmosphereEngine] Intel OpenVKL 2.0 multi-attribute 96x48x96 RGBA16F volume armed (attrs={}).",
+                            VKLNative.vklGetNumAttributes(vklVolume));
                 }
             } catch (Throwable t) {
                 LOGGER.warn("[OpenVklAtmosphereEngine] OpenVKL native init fallback ({}); using procedural 3D field.", t.getMessage());
@@ -312,7 +500,7 @@ public final class OpenVklAtmosphereEngine {
             }
         }
 
-        // 2. Create Vulkan 3D VkImage (64x32x64 R16_SFLOAT = 76) + VkImageView(3D) + Linear 3D VkSampler + 256KB staging buffer
+        // 2. Create Vulkan 3D VkImage (96x48x96 VK_FORMAT_R16G16B16A16_SFLOAT = 97) + ImageView + Linear Sampler
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
 
@@ -320,7 +508,7 @@ public final class OpenVklAtmosphereEngine {
             imgInfo.fill((byte) 0);
             VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
             VkImageCreateInfo.imageType(imgInfo, 2 /* VK_IMAGE_TYPE_3D */);
-            VkImageCreateInfo.format(imgInfo, 76 /* VK_FORMAT_R16_SFLOAT */);
+            VkImageCreateInfo.format(imgInfo, 97 /* VK_FORMAT_R16G16B16A16_SFLOAT */);
             MemorySegment ext = VkImageCreateInfo.extent(imgInfo);
             VkExtent3D.width(ext, VOL_X);
             VkExtent3D.height(ext, VOL_Y);
@@ -362,7 +550,7 @@ public final class OpenVklAtmosphereEngine {
             VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
             VkImageViewCreateInfo.image(viewInfo, volImage);
             VkImageViewCreateInfo.viewType(viewInfo, 2 /* VK_IMAGE_VIEW_TYPE_3D */);
-            VkImageViewCreateInfo.format(viewInfo, 76 /* R16_SFLOAT */);
+            VkImageViewCreateInfo.format(viewInfo, 97 /* VK_FORMAT_R16G16B16A16_SFLOAT */);
             MemorySegment sr = VkImageViewCreateInfo.subresourceRange(viewInfo);
             VkImageSubresourceRange.aspectMask(sr, 1 /* COLOR */);
             VkImageSubresourceRange.baseMipLevel(sr, 0);
@@ -398,7 +586,6 @@ public final class OpenVklAtmosphereEngine {
             mappedStaging = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0L)).reinterpret(STAGING_BYTES);
             mappedStaging.fill((byte) 0);
 
-            // One-time initial transition UNDEFINED -> SHADER_READ_ONLY_OPTIMAL so sampler3D is always valid!
             ctx.transitionSwapchainImage(volImage, 0, 5 /* SHADER_READ_ONLY_OPTIMAL */,
                     0, Vulkan.VK_ACCESS_SHADER_READ_BIT(),
                     Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
@@ -414,54 +601,158 @@ public final class OpenVklAtmosphereEngine {
 
     private void evaluateAtmosphereVolumeAsync(
             float camX, float camY, float camZ, float rain, float coverage, float timeSec) {
-        short[] localHalf = new short[TOTAL_VOXELS];
-        float windX = timeSec * 1.4f;
-        float windZ = timeSec * 0.6f;
-        float rainBoost = 1.0f + rain * 1.65f;
+        short[] localHalf = this.scratchHalfVoxels;
         boolean includeAtmo = (volumetricDeviceMode != 0);
 
         SmokePlume[] plumeSnap;
+        DustPuff[] puffSnap;
         synchronized (smokeLock) {
             plumeSnap = smokePlumes.isEmpty() ? new SmokePlume[0] : smokePlumes.toArray(new SmokePlume[0]);
+            puffSnap = dustPuffs.isEmpty() ? new DustPuff[0] : dustPuffs.toArray(new DustPuff[0]);
         }
+
         float[] windVec = new float[3];
         net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance()
                 .sampleWindVelocity(camX, camY, camZ, timeSec, windVec);
         float smokeWindX = windVec[0];
         float smokeWindZ = windVec[2];
 
-        int idx = 0;
-        for (int z = 0; z < VOL_Z; z++) {
-            float wzRaw = camZ + (z - VOL_Z * 0.5f) * 4.0f;
-            float wz = wzRaw + windZ;
-            for (int y = 0; y < VOL_Y; y++) {
-                float wy = camY + (y - VOL_Y * 0.5f) * 4.0f;
-                float altBase = 0.0f;
-                if (includeAtmo) {
-                    // Valley ground mist near sea level (y ~ 62..88) + mid-troposphere moist haze band
-                    float groundMist = (float) Math.exp(-Math.max(0.0, wy - 62.0) / 22.0) * 0.65f;
-                    float cloudBelt = (float) Math.exp(-Math.pow((wy - 196.0) / 36.0, 2.0)) * coverage * 1.25f;
-                    altBase = groundMist + cloudBelt;
+        float originX = camX - WORLD_EXTENT_X * 0.5f;
+        float originY = camY - WORLD_EXTENT_Y * 0.5f;
+        float originZ = camZ - WORLD_EXTENT_Z * 0.5f;
+
+        boolean hasNativeBufs = vklNativeReady
+                && vklHostDensityFloats != null && !vklHostDensityFloats.equals(MemorySegment.NULL)
+                && vklHostFireFloats != null && !vklHostFireFloats.equals(MemorySegment.NULL);
+
+        if (!includeAtmo) {
+            // Fast sparse evaluation: zero volume in <0.1ms and ONLY voxelize active plume/dust AABBs!
+            Arrays.fill(localHalf, (short) 0);
+            if (hasNativeBufs) {
+                vklHostDensityFloats.fill((byte) 0);
+                vklHostFireFloats.fill((byte) 0);
+            }
+            if (plumeSnap.length > 0 || puffSnap.length > 0) {
+                int minVx = VOL_X, maxVx = -1;
+                int minVy = VOL_Y, maxVy = -1;
+                int minVz = VOL_Z, maxVz = -1;
+
+                for (SmokePlume p : plumeSnap) {
+                    float age = p.age(timeSec);
+                    float cx = (float) p.originX + smokeWindX * age * 0.60f;
+                    float cy = p.currentCenterY(timeSec);
+                    float cz = (float) p.originZ + smokeWindZ * age * 0.60f;
+                    float rad = Math.max(p.currentRadius(timeSec) * 2.3f, p.initialRadius * (0.75f + Math.min(4.5f, age) * 1.15f) + 3.0f);
+                    minVx = Math.min(minVx, (int) Math.floor((cx - rad - originX) / VOXEL_SPACING_M));
+                    maxVx = Math.max(maxVx, (int) Math.ceil((cx + rad - originX) / VOXEL_SPACING_M));
+                    minVy = Math.min(minVy, (int) Math.floor((Math.min(cy - rad, (float) p.originY - 3.0f) - originY) / VOXEL_SPACING_M));
+                    maxVy = Math.max(maxVy, (int) Math.ceil((cy + rad - originY) / VOXEL_SPACING_M));
+                    minVz = Math.min(minVz, (int) Math.floor((cz - rad - originZ) / VOXEL_SPACING_M));
+                    maxVz = Math.max(maxVz, (int) Math.ceil((cz + rad - originZ) / VOXEL_SPACING_M));
                 }
-                for (int x = 0; x < VOL_X; x++) {
-                    float wxRaw = camX + (x - VOL_X * 0.5f) * 4.0f;
-                    float dens = 0.0f;
-                    if (includeAtmo) {
+                for (DustPuff dp : puffSnap) {
+                    float age = dp.age(timeSec);
+                    float cx = (float) dp.originX + smokeWindX * age * 0.45f;
+                    float cy = (float) dp.originY;
+                    float cz = (float) dp.originZ + smokeWindZ * age * 0.45f;
+                    float rad = 4.0f;
+                    minVx = Math.min(minVx, (int) Math.floor((cx - rad - originX) / VOXEL_SPACING_M));
+                    maxVx = Math.max(maxVx, (int) Math.ceil((cx + rad - originX) / VOXEL_SPACING_M));
+                    minVy = Math.min(minVy, (int) Math.floor((cy - rad - originY) / VOXEL_SPACING_M));
+                    maxVy = Math.max(maxVy, (int) Math.ceil((cy + rad - originY) / VOXEL_SPACING_M));
+                    minVz = Math.min(minVz, (int) Math.floor((cz - rad - originZ) / VOXEL_SPACING_M));
+                    maxVz = Math.max(maxVz, (int) Math.ceil((cz + rad - originZ) / VOXEL_SPACING_M));
+                }
+
+                minVx = Math.max(0, minVx);
+                maxVx = Math.min(VOL_X - 1, maxVx);
+                minVy = Math.max(0, minVy);
+                maxVy = Math.min(VOL_Y - 1, maxVy);
+                minVz = Math.max(0, minVz);
+                maxVz = Math.min(VOL_Z - 1, maxVz);
+
+                float[] rgba = new float[4];
+                for (int z = minVz; z <= maxVz; z++) {
+                    float wz = originZ + (z + 0.5f) * VOXEL_SPACING_M;
+                    int zBase = z * VOL_Y * VOL_X;
+                    for (int y = minVy; y <= maxVy; y++) {
+                        float wy = originY + (y + 0.5f) * VOXEL_SPACING_M;
+                        int yzBase = zBase + y * VOL_X;
+                        for (int x = minVx; x <= maxVx; x++) {
+                            float wx = originX + (x + 0.5f) * VOXEL_SPACING_M;
+                            rgba[0] = 0.0f;
+                            rgba[1] = 0.0f;
+                            rgba[2] = 0.25f;
+                            rgba[3] = 0.0f;
+                            accumulateEventsAtVoxel(plumeSnap, puffSnap, wx, wy, wz, timeSec, smokeWindX, smokeWindZ, rgba);
+                            if (rgba[0] > 1e-4f || rgba[1] > 1e-4f) {
+                                int vIdx = yzBase + x;
+                                int hIdx = vIdx * CHANNELS;
+                                localHalf[hIdx] = Float.floatToFloat16(rgba[0]);
+                                localHalf[hIdx + 1] = Float.floatToFloat16(rgba[1]);
+                                localHalf[hIdx + 2] = Float.floatToFloat16(rgba[2]);
+                                localHalf[hIdx + 3] = Float.floatToFloat16(rgba[3]);
+                                if (hasNativeBufs) {
+                                    vklHostDensityFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, rgba[0]);
+                                    vklHostFireFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, rgba[1]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Full hybrid atmosphere + explosion smoke + dust evaluation
+            float windX = timeSec * 1.4f;
+            float windZ = timeSec * 0.6f;
+            float rainBoost = 1.0f + rain * 1.65f;
+            float[] rgba = new float[4];
+            int vIdx = 0;
+            for (int z = 0; z < VOL_Z; z++) {
+                float wzRaw = originZ + (z + 0.5f) * VOXEL_SPACING_M;
+                float wz = wzRaw + windZ;
+                for (int y = 0; y < VOL_Y; y++) {
+                    float wy = originY + (y + 0.5f) * VOXEL_SPACING_M;
+                    float groundMist = (float) Math.exp(-Math.max(0.0, wy - 62.0) / 22.0) * 0.015f;
+                    float cloudBelt = (float) Math.exp(-Math.pow((wy - 196.0) / 36.0, 2.0)) * coverage * 0.028f;
+                    float altBase = groundMist + cloudBelt;
+                    for (int x = 0; x < VOL_X; x++) {
+                        float wxRaw = originX + (x + 0.5f) * VOXEL_SPACING_M;
                         float wx = wxRaw + windX;
                         float w1 = (float) (0.5 + 0.5 * Math.sin(wx * 0.031 + Math.cos(wz * 0.029) * 1.7) * Math.cos(wz * 0.037 + wy * 0.025));
                         float w2 = (float) (0.5 + 0.5 * Math.sin(wx * 0.083 - wz * 0.071 + wy * 0.041));
-                        dens = Math.max(0.0f, Math.min(2.5f, altBase * (0.35f + 0.65f * w1 * w2) * rainBoost));
+                        float atmoD = Math.max(0.0f, Math.min(0.08f, altBase * (0.35f + 0.65f * w1 * w2) * rainBoost));
+
+                        rgba[0] = 0.0f;
+                        rgba[1] = 0.0f;
+                        rgba[2] = 0.78f;
+                        rgba[3] = -0.15f;
+                        if (plumeSnap.length > 0 || puffSnap.length > 0) {
+                            accumulateEventsAtVoxel(plumeSnap, puffSnap, wxRaw, wy, wzRaw, timeSec, smokeWindX, smokeWindZ, rgba);
+                        }
+                        float finalDens = atmoD + rgba[0];
+                        float finalLum = (rgba[0] > 1e-4f)
+                                ? (atmoD * 0.80f + rgba[0] * rgba[2]) / Math.max(1e-4f, finalDens)
+                                : 0.80f;
+                        float finalWarm = (rgba[0] > 1e-4f)
+                                ? (atmoD * (-0.15f) + rgba[0] * rgba[3]) / Math.max(1e-4f, finalDens)
+                                : -0.15f;
+
+                        int hIdx = vIdx * CHANNELS;
+                        localHalf[hIdx] = Float.floatToFloat16(finalDens);
+                        localHalf[hIdx + 1] = Float.floatToFloat16(rgba[1]);
+                        localHalf[hIdx + 2] = Float.floatToFloat16(finalLum);
+                        localHalf[hIdx + 3] = Float.floatToFloat16(finalWarm);
+                        if (hasNativeBufs) {
+                            vklHostDensityFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, finalDens);
+                            vklHostFireFloats.setAtIndex(ValueLayout.JAVA_FLOAT, vIdx, rgba[1]);
+                        }
+                        vIdx++;
                     }
-                    if (plumeSnap.length > 0) {
-                        dens += evaluateSmokeDensityArray(plumeSnap, wxRaw, wy, wzRaw, timeSec, smokeWindX, smokeWindZ);
-                    }
-                    if (vklNativeReady && vklHostFloats != null && !vklHostFloats.equals(MemorySegment.NULL)) {
-                        vklHostFloats.setAtIndex(ValueLayout.JAVA_FLOAT, idx, dens);
-                    }
-                    localHalf[idx++] = Float.floatToFloat16(dens);
                 }
             }
         }
+
         if (vklNativeReady && !vklVolume.equals(MemorySegment.NULL)) {
             try {
                 VKLNative.vklCommit(vklVolume);
@@ -469,83 +760,21 @@ public final class OpenVklAtmosphereEngine {
             }
         }
         synchronized (readyHalfVoxels) {
-            System.arraycopy(localHalf, 0, readyHalfVoxels, 0, TOTAL_VOXELS);
+            System.arraycopy(localHalf, 0, readyHalfVoxels, 0, TOTAL_HALF_SHORTS);
         }
     }
 
-    public static final class SmokePlume {
-        public final double originX, originY, originZ;
-        public final float initialRadius;
-        public final float birthTimeSec;
-        public final float maxLifetimeSec;
-        public final float peakDensity;
-        public final float riseSpeedMps;
-        public final float curlSeed;
-
-        SmokePlume(double x, double y, double z, float initialRadius,
-                   float birthTimeSec, float maxLifetimeSec, float peakDensity,
-                   float riseSpeedMps, float curlSeed) {
-            this.originX = x;
-            this.originY = y;
-            this.originZ = z;
-            this.initialRadius = initialRadius;
-            this.birthTimeSec = birthTimeSec;
-            this.maxLifetimeSec = maxLifetimeSec;
-            this.peakDensity = peakDensity;
-            this.riseSpeedMps = riseSpeedMps;
-            this.curlSeed = curlSeed;
-        }
-
-        public float age(float nowSec) {
-            return Math.max(0.0f, nowSec - birthTimeSec);
-        }
-
-        public boolean isExpired(float nowSec) {
-            return age(nowSec) >= maxLifetimeSec;
-        }
-
-        /**
-         * Current rising center Y including buoyancy deceleration.
-         */
-        public float currentCenterY(float nowSec) {
-            float a = age(nowSec);
-            return (float) (originY + riseSpeedMps * a / (1.0f + 0.14f * a));
-        }
-
-        /**
-         * Expanding plume core radius in world blocks.
-         */
-        public float currentRadius(float nowSec) {
-            float a = age(nowSec);
-            return initialRadius * (1.0f + 0.42f * (float) Math.sqrt(a));
-        }
-
-        /**
-         * Normalized density envelope: crisp blast ignition -> sustained billow -> smooth dissipation.
-         */
-        public float currentEnvelope(float nowSec) {
-            float a = age(nowSec);
-            if (a >= maxLifetimeSec) return 0.0f;
-            float fadeIn = Math.min(1.0f, a / 0.22f);
-            float tOut = a / maxLifetimeSec;
-            float fadeOut = (1.0f - tOut);
-            return fadeIn * fadeOut * fadeOut;
-        }
+    public void destroy() {
+        shutdown();
     }
 
-    public MemorySegment getVolumeImageView() {
-        return volImageView;
-    }
-
-    public MemorySegment getVolumeSampler() {
-        return volSampler;
-    }
-
-    public synchronized void destroy() {
+    public synchronized void shutdown() {
         gpuVolumeReady = false;
         uploadPending = false;
-        volLayoutInitialized = false;
-        if (!vkDevice.equals(MemorySegment.NULL)) {
+        vklExecutor.shutdownNow();
+        clearSmokePlumes();
+
+        if (vkDevice != null && !vkDevice.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
             if (!volSampler.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroySampler(vkDevice, volSampler, vkAlloc);
@@ -578,13 +807,17 @@ public final class OpenVklAtmosphereEngine {
             try {
                 if (!vklSampler.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklSampler);
                 if (!vklVolume.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklVolume);
-                if (!vklData.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklData);
+                if (!vklAttrArrayData.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklAttrArrayData);
+                if (!vklDensityData.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklDensityData);
+                if (!vklFireData.equals(MemorySegment.NULL)) VKLNative.vklRelease(vklFireData);
                 if (!vklDevice.equals(MemorySegment.NULL)) VKLNative.vklReleaseDevice(vklDevice);
             } catch (Throwable ignored) {
             }
             vklSampler = MemorySegment.NULL;
             vklVolume = MemorySegment.NULL;
-            vklData = MemorySegment.NULL;
+            vklAttrArrayData = MemorySegment.NULL;
+            vklDensityData = MemorySegment.NULL;
+            vklFireData = MemorySegment.NULL;
             vklDevice = MemorySegment.NULL;
             vklNativeReady = false;
         }
@@ -594,7 +827,119 @@ public final class OpenVklAtmosphereEngine {
             } catch (Throwable ignored) {
             }
             vklArena = null;
-            vklHostFloats = MemorySegment.NULL;
+            vklHostDensityFloats = MemorySegment.NULL;
+            vklHostFireFloats = MemorySegment.NULL;
+        }
+    }
+
+    public MemorySegment getVolumeImageView() {
+        return volImageView;
+    }
+
+    public MemorySegment getVolumeSampler() {
+        return volSampler;
+    }
+
+    /**
+     * Multi-phase 3D Explosion Plume: incandescent white-orange fireball core + swirling charcoal mushroom + ground dust ring.
+     */
+    public static final class SmokePlume {
+        public final double originX, originY, originZ;
+        public final float initialRadius;
+        public final float birthTimeSec;
+        public final float maxLifetimeSec;
+        public final float peakDensity;
+        public final float peakFireTemp;
+        public final float riseSpeedMps;
+        public final float curlSeed;
+
+        SmokePlume(double x, double y, double z, float initialRadius,
+                   float birthTimeSec, float maxLifetimeSec, float peakDensity,
+                   float peakFireTemp, float riseSpeedMps, float curlSeed) {
+            this.originX = x;
+            this.originY = y;
+            this.originZ = z;
+            this.initialRadius = initialRadius;
+            this.birthTimeSec = birthTimeSec;
+            this.maxLifetimeSec = maxLifetimeSec;
+            this.peakDensity = peakDensity;
+            this.peakFireTemp = peakFireTemp;
+            this.riseSpeedMps = riseSpeedMps;
+            this.curlSeed = curlSeed;
+        }
+
+        public float age(float nowSec) {
+            return Math.max(0.0f, nowSec - birthTimeSec);
+        }
+
+        public boolean isExpired(float nowSec) {
+            return age(nowSec) >= maxLifetimeSec;
+        }
+
+        public float currentCenterY(float nowSec) {
+            float a = age(nowSec);
+            return (float) (originY + riseSpeedMps * a / (1.0f + 0.16f * a));
+        }
+
+        public float currentRadius(float nowSec) {
+            float a = age(nowSec);
+            return initialRadius * (0.65f + 0.52f * (float) Math.sqrt(a + 0.08f));
+        }
+
+        public float currentEnvelope(float nowSec) {
+            float a = age(nowSec);
+            if (a >= maxLifetimeSec) return 0.0f;
+            float fadeIn = Math.min(1.0f, (a + 0.04f) / 0.16f);
+            float tOut = a / maxLifetimeSec;
+            float fadeOut = 1.0f - tOut;
+            return fadeIn * fadeOut * fadeOut;
+        }
+
+        /**
+         * Fast blazing detonation flash cooling smoothly into smoldering internal embers inside the rising mushroom!
+         */
+        public float currentFireEnvelope(float nowSec) {
+            float a = age(nowSec);
+            if (a >= maxLifetimeSec * 0.65f) return 0.0f;
+            float burst = (float) Math.exp(-a * 1.15f);
+            float embers = (float) Math.exp(-a * 0.34f) * 0.42f;
+            return Math.max(0.0f, burst + embers);
+        }
+    }
+
+    /**
+     * Localized 3D Block-Colored Volumetric Mineral Dust Cloud spawned on hand block-breaking &amp; debris impacts.
+     */
+    public static final class DustPuff {
+        public final double originX, originY, originZ;
+        public final float birthTimeSec;
+        public final float maxLifetimeSec;
+        public final float peakDensity;
+        public final float albedoLum;
+        public final float warmth;
+        public final float emissiveFire;
+        public final float curlSeed;
+
+        DustPuff(double x, double y, double z, float birthTimeSec, float maxLifetimeSec,
+                 float peakDensity, float albedoLum, float warmth, float emissiveFire, float curlSeed) {
+            this.originX = x;
+            this.originY = y;
+            this.originZ = z;
+            this.birthTimeSec = birthTimeSec;
+            this.maxLifetimeSec = maxLifetimeSec;
+            this.peakDensity = peakDensity;
+            this.albedoLum = albedoLum;
+            this.warmth = warmth;
+            this.emissiveFire = emissiveFire;
+            this.curlSeed = curlSeed;
+        }
+
+        public float age(float nowSec) {
+            return Math.max(0.0f, nowSec - birthTimeSec);
+        }
+
+        public boolean isExpired(float nowSec) {
+            return age(nowSec) >= maxLifetimeSec;
         }
     }
 }

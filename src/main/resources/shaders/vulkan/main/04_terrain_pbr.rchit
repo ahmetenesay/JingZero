@@ -1306,7 +1306,13 @@ float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
         1
     );
     outTint = shadowPrd.shadowColorTint;
-    return shadowPrd.visibility;
+    float vklVis = 1.0;
+    if (shadowPrd.visibility > 0.005 && isOpenVklVolumeActive()) {
+        float d1 = sampleOpenVklAtmoDensity(origin + dir * 2.2);
+        float d2 = sampleOpenVklAtmoDensity(origin + dir * 5.8);
+        vklVis = exp(-(d1 + d2) * 1.35);
+    }
+    return shadowPrd.visibility * vklVis;
 }
 
 void main() {
@@ -1670,7 +1676,16 @@ void main() {
         }
     }
 
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight) * darkDamp + emissive) * prd.transmittanceTint;
+    vec3 vklFireBounce = vec3(0.0);
+    if (isOpenVklVolumeActive()) {
+        vec4 vklProbe = sampleOpenVklVolumeRGBA(worldPos + geomNormal * 1.35);
+        if (vklProbe.g > 0.01) {
+            float fireGain = min(3.8, vklProbe.g * 1.45);
+            vklFireBounce = mat.albedo * (1.0 - mat.metalness * 0.65) * vec3(1.85, 0.62, 0.14) * fireGain * mix(0.85, 1.0, mat.ao);
+        }
+    }
+
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce) * darkDamp + emissive) * prd.transmittanceTint;
 
     // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {

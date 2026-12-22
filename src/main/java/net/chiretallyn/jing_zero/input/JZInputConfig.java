@@ -174,7 +174,7 @@ public final class JZInputConfig {
     }
 
     public boolean isRumbleEffectiveEnabled() {
-        return isSdl3ApiSelected() && hapticsEnabled && hapticIntensity > 0.001f;
+        return isGamepadActive() && isSdl3ApiSelected() && hapticsEnabled && hapticIntensity > 0.001f;
     }
 
     public synchronized ConfigSnapshot captureSnapshot() {

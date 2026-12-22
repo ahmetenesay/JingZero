@@ -823,5 +823,13 @@
   "jz.physics.opt.explosion_smoke_vkl": "OpenVKL 3B Patlama Dumanı",
   "jz.physics.desc.explosion_smoke_vkl": "Patlama noktasında yükselip rüzgarla dağılan hacimsel 3B duman bulutlarını Intel OpenVKL 2.0 R16F hacmine enjekte eder.",
   "jz.physics.opt.explosion_smoke_density": "Patlama Duman Yoğunluğu",
-  "jz.physics.desc.explosion_smoke_density": "OpenVKL patlama duman bulutlarının optik yoğunluk ve kalınlık çarpanı."
+  "jz.physics.desc.explosion_smoke_density": "OpenVKL patlama duman bulutlarının optik yoğunluk ve kalınlık çarpanı.",
+  "jz.physics.opt.render_distance": "Parçalanma Mesafe Sınırı",
+  "jz.physics.desc.render_distance": "Kırılan blokların 3B BEPU parçacığı üreteceği en fazla kamera mesafesi (16 - 128 blok).",
+  "jz.physics.opt.secondary_break": "Momentumla İkincil Blok Kırma",
+  "jz.physics.desc.secondary_break": "Yüksek momentumlu fırlayan enkaz parçalarının (p = m*v) cam, buz, fener, meşale ve yaprak gibi kırılgan bloklara çarptığında onları da parçalamasını sağlar.",
+  "jz.physics.opt.impact_audio": "Parçacık Çarpma Sesi",
+  "jz.physics.desc.impact_audio": "BEPU kırık parçaları zemine veya duvarlara çarptığında malzemeye uygun tok çarpma ve kırılma sesleri çalar.",
+  "jz.physics.opt.suppress_vanilla_particles": "Vanilla 2B Kırılma Parçacıklarını Kapat",
+  "jz.physics.desc.suppress_vanilla_particles": "Düz 2B Minecraft blok kırma karelerini ve patlama duman sprite larını kapatarak 3B BEPU parçaları ve OpenVKL 3B toz/duman/ateş efektlerini öne çıkarır."
 }

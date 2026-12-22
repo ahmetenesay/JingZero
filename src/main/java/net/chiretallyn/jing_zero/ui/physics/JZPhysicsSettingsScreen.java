@@ -253,7 +253,18 @@ public class JZPhysicsSettingsScreen extends Screen {
                                 val -> String.format(Locale.ROOT, "%.1f s",
                                         denorm(val, JZPhysicsConfig.MIN_HAND_LIFETIME_SEC, JZPhysicsConfig.MAX_HAND_LIFETIME_SEC)),
                                 val -> cfg.fractureHandLifetimeSec = (float) denorm(
-                                        val, JZPhysicsConfig.MIN_HAND_LIFETIME_SEC, JZPhysicsConfig.MAX_HAND_LIFETIME_SEC))
+                                        val, JZPhysicsConfig.MIN_HAND_LIFETIME_SEC, JZPhysicsConfig.MAX_HAND_LIFETIME_SEC)),
+                        sliderOpt(x, w, "render_distance",
+                                norm(cfg.fractureMaxRenderDistance, JZPhysicsConfig.MIN_FRACTURE_RENDER_DIST, JZPhysicsConfig.MAX_FRACTURE_RENDER_DIST),
+                                val -> denormIntStep(val, (int) JZPhysicsConfig.MIN_FRACTURE_RENDER_DIST, (int) JZPhysicsConfig.MAX_FRACTURE_RENDER_DIST, 4) + " m",
+                                val -> cfg.fractureMaxRenderDistance = denormIntStep(
+                                        val, (int) JZPhysicsConfig.MIN_FRACTURE_RENDER_DIST, (int) JZPhysicsConfig.MAX_FRACTURE_RENDER_DIST, 4)),
+                        switchOpt(x, w, "secondary_break", cfg.fractureSecondaryBreakEnabled,
+                                val -> cfg.fractureSecondaryBreakEnabled = val),
+                        switchOpt(x, w, "impact_audio", cfg.fractureImpactAudioEnabled,
+                                val -> cfg.fractureImpactAudioEnabled = val),
+                        switchOpt(x, w, "suppress_vanilla_particles", cfg.suppressVanillaBreakParticles,
+                                val -> cfg.suppressVanillaBreakParticles = val)
                 )
         );
 

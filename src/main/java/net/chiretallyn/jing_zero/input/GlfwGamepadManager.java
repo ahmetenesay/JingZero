@@ -212,9 +212,35 @@ public final class GlfwGamepadManager {
         return hapticBackend.getBackendLabel();
     }
 
+    private volatile boolean lastInputWasGamepad = false;
+
+    public void notifyKeyboardMouseActivity() {
+        if (lastInputWasGamepad) {
+            lastInputWasGamepad = false;
+            Sdl3HapticBackend.getInstance().stopAllRumble();
+        }
+    }
+
+    public boolean isGamepadDrivingInput() {
+        JZInputConfig cfg = JZInputConfig.getInstance();
+        if (!cfg.isGamepadActive() || activeSlot < 0) {
+            return false;
+        }
+        if (cfg.inputDeviceMode == JZInputConfig.InputDeviceMode.GAMEPAD) {
+            return true;
+        }
+        return lastInputWasGamepad;
+    }
+
+    public boolean isGamepadHoldingMovementOrCombat() {
+        return gpHeldForward || gpHeldBack || gpHeldLeft || gpHeldRight
+                || gpHeldAttack || gpHeldUse || gpHeldJump || gpHeldSneak;
+    }
+
     public void triggerRumble(float lowFreq, float highFreq, int durationMs) {
         JZInputConfig cfg = JZInputConfig.getInstance();
-        if (!cfg.isRumbleEffectiveEnabled() || !hapticBackend.isSupported()) {
+        if (!cfg.isRumbleEffectiveEnabled() || !isGamepadDrivingInput() || !hapticBackend.isSupported()) {
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             return;
         }
         int targetSlot = activeSlot >= 0 ? activeSlot : 0;
@@ -233,7 +259,8 @@ public final class GlfwGamepadManager {
     public void triggerHapticEventWithPan(JZInputConfig.HapticEvent event, float strengthScale, float panOverride, int durationMs) {
         if (event == null) return;
         JZInputConfig cfg = JZInputConfig.getInstance();
-        if (!cfg.isRumbleEffectiveEnabled() || !hapticBackend.isSupported()) {
+        if (!cfg.isRumbleEffectiveEnabled() || !isGamepadDrivingInput() || !hapticBackend.isSupported()) {
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             return;
         }
         float evIntensity = cfg.getEventIntensity(event);
@@ -590,6 +617,8 @@ public final class GlfwGamepadManager {
         JZInputConfig cfg = JZInputConfig.getInstance();
         syncCursorVisibility(mc, mc.screen != null, cfg);
         if (!cfg.isGamepadActive()) {
+            lastInputWasGamepad = false;
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             releaseAllHeldGamepadKeys(mc);
             return;
         }
@@ -598,8 +627,31 @@ public final class GlfwGamepadManager {
             return;
         }
         if (!pollHardwareState()) {
+            lastInputWasGamepad = false;
+            Sdl3HapticBackend.getInstance().stopAllRumble();
             releaseAllHeldGamepadKeys(mc);
             return;
+        }
+
+        // Detect live gamepad activity so AUTO mode only enables motor haptics while the controller is actively used
+        boolean anyPadSignal = false;
+        for (int bi = 0; bi < 15; bi++) {
+            if (buttons[bi] != 0) {
+                anyPadSignal = true;
+                break;
+            }
+        }
+        if (!anyPadSignal) {
+            float dz = Math.max(0.18f, cfg.stickDeadzone);
+            if (Math.abs(axes[0]) > dz || Math.abs(axes[1]) > dz
+                    || Math.abs(axes[2]) > dz || Math.abs(axes[3]) > dz
+                    || normalizeTrigger(axes[4]) > cfg.triggerThreshold
+                    || normalizeTrigger(axes[5]) > cfg.triggerThreshold) {
+                anyPadSignal = true;
+            }
+        }
+        if (anyPadSignal) {
+            lastInputWasGamepad = true;
         }
 
         // Update current & previous action states

@@ -823,5 +823,13 @@
   "jz.physics.opt.explosion_smoke_vkl": "OpenVKL 3D Explosion Smoke",
   "jz.physics.desc.explosion_smoke_vkl": "Injects rising, buoyant, wind-advected 3D smoke plumes directly into Intel OpenVKL 2.0 R16F volumetric raymarching.",
   "jz.physics.opt.explosion_smoke_density": "Explosion Smoke Density",
-  "jz.physics.desc.explosion_smoke_density": "Controls volumetric extinction density and dramatic thickness of OpenVKL explosion smoke plumes."
+  "jz.physics.desc.explosion_smoke_density": "Controls volumetric extinction density and dramatic thickness of OpenVKL explosion smoke plumes.",
+  "jz.physics.opt.render_distance": "Fracture Max Distance",
+  "jz.physics.desc.render_distance": "Maximum camera distance (16 - 128 blocks) at which fractured blocks spawn 3D BEPU shards.",
+  "jz.physics.opt.secondary_break": "Momentum Secondary Shattering",
+  "jz.physics.desc.secondary_break": "Allows high-momentum flying debris (p = m*v) to shatter fragile targets such as glass, ice, lanterns, torches, and leaves on impact.",
+  "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
+  "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
+  "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
 }
