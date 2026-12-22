@@ -1,10 +1,10 @@
-package net.caffeinemc.lithium.mixin.entity.inactive_navigations;
+package net.caffeinemc.lithium.common.entity.inactive_navigations;
 
 import net.minecraft.world.entity.Mob;
 
 /**
  * Helper interface implemented on {@link net.minecraft.world.entity.ai.navigation.PathNavigation}
- * via {@link PathNavigationMixin} to read {@code mob} without reflection or brittle field accessors.
+ * via {@code PathNavigationMixin} to read {@code mob} without reflection or brittle field accessors.
  * Ported from CaffeineMC Lithium ({@code entity/inactive_navigations}, LGPLv3).
  */
 public interface PathNavigationAccess {

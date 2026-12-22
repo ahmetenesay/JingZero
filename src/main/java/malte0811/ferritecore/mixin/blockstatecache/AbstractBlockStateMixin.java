@@ -1,7 +1,7 @@
 package malte0811.ferritecore.mixin.blockstatecache;
 
 import malte0811.ferritecore.impl.BlockStateCacheImpl;
-import malte0811.ferritecore.mixin.config.FerriteConfig;
+import malte0811.ferritecore.config.FerriteConfig;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;

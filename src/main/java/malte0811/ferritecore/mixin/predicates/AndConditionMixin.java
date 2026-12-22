@@ -1,7 +1,7 @@
 package malte0811.ferritecore.mixin.predicates;
 
 import malte0811.ferritecore.impl.Deduplicator;
-import malte0811.ferritecore.mixin.config.FerriteConfig;
+import malte0811.ferritecore.config.FerriteConfig;
 import malte0811.ferritecore.util.PredicateHelper;
 import net.minecraft.client.renderer.block.model.multipart.AndCondition;
 import net.minecraft.client.renderer.block.model.multipart.Condition;

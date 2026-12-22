@@ -2,7 +2,7 @@ package malte0811.ferritecore.mixin.mrl;
 
 import malte0811.ferritecore.ducks.ResourceLocationAccess;
 import malte0811.ferritecore.impl.Deduplicator;
-import malte0811.ferritecore.mixin.config.FerriteConfig;
+import malte0811.ferritecore.config.FerriteConfig;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.resources.ResourceLocation;
 import org.spongepowered.asm.mixin.Final;

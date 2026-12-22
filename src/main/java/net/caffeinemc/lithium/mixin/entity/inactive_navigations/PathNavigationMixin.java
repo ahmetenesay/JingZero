@@ -1,6 +1,7 @@
 package net.caffeinemc.lithium.mixin.entity.inactive_navigations;
 
 import net.caffeinemc.lithium.common.entity.NavigatingEntity;
+import net.caffeinemc.lithium.common.entity.inactive_navigations.PathNavigationAccess;
 import net.caffeinemc.lithium.common.world.ServerWorldExtended;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;

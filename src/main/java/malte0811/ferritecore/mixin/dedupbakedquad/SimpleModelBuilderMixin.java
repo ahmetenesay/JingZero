@@ -1,7 +1,7 @@
 package malte0811.ferritecore.mixin.dedupbakedquad;
 
 import malte0811.ferritecore.impl.Deduplicator;
-import malte0811.ferritecore.mixin.config.FerriteConfig;
+import malte0811.ferritecore.config.FerriteConfig;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.resources.model.SimpleBakedModel;
 import net.minecraft.core.Direction;

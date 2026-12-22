@@ -1,4 +1,4 @@
-package malte0811.ferritecore.mixin.config;
+package malte0811.ferritecore.config;
 
 /**
  * Runtime feature flags for FerriteCore modules integrated into JingZero.

@@ -5,7 +5,7 @@ import malte0811.ferritecore.ducks.FastMapStateHolder;
 import malte0811.ferritecore.fastmap.FastMap;
 import malte0811.ferritecore.fastmap.table.CrashNeighborTable;
 import malte0811.ferritecore.fastmap.table.FastmapNeighborTable;
-import malte0811.ferritecore.mixin.config.FerriteConfig;
+import malte0811.ferritecore.config.FerriteConfig;
 import net.minecraft.world.level.block.state.properties.Property;
 
 import java.util.Map;

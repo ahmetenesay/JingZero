@@ -7,12 +7,12 @@ import net.minecraft.server.network.ServerLoginPacketListenerImpl;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
 
-import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
@@ -23,21 +23,30 @@ public class ServerLoginPacketListenerImplMixin {
     @Final
     public Connection connection;
 
+    @Unique
+    private SecretKey krypton$capturedSecretKey;
+
+    @Redirect(
+            method = {"handleKey", "m_8072_"},
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/network/protocol/login/ServerboundKeyPacket;getSecretKey(Ljava/security/PrivateKey;)Ljavax/crypto/SecretKey;")
+    )
+    private SecretKey krypton$captureSecretKey(ServerboundKeyPacket packet, PrivateKey privateKey) throws Exception {
+        SecretKey key = packet.getSecretKey(privateKey);
+        this.krypton$capturedSecretKey = key;
+        return key;
+    }
+
     @Inject(
             method = {"handleKey", "m_8072_"},
             at = @At(value = "INVOKE", target = "Lnet/minecraft/network/Connection;setEncryptionKey(Ljavax/crypto/Cipher;Ljavax/crypto/Cipher;)V"),
-            locals = LocalCapture.CAPTURE_FAILHARD,
             cancellable = true
     )
-    public void handleKey$useKryptonEncryption(
-            ServerboundKeyPacket packet,
-            CallbackInfo ci,
-            PrivateKey privateKey,
-            SecretKey secretKey,
-            Cipher decryptCipher,
-            Cipher encryptCipher
-    ) throws GeneralSecurityException {
-        ((ClientConnectionEncryptionExtension) this.connection).setupEncryption(secretKey);
-        ci.cancel();
+    public void handleKey$useKryptonEncryption(ServerboundKeyPacket packet, CallbackInfo ci) throws GeneralSecurityException {
+        SecretKey key = this.krypton$capturedSecretKey;
+        this.krypton$capturedSecretKey = null;
+        if (key != null) {
+            ((ClientConnectionEncryptionExtension) this.connection).setupEncryption(key);
+            ci.cancel();
+        }
     }
 }
