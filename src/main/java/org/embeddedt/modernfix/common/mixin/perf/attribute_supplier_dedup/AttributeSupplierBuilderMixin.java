@@ -13,13 +13,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.Map;
 
-@Mixin(AttributeSupplier.Builder.class)
+@Mixin(value = AttributeSupplier.Builder.class, remap = false)
 public class AttributeSupplierBuilderMixin {
-    @Shadow
+    @Shadow(aliases = {"f_22262_"})
     @Final
     private Map<Attribute, AttributeInstance> builder;
 
-    @Inject(method = "build", at = @At(value = "NEW", target = "(Ljava/util/Map;)Lnet/minecraft/world/entity/ai/attributes/AttributeSupplier;"))
+    @Inject(method = {"build", "m_22265_"}, at = @At(value = "NEW", target = "(Ljava/util/Map;)Lnet/minecraft/world/entity/ai/attributes/AttributeSupplier;"))
     private void deduplicateInstances(CallbackInfoReturnable<AttributeSupplier> cir) {
         this.builder.replaceAll((a, i) -> AttributeInstanceTemplates.intern(i));
     }

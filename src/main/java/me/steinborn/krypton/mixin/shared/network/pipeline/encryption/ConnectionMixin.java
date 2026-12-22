@@ -18,9 +18,9 @@ import org.spongepowered.asm.mixin.Unique;
 import javax.crypto.SecretKey;
 import java.security.GeneralSecurityException;
 
-@Mixin(Connection.class)
+@Mixin(value = Connection.class, remap = false)
 public class ConnectionMixin implements ClientConnectionEncryptionExtension {
-    @Shadow
+    @Shadow(aliases = {"f_129468_"})
     private Channel channel;
 
     @Unique

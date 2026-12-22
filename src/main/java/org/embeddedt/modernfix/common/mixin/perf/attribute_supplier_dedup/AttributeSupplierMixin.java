@@ -14,9 +14,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.Map;
 
-@Mixin(AttributeSupplier.class)
+@Mixin(value = AttributeSupplier.class, remap = false)
 public class AttributeSupplierMixin {
-    @Shadow
+    @Shadow(aliases = {"f_22241_"})
     @Final
     @Mutable
     private Map<Attribute, AttributeInstance> instances;

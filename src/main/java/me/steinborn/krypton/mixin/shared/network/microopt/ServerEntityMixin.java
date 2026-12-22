@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 
 import java.util.List;
 
-@Mixin(ServerEntity.class)
+@Mixin(value = ServerEntity.class, remap = false)
 public class ServerEntityMixin {
     @Redirect(method = "<init>", at = @At(value = "INVOKE", target = "Ljava/util/Collections;emptyList()Ljava/util/List;"))
     public List<Entity> construct$initialPassengersListIsGuavaImmutableList() {

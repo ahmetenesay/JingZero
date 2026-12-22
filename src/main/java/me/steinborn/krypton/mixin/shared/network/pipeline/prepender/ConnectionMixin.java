@@ -9,10 +9,10 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
-@Mixin(Connection.class)
+@Mixin(value = Connection.class, remap = false)
 public class ConnectionMixin {
     @Redirect(
-            method = "configureSerialization",
+            method = {"configureSerialization", "m_264299_"},
             at = @At(
                     value = "INVOKE",
                     target = "Lio/netty/channel/ChannelPipeline;addLast(Ljava/lang/String;Lio/netty/channel/ChannelHandler;)Lio/netty/channel/ChannelPipeline;"

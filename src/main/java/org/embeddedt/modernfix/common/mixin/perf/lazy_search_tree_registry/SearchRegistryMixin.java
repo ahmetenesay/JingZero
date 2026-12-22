@@ -6,9 +6,9 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
-@Mixin(SearchRegistry.class)
+@Mixin(value = SearchRegistry.class, remap = false)
 public class SearchRegistryMixin {
-    @ModifyVariable(method = "register", at = @At("HEAD"), ordinal = 0, argsOnly = true)
+    @ModifyVariable(method = {"register", "m_235232_"}, at = @At("HEAD"), ordinal = 0, argsOnly = true)
     private <T> SearchRegistry.TreeBuilderSupplier<T> useLazyBuilder(SearchRegistry.TreeBuilderSupplier<T> supplier) {
         return LazySearchTree.decorate(supplier);
     }

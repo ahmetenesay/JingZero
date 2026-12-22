@@ -17,9 +17,9 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(Connection.class)
+@Mixin(value = Connection.class, remap = false)
 public class ConnectionMixin {
-    @Shadow
+    @Shadow(aliases = {"f_129468_"})
     private Channel channel;
 
     @Unique
@@ -32,7 +32,7 @@ public class ConnectionMixin {
         return o instanceof CompressionEncoder || o instanceof MinecraftCompressEncoder;
     }
 
-    @Inject(method = "setupCompression", at = @At("HEAD"), cancellable = true)
+    @Inject(method = {"setupCompression", "m_129484_"}, at = @At("HEAD"), cancellable = true)
     public void setupCompression$replace(final int threshold, final boolean validateDecompressed, final CallbackInfo ci) {
         if (threshold < 0) {
             return;
@@ -67,7 +67,7 @@ public class ConnectionMixin {
         ci.cancel();
     }
 
-    @Inject(method = "setupCompression", at = @At("RETURN"))
+    @Inject(method = {"setupCompression", "m_129484_"}, at = @At("RETURN"))
     public void setupCompression$injectDisableEvent(int compressionThreshold, boolean validate, CallbackInfo ci) {
         if (compressionThreshold < 0) {
             this.channel.pipeline().fireUserEventTriggered(KryptonPipelineEvent.COMPRESSION_DISABLED);

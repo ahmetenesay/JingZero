@@ -9,17 +9,17 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-@Mixin(CreativeModeTab.class)
+@Mixin(value = CreativeModeTab.class, remap = false)
 public abstract class CreativeModeTabMixin {
     @Unique
     private static boolean MFIX$REBUILT_NON_CATEGORY = false;
     @Unique
     private CreativeModeTab.ItemDisplayParameters mfix$oldParameters;
 
-    @Shadow
+    @Shadow(aliases = {"m_257962_"})
     public abstract CreativeModeTab.Type getType();
 
-    @Inject(method = "buildContents", at = @At("HEAD"), cancellable = true)
+    @Inject(method = {"buildContents", "m_269498_"}, at = @At("HEAD"), cancellable = true)
     private void mfix$skipIfUnchanged(CreativeModeTab.ItemDisplayParameters parameters, CallbackInfo ci) {
         synchronized (CreativeModeTab.class) {
             if (mfix$oldParameters != null
@@ -30,7 +30,7 @@ public abstract class CreativeModeTabMixin {
         }
     }
 
-    @Inject(method = "buildContents", at = @At("RETURN"))
+    @Inject(method = {"buildContents", "m_269498_"}, at = @At("RETURN"))
     private void mfix$recordBuild(CreativeModeTab.ItemDisplayParameters parameters, CallbackInfo ci) {
         synchronized (CreativeModeTab.class) {
             if (this.getType() == CreativeModeTab.Type.CATEGORY) {

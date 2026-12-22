@@ -262,8 +262,14 @@ dependencies {
     minecraftLibrary 'org.xerial:sqlite-jdbc:3.49.1.0'
 
     // Krypton: Velocity native compression & encryption (with automatic Java fallback on unsupported platforms)
-    implementation 'com.velocitypowered:velocity-native:4.3.2-SNAPSHOT'
-    minecraftLibrary 'com.velocitypowered:velocity-native:4.3.2-SNAPSHOT'
+    implementation('com.velocitypowered:velocity-native:4.3.2-SNAPSHOT') {
+        exclude group: 'com.google.guava'
+        exclude group: 'io.netty'
+    }
+    minecraftLibrary('com.velocitypowered:velocity-native:4.3.2-SNAPSHOT') {
+        exclude group: 'com.google.guava'
+        exclude group: 'io.netty'
+    }
 }
 
 // ==============================================================================

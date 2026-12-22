@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 
 import java.util.List;
 
-@Mixin(ForgeEventFactory.class)
+@Mixin(value = ForgeEventFactory.class, remap = false)
 public class ForgeEventFactoryMixin {
     @Redirect(
             method = "getPotentialSpawns",

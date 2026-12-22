@@ -18,7 +18,7 @@ import static me.steinborn.krypton.mod.shared.network.util.WellKnownExceptions.V
  * Overrides the SplitterHandler to use optimized packet splitting from Velocity 1.1.0. In addition this applies a
  * security fix to stop "nullping" attacks.
  */
-@Mixin(Varint21FrameDecoder.class)
+@Mixin(value = Varint21FrameDecoder.class, remap = false)
 public class Varint21FrameDecoderMixin {
     /**
      * Reads a VarInt from the buffer of up to 21 bits in size.

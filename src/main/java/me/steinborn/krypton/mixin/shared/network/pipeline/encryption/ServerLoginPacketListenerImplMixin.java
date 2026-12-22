@@ -17,14 +17,14 @@ import javax.crypto.SecretKey;
 import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 
-@Mixin(ServerLoginPacketListenerImpl.class)
+@Mixin(value = ServerLoginPacketListenerImpl.class, remap = false)
 public class ServerLoginPacketListenerImplMixin {
-    @Shadow
+    @Shadow(aliases = {"f_10013_"})
     @Final
     public Connection connection;
 
     @Inject(
-            method = "handleKey",
+            method = {"handleKey", "m_8072_"},
             at = @At(value = "INVOKE", target = "Lnet/minecraft/network/Connection;setEncryptionKey(Ljavax/crypto/Cipher;Ljavax/crypto/Cipher;)V"),
             locals = LocalCapture.CAPTURE_FAILHARD,
             cancellable = true

@@ -13,9 +13,9 @@ import org.spongepowered.asm.mixin.Unique;
 
 import java.nio.charset.StandardCharsets;
 
-@Mixin(FriendlyByteBuf.class)
+@Mixin(value = FriendlyByteBuf.class, remap = false)
 public abstract class FriendlyByteBufMixin {
-    @Shadow
+    @Shadow(aliases = {"f_130049_"})
     @Final
     private ByteBuf source;
 
@@ -23,7 +23,7 @@ public abstract class FriendlyByteBufMixin {
      * @author Andrew Steinborn
      * @reason optimized version
      */
-    @Overwrite
+    @Overwrite(aliases = {"m_130053_"})
     public static int getVarIntSize(int v) {
         return VarIntUtil.getVarIntLength(v);
     }
@@ -54,7 +54,7 @@ public abstract class FriendlyByteBufMixin {
      * @author Andrew Steinborn
      * @reason optimized version
      */
-    @Overwrite
+    @Overwrite(aliases = {"m_130130_"})
     public FriendlyByteBuf writeVarInt(int value) {
         ByteBuf buf = this.source;
         if ((value & (0xFFFFFFFF << 7)) == 0) {
@@ -72,7 +72,7 @@ public abstract class FriendlyByteBufMixin {
      * @author Andrew Steinborn
      * @reason optimized version
      */
-    @Overwrite
+    @Overwrite(aliases = {"m_130072_"})
     public FriendlyByteBuf writeUtf(String string, int length) {
         if (string.length() > length) {
             throw new EncoderException("String too big (was " + string.length() + " characters, max " + length + ")");

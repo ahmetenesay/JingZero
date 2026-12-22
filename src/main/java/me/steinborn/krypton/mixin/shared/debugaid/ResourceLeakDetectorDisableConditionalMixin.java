@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
-@Mixin(SharedConstants.class)
+@Mixin(value = SharedConstants.class, remap = false)
 public class ResourceLeakDetectorDisableConditionalMixin {
     @Redirect(method = "<clinit>", at = @At(value = "INVOKE", target = "Lio/netty/util/ResourceLeakDetector;setLevel(Lio/netty/util/ResourceLeakDetector$Level;)V"))
     private static void clinit$resourceLeakDetectorDisableConditional(ResourceLeakDetector.Level level) {

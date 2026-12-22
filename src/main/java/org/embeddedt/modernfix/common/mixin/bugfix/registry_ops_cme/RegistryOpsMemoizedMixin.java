@@ -15,9 +15,9 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-@Mixin(targets = {"net/minecraft/resources/RegistryOps$1"})
+@Mixin(targets = {"net/minecraft/resources/RegistryOps$1"}, remap = false)
 public class RegistryOpsMemoizedMixin {
-    @Shadow
+    @Shadow(aliases = {"f_254621_"})
     @Final
     @Mutable
     private Map<ResourceKey<? extends Registry<?>>, Optional<? extends RegistryOps.RegistryInfo<?>>> lookups;

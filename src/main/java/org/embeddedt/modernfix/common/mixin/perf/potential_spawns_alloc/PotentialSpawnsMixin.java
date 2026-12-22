@@ -22,7 +22,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 
-@Mixin(LevelEvent.PotentialSpawns.class)
+@Mixin(value = LevelEvent.PotentialSpawns.class, remap = false)
 public class PotentialSpawnsMixin {
     @Unique
     private static final ArrayList<MobSpawnSettings.SpawnerData> MFIX$SENTINEL = new ArrayList<>();
