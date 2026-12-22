@@ -1382,10 +1382,15 @@ void main() {
 
     // Dynamic Weather Wetness, Mirror Puddles, Raindrop Ripples & Storm Snow Frost (only on sky-exposed terrain!)
     vec3 weatherLightningAdd = vec3(0.0);
-    if (!endDim && !netherDim && !mat.isWater && !isGlass) {
+    if (!isEndDimension() && !isNetherDimension() && !mat.isWater && !isGlass) {
         float rain = getFluidRainStrength();
         int climate = getWeatherClimateMode();
-        float skyOpen = smoothstep(0.48, 0.90, skyLightNorm);
+        float weatherSkyNorm = surf16.skyLightNorm;
+        uint weatherPackedLight = rec.materialInfo.z & 0xFFFFu;
+        if (weatherPackedLight != 0u) {
+            weatherSkyNorm = min(weatherSkyNorm, float((weatherPackedLight >> 8u) & 0xFFu) / 240.0);
+        }
+        float skyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
         float topFace = smoothstep(0.60, 0.86, geomNormal.y);
 
         if (rain > 0.02 && skyOpen > 0.01) {
