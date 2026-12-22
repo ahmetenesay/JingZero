@@ -47,7 +47,7 @@ public class CubeVoxelShapeMixin {
     @Unique
     private static DoubleList[] lithium$buildSmallRanges() {
         DoubleList[] ranges = new DoubleList[17];
-        for (int i = 0; i < ranges.length; i++) {
+        for (int i = 1; i < ranges.length; i++) {
             ranges[i] = lithium$newRange(i);
         }
         return ranges;
@@ -64,7 +64,7 @@ public class CubeVoxelShapeMixin {
 
     @Unique
     private static DoubleList lithium$getOrCreateRange(int size) {
-        if (size >= 0 && size < LITHIUM_SMALL_RANGES.length) {
+        if (size >= 1 && size < LITHIUM_SMALL_RANGES.length) {
             return LITHIUM_SMALL_RANGES[size];
         }
         return lithium$newRange(size);
