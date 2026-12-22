@@ -1,0 +1,296 @@
+package net.chiretallyn.jing_zero.forge.mixin;
+
+import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.renderer.block.model.BlockElement;
+import net.minecraft.client.renderer.block.model.BlockElementFace;
+import net.minecraft.client.renderer.block.model.BlockFaceUV;
+import net.minecraft.client.renderer.block.model.ItemModelGenerator;
+import net.minecraft.client.renderer.texture.SpriteContents;
+import net.minecraft.core.Direction;
+import org.joml.Vector3f;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Overwrite;
+import org.spongepowered.asm.mixin.Unique;
+
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Hardens {@link ItemModelGenerator} for high-resolution (256px-1024px+) and KTX2-backed item sprites:
+ * <ul>
+ *   <li>Uses a strict {@code alpha >= 128} binary threshold instead of {@code alpha != 0}, preventing
+ *       BC7/upscale alpha fringe from extruding stray spikes or floating shards.</li>
+ *   <li>Applies morphological despeckle + connected-island pruning on HD sprites (&gt;16px) so
+ *       1-pixel noise or detached artifacts never generate floating geometry.</li>
+ *   <li>Downsamples extrusion span detection to an adaptive grid (&le;128px) while keeping full
+ *       1K UV mapping on front/back faces, cutting polygon bloat and eliminating micro-jaggies.</li>
+ *   <li>Applies a slight UV inset on side faces to prevent black transparent-border texel bleeding.</li>
+ * </ul>
+ */
+@Mixin(value = ItemModelGenerator.class, remap = false)
+public abstract class ItemModelGeneratorMixin {
+
+    @Unique
+    private static final float JZ_MIN_Z = 7.5F;
+    @Unique
+    private static final float JZ_MAX_Z = 8.5F;
+    @Unique
+    private static final int JZ_ALPHA_THRESHOLD = 128;
+    @Unique
+    private static final int JZ_MAX_EXTRUSION_GRID = 128;
+
+    @Unique
+    private static void jz$despeckleAndPrune(boolean[] solid, int gw, int gh) {
+        // Remove isolated 1px spikes (fewer than 2 orthogonal neighbors)
+        boolean[] copy = solid.clone();
+        for (int y = 0; y < gh; y++) {
+            for (int x = 0; x < gw; x++) {
+                int idx = y * gw + x;
+                if (!copy[idx]) {
+                    continue;
+                }
+                int n = 0;
+                if (x > 0 && copy[idx - 1]) n++;
+                if (x + 1 < gw && copy[idx + 1]) n++;
+                if (y > 0 && copy[idx - gw]) n++;
+                if (y + 1 < gh && copy[idx + gw]) n++;
+                if (n <= 1) {
+                    solid[idx] = false;
+                }
+            }
+        }
+
+        // Remove tiny disconnected islands (< max(4, (gw * gh) / 1024) pixels)
+        int minIsland = Math.max(4, (gw * gh) / 1024);
+        boolean[] visited = new boolean[gw * gh];
+        int[] component = new int[gw * gh];
+        ArrayDeque<Integer> queue = new ArrayDeque<>();
+
+        for (int i = 0; i < solid.length; i++) {
+            if (!solid[i] || visited[i]) {
+                continue;
+            }
+            int count = 0;
+            visited[i] = true;
+            queue.add(i);
+            while (!queue.isEmpty()) {
+                int cur = queue.poll();
+                component[count++] = cur;
+                int cx = cur % gw;
+                int cy = cur / gw;
+                if (cx > 0 && solid[cur - 1] && !visited[cur - 1]) {
+                    visited[cur - 1] = true;
+                    queue.add(cur - 1);
+                }
+                if (cx + 1 < gw && solid[cur + 1] && !visited[cur + 1]) {
+                    visited[cur + 1] = true;
+                    queue.add(cur + 1);
+                }
+                if (cy > 0 && solid[cur - gw] && !visited[cur - gw]) {
+                    visited[cur - gw] = true;
+                    queue.add(cur - gw);
+                }
+                if (cy + 1 < gh && solid[cur + gw] && !visited[cur + gw]) {
+                    visited[cur + gw] = true;
+                    queue.add(cur + gw);
+                }
+            }
+            if (count < minIsland) {
+                for (int k = 0; k < count; k++) {
+                    solid[component[k]] = false;
+                }
+            }
+        }
+    }
+
+    @Unique
+    private static void jz$addHorizontalSpan(
+            List<BlockElement> out, int layerIndex, String textureKey,
+            Direction dir, int gx0, int gx1, int gy,
+            float cellW, float cellH, float uvInsetX, float uvInsetY) {
+        float x0 = gx0 * cellW;
+        float x1 = gx1 * cellW;
+        float yTop = 16.0F - gy * cellH;
+        float yBot = 16.0F - (gy + 1) * cellH;
+
+        float u0 = x0 + uvInsetX;
+        float u1 = x1 - uvInsetX;
+        float v0 = gy * cellH + uvInsetY;
+        float v1 = (gy + 1) * cellH - uvInsetY;
+        if (u1 <= u0) {
+            u0 = x0;
+            u1 = x1;
+        }
+        if (v1 <= v0) {
+            v0 = gy * cellH;
+            v1 = (gy + 1) * cellH;
+        }
+
+        Map<Direction, BlockElementFace> faces = Maps.newHashMap();
+        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
+        float fy = (dir == Direction.UP) ? yTop : yBot;
+        out.add(new BlockElement(new Vector3f(x0, fy, JZ_MIN_Z), new Vector3f(x1, fy, JZ_MAX_Z), faces, null, true));
+    }
+
+    @Unique
+    private static void jz$addVerticalSpan(
+            List<BlockElement> out, int layerIndex, String textureKey,
+            Direction dir, int gx, int gy0, int gy1,
+            float cellW, float cellH, float uvInsetX, float uvInsetY) {
+        float xPos = (dir == Direction.WEST) ? gx * cellW : (gx + 1) * cellW;
+        float y0 = 16.0F - gy1 * cellH;
+        float y1 = 16.0F - gy0 * cellH;
+
+        float u0 = gx * cellW + uvInsetX;
+        float u1 = (gx + 1) * cellW - uvInsetX;
+        float v0 = gy0 * cellH + uvInsetY;
+        float v1 = gy1 * cellH - uvInsetY;
+        if (u1 <= u0) {
+            u0 = gx * cellW;
+            u1 = (gx + 1) * cellW;
+        }
+        if (v1 <= v0) {
+            v0 = gy0 * cellH;
+            v1 = gy1 * cellH;
+        }
+
+        Map<Direction, BlockElementFace> faces = Maps.newHashMap();
+        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
+        out.add(new BlockElement(new Vector3f(xPos, y0, JZ_MIN_Z), new Vector3f(xPos, y1, JZ_MAX_Z), faces, null, true));
+    }
+
+    /**
+     * @author JingZero
+     * @reason Robust binary-alpha, despeckled, adaptive-grid item mesh extrusion for HD/KTX2 sprites
+     */
+    @Overwrite(aliases = {"m_111638_"})
+    public List<BlockElement> processFrames(int layerIndex, String textureKey, SpriteContents sprite) {
+        List<BlockElement> elements = Lists.newArrayList();
+        int rawW = Math.max(1, sprite.width());
+        int rawH = Math.max(1, sprite.height());
+
+        // 1. Front & Back full-quad face (always full 0..16 UV)
+        Map<Direction, BlockElementFace> frontBack = Maps.newHashMap();
+        frontBack.put(Direction.SOUTH, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{0.0F, 0.0F, 16.0F, 16.0F}, 0)));
+        frontBack.put(Direction.NORTH, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{16.0F, 0.0F, 0.0F, 16.0F}, 0)));
+        elements.add(new BlockElement(new Vector3f(0.0F, 0.0F, JZ_MIN_Z), new Vector3f(16.0F, 16.0F, JZ_MAX_Z), frontBack, null, true));
+
+        NativeImage img = sprite.getOriginalImage();
+        if (img == null) {
+            return elements;
+        }
+
+        int imgW = img.getWidth();
+        int imgH = img.getHeight();
+        int frameCount = Math.max(1, imgH / rawH);
+
+        // 2. Adaptive grid resolution for extrusion (keeps <= 128x128 for fast, clean side walls)
+        int maxDim = Math.max(rawW, rawH);
+        int step = maxDim > JZ_MAX_EXTRUSION_GRID ? Math.max(1, maxDim / JZ_MAX_EXTRUSION_GRID) : 1;
+        int gw = Math.max(1, (rawW + step - 1) / step);
+        int gh = Math.max(1, (rawH + step - 1) / step);
+
+        boolean[] solid = new boolean[gw * gh];
+        for (int gy = 0; gy < gh; gy++) {
+            int y0 = gy * step;
+            int y1 = Math.min(rawH, y0 + step);
+            for (int gx = 0; gx < gw; gx++) {
+                int x0 = gx * step;
+                int x1 = Math.min(rawW, x0 + step);
+                int hits = 0;
+                int total = 0;
+                for (int y = y0; y < y1; y++) {
+                    for (int x = x0; x < x1; x++) {
+                        total++;
+                        boolean pixelSolid = false;
+                        for (int f = 0; f < frameCount; f++) {
+                            int fy = f * rawH + y;
+                            if (x < imgW && fy < imgH) {
+                                int abgr = img.getPixelRGBA(x, fy);
+                                int alpha = (abgr >>> 24) & 0xFF;
+                                if (alpha >= JZ_ALPHA_THRESHOLD) {
+                                    pixelSolid = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (pixelSolid) {
+                            hits++;
+                        }
+                    }
+                }
+                solid[gy * gw + gx] = hits * 2 >= total;
+            }
+        }
+
+        // 3. Morphological despeckle & tiny-island pruning for HD textures (>16px)
+        if (rawW > 16 || rawH > 16) {
+            jz$despeckleAndPrune(solid, gw, gh);
+        }
+
+        // 4. Greedy horizontal/vertical span emission with safe UV inset
+        float cellW = 16.0F / (float) gw;
+        float cellH = 16.0F / (float) gh;
+        float uvInsetX = Math.min(cellW * 0.15F, 0.02F);
+        float uvInsetY = Math.min(cellH * 0.15F, 0.02F);
+
+        // Horizontal edges: UP (top of solid) & DOWN (bottom of solid)
+        for (int gy = 0; gy < gh; gy++) {
+            int runStartUp = -1;
+            int runStartDown = -1;
+            for (int gx = 0; gx <= gw; gx++) {
+                boolean cur = gx < gw && solid[gy * gw + gx];
+                boolean above = gx < gw && gy > 0 && solid[(gy - 1) * gw + gx];
+                boolean below = gx < gw && gy + 1 < gh && solid[(gy + 1) * gw + gx];
+
+                boolean needUp = cur && !above;
+                if (needUp && runStartUp < 0) {
+                    runStartUp = gx;
+                } else if (!needUp && runStartUp >= 0) {
+                    jz$addHorizontalSpan(elements, layerIndex, textureKey, Direction.UP, runStartUp, gx, gy, cellW, cellH, uvInsetX, uvInsetY);
+                    runStartUp = -1;
+                }
+
+                boolean needDown = cur && !below;
+                if (needDown && runStartDown < 0) {
+                    runStartDown = gx;
+                } else if (!needDown && runStartDown >= 0) {
+                    jz$addHorizontalSpan(elements, layerIndex, textureKey, Direction.DOWN, runStartDown, gx, gy, cellW, cellH, uvInsetX, uvInsetY);
+                    runStartDown = -1;
+                }
+            }
+        }
+
+        // Vertical edges: LEFT (west of solid) & RIGHT (east of solid)
+        for (int gx = 0; gx < gw; gx++) {
+            int runStartLeft = -1;
+            int runStartRight = -1;
+            for (int gy = 0; gy <= gh; gy++) {
+                boolean cur = gy < gh && solid[gy * gw + gx];
+                boolean left = gy < gh && gx > 0 && solid[gy * gw + (gx - 1)];
+                boolean right = gy < gh && gx + 1 < gw && solid[gy * gw + (gx + 1)];
+
+                boolean needLeft = cur && !left;
+                if (needLeft && runStartLeft < 0) {
+                    runStartLeft = gy;
+                } else if (!needLeft && runStartLeft >= 0) {
+                    jz$addVerticalSpan(elements, layerIndex, textureKey, Direction.WEST, gx, runStartLeft, gy, cellW, cellH, uvInsetX, uvInsetY);
+                    runStartLeft = -1;
+                }
+
+                boolean needRight = cur && !right;
+                if (needRight && runStartRight < 0) {
+                    runStartRight = gy;
+                } else if (!needRight && runStartRight >= 0) {
+                    jz$addVerticalSpan(elements, layerIndex, textureKey, Direction.EAST, gx, runStartRight, gy, cellW, cellH, uvInsetX, uvInsetY);
+                    runStartRight = -1;
+                }
+            }
+        }
+
+        return elements;
+    }
+}

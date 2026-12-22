@@ -16,6 +16,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.Iterator;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Replaces vanilla's full {@code navigatingMobs} iteration in {@link ServerLevel#sendBlockUpdated}
@@ -26,7 +27,7 @@ import java.util.Set;
 public abstract class ServerLevelNavMixin implements ServerWorldExtended {
 
     @Unique
-    private final ReferenceOpenHashSet<Mob> lithium$activeNavigatingMobs = new ReferenceOpenHashSet<>();
+    private final Set<Mob> lithium$activeNavigatingMobs = ConcurrentHashMap.newKeySet();
     @Mutable
     @Shadow(aliases = {"f_143246_"})
     @Final
@@ -34,7 +35,11 @@ public abstract class ServerLevelNavMixin implements ServerWorldExtended {
 
     @Inject(method = "<init>", at = @At("RETURN"))
     private void lithium$replaceNavigatingMobsSet(CallbackInfo ci) {
-        this.navigatingMobs = new ReferenceOpenHashSet<>(this.navigatingMobs);
+        Set<Mob> concurrent = ConcurrentHashMap.newKeySet();
+        if (this.navigatingMobs != null) {
+            concurrent.addAll(this.navigatingMobs);
+        }
+        this.navigatingMobs = concurrent;
     }
 
     @Override

@@ -124,7 +124,7 @@ public class LevelChunkTicksMixin<T> {
     }
 
     @Unique
-    private void lithium$queueTick(ScheduledTick<T> orderedTick) {
+    private synchronized void lithium$queueTick(ScheduledTick<T> orderedTick) {
         OrderedTickQueue<T> queue = this.lithium$tickQueuesByTimeAndPriority.computeIfAbsent(
                 lithium$getBucketKey(orderedTick.triggerTick(), orderedTick.priority()),
                 k -> new OrderedTickQueue<>());
@@ -144,7 +144,7 @@ public class LevelChunkTicksMixin<T> {
      * @reason Use bucketed OrderedTickQueue + packed IntOpenHashSet
      */
     @Overwrite(aliases = {"m_183393_"})
-    public void schedule(ScheduledTick<T> orderedTick) {
+    public synchronized void schedule(ScheduledTick<T> orderedTick) {
         int intTick = lithium$tickToInt(orderedTick.pos(), orderedTick.type());
         if (this.lithium$allTicks.add(intTick)) {
             this.lithium$queueTick(orderedTick);
@@ -157,7 +157,7 @@ public class LevelChunkTicksMixin<T> {
      */
     @Overwrite(aliases = {"m_193189_"})
     @Nullable
-    public ScheduledTick<T> peek() {
+    public synchronized ScheduledTick<T> peek() {
         return this.lithium$nextTickQueue == null ? null : this.lithium$nextTickQueue.peek();
     }
 
@@ -167,7 +167,7 @@ public class LevelChunkTicksMixin<T> {
      */
     @Overwrite(aliases = {"m_193195_"})
     @Nullable
-    public ScheduledTick<T> poll() {
+    public synchronized ScheduledTick<T> poll() {
         if (this.lithium$nextTickQueue == null) {
             return null;
         }
@@ -187,7 +187,7 @@ public class LevelChunkTicksMixin<T> {
      * @reason O(1) packed hash lookup
      */
     @Overwrite(aliases = {"m_183582_"})
-    public boolean hasScheduledTick(BlockPos pos, T type) {
+    public synchronized boolean hasScheduledTick(BlockPos pos, T type) {
         return this.lithium$allTicks.contains(lithium$tickToInt(pos, type));
     }
 
@@ -196,7 +196,7 @@ public class LevelChunkTicksMixin<T> {
      * @reason Batch in-place bucket filtering
      */
     @Overwrite(aliases = {"m_193183_"})
-    public void removeIf(Predicate<ScheduledTick<T>> predicate) {
+    public synchronized void removeIf(Predicate<ScheduledTick<T>> predicate) {
         Predicate<ScheduledTick<T>> removalPredicate = nextTick -> {
             if (predicate.test(nextTick)) {
                 this.lithium$allTicks.remove(lithium$tickToInt(nextTick.pos(), nextTick.type()));
@@ -229,7 +229,7 @@ public class LevelChunkTicksMixin<T> {
      * @reason Use packed set count without touching null PriorityQueue
      */
     @Overwrite(aliases = {"m_183574_"})
-    public int count() {
+    public synchronized int count() {
         return this.lithium$allTicks.size();
     }
 
@@ -238,7 +238,7 @@ public class LevelChunkTicksMixin<T> {
      * @reason Serialize pendingTicks + bucketed OrderedTickQueues without touching null tickQueue
      */
     @Overwrite(aliases = {"m_183237_"})
-    public ListTag save(long gameTime, Function<T, String> idSerializer) {
+    public synchronized ListTag save(long gameTime, Function<T, String> idSerializer) {
         ListTag listTag = new ListTag();
         if (this.pendingTicks != null) {
             for (SavedTick<T> savedTick : this.pendingTicks) {

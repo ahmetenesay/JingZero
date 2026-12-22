@@ -85,11 +85,12 @@ public final class Ktx2TextureLoader {
                 : "";
 
         boolean wantBc6h = isEnvironmentOrBc6h(metaRole, metaTarget, defaultCategory);
-        boolean wantBc5 = !wantBc6h && !srgbColor && isBc5Target(metaTarget);
+        boolean wantBc4 = !wantBc6h && !srgbColor && isBc4Target(metaTarget);
+        boolean wantBc5 = !wantBc6h && !wantBc4 && !srgbColor && isBc5Target(metaTarget);
         boolean wantSrgb = srgbColor || metaTarget.contains("SRGB");
         String targetLabel = wantBc6h
                 ? "BC6H"
-                : (wantBc5 ? "BC5_UNORM" : (wantSrgb ? "BC7_SRGB" : "BC7_UNORM"));
+                : (wantBc4 ? "BC4_UNORM" : (wantBc5 ? "BC5_UNORM" : (wantSrgb ? "BC7_SRGB" : "BC7_UNORM")));
 
         MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
         int createRes = KTX.ktxTexture2_CreateFromMemory(
@@ -120,6 +121,13 @@ public final class Ktx2TextureLoader {
                                 KTX.KTX_TF_HIGH_QUALITY()
                         );
                     }
+                } else if (wantBc4) {
+                    // Single-channel AO or Edge UASTC -> BC4_R
+                    transcodeRes = KTX.ktxTexture2_TranscodeBasis(
+                            ktxTex,
+                            KTX.KTX_TTF_BC4_R(),
+                            0
+                    );
                 } else if (wantBc5) {
                     // 2-channel Normal or packed AO+Edge UASTC -> BC5_RG
                     transcodeRes = KTX.ktxTexture2_TranscodeBasis(
@@ -154,10 +162,13 @@ public final class Ktx2TextureLoader {
             if (vkFormat == 0) {
                 vkFormat = wantBc6h
                         ? VK_FORMAT_BC6H_UFLOAT_BLOCK
+                        : (wantBc4 ? VK_FORMAT_BC4_UNORM_BLOCK
                         : (wantBc5 ? VK_FORMAT_BC5_UNORM_BLOCK
-                        : (wantSrgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK));
-            } else if (!wantBc6h && !wantBc5 && (vkFormat == VK_FORMAT_BC7_UNORM_BLOCK || vkFormat == VK_FORMAT_BC7_SRGB_BLOCK)) {
+                        : (wantSrgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK)));
+            } else if (!wantBc6h && !wantBc4 && !wantBc5 && (vkFormat == VK_FORMAT_BC7_UNORM_BLOCK || vkFormat == VK_FORMAT_BC7_SRGB_BLOCK)) {
                 vkFormat = wantSrgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
+            } else if (wantBc4 && (vkFormat != VK_FORMAT_BC4_UNORM_BLOCK && vkFormat != VK_FORMAT_BC4_SNORM_BLOCK)) {
+                vkFormat = VK_FORMAT_BC4_UNORM_BLOCK;
             } else if (wantBc5 && (vkFormat != VK_FORMAT_BC5_UNORM_BLOCK && vkFormat != VK_FORMAT_BC5_SNORM_BLOCK)) {
                 vkFormat = VK_FORMAT_BC5_UNORM_BLOCK;
             }
@@ -237,13 +248,17 @@ public final class Ktx2TextureLoader {
         return loadFromSegment(nativeBytes, defaultCategory, srgbColor, arena);
     }
 
+    private static boolean isBc4Target(String targetFmt) {
+        return targetFmt != null && targetFmt.contains("BC4");
+    }
+
     private static boolean isBc5Target(String targetFmt) {
         return targetFmt != null && targetFmt.contains("BC5");
     }
 
     private static boolean isEnvironmentOrBc6h(String role, String targetFmt, TextureCategory fallback) {
         if (targetFmt.contains("BC6H")) return true;
-        if (targetFmt.contains("BC7") || targetFmt.contains("BC5")) return false;
+        if (targetFmt.contains("BC7") || targetFmt.contains("BC5") || targetFmt.contains("BC4")) return false;
         if (role.contains("ENV") || role.contains("SKY") || role.contains("HDR") || role.contains("MOON")) {
             return true;
         }

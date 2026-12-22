@@ -12,6 +12,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Replaces {@link LevelChunk}'s {@code tickersInLevel} map with FastUtil
@@ -31,6 +32,6 @@ public class LevelChunkTickersMixin {
             at = @At("RETURN")
     )
     private void lithium$replaceTickersMap(CallbackInfo ci) {
-        this.tickersInLevel = new Object2ObjectOpenHashMap<>(this.tickersInLevel);
+        this.tickersInLevel = new ConcurrentHashMap<>(this.tickersInLevel);
     }
 }

@@ -115,6 +115,7 @@
       "MobRendererMixin",
       "LeashKnotRendererMixin",
       "ItemInHandRendererMixin",
+      "ItemModelGeneratorMixin",
       "ItemRendererGpuMixin",
       "BufferSourceMixin",
       "ScreenshotMixin",

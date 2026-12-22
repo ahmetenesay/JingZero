@@ -123,6 +123,8 @@ public final class VulkanPbrMaterialManager {
     // Vulkan BC7 / Fallback Formats
     public static final int VK_FORMAT_R8G8B8A8_UNORM  = 37;
     public static final int VK_FORMAT_R8G8B8A8_SRGB   = 43;
+    public static final int VK_FORMAT_BC4_UNORM_BLOCK = 139;
+    public static final int VK_FORMAT_BC4_SNORM_BLOCK = 140;
     public static final int VK_FORMAT_BC5_UNORM_BLOCK = 141;
     public static final int VK_FORMAT_BC5_SNORM_BLOCK = 142;
     public static final int VK_FORMAT_BC7_UNORM_BLOCK = 145;
@@ -2639,8 +2641,8 @@ public final class VulkanPbrMaterialManager {
     public enum PbrChannelRole {
         DIFFUSE(0, "DIFFUSE", "_diffuseOriginal", true,  VK_FORMAT_BC7_SRGB_BLOCK,  new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
         NORMAL (1, "NORMAL",  "_normal",          false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 255, (byte) 255}),
-        AO     (2, "AO",      "_ao",              false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
-        EDGE   (3, "EDGE",    "_edge",            false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 128, (byte) 255}),
+        AO(2, "AO", "_ao", false, VK_FORMAT_BC4_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255}),
+        EDGE(3, "EDGE", "_edge", false, VK_FORMAT_BC4_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 128, (byte) 128, (byte) 255}),
         RHGSBM(4, "RHGSBM", "_rhgsbm", false, VK_FORMAT_BC7_UNORM_BLOCK, new byte[]{(byte) 128, (byte) 77, (byte) 0, (byte) 255}),
         AO_EDGE(5, "AO_EDGE", "_ao_edge", false, VK_FORMAT_BC5_UNORM_BLOCK, new byte[]{(byte) 255, (byte) 128, (byte) 0, (byte) 255});
 
