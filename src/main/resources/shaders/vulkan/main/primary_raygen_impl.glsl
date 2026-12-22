@@ -224,10 +224,11 @@ float vklNoise3(vec3 p) {
 }
 
 float vklBillowFbm(vec3 p, float t) {
-    vec3 q = p * 0.85 - vec3(0.0, t * 1.15, 0.0);
+    vec3 q = p * 0.72 - vec3(0.0, t * 1.15, 0.0);
     float a = vklNoise3(q);
     float b = vklNoise3(q * 2.13 + vec3(4.1, -t * 1.7, 2.7));
-    return a * 0.65 + b * 0.35;
+    float c = vklNoise3(q * 4.31 + vec3(-2.3, -t * 2.4, 5.1));
+    return a * 0.56 + b * 0.29 + c * 0.15;
 }
 
 // Physical Blackbody radiation ramp: dark crimson ember -> roaring orange flame -> incandescent yellow-white blast
@@ -276,7 +277,7 @@ vec4 evaluateOpenVklSmokeDustFire(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    int steps = max(4, min(48, stepCount));
+    int steps = max(16, min(72, stepCount * 2));
     float span = tExit - tEnter;
     float dt = span / float(steps);
 
@@ -296,7 +297,13 @@ vec4 evaluateOpenVklSmokeDustFire(
     for (int i = 0; i < steps; ++i) {
         float t = tEnter + (float(i) + jitter) * dt;
         vec3 p = rayOrigin + rayDir * t;
-        vec4 vkl = sampleOpenVklVolumeRGBA(p);
+        // Domain-warp the VKL lookup with smooth 3D FBM so 1m voxel grid boundaries never appear pixelated
+        vec3 warp = vec3(
+            vklNoise3(p * 0.55 + vec3(0.0, -timeSec * 0.9, 1.3)) - 0.5,
+            vklNoise3(p * 0.55 + vec3(3.7, -timeSec * 1.2, 0.0)) - 0.5,
+            vklNoise3(p * 0.55 + vec3(0.0, -timeSec * 0.8, 5.9)) - 0.5
+        ) * 1.35;
+        vec4 vkl = sampleOpenVklVolumeRGBA(p + warp);
         float rawDens = vkl.r;
         float rawFire = vkl.g;
         if (rawDens < 0.004 && rawFire < 0.008) {
@@ -304,9 +311,9 @@ vec4 evaluateOpenVklSmokeDustFire(
         }
 
         // High-frequency 3D animated curl-billow detail so smoke/dust/fire have crisp volumetric silhouettes
-        float detail = vklBillowFbm(p, timeSec);
-        float effDens = rawDens * mix(0.45, 1.55, detail);
-        float effFire = rawFire * mix(0.55, 1.55, vklBillowFbm(p * 1.45 + vec3(1.7), timeSec * 1.8));
+        float detail = vklBillowFbm(p + warp * 0.5, timeSec);
+        float effDens = rawDens * mix(0.42, 1.62, detail);
+        float effFire = rawFire * mix(0.65, 1.75, vklBillowFbm(p * 1.55 + vec3(1.7), timeSec * 1.9));
 
         // Reconstruct colored mineral dust / dark explosion soot albedo from packed (lum, warmth)
         float lum = vkl.b;
@@ -332,7 +339,7 @@ vec4 evaluateOpenVklSmokeDustFire(
 
         // True volumetric composition: foreground smoke attenuates fire behind it via `transmittance`,
         // while fire inside/behind translucent smoke radiates warmly straight through!
-        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 0.42 * dt));
+        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 0.62 * dt));
         transmittance *= stepTrans;
 
         if (transmittance < 0.02) {

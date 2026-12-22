@@ -36,9 +36,14 @@ public class JZWorkStrategySettingsScreen extends Screen {
     private final JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
     private final JZWorkStrategyConfig initialSnapshot;
     private final List<AbstractWidget> rightWidgets = new ArrayList<>();
+    private final List<Integer> rightWidgetBaseY = new ArrayList<>();
     private final List<CyberDropdownWidget> openDropdowns = new ArrayList<>();
     private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
     private int activeCategory = 0; // 0 = Core Scheduling, 1 = Chunk & RT Streaming
+    private int scrollOffset = 0;
+    private float visualScrollOffset = 0.0f;
+    private int maxScroll = 0;
+    private long lastLayoutAnimNanos = 0L;
     private String actionToast = null;
 
     public JZWorkStrategySettingsScreen(Screen parent, Options options) {
@@ -104,8 +109,11 @@ public class JZWorkStrategySettingsScreen extends Screen {
     private void rebuildUI() {
         clearWidgets();
         rightWidgets.clear();
+        rightWidgetBaseY.clear();
         openDropdowns.clear();
         hoverTracker.clear();
+        scrollOffset = 0;
+        visualScrollOffset = 0.0f;
 
         int leftWidth = computeLeftPanelWidth();
         int btnPad = 8;
@@ -346,18 +354,74 @@ public class JZWorkStrategySettingsScreen extends Screen {
                 registerRightWidget(delaySlider);
             }
         }
+        recalculateScrollBounds();
     }
 
     private void registerRightWidget(AbstractWidget widget) {
         addRenderableWidget(widget);
         rightWidgets.add(widget);
+        rightWidgetBaseY.add(widget.getY());
         if (widget instanceof CyberDropdownWidget cdw) {
             openDropdowns.add(cdw);
         }
     }
 
+    private void recalculateScrollBounds() {
+        int maxBottom = 52;
+        for (int i = 0; i < rightWidgets.size(); i++) {
+            int baseY = rightWidgetBaseY.get(i);
+            maxBottom = Math.max(maxBottom, baseY + rightWidgets.get(i).getHeight() + 8);
+        }
+        int totalRowsH = Math.max(0, maxBottom - 52);
+        int visibleRowsH = Math.max(24, (this.height - 16) - 52);
+        this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
+        this.scrollOffset = Math.max(0, Math.min(this.maxScroll, this.scrollOffset));
+        updateScrolledWidgetPositions();
+    }
+
+    private void updateScrolledWidgetPositions() {
+        int viewTop = 44;
+        int viewBot = this.height - 12;
+        int scrollPx = Math.round(this.visualScrollOffset);
+        for (int i = 0; i < rightWidgets.size(); i++) {
+            AbstractWidget w = rightWidgets.get(i);
+            int y = rightWidgetBaseY.get(i) - scrollPx;
+            w.setY(y);
+            boolean vis = (y >= viewTop) && (y + w.getHeight() <= viewBot);
+            w.visible = vis;
+            w.active = vis;
+        }
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        for (CyberDropdownWidget drop : openDropdowns) {
+            if (drop.isOpen() && drop.mouseScrolled(mouseX, mouseY, delta)) {
+                return true;
+            }
+        }
+        if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
+            int next = (int) Math.round(scrollOffset - delta * 24.0);
+            scrollOffset = Math.max(0, Math.min(maxScroll, next));
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
     @Override
     public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        long now = System.nanoTime();
+        if (lastLayoutAnimNanos == 0L) lastLayoutAnimNanos = now;
+        float dt = Math.min(0.1f, Math.max(0.0f, (now - lastLayoutAnimNanos) * 1e-9f));
+        lastLayoutAnimNanos = now;
+        float diff = scrollOffset - visualScrollOffset;
+        if (Math.abs(diff) > 0.2f) {
+            visualScrollOffset += diff * Math.min(1.0f, dt * 18.0f);
+            updateScrolledWidgetPositions();
+        } else if (visualScrollOffset != scrollOffset) {
+            visualScrollOffset = scrollOffset;
+            updateScrolledWidgetPositions();
+        }
         int leftWidth = computeLeftPanelWidth();
         String[] categories = localizedCategories();
         String[] actions = localizedActions();
@@ -393,6 +457,7 @@ public class JZWorkStrategySettingsScreen extends Screen {
                     tr("jz.work.title"), tr("jz.menu.workspace"), rightDetail,
                     categories, activeCategory, overview, actions, mouseX, mouseY);
             super.render(guiGraphics, mouseX, mouseY, partialTick);
+            JZMenuChrome.renderScrollbarSkia(skia, this.width, this.height, Math.round(visualScrollOffset), maxScroll);
             for (CyberDropdownWidget drop : openDropdowns) {
                 drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
             }
@@ -422,16 +487,6 @@ public class JZWorkStrategySettingsScreen extends Screen {
             }
         }
         return super.mouseClicked(mouseX, mouseY, button);
-    }
-
-    @Override
-    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-        for (CyberDropdownWidget drop : openDropdowns) {
-            if (drop.isOpen() && drop.mouseScrolled(mouseX, mouseY, delta)) {
-                return true;
-            }
-        }
-        return super.mouseScrolled(mouseX, mouseY, delta);
     }
 
     @Override

@@ -1,6 +1,8 @@
 {
   "jz.menu.save": "Kaydet",
   "jz.menu.save_exit": "Kaydet \u0026 Çık",
+  "jz.menu.apply": "Kaydet",
+  "jz.menu.apply_exit": "Kaydet \u0026 Çık",
   "jz.menu.undo": "Geri Al",
   "jz.menu.exit": "Çık",
   "jz.menu.workspace": "Yapılandırma Alanı",

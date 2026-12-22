@@ -396,15 +396,15 @@ public class JZPhysicsSettingsScreen extends Screen {
 
     private void updateScrolledWidgetPositions() {
         int curY = 48;
-        int minVisibleY = 36;
-        int maxVisibleY = this.height - 14;
+        int minVisibleY = 44;
+        int maxVisibleY = this.height - 12;
         int scrollY = Math.round(visualScrollOffset);
 
         for (TreeGroupRecord grp : activeTreeGroups) {
             CyberCollapsibleGroupWidget header = grp.header();
             int hy = curY - scrollY;
             header.setY(hy);
-            boolean hVisible = hy + header.getHeight() >= minVisibleY && hy <= maxVisibleY;
+            boolean hVisible = hy >= minVisibleY && hy + header.getHeight() <= maxVisibleY;
             header.visible = hVisible;
             header.active = hVisible;
             curY += 25;
@@ -414,7 +414,7 @@ public class JZPhysicsSettingsScreen extends Screen {
                 if (expanded) {
                     int cy = curY - scrollY;
                     child.setY(cy);
-                    boolean vis = cy + child.getHeight() >= minVisibleY && cy <= maxVisibleY;
+                    boolean vis = cy >= minVisibleY && cy + child.getHeight() <= maxVisibleY;
                     child.visible = vis;
                     child.active = vis;
                     curY += grp.rowH();

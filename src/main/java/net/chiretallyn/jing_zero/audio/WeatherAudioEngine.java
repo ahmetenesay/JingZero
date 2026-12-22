@@ -425,8 +425,10 @@ public final class WeatherAudioEngine {
         }
 
         // Physical atmospheric thunder rolloff preservation (near hits crack loud, distant clouds roll warmly)
-        float maxDist = Math.max(460.0f, (float) dist * 2.6f);
-        float vol = Math.max(0.25f, Math.min(2.2f, (0.72f + intensity * 0.52f) * weatherBusScale));
+        var thunderSpec = JZSoundAcousticsRegistry.resolve(new net.minecraft.resources.ResourceLocation("jing_zero", "ambient.weather.thunder"));
+        float baseMaxDist = thunderSpec.maxDistance() > 0.0f ? thunderSpec.maxDistance() : 460.0f;
+        float maxDist = Math.max(baseMaxDist, (float) dist * 2.6f);
+        float vol = Math.max(0.25f, Math.min(8.0f, (0.72f + intensity * 0.52f) * weatherBusScale * thunderSpec.gainMultiplier()));
         float organicPitch = Math.max(0.86f, Math.min(1.14f,
                 pitchBase * (0.94f + ThreadLocalRandom.current().nextFloat() * 0.12f)));
 
@@ -436,6 +438,9 @@ public final class WeatherAudioEngine {
         voice.linearAttenuation(maxDist);
         voice.setPosition((float) x, (float) y, (float) z);
         voice.setVolume(vol);
+        if (thunderSpec.rolloff() > 0.0f) {
+            voice.applyAcousticOverride(1.0f, -1.0f, thunderSpec.rolloff());
+        }
         voice.setPitch(organicPitch);
         voice.setLooping(false);
         voice.attachStaticBuffer(buf);

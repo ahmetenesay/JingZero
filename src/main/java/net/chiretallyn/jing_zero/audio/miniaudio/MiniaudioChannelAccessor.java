@@ -22,6 +22,8 @@ public interface MiniaudioChannelAccessor {
             float dirX, float dirY, float dirZ,
             float innerAngleDeg, float outerAngleDeg, float outerGain);
 
+    void jingZero$setSoundAcoustics(float gainMultiplier, float maxDistance, float rolloff);
+
     final class Factory {
         private static final Constructor<Channel> CTOR = resolve();
 

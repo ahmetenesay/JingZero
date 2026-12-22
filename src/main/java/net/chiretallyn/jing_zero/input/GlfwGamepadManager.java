@@ -113,6 +113,10 @@ public final class GlfwGamepadManager {
         return INSTANCE;
     }
 
+    public void notifyPhysicalMouseInput() {
+        lastInputWasGamepad = false;
+    }
+
     public boolean isSyntheticMouseMove(double xpos, double ypos) {
         if (syntheticMouseMove) return true;
         if ((System.nanoTime() - lastSyntheticMouseNs) <= 200_000_000L) {
@@ -911,8 +915,9 @@ public final class GlfwGamepadManager {
                 my = mc.mouseHandler.ypos() / guiScale;
             }
 
-            // If nothing is focused yet on a vanilla screen when entering with gamepad, auto-highlight the first widget
-            if (!(screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen)
+            // If nothing is focused yet on a vanilla screen when entering with gamepad, auto-highlight ONLY when gamepad is actively driving input
+            if (lastInputWasGamepad
+                    && !(screen instanceof net.chiretallyn.jing_zero.ui.controls.JZGamepadControlsScreen)
                     && screen.getFocused() == null) {
                 navigateVanillaScreenFocus(mc, screen, 0, 1);
                 mx = mc.mouseHandler.xpos() / guiScale;

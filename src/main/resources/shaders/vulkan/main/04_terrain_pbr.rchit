@@ -621,8 +621,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 : diffuseSlice;
 
         // Exact 50%-Centered Heightfield Relief/POM Displacement using RHGSBM.r (Red = Height)
-        // Skip POM on translucent glass/water so crystal-clear window faces stay razor-sharp & fast
-        bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u);
+        // Skip POM on translucent glass/water and alpha-cutout items/foliage so silhouettes never march into alpha=0 black texels
+        bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
         if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 24.0) {

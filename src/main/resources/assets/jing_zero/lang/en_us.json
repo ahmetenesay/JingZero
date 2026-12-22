@@ -1,6 +1,8 @@
 {
   "jz.menu.save": "Save",
   "jz.menu.save_exit": "Save \u0026 Exit",
+  "jz.menu.apply": "Save",
+  "jz.menu.apply_exit": "Save \u0026 Exit",
   "jz.menu.undo": "Revert",
   "jz.menu.exit": "Exit",
   "jz.menu.workspace": "Configuration",

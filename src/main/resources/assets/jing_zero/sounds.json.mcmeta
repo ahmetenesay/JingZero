@@ -1,0 +1,63 @@
+{
+  "jz_sound_acoustics": {
+    "version": 1,
+    "reference_spl_db": 85.0,
+    "rules": {
+      "jing_zero:ambient.weather.thunder": {
+        "decibels": 12.0,
+        "max_distance": 640.0,
+        "rolloff": 0.42
+      },
+      "minecraft:entity.lightning_bolt.thunder": {
+        "decibels": 12.0,
+        "max_distance": 640.0,
+        "rolloff": 0.42
+      },
+      "minecraft:entity.lightning_bolt.impact": {
+        "decibels": 10.0,
+        "max_distance": 320.0,
+        "rolloff": 0.55
+      },
+      "minecraft:entity.generic.explode": {
+        "decibels": 14.0,
+        "max_distance": 280.0,
+        "rolloff": 0.58
+      },
+      "*explode*": {
+        "decibels": 12.0,
+        "max_distance": 240.0,
+        "rolloff": 0.62
+      },
+      "minecraft:entity.ender_dragon.*": {
+        "decibels": 8.0,
+        "max_distance": 220.0,
+        "rolloff": 0.65
+      },
+      "minecraft:entity.wither.*": {
+        "decibels": 8.0,
+        "max_distance": 220.0,
+        "rolloff": 0.65
+      },
+      "minecraft:block.*.step": {
+        "decibels": -3.0,
+        "max_distance": 18.0,
+        "rolloff": 1.25
+      },
+      "minecraft:entity.*.step": {
+        "decibels": -3.0,
+        "max_distance": 18.0,
+        "rolloff": 1.25
+      },
+      "minecraft:block.*.break": {
+        "decibels": 0.0,
+        "max_distance": 28.0,
+        "rolloff": 1.05
+      },
+      "minecraft:block.*.hit": {
+        "decibels": -1.5,
+        "max_distance": 24.0,
+        "rolloff": 1.10
+      }
+    }
+  }
+}

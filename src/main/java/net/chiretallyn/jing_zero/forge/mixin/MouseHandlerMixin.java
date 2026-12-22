@@ -40,6 +40,10 @@ public class MouseHandlerMixin {
         }
         if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()) {
             ci.cancel();
+            return;
+        }
+        if (action == 1) {
+            GlfwGamepadManager.getInstance().notifyPhysicalMouseInput();
         }
     }
 
@@ -48,6 +52,10 @@ public class MouseHandlerMixin {
         if (JZInputConfig.getInstance().isPhysicalKeyboardMouseBlocked()
                 && !GlfwGamepadManager.getInstance().isSyntheticMouseMove(xpos, ypos)) {
             ci.cancel();
+            return;
+        }
+        if (!GlfwGamepadManager.getInstance().isSyntheticMouseMove(xpos, ypos)) {
+            GlfwGamepadManager.getInstance().notifyPhysicalMouseInput();
         }
     }
 

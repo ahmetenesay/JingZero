@@ -112,67 +112,93 @@ public final class OpenVklAtmosphereEngine {
         float weightedLum = 0.0f;
         float weightedWarm = 0.0f;
 
-        // 1. Explosion Fireballs, Rising Soot Mushrooms & Ground Shockwave Dust Rings
+        // 1. Explosion Fireballs, Rising Mushroom Clouds (Stem + Cap) & Ground Shockwave Dust Rings
         for (SmokePlume p : plumes) {
             float env = p.currentEnvelope(nowSec);
             if (env <= 0.002f) continue;
 
             float age = p.age(nowSec);
+            float lifeFrac = Math.min(1.0f, age / Math.max(0.1f, p.maxLifetimeSec));
             float cx = (float) p.originX + windVelX * age * 0.60f;
             float cy = p.currentCenterY(nowSec);
             float cz = (float) p.originZ + windVelZ * age * 0.60f;
             float rad = p.currentRadius(nowSec);
+            float powerScale = Math.max(0.5f, Math.min(3.5f, p.initialRadius / 3.5f));
 
-            // (A) Rising buoyant mushroom cap + turbulent stem
             float dx = wx - cx;
             float dy = wy - cy;
             float dz = wz - cz;
             float horiz2 = dx * dx + dz * dz;
-            float cutoff = rad * 2.25f;
+            float cutoff = rad * 2.45f;
 
-            if (horiz2 + dy * dy * 0.55f <= cutoff * cutoff) {
-                float normR2 = (horiz2 + dy * dy * 0.72f) / Math.max(0.25f, rad * rad);
-                float falloff = (float) Math.exp(-normR2 * 1.40f);
-                // Turbulent 3D billow curl
-                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.62f + p.curlSeed + age * 2.1f)
-                        * Math.cos(wz * 0.58f - wy * 0.48f + age * 1.6f));
-                float smokeD = p.peakDensity * env * falloff * curl;
+            // (A) Rising buoyant mushroom cap (dome + toroidal vortex rim)
+            float capDens = 0.0f;
+            if (horiz2 + dy * dy * 0.50f <= cutoff * cutoff) {
+                float normR2 = (horiz2 + dy * dy * 0.85f) / Math.max(0.25f, rad * rad);
+                float falloff = (float) Math.exp(-normR2 * 1.28f);
+                // Toroidal rim thickening for larger mushroom caps
+                float hDist = (float) Math.sqrt(Math.max(0.0f, horiz2));
+                float rimDist = hDist - rad * 0.58f;
+                float rimBoost = 1.0f + 0.45f * powerScale * (float) Math.exp(-(rimDist * rimDist + dy * dy * 1.4f) / Math.max(0.3f, rad * rad * 0.25f));
+                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.58f + p.curlSeed + age * 2.1f)
+                        * Math.cos(wz * 0.54f - wy * 0.46f + age * 1.6f));
+                capDens = p.peakDensity * env * falloff * rimBoost * curl;
+            }
 
-                // Incandescent fire core sits inside & slightly lower in the swirling mushroom so fire shines THROUGH smoke!
+            // (B) Towering Mushroom Stem / Rising Column connecting blast origin to cap
+            float stemDens = 0.0f;
+            if (p.initialRadius >= 2.6f && wy >= (float) p.originY - 1.0f && wy <= cy + rad * 0.2f) {
+                float stemHeight = Math.max(1.0f, cy - (float) p.originY);
+                float hFrac = Math.max(0.0f, Math.min(1.0f, (wy - (float) p.originY) / stemHeight));
+                float stemRad = p.initialRadius * (0.44f + 0.22f * lifeFrac) * (1.15f - 0.30f * hFrac + 0.25f * hFrac * hFrac);
+                float stemWobbleX = (float) Math.sin(wy * 0.45f - age * 2.4f + p.curlSeed) * 0.45f * powerScale;
+                float stemWobbleZ = (float) Math.cos(wy * 0.41f - age * 2.1f + p.curlSeed) * 0.45f * powerScale;
+                float sdx = (wx - ((float) p.originX + windVelX * age * 0.35f * hFrac + stemWobbleX));
+                float sdz = (wz - ((float) p.originZ + windVelZ * age * 0.35f * hFrac + stemWobbleZ));
+                float sHoriz2 = sdx * sdx + sdz * sdz;
+                if (sHoriz2 <= stemRad * stemRad * 3.2f) {
+                    float sFalloff = (float) Math.exp(-(sHoriz2) / Math.max(0.25f, stemRad * stemRad));
+                    float sCurl = (float) (0.68 + 0.32 * Math.sin(wy * 0.85f - age * 3.2f + p.curlSeed));
+                    stemDens = p.peakDensity * 0.88f * env * sFalloff * sCurl;
+                }
+            }
+
+            float smokeD = Math.max(capDens, stemDens);
+            if (smokeD > 0.002f) {
+                // Bright power-scaled incandescent fireball in blast core + rising into stem/cap
                 float fireEnv = p.currentFireEnvelope(nowSec);
                 float fireD = 0.0f;
                 if (fireEnv > 0.004f) {
-                    float fDy = wy - (cy - rad * 0.16f);
-                    float fRad = rad * (0.68f + 0.14f * (float) Math.sin(age * 6.0f + p.curlSeed));
-                    float fNorm2 = (horiz2 + fDy * fDy * 0.85f) / Math.max(0.18f, fRad * fRad);
-                    float fireFalloff = (float) Math.exp(-fNorm2 * 1.85f);
-                    float flicker = (float) (0.72 + 0.28 * Math.sin(wx * 1.35f - wy * 1.15f + age * 9.5f + p.curlSeed));
+                    float fDy = wy - ((float) p.originY + (cy - (float) p.originY) * 0.45f);
+                    float fRad = rad * (0.72f + 0.16f * (float) Math.sin(age * 6.0f + p.curlSeed));
+                    float fNorm2 = (horiz2 + fDy * fDy * 0.70f) / Math.max(0.20f, fRad * fRad);
+                    float fireFalloff = (float) Math.exp(-fNorm2 * 1.45f);
+                    float flicker = (float) (0.76 + 0.24 * Math.sin(wx * 1.25f - wy * 1.05f + age * 9.5f + p.curlSeed));
                     fireD = p.peakFireTemp * fireEnv * fireFalloff * flicker;
                 }
 
-                // Dark charcoal soot in the explosion core (albedoLum ~ 0.11..0.18), slightly warmer when embers glow
-                float sootLum = 0.12f + 0.06f * (1.0f - env);
+                // Matte dense dark-gray smoke (neutral warmth=0.0 so smoke is rich charcoal-gray, not brown soot!)
+                float sootLum = Math.min(0.24f, 0.13f + 0.04f * powerScale + 0.05f * (1.0f - env));
                 totalDens += smokeD;
                 totalFire += fireD;
                 weightedLum += smokeD * sootLum;
-                weightedWarm += smokeD * (0.18f * fireEnv);
+                // Keep warmth near 0.0 for matte dark gray smoke; fireGlow provides warm lighting from inside
             }
 
-            // (B) Expanding low-altitude ground shockwave dust torus (first 4 seconds)
+            // (C) Expanding low-altitude ground shockwave dust torus (first 4.5 seconds)
             if (age < 4.5f) {
                 float ringDy = wy - (float) (p.originY + 0.55 + age * 0.25);
-                if (Math.abs(ringDy) < 2.8f) {
-                    float ringRad = p.initialRadius * (0.75f + age * 1.15f);
+                if (Math.abs(ringDy) < 3.2f) {
+                    float ringRad = p.initialRadius * (0.75f + age * 1.25f);
                     float hDist = (float) Math.sqrt(Math.max(0.0f, horiz2));
                     float tubeDist = hDist - ringRad;
                     float tubeR = 1.15f + age * 0.35f;
                     float tubeNorm2 = (tubeDist * tubeDist + ringDy * ringDy * 1.35f) / (tubeR * tubeR);
                     if (tubeNorm2 < 4.5f) {
                         float ringFade = (1.0f - age / 4.5f);
-                        float ringD = p.peakDensity * 0.55f * ringFade * ringFade * (float) Math.exp(-tubeNorm2 * 1.55f);
+                        float ringD = p.peakDensity * 0.52f * ringFade * ringFade * (float) Math.exp(-tubeNorm2 * 1.55f);
                         totalDens += ringD;
-                        weightedLum += ringD * 0.48f; // Lighter earthy shockwave dust
-                        weightedWarm += ringD * 0.35f;
+                        weightedLum += ringD * 0.24f; // Matte gray-ash shockwave ring
                     }
                 }
             }
@@ -282,11 +308,12 @@ public final class OpenVklAtmosphereEngine {
         if (!cfg.explosionSmokeVklEnabled) {
             return;
         }
-        float r = Math.max(2.6f, explosionRadius * 1.15f + Math.min(2.5f, brokenBlocksCount * 0.03f));
-        float lifeSec = 8.5f + Math.min(6.5f, explosionRadius * 0.85f);
-        float density = 1.95f * cfg.explosionSmokeDensityScale;
-        float fireTemp = 2.65f * cfg.explosionSmokeDensityScale;
-        float rise = 2.8f + Math.min(2.6f, explosionRadius * 0.25f);
+        float r = Math.max(2.6f, explosionRadius * 1.35f + Math.min(3.5f, brokenBlocksCount * 0.04f));
+        float lifeSec = 9.0f + Math.min(10.0f, explosionRadius * 1.15f);
+        float powerBoost = Math.max(0.8f, Math.min(2.8f, explosionRadius / 3.5f));
+        float density = (2.15f + 0.45f * powerBoost) * cfg.explosionSmokeDensityScale;
+        float fireTemp = (3.10f + 0.95f * powerBoost) * cfg.explosionSmokeDensityScale;
+        float rise = 3.2f + Math.min(6.5f, explosionRadius * 0.65f);
         float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
         synchronized (smokeLock) {
             while (smokePlumes.size() >= MAX_SMOKE_PLUMES) {

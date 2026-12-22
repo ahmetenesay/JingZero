@@ -88,6 +88,13 @@ public abstract class ChannelMixin implements MiniaudioChannelAccessor {
     }
 
     @Override
+    public void jingZero$setSoundAcoustics(float gainMultiplier, float maxDistance, float rolloff) {
+        if (this.jingZero$voice != null && !this.jingZero$voice.isDestroyed()) {
+            this.jingZero$voice.applyAcousticOverride(gainMultiplier, maxDistance, rolloff);
+        }
+    }
+
+    @Override
     public void jingZero$bindVoice(MiniaudioVoice voice) {
         this.jingZero$voice = voice;
         if (voice != null) {

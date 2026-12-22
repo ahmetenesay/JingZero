@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.audio.JZAudioConfig;
+import net.chiretallyn.jing_zero.audio.JZSoundAcousticsRegistry;
 import net.chiretallyn.jing_zero.audio.WeatherAudioEngine;
 import net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine;
 import net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioAudioEngine;
@@ -184,7 +185,16 @@ public abstract class SoundEngineMixin {
             return;
         }
 
-        handle.execute(ch -> ((MiniaudioChannelAccessor) ch).jingZero$setCategoryBus(catBus));
+        JZSoundAcousticsRegistry.SoundAcousticSpec acousticSpec = JZSoundAcousticsRegistry.resolve(sound.getLocation());
+        handle.execute(ch -> {
+            MiniaudioChannelAccessor acc = (MiniaudioChannelAccessor) ch;
+            acc.jingZero$setCategoryBus(catBus);
+            if (Math.abs(acousticSpec.gainMultiplier() - 1.0f) > 0.001f
+                    || acousticSpec.maxDistance() > 0.0f
+                    || acousticSpec.rolloff() > 0.0f) {
+                acc.jingZero$setSoundAcoustics(acousticSpec.gainMultiplier(), acousticSpec.maxDistance(), acousticSpec.rolloff());
+            }
+        });
 
         JZAudioConfig cfg = JZAudioConfig.getInstance();
         if (cfg.maSoundConesEnabled && !sound.isRelative()

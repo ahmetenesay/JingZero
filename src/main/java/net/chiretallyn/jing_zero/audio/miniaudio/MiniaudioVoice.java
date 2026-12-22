@@ -464,7 +464,7 @@ public final class MiniaudioVoice {
     }
 
     public void setVolume(float vol) {
-        float clamped = Float.isNaN(vol) ? 1.0f : Math.max(0.0f, Math.min(4.0f, vol));
+        float clamped = Float.isNaN(vol) ? 1.0f : Math.max(0.0f, Math.min(12.0f, vol));
         this.volume = clamped;
         if (!engine.acquireNativeReadLock()) return;
         try {
@@ -475,6 +475,27 @@ public final class MiniaudioVoice {
             }
         } finally {
             engine.releaseNativeReadLock();
+        }
+    }
+
+    public void applyAcousticOverride(float gainMultiplier, float maxDistOverride, float rolloffOverride) {
+        if (gainMultiplier > 0.0f && Math.abs(gainMultiplier - 1.0f) > 0.001f) {
+            setVolume(this.volume * gainMultiplier);
+        }
+        if (maxDistOverride > 0.0f) {
+            linearAttenuation(maxDistOverride);
+        }
+        if (rolloffOverride > 0.0f) {
+            if (!engine.acquireNativeReadLock()) return;
+            try {
+                synchronized (voiceLock) {
+                    if (hasSound && soundSeg != null) {
+                        Miniaudio.ma_sound_set_rolloff(soundSeg, rolloffOverride);
+                    }
+                }
+            } finally {
+                engine.releaseNativeReadLock();
+            }
         }
     }
 

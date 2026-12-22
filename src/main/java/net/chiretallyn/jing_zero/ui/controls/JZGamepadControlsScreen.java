@@ -1253,19 +1253,21 @@ public class JZGamepadControlsScreen extends Screen {
         if (dy != 0 && !rightWidgets.isEmpty()) {
             List<AbstractWidget> navList = new ArrayList<>();
             for (AbstractWidget w : rightWidgets) {
-                if (w.visible) navList.add(w);
+                if (w.active || w.visible) navList.add(w);
             }
             if (navList.isEmpty()) return;
             int idx = (hovered != null) ? navList.indexOf(hovered) : -1;
-            int nextIdx = (idx < 0) ? (dy > 0 ? 0 : navList.size() - 1) : Math.max(0, Math.min(navList.size() - 1, idx + dy));
-            if (idx == navList.size() - 1 && dy > 0 && scrollOffset < maxScroll) {
-                scrollOffset = Math.min(maxScroll, scrollOffset + 24);
+            int nextIdx = (idx < 0) ? (dy > 0 ? 0 : navList.size() - 1) : Math.floorMod(idx + dy, navList.size());
+            AbstractWidget target = navList.get(nextIdx);
+            int viewTop = 44;
+            int viewBot = this.height - 12;
+            if (target.getY() < viewTop) {
+                scrollOffset = Math.max(0, scrollOffset - (viewTop - target.getY() + 8));
                 updateAnimatedLayout(0.0f);
-            } else if (idx == 0 && dy < 0 && scrollOffset > 0) {
-                scrollOffset = Math.max(0, scrollOffset - 24);
+            } else if (target.getY() + target.getHeight() > viewBot) {
+                scrollOffset = Math.min(maxScroll, scrollOffset + (target.getY() + target.getHeight() - viewBot + 8));
                 updateAnimatedLayout(0.0f);
             }
-            AbstractWidget target = navList.get(nextIdx);
             this.setFocused(target);
             if (minecraft != null && minecraft.getWindow() != null) {
                 double guiScale = Math.max(1.0, minecraft.getWindow().getGuiScale());
