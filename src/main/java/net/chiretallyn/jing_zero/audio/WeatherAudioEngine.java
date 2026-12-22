@@ -619,7 +619,7 @@ public final class WeatherAudioEngine {
                 if (raw.kind() != TrackKind.THUNDER) {
                     dec = conditionSeamlessLoopFloat32(dec);
                 }
-                MiniaudioSoundBuffer buf = MiniaudioSoundBuffer.create(dec.pcm(), dec.format());
+                MiniaudioSoundBuffer buf = MiniaudioSoundBuffer.createFloat32(dec.pcm(), dec.format());
                 if (buf == null) continue;
                 newOwned.add(buf);
                 switch (raw.kind()) {

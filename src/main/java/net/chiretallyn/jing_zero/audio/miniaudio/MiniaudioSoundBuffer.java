@@ -66,10 +66,29 @@ public final class MiniaudioSoundBuffer {
             return null;
         }
 
-        // Preserve full >120 dB float32 dynamic range for 24-bit / 32-bit-float / hi-res (>=48 kHz) studio assets
-        boolean useFloat32 = (format.getEncoding() == AudioFormat.Encoding.PCM_FLOAT)
-                || bits >= 24
-                || sampleRate >= 48000;
+        // Preserve full >120 dB float32 dynamic range for 24-bit and ultra-hi-res (>48 kHz, e.g. 96 kHz SoXR) assets
+        boolean useFloat32 = (bits == 24) || (sampleRate > 48000);
+        return createInternal(dup, format, channels, sampleRate, frameCount, useFloat32);
+    }
+
+    @Nullable
+    public static MiniaudioSoundBuffer createFloat32(@Nullable ByteBuffer rawData, @Nullable AudioFormat format) {
+        if (rawData == null || format == null) return null;
+        ByteBuffer dup = rawData.slice();
+        int remaining = dup.remaining();
+        int channels = Math.max(1, format.getChannels());
+        int bits = format.getSampleSizeInBits();
+        int sampleRate = Math.max(8000, Math.round(format.getSampleRate()));
+        int srcBytesPerSample = Math.max(1, bits / 8);
+        long frameCount = remaining / ((long) channels * srcBytesPerSample);
+        if (frameCount <= 0) {
+            return null;
+        }
+        return createInternal(dup, format, channels, sampleRate, frameCount, true);
+    }
+
+    private static MiniaudioSoundBuffer createInternal(
+            ByteBuffer dup, AudioFormat format, int channels, int sampleRate, long frameCount, boolean useFloat32) {
         long dstBytes = frameCount * channels * (useFloat32 ? 4L : 2L);
         Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
         try {
