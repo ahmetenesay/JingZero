@@ -69,6 +69,7 @@ public final class OpenVklAtmosphereEngine {
         return t;
     });
     private final List<SmokePlume> smokePlumes = new ArrayList<>(MAX_SMOKE_PLUMES);
+    private final List<ExplosionShockwave> shockwaves = new ArrayList<>(MAX_SMOKE_PLUMES);
     private volatile boolean vklNativeReady = false;
     private volatile boolean gpuVolumeReady = false;
     private volatile boolean uploadPending = false;
@@ -320,6 +321,10 @@ public final class OpenVklAtmosphereEngine {
                 smokePlumes.remove(0);
             }
             smokePlumes.add(new SmokePlume(x, y, z, r, lastUpdateTimeSec, lifeSec, density, fireTemp, rise, seed));
+            while (shockwaves.size() >= MAX_SMOKE_PLUMES) {
+                shockwaves.remove(0);
+            }
+            shockwaves.add(new ExplosionShockwave(x, y, z, Math.max(0.5f, explosionRadius), lastUpdateTimeSec));
             smokeFinalZeroFlushPending = true;
         }
         lastDispatchFrame = -1000L;
@@ -357,7 +362,52 @@ public final class OpenVklAtmosphereEngine {
         synchronized (smokeLock) {
             smokePlumes.clear();
             dustPuffs.clear();
+            shockwaves.clear();
             smokeFinalZeroFlushPending = false;
+        }
+    }
+
+    /**
+     * Fills CameraUBO shockwave uniform slots:
+     * out8[0..2] = world center, out8[3] = current 3D sphere radius,
+     * out8[4] = HDR flash lumen, out8[5] = spherical shock alpha,
+     * out8[6] = explosion power, out8[7] = shell thickness (m).
+     */
+    public void fillPrimaryShockwaveUniforms(float[] out8) {
+        if (out8 == null || out8.length < 8) {
+            return;
+        }
+        Arrays.fill(out8, 0.0f);
+        float nowSec = this.lastUpdateTimeSec;
+        synchronized (smokeLock) {
+            if (shockwaves.isEmpty()) {
+                return;
+            }
+            ExplosionShockwave best = null;
+            float bestScore = -1.0f;
+            for (int i = 0; i < shockwaves.size(); i++) {
+                ExplosionShockwave sw = shockwaves.get(i);
+                if (sw.isExpired(nowSec)) {
+                    continue;
+                }
+                float flash = sw.currentFlashLumen(nowSec);
+                float alpha = sw.currentShockAlpha(nowSec);
+                float score = flash + alpha * 4.0f;
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = sw;
+                }
+            }
+            if (best != null && bestScore > 0.0005f) {
+                out8[0] = (float) best.originX;
+                out8[1] = (float) best.originY;
+                out8[2] = (float) best.originZ;
+                out8[3] = best.currentRadius(nowSec);
+                out8[4] = best.currentFlashLumen(nowSec);
+                out8[5] = best.currentShockAlpha(nowSec);
+                out8[6] = best.power;
+                out8[7] = best.currentShellThickness(nowSec);
+            }
         }
     }
 
@@ -392,10 +442,11 @@ public final class OpenVklAtmosphereEngine {
             MemorySegment cmd, Arena arena, long frameCounter,
             float camX, float camY, float camZ, float rainStrength, float cloudCoverage, float timeSec) {
         this.lastUpdateTimeSec = timeSec;
-        if (hasActiveVolumetricEvents()) {
+        if (hasActiveVolumetricEvents() || !shockwaves.isEmpty()) {
             synchronized (smokeLock) {
                 smokePlumes.removeIf(p -> p.isExpired(timeSec));
                 dustPuffs.removeIf(d -> d.isExpired(timeSec));
+                shockwaves.removeIf(s -> s.isExpired(timeSec));
             }
         }
         boolean weatherMistNow = hasActiveWeatherMist();
@@ -1046,6 +1097,71 @@ public final class OpenVklAtmosphereEngine {
 
         public boolean isExpired(float nowSec) {
             return age(nowSec) >= maxLifetimeSec;
+        }
+    }
+
+    /**
+     * 3D Spherical Shockwave + High-Lumen HDR Detonation Flash.
+     * Both shockwave fade duration and flash fade duration scale directly with explosion power.
+     */
+    public static final class ExplosionShockwave {
+        public final double originX, originY, originZ;
+        public final float power;
+        public final float birthTimeSec;
+        public final float shockFadeSec;
+        public final float flashFadeSec;
+        public final float maxRadius;
+        public final float peakFlashLumen;
+
+        ExplosionShockwave(double x, double y, double z, float power, float birthTimeSec) {
+            this.originX = x;
+            this.originY = y;
+            this.originZ = z;
+            this.power = Math.max(0.5f, power);
+            this.birthTimeSec = birthTimeSec;
+            this.shockFadeSec = 0.75f + this.power * 0.42f;
+            this.flashFadeSec = 0.22f + this.power * 0.14f;
+            this.maxRadius = Math.max(8.0f, this.power * 9.5f);
+            float pExcess = Math.max(0.0f, this.power - 1.2f);
+            this.peakFlashLumen = (this.power <= 1.2f)
+                    ? (1.2f * this.power)
+                    : (1.44f + pExcess * pExcess * 3.8f);
+        }
+
+        public float age(float nowSec) {
+            return Math.max(0.0f, nowSec - birthTimeSec);
+        }
+
+        public boolean isExpired(float nowSec) {
+            return age(nowSec) >= Math.max(shockFadeSec, flashFadeSec);
+        }
+
+        public float currentRadius(float nowSec) {
+            float a = age(nowSec);
+            if (a >= shockFadeSec) return 0.0f;
+            float t = Math.min(1.0f, (a + 0.015f) / shockFadeSec);
+            return maxRadius * (float) Math.pow(t, 0.45);
+        }
+
+        public float currentShockAlpha(float nowSec) {
+            float a = age(nowSec);
+            if (a >= shockFadeSec) return 0.0f;
+            float fadeIn = Math.min(1.0f, (a + 0.015f) / 0.05f);
+            float tOut = a / shockFadeSec;
+            float fadeOut = (float) Math.pow(1.0f - tOut, 1.35);
+            float powerWeight = Math.min(1.0f, 0.35f + power * 0.22f);
+            return fadeIn * fadeOut * powerWeight;
+        }
+
+        public float currentFlashLumen(float nowSec) {
+            float a = age(nowSec);
+            if (a >= flashFadeSec) return 0.0f;
+            float t = a / flashFadeSec;
+            return peakFlashLumen * (float) Math.exp(-4.0f * t) * (1.0f - t);
+        }
+
+        public float currentShellThickness(float nowSec) {
+            return Math.max(0.5f, 0.4f + power * 0.25f + 0.035f * currentRadius(nowSec));
         }
     }
 }

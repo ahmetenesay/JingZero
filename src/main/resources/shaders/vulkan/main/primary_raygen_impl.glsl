@@ -350,6 +350,106 @@ vec4 evaluateOpenVklSmokeDustFire(
     return vec4(accumRad, transmittance);
 }
 
+/**
+ * Evaluates 3D spherical explosion shockwave shell + high-lumen HDR detonation flash.
+ * Flash fade duration and spherical shockwave fade duration both scale with explosion power on CPU.
+ */
+vec3 evaluateExplosionShockwaveAndFlash(
+    vec3 rayOrigin,
+    vec3 rayDir,
+    float primaryHitT,
+    float jitter
+) {
+    float shockRadius = camera.explosionShockSphere.w;
+    float flashLumen  = camera.explosionShockParams.x;
+    float shockAlpha  = camera.explosionShockParams.y;
+    float power       = max(0.5, camera.explosionShockParams.z);
+    float thickness   = max(0.35, camera.explosionShockParams.w);
+
+    if (shockRadius <= 0.01 && flashLumen <= 0.001) {
+        return vec3(0.0);
+    }
+
+    vec3 center = camera.explosionShockSphere.xyz;
+    float maxDist = (primaryHitT > 0.0) ? primaryHitT : 1e6;
+    vec3 contrib = vec3(0.0);
+
+    // 1. High-lumen HDR detonation flash (superlinear scaling for high-power blasts)
+    if (flashLumen > 0.001) {
+        vec3 toCenter = center - rayOrigin;
+        float tClosest = clamp(dot(toCenter, rayDir), 0.0, maxDist);
+        vec3 closestPt = rayOrigin + rayDir * tClosest;
+        float dClosest = length(closestPt - center);
+
+        // Occlusion attenuation if terrain blocks direct line-of-sight to blast center
+        float tCenter = dot(toCenter, rayDir);
+        float occluded = (primaryHitT > 0.0 && tCenter > primaryHitT + 0.5) ? 0.14 : 1.0;
+
+        float coreScale = 1.6 + power * 0.95;
+        float coreGlow = exp(-dClosest / coreScale) * 0.90;
+        float wideHalo = 0.24 / (1.0 + (dClosest * dClosest) / (coreScale * coreScale * 7.5));
+        float flashFactor = flashLumen * occluded * (coreGlow + wideHalo);
+
+        // Hot white-gold core shifting toward pure incandescent white at extreme lumen
+        float heatShift = clamp(flashLumen * 0.03, 0.0, 1.0);
+        vec3 flashColor = mix(vec3(1.0, 0.88, 0.68), vec3(1.0, 0.97, 0.93), heatShift);
+        contrib += flashColor * flashFactor;
+
+        // Nearby surface flash bounce illumination
+        if (primaryHitT > 0.0 && primaryHitT < 1e5) {
+            vec3 hitPos = rayOrigin + rayDir * primaryHitT;
+            float distToBlast = length(hitPos - center);
+            float bounceRadius = max(12.0, power * 11.0);
+            if (distToBlast < bounceRadius) {
+                float atten = 1.0 / (1.0 + (distToBlast * distToBlast) / (coreScale * coreScale * 2.5));
+                contrib += flashColor * (flashLumen * 0.22 * atten);
+            }
+        }
+    }
+
+    // 2. 3D Spherical Shockwave Shell (expanding condensation dome + Mach pressure rim)
+    if (shockRadius > 0.15 && shockAlpha > 0.001) {
+        vec3 oc = rayOrigin - center;
+        float b = dot(oc, rayDir);
+        float c = dot(oc, oc) - shockRadius * shockRadius;
+        float disc = b * b - c;
+
+        if (disc > 0.0) {
+            float sqrtDisc = sqrt(disc);
+            float tNear = -b - sqrtDisc;
+            float tFar  = -b + sqrtDisc;
+
+            float outerR = shockRadius + thickness;
+            float cOuter = dot(oc, oc) - outerR * outerR;
+            float discOuter = max(0.0, b * b - cOuter);
+            float shellSpan = abs(sqrt(discOuter) - sqrtDisc);
+            float shellDensity = clamp(shellSpan / max(0.25, thickness * 1.8), 0.0, 1.6);
+
+            vec3 shockTint = mix(vec3(0.76, 0.86, 0.98), vec3(1.0, 0.92, 0.80), clamp(flashLumen * 0.06, 0.0, 0.75));
+            float hitWeights[2] = float[2](tNear, tFar);
+
+            for (int hi = 0; hi < 2; hi++) {
+                float tHit = hitWeights[hi];
+                if (tHit > 0.05 && tHit < maxDist) {
+                    vec3 pHit = rayOrigin + rayDir * tHit;
+                    vec3 nHit = normalize(pHit - center);
+                    float ndv = abs(dot(rayDir, nHit));
+                    // Sharp grazing-angle spherical compression rim + subtle translucent dome face
+                    float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.35);
+                    float contactBoost = (primaryHitT > 0.0)
+                        ? exp(-abs(primaryHitT - tHit) / max(0.4, thickness * 0.85)) * 0.85
+                        : 0.0;
+                    float waveStrength = shockAlpha * (0.10 + 0.95 * rim + contactBoost) * (0.45 + 0.55 * shellDensity);
+                    float jitterMod = 0.92 + 0.16 * jitter;
+                    contrib += shockTint * (waveStrength * (0.65 + 0.14 * flashLumen) * jitterMod);
+                }
+            }
+        }
+    }
+
+    return contrib;
+}
+
 // 3D Parallax Depth-Tested Wind-Tilted Precipitation (Rain Streaks, Fluttering Snowflakes & Desert Sandstorm)
 vec3 evaluate3DPrecipitationAndLightning(
     vec3 rayOrigin,
@@ -1663,8 +1763,10 @@ void main() {
         rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 32);
     vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, camera.camPos.w);
+    vec3 explosionShockFlash = evaluateExplosionShockwaveAndFlash(
+        rayOrigin, unjitRayDir, primaryHitT, volJitter);
 
-    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts + weatherPrecip;
+    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts + weatherPrecip + explosionShockFlash;
     vec3 finalColor = baseRadiance * push.exposure;
     if (any(isnan(finalColor)) || any(isinf(finalColor))) {
         finalColor = vec3(0.0);

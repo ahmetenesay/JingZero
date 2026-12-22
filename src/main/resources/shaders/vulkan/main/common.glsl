@@ -240,6 +240,8 @@ struct CameraData {
     ivec4 targetedBlockPos; // xyz = crosshair BlockHitResult coords, w = bit0 valid | bit1 isolateMode
     vec4 mipAdaptiveParams; // x = active viewport width, y = active viewport height, z = renderDistanceBlocks, w = tanHalfFovY
     vec4 enchantGlintConfig;// rgb = linear Hex glint color, w = HDR intensity (0.0 .. 2.0)
+    vec4 explosionShockSphere; // xyz = world center, w = current 3D sphere radius (<= 0 inactive)
+    vec4 explosionShockParams; // x = HDR flash lumen, y = spherical shock alpha, z = power, w = shell thickness (m)
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
