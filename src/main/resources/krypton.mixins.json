@@ -1,0 +1,24 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "me.steinborn.krypton.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "refmap": "jing_zero.refmap.json",
+  "plugin": "me.steinborn.krypton.mod.shared.KryptonMixinPlugin",
+  "mixins": [
+    "shared.debugaid.ResourceLeakDetectorDisableConditionalMixin",
+    "shared.network.microopt.FriendlyByteBufMixin",
+    "shared.network.microopt.ServerEntityMixin",
+    "shared.network.pipeline.LegacyQueryHandlerMixin",
+    "shared.network.pipeline.Varint21FrameDecoderMixin",
+    "shared.network.pipeline.compression.ConnectionMixin",
+    "shared.network.pipeline.encryption.ConnectionMixin",
+    "shared.network.pipeline.encryption.ServerLoginPacketListenerImplMixin",
+    "shared.network.pipeline.prepender.ConnectionMixin"
+  ],
+  "client": [],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

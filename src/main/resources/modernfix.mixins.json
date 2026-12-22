@@ -1,0 +1,25 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "org.embeddedt.modernfix.common.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "refmap": "jing_zero.refmap.json",
+  "mixins": [
+    "bugfix.registry_ops_cme.RegistryOpsMemoizedMixin",
+    "perf.attribute_supplier_dedup.AttributeSupplierBuilderMixin",
+    "perf.attribute_supplier_dedup.AttributeSupplierMixin",
+    "perf.fast_registry_validation.ForgeRegistryMixin",
+    "perf.memoize_creative_tab_build.CreativeModeTabMixin",
+    "perf.object_holder_cleanup.GameDataMixin",
+    "perf.potential_spawns_alloc.ForgeEventFactoryMixin",
+    "perf.potential_spawns_alloc.PotentialSpawnsMixin"
+  ],
+  "client": [
+    "bugfix.model_data_manager_cme.ModelDataManagerMixin",
+    "perf.lazy_search_tree_registry.SearchRegistryMixin"
+  ],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

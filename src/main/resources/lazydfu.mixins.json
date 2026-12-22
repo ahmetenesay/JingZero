@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "me.steinborn.lazydfu.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "refmap": "jing_zero.refmap.json",
+  "mixins": [
+    "SharedConstantsMixin"
+  ],
+  "client": [],
+  "server": [],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

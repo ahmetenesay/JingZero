@@ -42,6 +42,24 @@ full intellectual property rights over their components:
     * **Source:** FerriteCore (`https://github.com/malte0811/FerriteCore`) by malte0811 and contributors.
     * **License:** MIT License (see `src/main/java/malte0811/ferritecore/LICENSE_FERRITECORE.txt` and
       `NOTICE_FERRITECORE.txt`).
+* **LazyDFU (`me.steinborn.lazydfu`)** — Defers DataFixerUpper rule compilation until an older world actually
+  requires upgrading (`SharedConstantsMixin` via `lazydfu.mixins.json`).
+    * **Source:** LazyDFU (`https://github.com/astei/lazydfu`) by Andrew Steinborn.
+    * **License:** MIT License (see `src/main/java/me/steinborn/lazydfu/LICENSE_LAZYDFU.txt` and
+      `NOTICE_LAZYDFU.txt`).
+* **Krypton (`me.steinborn.krypton`)** — High-throughput Netty packet pipeline (`Varint21FrameDecoder`,
+  `MinecraftVarintPrepender`, `FriendlyByteBuf` VarInt/UTF-8 micro-optimizations, Velocity native zlib
+  compression and AES-CFB8 encryption with automatic Java fallback via `com.velocitypowered:velocity-native`).
+    * **Source:** Krypton (`https://github.com/astei/krypton`) by Andrew Steinborn & Contributors.
+    * **License:** GNU Lesser General Public License v3.0 (LGPLv3; see
+      `src/main/java/me/steinborn/krypton/LICENSE_KRYPTON.txt` and `NOTICE_KRYPTON.txt`).
+* **ModernFix (`org.embeddedt.modernfix`)** — Selective non-conflicting 1.20.1 + Forge optimizations
+  (`AttributeSupplier` FastUtil compaction & template interning, `ForgeRegistry` bit-scan caching, redundant
+  `@ObjectHolder` cleanup, `PotentialSpawns` zero-alloc event lists, `LazySearchTree`, `CreativeModeTab`
+  memoization, `ModelDataManager` & `RegistryOps` CME fixes via `modernfix.mixins.json`).
+    * **Source:** ModernFix (`https://github.com/embeddedt/ModernFix`) by embeddedt & Contributors.
+    * **License:** GNU Lesser General Public License v3.0 (LGPLv3; see
+      `src/main/java/org/embeddedt/modernfix/LICENSE_MODERNFIX.txt` and `NOTICE_MODERNFIX.txt`).
 
 ### B. Intel® oneAPI, Ray Tracing & Upscaling Technologies
 

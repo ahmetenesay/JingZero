@@ -47,6 +47,7 @@ public class JingZero {
 
     public JingZero() {
         LOGGER.info("[JingZero] Initializing JingZero Bare-Metal Engine (Panama FFM + Native Pipelines)...");
+        me.steinborn.krypton.mod.shared.KryptonSharedInitializer.init();
         MinecraftForge.EVENT_BUS.register(ClientEvents.class);
         MinecraftForge.EVENT_BUS.register(PhysicsEvents.class);
 

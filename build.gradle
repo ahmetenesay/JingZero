@@ -70,7 +70,7 @@ minecraft {
             // Enforces runtime SRG-to-MCP remapping for SpongePowered Mixin refmaps.
             property 'mixin.env.remapRefMap', 'true'
             property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
-            args '--mixin', 'jing_zero.mixins.json', '--mixin', 'lithium.mixins.json', '--mixin', 'ferritecore.mixins.json'
+            args '--mixin', 'jing_zero.mixins.json', '--mixin', 'lithium.mixins.json', '--mixin', 'ferritecore.mixins.json', '--mixin', 'lazydfu.mixins.json', '--mixin', 'krypton.mixins.json', '--mixin', 'modernfix.mixins.json'
 
             mods {
                 "${mod_id}" {
@@ -222,6 +222,10 @@ repositories {
         name = 'ParchmentMC'
         url = 'https://maven.parchmentmc.org'
     }
+    maven {
+        name = 'PaperMC'
+        url = 'https://repo.papermc.io/repository/maven-public/'
+    }
 }
 
 // Upgrade SpongePowered Mixin across compile, annotation processing, and Forge ModLauncher runtime
@@ -256,6 +260,10 @@ dependencies {
     // Database: SQLite JDBC (SQLite 3.49.1) - bound to both implementation and Forge minecraftLibrary for runClient ModLauncher
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
     minecraftLibrary 'org.xerial:sqlite-jdbc:3.49.1.0'
+
+    // Krypton: Velocity native compression & encryption (with automatic Java fallback on unsupported platforms)
+    implementation 'com.velocitypowered:velocity-native:4.3.2-SNAPSHOT'
+    minecraftLibrary 'com.velocitypowered:velocity-native:4.3.2-SNAPSHOT'
 }
 
 // ==============================================================================
@@ -416,7 +424,7 @@ tasks.named('jar', Jar).configure {
                 'Implementation-Version'  : project.jar.archiveVersion,
                 'Implementation-Vendor'   : mod_authors,
                 'Implementation-Timestamp': new Date().format("yyyy-MM-dd'T'HH:mm:ssZ"),
-                'MixinConfigs': 'jing_zero.mixins.json,lithium.mixins.json,ferritecore.mixins.json'
+                'MixinConfigs': 'jing_zero.mixins.json,lithium.mixins.json,ferritecore.mixins.json,lazydfu.mixins.json,krypton.mixins.json,modernfix.mixins.json'
         ])
     }
 
@@ -471,22 +479,52 @@ tasks.named('assemble').configure {
 }
 
 // ==============================================================================
-// ASSEMBLE DIST — Full Unexcluded Multi-Platform Solid .jar.zst (-22 --ultra --long=31)
+// ASSEMBLE DIST — Full Non-Incremental Multi-Platform Solid .jar.zst (-22 --ultra --long=31)
 // ==============================================================================
-tasks.register('zstdDist', net.chiretallyn.gradle.zstd.ZstdSolidDistTask) {
+def zstdDistTasks = []
+ALL_JZ_PLATFORMS.each { String plat ->
+    String slug = plat.replace('-', '_')
+    def jarSliceTask = tasks.register("jarDist_${slug}", Jar) {
+        group = 'distribution'
+        description = "Builds STORED SRG-remapped JAR sliced for ${plat}."
+        dependsOn 'reobfJar'
+        entryCompression = ZipEntryCompression.STORED
+        zip64 = true
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+        destinationDirectory = layout.buildDirectory.dir('dist-staging')
+        archiveFileName = "${mod_id}-${mod_version}-${plat}.jar"
+        from(zipTree(tasks.named('jar', Jar).flatMap { it.archiveFile })) {
+            ALL_JZ_PLATFORMS.each { String other ->
+                if (other != plat) {
+                    exclude "natives/*/${other}/**"
+                }
+            }
+        }
+        manifest.from(tasks.named('jar', Jar).get().manifest)
+    }
+
+    def zstdSliceTask = tasks.register("zstdDist_${slug}", net.chiretallyn.gradle.zstd.ZstdSolidDistTask) {
+        group = 'distribution'
+        description = "Packages ${plat} STORED SRG-remapped JAR into *.jar.zst using zstd -22 --ultra --long=31."
+        dependsOn jarSliceTask
+        inputArchive.set(jarSliceTask.flatMap { it.archiveFile })
+        outputArchive.set(layout.buildDirectory.file("distributions/${mod_id}-${mod_version}-${plat}.jar.zst"))
+        compressionLevel.set(22)
+        longWindowLog.set(31)
+        workers.set(Runtime.getRuntime().availableProcessors())
+    }
+    zstdDistTasks.add(zstdSliceTask)
+}
+
+tasks.register('zstdDist') {
     group = 'distribution'
-    description = 'Packages the STORED SRG-remapped JAR into a solid *.jar.zst using zstd -22 --ultra --long=31.'
-    dependsOn 'reobfJar'
-    inputArchive.set(tasks.named('jar', Jar).flatMap { it.archiveFile })
-    outputArchive.set(layout.buildDirectory.file("distributions/${mod_id}-${mod_version}.jar.zst"))
-    compressionLevel.set(22)
-    longWindowLog.set(31)
-    workers.set(Runtime.getRuntime().availableProcessors())
+    description = 'Packages all 6 platform STORED SRG-remapped JARs into separate *.jar.zst archives.'
+    dependsOn zstdDistTasks
 }
 
 tasks.register('assembleDist') {
     group = 'distribution'
-    description = 'Full unexcluded release build (all platforms, zero Deflate, solid zstd -22 --ultra --long=31 *.jar.zst).'
+    description = 'Full non-incremental release build producing 6 separate platform *.jar.zst archives (zstd -22 --ultra --long=31).'
     dependsOn 'reobfJar', 'zstdDist'
 }
 
@@ -593,7 +631,10 @@ java {
 // ==============================================================================
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.incremental = true
+    options.incremental = !isDistBuild
+    if (isDistBuild) {
+        outputs.upToDateWhen { false }
+    }
     options.fork = true
     options.forkOptions.memoryMaximumSize = '3g'
     // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
@@ -1070,5 +1111,13 @@ tasks.register('runFerriteCoreTestSuite', JavaExec) {
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'malte0811.ferritecore.FerriteCoreVerificationTest'
+    jvmArgs = ['-Xmx512M', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runOptimizationPortsTestSuite', JavaExec) {
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.OptimizationPortsVerificationTest'
     jvmArgs = ['-Xmx512M', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

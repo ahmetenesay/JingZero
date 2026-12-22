@@ -1,0 +1,52 @@
+package org.embeddedt.modernfix.common.mixin.bugfix.model_data_manager_cme;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraftforge.client.model.data.ModelDataManager;
+import org.spongepowered.asm.mixin.Final;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
+import org.spongepowered.asm.mixin.injection.Redirect;
+
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+
+@Mixin(ModelDataManager.class)
+public abstract class ModelDataManagerMixin {
+    @Shadow(remap = false)
+    @Final
+    private Map<ChunkPos, Set<BlockPos>> needModelDataRefresh;
+
+    @Shadow(remap = false)
+    protected abstract void refreshAt(ChunkPos chunk);
+
+    @ModifyArg(
+            method = "requestRefresh",
+            at = @At(value = "INVOKE", target = "Ljava/util/Map;computeIfAbsent(Ljava/lang/Object;Ljava/util/function/Function;)Ljava/lang/Object;", ordinal = 0),
+            index = 1,
+            remap = false
+    )
+    private Function<ChunkPos, Set<BlockPos>> changeTypeOfSetUsed(Function<ChunkPos, Set<BlockPos>> mappingFunction) {
+        return pos -> ConcurrentHashMap.newKeySet();
+    }
+
+    @Redirect(
+            method = "getAt(Lnet/minecraft/world/level/ChunkPos;)Ljava/util/Map;",
+            at = @At(value = "INVOKE", target = "Lnet/minecraftforge/client/model/data/ModelDataManager;refreshAt(Lnet/minecraft/world/level/ChunkPos;)V"),
+            remap = false
+    )
+    private void onlyRefreshOnMainThread(ModelDataManager instance, ChunkPos pos) {
+        if (Minecraft.getInstance().isSameThread() && !needModelDataRefresh.isEmpty()) {
+            for (int x = -1; x <= 1; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    refreshAt(new ChunkPos(pos.x + x, pos.z + z));
+                }
+            }
+        }
+    }
+}

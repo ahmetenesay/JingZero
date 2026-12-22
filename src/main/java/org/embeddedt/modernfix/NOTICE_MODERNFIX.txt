@@ -1,0 +1,19 @@
+ModernFix (https://github.com/embeddedt/ModernFix)
+Copyright (c) 2022 embeddedt & Contributors
+Licensed under the GNU Lesser General Public License v3.0 (LGPLv3; see LICENSE_MODERNFIX.txt).
+
+Selectively ported to Minecraft 1.20.1 + Forge 47.4.10 for JingZero under package `org.embeddedt.modernfix`.
+Included non-conflicting optimizations & bugfixes:
+- `perf.attribute_supplier_dedup`: Compact FastUtil `Object2ObjectOpenHashMap` + `AttributeInstanceTemplates` interning.
+- `perf.fast_registry_validation`: Cached bit scanning in `ForgeRegistry.add()`.
+- `perf.object_holder_cleanup`: Clears redundant `@ObjectHolder` entries after `GameData.postRegisterEvents()`.
+- `perf.potential_spawns_alloc`: Eliminates per-tick `ArrayList` / `unmodifiableList` / `WeightedRandomList` allocations in `LevelEvent.PotentialSpawns` & `ForgeEventFactory.getPotentialSpawns()`.
+- `perf.lazy_search_tree_registry`: Defers building client `SearchRegistry` trees until actually searched (`LazySearchTree`).
+- `perf.memoize_creative_tab_build`: Memoizes `CreativeModeTab.buildContents()` across identical display parameters (ported without MixinExtras).
+- `bugfix.model_data_manager_cme`: Thread-safe `ConcurrentHashMap.newKeySet()` and main-thread refresh guard in `ModelDataManager`.
+- `bugfix.registry_ops_cme`: `ConcurrentHashMap` for `RegistryOps$1` memoized lookups.
+
+Excluded subsystems (already handled by FerriteCore, Lithium, or JingZero's Vulkan/Skia/TBB/Embree/VKL/BEPU engines):
+- BlockState/Shape/Model/Quad/Predicate deduplication (FerriteCore)
+- Chunk/Biome/AI/Ticking/Entity/Hopper/Redstone optimizations (Lithium + JingZero TBB)
+- Dynamic resources / texture stitching / item rendering / font / chunk meshing (JingZero Vulkan + Skia + GPU pipeline)

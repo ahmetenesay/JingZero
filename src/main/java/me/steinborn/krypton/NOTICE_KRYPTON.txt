@@ -1,0 +1,10 @@
+Krypton (https://github.com/astei/krypton)
+Copyright (c) Andrew Steinborn & Contributors
+Licensed under the GNU Lesser General Public License v3.0 (LGPLv3; see LICENSE_KRYPTON.txt).
+
+Ported and adapted to Minecraft 1.20.1 + Forge 47.4.10 for JingZero under package `me.steinborn.krypton`.
+Changes for JingZero:
+- Removed Fabric Loader / Fabric API entrypoints (`KryptonSharedInitializer.init()` is invoked directly).
+- Adapted `VarIntMixin` and `Utf8StringMixin` into `FriendlyByteBufMixin` for Minecraft 1.20.1 (`getVarIntSize`, `writeVarInt`, `writeUtf`).
+- Adapted `Varint21FrameDecoderMixin`, `ConnectionMixin` (compression/encryption/prepender), and `ServerLoginPacketListenerImplMixin` (`handleKey`) to 1.20.1 Forge signatures.
+- Bound `com.velocitypowered:velocity-native:4.3.2-SNAPSHOT` (which provides native zlib/AES-CFB8 acceleration with automatic pure-Java fallback on unsupported OS/architectures).

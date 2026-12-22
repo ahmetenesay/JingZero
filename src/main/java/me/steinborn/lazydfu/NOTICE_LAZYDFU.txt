@@ -1,0 +1,7 @@
+LazyDFU (https://github.com/astei/lazydfu)
+Copyright (c) 2020 Andrew Steinborn
+Licensed under the MIT License (see LICENSE_LAZYDFU.txt).
+
+Ported to Minecraft 1.20.1 + Forge 47.4.10 for JingZero under package `me.steinborn.lazydfu`.
+Changes for JingZero:
+- Configured `lazydfu.mixins.json` with `JAVA_25` compatibility and `jing_zero.refmap.json`.
