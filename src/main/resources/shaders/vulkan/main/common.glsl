@@ -411,7 +411,7 @@ void depositIrradianceBrickCache(vec3 worldPos, vec3 irr) {
 
 vec4 sampleOpenVklVolumeRGBA(vec3 worldPos) {
     if (!isOpenVklVolumeActive()) return vec4(0.0);
-    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(96.0, 48.0, 96.0) + vec3(0.5);
+    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(320.0, 160.0, 320.0) + vec3(0.5);
     if (any(lessThan(rel, vec3(0.0))) || any(greaterThan(rel, vec3(1.0)))) {
         return vec4(0.0);
     }

@@ -41,13 +41,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class OpenVklAtmosphereEngine {
 
-    public static final int VOL_X = 96;
-    public static final int VOL_Y = 48;
-    public static final int VOL_Z = 96;
-    public static final float VOXEL_SPACING_M = 1.0f;
-    public static final float WORLD_EXTENT_X = VOL_X * VOXEL_SPACING_M; // 96m
-    public static final float WORLD_EXTENT_Y = VOL_Y * VOXEL_SPACING_M; // 48m
-    public static final float WORLD_EXTENT_Z = VOL_Z * VOXEL_SPACING_M; // 96m
+    public static final int VOL_X = 128;
+    public static final int VOL_Y = 64;
+    public static final int VOL_Z = 128;
+    public static final float VOXEL_SPACING_M = 2.5f;
+    public static final float WORLD_EXTENT_X = VOL_X * VOXEL_SPACING_M; // 320m (+-160m = 10 chunks)
+    public static final float WORLD_EXTENT_Y = VOL_Y * VOXEL_SPACING_M; // 160m (+-80m)
+    public static final float WORLD_EXTENT_Z = VOL_Z * VOXEL_SPACING_M; // 320m (+-160m = 10 chunks)
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-OpenVKL");
     private static final OpenVklAtmosphereEngine INSTANCE = new OpenVklAtmosphereEngine();
@@ -165,24 +165,41 @@ public final class OpenVklAtmosphereEngine {
             }
 
             float smokeD = Math.max(capDens, stemDens);
-            if (smokeD > 0.002f) {
-                // Bright power-scaled incandescent fireball in blast core + rising into stem/cap
-                float fireEnv = p.currentFireEnvelope(nowSec);
-                float fireD = 0.0f;
-                if (fireEnv > 0.004f) {
-                    float fDy = wy - ((float) p.originY + (cy - (float) p.originY) * 0.45f);
-                    float fRad = rad * (0.72f + 0.16f * (float) Math.sin(age * 6.0f + p.curlSeed));
-                    float fNorm2 = (horiz2 + fDy * fDy * 0.70f) / Math.max(0.20f, fRad * fRad);
-                    float fireFalloff = (float) Math.exp(-fNorm2 * 1.45f);
-                    float flicker = (float) (0.76 + 0.24 * Math.sin(wx * 1.25f - wy * 1.05f + age * 9.5f + p.curlSeed));
-                    fireD = p.peakFireTemp * fireEnv * fireFalloff * flicker;
-                }
+            // Real 3D Fireball + Rising Flame Tongues + Mushroom Underside Glow (evaluated independently so flames lick out of smoke!)
+            float fireEnv = p.currentFireEnvelope(nowSec);
+            float fireD = 0.0f;
+            if (fireEnv > 0.004f) {
+                float fireCutoff = rad * 1.75f;
+                if (horiz2 <= fireCutoff * fireCutoff && wy >= (float) p.originY - 1.5f && wy <= cy + rad * 0.65f) {
+                    float fCenterY = (float) p.originY + Math.min(rad * 0.65f, (cy - (float) p.originY) * 0.42f);
+                    float fDy = wy - fCenterY;
+                    float fRad = Math.max(1.2f, rad * (0.68f + 0.14f * (float) Math.sin(age * 6.5f + p.curlSeed)));
+                    float fNorm2 = (horiz2 + fDy * fDy * 0.62f) / (fRad * fRad);
+                    float coreFire = (float) Math.exp(-fNorm2 * 1.35f);
 
-                // Matte dense dark-gray smoke (neutral warmth=0.0 so smoke is rich charcoal-gray, not brown soot!)
+                    // Rising roaring flame column from blast center up into mushroom cap
+                    float colRad = Math.max(0.9f, p.initialRadius * (0.48f + 0.18f * lifeFrac));
+                    float hFracFire = Math.max(0.0f, Math.min(1.0f, (wy - (float) p.originY) / Math.max(1.0f, cy - (float) p.originY)));
+                    float colFalloff = (float) Math.exp(-horiz2 / (colRad * colRad)) * (1.0f - 0.35f * hFracFire);
+
+                    // Animated turbulent flame tongues (azimuthal + vertical upward lick)
+                    double angle = Math.atan2(dz, dx);
+                    float tongues = (float) (0.58 + 0.42 * Math.sin(angle * 5.0 + wy * 0.72f - age * 8.5f + p.curlSeed)
+                            * Math.cos(wx * 0.85f - wz * 0.85f - age * 6.2f));
+                    float flicker = (float) (0.74 + 0.26 * Math.sin(wx * 1.15f - wy * 1.35f + age * 11.0f + p.curlSeed));
+                    fireD = p.peakFireTemp * fireEnv * Math.max(coreFire, colFalloff * 0.85f) * tongues * flicker;
+                }
+            }
+
+            if (smokeD > 0.002f || fireD > 0.004f) {
+                // Carve heavy soot slightly inside the hottest flame core so fire burns visibly through smoke
+                float effectiveSmokeD = (fireD > 0.35f)
+                        ? smokeD * Math.max(0.28f, 1.0f - fireD * 0.20f)
+                        : smokeD;
                 float sootLum = Math.min(0.24f, 0.13f + 0.04f * powerScale + 0.05f * (1.0f - env));
-                totalDens += smokeD;
+                totalDens += effectiveSmokeD;
                 totalFire += fireD;
-                weightedLum += smokeD * sootLum;
+                weightedLum += effectiveSmokeD * sootLum;
                 // Keep warmth near 0.0 for matte dark gray smoke; fireGlow provides warm lighting from inside
             }
 
@@ -1053,14 +1070,16 @@ public final class OpenVklAtmosphereEngine {
         }
 
         /**
-         * Fast blazing detonation flash cooling smoothly into smoldering internal embers inside the rising mushroom!
+         * Long-lived roaring fireball + rising flame tongues (second longest-lived element after smoke: 90% of smoke lifetime).
          */
         public float currentFireEnvelope(float nowSec) {
             float a = age(nowSec);
-            if (a >= maxLifetimeSec * 0.65f) return 0.0f;
-            float burst = (float) Math.exp(-a * 1.15f);
-            float embers = (float) Math.exp(-a * 0.34f) * 0.42f;
-            return Math.max(0.0f, burst + embers);
+            float fireLife = maxLifetimeSec * 0.90f;
+            if (a >= fireLife) return 0.0f;
+            float tOut = a / fireLife;
+            float burst = (float) Math.exp(-a * 0.65f) * 1.55f;
+            float roaringCore = (float) Math.pow(1.0f - tOut, 1.35f) * 1.15f;
+            return Math.max(0.0f, burst + roaringCore);
         }
     }
 

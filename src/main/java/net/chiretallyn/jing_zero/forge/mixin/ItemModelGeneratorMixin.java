@@ -3,17 +3,20 @@ package net.chiretallyn.jing_zero.forge.mixin;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.mojang.blaze3d.platform.NativeImage;
+import net.chiretallyn.jing_zero.vulkan.texture.Ktx2TextureLoader;
 import net.minecraft.client.renderer.block.model.BlockElement;
 import net.minecraft.client.renderer.block.model.BlockElementFace;
 import net.minecraft.client.renderer.block.model.BlockFaceUV;
 import net.minecraft.client.renderer.block.model.ItemModelGenerator;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.core.Direction;
+import net.minecraft.resources.ResourceLocation;
 import org.joml.Vector3f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Overwrite;
 import org.spongepowered.asm.mixin.Unique;
 
+import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.Map;
@@ -162,6 +165,45 @@ public abstract class ItemModelGeneratorMixin {
         out.add(new BlockElement(new Vector3f(xPos, y0, JZ_MIN_Z), new Vector3f(xPos, y1, JZ_MAX_Z), faces, null, true));
     }
 
+    @Unique
+    private static Ktx2TextureLoader.AlphaMaskGrid jz$tryLoadKtx2ItemMask(SpriteContents sprite) {
+        if (sprite == null) {
+            return null;
+        }
+        try {
+            ResourceLocation name = sprite.name();
+            if (name == null) {
+                return null;
+            }
+            String path = name.getPath();
+            if (!path.startsWith("item/")) {
+                return null;
+            }
+            String itemName = path.substring("item/".length());
+            if (itemName.isEmpty() || itemName.contains("..")) {
+                return null;
+            }
+            String[] candidates = {
+                    "/assets/jing_zero/textures/item/" + itemName + "/" + itemName + "_diffuseOriginal.ktx2",
+                    "/assets/jing_zero/textures/item/" + itemName + "/" + itemName + "_diffuse.ktx2"
+            };
+            for (String resPath : candidates) {
+                try (InputStream is = ItemModelGeneratorMixin.class.getResourceAsStream(resPath)) {
+                    if (is != null) {
+                        byte[] bytes = is.readAllBytes();
+                        Ktx2TextureLoader.AlphaMaskGrid grid =
+                                Ktx2TextureLoader.decodeSolidAlphaMask(bytes, JZ_MAX_EXTRUSION_GRID, JZ_ALPHA_THRESHOLD);
+                        if (grid != null) {
+                            return grid;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /**
      * @author JingZero
      * @reason Robust binary-alpha, despeckled, adaptive-grid item mesh extrusion for HD/KTX2 sprites
@@ -178,64 +220,77 @@ public abstract class ItemModelGeneratorMixin {
         frontBack.put(Direction.NORTH, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{16.0F, 0.0F, 0.0F, 16.0F}, 0)));
         elements.add(new BlockElement(new Vector3f(0.0F, 0.0F, JZ_MIN_Z), new Vector3f(16.0F, 16.0F, JZ_MAX_Z), frontBack, null, true));
 
-        NativeImage img = sprite.getOriginalImage();
-        if (img == null) {
-            return elements;
-        }
+        int gw = 0;
+        int gh = 0;
+        boolean[] solid = null;
 
-        int imgW = img.getWidth();
-        int imgH = img.getHeight();
-        int frameCount = Math.max(1, imgH / rawH);
+        // Prefer the actual 1K KTX2 alpha silhouette so 3D extruded side walls match the KTX2 blade/edges
+        // instead of extruding a mismatched 16x16 vanilla PNG staircase that creates edge spikes.
+        Ktx2TextureLoader.AlphaMaskGrid ktx2Grid = jz$tryLoadKtx2ItemMask(sprite);
+        if (ktx2Grid != null) {
+            gw = ktx2Grid.width();
+            gh = ktx2Grid.height();
+            solid = ktx2Grid.solid();
+        } else {
+            NativeImage img = sprite.getOriginalImage();
+            if (img == null) {
+                return elements;
+            }
 
-        // 2. Adaptive grid resolution for extrusion (keeps <= 128x128 for fast, clean side walls)
-        int maxDim = Math.max(rawW, rawH);
-        int step = maxDim > JZ_MAX_EXTRUSION_GRID ? Math.max(1, maxDim / JZ_MAX_EXTRUSION_GRID) : 1;
-        int gw = Math.max(1, (rawW + step - 1) / step);
-        int gh = Math.max(1, (rawH + step - 1) / step);
+            int imgW = img.getWidth();
+            int imgH = img.getHeight();
+            int frameCount = Math.max(1, imgH / rawH);
 
-        boolean[] solid = new boolean[gw * gh];
-        for (int gy = 0; gy < gh; gy++) {
-            int y0 = gy * step;
-            int y1 = Math.min(rawH, y0 + step);
-            for (int gx = 0; gx < gw; gx++) {
-                int x0 = gx * step;
-                int x1 = Math.min(rawW, x0 + step);
-                int hits = 0;
-                int total = 0;
-                for (int y = y0; y < y1; y++) {
-                    for (int x = x0; x < x1; x++) {
-                        total++;
-                        boolean pixelSolid = false;
-                        for (int f = 0; f < frameCount; f++) {
-                            int fy = f * rawH + y;
-                            if (x < imgW && fy < imgH) {
-                                int abgr = img.getPixelRGBA(x, fy);
-                                int alpha = (abgr >>> 24) & 0xFF;
-                                if (alpha >= JZ_ALPHA_THRESHOLD) {
-                                    pixelSolid = true;
-                                    break;
+            // 2. Adaptive grid resolution for extrusion (keeps <= 128x128 for fast, clean side walls)
+            int maxDim = Math.max(rawW, rawH);
+            int step = maxDim > JZ_MAX_EXTRUSION_GRID ? Math.max(1, maxDim / JZ_MAX_EXTRUSION_GRID) : 1;
+            gw = Math.max(1, (rawW + step - 1) / step);
+            gh = Math.max(1, (rawH + step - 1) / step);
+
+            solid = new boolean[gw * gh];
+            for (int gy = 0; gy < gh; gy++) {
+                int y0 = gy * step;
+                int y1 = Math.min(rawH, y0 + step);
+                for (int gx = 0; gx < gw; gx++) {
+                    int x0 = gx * step;
+                    int x1 = Math.min(rawW, x0 + step);
+                    int hits = 0;
+                    int total = 0;
+                    for (int y = y0; y < y1; y++) {
+                        for (int x = x0; x < x1; x++) {
+                            total++;
+                            boolean pixelSolid = false;
+                            for (int f = 0; f < frameCount; f++) {
+                                int fy = f * rawH + y;
+                                if (x < imgW && fy < imgH) {
+                                    int abgr = img.getPixelRGBA(x, fy);
+                                    int alpha = (abgr >>> 24) & 0xFF;
+                                    if (alpha >= JZ_ALPHA_THRESHOLD) {
+                                        pixelSolid = true;
+                                        break;
+                                    }
                                 }
                             }
-                        }
-                        if (pixelSolid) {
-                            hits++;
+                            if (pixelSolid) {
+                                hits++;
+                            }
                         }
                     }
+                    solid[gy * gw + gx] = hits * 2 >= total;
                 }
-                solid[gy * gw + gx] = hits * 2 >= total;
             }
         }
 
         // 3. Morphological despeckle & tiny-island pruning for HD textures (>16px)
-        if (rawW > 16 || rawH > 16) {
+        if (gw > 16 || gh > 16 || rawW > 16 || rawH > 16) {
             jz$despeckleAndPrune(solid, gw, gh);
         }
 
         // 4. Greedy horizontal/vertical span emission with safe UV inset
         float cellW = 16.0F / (float) gw;
         float cellH = 16.0F / (float) gh;
-        float uvInsetX = Math.min(cellW * 0.15F, 0.02F);
-        float uvInsetY = Math.min(cellH * 0.15F, 0.02F);
+        float uvInsetX = Math.min(cellW * 0.25F, 0.04F);
+        float uvInsetY = Math.min(cellH * 0.25F, 0.04F);
 
         // Horizontal edges: UP (top of solid) & DOWN (bottom of solid)
         for (int gy = 0; gy < gh; gy++) {

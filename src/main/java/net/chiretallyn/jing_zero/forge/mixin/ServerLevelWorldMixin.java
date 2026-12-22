@@ -10,7 +10,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.entity.EntityTickList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Constant;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -95,6 +97,17 @@ public abstract class ServerLevelWorldMixin {
         if (mgr != null) {
             mgr.invalidateBlock(pos);
         }
+    }
+
+    @ModifyConstant(
+            method = {"explode", "m_254877_"},
+            constant = @Constant(doubleValue = 4096.0D),
+            require = 0
+    )
+    private double jingZero$extendExplosionPacketBroadcastRadiusSq(double originalSq) {
+        // Extend vanilla 64-block (4-chunk) ClientboundExplodePacket cap to 10,000 blocks (100,000,000.0)
+        // for extreme-range blasts (e.g. CWSM Formidibomb).
+        return 100_000_000.0D;
     }
 
     @Inject(method = "close", at = @At("TAIL"))

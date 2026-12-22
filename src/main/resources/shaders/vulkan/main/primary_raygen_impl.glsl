@@ -263,7 +263,7 @@ vec4 evaluateOpenVklSmokeDustFire(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    vec3 boxHalf = vec3(48.0, 24.0, 48.0);
+    vec3 boxHalf = vec3(160.0, 80.0, 160.0);
     vec3 boxMin = camera.camPos.xyz - boxHalf;
     vec3 boxMax = camera.camPos.xyz + boxHalf;
     vec3 invDir = 1.0 / mix(rayDir, vec3(1e-6), lessThan(abs(rayDir), vec3(1e-6)));
@@ -272,7 +272,7 @@ vec4 evaluateOpenVklSmokeDustFire(
     vec3 tSmall = min(t0s, t1s);
     vec3 tBig   = max(t0s, t1s);
     float tEnter = max(0.20, max(tSmall.x, max(tSmall.y, tSmall.z)));
-    float tExit  = min(min(primaryHitT, 72.0), min(tBig.x, min(tBig.y, tBig.z)));
+    float tExit  = min(min(primaryHitT, 240.0), min(tBig.x, min(tBig.y, tBig.z)));
     if (tExit <= tEnter + 0.05) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
@@ -333,13 +333,13 @@ vec4 evaluateOpenVklSmokeDustFire(
         vec3 fireGlow = evaluateBlackbodyFireColor(effFire);
         vec3 scatterColor = smokeAlbedo * (ambCol + sunCol * (selfShadow * forwardGain) + fireGlow * 0.38);
 
-        float sigmaT = effDens * 0.68;
+        float sigmaT = effDens * max(0.24, 1.0 - effFire * 0.45) * 0.64;
         float stepTrans = exp(-sigmaT * dt);
         float scatterWeight = (1.0 - stepTrans);
 
         // True volumetric composition: foreground smoke attenuates fire behind it via `transmittance`,
-        // while fire inside/behind translucent smoke radiates warmly straight through!
-        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 0.62 * dt));
+        // while roaring flame tongues glow visibly out of and through translucent smoke!
+        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 1.55 * dt));
         transmittance *= stepTrans;
 
         if (transmittance < 0.02) {
@@ -407,42 +407,88 @@ vec3 evaluateExplosionShockwaveAndFlash(
         }
     }
 
-    // 2. 3D Spherical Shockwave Shell (expanding condensation dome + Mach pressure rim)
+    // 2. Shockwave Propagation:
+    //    - Low power (<= 4.5): Ground shockwave disk ONLY.
+    //    - High power (> 4.5): Leading ground shockwave disk racing ahead, followed by 3D spherical condensation dome.
     if (shockRadius > 0.15 && shockAlpha > 0.001) {
-        vec3 oc = rayOrigin - center;
-        float b = dot(oc, rayDir);
-        float c = dot(oc, oc) - shockRadius * shockRadius;
-        float disc = b * b - c;
+        float sphereWeight = smoothstep(4.5, 8.0, power);
+        float diskR   = mix(shockRadius, shockRadius * 1.24, sphereWeight);
+        float sphereR = shockRadius * 0.86;
+        vec3 shockTint = mix(vec3(0.76, 0.86, 0.98), vec3(1.0, 0.92, 0.80), clamp(flashLumen * 0.06, 0.0, 0.75));
+        float jitterMod = 0.92 + 0.16 * jitter;
 
-        if (disc > 0.0) {
-            float sqrtDisc = sqrt(disc);
-            float tNear = -b - sqrtDisc;
-            float tFar  = -b + sqrtDisc;
+        // 2a. Leading Ground Shockwave Disk (always active across all explosion powers)
+        if (abs(rayDir.y) > 1e-4) {
+            float planeY = center.y + 0.12;
+            float tDisk = (planeY - rayOrigin.y) / rayDir.y;
+            if (tDisk > 0.05 && tDisk < maxDist) {
+                vec3 pDisk = rayOrigin + rayDir * tDisk;
+                float rDist = length(pDisk.xz - center.xz);
+                float ringThick = max(0.55, thickness * 1.55);
+                float ringBand = exp(-pow((rDist - diskR) / ringThick, 2.0));
+                float innerSweep = 0.10 * smoothstep(diskR, 0.0, rDist) * step(rDist, diskR);
+                float diskStrength = shockAlpha * (ringBand * 1.15 + innerSweep);
+                contrib += shockTint * (diskStrength * (0.70 + 0.12 * flashLumen) * jitterMod);
+            }
+        }
 
-            float outerR = shockRadius + thickness;
-            float cOuter = dot(oc, oc) - outerR * outerR;
-            float discOuter = max(0.0, b * b - cOuter);
-            float shellSpan = abs(sqrt(discOuter) - sqrtDisc);
-            float shellDensity = clamp(shellSpan / max(0.25, thickness * 1.8), 0.0, 1.6);
+        // 2b. Trailing 3D Spherical Shockwave Shell (only for high-power explosions > 4.5)
+        if (sphereWeight > 0.01 && sphereR > 0.15) {
+            vec3 oc = rayOrigin - center;
+            float b = dot(oc, rayDir);
+            float c = dot(oc, oc) - sphereR * sphereR;
+            float disc = b * b - c;
 
-            vec3 shockTint = mix(vec3(0.76, 0.86, 0.98), vec3(1.0, 0.92, 0.80), clamp(flashLumen * 0.06, 0.0, 0.75));
-            float hitWeights[2] = float[2](tNear, tFar);
+            if (disc > 0.0) {
+                float sqrtDisc = sqrt(disc);
+                float tNear = -b - sqrtDisc;
+                float tFar  = -b + sqrtDisc;
 
-            for (int hi = 0; hi < 2; hi++) {
-                float tHit = hitWeights[hi];
-                if (tHit > 0.05 && tHit < maxDist) {
-                    vec3 pHit = rayOrigin + rayDir * tHit;
-                    vec3 nHit = normalize(pHit - center);
-                    float ndv = abs(dot(rayDir, nHit));
-                    // Sharp grazing-angle spherical compression rim + subtle translucent dome face
-                    float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.35);
-                    float contactBoost = (primaryHitT > 0.0)
-                        ? exp(-abs(primaryHitT - tHit) / max(0.4, thickness * 0.85)) * 0.85
-                        : 0.0;
-                    float waveStrength = shockAlpha * (0.10 + 0.95 * rim + contactBoost) * (0.45 + 0.55 * shellDensity);
-                    float jitterMod = 0.92 + 0.16 * jitter;
-                    contrib += shockTint * (waveStrength * (0.65 + 0.14 * flashLumen) * jitterMod);
+                float outerR = sphereR + thickness;
+                float cOuter = dot(oc, oc) - outerR * outerR;
+                float discOuter = max(0.0, b * b - cOuter);
+                float shellSpan = abs(sqrt(discOuter) - sqrtDisc);
+                float shellDensity = clamp(shellSpan / max(0.25, thickness * 1.8), 0.0, 1.6);
+
+                float hitWeights[2] = float[2](tNear, tFar);
+                for (int hi = 0; hi < 2; hi++) {
+                    float tHit = hitWeights[hi];
+                    if (tHit > 0.05 && tHit < maxDist) {
+                        vec3 pHit = rayOrigin + rayDir * tHit;
+                        vec3 nHit = normalize(pHit - center);
+                        float ndv = abs(dot(rayDir, nHit));
+                        float rim = pow(clamp(1.0 - ndv, 0.0, 1.0), 2.35);
+                        float contactBoost = (primaryHitT > 0.0)
+                            ? exp(-abs(primaryHitT - tHit) / max(0.4, thickness * 0.85)) * 0.85
+                            : 0.0;
+                        float waveStrength = shockAlpha * sphereWeight * (0.10 + 0.95 * rim + contactBoost) * (0.45 + 0.55 * shellDensity);
+                        contrib += shockTint * (waveStrength * (0.65 + 0.14 * flashLumen) * jitterMod);
+                    }
                 }
+            }
+        }
+    }
+
+    // 3. Far-Field Analytic Volumetric Mushroom & Fireball Plume (120m .. 10,000+ blocks, seamless beyond VKL box)
+    float camDist = length(center - camera.camPos.xyz);
+    float farBlend = smoothstep(120.0, 165.0, camDist);
+    if (farBlend > 0.005 && shockAlpha > 0.001) {
+        float plumeR = max(6.0, power * 1.85) * (0.45 + 0.65 * (1.0 - shockAlpha));
+        float plumeH = plumeR * 2.2;
+        vec3 plumeCenter = center + vec3(0.0, plumeH * 0.45, 0.0);
+        vec3 ocP = rayOrigin - plumeCenter;
+        float bP = dot(ocP, rayDir);
+        float cP = dot(ocP, ocP) - (plumeR * 1.6) * (plumeR * 1.6);
+        float discP = bP * bP - cP;
+        if (discP > 0.0) {
+            float tP = max(0.5, -bP - sqrt(discP));
+            if (tP < maxDist) {
+                vec3 pHit = rayOrigin + rayDir * tP;
+                float rDist = length(pHit - plumeCenter) / (plumeR * 1.6);
+                float dome = pow(clamp(1.0 - rDist * rDist, 0.0, 1.0), 1.4);
+                vec3 smokeCol = vec3(0.16, 0.16, 0.17) * shockAlpha;
+                vec3 fireCol = vec3(1.0, 0.42, 0.08) * (0.65 + 0.25 * flashLumen) * shockAlpha;
+                contrib += mix(smokeCol, fireCol, clamp(dome * 0.75, 0.0, 1.0)) * (dome * farBlend * 1.4);
             }
         }
     }

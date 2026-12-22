@@ -338,4 +338,109 @@ public final class Ktx2TextureLoader {
             }
         }
     }
+
+    /**
+     * Decodes a KTX2 diffuse texture's alpha channel into a downsampled binary solid mask
+     * (at most {@code maxGrid x maxGrid}) for CPU-side 3D item extrusion matching the 1K KTX2 silhouette.
+     */
+    public static AlphaMaskGrid decodeSolidAlphaMask(byte[] ktx2Bytes, int maxGrid, int alphaThreshold) {
+        if (ktx2Bytes == null || ktx2Bytes.length < 64) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length);
+            MemorySegment.copy(ktx2Bytes, 0, nativeBytes, ValueLayout.JAVA_BYTE, 0, ktx2Bytes.length);
+
+            MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
+            int createRes = KTX.ktxTexture2_CreateFromMemory(
+                    nativeBytes,
+                    nativeBytes.byteSize(),
+                    1 /* KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT */,
+                    pTex
+            );
+            if (createRes != 0) {
+                return null;
+            }
+            MemorySegment ktxTex = ktxTexture2.reinterpret(pTex.get(ValueLayout.ADDRESS, 0), arena, null);
+            try {
+                if (KTX.ktxTexture2_NeedsTranscoding(ktxTex)) {
+                    int tr = KTX.ktxTexture2_TranscodeBasis(ktxTex, KTX.KTX_TTF_RGBA32(), 0);
+                    if (tr != 0) {
+                        return null;
+                    }
+                }
+                int vkFmt = ktxTexture2.vkFormat(ktxTex);
+                // Require uncompressed RGBA8 (37 = R8G8B8A8_UNORM, 43 = R8G8B8A8_SRGB, 0 = transcoded RGBA32)
+                if (vkFmt != 0 && vkFmt != 37 && vkFmt != 43) {
+                    return null;
+                }
+                int baseW = ktxTexture2.baseWidth(ktxTex);
+                int baseH = ktxTexture2.baseHeight(ktxTex);
+                int levels = Math.max(1, ktxTexture2.numLevels(ktxTex));
+                if (baseW <= 0 || baseH <= 0) {
+                    return null;
+                }
+
+                // Choose the finest mip level whose dimensions fit within maxGrid
+                int chosenMip = levels - 1;
+                for (int m = 0; m < levels; m++) {
+                    int mw = Math.max(1, baseW >> m);
+                    int mh = Math.max(1, baseH >> m);
+                    if (Math.max(mw, mh) <= maxGrid) {
+                        chosenMip = m;
+                        break;
+                    }
+                }
+                int mipW = Math.max(1, baseW >> chosenMip);
+                int mipH = Math.max(1, baseH >> chosenMip);
+
+                long totalDataSize = ktxTexture2.dataSize(ktxTex);
+                MemorySegment dataPtr = ktxTexture2.pData(ktxTex).reinterpret(totalDataSize);
+                MemorySegment pOffset = arena.allocate(ValueLayout.JAVA_LONG);
+                if (KTX.ktxTexture2_GetImageOffset(ktxTex, chosenMip, 0, 0, pOffset) != 0) {
+                    return null;
+                }
+                long offset = pOffset.get(ValueLayout.JAVA_LONG, 0);
+                long needed = (long) mipW * mipH * 4L;
+                if (offset < 0L || offset + needed > totalDataSize) {
+                    return null;
+                }
+
+                int step = Math.max(mipW, mipH) > maxGrid ? Math.max(1, Math.max(mipW, mipH) / maxGrid) : 1;
+                int gw = Math.max(1, (mipW + step - 1) / step);
+                int gh = Math.max(1, (mipH + step - 1) / step);
+                boolean[] solid = new boolean[gw * gh];
+
+                for (int gy = 0; gy < gh; gy++) {
+                    int y0 = gy * step;
+                    int y1 = Math.min(mipH, y0 + step);
+                    for (int gx = 0; gx < gw; gx++) {
+                        int x0 = gx * step;
+                        int x1 = Math.min(mipW, x0 + step);
+                        int hits = 0;
+                        int total = 0;
+                        for (int y = y0; y < y1; y++) {
+                            long rowBase = offset + (long) y * mipW * 4L;
+                            for (int x = x0; x < x1; x++) {
+                                total++;
+                                int alpha = dataPtr.get(ValueLayout.JAVA_BYTE, rowBase + (long) x * 4L + 3L) & 0xFF;
+                                if (alpha >= alphaThreshold) {
+                                    hits++;
+                                }
+                            }
+                        }
+                        solid[gy * gw + gx] = hits * 2 >= total;
+                    }
+                }
+                return new AlphaMaskGrid(gw, gh, solid);
+            } finally {
+                KTX.ktxTexture2_Destroy(ktxTex);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public record AlphaMaskGrid(int width, int height, boolean[] solid) {
+    }
 }
