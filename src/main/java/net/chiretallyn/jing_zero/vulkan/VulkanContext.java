@@ -119,6 +119,9 @@ public final class VulkanContext {
     private boolean opticalFlowEnabled = false;
     private boolean calibratedTimestampsEnabled = false;
     private boolean robustness2Enabled = false;
+    private boolean videoDecodeH265Enabled = false;
+    private MemorySegment videoDecodeQueue = MemorySegment.NULL;
+    private int videoDecodeQueueFamily = -1;
     private int maxMaintenanceExtLevel = 4;
     private MemorySegment latencySleepSemaphore = MemorySegment.NULL;
     private long latencySleepSignalValue = 0L;
@@ -480,10 +483,11 @@ public final class VulkanContext {
             int pFamily = physicalDeviceInfo.presentQueueFamily();
             int tFamily = physicalDeviceInfo.transferQueueFamily();
             int cFamily = physicalDeviceInfo.computeQueueFamily();
+            int vFamily = physicalDeviceInfo.videoDecodeQueueFamily();
 
-            int[] uniqueFamilies = new int[4];
+            int[] uniqueFamilies = new int[5];
             int queueCount = 0;
-            for (int fam : new int[]{gFamily, pFamily, tFamily, cFamily}) {
+            for (int fam : new int[]{gFamily, pFamily, tFamily, cFamily, vFamily}) {
                 if (fam < 0) continue;
                 boolean seen = false;
                 for (int k = 0; k < queueCount; k++) {
@@ -607,6 +611,17 @@ public final class VulkanContext {
             }
             if (hasAmdShaderCoreProps) {
                 extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties2"));
+            }
+            boolean hasVideoDecodeH265 = vFamily >= 0
+                    && supportedExts.contains("VK_KHR_video_queue")
+                    && supportedExts.contains("VK_KHR_video_decode_queue")
+                    && supportedExts.contains("VK_KHR_video_decode_h265");
+            if (hasVideoDecodeH265) {
+                extNames.add(arena.allocateFrom("VK_KHR_video_queue"));
+                extNames.add(arena.allocateFrom("VK_KHR_video_decode_queue"));
+                extNames.add(arena.allocateFrom("VK_KHR_video_decode_h265"));
+                this.videoDecodeH265Enabled = true;
+                this.videoDecodeQueueFamily = vFamily;
             }
 
             // Additional RTX / Vulkan 1.4+ extensions (conditionally enabled if supported by the active GPU driver)
@@ -974,14 +989,21 @@ public final class VulkanContext {
                 Vulkan.vkGetDeviceQueue(this.device, cFamily, 0, pCQueue);
                 this.computeQueue = MemorySegment.ofAddress(pCQueue.get(ValueLayout.JAVA_LONG, 0));
             }
+            if (this.videoDecodeH265Enabled && vFamily >= 0) {
+                MemorySegment pVQueue = arena.allocate(Vulkan.C_POINTER);
+                Vulkan.vkGetDeviceQueue(this.device, vFamily, 0, pVQueue);
+                this.videoDecodeQueue = MemorySegment.ofAddress(pVQueue.get(ValueLayout.JAVA_LONG, 0));
+            }
 
-            LOGGER.info("[VulkanContext] Queues: Gfx=0x{} | Present=0x{} | Transfer=0x{} (dedicated={}) | AsyncCompute=0x{} (dedicated={}) | timeline={}, dynRender={}, subgroup={}, SER={}, OMM={}, MeshShader={}, vk{}.{}",
+            LOGGER.info("[VulkanContext] Queues: Gfx=0x{} | Present=0x{} | Transfer=0x{} (dedicated={}) | AsyncCompute=0x{} (dedicated={}) | VideoDecodeQ={} (h265={}) | timeline={}, dynRender={}, subgroup={}, SER={}, OMM={}, MeshShader={}, vk{}.{}",
                     Long.toHexString(this.graphicsQueue.address()),
                     Long.toHexString(this.presentQueue.address()),
                     Long.toHexString(this.transferQueue.address()),
                     physicalDeviceInfo.dedicatedTransferQueue(),
                     Long.toHexString(this.computeQueue.address()),
                     physicalDeviceInfo.dedicatedComputeQueue(),
+                    this.videoDecodeQueueFamily,
+                    this.videoDecodeH265Enabled,
                     this.timelineSemaphoreEnabled,
                     this.dynamicRenderingEnabled,
                     this.subgroupSize,
@@ -1489,6 +1511,11 @@ public final class VulkanContext {
                     }
                     // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
                     net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
+
+                    if (net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()) {
+                        net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().recordPresentFrame(
+                                cmd, arena, swapchain.getImages().get(imageIndex), windowWidth, windowHeight);
+                    } else {
                     // 1.5. Async Compute Queue Pass (DIBSS Culling + Distant Horizons 64x64 SVO LOD):
                     //      Dispatches on dedicated Compute Queue (Queue 2) + VkTimelineSemaphore when available!
                     var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
@@ -1641,6 +1668,7 @@ public final class VulkanContext {
                         VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
                     } finally {
                         popNvtxPhase(nvtxDraw);
+                    }
                     }
                     if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
                         VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(), timestampQueryPool.address(), qBase + 1);
@@ -2576,7 +2604,23 @@ public final class VulkanContext {
     public int getWindowWidth() { return windowWidth; }
     public int getWindowHeight() { return windowHeight; }
     public MemorySegment getVkInstance() { return instance; }
+
+    public MemorySegment getPhysicalDevice() {
+        return physicalDeviceInfo != null ? physicalDeviceInfo.device() : MemorySegment.NULL;
+    }
     public MemorySegment getDevice() { return device; }
+
+    public boolean isVideoDecodeH265Enabled() {
+        return videoDecodeH265Enabled;
+    }
+
+    public MemorySegment getVideoDecodeQueue() {
+        return videoDecodeQueue;
+    }
+
+    public int getVideoDecodeQueueFamily() {
+        return videoDecodeQueueFamily;
+    }
     public MemorySegment getGraphicsQueue() { return graphicsQueue; }
     public MemorySegment getTransferQueue() { return transferQueue; }
 

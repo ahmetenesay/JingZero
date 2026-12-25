@@ -132,35 +132,35 @@ public final class OpenVklAtmosphereEngine {
             float horiz2 = dx * dx + dz * dz;
             float cutoff = rad * 2.45f;
 
-            // (A) Rising buoyant mushroom cap (dome + toroidal vortex rim)
+            // (A) Rising buoyant mushroom cap (wide oblate dome + toroidal vortex rim)
             float capDens = 0.0f;
-            if (horiz2 + dy * dy * 0.50f <= cutoff * cutoff) {
-                float normR2 = (horiz2 + dy * dy * 0.85f) / Math.max(0.25f, rad * rad);
-                float falloff = (float) Math.exp(-normR2 * 1.28f);
-                // Toroidal rim thickening for larger mushroom caps
+            if (horiz2 + dy * dy * 1.4f <= cutoff * cutoff) {
+                float normR2 = (horiz2 + dy * dy * 2.25f) / Math.max(0.25f, rad * rad);
+                float falloff = (float) Math.exp(-normR2 * 1.35f);
+                // Toroidal rim thickening for mushroom cap overhang
                 float hDist = (float) Math.sqrt(Math.max(0.0f, horiz2));
-                float rimDist = hDist - rad * 0.58f;
-                float rimBoost = 1.0f + 0.45f * powerScale * (float) Math.exp(-(rimDist * rimDist + dy * dy * 1.4f) / Math.max(0.3f, rad * rad * 0.25f));
-                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.58f + p.curlSeed + age * 2.1f)
-                        * Math.cos(wz * 0.54f - wy * 0.46f + age * 1.6f));
+                float rimDist = hDist - rad * 0.62f;
+                float rimBoost = 1.0f + 0.55f * powerScale * (float) Math.exp(-(rimDist * rimDist + dy * dy * 2.2f) / Math.max(0.3f, rad * rad * 0.22f));
+                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.42f + p.curlSeed + age * 1.8f)
+                        * Math.cos(wz * 0.40f - wy * 0.36f + age * 1.4f));
                 capDens = p.peakDensity * env * falloff * rimBoost * curl;
             }
 
             // (B) Towering Mushroom Stem / Rising Column connecting blast origin to cap
             float stemDens = 0.0f;
-            if (p.initialRadius >= 2.6f && wy >= (float) p.originY - 1.0f && wy <= cy + rad * 0.2f) {
+            if (p.initialRadius >= 2.2f && wy >= (float) p.originY - 1.5f && wy <= cy + rad * 0.15f) {
                 float stemHeight = Math.max(1.0f, cy - (float) p.originY);
                 float hFrac = Math.max(0.0f, Math.min(1.0f, (wy - (float) p.originY) / stemHeight));
-                float stemRad = p.initialRadius * (0.44f + 0.22f * lifeFrac) * (1.15f - 0.30f * hFrac + 0.25f * hFrac * hFrac);
-                float stemWobbleX = (float) Math.sin(wy * 0.45f - age * 2.4f + p.curlSeed) * 0.45f * powerScale;
-                float stemWobbleZ = (float) Math.cos(wy * 0.41f - age * 2.1f + p.curlSeed) * 0.45f * powerScale;
+                float stemRad = Math.max(1.8f, p.initialRadius * (0.28f + 0.14f * lifeFrac)) * (1.20f - 0.32f * hFrac + 0.24f * hFrac * hFrac);
+                float stemWobbleX = (float) Math.sin(wy * 0.28f - age * 2.0f + p.curlSeed) * 0.65f * powerScale;
+                float stemWobbleZ = (float) Math.cos(wy * 0.26f - age * 1.8f + p.curlSeed) * 0.65f * powerScale;
                 float sdx = (wx - ((float) p.originX + windVelX * age * 0.35f * hFrac + stemWobbleX));
                 float sdz = (wz - ((float) p.originZ + windVelZ * age * 0.35f * hFrac + stemWobbleZ));
                 float sHoriz2 = sdx * sdx + sdz * sdz;
-                if (sHoriz2 <= stemRad * stemRad * 3.2f) {
-                    float sFalloff = (float) Math.exp(-(sHoriz2) / Math.max(0.25f, stemRad * stemRad));
-                    float sCurl = (float) (0.68 + 0.32 * Math.sin(wy * 0.85f - age * 3.2f + p.curlSeed));
-                    stemDens = p.peakDensity * 0.88f * env * sFalloff * sCurl;
+                if (sHoriz2 <= stemRad * stemRad * 3.0f) {
+                    float sFalloff = (float) Math.exp(-(sHoriz2) / Math.max(0.35f, stemRad * stemRad));
+                    float sCurl = (float) (0.70 + 0.30 * Math.sin(wy * 0.55f - age * 2.8f + p.curlSeed));
+                    stemDens = p.peakDensity * 0.92f * env * sFalloff * sCurl;
                 }
             }
 
@@ -196,7 +196,8 @@ public final class OpenVklAtmosphereEngine {
                 float effectiveSmokeD = (fireD > 0.35f)
                         ? smokeD * Math.max(0.28f, 1.0f - fireD * 0.20f)
                         : smokeD;
-                float sootLum = Math.min(0.24f, 0.13f + 0.04f * powerScale + 0.05f * (1.0f - env));
+                // Super-dense matte dark-gray smoke (neutral warmth=0.0 so smoke is rich charcoal/dark-gray)
+                float sootLum = Math.min(0.18f, 0.08f + 0.03f * powerScale + 0.05f * (1.0f - env));
                 totalDens += effectiveSmokeD;
                 totalFire += fireD;
                 weightedLum += effectiveSmokeD * sootLum;
@@ -326,12 +327,12 @@ public final class OpenVklAtmosphereEngine {
         if (!cfg.explosionSmokeVklEnabled) {
             return;
         }
-        float r = Math.max(2.6f, explosionRadius * 1.35f + Math.min(3.5f, brokenBlocksCount * 0.04f));
-        float lifeSec = 9.0f + Math.min(10.0f, explosionRadius * 1.15f);
-        float powerBoost = Math.max(0.8f, Math.min(2.8f, explosionRadius / 3.5f));
-        float density = (2.15f + 0.45f * powerBoost) * cfg.explosionSmokeDensityScale;
-        float fireTemp = (3.10f + 0.95f * powerBoost) * cfg.explosionSmokeDensityScale;
-        float rise = 3.2f + Math.min(6.5f, explosionRadius * 0.65f);
+        float r = Math.max(2.6f, Math.min(38.0f, 1.8f + explosionRadius * 0.52f + Math.min(2.5f, brokenBlocksCount * 0.02f)));
+        float lifeSec = 14.0f + Math.min(76.0f, explosionRadius * 1.45f);
+        float powerBoost = Math.max(0.8f, Math.min(3.5f, explosionRadius / 3.5f));
+        float density = (3.10f + 0.85f * powerBoost) * cfg.explosionSmokeDensityScale;
+        float fireTemp = (3.40f + 1.05f * powerBoost) * cfg.explosionSmokeDensityScale;
+        float rise = 4.5f + Math.min(22.0f, explosionRadius * 0.42f);
         float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
         synchronized (smokeLock) {
             while (smokePlumes.size() >= MAX_SMOKE_PLUMES) {
@@ -375,6 +376,27 @@ public final class OpenVklAtmosphereEngine {
         lastDispatchFrame = -1000L;
     }
 
+    public void spawnDragonFireballImplosion(double x, double y, double z, float power, int hexColor) {
+        float rLin = (float) Math.pow(((hexColor >> 16) & 0xFF) / 255.0, 2.2);
+        float gLin = (float) Math.pow(((hexColor >> 8) & 0xFF) / 255.0, 2.2);
+        float bLin = (float) Math.pow((hexColor & 0xFF) / 255.0, 2.2);
+        float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
+        synchronized (smokeLock) {
+            while (shockwaves.size() >= MAX_SMOKE_PLUMES) {
+                shockwaves.remove(0);
+            }
+            shockwaves.add(new ExplosionShockwave(
+                    x, y, z, Math.max(2.0f, power), lastUpdateTimeSec,
+                    1 /* implosion */, rLin, gLin, bLin));
+            while (smokePlumes.size() >= MAX_SMOKE_PLUMES) {
+                smokePlumes.remove(0);
+            }
+            smokePlumes.add(new SmokePlume(x, y, z, 3.8f, lastUpdateTimeSec, 9.5f, 1.85f, 2.2f, 1.35f, seed));
+            smokeFinalZeroFlushPending = true;
+        }
+        lastDispatchFrame = -1000L;
+    }
+
     public void clearSmokePlumes() {
         synchronized (smokeLock) {
             smokePlumes.clear();
@@ -385,16 +407,17 @@ public final class OpenVklAtmosphereEngine {
     }
 
     /**
-     * Fills CameraUBO shockwave uniform slots:
-     * out8[0..2] = world center, out8[3] = current 3D sphere radius,
-     * out8[4] = HDR flash lumen, out8[5] = spherical shock alpha,
-     * out8[6] = explosion power, out8[7] = shell thickness (m).
+     * Fills CameraUBO shockwave uniform slots (12 floats):
+     * out12[0..2] = world center, out12[3] = current 3D sphere radius,
+     * out12[4] = HDR flash lumen, out12[5] = spherical shock alpha,
+     * out12[6] = explosion power, out12[7] = shell thickness (m),
+     * out12[8..10] = linear custom RGB, out12[11] = mode (0=normal, 1=implosion, 2=custom explosion).
      */
-    public void fillPrimaryShockwaveUniforms(float[] out8) {
-        if (out8 == null || out8.length < 8) {
+    public void fillPrimaryShockwaveUniforms(float[] out12) {
+        if (out12 == null || out12.length < 8) {
             return;
         }
-        Arrays.fill(out8, 0.0f);
+        Arrays.fill(out12, 0.0f);
         float nowSec = this.lastUpdateTimeSec;
         synchronized (smokeLock) {
             if (shockwaves.isEmpty()) {
@@ -416,14 +439,20 @@ public final class OpenVklAtmosphereEngine {
                 }
             }
             if (best != null && bestScore > 0.0005f) {
-                out8[0] = (float) best.originX;
-                out8[1] = (float) best.originY;
-                out8[2] = (float) best.originZ;
-                out8[3] = best.currentRadius(nowSec);
-                out8[4] = best.currentFlashLumen(nowSec);
-                out8[5] = best.currentShockAlpha(nowSec);
-                out8[6] = best.power;
-                out8[7] = best.currentShellThickness(nowSec);
+                out12[0] = (float) best.originX;
+                out12[1] = (float) best.originY;
+                out12[2] = (float) best.originZ;
+                out12[3] = best.currentRadius(nowSec);
+                out12[4] = best.currentFlashLumen(nowSec);
+                out12[5] = best.currentShockAlpha(nowSec);
+                out12[6] = best.power;
+                out12[7] = best.currentShellThickness(nowSec);
+                if (out12.length >= 12) {
+                    out12[8] = best.colorR;
+                    out12[9] = best.colorG;
+                    out12[10] = best.colorB;
+                    out12[11] = (float) best.mode;
+                }
             }
         }
     }
@@ -822,21 +851,21 @@ public final class OpenVklAtmosphereEngine {
                     maxVz = Math.max(maxVz, (int) Math.ceil((cz + rad - originZ) / VOXEL_SPACING_M));
                 }
 
-                minVx = Math.max(0, minVx);
-                maxVx = Math.min(VOL_X - 1, maxVx);
-                minVy = Math.max(0, minVy);
-                maxVy = Math.min(VOL_Y - 1, maxVy);
-                minVz = Math.max(0, minVz);
-                maxVz = Math.min(VOL_Z - 1, maxVz);
+                final int fMinVx = Math.max(0, minVx);
+                final int fMaxVx = Math.min(VOL_X - 1, maxVx);
+                final int fMinVy = Math.max(0, minVy);
+                final int fMaxVy = Math.min(VOL_Y - 1, maxVy);
+                final int fMinVz = Math.max(0, minVz);
+                final int fMaxVz = Math.min(VOL_Z - 1, maxVz);
 
-                float[] rgba = new float[4];
-                for (int z = minVz; z <= maxVz; z++) {
+                java.util.stream.IntStream.rangeClosed(fMinVz, fMaxVz).parallel().forEach(z -> {
+                    float[] rgba = new float[4];
                     float wz = originZ + (z + 0.5f) * VOXEL_SPACING_M;
                     int zBase = z * VOL_Y * VOL_X;
-                    for (int y = minVy; y <= maxVy; y++) {
+                    for (int y = fMinVy; y <= fMaxVy; y++) {
                         float wy = originY + (y + 0.5f) * VOXEL_SPACING_M;
                         int yzBase = zBase + y * VOL_X;
-                        for (int x = minVx; x <= maxVx; x++) {
+                        for (int x = fMinVx; x <= fMaxVx; x++) {
                             float wx = originX + (x + 0.5f) * VOXEL_SPACING_M;
                             rgba[0] = 0.0f;
                             rgba[1] = 0.0f;
@@ -871,7 +900,7 @@ public final class OpenVklAtmosphereEngine {
                             }
                         }
                     }
-                }
+                });
             }
         } else {
             // Full hybrid atmosphere + explosion smoke + dust evaluation
@@ -1052,12 +1081,12 @@ public final class OpenVklAtmosphereEngine {
 
         public float currentCenterY(float nowSec) {
             float a = age(nowSec);
-            return (float) (originY + riseSpeedMps * a / (1.0f + 0.16f * a));
+            return (float) (originY + riseSpeedMps * a / (1.0f + 0.085f * a));
         }
 
         public float currentRadius(float nowSec) {
             float a = age(nowSec);
-            return initialRadius * (0.65f + 0.52f * (float) Math.sqrt(a + 0.08f));
+            return initialRadius * (0.45f + 0.36f * (float) Math.sqrt(a + 0.06f));
         }
 
         public float currentEnvelope(float nowSec) {
@@ -1131,16 +1160,27 @@ public final class OpenVklAtmosphereEngine {
         public final float flashFadeSec;
         public final float maxRadius;
         public final float peakFlashLumen;
+        public final int mode; // 0 = normal explosion, 1 = implosion, 2 = custom-color explosion
+        public final float colorR, colorG, colorB;
 
         ExplosionShockwave(double x, double y, double z, float power, float birthTimeSec) {
+            this(x, y, z, power, birthTimeSec, 0, 1.0f, 0.90f, 0.72f);
+        }
+
+        ExplosionShockwave(double x, double y, double z, float power, float birthTimeSec,
+                           int mode, float colorR, float colorG, float colorB) {
             this.originX = x;
             this.originY = y;
             this.originZ = z;
             this.power = Math.max(0.5f, power);
             this.birthTimeSec = birthTimeSec;
-            this.shockFadeSec = 0.75f + this.power * 0.42f;
-            this.flashFadeSec = 0.22f + this.power * 0.14f;
-            this.maxRadius = Math.max(8.0f, this.power * 9.5f);
+            this.mode = mode;
+            this.colorR = colorR;
+            this.colorG = colorG;
+            this.colorB = colorB;
+            this.shockFadeSec = (mode == 1) ? (1.15f + this.power * 0.20f) : (0.75f + this.power * 0.42f);
+            this.flashFadeSec = (mode == 1) ? (1.05f + this.power * 0.16f) : (0.22f + this.power * 0.14f);
+            this.maxRadius = (mode == 1) ? Math.max(14.0f, this.power * 3.2f) : Math.max(8.0f, this.power * 9.5f);
             float pExcess = Math.max(0.0f, this.power - 1.2f);
             this.peakFlashLumen = (this.power <= 1.2f)
                     ? (1.2f * this.power)
@@ -1159,6 +1199,10 @@ public final class OpenVklAtmosphereEngine {
             float a = age(nowSec);
             if (a >= shockFadeSec) return 0.0f;
             float t = Math.min(1.0f, (a + 0.015f) / shockFadeSec);
+            if (mode == 1) {
+                // Implosion: collapses inward from maxRadius -> 0.0
+                return Math.max(0.05f, maxRadius * (1.0f - (float) Math.pow(t, 0.72)));
+            }
             return maxRadius * (float) Math.pow(t, 0.45);
         }
 
@@ -1167,7 +1211,7 @@ public final class OpenVklAtmosphereEngine {
             if (a >= shockFadeSec) return 0.0f;
             float fadeIn = Math.min(1.0f, (a + 0.015f) / 0.05f);
             float tOut = a / shockFadeSec;
-            float fadeOut = (float) Math.pow(1.0f - tOut, 1.35);
+            float fadeOut = (float) Math.pow(1.0f - tOut, (mode == 1) ? 0.85 : 1.35);
             float powerWeight = Math.min(1.0f, 0.35f + power * 0.22f);
             return fadeIn * fadeOut * powerWeight;
         }
@@ -1176,6 +1220,11 @@ public final class OpenVklAtmosphereEngine {
             float a = age(nowSec);
             if (a >= flashFadeSec) return 0.0f;
             float t = a / flashFadeSec;
+            if (mode == 1) {
+                // Implosion: builds up toward collapse singularity then flashes sharply
+                float collapseSpike = (float) Math.exp(-Math.pow((t - 0.72f) * 4.5f, 2.0));
+                return peakFlashLumen * 0.45f * (0.25f + 1.35f * collapseSpike) * (1.0f - t * 0.5f);
+            }
             return peakFlashLumen * (float) Math.exp(-4.0f * t) * (1.0f - t);
         }
 

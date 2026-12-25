@@ -610,4 +610,13 @@ public abstract class LevelRendererMixin {
             net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(this.level);
         }
     }
+
+    @Inject(method = {"levelEvent", "m_109534_"}, at = @At("HEAD"), require = 0)
+    private void jingZero$onLevelEventHead(int type, net.minecraft.core.BlockPos pos, int data, CallbackInfo ci) {
+        // 2006 = LevelEvent.PARTICLES_DRAGON_FIREBALL_SPLASH -> experimental #8000FF implosion
+        if (type == 2006 && pos != null) {
+            net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance()
+                    .spawnDragonFireballImplosion(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5, 8.5f, 0x8000FF);
+        }
+    }
 }

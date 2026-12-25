@@ -484,6 +484,11 @@ tasks.named('assemble').configure {
     }
 }
 
+// Enable ZIP64 on all Zip/Jar tasks (including :jar, :reobfJar, :assemble, :publish) to bypass the 65,535-entry limit
+tasks.withType(org.gradle.api.tasks.bundling.Zip).configureEach {
+    zip64 = true
+}
+
 // ==============================================================================
 // ASSEMBLE DIST — Full Non-Incremental Multi-Platform Solid .jar.zst (-22 --ultra --long=31)
 // ==============================================================================

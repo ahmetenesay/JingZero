@@ -365,6 +365,8 @@ vec3 evaluateExplosionShockwaveAndFlash(
     float shockAlpha  = camera.explosionShockParams.y;
     float power       = max(0.5, camera.explosionShockParams.z);
     float thickness   = max(0.35, camera.explosionShockParams.w);
+    float customMode = camera.explosionCustomColor.w;
+    vec3  customRgb = camera.explosionCustomColor.rgb;
 
     if (shockRadius <= 0.01 && flashLumen <= 0.001) {
         return vec3(0.0);
@@ -390,9 +392,11 @@ vec3 evaluateExplosionShockwaveAndFlash(
         float wideHalo = 0.24 / (1.0 + (dClosest * dClosest) / (coreScale * coreScale * 7.5));
         float flashFactor = flashLumen * occluded * (coreGlow + wideHalo);
 
-        // Hot white-gold core shifting toward pure incandescent white at extreme lumen
+        // Hot white-gold core shifting toward pure incandescent white, or custom #8000FF/#FF00FF plasma
         float heatShift = clamp(flashLumen * 0.03, 0.0, 1.0);
-        vec3 flashColor = mix(vec3(1.0, 0.88, 0.68), vec3(1.0, 0.97, 0.93), heatShift);
+        vec3 flashColor = (customMode > 0.5)
+        ? mix(customRgb, vec3(0.95, 0.72, 1.0), heatShift * 0.45)
+        : mix(vec3(1.0, 0.88, 0.68), vec3(1.0, 0.97, 0.93), heatShift);
         contrib += flashColor * flashFactor;
 
         // Nearby surface flash bounce illumination
@@ -411,10 +415,13 @@ vec3 evaluateExplosionShockwaveAndFlash(
     //    - Low power (<= 4.5): Ground shockwave disk ONLY.
     //    - High power (> 4.5): Leading ground shockwave disk racing ahead, followed by 3D spherical condensation dome.
     if (shockRadius > 0.15 && shockAlpha > 0.001) {
-        float sphereWeight = smoothstep(4.5, 8.0, power);
-        float diskR   = mix(shockRadius, shockRadius * 1.24, sphereWeight);
-        float sphereR = shockRadius * 0.86;
-        vec3 shockTint = mix(vec3(0.76, 0.86, 0.98), vec3(1.0, 0.92, 0.80), clamp(flashLumen * 0.06, 0.0, 0.75));
+        float isImplosion = (customMode > 0.5 && customMode < 1.5) ? 1.0 : 0.0;
+        float sphereWeight = mix(smoothstep(4.5, 8.0, power), 1.0, isImplosion);
+        float diskR = mix(shockRadius, shockRadius * 1.24, smoothstep(4.5, 8.0, power));
+        float sphereR = (isImplosion > 0.5) ? shockRadius : (shockRadius * 0.86);
+        vec3 shockTint = (customMode > 0.5)
+        ? mix(customRgb * 1.25, vec3(0.95, 0.72, 1.0), clamp(flashLumen * 0.05, 0.0, 0.45))
+        : mix(vec3(0.76, 0.86, 0.98), vec3(1.0, 0.92, 0.80), clamp(flashLumen * 0.06, 0.0, 0.75));
         float jitterMod = 0.92 + 0.16 * jitter;
 
         // 2a. Leading Ground Shockwave Disk (always active across all explosion powers)

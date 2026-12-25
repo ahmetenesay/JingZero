@@ -242,6 +242,7 @@ struct CameraData {
     vec4 enchantGlintConfig;// rgb = linear Hex glint color, w = HDR intensity (0.0 .. 2.0)
     vec4 explosionShockSphere; // xyz = world center, w = current 3D sphere radius (<= 0 inactive)
     vec4 explosionShockParams; // x = HDR flash lumen, y = spherical shock alpha, z = power, w = shell thickness (m)
+    vec4 explosionCustomColor; // rgb = linear custom blast color (#8000FF etc), w = mode (0=normal, 1=implosion, 2=custom explosion)
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;

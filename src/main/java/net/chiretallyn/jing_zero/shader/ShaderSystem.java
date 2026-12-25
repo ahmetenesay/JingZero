@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 560L; // 480B base + targetedBlockPos (16B) + mipAdaptiveParams (16B) + enchantGlintConfig (16B) + explosionShockSphere (16B) + explosionShockParams (16B)
+    private static final long CAMERA_UBO_SIZE = 576L; // 480B base + targetedBlockPos (16B) + mipAdaptiveParams (16B) + enchantGlintConfig (16B) + explosionShockSphere (16B) + explosionShockParams (16B) + explosionCustomColor (16B)
     private static final int FLUID_GRID_SIZE = 256;
     private static final float FLUID_DOMAIN_METERS = 64.0f;
     private static final float FLUID_TEXEL_METERS = FLUID_DOMAIN_METERS / FLUID_GRID_SIZE; // 0.25m/texel
@@ -2809,10 +2809,10 @@ public final class ShaderSystem {
         float gInt = Math.max(0.0f, Math.min(2.5f, vCfgGlint.enchantGlintIntensity));
         bb.putFloat(gR).putFloat(gG).putFloat(gB).putFloat(gInt);
 
-        // 3D Spherical Explosion Shockwave & High-Lumen HDR Flash (bytes 528..559)
-        float[] shockUbo = new float[8];
+        // 3D Spherical Explosion Shockwave & High-Lumen HDR Flash + Custom Implosion/Color (bytes 528..575)
+        float[] shockUbo = new float[12];
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().fillPrimaryShockwaveUniforms(shockUbo);
-        for (int i = 0; i < 8; i++) {
+        for (int i = 0; i < 12; i++) {
             bb.putFloat(shockUbo[i]);
         }
 

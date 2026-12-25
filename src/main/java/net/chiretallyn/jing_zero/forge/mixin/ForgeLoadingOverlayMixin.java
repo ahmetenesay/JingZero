@@ -35,6 +35,21 @@ public abstract class ForgeLoadingOverlayMixin {
 
     @Inject(method = {"render", "m_88315_"}, at = @At("HEAD"), cancellable = true)
     private void onRenderSplash(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
+        var introPlayer = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance();
+        introPlayer.ensureStarted();
+        if (introPlayer.isPlaying()) {
+            long win = this.minecraft.getWindow().getWindow();
+            if (com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 256) // ESC
+                    || com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 32) // SPACE
+                    || com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 257)) { // ENTER
+                introPlayer.skip();
+            } else {
+                this.fadeOutStart = -1L;
+                ci.cancel();
+                return;
+            }
+        }
+
         long millis = Util.getMillis();
         float fadeOutTimer = this.fadeOutStart > -1L ? (float) (millis - this.fadeOutStart) / 1000.0F : -1.0F;
         float actualProgress = this.reload.getActualProgress();

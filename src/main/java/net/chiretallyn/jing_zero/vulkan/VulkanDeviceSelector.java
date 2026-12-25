@@ -81,11 +81,16 @@ public final class VulkanDeviceSelector {
                 int pureTransferFamily = -1;
                 int asyncTransferFamily = -1;
                 int pureComputeFamily = -1;
+                int videoDecodeFamily = -1;
                 MemorySegment pSupported = arena.allocate(Vulkan.C_INT);
 
                 for (int q = 0; q < qCount; q++) {
                     MemorySegment slice = VkQueueFamilyProperties.asSlice(qProps, q);
                     int flags = VkQueueFamilyProperties.queueFlags(slice);
+
+                    if ((flags & 0x00000020 /* VK_QUEUE_VIDEO_DECODE_BIT_KHR */) != 0) {
+                        if (videoDecodeFamily == -1) videoDecodeFamily = q;
+                    }
 
                     if ((flags & Vulkan.VK_QUEUE_GRAPHICS_BIT()) != 0) {
                         if (graphicsFamily == -1) graphicsFamily = q;
@@ -138,6 +143,7 @@ public final class VulkanDeviceSelector {
                             device, name, vendorId, type, graphicsFamily, presentFamily,
                             transferFamily, dedicatedTransfer,
                             computeFamily, dedicatedCompute,
+                            videoDecodeFamily,
                             rebarHeapBytes, apiMajor, apiMinor, isDiscrete, samplerAnisotropy,
                             isUnifiedMemory, subgroupSize
                     ));
@@ -225,6 +231,7 @@ public final class VulkanDeviceSelector {
             boolean dedicatedTransferQueue,
             int computeQueueFamily,
             boolean dedicatedComputeQueue,
+            int videoDecodeQueueFamily,
             long rebarHeapBytes,
             int apiMajor,
             int apiMinor,
@@ -237,7 +244,7 @@ public final class VulkanDeviceSelector {
                                   int graphicsQueueFamily, int presentQueueFamily,
                                   boolean isDiscrete, boolean supportsAnisotropy) {
             this(device, name, 0, type, graphicsQueueFamily, presentQueueFamily,
-                    graphicsQueueFamily, false, graphicsQueueFamily, false,
+                    graphicsQueueFamily, false, graphicsQueueFamily, false, -1,
                     0L, 1, 4, isDiscrete, supportsAnisotropy, !isDiscrete, 32);
         }
 
@@ -247,7 +254,7 @@ public final class VulkanDeviceSelector {
                                   long rebarHeapBytes, int apiMajor, int apiMinor,
                                   boolean isDiscrete, boolean supportsAnisotropy) {
             this(device, name, 0, type, graphicsQueueFamily, presentQueueFamily,
-                    transferQueueFamily, dedicatedTransferQueue, graphicsQueueFamily, false,
+                    transferQueueFamily, dedicatedTransferQueue, graphicsQueueFamily, false, -1,
                     rebarHeapBytes, apiMajor, apiMinor, isDiscrete, supportsAnisotropy, !isDiscrete, 32);
         }
 

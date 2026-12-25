@@ -49,6 +49,22 @@ public abstract class LoadingOverlayMixin {
             return;
         }
 
+        var introPlayer = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance();
+        introPlayer.ensureStarted();
+        if (introPlayer.isPlaying()) {
+            long win = this.minecraft.getWindow().getWindow();
+            if (com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 256) // ESC
+                    || com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 32) // SPACE
+                    || com.mojang.blaze3d.platform.InputConstants.isKeyDown(win, 257)) { // ENTER
+                introPlayer.skip();
+            } else {
+                this.fadeInStart = -1L;
+                this.fadeOutStart = -1L;
+                ci.cancel();
+                return;
+            }
+        }
+
         long millis = Util.getMillis();
         if (this.fadeIn && this.fadeInStart == -1L) {
             this.fadeInStart = millis;
