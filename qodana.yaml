@@ -87,9 +87,12 @@ exclude:
       - "mcmodsrepo"
       - "src/generated"
       - "qodana"
-      # Monolithic Uber-Shader GLSL, compiled SPIR-V binaries (.spv), and heavy native binaries
+      # Monolithic Uber-Shader GLSL, compiled SPIR-V binaries (.spv), assets, and heavy native binaries
+      - "src/main/resources/assets"
       - "src/main/resources/shaders"
       - "src/main/resources/natives"
+      - "modules/JingZero_Launcher"
+      - "modules/JZNativeJVMManipulator"
 
   # Relax naming conventions and structural pedantry on raw C-API binding packages
   # (Intel MKL, oneTBB/tbbmalloc, Embree, OIDN, OpenVKL, Skia, Vulkan, DLSS, XeSS)
@@ -107,11 +110,9 @@ exclude:
       - "src/main/java/net/chiretallyn/xess"
 
 #-------------------------------------------------------------------------------#
-# PRE-ANALYSIS BOOTSTRAP & LINTER ENGINE                                        #
+# LINTER ENGINE                                                                 #
 #-------------------------------------------------------------------------------#
-# Ensures the monolithic Uber SPIR-V binary (jing_uber.spv) and SRG mappings are
-# generated before Qodana resolves classpath symbols.
-bootstrap: ./gradlew compileAndLinkUberSpirv
-
-# Community JVM linter container (runs locally via Docker or Qodana CLI)
-linter: jetbrains/qodana-jvm-community:2024.3
+# Community JVM linter container (runs in GitHub Actions or locally via Docker/CLI)
+# Note: Do not run `./gradlew compileAndLinkUberSpirv` here because ubuntu-latest
+# runners do not include Vulkan SDK / glslc / gradle/wrapper.
+linter: jetbrains/qodana-jvm-community:2025.3
