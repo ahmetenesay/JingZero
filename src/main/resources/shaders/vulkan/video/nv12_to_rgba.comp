@@ -17,7 +17,7 @@ void main() {
         return;
     }
 
-    vec2 uvCoord = (vec2(px, py) + 0.5) / vec2(dims.width, dims.height);
+    vec2 uvCoord = (vec2(px, py) + 0.5) / vec2(textureSize(uYPlane, 0));
     float yRaw = textureLod(uYPlane, uvCoord, 0.0).r;
     vec2 cbcr = textureLod(uUvPlane, uvCoord, 0.0).rg;
 

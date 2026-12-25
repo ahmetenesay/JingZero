@@ -78,15 +78,32 @@ public final class WindowsMediaFoundationAudioPlayer implements AutoCloseable {
             MiniaudioLoader.ensureLoaded();
             byte[] pcmFloat32 = null;
             if (os.contains("win")) {
-                pcmFloat32 = decodeMp4AudioToFloat32(mp4Bytes);
+                // Run Windows Media Foundation on a dedicated MTA thread so COM never conflicts
+                // with GLFW/Win32's STA Render Thread and cannot deadlock the window.
+                java.util.concurrent.CompletableFuture<byte[]> fut = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                    try {
+                        return decodeMp4AudioToFloat32(mp4Bytes);
+                    } catch (Throwable t) {
+                        LOGGER.warn("[VideoAudio] MF decode error: {}", t.getMessage());
+                        return null;
+                    }
+                });
+                try {
+                    pcmFloat32 = fut.get(4, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (java.util.concurrent.TimeoutException te) {
+                    LOGGER.warn("[VideoAudio] MF decode timed out after 4s; continuing silent.");
+                    return null;
+                }
             } else if (os.contains("mac")) {
                 pcmFloat32 = decodeMacOsAudioToFloat32(mp4Bytes);
             } else if (os.contains("nix") || os.contains("nux") || os.contains("aix")) {
                 pcmFloat32 = decodeLinuxAudioToFloat32(mp4Bytes);
             }
             if (pcmFloat32 == null || pcmFloat32.length < 16) {
+                LOGGER.warn("[VideoAudio] No PCM decoded (os={}); continuing silent.", os);
                 return null;
             }
+            LOGGER.info("[VideoAudio] Decoded {} bytes of 48kHz stereo float32 PCM (os={}).", pcmFloat32.length, os);
             return new WindowsMediaFoundationAudioPlayer(pcmFloat32, 48000, 2);
         } catch (Throwable t) {
             LOGGER.warn("[VideoAudio] Cross-platform AAC decode unavailable ({}), continuing silent: {}", os, t.getMessage());
@@ -204,7 +221,10 @@ public final class WindowsMediaFoundationAudioPlayer implements AutoCloseable {
                     MemorySegment.copy(utf16, 0, wPath, ValueLayout.JAVA_CHAR, 0, utf16.length);
 
                     int hr = (int) mhCreateReader.invoke(wPath, MemorySegment.NULL, pReader);
-                    if (hr < 0) return null;
+                    if (hr < 0) {
+                        LOGGER.warn("[VideoAudio] MFCreateSourceReaderFromURL failed: 0x{}", Integer.toHexString(hr));
+                        return null;
+                    }
                     MemorySegment reader = pReader.get(ValueLayout.ADDRESS, 0);
 
                     // Configure output audio type: MFAudioFormat_Float, 48000 Hz, 2 channels
@@ -258,11 +278,15 @@ public final class WindowsMediaFoundationAudioPlayer implements AutoCloseable {
                     MemorySegment pSample = arena.allocate(ValueLayout.ADDRESS);
 
                     ByteArrayOutputStream pcmOut = new ByteArrayOutputStream(6 * 1024 * 1024);
-                    while (true) {
+                    int reads = 0;
+                    while (++reads < 5000) {
                         pSample.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
                         hr = (int) mhReadSample.invoke(reader, MF_SOURCE_READER_FIRST_AUDIO_STREAM, 0,
                                 pActualStream, pStreamFlags, pTimestamp, pSample);
-                        if (hr < 0) break;
+                        if (hr < 0) {
+                            LOGGER.warn("[VideoAudio] ReadSample stopped with hr=0x{} at read {}", Integer.toHexString(hr), reads);
+                            break;
+                        }
                         int flags = pStreamFlags.get(ValueLayout.JAVA_INT, 0);
                         MemorySegment sample = pSample.get(ValueLayout.ADDRESS, 0);
                         if (!sample.equals(MemorySegment.NULL)) {

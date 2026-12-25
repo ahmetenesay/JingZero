@@ -106,6 +106,9 @@ public final class Mp4H265AacDemuxer {
         }
 
         H265SpsInfo spsInfo = parseH265Sps(stripEmulationPrevention(sps));
+        if (vps != null && vps.length > 2) {
+            parseH265Vps(stripEmulationPrevention(vps), spsInfo);
+        }
         H265PpsInfo ppsInfo = parseH265Pps(stripEmulationPrevention(pps));
         return new Mp4H265AacDemuxer(data, vps, sps, pps, spsInfo, ppsInfo, nalLenSize, samples, durationSec);
     }
@@ -292,13 +295,25 @@ public final class Mp4H265AacDemuxer {
         return Arrays.copyOf(tmp, w);
     }
 
+    private static void parseH265Vps(byte[] rbsp, H265SpsInfo info) {
+        BitReader br = new BitReader(rbsp);
+        br.readBits(4); // vps_video_parameter_set_id
+        br.readBits(2); // base_layer flags
+        br.readBits(6); // vps_max_layers_minus1
+        int maxSub = br.readBits(3); // vps_max_sub_layers_minus1
+        info.vpsTemporalIdNestingFlag = br.readBit() == 1;
+        br.readBits(16); // vps_reserved_0xffff_16bits
+        skipProfileTierLevel(br, maxSub, null);
+        info.vpsSubLayerOrderingInfoPresentFlag = br.readBit() == 1;
+    }
+
     private static H265SpsInfo parseH265Sps(byte[] rbsp) {
         BitReader br = new BitReader(rbsp);
         H265SpsInfo info = new H265SpsInfo();
         info.vpsId = br.readBits(4);
         info.maxSubLayersMinus1 = br.readBits(3);
-        br.readBits(1); // sps_temporal_id_nesting_flag
-        skipProfileTierLevel(br, info.maxSubLayersMinus1);
+        info.spsTemporalIdNestingFlag = br.readBit() == 1;
+        skipProfileTierLevel(br, info.maxSubLayersMinus1, info);
         info.spsId = br.readUE();
         info.chromaFormatIdc = br.readUE();
         if (info.chromaFormatIdc == 3) {
@@ -306,17 +321,18 @@ public final class Mp4H265AacDemuxer {
         }
         info.picWidthInLumaSamples = br.readUE();
         info.picHeightInLumaSamples = br.readUE();
-        if (br.readBit() == 1) { // conformance_window_flag
-            br.readUE();
-            br.readUE();
-            br.readUE();
-            br.readUE();
+        info.conformanceWindowFlag = br.readBit() == 1;
+        if (info.conformanceWindowFlag) {
+            info.confWinLeftOffset = br.readUE();
+            info.confWinRightOffset = br.readUE();
+            info.confWinTopOffset = br.readUE();
+            info.confWinBottomOffset = br.readUE();
         }
         info.bitDepthLumaMinus8 = br.readUE();
         info.bitDepthChromaMinus8 = br.readUE();
         info.log2MaxPicOrderCntLsbMinus4 = br.readUE();
-        int subLayerOrdering = br.readBit();
-        int start = (subLayerOrdering == 1) ? 0 : info.maxSubLayersMinus1;
+        info.spsSubLayerOrderingInfoPresentFlag = br.readBit() == 1;
+        int start = info.spsSubLayerOrderingInfoPresentFlag ? 0 : info.maxSubLayersMinus1;
         for (int i = start; i <= info.maxSubLayersMinus1; i++) {
             info.maxDecPicBufferingMinus1 = br.readUE();
             info.maxNumReorderPics = br.readUE();
@@ -331,6 +347,8 @@ public final class Mp4H265AacDemuxer {
         info.scalingListEnabledFlag = br.readBit() == 1;
         if (info.scalingListEnabledFlag && br.readBit() == 1) {
             // sps_scaling_list_data_present_flag (rarely used in Main profile 8-bit)
+            info.spsScalingListDataPresentFlag = true;
+            return info;
         }
         info.ampEnabledFlag = br.readBit() == 1;
         info.sampleAdaptiveOffsetEnabledFlag = br.readBit() == 1;
@@ -340,12 +358,95 @@ public final class Mp4H265AacDemuxer {
             br.readBits(4);
             br.readUE();
             br.readUE();
-            br.readBit();
+            info.pcmLoopFilterDisabledFlag = br.readBit() == 1;
         }
         int numShortTermRefPicSets = br.readUE();
+        info.shortTermRefPicSets = new ArrayList<>(numShortTermRefPicSets);
         for (int i = 0; i < numShortTermRefPicSets; i++) {
-            // Skip short term RPS if present (not needed when we pass simple RefInfo)
-            break;
+            ShortTermRps rps = new ShortTermRps();
+            if (i != 0) {
+                rps.interRefPicSetPredictionFlag = br.readBit() == 1;
+            }
+            if (rps.interRefPicSetPredictionFlag) {
+                if (i == numShortTermRefPicSets) {
+                    rps.deltaIdxMinus1 = br.readUE();
+                }
+                rps.deltaRpsSign = br.readBit() == 1;
+                rps.absDeltaRpsMinus1 = br.readUE();
+                int refIdx = i - (rps.deltaIdxMinus1 + 1);
+                ShortTermRps ref = (refIdx >= 0 && refIdx < info.shortTermRefPicSets.size())
+                        ? info.shortTermRefPicSets.get(refIdx) : new ShortTermRps();
+                int numDeltaPocs = ref.numNegativePics + ref.numPositivePics;
+                for (int j = 0; j <= numDeltaPocs; j++) {
+                    int used = br.readBit();
+                    if (used == 1) rps.usedByCurrPicFlag |= (1 << j);
+                    int useDelta = (used == 1) ? 1 : br.readBit();
+                    if (useDelta == 1) rps.useDeltaFlag |= (1 << j);
+                }
+            } else {
+                rps.numNegativePics = br.readUE();
+                rps.numPositivePics = br.readUE();
+                rps.deltaPocS0Minus1 = new int[rps.numNegativePics];
+                for (int j = 0; j < rps.numNegativePics; j++) {
+                    rps.deltaPocS0Minus1[j] = br.readUE();
+                    if (br.readBit() == 1) rps.usedByCurrPicS0Flag |= (1 << j);
+                }
+                rps.deltaPocS1Minus1 = new int[rps.numPositivePics];
+                for (int j = 0; j < rps.numPositivePics; j++) {
+                    rps.deltaPocS1Minus1[j] = br.readUE();
+                    if (br.readBit() == 1) rps.usedByCurrPicS1Flag |= (1 << j);
+                }
+            }
+            info.shortTermRefPicSets.add(rps);
+        }
+        info.longTermRefPicsPresentFlag = br.readBit() == 1;
+        if (info.longTermRefPicsPresentFlag) {
+            int n = br.readUE();
+            int pocBits = info.log2MaxPicOrderCntLsbMinus4 + 4;
+            for (int i = 0; i < n; i++) {
+                br.readBits(pocBits);
+                br.readBit();
+            }
+        }
+        info.spsTemporalMvpEnabledFlag = br.readBit() == 1;
+        info.strongIntraSmoothingEnabledFlag = br.readBit() == 1;
+        info.vuiParametersPresentFlag = br.readBit() == 1;
+        if (info.vuiParametersPresentFlag) {
+            if (br.readBit() == 1) { // aspect_ratio_info_present_flag
+                int ar = br.readBits(8);
+                if (ar == 255) {
+                    br.readBits(16);
+                    br.readBits(16);
+                }
+            }
+            if (br.readBit() == 1) br.readBit(); // overscan_info_present_flag
+            if (br.readBit() == 1) { // video_signal_type_present_flag
+                br.readBits(3);
+                br.readBit();
+                if (br.readBit() == 1) {
+                    br.readBits(8);
+                    br.readBits(8);
+                    br.readBits(8);
+                }
+            }
+            if (br.readBit() == 1) { // chroma_loc_info_present_flag
+                br.readUE();
+                br.readUE();
+            }
+            br.readBit(); // neutral_chroma_indication_flag
+            br.readBit(); // field_seq_flag
+            br.readBit(); // frame_field_info_present_flag
+            if (br.readBit() == 1) { // default_display_window_flag
+                br.readUE();
+                br.readUE();
+                br.readUE();
+                br.readUE();
+            }
+            info.vuiTimingInfoPresentFlag = br.readBit() == 1;
+            if (info.vuiTimingInfoPresentFlag) {
+                info.vuiNumUnitsInTick = br.readBits(32);
+                info.vuiTimeScale = br.readBits(32);
+            }
         }
         return info;
     }
@@ -405,14 +506,26 @@ public final class Mp4H265AacDemuxer {
         return info;
     }
 
-    private static void skipProfileTierLevel(BitReader br, int maxSubLayersMinus1) {
+    private static void skipProfileTierLevel(BitReader br, int maxSubLayersMinus1, H265SpsInfo info) {
         br.readBits(2); // profile_space
-        br.readBits(1); // tier_flag
+        int tier = br.readBits(1); // tier_flag
         br.readBits(5); // profile_idc
         br.readBits(32); // profile_compatibility_flags
-        br.readBits(16);
-        br.readBits(32); // 48-bit constraint flags
-        br.readBits(8); // level_idc
+        int prog = br.readBit();
+        int inter = br.readBit();
+        int nonPacked = br.readBit();
+        int frameOnly = br.readBit();
+        br.readBits(12);
+        br.readBits(32); // remaining constraint flags
+        int levelIdc = br.readBits(8); // level_idc
+        if (info != null) {
+            info.generalTierFlag = tier == 1;
+            info.generalProgressiveSourceFlag = prog == 1;
+            info.generalInterlacedSourceFlag = inter == 1;
+            info.generalNonPackedConstraintFlag = nonPacked == 1;
+            info.generalFrameOnlyConstraintFlag = frameOnly == 1;
+            info.generalLevelIdc = levelIdc;
+        }
         boolean[] subProfile = new boolean[maxSubLayersMinus1];
         boolean[] subLevel = new boolean[maxSubLayersMinus1];
         for (int i = 0; i < maxSubLayersMinus1; i++) {
@@ -433,9 +546,10 @@ public final class Mp4H265AacDemuxer {
     }
 
     /**
-     * Converts a single MP4 length-prefixed sample into an Annex-B byte array (prepending 0x00000001).
+     * Converts a single MP4 length-prefixed sample into Annex-B VCL slice NALUs and returns
+     * their exact byte offsets for {@code VkVideoDecodeH265PictureInfoKHR::pSliceSegmentOffsets}.
      */
-    public byte[] extractSampleAnnexB(VideoSample sample) {
+    public AnnexBSample extractSampleAnnexBWithSlices(VideoSample sample) {
         int end = sample.offset + sample.size;
         List<byte[]> nalus = new ArrayList<>(4);
         int total = 0;
@@ -447,37 +561,84 @@ public final class Mp4H265AacDemuxer {
             }
             p += nalLengthSize;
             if (naluLen <= 0 || p + naluLen > end) break;
-            byte[] nalu = Arrays.copyOfRange(mp4Bytes, p, p + naluLen);
-            nalus.add(nalu);
-            total += 4 + naluLen;
+            int naluType = (mp4Bytes[p] >>> 1) & 0x3F;
+            // Only keep VCL slice NALUs (types 0..31); skip AUD (35), VPS/SPS/PPS (32..34), SEI (39..40)
+            if (naluType <= 31) {
+                byte[] nalu = Arrays.copyOfRange(mp4Bytes, p, p + naluLen);
+                nalus.add(nalu);
+                total += 3 + naluLen;
+            }
             p += naluLen;
         }
         byte[] out = new byte[total];
+        int[] sliceOffsets = new int[nalus.size()];
         int w = 0;
-        for (byte[] n : nalus) {
-            out[w++] = 0;
+        for (int i = 0; i < nalus.size(); i++) {
+            byte[] n = nalus.get(i);
+            sliceOffsets[i] = w;
+            // 3-byte Annex-B start code (00 00 01): required by NVIDIA VK_KHR_video_decode_h265 at sliceOffsets[i]
             out[w++] = 0;
             out[w++] = 0;
             out[w++] = 1;
             System.arraycopy(n, 0, out, w, n.length);
             w += n.length;
         }
-        return out;
+        return new AnnexBSample(out, sliceOffsets);
+    }
+
+    /**
+     * Converts a single MP4 length-prefixed sample into an Annex-B byte array (prepending 0x00000001).
+     */
+    public byte[] extractSampleAnnexB(VideoSample sample) {
+        return extractSampleAnnexBWithSlices(sample).data();
+    }
+
+    public record AnnexBSample(byte[] data, int[] sliceOffsets) {
     }
 
     public record VideoSample(int offset, int size, double ptsSec, boolean isKeyframe) {
+    }
+
+    public static final class ShortTermRps {
+        public boolean interRefPicSetPredictionFlag;
+        public boolean deltaRpsSign;
+        public int deltaIdxMinus1;
+        public int absDeltaRpsMinus1;
+        public int useDeltaFlag;
+        public int usedByCurrPicFlag;
+        public int usedByCurrPicS0Flag;
+        public int usedByCurrPicS1Flag;
+        public int numNegativePics;
+        public int numPositivePics;
+        public int[] deltaPocS0Minus1 = new int[0];
+        public int[] deltaPocS1Minus1 = new int[0];
     }
 
     public static final class H265SpsInfo {
         public int vpsId;
         public int spsId;
         public int maxSubLayersMinus1;
+        public boolean vpsTemporalIdNestingFlag = true;
+        public boolean vpsSubLayerOrderingInfoPresentFlag = true;
+        public boolean spsTemporalIdNestingFlag = true;
+        public boolean generalTierFlag;
+        public boolean generalProgressiveSourceFlag = true;
+        public boolean generalInterlacedSourceFlag;
+        public boolean generalNonPackedConstraintFlag;
+        public boolean generalFrameOnlyConstraintFlag = true;
+        public int generalLevelIdc = 153;
         public int chromaFormatIdc = 1;
         public int picWidthInLumaSamples;
         public int picHeightInLumaSamples;
+        public boolean conformanceWindowFlag;
+        public int confWinLeftOffset;
+        public int confWinRightOffset;
+        public int confWinTopOffset;
+        public int confWinBottomOffset;
         public int bitDepthLumaMinus8;
         public int bitDepthChromaMinus8;
         public int log2MaxPicOrderCntLsbMinus4;
+        public boolean spsSubLayerOrderingInfoPresentFlag = true;
         public int maxDecPicBufferingMinus1 = 4;
         public int maxNumReorderPics = 0;
         public int maxLatencyIncreasePlus1 = 0;
@@ -488,12 +649,32 @@ public final class Mp4H265AacDemuxer {
         public int maxTransformHierarchyDepthInter;
         public int maxTransformHierarchyDepthIntra;
         public boolean scalingListEnabledFlag;
+        public boolean spsScalingListDataPresentFlag;
         public boolean ampEnabledFlag;
         public boolean sampleAdaptiveOffsetEnabledFlag;
         public boolean pcmEnabledFlag;
+        public boolean pcmLoopFilterDisabledFlag;
+        public List<ShortTermRps> shortTermRefPicSets = List.of();
+        public boolean longTermRefPicsPresentFlag;
         public boolean spsTemporalMvpEnabledFlag;
         public boolean strongIntraSmoothingEnabledFlag;
+        public boolean vuiParametersPresentFlag;
+        public boolean vuiTimingInfoPresentFlag;
+        public int vuiNumUnitsInTick;
+        public int vuiTimeScale;
         public boolean separateColourPlaneFlag;
+
+        public int displayWidth() {
+            if (!conformanceWindowFlag) return picWidthInLumaSamples;
+            int subW = (chromaFormatIdc == 1 || chromaFormatIdc == 2) ? 2 : 1;
+            return Math.max(1, picWidthInLumaSamples - subW * (confWinLeftOffset + confWinRightOffset));
+        }
+
+        public int displayHeight() {
+            if (!conformanceWindowFlag) return picHeightInLumaSamples;
+            int subH = (chromaFormatIdc == 1) ? 2 : 1;
+            return Math.max(1, picHeightInLumaSamples - subH * (confWinTopOffset + confWinBottomOffset));
+        }
     }
 
     public static final class H265PpsInfo {

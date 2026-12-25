@@ -23,6 +23,7 @@ import net.chiretallyn.vulkan.VkImageMemoryBarrier;
 import net.chiretallyn.vulkan.VkImageSubresourceLayers;
 import net.chiretallyn.vulkan.VkImageSubresourceRange;
 import net.chiretallyn.vulkan.VkImageViewCreateInfo;
+import net.chiretallyn.vulkan.VkImageViewUsageCreateInfo;
 import net.chiretallyn.vulkan.VkMemoryAllocateInfo;
 import net.chiretallyn.vulkan.VkMemoryRequirements;
 import net.chiretallyn.vulkan.VkMemoryType;
@@ -137,10 +138,10 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
     public VulkanVideoH265Decoder(VulkanContext ctx, Mp4H265AacDemuxer demuxer) {
         this.ctx = ctx;
         this.demuxer = demuxer;
-        this.width = demuxer.spsInfo.picWidthInLumaSamples > 0 ? demuxer.spsInfo.picWidthInLumaSamples : 3840;
-        this.height = demuxer.spsInfo.picHeightInLumaSamples > 0 ? demuxer.spsInfo.picHeightInLumaSamples : 2160;
-        this.codedWidth = (this.width + 63) & ~63;
-        this.codedHeight = (this.height + 63) & ~63;
+        this.width = demuxer.spsInfo.displayWidth() > 0 ? demuxer.spsInfo.displayWidth() : 3840;
+        this.height = demuxer.spsInfo.displayHeight() > 0 ? demuxer.spsInfo.displayHeight() : 2160;
+        this.codedWidth = demuxer.spsInfo.picWidthInLumaSamples > 0 ? demuxer.spsInfo.picWidthInLumaSamples : ((this.width + 63) & ~63);
+        this.codedHeight = demuxer.spsInfo.picHeightInLumaSamples > 0 ? demuxer.spsInfo.picHeightInLumaSamples : ((this.height + 63) & ~63);
         init();
     }
 
@@ -234,6 +235,13 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 throw new IllegalStateException("vkGetPhysicalDeviceVideoCapabilitiesKHR failed: " + capRes);
             }
             this.bitstreamSizeAlignment = Math.max(4096L, VkVideoCapabilitiesKHR.minBitstreamBufferSizeAlignment(vidCaps));
+            LOGGER.info("[VulkanVideo] Caps: vidFlags=0x{} decFlags=0x{} bsOffAlign={} bsSzAlign={} maxDpb={} maxActiveRef={}",
+                    Integer.toHexString(VkVideoCapabilitiesKHR.flags(vidCaps)),
+                    Integer.toHexString(VkVideoDecodeCapabilitiesKHR.flags(decCaps)),
+                    VkVideoCapabilitiesKHR.minBitstreamBufferOffsetAlignment(vidCaps),
+                    VkVideoCapabilitiesKHR.minBitstreamBufferSizeAlignment(vidCaps),
+                    VkVideoCapabilitiesKHR.maxDpbSlots(vidCaps),
+                    VkVideoCapabilitiesKHR.maxActiveReferencePictures(vidCaps));
 
             MemorySegment stdHdrVer = VkVideoCapabilitiesKHR.stdHeaderVersion(vidCaps);
 
@@ -366,8 +374,15 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             createRgbaOutputAndComputePipeline(a, device);
         }
 
-        LOGGER.info("[VulkanVideo] Initialized 4K60 H.265 GPU decoder ({}x{}, coded={}x{}, {} samples).",
-                width, height, codedWidth, codedHeight, demuxer.videoSamples.size());
+        LOGGER.info("[VulkanVideo] Initialized 4K60 H.265 GPU decoder (display={}x{}, coded={}x{}, vps={} sps={} pps={} stRps={} log2Poc={} dpb={} reorder={} confBottom={}, {} samples).",
+                width, height, codedWidth, codedHeight,
+                demuxer.spsInfo.vpsId, demuxer.spsInfo.spsId, demuxer.ppsInfo.ppsId,
+                demuxer.spsInfo.shortTermRefPicSets.size(),
+                demuxer.spsInfo.log2MaxPicOrderCntLsbMinus4,
+                demuxer.spsInfo.maxDecPicBufferingMinus1,
+                demuxer.spsInfo.maxNumReorderPics,
+                demuxer.spsInfo.confWinBottomOffset,
+                demuxer.videoSamples.size());
     }
 
     private void createVideoSessionParameters(Arena a, MemorySegment device) {
@@ -382,28 +397,90 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
 
         MemorySegment ptl = StdVideoH265ProfileTierLevel.allocate(a);
         ptl.fill((byte) 0);
+        int ptlFlags = (spsI.generalTierFlag ? 1 : 0)
+                | (spsI.generalProgressiveSourceFlag ? (1 << 1) : 0)
+                | (spsI.generalInterlacedSourceFlag ? (1 << 2) : 0)
+                | (spsI.generalNonPackedConstraintFlag ? (1 << 3) : 0)
+                | (spsI.generalFrameOnlyConstraintFlag ? (1 << 4) : 0);
+        StdVideoH265ProfileTierLevel.flags(ptl).set(ValueLayout.JAVA_INT, 0, ptlFlags);
         StdVideoH265ProfileTierLevel.general_profile_idc(ptl, VulkanVideo.STD_VIDEO_H265_PROFILE_IDC_MAIN());
         StdVideoH265ProfileTierLevel.general_level_idc(ptl, VulkanVideo.STD_VIDEO_H265_LEVEL_IDC_5_1());
 
         MemorySegment vps = StdVideoH265VideoParameterSet.allocate(a);
         vps.fill((byte) 0);
+        int vpsFlags = (spsI.vpsTemporalIdNestingFlag ? 1 : 0)
+                | (spsI.vpsSubLayerOrderingInfoPresentFlag ? (1 << 1) : 0);
+        StdVideoH265VideoParameterSet.flags(vps).set(ValueLayout.JAVA_INT, 0, vpsFlags);
         StdVideoH265VideoParameterSet.vps_video_parameter_set_id(vps, (byte) spsI.vpsId);
         StdVideoH265VideoParameterSet.vps_max_sub_layers_minus1(vps, (byte) spsI.maxSubLayersMinus1);
         StdVideoH265VideoParameterSet.pDecPicBufMgr(vps, decPicMgr);
         StdVideoH265VideoParameterSet.pProfileTierLevel(vps, ptl);
 
+        MemorySegment stRpsArray = MemorySegment.NULL;
+        int stRpsCount = spsI.shortTermRefPicSets.size();
+        if (stRpsCount > 0) {
+            stRpsArray = StdVideoH265ShortTermRefPicSet.allocateArray(stRpsCount, a);
+            stRpsArray.fill((byte) 0);
+            for (int i = 0; i < stRpsCount; i++) {
+                var r = spsI.shortTermRefPicSets.get(i);
+                MemorySegment sr = StdVideoH265ShortTermRefPicSet.asSlice(stRpsArray, i);
+                int rFlags = (r.interRefPicSetPredictionFlag ? 1 : 0)
+                        | (r.deltaRpsSign ? (1 << 1) : 0);
+                StdVideoH265ShortTermRefPicSet.flags(sr).set(ValueLayout.JAVA_INT, 0, rFlags);
+                StdVideoH265ShortTermRefPicSet.delta_idx_minus1(sr, r.deltaIdxMinus1);
+                StdVideoH265ShortTermRefPicSet.use_delta_flag(sr, (short) r.useDeltaFlag);
+                StdVideoH265ShortTermRefPicSet.abs_delta_rps_minus1(sr, (short) r.absDeltaRpsMinus1);
+                StdVideoH265ShortTermRefPicSet.used_by_curr_pic_flag(sr, (short) r.usedByCurrPicFlag);
+                StdVideoH265ShortTermRefPicSet.used_by_curr_pic_s0_flag(sr, (short) r.usedByCurrPicS0Flag);
+                StdVideoH265ShortTermRefPicSet.used_by_curr_pic_s1_flag(sr, (short) r.usedByCurrPicS1Flag);
+                StdVideoH265ShortTermRefPicSet.num_negative_pics(sr, (byte) r.numNegativePics);
+                StdVideoH265ShortTermRefPicSet.num_positive_pics(sr, (byte) r.numPositivePics);
+                for (int j = 0; j < r.deltaPocS0Minus1.length && j < 16; j++) {
+                    StdVideoH265ShortTermRefPicSet.delta_poc_s0_minus1(sr, j, (short) r.deltaPocS0Minus1[j]);
+                }
+                for (int j = 0; j < r.deltaPocS1Minus1.length && j < 16; j++) {
+                    StdVideoH265ShortTermRefPicSet.delta_poc_s1_minus1(sr, j, (short) r.deltaPocS1Minus1[j]);
+                }
+            }
+        }
+
+        MemorySegment vui = MemorySegment.NULL;
+        if (spsI.vuiParametersPresentFlag) {
+            vui = StdVideoH265SequenceParameterSetVui.allocate(a);
+            vui.fill((byte) 0);
+            int vuiFlags = spsI.vuiTimingInfoPresentFlag ? (1 << 11) : 0;
+            StdVideoH265SequenceParameterSetVui.flags(vui).set(ValueLayout.JAVA_INT, 0, vuiFlags);
+            if (spsI.vuiTimingInfoPresentFlag) {
+                StdVideoH265SequenceParameterSetVui.vui_num_units_in_tick(vui, spsI.vuiNumUnitsInTick);
+                StdVideoH265SequenceParameterSetVui.vui_time_scale(vui, spsI.vuiTimeScale);
+            }
+        }
+
         MemorySegment sps = StdVideoH265SequenceParameterSet.allocate(a);
         sps.fill((byte) 0);
-        // Set bitfield flags: sps_temporal_id_nesting_flag (bit0=1), sps_temporal_mvp_enabled_flag, strong_intra_smoothing_enabled_flag, sao, amp
-        int spsFlags = 1
-                | (spsI.ampEnabledFlag ? (1 << 2) : 0)
-                | (spsI.sampleAdaptiveOffsetEnabledFlag ? (1 << 3) : 0)
-                | (spsI.spsTemporalMvpEnabledFlag ? (1 << 8) : 0)
-                | (spsI.strongIntraSmoothingEnabledFlag ? (1 << 9) : 0);
+        // Exact bit positions from vk_video/vulkan_video_codec_h265std.h StdVideoH265SpsFlags
+        int spsFlags = (spsI.spsTemporalIdNestingFlag ? 1 : 0)
+                | (spsI.separateColourPlaneFlag ? (1 << 1) : 0)
+                | (spsI.conformanceWindowFlag ? (1 << 2) : 0)
+                | (spsI.spsSubLayerOrderingInfoPresentFlag ? (1 << 3) : 0)
+                | (spsI.scalingListEnabledFlag ? (1 << 4) : 0)
+                | (spsI.spsScalingListDataPresentFlag ? (1 << 5) : 0)
+                | (spsI.ampEnabledFlag ? (1 << 6) : 0)
+                | (spsI.sampleAdaptiveOffsetEnabledFlag ? (1 << 7) : 0)
+                | (spsI.pcmEnabledFlag ? (1 << 8) : 0)
+                | (spsI.pcmLoopFilterDisabledFlag ? (1 << 9) : 0)
+                | (spsI.longTermRefPicsPresentFlag ? (1 << 10) : 0)
+                | (spsI.spsTemporalMvpEnabledFlag ? (1 << 11) : 0)
+                | (spsI.strongIntraSmoothingEnabledFlag ? (1 << 12) : 0)
+                | (spsI.vuiParametersPresentFlag ? (1 << 13) : 0);
         StdVideoH265SequenceParameterSet.flags(sps).set(ValueLayout.JAVA_INT, 0, spsFlags);
         StdVideoH265SequenceParameterSet.chroma_format_idc(sps, spsI.chromaFormatIdc);
-        StdVideoH265SequenceParameterSet.pic_width_in_luma_samples(sps, width);
-        StdVideoH265SequenceParameterSet.pic_height_in_luma_samples(sps, height);
+        StdVideoH265SequenceParameterSet.pic_width_in_luma_samples(sps, codedWidth);
+        StdVideoH265SequenceParameterSet.pic_height_in_luma_samples(sps, codedHeight);
+        StdVideoH265SequenceParameterSet.conf_win_left_offset(sps, spsI.confWinLeftOffset);
+        StdVideoH265SequenceParameterSet.conf_win_right_offset(sps, spsI.confWinRightOffset);
+        StdVideoH265SequenceParameterSet.conf_win_top_offset(sps, spsI.confWinTopOffset);
+        StdVideoH265SequenceParameterSet.conf_win_bottom_offset(sps, spsI.confWinBottomOffset);
         StdVideoH265SequenceParameterSet.sps_video_parameter_set_id(sps, (byte) spsI.vpsId);
         StdVideoH265SequenceParameterSet.sps_max_sub_layers_minus1(sps, (byte) spsI.maxSubLayersMinus1);
         StdVideoH265SequenceParameterSet.sps_seq_parameter_set_id(sps, (byte) spsI.spsId);
@@ -416,6 +493,9 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         StdVideoH265SequenceParameterSet.log2_diff_max_min_luma_transform_block_size(sps, (byte) spsI.log2DiffMaxMinLumaTransformBlockSize);
         StdVideoH265SequenceParameterSet.max_transform_hierarchy_depth_inter(sps, (byte) spsI.maxTransformHierarchyDepthInter);
         StdVideoH265SequenceParameterSet.max_transform_hierarchy_depth_intra(sps, (byte) spsI.maxTransformHierarchyDepthIntra);
+        StdVideoH265SequenceParameterSet.num_short_term_ref_pic_sets(sps, (byte) stRpsCount);
+        StdVideoH265SequenceParameterSet.pShortTermRefPicSet(sps, stRpsArray);
+        StdVideoH265SequenceParameterSet.pSequenceParameterSetVui(sps, vui);
         StdVideoH265SequenceParameterSet.pDecPicBufMgr(sps, decPicMgr);
         StdVideoH265SequenceParameterSet.pProfileTierLevel(sps, ptl);
 
@@ -443,6 +523,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         StdVideoH265PictureParameterSet.flags(pps).set(ValueLayout.JAVA_INT, 0, ppsFlags);
         StdVideoH265PictureParameterSet.pps_pic_parameter_set_id(pps, (byte) ppsI.ppsId);
         StdVideoH265PictureParameterSet.pps_seq_parameter_set_id(pps, (byte) ppsI.spsId);
+        StdVideoH265PictureParameterSet.sps_video_parameter_set_id(pps, (byte) spsI.vpsId);
         StdVideoH265PictureParameterSet.num_extra_slice_header_bits(pps, (byte) ppsI.numExtraSliceHeaderBits);
         StdVideoH265PictureParameterSet.num_ref_idx_l0_default_active_minus1(pps, (byte) ppsI.numRefIdxL0DefaultActiveMinus1);
         StdVideoH265PictureParameterSet.num_ref_idx_l1_default_active_minus1(pps, (byte) ppsI.numRefIdxL1DefaultActiveMinus1);
@@ -523,9 +604,10 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             dpbMemories[i] = allocDeviceMemory(VkMemoryRequirements.size(mReq), mType, a);
             Vulkan.vkBindImageMemory(device, dpbImages[i], dpbMemories[i], 0L);
 
-            dpbFullViews[i] = createImageView(a, device, dpbImages[i], VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM(), VK_IMAGE_ASPECT_COLOR_BIT);
-            dpbYViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_PLANE_0_BIT);
-            dpbUvViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_PLANE_1_BIT);
+            dpbFullViews[i] = createImageView(a, device, dpbImages[i], VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM(), VK_IMAGE_ASPECT_COLOR_BIT,
+                    VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR() | VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR());
+            dpbYViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_PLANE_0_BIT, 0x00000004 /* SAMPLED_BIT */);
+            dpbUvViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_PLANE_1_BIT, 0x00000004 /* SAMPLED_BIT */);
             dpbLayouts[i] = VK_IMAGE_LAYOUT_UNDEFINED;
             dpbActivated[i] = false;
         }
@@ -558,7 +640,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         Vulkan.vkGetImageMemoryRequirements(device, rgbaImage, mReq);
         rgbaMemory = allocDeviceMemory(VkMemoryRequirements.size(mReq), findMemoryType(VkMemoryRequirements.memoryTypeBits(mReq), 1), a);
         Vulkan.vkBindImageMemory(device, rgbaImage, rgbaMemory, 0L);
-        rgbaView = createImageView(a, device, rgbaImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT);
+        rgbaView = createImageView(a, device, rgbaImage, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, 0);
 
         // Linear sampler
         MemorySegment sampInfo = VkSamplerCreateInfo.allocate(a);
@@ -703,8 +785,10 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
 
     private boolean decodeSingleSample(int sampleIdx) {
         var sample = demuxer.videoSamples.get(sampleIdx);
-        byte[] annexB = demuxer.extractSampleAnnexB(sample);
-        if (annexB.length == 0 || annexB.length > bitstreamCapacity) {
+        var annexSample = demuxer.extractSampleAnnexBWithSlices(sample);
+        byte[] annexB = annexSample.data();
+        int[] sliceOffsetsArr = annexSample.sliceOffsets();
+        if (annexB.length == 0 || sliceOffsetsArr.length == 0 || annexB.length > bitstreamCapacity) {
             return false;
         }
         long alignedRange = ((annexB.length + bitstreamSizeAlignment - 1L) / bitstreamSizeAlignment) * bitstreamSizeAlignment;
@@ -724,10 +808,18 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkCommandBufferBeginInfo.flags(beginInfo, 1);
             VulkanFastCmd.beginCommandBuffer(videoCmdBuf.address(), beginInfo.address());
 
-            // Transition destination DPB slot to VIDEO_DECODE_DST_KHR
-            transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], dpbLayouts[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR,
-                    0, 0x00010000 /* TRANSFER/DECODE_WRITE */, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
-            dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR;
+            // Transition destination DPB slot (and reference slot if needed) to VIDEO_DECODE_DPB_KHR
+            if (dpbLayouts[dstSlot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR) {
+                transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], dpbLayouts[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                        0, 0x00010000 /* TRANSFER/DECODE_WRITE */, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+                dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
+            }
+            if (hasRef && dpbLayouts[prevRefSlot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR) {
+                transitionImageLayout(videoCmdBuf, a, dpbImages[prevRefSlot], dpbLayouts[prevRefSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                        Vulkan.VK_ACCESS_SHADER_READ_BIT(), 0x00008000 /* DECODE_READ */,
+                        Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+                dpbLayouts[prevRefSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
+            }
 
             // Prepare reference slot infos:
             // In BeginVideoCoding, unactivated setup slots MUST pass slotIndex = -1;
@@ -807,11 +899,15 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             // Setup H.265 Picture Info
             MemorySegment stdPic = StdVideoDecodeH265PictureInfo.allocate(a);
             stdPic.fill((byte) 0);
-            int picFlags = (sample.isKeyframe() ? (1 | (1 << 1)) : 0) | (1 << 2) /* IsReference */;
+            boolean useSpsStRps = !sample.isKeyframe() && !demuxer.spsInfo.shortTermRefPicSets.isEmpty();
+            int picFlags = (sample.isKeyframe() ? (1 | (1 << 1)) : 0)
+                    | (1 << 2) /* IsReference */
+                    | (useSpsStRps ? (1 << 3) /* short_term_ref_pic_set_sps_flag */ : 0);
             StdVideoDecodeH265PictureInfo.flags(stdPic).set(ValueLayout.JAVA_INT, 0, picFlags);
             StdVideoDecodeH265PictureInfo.sps_video_parameter_set_id(stdPic, (byte) demuxer.spsInfo.vpsId);
             StdVideoDecodeH265PictureInfo.pps_seq_parameter_set_id(stdPic, (byte) demuxer.spsInfo.spsId);
             StdVideoDecodeH265PictureInfo.pps_pic_parameter_set_id(stdPic, (byte) demuxer.ppsInfo.ppsId);
+            StdVideoDecodeH265PictureInfo.NumDeltaPocsOfRefRpsIdx(stdPic, (byte) 0);
             StdVideoDecodeH265PictureInfo.PicOrderCntVal(stdPic, sampleIdx);
             for (int r = 0; r < 8; r++) {
                 StdVideoDecodeH265PictureInfo.RefPicSetStCurrBefore(stdPic, r, (byte) 0xFF);
@@ -819,15 +915,27 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 StdVideoDecodeH265PictureInfo.RefPicSetLtCurr(stdPic, r, (byte) 0xFF);
             }
             if (hasRef) {
-                StdVideoDecodeH265PictureInfo.NumBitsForSTRefPicSetInSlice(stdPic, (byte) 0);
+                StdVideoDecodeH265PictureInfo.NumBitsForSTRefPicSetInSlice(stdPic, (short) 0);
                 StdVideoDecodeH265PictureInfo.RefPicSetStCurrBefore(stdPic, 0, (byte) prevRefSlot);
             }
 
-            MemorySegment pSliceOffsets = a.allocateFrom(ValueLayout.JAVA_INT, 0);
+            if (sampleIdx <= 1) {
+                StringBuilder hex = new StringBuilder();
+                int take = Math.min(16, annexB.length);
+                for (int h = 0; h < take; h++) hex.append(String.format("%02x ", annexB[h] & 0xFF));
+                LOGGER.info("[VulkanVideo] Frame {} (key={}, hasRef={}): len={} aligned={} sliceOffsets={} picFlags=0x{} bytes=[{}]",
+                        sampleIdx, sample.isKeyframe(), hasRef, annexB.length, alignedRange,
+                        Arrays.toString(sliceOffsetsArr), Integer.toHexString(picFlags), hex.toString().trim());
+            }
+
+            MemorySegment pSliceOffsets = a.allocate(MemoryLayout.sequenceLayout(sliceOffsetsArr.length, ValueLayout.JAVA_INT));
+            for (int si = 0; si < sliceOffsetsArr.length; si++) {
+                pSliceOffsets.setAtIndex(ValueLayout.JAVA_INT, si, sliceOffsetsArr[si]);
+            }
             MemorySegment h265Pic = VkVideoDecodeH265PictureInfoKHR.allocate(a);
             VkVideoDecodeH265PictureInfoKHR.sType(h265Pic, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR());
             VkVideoDecodeH265PictureInfoKHR.pStdPictureInfo(h265Pic, stdPic);
-            VkVideoDecodeH265PictureInfoKHR.sliceSegmentCount(h265Pic, 1);
+            VkVideoDecodeH265PictureInfoKHR.sliceSegmentCount(h265Pic, sliceOffsetsArr.length);
             VkVideoDecodeH265PictureInfoKHR.pSliceSegmentOffsets(h265Pic, pSliceOffsets);
 
             MemorySegment decInfo = VkVideoDecodeInfoKHR.allocate(a);
@@ -837,8 +945,11 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkVideoDecodeInfoKHR.srcBufferOffset(decInfo, 0L);
             VkVideoDecodeInfoKHR.srcBufferRange(decInfo, alignedRange);
             MemorySegment decDst = VkVideoDecodeInfoKHR.dstPictureResource(decInfo);
+            VkVideoPictureResourceInfoKHR.sType(decDst, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR());
+            VkVideoPictureResourceInfoKHR.pNext(decDst, MemorySegment.NULL);
             net.chiretallyn.vulkan.video.VkExtent2D.width(VkVideoPictureResourceInfoKHR.codedExtent(decDst), codedWidth);
             net.chiretallyn.vulkan.video.VkExtent2D.height(VkVideoPictureResourceInfoKHR.codedExtent(decDst), codedHeight);
+            VkVideoPictureResourceInfoKHR.baseArrayLayer(decDst, 0);
             VkVideoPictureResourceInfoKHR.imageViewBinding(decDst, dpbFullViews[dstSlot]);
             VkVideoDecodeInfoKHR.pSetupReferenceSlot(decInfo, setupSlot);
             VkVideoDecodeInfoKHR.referenceSlotCount(decInfo, hasRef ? 1 : 0);
@@ -851,7 +962,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             PFN_vkCmdEndVideoCodingKHR.invoke(fnCmdEndVideoCoding, videoCmdBuf, endVid);
 
             // Transition decoded NV12 image to SHADER_READ_ONLY_OPTIMAL for 2D compute conversion
-            transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     0x00010000, Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
             dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -959,9 +1070,18 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(), Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT());
     }
 
-    private MemorySegment createImageView(Arena a, MemorySegment device, MemorySegment img, int format, int aspectMask) {
+    private MemorySegment createImageView(Arena a, MemorySegment device, MemorySegment img, int format, int aspectMask, int viewUsage) {
         MemorySegment ivInfo = VkImageViewCreateInfo.allocate(a);
         VkImageViewCreateInfo.sType(ivInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+        if (viewUsage != 0) {
+            MemorySegment usageInfo = VkImageViewUsageCreateInfo.allocate(a);
+            VkImageViewUsageCreateInfo.sType(usageInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO());
+            VkImageViewUsageCreateInfo.pNext(usageInfo, MemorySegment.NULL);
+            VkImageViewUsageCreateInfo.usage(usageInfo, viewUsage);
+            VkImageViewCreateInfo.pNext(ivInfo, usageInfo);
+        } else {
+            VkImageViewCreateInfo.pNext(ivInfo, MemorySegment.NULL);
+        }
         VkImageViewCreateInfo.image(ivInfo, img);
         VkImageViewCreateInfo.viewType(ivInfo, 1 /* 2D */);
         VkImageViewCreateInfo.format(ivInfo, format);
