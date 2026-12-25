@@ -5,6 +5,7 @@
 build/
 bin/
 out/
+mcmodsrepo/
 
 # Gradle runtime & wrappers
 .gradle/
@@ -72,3 +73,6 @@ modules/JZNativeJVMManipulator/dist/
 *.exe
 *.msi
 *.spv
+
+# Temporary raw/upscaled entity PNGs before KTX2 conversion
+src/main/resources/assets/jing_zero/textures/entity/*.png

@@ -67,6 +67,19 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
     }
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
     if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        bool isItemCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                         && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isItemCutout) {
+            // Extruded 3D side walls are only emitted along solid silhouette pixels by ItemModelGeneratorMixin;
+            // accept them directly so FP16 UV quantization never shreds item blade/edge walls.
+            if (abs(float(geomNormal16.z)) < 0.35) {
+                return vec4(1.0);
+            }
+            // Front/back faces: bypass VkSampler (minLod, LINEAR, REPEAT) for exact mip-0 1K silhouette at ALL mip settings (16x..1K)
+            ivec2 dim = textureSize(BlockTextures, 0).xy;
+            ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            return texelFetch(BlockTextures, ivec3(px, int(sliceId)), 0);
+        }
         float baseMip = getBaseTextureMip();
         float alphaLod = (gl_HitTEXT < 3.0) ? 0.0 : clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip, baseMip, 6.0);
         return textureLod(BlockTextures, vec3(uv, float(sliceId)), alphaLod);

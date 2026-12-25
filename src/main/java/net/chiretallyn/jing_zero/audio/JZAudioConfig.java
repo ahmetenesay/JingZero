@@ -9,6 +9,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import java.util.Properties;
 
 /**
@@ -231,12 +233,12 @@ public final class JZAudioConfig {
 
     public synchronized void load() {
         resetToDefaults();
-        if (!Files.isRegularFile(CONFIG_PATH)) {
+        java.util.Map<String, String> entries = JZUnifiedXmlConfig.readSectionWithLegacyFallback("audio", CONFIG_PATH);
+        if (entries.isEmpty()) {
             return;
         }
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
-            p.load(in);
+        Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        try {
 
             deviceName = net.chiretallyn.jing_zero.audio.miniaudio.MiniaudioDeviceManager
                     .normalizeDeviceName(p.getProperty("deviceName", deviceName));
@@ -348,14 +350,9 @@ public final class JZAudioConfig {
         p.setProperty("maMklConvolutionEnabled", Boolean.toString(maMklConvolutionEnabled));
 
         try {
-            if (CONFIG_PATH.getParent() != null) {
-                Files.createDirectories(CONFIG_PATH.getParent());
-            }
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero Audio Settings (Full Miniaudio + Embree 4 CPU ART + Intel oneMKL)");
-            }
+            JZUnifiedXmlConfig.writeSection("audio", JZUnifiedXmlConfig.fromProperties(p));
         } catch (Throwable t) {
-            LOGGER.warn("[JZAudioConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
+            LOGGER.warn("[JZAudioConfig] Failed saving <audio> in {}: {}", JZUnifiedXmlConfig.getConfigPath(), t.getMessage());
         }
     }
 

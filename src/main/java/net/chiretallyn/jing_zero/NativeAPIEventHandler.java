@@ -45,7 +45,8 @@ public final class NativeAPIEventHandler {
         MKL("oneMKL", 0x005A9C, "Intel Math Kernel Library (AVX-512 BLAS)"),
         DLSS("NVIDIA DLSS", 0x76B900, "NVIDIA Streamline / DLSS 3.x Super-Resolution"),
         XESS("Intel XeSS", 0x00D2FF, "Intel Xe Super Sampling & Frame Generation"),
-        MINIAUDIO("Miniaudio", 0x00E676, "Bare-Metal Multichannel Audio & DSP Graph (Zero OpenAL)");
+        MINIAUDIO("Miniaudio", 0x00E676, "Bare-Metal Multichannel Audio & DSP Graph (Zero OpenAL)"),
+        AMSI("Windows AMSI", 0x00B0FF, "Windows Antimalware Scan Interface & Multi-Vector Security Shield");
 
         private final String displayName;
         private final int brandRgb;

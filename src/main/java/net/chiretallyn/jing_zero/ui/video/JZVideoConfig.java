@@ -11,6 +11,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import java.util.Properties;
 
 /**
@@ -106,6 +108,7 @@ public final class JZVideoConfig {
     public int dhLodDistanceBlocks = 2048;  // 256 .. 8192 blok (64'er blok adım = 4..128 makro-chunk)
     public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
     public int dhLodGeometryMode = 1;       // 0=Voxel, 1=Gerçek Arazi Geometrisi (AAA Smooth)
+    public int dhVolumetricFlowMode = 1;    // 0=Statik Örnekleme, 1=Kesintisiz / Dikişsiz Akış (Sıvı & Gaz)
 
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
     public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
@@ -241,12 +244,12 @@ public final class JZVideoConfig {
     }
 
     public synchronized void load() {
-        if (!Files.isRegularFile(CONFIG_PATH)) {
+        java.util.Map<String, String> entries = JZUnifiedXmlConfig.readSectionWithLegacyFallback("video", CONFIG_PATH);
+        if (entries.isEmpty()) {
             return;
         }
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
-            p.load(in);
+        Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        try {
             resolutionIndex = clampInt(p.getProperty("resolutionIndex"), 0, 3, resolutionIndex);
             exposure = clampFloat(p.getProperty("exposure"), 0.4f, 2.0f, exposure);
             contrast = clampFloat(p.getProperty("contrast"), 0.80f, 1.25f, contrast);
@@ -327,6 +330,7 @@ public final class JZVideoConfig {
             }
             dhLodTextureMode = clampInt(p.getProperty("dhLodTextureMode"), 0, 1, dhLodTextureMode);
             dhLodGeometryMode = clampInt(p.getProperty("dhLodGeometryMode"), 0, 1, dhLodGeometryMode);
+            dhVolumetricFlowMode = clampInt(p.getProperty("dhVolumetricFlowMode"), 0, 1, dhVolumetricFlowMode);
 
             aaMode = clampInt(p.getProperty("aaMode"), 0, 4, aaMode);
             rgssMode = clampInt(p.getProperty("rgssMode"), 0, 2, rgssMode);
@@ -611,9 +615,10 @@ public final class JZVideoConfig {
         } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
+        ss.applyDhHorizonConfig(dhLodEnabled, dhLodDistanceBlocks, dhVolumetricFlowMode);
         net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance()
                 .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
-                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode);
+                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode);
     }
 
     private static int hsbToRgb(float hue, float saturation, float brightness) {
@@ -751,6 +756,7 @@ public final class JZVideoConfig {
         p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
         p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));
         p.setProperty("dhLodGeometryMode", Integer.toString(dhLodGeometryMode));
+        p.setProperty("dhVolumetricFlowMode", Integer.toString(dhVolumetricFlowMode));
 
         p.setProperty("aaMode", Integer.toString(aaMode));
         p.setProperty("rgssMode", Integer.toString(rgssMode));
@@ -812,14 +818,9 @@ public final class JZVideoConfig {
         p.setProperty("genericButtonTheme", Integer.toString(genericButtonTheme));
 
         try {
-            if (CONFIG_PATH.getParent() != null) {
-                Files.createDirectories(CONFIG_PATH.getParent());
-            }
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero Video & Hybrid Engine Configuration");
-            }
+            JZUnifiedXmlConfig.writeSection("video", JZUnifiedXmlConfig.fromProperties(p));
         } catch (Throwable t) {
-            LOGGER.warn("[JZVideoConfig] Failed saving {}: {}", CONFIG_PATH, t.getMessage());
+            LOGGER.warn("[JZVideoConfig] Failed saving <video> in {}: {}", JZUnifiedXmlConfig.getConfigPath(), t.getMessage());
         }
     }
 

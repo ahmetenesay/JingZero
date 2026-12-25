@@ -1,0 +1,12 @@
+{
+  "jing_zero_emissive": {
+    "light_level": 9,
+    "blind_scan_weight": 0.0,
+    "dark_damp": 0.30,
+    "max_hdr_gain": 3.0,
+    "hue_bands": [
+      { "hue_min": 148.0, "hue_max": 188.0, "sat_min": 0.45, "val_min": 0.72, "emission": 1.0 },
+      { "hue_min": 155.0, "hue_max": 195.0, "sat_min": 0.55, "val_min": 0.52, "emission": 0.48 }
+    ]
+  }
+}

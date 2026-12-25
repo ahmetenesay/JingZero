@@ -42,7 +42,7 @@ public abstract class WorldOpenFlowsMixin {
             Path worldPath = mc.getLevelSource().getBaseDir().resolve(levelName);
             DataRepairAiCoordinator.WorldCorruptionReport report =
                     DataRepairAiCoordinator.getInstance().scanWorldCorruption(worldPath);
-            if (report.hasCorruption()) {
+            if (report.hasCorruption() || report.hasMissingModData()) {
                 WorldOpenFlows self = (WorldOpenFlows) (Object) this;
                 mc.setScreen(new JZWorldRepairScreen(lastScreen, levelName, report, () -> {
                     JZ_BYPASS_REPAIR_CHECK.set(true);

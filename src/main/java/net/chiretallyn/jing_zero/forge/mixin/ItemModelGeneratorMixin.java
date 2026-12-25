@@ -47,7 +47,7 @@ public abstract class ItemModelGeneratorMixin {
 
     @Unique
     private static void jz$despeckleAndPrune(boolean[] solid, int gw, int gh) {
-        // Remove isolated 1px spikes (fewer than 2 orthogonal neighbors)
+        // Remove only truly isolated 1px floating dust (0 of 8 neighbors solid) so 1px diagonal sword/spear/arrow tips survive intact
         boolean[] copy = solid.clone();
         for (int y = 0; y < gh; y++) {
             for (int x = 0; x < gw; x++) {
@@ -56,17 +56,25 @@ public abstract class ItemModelGeneratorMixin {
                     continue;
                 }
                 int n = 0;
-                if (x > 0 && copy[idx - 1]) n++;
-                if (x + 1 < gw && copy[idx + 1]) n++;
-                if (y > 0 && copy[idx - gw]) n++;
-                if (y + 1 < gh && copy[idx + gw]) n++;
-                if (n <= 1) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= gh) continue;
+                    int row = ny * gw;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = x + dx;
+                        if (nx >= 0 && nx < gw && copy[row + nx]) {
+                            n++;
+                        }
+                    }
+                }
+                if (n == 0) {
                     solid[idx] = false;
                 }
             }
         }
 
-        // Remove tiny disconnected islands (< max(4, (gw * gh) / 1024) pixels)
+        // Remove tiny disconnected islands (< max(4, (gw * gh) / 1024) pixels) using 8-connectivity so diagonal tips stay attached
         int minIsland = Math.max(4, (gw * gh) / 1024);
         boolean[] visited = new boolean[gw * gh];
         int[] component = new int[gw * gh];
@@ -84,21 +92,21 @@ public abstract class ItemModelGeneratorMixin {
                 component[count++] = cur;
                 int cx = cur % gw;
                 int cy = cur / gw;
-                if (cx > 0 && solid[cur - 1] && !visited[cur - 1]) {
-                    visited[cur - 1] = true;
-                    queue.add(cur - 1);
-                }
-                if (cx + 1 < gw && solid[cur + 1] && !visited[cur + 1]) {
-                    visited[cur + 1] = true;
-                    queue.add(cur + 1);
-                }
-                if (cy > 0 && solid[cur - gw] && !visited[cur - gw]) {
-                    visited[cur - gw] = true;
-                    queue.add(cur - gw);
-                }
-                if (cy + 1 < gh && solid[cur + gw] && !visited[cur + gw]) {
-                    visited[cur + gw] = true;
-                    queue.add(cur + gw);
+                for (int dy = -1; dy <= 1; dy++) {
+                    int ny = cy + dy;
+                    if (ny < 0 || ny >= gh) continue;
+                    int row = ny * gw;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        int nx = cx + dx;
+                        if (nx >= 0 && nx < gw) {
+                            int nIdx = row + nx;
+                            if (solid[nIdx] && !visited[nIdx]) {
+                                visited[nIdx] = true;
+                                queue.add(nIdx);
+                            }
+                        }
+                    }
                 }
             }
             if (count < minIsland) {
@@ -121,16 +129,17 @@ public abstract class ItemModelGeneratorMixin {
 
         float u0 = x0 + uvInsetX;
         float u1 = x1 - uvInsetX;
-        float v0 = gy * cellH + uvInsetY;
-        float v1 = (gy + 1) * cellH - uvInsetY;
         if (u1 <= u0) {
-            u0 = x0;
-            u1 = x1;
+            float uMid = 0.5F * (x0 + x1);
+            float uHalf = Math.min(cellW * 0.12F, 0.02F);
+            u0 = uMid - uHalf;
+            u1 = uMid + uHalf;
         }
-        if (v1 <= v0) {
-            v0 = gy * cellH;
-            v1 = (gy + 1) * cellH;
-        }
+        // Pin V strictly inside the center of the solid edge row so FP16 UV quantization never falls onto alpha=0
+        float vMid = (gy + 0.5F) * cellH;
+        float vHalf = Math.min(cellH * 0.12F, 0.02F);
+        float v0 = vMid - vHalf;
+        float v1 = vMid + vHalf;
 
         Map<Direction, BlockElementFace> faces = Maps.newHashMap();
         faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
@@ -147,17 +156,18 @@ public abstract class ItemModelGeneratorMixin {
         float y0 = 16.0F - gy1 * cellH;
         float y1 = 16.0F - gy0 * cellH;
 
-        float u0 = gx * cellW + uvInsetX;
-        float u1 = (gx + 1) * cellW - uvInsetX;
+        // Pin U strictly inside the center of the solid edge column so FP16 UV quantization never falls onto alpha=0
+        float uMid = (gx + 0.5F) * cellW;
+        float uHalf = Math.min(cellW * 0.12F, 0.02F);
+        float u0 = uMid - uHalf;
+        float u1 = uMid + uHalf;
         float v0 = gy0 * cellH + uvInsetY;
         float v1 = gy1 * cellH - uvInsetY;
-        if (u1 <= u0) {
-            u0 = gx * cellW;
-            u1 = (gx + 1) * cellW;
-        }
         if (v1 <= v0) {
-            v0 = gy0 * cellH;
-            v1 = gy1 * cellH;
+            float vMid = 0.5F * (gy0 + gy1) * cellH;
+            float vHalf = Math.min(cellH * 0.12F, 0.02F);
+            v0 = vMid - vHalf;
+            v1 = vMid + vHalf;
         }
 
         Map<Direction, BlockElementFace> faces = Maps.newHashMap();
@@ -289,8 +299,8 @@ public abstract class ItemModelGeneratorMixin {
         // 4. Greedy horizontal/vertical span emission with safe UV inset
         float cellW = 16.0F / (float) gw;
         float cellH = 16.0F / (float) gh;
-        float uvInsetX = Math.min(cellW * 0.25F, 0.04F);
-        float uvInsetY = Math.min(cellH * 0.25F, 0.04F);
+        float uvInsetX = Math.min(cellW * 0.25F, 0.03F);
+        float uvInsetY = Math.min(cellH * 0.25F, 0.03F);
 
         // Horizontal edges: UP (top of solid) & DOWN (bottom of solid)
         for (int gy = 0; gy < gh; gy++) {

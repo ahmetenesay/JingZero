@@ -578,6 +578,10 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         faceSliceId = surf.ktx2FaceSlice;
         sharedPhys  = surf.ktx2SharedPhys;
         pbrFlags    = (pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) | surf.ktx2PbrFlags;
+    } else if ((surf.ktx2PbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
+        faceSliceId = 0u;
+        sharedPhys  = 0u;
+        pbrFlags    = (pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) | surf.ktx2PbrFlags;
     }
 
     vec2 dUVdx;
@@ -587,26 +591,50 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     vec3 tangentNormal;
 
     if ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
-        // Distant Horizons 64x64 LOD Mode 1: Pure Palette-Seeded Multi-Frequency Micro-Noise (zero texture fetch!)
-        vec2 wp = worldPos.xz;
+        // Distant Horizons 64x64 Quadtree Mode: triplanar micro-noise (zero cliff striping!)
+        // plus optional seamless continuous liquid flow matching loaded chunks.
+        vec2 wp = (abs(geomN.y) > 0.5) ? worldPos.xz : ((abs(geomN.x) > 0.5) ? worldPos.zy : worldPos.xy);
         float n1 = fract(sin(dot(floor(wp * 0.5), vec2(127.1, 311.7))) * 43758.5453);
         float n2 = fract(sin(dot(floor(wp * 2.0), vec2(269.5, 183.3))) * 43758.5453);
         float micro = (n1 - 0.5) * 0.14 + (n2 - 0.5) * 0.08;
+        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+            mat.isWater = true;
+            mat.waterTint = clamp(surf.vertexColor, vec3(0.06), vec3(0.95));
+            mat.alpha = 0.72;
+            mat.ao = 1.0;
+            mat.height = 0.5;
+            mat.metalness = 0.0;
+            if (isWaterRealistic() && isDhVolumetricFlowSeamless()) {
+                vec3 rippleTS = computeWaterMicroRippleNormalTS(worldPos, geomN, T, B, hitDist, camera.camPos.w);
+                float nsFoam = evaluateNavierStokesWaterFoam(worldPos, geomN, camera.camPos.w);
+                mat.worldNormal = normalize(T * rippleTS.x + B * rippleTS.y + geomN * rippleTS.z);
+                mat.roughness = mix((abs(geomN.y) > 0.72) ? 0.022 : 0.048, 0.42, nsFoam);
+                mat.edge = nsFoam;
+                vec3 waveAlb = mix(mat.waterTint, vec3(0.88, 0.94, 0.98), nsFoam);
+                mat.albedo = clamp(mix(waveAlb, mat.waterTint * 0.55, 0.50), vec3(0.03), vec3(1.0));
+            } else {
+                // Static Sampling or Voxel Water mode: fast static flat distant liquid
+                mat.worldNormal = geomN;
+                mat.roughness = 0.14;
+                mat.edge = 0.0;
+                vec3 staticAlb = clamp(mat.waterTint * (1.0 + micro * 0.25), vec3(0.03), vec3(1.0));
+                mat.albedo = clamp(mix(staticAlb, mat.waterTint * 0.55, 0.50), vec3(0.03), vec3(1.0));
+            }
+            mat.worldTangent = T;
+            mat.worldBitangent = B;
+            return mat;
+        }
         mat.albedo = clamp(surf.vertexColor * (1.0 + micro), vec3(0.02), vec3(1.0));
         mat.alpha = 1.0;
         mat.ao = clamp(0.88 + (n1 - 0.5) * 0.16, 0.55, 1.0);
         mat.edge = 0.5;
         mat.height = clamp(0.5 + micro, 0.0, 1.0);
-        mat.roughness = ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) ? 0.08 : clamp(0.76 + (n2 - 0.5) * 0.18, 0.50, 0.96);
+        mat.roughness = clamp(0.76 + (n2 - 0.5) * 0.18, 0.50, 0.96);
         mat.metalness = 0.0;
         tangentNormal = normalize(vec3((n1 - 0.5) * 0.16, (n2 - 0.5) * 0.16, 1.0));
         mat.worldNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + geomN * tangentNormal.z);
         mat.worldTangent = T;
         mat.worldBitangent = B;
-        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-            mat.isWater = true;
-            mat.waterTint = clamp(surf.vertexColor, vec3(0.08, 0.22, 0.45), vec3(0.45, 0.78, 0.95));
-        }
         return mat;
     } else if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         ivec3 pbrDim   = textureSize(BlockTextures, 0);
@@ -638,10 +666,72 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.pomWorldOffset = pomOff;
         }
 
+        // Clamp cutout flat item UVs inside half-texel border to eliminate REPEAT edge wrap bleeding
+        bool isItemCutout = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                         && (((rec.materialInfo.y | pbrFlags) & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isItemCutout) {
+            vec2 halfTexel = 0.5 / max(vec2(pbrDim.xy), vec2(1.0));
+            uv = clamp(uv, halfTexel, vec2(1.0) - halfTexel);
+        }
+
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad; hardware VkSampler.minLod enforces base resolution mip)
         vec4 diffSample = textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
-        mat.albedo          = diffSample.rgb;
-        mat.alpha           = diffSample.a;
+        vec3 resolvedAlbedo = diffSample.rgb;
+        float resolvedAlpha = diffSample.a;
+        if (isItemCutout) {
+            // Un-fringe black-diluted transparent-border RGB caused by bilinear filtering AND 16x..512x mip averaging
+            if (diffSample.a < 0.96) {
+                ivec2 dim = pbrDim.xy;
+                ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
+                int sIdx = int(faceSliceId);
+                vec4 mip0 = texelFetch(BlockTextures, ivec3(px, sIdx), 0);
+                if (mip0.a >= 0.5) {
+                    resolvedAlbedo = mip0.rgb;
+                } else {
+                    vec3 acc = vec3(0.0);
+                    float wSum = 0.0;
+                    const ivec2 offs4[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+                    for (int ni = 0; ni < 4; ++ni) {
+                        ivec2 np = clamp(px + offs4[ni], ivec2(0), dim - ivec2(1));
+                        vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
+                        if (ns.a >= 0.5) {
+                            acc += ns.rgb;
+                            wSum += 1.0;
+                        }
+                    }
+                    if (wSum < 0.5) {
+                        const ivec2 offsD[4] = ivec2[4](ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+                        for (int ni = 0; ni < 4; ++ni) {
+                            ivec2 np = clamp(px + offsD[ni], ivec2(0), dim - ivec2(1));
+                            vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
+                            if (ns.a >= 0.5) {
+                                acc += ns.rgb;
+                                wSum += 1.0;
+                            }
+                        }
+                    }
+                    if (wSum < 0.5) {
+                        const ivec2 offs2[4] = ivec2[4](ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
+                        for (int ni = 0; ni < 4; ++ni) {
+                            ivec2 np = clamp(px + offs2[ni], ivec2(0), dim - ivec2(1));
+                            vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
+                            if (ns.a >= 0.5) {
+                                acc += ns.rgb;
+                                wSum += 1.0;
+                            }
+                        }
+                    }
+                    if (wSum >= 0.5) {
+                        resolvedAlbedo = acc / wSum;
+                    } else if (diffSample.a > 0.05) {
+                        resolvedAlbedo = clamp(diffSample.rgb / max(diffSample.a, 0.25), vec3(0.0), vec3(1.0));
+                    }
+                }
+            }
+            resolvedAlpha = 1.0;
+        }
+        mat.albedo          = resolvedAlbedo;
+        mat.alpha           = resolvedAlpha;
         mat.emissiveSliceId = faceSliceId;
         mat.is5ChEmissive   = true;
         mat.emissiveUv      = uv;
@@ -710,29 +800,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
     vec3 rawVertexTint = surf.vertexColor;
     vec3 biomeTint = rawVertexTint;
-    if ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
-        // Distant Horizons 64x64 LOD Mode 1: Pure Palette-Seeded Multi-Frequency Micro-Noise (zero texture fetch!)
-        vec2 wp = worldPos.xz;
-        float n1 = fract(sin(dot(floor(wp * 0.5), vec2(127.1, 311.7))) * 43758.5453);
-        float n2 = fract(sin(dot(floor(wp * 2.0), vec2(269.5, 183.3))) * 43758.5453);
-        float micro = (n1 - 0.5) * 0.14 + (n2 - 0.5) * 0.08;
-        mat.albedo = clamp(surf.vertexColor * (1.0 + micro), vec3(0.02), vec3(1.0));
-        mat.alpha = 1.0;
-        mat.ao = clamp(0.88 + (n1 - 0.5) * 0.16, 0.55, 1.0);
-        mat.edge = 0.5;
-        mat.height = clamp(0.5 + micro, 0.0, 1.0);
-        mat.roughness = ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) ? 0.08 : clamp(0.76 + (n2 - 0.5) * 0.18, 0.50, 0.96);
-        mat.metalness = 0.0;
-        tangentNormal = normalize(vec3((n1 - 0.5) * 0.16, (n2 - 0.5) * 0.16, 1.0));
-        mat.worldNormal = normalize(T * tangentNormal.x + B * tangentNormal.y + geomN * tangentNormal.z);
-        mat.worldTangent = T;
-        mat.worldBitangent = B;
-        if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-            mat.isWater = true;
-            mat.waterTint = clamp(surf.vertexColor, vec3(0.08, 0.22, 0.45), vec3(0.45, 0.78, 0.95));
-        }
-        return mat;
-    } else if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+    if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         // Minesharp KTX2 diffuse textures already carry authored color (including green grass & leaves);
         // keep only gentle vertex AO without vanilla grayscale-template green tinting or darkening dark blocks
         float vAo = clamp(max(biomeTint.r, max(biomeTint.g, biomeTint.b)), 0.0, 1.0);
@@ -1315,6 +1383,290 @@ float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
     return shadowPrd.visibility * vklVis;
 }
 
+// ==============================================================================
+// Physically-Inspired Weather Water Film Engine (Blocks, Slopes, Undersides & Entities)
+// Models adhesion/contact angle, effective viscosity, cohesion/surface tension,
+// stick-slip Nusselt meandering rivulets, wet wake trails, hydrophobic beaded
+// droplets with smooth-min coalescence, dual-octave puddle ripples + meniscus rim,
+// and Rayleigh-Taylor pendant hanging drips under overhangs.
+// ==============================================================================
+float weatherHash21(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float weatherSmin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / max(k, 1e-4);
+    return min(a, b) - h * h * k * 0.25;
+}
+
+void evaluateWeatherWaterFilm(
+        vec3 worldPos,
+        vec3 localPos,
+        vec3 geomNormal,
+        bool isEntity,
+        bool isGlassSurface,
+        float rain,
+        float thunder,
+        int climate,
+        float skyOpen,
+        float hitDist,
+        float timeSec,
+        inout vec3 albedo,
+        inout float roughness,
+        float metalness,
+        inout vec3 shadingN,
+        out float outCoatStrength,
+        out float outCoatRoughness,
+        out vec3 outCoatNormal) {
+    outCoatStrength  = 0.0;
+    outCoatRoughness = 0.055;
+    outCoatNormal    = shadingN;
+
+    if (rain <= 0.02 || skyOpen <= 0.01) {
+        return;
+    }
+
+    float macroFade = smoothstep(56.0, 10.0, hitDist);
+    float microFade = smoothstep(38.0, 5.5, hitDist);
+
+    // Wind shear vector coupled to thunderstorm intensity
+    float windAngle = 0.65 + 0.35 * sin(timeSec * 0.17);
+    float windMag   = mix(0.08, 0.58, thunder) * rain;
+    vec3 windVec    = vec3(cos(windAngle) * windMag, 0.0, sin(windAngle) * windMag);
+    vec3 forceDir   = vec3(windVec.x, -1.0, windVec.z);
+
+    float topFace   = smoothstep(0.55, 0.88, geomNormal.y);
+    float underFace = smoothstep(-0.18, -0.72, geomNormal.y);
+    float slopeW    = clamp(1.0 - max(topFace, underFace) * 0.85, 0.0, 1.0);
+
+    if (climate == 1) {
+        // Cold Biome / Blizzard: windward + upward frost/snow rime accumulation
+        vec3 windHoriz = (windMag > 0.01) ? normalize(windVec) : vec3(0.8, 0.0, 0.6);
+        float windward = clamp(dot(geomNormal, -windHoriz), 0.0, 1.0);
+        float frostNoise = volValueNoise2D(worldPos.xz * 0.55 + vec2(worldPos.y * 0.25, 9.1));
+        float frostMask = max(topFace, windward * 0.45) * skyOpen * rain * smoothstep(0.24, 0.72, frostNoise) * 0.68;
+        albedo = mix(albedo, vec3(0.84, 0.90, 0.98), frostMask);
+        roughness = mix(roughness, 0.34, frostMask);
+        return;
+    }
+    if (climate != 0) {
+        return;
+    }
+
+    // Adhesion (contact angle wettability) & effective viscosity (roughness/porosity drag)
+    float porousness  = isGlassSurface ? 0.0 : clamp((1.0 - metalness) * smoothstep(0.26, 0.86, roughness), 0.0, 1.0);
+    float adhesion    = isGlassSurface ? 0.22 : mix(0.28, 0.95, porousness);
+    float hydrophobic = clamp(1.0 - adhesion, 0.0, 1.0);
+    float viscosity   = mix(0.32, 1.65, porousness * 0.78 + (1.0 - rain) * 0.22);
+    float wetFactor   = rain * skyOpen;
+
+    // 1. Porous soaking darkening & base wet-film roughness reduction
+    if (!isGlassSurface) {
+        float soakAmt = wetFactor * adhesion * (0.55 + 0.45 * topFace + 0.22 * slopeW);
+        albedo *= mix(1.0, 0.56, clamp(soakAmt * 0.88, 0.0, 0.90));
+        roughness = mix(roughness, mix(0.34, 0.065, clamp(wetFactor * (0.35 + 0.65 * topFace), 0.0, 1.0)), wetFactor * (0.42 + 0.58 * topFace));
+    }
+
+    // Project gravity + wind onto surface tangent plane for physically-correct downhill flow
+    vec3 projDown   = forceDir - geomNormal * dot(forceDir, geomNormal);
+    float slopeMag  = length(projDown);
+    vec3 flowDownW  = (slopeMag > 1e-4)
+            ? (projDown / slopeMag)
+            : normalize(vec3(1.0, 0.0, 0.0) - geomNormal * geomNormal.x);
+    vec3 flowRightW = normalize(cross(geomNormal, flowDownW));
+
+    // Anchor droplets on moving entities/items in object space while keeping world-gravity flow direction
+    vec3 samplePos  = isEntity ? localPos : worldPos;
+    vec3 basisRight = flowRightW;
+    vec3 basisDown  = flowDownW;
+    if (isEntity) {
+        vec3 rawR = mat3(gl_WorldToObjectEXT) * flowRightW;
+        vec3 rawD = mat3(gl_WorldToObjectEXT) * flowDownW;
+        if (length(rawR) > 1e-4 && length(rawD) > 1e-4) {
+            basisRight = normalize(rawR);
+            basisDown  = normalize(rawD);
+        }
+    }
+
+    vec2 fuv = vec2(dot(samplePos, basisRight), dot(samplePos, basisDown)) * (isEntity ? 2.15 : 1.0);
+    vec3 normalDeltaW = vec3(0.0);
+    float coatCoverage = wetFactor * (isGlassSurface ? 0.14 : (0.18 + 0.24 * topFace));
+    float coatRough    = mix(0.072, 0.036, rain);
+
+    // 2. Upward Horizontal Surfaces: world-space puddles + capillary meniscus rim + dual-octave splash ripples
+    float puddleMask = 0.0;
+    if (topFace > 0.04 && !isGlassSurface) {
+        float puddlePatch = clamp(
+                volValueNoise2D(worldPos.xz * 0.16) * 0.68
+              + volValueNoise2D(worldPos.xz * 0.48 + vec2(3.7, 1.9)) * 0.32,
+                0.0, 1.0);
+        float threshLow  = mix(0.74, 0.44, rain);
+        float threshHigh = 0.79;
+        float puddleRaw  = smoothstep(threshLow, threshHigh, puddlePatch);
+        puddleMask = puddleRaw * topFace * wetFactor * macroFade;
+
+        roughness    = mix(roughness, 0.030, puddleMask);
+        coatCoverage = max(coatCoverage, puddleMask * 0.92);
+        coatRough    = mix(coatRough, 0.028, puddleMask);
+
+        if (puddleMask > 0.04 && microFade > 0.01) {
+            // Capillary meniscus curve around puddle boundary
+            float px = volValueNoise2D((worldPos.xz + vec2(0.08, 0.0)) * 0.48 + vec2(3.7, 1.9))
+                     - volValueNoise2D((worldPos.xz - vec2(0.08, 0.0)) * 0.48 + vec2(3.7, 1.9));
+            float pz = volValueNoise2D((worldPos.xz + vec2(0.0, 0.08)) * 0.48 + vec2(3.7, 1.9))
+                     - volValueNoise2D((worldPos.xz - vec2(0.0, 0.08)) * 0.48 + vec2(3.7, 1.9));
+            float rimBand = smoothstep(0.03, 0.20, puddleRaw) * (1.0 - smoothstep(0.20, 0.56, puddleRaw));
+            normalDeltaW += vec3(-px, 0.0, -pz) * (rimBand * topFace * wetFactor * microFade * 1.45);
+
+            // Octave A: wider slow splashes
+            vec2 cIdA = floor(worldPos.xz * 2.2);
+            vec2 cUvA = fract(worldPos.xz * 2.2) - vec2(0.5);
+            float phA = weatherHash21(cIdA);
+            float cyA = fract(timeSec * mix(1.6, 2.8, rain) + phA * 5.0);
+            float rA  = length(cUvA) * 2.1;
+            float ringA = sin((rA - cyA * 1.15) * 26.0) * exp(-abs(rA - cyA * 1.15) * 6.0) * (1.0 - cyA);
+            vec2 dirA = (length(cUvA) > 1e-3) ? normalize(cUvA) : vec2(0.0);
+
+            // Octave B: tighter fast secondary ripples
+            vec2 cIdB = floor(worldPos.xz * 4.1 + vec2(11.3, 7.7));
+            vec2 cUvB = fract(worldPos.xz * 4.1 + vec2(11.3, 7.7)) - vec2(0.5);
+            float phB = weatherHash21(cIdB);
+            float cyB = fract(timeSec * mix(2.5, 4.3, rain) + phB * 7.0);
+            float rB  = length(cUvB) * 2.2;
+            float ringB = sin((rB - cyB * 1.05) * 30.0) * exp(-abs(rB - cyB * 1.05) * 7.5) * (1.0 - cyB);
+            vec2 dirB = (length(cUvB) > 1e-3) ? normalize(cUvB) : vec2(0.0);
+
+            vec2 ripSum = (dirA * ringA + dirB * ringB * 0.65) * (puddleMask * microFade * 0.24);
+            normalDeltaW += vec3(ripSum.x, 0.0, ripSum.y);
+        }
+    }
+
+    // 3. Cohesive Meandering Rivulets + Stick-Slip Gravity Flow + Wet Wake Trails (Walls, Slopes, Roofs, Entities)
+    if (slopeW > 0.06 && microFade > 0.01) {
+        float warp = (volValueNoise2D(vec2(fuv.x * 2.4, fuv.y * 0.55)) - 0.5) * 0.42
+                   + (volValueNoise2D(vec2(fuv.x * 5.2 + 7.3, fuv.y * 1.15)) - 0.5) * 0.16;
+        float laneFreq  = isEntity ? 3.8 : 2.8;
+        float laneCoord = (fuv.x + warp) * laneFreq;
+        float laneId    = floor(laneCoord);
+        float laneLocal = fract(laneCoord) - 0.5;
+        float laneRand  = weatherHash21(vec2(laneId, isEntity ? 41.0 : 17.0));
+        float laneActive = step(mix(0.76, 0.12, rain * (0.62 + 0.38 * hydrophobic)), laneRand);
+
+        if (laneActive > 0.5) {
+            float baseSpeed = (0.35 + 1.45 * rain * rain) * (0.45 + 0.85 * slopeMag) / max(viscosity, 0.25);
+            float laneSpeed = baseSpeed * (0.72 + 0.56 * fract(laneRand * 13.7));
+            float phaseRaw  = timeSec * laneSpeed - fuv.y * (isEntity ? 0.95 : 0.72) + laneRand * 19.3;
+            // Stick-slip hesitation pulse (droplet pauses briefly, coalesces, then accelerates downward)
+            float flowPhase = phaseRaw + 0.22 * sin(phaseRaw * 1.9);
+            float segCell   = floor(flowPhase);
+            float segT      = fract(flowPhase); // 0 = leading teardrop meniscus, 1 = tail wake
+
+            float lateralJit = (weatherHash21(vec2(laneId * 1.7, segCell * 3.1)) - 0.5) * 0.14;
+            float dx = laneLocal - lateralJit;
+
+            // Teardrop head profile (fat meniscus bead near segT=0.14) + narrow cohesive capillary trail
+            float headR    = mix(0.11, 0.19, rain) * mix(0.85, 1.18, hydrophobic);
+            float dyHead   = (segT - 0.14) * 2.6;
+            float headDist = length(vec2(dx / max(headR, 0.04), dyHead));
+            float headMask = (1.0 - smoothstep(0.65, 1.0, headDist)) * slopeW * wetFactor * microFade;
+
+            float trailWidth = headR * 0.42;
+            float trailFade  = smoothstep(0.12, 0.22, segT) * (1.0 - smoothstep(0.32, 0.96, segT));
+            float trailMask  = (1.0 - smoothstep(trailWidth * 0.45, trailWidth, abs(dx))) * trailFade * slopeW * wetFactor * microFade;
+
+            // Persistent thin glossy track left behind by repeated rivulets (adhesion hysteresis)
+            float trackMask  = (1.0 - smoothstep(trailWidth * 0.6, trailWidth * 1.35, abs(dx))) * (0.28 + 0.35 * adhesion) * slopeW * wetFactor * microFade;
+
+            float streamCoat = max(headMask * 0.96, max(trailMask * 0.72, trackMask * 0.32));
+            if (streamCoat > 0.01) {
+                coatCoverage = max(coatCoverage, streamCoat);
+                coatRough    = mix(coatRough, 0.032, clamp(streamCoat, 0.0, 1.0));
+                if (!isGlassSurface) {
+                    roughness = mix(roughness, 0.048, clamp(max(headMask, trailMask * 0.85), 0.0, 1.0));
+                    albedo   *= mix(1.0, 0.78, trackMask * adhesion * 0.6);
+                }
+                // Convex liquid meniscus normal perturbation (bulging teardrop lens + curved trail ridge)
+                float headGradX = clamp(dx / max(headR, 0.04), -1.0, 1.0) * headMask * 0.68;
+                float headGradY = clamp(dyHead, -1.0, 1.0) * headMask * 0.46;
+                float trailGradX = clamp(dx / max(trailWidth, 0.03), -1.0, 1.0) * trailMask * 0.26;
+                normalDeltaW += flowRightW * (headGradX + trailGradX) + flowDownW * headGradY;
+            }
+        }
+    }
+
+    // 4. Hydrophobic Beaded Micro-Droplets with Smooth-Min Coalescence (stronger on metals, glass, diamond & armor)
+    float beadEnv = clamp((1.0 - puddleMask * 0.9) * (1.0 - underFace * 0.65), 0.0, 1.0)
+                  * mix(0.26, 1.0, hydrophobic) * clamp(rain * 1.25, 0.0, 1.0) * skyOpen * microFade;
+    if (beadEnv > 0.05) {
+        float stretchY = mix(1.0, 1.32, slopeMag);
+        // Layer A: fine beads
+        float freqA = isEntity ? 16.0 : 8.2;
+        vec2 gA  = vec2(fuv.x * freqA, fuv.y * freqA / stretchY);
+        vec2 idA = floor(gA);
+        vec2 uvA = fract(gA) - vec2(0.5);
+        vec2 jA  = vec2(weatherHash21(idA) - 0.5, weatherHash21(idA + vec2(17.3, 9.2)) - 0.5) * 0.42;
+        float rA = mix(0.10, 0.22, weatherHash21(idA + vec2(3.1, 29.7))) * mix(0.85, 1.20, rain);
+        vec2 dA  = uvA - jA;
+        float sdA = length(dA) - rA;
+
+        // Layer B: slightly larger coalescing drops
+        float freqB = isEntity ? 9.5 : 4.8;
+        vec2 gB  = vec2(fuv.x * freqB + 5.7, fuv.y * freqB / stretchY + 2.3);
+        vec2 idB = floor(gB);
+        vec2 uvB = fract(gB) - vec2(0.5);
+        vec2 jB  = vec2(weatherHash21(idB + vec2(4.4, 8.8)) - 0.5, weatherHash21(idB + vec2(21.1, 1.7)) - 0.5) * 0.40;
+        float rB = mix(0.08, 0.19, weatherHash21(idB + vec2(13.5, 6.2))) * mix(0.85, 1.25, rain);
+        vec2 dB  = uvB - jB;
+        float sdB = length(dB) - rB;
+
+        // Smooth-min surface-tension neck coalescence between overlapping droplets
+        float sdCoal = weatherSmin(sdA, sdB, 0.09);
+        float beadMask = (1.0 - smoothstep(-0.025, 0.02, sdCoal)) * beadEnv;
+        if (beadMask > 0.02) {
+            vec2 gradDir = (sdA <= sdB) ? (dA / max(rA, 0.04)) : (dB / max(rB, 0.04));
+            normalDeltaW += (flowRightW * gradDir.x + flowDownW * gradDir.y) * (beadMask * 0.58);
+            coatCoverage = max(coatCoverage, beadMask * 0.88);
+            coatRough    = mix(coatRough, 0.032, beadMask);
+            if (!isGlassSurface) {
+                roughness = mix(roughness, 0.045, beadMask * 0.90);
+            }
+        }
+    }
+
+    // 5. Underside / Overhang Rayleigh-Taylor Pendant Hanging Drips
+    if (underFace > 0.05 && microFade > 0.01) {
+        float dripFreq = isEntity ? 7.5 : 3.2;
+        vec2 dGrid = vec2(dot(samplePos, basisRight), dot(samplePos, basisDown)) * dripFreq;
+        vec2 dId   = floor(dGrid);
+        vec2 dUv   = fract(dGrid) - vec2(0.5);
+        float dRnd = weatherHash21(dId + vec2(37.1, 13.7));
+        if (dRnd > mix(0.72, 0.28, rain)) {
+            float cycle = fract(timeSec * mix(0.45, 1.35, rain) / max(viscosity * 0.7, 0.35) + dRnd * 6.0);
+            // Slow gravitational swelling -> abrupt pinch-off release
+            float swell = smoothstep(0.0, 0.78, cycle) * (1.0 - smoothstep(0.84, 0.96, cycle));
+            float dripR = mix(0.05, 0.20, swell);
+            float distD = length(dUv);
+            float dripMask = (1.0 - smoothstep(dripR * 0.55, dripR, distD)) * underFace * wetFactor * microFade;
+            if (dripMask > 0.02) {
+                vec2 gD = dUv / max(dripR, 0.03);
+                normalDeltaW += (flowRightW * gD.x + flowDownW * gD.y) * (dripMask * (0.45 + 0.55 * swell));
+                coatCoverage = max(coatCoverage, dripMask * 0.95);
+                coatRough    = mix(coatRough, 0.028, dripMask);
+                if (!isGlassSurface) {
+                    roughness = mix(roughness, 0.038, dripMask);
+                }
+            }
+        }
+    }
+
+    if (dot(normalDeltaW, normalDeltaW) > 1e-6) {
+        shadingN = normalize(shadingN + normalDeltaW);
+    }
+    outCoatStrength  = clamp(coatCoverage, 0.0, 1.0);
+    outCoatRoughness = clamp(coatRough, 0.028, 0.14);
+    outCoatNormal    = shadingN;
+}
+
 void main() {
     prd.hitT    = gl_HitTEXT;
     prd.hitKind = 1u;
@@ -1380,54 +1732,35 @@ void main() {
 
     vec3 shadingN = mat.worldNormal;
 
-    // Dynamic Weather Wetness, Mirror Puddles, Raindrop Ripples & Storm Snow Frost (only on sky-exposed terrain!)
+    // Dynamic Weather Water Film (adhesion, viscosity, cohesion, rivulets, wet trails, beads, ripples, drips) & Lightning
     vec3 weatherLightningAdd = vec3(0.0);
-    if (!isEndDimension() && !isNetherDimension() && !mat.isWater && !isGlass) {
+    float weatherCoatStrength = 0.0;
+    float weatherCoatRoughness = 0.055;
+    vec3 weatherCoatNormal = shadingN;
+    float weatherSkyOpen = 0.0;
+    if (!isEndDimension() && !isNetherDimension() && !mat.isWater) {
         float rain = getFluidRainStrength();
+        float thunder = getCloudThunderStrength();
         int climate = getWeatherClimateMode();
         float weatherSkyNorm = surf16.skyLightNorm;
         uint weatherPackedLight = rec.materialInfo.z & 0xFFFFu;
         if (weatherPackedLight != 0u) {
             weatherSkyNorm = min(weatherSkyNorm, float((weatherPackedLight >> 8u) & 0xFFu) / 240.0);
         }
-        float skyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
-        float topFace = smoothstep(0.60, 0.86, geomNormal.y);
+        weatherSkyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
+        bool isEntityHit = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
+        vec3 localHitPos = isEntityHit ? (gl_ObjectRayOriginEXT + gl_ObjectRayDirectionEXT * gl_HitTEXT) : worldPos;
 
-        if (rain > 0.02 && skyOpen > 0.01) {
-            if (climate == 0) {
-                // Warm/Temperate Rain: porous darkening + world-space mirror puddles + concentric raindrop ripples
-                float wetFactor = rain * skyOpen;
-                float puddlePatch = clamp(volValueNoise2D(worldPos.xz * 0.16) * 0.72 + volValueNoise2D(worldPos.xz * 0.48 + vec2(3.7)) * 0.28, 0.0, 1.0);
-                float puddleMask = smoothstep(mix(0.74, 0.46, rain), 0.78, puddlePatch) * topFace * wetFactor;
-
-                mat.albedo *= mix(1.0, 0.58, wetFactor * (1.0 - mat.metalness) * 0.85);
-                mat.roughness = mix(mat.roughness, mix(0.28, 0.032, puddleMask), wetFactor * (0.45 + 0.55 * topFace));
-
-                // Animated multi-cell concentric raindrop splash ripple perturbation on flat puddles
-                if (puddleMask > 0.08 && gl_HitTEXT < 36.0) {
-                    vec2 cellId = floor(worldPos.xz * 2.2);
-                    vec2 cellUv = fract(worldPos.xz * 2.2) - vec2(0.5);
-                    float rndPhase = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
-                    float cycle = fract(camera.camPos.w * 2.4 + rndPhase * 4.0);
-                    float rDist = length(cellUv) * 2.1;
-                    float ring = sin((rDist - cycle * 1.1) * 26.0) * exp(-abs(rDist - cycle * 1.1) * 6.0) * (1.0 - cycle);
-                    float rippleFade = puddleMask * smoothstep(36.0, 8.0, gl_HitTEXT) * 0.22;
-                    vec2 dir2 = (length(cellUv) > 1e-3) ? normalize(cellUv) : vec2(0.0);
-                    shadingN = normalize(shadingN + vec3(dir2.x * ring, 0.0, dir2.y * ring) * rippleFade);
-                }
-            } else if (climate == 1) {
-                // Cold Biome / Blizzard: sparkling ice-snow frost accumulation on exposed upward surfaces
-                float frostNoise = volValueNoise2D(worldPos.xz * 0.55 + vec2(9.1));
-                float frostMask = topFace * skyOpen * rain * smoothstep(0.25, 0.72, frostNoise) * 0.65;
-                mat.albedo = mix(mat.albedo, vec3(0.84, 0.90, 0.98), frostMask);
-                mat.roughness = mix(mat.roughness, 0.34, frostMask);
-            }
-        }
+        evaluateWeatherWaterFilm(
+                worldPos, localHitPos, geomNormal, isEntityHit, isGlass,
+                rain, thunder, climate, weatherSkyOpen, gl_HitTEXT, camera.camPos.w,
+                mat.albedo, mat.roughness, mat.metalness, shadingN,
+                weatherCoatStrength, weatherCoatRoughness, weatherCoatNormal);
 
         float flash = getCloudLightningFlash();
-        if (flash > 0.01 && skyOpen > 0.02) {
+        if (flash > 0.01 && weatherSkyOpen > 0.02) {
             float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.15, 1.0);
-            weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * skyOpen * skyFacing * 0.65);
+            weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * weatherSkyOpen * skyFacing * 0.65);
         }
     }
 
@@ -1699,7 +2032,8 @@ void main() {
     bool  isEnchantGlint   = ((rec.materialInfo.y & 0x80000000u) != 0u);
     if (isEmissiveBlock) {
         evaluateScannedEmissive(mat, emissive, emissiveMask, darkDamp, unifiedMeanColor, unifiedLightNorm);
-        if ((pbrFlags & PBR_FLAG_LAVA) != 0u && isWaterRealistic()) {
+        if ((pbrFlags & PBR_FLAG_LAVA) != 0u && isWaterRealistic()
+                && ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) == 0u || isDhVolumetricFlowSeamless())) {
             vec3 lavaCrustAlb;
             float lavaRough;
             vec3 lavaRad;
@@ -1757,7 +2091,41 @@ void main() {
         }
     }
 
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd) * darkDamp + emissive) * prd.transmittanceTint;
+    // Crisp dielectric water-film Fresnel clearcoat (F0 = 0.02, IOR = 1.333) so rivulets, beads, trails,
+    // puddle rims, and hanging drips visibly catch sky, sun, and moon reflections across ALL blocks & entities!
+    vec3 weatherCoatAdd = vec3(0.0);
+    if (weatherCoatStrength > 0.01) {
+        vec3 wcN = weatherCoatNormal;
+        if (dot(wcN, geomNormal) < 0.0) {
+            wcN = shadingN;
+        }
+        float wcNdotV = max(0.001, dot(wcN, V));
+        float fWater  = 0.02 + 0.98 * jzPow5(clamp(1.0 - wcNdotV, 0.0, 1.0));
+        vec3 wcRefl   = reflect(-V, wcN);
+        float skyUp   = clamp(wcRefl.y * 0.85 + 0.15, 0.0, 1.0);
+        vec3 skyEnv   = mix(camera.skyHorizon.rgb, camera.skyZenith.rgb, skyUp) * max(0.22, nightDim) * weatherSkyOpen;
+        float roughFade = mix(1.0, 0.55, clamp((weatherCoatRoughness - 0.028) / 0.10, 0.0, 1.0));
+        weatherCoatAdd = skyEnv * (fWater * weatherCoatStrength * roughFade * 1.15);
+
+        // Direct specular GGX water catchlight from sun (day) or moon (night)
+        vec3 wcKeyDir = (sunElevationFade >= 0.12) ? L : Lmoon;
+        float wcKeyVis = (sunElevationFade >= 0.12) ? (savedSunVis * sunElevationFade) : (moonElevation * 0.35);
+        float wcNdotL = dot(wcN, wcKeyDir);
+        if (hasCelestial && wcKeyVis > 0.01 && wcNdotL > 0.0) {
+            vec3 wcH     = normalize(V + wcKeyDir);
+            float wcNdH  = max(0.0, dot(wcN, wcH));
+            float wcA    = max(0.03, weatherCoatRoughness * weatherCoatRoughness);
+            float wcA2   = wcA * wcA;
+            float wcDen  = wcNdH * wcNdH * (wcA2 - 1.0) + 1.0;
+            float wcD    = wcA2 / (PI * wcDen * wcDen + 1e-5);
+            vec3 wcKeyCol = (sunElevationFade >= 0.12)
+                    ? (mix(vec3(2.8, 2.7, 2.5), vec3(3.1, 1.0, 0.35), clamp(sunTwilight, 0.0, 1.0)) * camera.sunDirection.w)
+                    : vec3(0.45, 0.58, 0.90);
+            weatherCoatAdd += wcKeyCol * (min(wcD * fWater * wcNdotL, 3.2) * wcKeyVis * weatherCoatStrength * 0.65);
+        }
+    }
+
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * prd.transmittanceTint;
 
     // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {

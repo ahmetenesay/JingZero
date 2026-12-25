@@ -29,6 +29,7 @@ public class CyberDropdownWidget extends AbstractWidget {
     private long lastAnimNanos = 0L;
     private final Consumer<Integer> onSelect;
     private final String description;
+    private String disabledReason = null;
     private final Consumer<String> onHover;
 
     public CyberDropdownWidget(
@@ -99,7 +100,21 @@ public class CyberDropdownWidget extends AbstractWidget {
     }
 
     public String getDescription() {
+        if (!this.active && disabledReason != null && !disabledReason.isEmpty()) {
+            if (description == null || description.isEmpty()) {
+                return disabledReason;
+            }
+            return description + "\n\n" + disabledReason;
+        }
         return description;
+    }
+
+    public String getDisabledReason() {
+        return disabledReason;
+    }
+
+    public void setDisabledReason(String reason) {
+        this.disabledReason = reason;
     }
 
     public void setOpen(boolean open) {
@@ -277,7 +292,10 @@ public class CyberDropdownWidget extends AbstractWidget {
         long now = System.nanoTime();
         float dtSec = JZUiAnimator.computeDtSec(lastAnimNanos, now);
         lastAnimNanos = now;
-        boolean hover = isHoveredOrFocused();
+        if (!this.active && this.open) {
+            this.open = false;
+        }
+        boolean hover = this.active && isHoveredOrFocused();
         advanceAnimation(dtSec, hover);
 
         int x = getX();
@@ -286,28 +304,41 @@ public class CyberDropdownWidget extends AbstractWidget {
         int h = getHeight();
         float hT = JZUiAnimator.smoothstep(hoverAnim);
         float oT = JZUiAnimator.easeOutCubic(openAnim);
+        boolean disabled = !this.active;
 
-        int labelColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, hT);
+        int labelColor = disabled
+                ? JZVideoPalette.PALETTE_585349
+                : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, hT);
         int boxW = computeBoxWidth();
         int boxX = x + w - boxW;
-        int baseFill = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_001D45, hT);
-        int boxFill = JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_00214A, oT);
-        int outlineColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
-        int valueColor = JZVideoPalette.PALETTE_8D8477;
-        int arrowColor = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
+        int baseFill = disabled
+                ? JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000B2D, 210)
+                : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B45, JZVideoPalette.PALETTE_001D45, hT);
+        int boxFill = disabled ? baseFill : JZUiAnimator.lerpArgb(baseFill, JZVideoPalette.PALETTE_00214A, oT);
+        int outlineColor = disabled
+                ? JZVideoPalette.PALETTE_524C40
+                : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_696259, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
+        int valueColor = disabled ? JZVideoPalette.PALETTE_585349 : JZVideoPalette.PALETTE_8D8477;
+        int arrowColor = disabled
+                ? JZVideoPalette.PALETTE_524C40
+                : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_7B7368, JZVideoPalette.PALETTE_8D8477, Math.max(hT, oT));
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
         if (skia.isVectorUiReady()) {
-            int rowBg = JZUiAnimator.lerpArgb(
+            int rowBg = disabled
+                    ? JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000936, 95)
+                    : JZUiAnimator.lerpArgb(
                     JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000936, 130),
                     JZVideoPalette.PALETTE_000E3C, hT);
-            int rowBorder = JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B2D, JZVideoPalette.PALETTE_003D7C, hT);
+            int rowBorder = disabled
+                    ? JZVideoPalette.PALETTE_000B2D
+                    : JZUiAnimator.lerpArgb(JZVideoPalette.PALETTE_000B2D, JZVideoPalette.PALETTE_003D7C, hT);
             skia.drawVectorCard(x, y, w, h, 4.0f, rowBg, rowBorder, 0.9f + 0.25f * hT, false);
 
             String labelText = skia.truncateToWidth(title, Math.max(40.0f, (boxX - x) - 12.0f));
-            skia.drawText(labelText, x + 8.0f, y + (h - 8.0f) * 0.5f, labelColor, hover || oT > 0.4f, true);
+            skia.drawText(labelText, x + 8.0f, y + (h - 8.0f) * 0.5f, labelColor, !disabled && (hover || oT > 0.4f), true);
 
-            // Dropdown rounded box (deep sapphire fill + distinct Acacia contour + arrow divider)
+            // Dropdown rounded box (deep sapphire fill + distinct Acacia contour + arrow/lock divider)
             skia.drawVectorCard(boxX, y + 1, boxW, h - 2, 4.0f, boxFill, outlineColor, 1.1f, false);
             skia.drawVectorLine(boxX + boxW - 18.0f, y + 4.0f, boxX + boxW - 18.0f, y + h - 4.0f,
                     JZVideoPalette.PALETTE_524C40, 1.0f);
@@ -315,8 +346,17 @@ public class CyberDropdownWidget extends AbstractWidget {
             String selText = skia.truncateToWidth(getSelectedValue(), boxW - 26.0f);
             skia.drawText(selText, boxX + 7.0f, y + (h - 8.0f) * 0.5f, valueColor, false, true);
 
-            // Crisp Skia Vector Chevron
-            skia.drawVectorChevron(boxX + boxW - 9.5f, y + h * 0.5f, 3.5f, oT >= 0.5f, arrowColor, 1.5f);
+            if (disabled) {
+                // Crisp Skia vector padlock glyph so locked state (e.g. DLSS/XeSS active) is unmistakable
+                float lx = boxX + boxW - 9.5f;
+                float ly = y + h * 0.5f;
+                skia.drawVectorRoundRectOutline(lx - 2.6f, ly - 5.0f, 5.2f, 5.0f, 2.4f, JZVideoPalette.PALETTE_696259, 1.15f);
+                skia.drawVectorRoundRect(lx - 3.6f, ly - 1.2f, 7.2f, 5.4f, 1.2f, JZVideoPalette.PALETTE_696259);
+                skia.drawVectorCircle(lx, ly + 1.5f, 1.0f, JZVideoPalette.PALETTE_000B2D, 0, 0.0f);
+            } else {
+                // Crisp Skia Vector Chevron
+                skia.drawVectorChevron(boxX + boxW - 9.5f, y + h * 0.5f, 3.5f, oT >= 0.5f, arrowColor, 1.5f);
+            }
             return;
         }
 
@@ -328,7 +368,7 @@ public class CyberDropdownWidget extends AbstractWidget {
             selText = Minecraft.getInstance().font.plainSubstrByWidth(selText, boxW - 24) + "...";
         }
         guiGraphics.drawString(Minecraft.getInstance().font, selText, boxX + 6, y + (h - 8) / 2, valueColor, true);
-        guiGraphics.drawString(Minecraft.getInstance().font, oT >= 0.5f ? "▲" : "▼", boxX + boxW - 14, y + (h - 8) / 2, arrowColor, false);
+        guiGraphics.drawString(Minecraft.getInstance().font, disabled ? "x" : (oT >= 0.5f ? "▲" : "▼"), boxX + boxW - 14, y + (h - 8) / 2, arrowColor, false);
     }
 
     /**

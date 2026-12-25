@@ -30,6 +30,15 @@ public abstract class ClientChunkCacheMixin {
     @Final
     ClientLevel level;
 
+    @Inject(method = {"drop", "m_104455_"}, at = @At("HEAD"))
+    private void jingZero$onChunkDropPre(int chunkX, int chunkZ, CallbackInfo ci) {
+        if (this.level == null) return;
+        LevelChunk ch = this.level.getChunkSource().getChunkNow(chunkX, chunkZ);
+        if (ch != null) {
+            net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().captureLoadedChunk(this.level, ch);
+        }
+    }
+
     @Inject(method = {"drop", "m_104455_"}, at = @At("TAIL"))
     private void jingZero$onChunkDrop(int chunkX, int chunkZ, CallbackInfo ci) {
         if (this.level == null) return;
@@ -47,6 +56,10 @@ public abstract class ClientChunkCacheMixin {
             Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> consumer,
             CallbackInfoReturnable<LevelChunk> cir) {
         if (this.level == null) return;
+        LevelChunk replaced = cir.getReturnValue();
+        if (replaced != null) {
+            net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().captureLoadedChunk(this.level, replaced);
+        }
         WorldSpatialManager mgr = WorldSpatialManager.getIfPresent(this.level);
         if (mgr != null) {
             mgr.invalidateChunk(chunkX, chunkZ);

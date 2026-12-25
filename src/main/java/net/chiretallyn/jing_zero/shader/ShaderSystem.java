@@ -156,6 +156,15 @@ public final class ShaderSystem {
     private volatile float cfgLiquidCausticsStrength = 1.0f; // 0.0 .. 2.5
     private volatile float cfgLiquidFoamStrength = 0.85f;    // 0.0 .. 2.0
     private volatile float cfgLiquidWaterClarity = 1.0f;     // 0.4 .. 2.5
+    private volatile boolean cfgDhEnabled = true;
+    private volatile int cfgDhDistanceBlocks = 2048;
+    private volatile int cfgDhVolumetricFlowMode = 1;        // 0=Static Sampling, 1=Seamless Continuous Flow
+
+    public void applyDhHorizonConfig(boolean enabled, int distanceBlocks, int volumetricFlowMode) {
+        this.cfgDhEnabled = enabled;
+        this.cfgDhDistanceBlocks = Math.max(256, Math.min(8192, distanceBlocks));
+        this.cfgDhVolumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
+    }
 
     public void applyDynamicShaderPerfConfig(
             int volumetricSteps,
@@ -2035,7 +2044,10 @@ public final class ShaderSystem {
         pc.set(ValueLayout.JAVA_INT, 0, cfgMaxBounces);        // maxBounces
         pc.set(ValueLayout.JAVA_INT, 4, cfgSamplesPerPixel);   // samplesPerPixel
         pc.set(ValueLayout.JAVA_FLOAT, 8, 0.05f);              // rayMinDist
-        pc.set(ValueLayout.JAVA_FLOAT, 12, 512.0f);            // rayMaxDist
+        float rayMaxDist = cfgDhEnabled
+                ? Math.max(512.0f, Math.min(12500.0f, cfgDhDistanceBlocks * 1.45f))
+                : 512.0f;
+        pc.set(ValueLayout.JAVA_FLOAT, 12, rayMaxDist);        // rayMaxDist (covers full DH horizon up to 8192m!)
         pc.set(ValueLayout.JAVA_INT, 16, cfgEnableGI ? 1 : 0); // enableGI
         pc.set(ValueLayout.JAVA_INT, 20, cfgEnableShadows ? 1 : 0); // enableShadows
         pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f);              // roughnessThreshold
@@ -2691,6 +2703,9 @@ public final class ShaderSystem {
         }
         if (cfgSoftwareComputePtMode) {
             perfFlags |= (1 << 17);
+        }
+        if (cfgDhVolumetricFlowMode == 1) {
+            perfFlags |= (1 << 18);
         }
         float nightVisionStrength = 0.0f;
         try {

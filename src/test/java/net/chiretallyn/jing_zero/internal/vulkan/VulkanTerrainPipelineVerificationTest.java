@@ -303,13 +303,15 @@ public class VulkanTerrainPipelineVerificationTest {
      */
     private static void testFrameRingSyncInvariants() {
         int maxFramesInFlight = VulkanContext.MAX_FRAMES_IN_FLIGHT;
-        assertEquals(2, maxFramesInFlight, "Double buffering MAX_FRAMES_IN_FLIGHT must be 2");
+        assertEquals(3, maxFramesInFlight, "Triple buffering MAX_FRAMES_IN_FLIGHT must be 3");
 
         long frame0 = 0L;
         long frame1 = 1L;
-        assertTrue(frame1 > frame0, "Monotonic frame increment");
+        long frame2 = 2L;
+        assertTrue(frame1 > frame0 && frame2 > frame1, "Monotonic frame increment");
         assertEquals(0, (int) (frame0 % maxFramesInFlight), "Slot 0 for frame 0");
         assertEquals(1, (int) (frame1 % maxFramesInFlight), "Slot 1 for frame 1");
+        assertEquals(2, (int) (frame2 % maxFramesInFlight), "Slot 2 for frame 2");
     }
 
     /**

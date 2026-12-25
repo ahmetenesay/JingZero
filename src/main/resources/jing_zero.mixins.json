@@ -92,6 +92,7 @@
         "GuiGraphicsMixin",
       "AbstractWidgetMixin",
       "AccessibilityOptionsScreenMixin",
+      "OptionsMixin",
       "OptionsScreenMixin",
         "GuiMixin",
         "ScreenMixin",
@@ -147,6 +148,8 @@
       "BannerRendererMixin",
       "CapeLayerMixin",
       "WorldOpenFlowsMixin",
+      "DownloadedPackSourceSecurityMixin",
+      "ClientPacketSecurityMixin",
       "ParticleEngineMixin",
       "LightningBoltRendererMixin"
     ],

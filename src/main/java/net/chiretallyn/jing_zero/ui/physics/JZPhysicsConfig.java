@@ -6,6 +6,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import java.util.Properties;
 
 /**
@@ -213,10 +215,10 @@ public final class JZPhysicsConfig {
     }
 
     public void load() {
-        if (!Files.exists(CONFIG_PATH)) return;
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
-            p.load(in);
+        java.util.Map<String, String> entries = JZUnifiedXmlConfig.readSectionWithLegacyFallback("physics", CONFIG_PATH);
+        if (entries.isEmpty()) return;
+        Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        try {
             leashSnapDistance = parseFloat(p.getProperty("leashSnapDistance"), 12.0f,
                     MIN_LEASH_SNAP_DISTANCE, MAX_LEASH_SNAP_DISTANCE);
             leashMaxLongitudinalSegments = parseInt(p.getProperty("leashMaxLongitudinalSegments"),
@@ -244,7 +246,7 @@ public final class JZPhysicsConfig {
             suppressVanillaBreakParticles = parseBool(p.getProperty("suppressVanillaBreakParticles"), true);
             fractureMaxRenderDistance = parseFloat(p.getProperty("fractureMaxRenderDistance"), 56.0f,
                     MIN_FRACTURE_RENDER_DIST, MAX_FRACTURE_RENDER_DIST);
-        } catch (IOException ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -265,7 +267,6 @@ public final class JZPhysicsConfig {
         fractureMaxRenderDistance = Math.max(MIN_FRACTURE_RENDER_DIST,
                 Math.min(MAX_FRACTURE_RENDER_DIST, fractureMaxRenderDistance));
         try {
-            Files.createDirectories(CONFIG_PATH.getParent());
             Properties p = new Properties();
             p.setProperty("leashSnapDistance", Float.toString(leashSnapDistance));
             p.setProperty("leashMaxLongitudinalSegments", Integer.toString(leashMaxLongitudinalSegments));
@@ -283,10 +284,8 @@ public final class JZPhysicsConfig {
             p.setProperty("fractureImpactAudioEnabled", Boolean.toString(fractureImpactAudioEnabled));
             p.setProperty("suppressVanillaBreakParticles", Boolean.toString(suppressVanillaBreakParticles));
             p.setProperty("fractureMaxRenderDistance", Float.toString(fractureMaxRenderDistance));
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero BepuPhysics v2 Configuration");
-            }
-        } catch (IOException ignored) {
+            JZUnifiedXmlConfig.writeSection("physics", JZUnifiedXmlConfig.fromProperties(p));
+        } catch (RuntimeException ignored) {
         }
     }
 }

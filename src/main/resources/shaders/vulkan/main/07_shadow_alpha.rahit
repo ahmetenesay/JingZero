@@ -43,6 +43,11 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
             uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
             effFlags |= vPbrFlags;
+            if ((vPbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u && (effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+                texSample = vec4(vertexTint, 0.45);
+                isAlreadyLinear = true;
+                return;
+            }
             if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
                 if ((effFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT)) == 0u) {
                     texSample = vec4(1.0);
@@ -70,6 +75,20 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
 
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
     if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        bool isItemCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                         && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isItemCutout) {
+            if (abs(float(geomNormal16.z)) < 0.35) {
+                texSample = vec4(1.0);
+                isAlreadyLinear = true;
+                return;
+            }
+            ivec2 dim = textureSize(BlockTextures, 0).xy;
+            ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            texSample = texelFetch(BlockTextures, ivec3(px, int(sliceId)), 0);
+            isAlreadyLinear = true;
+            return;
+        }
         texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), getBaseTextureMip());
         isAlreadyLinear = true;
     } else {

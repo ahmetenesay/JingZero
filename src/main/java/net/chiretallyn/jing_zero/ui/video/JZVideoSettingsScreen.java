@@ -144,6 +144,8 @@ public class JZVideoSettingsScreen extends Screen {
         rightWidgetBaseY.clear();
         openDropdowns.clear();
         activeTreeGroups.clear();
+        aaDropdownWidget = null;
+        rgssDropdownWidget = null;
         hoverTracker.clear();
         scrollOffset = 0;
         visualScrollOffset = 0.0f;
@@ -501,6 +503,7 @@ public class JZVideoSettingsScreen extends Screen {
                                 idx -> {
                                     cfg.upscalingType = idx;
                                     cfg.applyToEngine();
+                                    syncAiUpscalingLockState();
                                 }),
                         dropdownOpt(x, w, "upscale_mode", trOptions("jz.video.val.upmode", 7), cfg.upscalingMode,
                                 idx -> {
@@ -562,7 +565,7 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.applyToEngine();
                                     }).create(y);
                             aaDropdownWidget = wAa;
-                            if (cfg.isAiUpscalingActive()) wAa.active = false;
+                            syncAiUpscalingLockState();
                             return wAa;
                         },
                         y -> {
@@ -572,7 +575,7 @@ public class JZVideoSettingsScreen extends Screen {
                                         cfg.applyToEngine();
                                     }).create(y);
                             rgssDropdownWidget = wRgss;
-                            if (cfg.isAiUpscalingActive()) wRgss.active = false;
+                            syncAiUpscalingLockState();
                             return wRgss;
                         },
                         sliderOpt(x, w, "denoiser_passes", cfg.denoiserPasses / 4.0,
@@ -790,6 +793,11 @@ public class JZVideoSettingsScreen extends Screen {
                         dropdownOpt(x, w, "dh_geometry", trOptions("jz.video.val.dh_geo", 2), cfg.dhLodGeometryMode,
                                 idx -> {
                                     cfg.dhLodGeometryMode = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        dropdownOpt(x, w, "dh_vol_flow", trOptions("jz.video.val.dh_vol", 2), cfg.dhVolumetricFlowMode,
+                                idx -> {
+                                    cfg.dhVolumetricFlowMode = idx;
                                     cfg.applyToEngine();
                                 })
                 ));
@@ -1183,8 +1191,40 @@ public class JZVideoSettingsScreen extends Screen {
                 child.visible = inside;
                 boolean lockAiAa = cfg.isAiUpscalingActive() && (child == aaDropdownWidget || child == rgssDropdownWidget);
                 child.active = inside && eT >= 0.45f && !lockAiAa;
+                if (lockAiAa && child instanceof CyberDropdownWidget cdw && cdw.isOpen()) {
+                    cdw.setOpen(false);
+                }
             }
             yCursor += revealSpan + (eT > 0.5f ? 4 : 2);
+        }
+    }
+
+    private void syncAiUpscalingLockState() {
+        boolean locked = cfg.isAiUpscalingActive();
+        String reason = null;
+        if (locked) {
+            boolean isTr = "tr_tr".equals(JZLocale.getActiveLanguage());
+            reason = isTr
+                    ? "[KİLİTLİ] AI Upscaling (DLSS / XeSS) aktif olduğu için AA ve RGSS devre dışı. Açmak için Upscaling Teknolojisini FSR / NIS / Yerel / Kapalı yapın."
+                    : "[LOCKED] AA and RGSS are disabled while AI Upscaling (DLSS / XeSS) is active. Switch Upscaling Technology to FSR / NIS / Native / Off to unlock.";
+        }
+        if (aaDropdownWidget instanceof CyberDropdownWidget cdw) {
+            cdw.setDisabledReason(reason);
+            if (locked) {
+                cdw.setOpen(false);
+                cdw.active = false;
+            } else {
+                cdw.active = cdw.visible;
+            }
+        }
+        if (rgssDropdownWidget instanceof CyberDropdownWidget cdw) {
+            cdw.setDisabledReason(reason);
+            if (locked) {
+                cdw.setOpen(false);
+                cdw.active = false;
+            } else {
+                cdw.active = cdw.visible;
+            }
         }
     }
 

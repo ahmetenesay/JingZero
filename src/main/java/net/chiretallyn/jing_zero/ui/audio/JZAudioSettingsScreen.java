@@ -235,7 +235,8 @@ public class JZAudioSettingsScreen extends Screen {
                 options.soundDevice().set(initialSoundDevice);
             }
         }
-        if (!Files.isRegularFile(Path.of("config", "jing_zero_audio.properties"))
+        if (!net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig.hasSection("audio")
+                && !Files.isRegularFile(Path.of("config", "jing_zero_audio.properties"))
                 && options.soundDevice() != null) {
             String optDev = MiniaudioDeviceManager.normalizeDeviceName(options.soundDevice().get());
             if (!optDev.isEmpty()) {

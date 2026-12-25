@@ -232,6 +232,13 @@ public class JingZero {
             LOGGER.warn("[JingZero] Miniaudio native runtime unavailable: {}", t.getMessage());
         }
 
+        // 9.5. Windows AMSI (amsi.dll FFM) & Cross-Platform Multi-Vector Security Shield
+        try {
+            net.chiretallyn.jing_zero.safety.security.SecurityScanService.getInstance().init();
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Security Shield initialization warning: {}", t.getMessage());
+        }
+
         // 10. Print unified Cross-Platform Capability Matrix for instant diagnostics
         net.chiretallyn.jing_zero.platform.FallbackLadder.logCapabilityMatrix();
     }

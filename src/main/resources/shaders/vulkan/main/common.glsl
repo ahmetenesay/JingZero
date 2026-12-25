@@ -58,7 +58,7 @@ vec3 jzLinearToSrgbApprox(vec3 c) {
 #define PBR_FLAG_AAA_FOLIAGE_SSS 16384u // Thin-foliage backlit translucency BSDF (leaves, grass, flowers, paper)
 #define PBR_FLAG_CLEARCOAT       32768u // Dielectric clearcoat lacquer layer (glazed/polished/wet blocks)
 
-#define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM)
+#define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM)
 
 // =============================================================================
 // PURE 16-BIT ALU MODEL / BLOCK / ENTITY GEOMETRY LAYER (OpTypeFloat 16)
@@ -306,6 +306,7 @@ bool isEndPulsarEnabled() { return (camera.shaderFlags2.z & (1u << 14u)) != 0u; 
 bool isHybridMeshletGbufferActive() { return (camera.shaderFlags2.z & (1u << 15u)) != 0u; }
 bool isOpenVklVolumeActive() { return (camera.shaderFlags2.z & (1u << 16u)) != 0u; }
 bool isSoftwareComputePtMode() { return (camera.shaderFlags2.z & (1u << 17u)) != 0u; }
+bool isDhVolumetricFlowSeamless() { return (camera.shaderFlags2.z & (1u << 18u)) != 0u; }
 float getEndPulsarSize() { float s = camera.shaderParams2.x; return (s > 0.01) ? clamp(s, 0.35, 2.50) : 1.0; }
 float getEndPulsarOrbitPhase() { return camera.shaderParams2.y; }
 float getEndPulsarSpinPhase() { return camera.shaderParams2.z; }
@@ -1128,6 +1129,8 @@ float evaluateExponentialHeightOpticalDepth(float yCam, float yHit, float refHei
     return effDist * max(0.0, avgFactor);
 }
 
+float volValueNoise2D(vec2 p);
+
 // Physically-grounded Aerial Perspective + Valley Height Fog + Subtle Mie Sun Scattering.
 // Strictly gated by Minecraft UV2 skyLight so dark caves never glow with surface fog.
 vec3 applyVolumetricAerialPerspective(
@@ -1152,7 +1155,15 @@ vec3 applyVolumetricAerialPerspective(
         vec3 endHorizonSample = samplePanoramicSky(normalize(vec3(rayDir.x, 0.0, rayDir.z)), sunDir, 6.0, unusedTw);
         vec3 endFogCol = endHorizonSample * 0.28 + vec3(0.015, 0.007, 0.032);
         float sigmaEnd = max(camera.skyZenith.w * 0.45, 0.0012);
-        float endFog = clamp(1.0 - exp(-effEndDist * sigmaEnd), 0.0, 0.42);
+        if (isDhVolumetricFlowSeamless()) {
+            vec3 hitPosEnd = camPos + rayDir * hitT;
+            float tEnd = getCloudTimeSec();
+            float wisp = volValueNoise2D(hitPosEnd.xz * 0.0085 + vec2(tEnd * 0.14, -tEnd * 0.10))
+            * volValueNoise2D(hitPosEnd.xz * 0.019 - vec2(tEnd * 0.09, tEnd * 0.11));
+            sigmaEnd *= mix(0.76, 1.38, wisp);
+            endFogCol *= mix(0.88, 1.24, wisp);
+        }
+        float endFog = clamp(1.0 - exp(-effEndDist * sigmaEnd), 0.0, 0.46);
         return mix(sceneRadiance, endFogCol, endFog);
     }
 
@@ -1164,7 +1175,14 @@ vec3 applyVolumetricAerialPerspective(
         }
         vec3 nethColor = jzSrgbToLinear(clamp(camera.skyHorizon.rgb, vec3(0.02), vec3(1.0))) * 0.45 + vec3(0.14, 0.035, 0.015);
         float sigmaNeth = max(camera.skyZenith.w * 1.4, 0.0045);
-        float nethFog = clamp(1.0 - exp(-effNethDist * sigmaNeth), 0.0, 0.72);
+        if (isDhVolumetricFlowSeamless()) {
+            vec3 hitPosN = camPos + rayDir * hitT;
+            float tN = getCloudTimeSec();
+            float ash = volValueNoise2D(hitPosN.xz * 0.018 + vec2(tN * 0.22, -tN * 0.16) + hitPosN.y * 0.012);
+            sigmaNeth *= mix(0.78, 1.34, ash);
+            nethColor *= mix(0.90, 1.22, ash);
+        }
+        float nethFog = clamp(1.0 - exp(-effNethDist * sigmaNeth), 0.0, 0.74);
         return mix(sceneRadiance, nethColor, nethFog);
     }
 
@@ -1209,16 +1227,27 @@ vec3 applyVolumetricAerialPerspective(
     mieGlow += vec3(0.45, 0.62, 0.95) * hgMoon * 0.06 * nightWeight;
 
     // Layer 1: Large-scale atmospheric Rayleigh/Mie aerial perspective
-    float sigmaAir = max(camera.skyZenith.w * 2.5, 0.0022);
-    float tauAir   = max(0.08 * effDist * sigmaAir,
-                         evaluateExponentialHeightOpticalDepth(yCam, yHit, 62.0, 180.0, effDist) * sigmaAir);
+    float sigmaAir = max(camera.skyZenith.w * 1.8, 0.0014);
+    float tauAir = max(0.06 * effDist * sigmaAir,
+        evaluateExponentialHeightOpticalDepth(yCam, yHit, 62.0, 185.0, effDist) * sigmaAir);
 
-    // Layer 2: Low-lying valley mist (stronger at dawn/dusk, fading naturally at high altitude)
+    // Layer 2: Low-lying valley mist (stronger at dawn/dusk, fading naturally at high alpine snowy peaks)
     float sigmaMist = mix(0.0012, 0.0036, twilight) * mix(0.28, 1.0, dayWeight);
+    if (isDhVolumetricFlowSeamless()) {
+        // Seamless world-space wind-advected gas/mist wisps bridging loaded chunks -> 8,192m DH horizon
+        float tGas = getCloudTimeSec();
+        float rainBoost = 1.0 + getFluidRainStrength() * 0.75;
+        vec2 midXZ = (camPos.xz + (camPos.xz + rayDir.xz * min(effDist, 2048.0))) * 0.5;
+        vec2 windDir = vec2(0.28, -0.14);
+        float gas0 = volValueNoise2D(midXZ * 0.0045 - windDir * (tGas * 0.25));
+        float gas1 = volValueNoise2D(midXZ * 0.0130 - windDir * (tGas * 0.55) + vec2(17.3, 9.1));
+        float gasWisp = mix(0.62, 1.48, gas0 * 0.65 + gas1 * 0.35);
+        sigmaMist *= gasWisp * rainBoost;
+    }
     float tauMist   = evaluateExponentialHeightOpticalDepth(yCam, yHit, 63.0, 16.0, effDist) * sigmaMist;
 
     float tauTotal  = (tauAir + tauMist) * skyGate;
-    float fogAmount = clamp(1.0 - exp(-tauTotal), 0.0, 0.84);
+    float fogAmount = clamp(1.0 - exp(-tauTotal), 0.0, 0.80);
 
     vec3 fogInScatter = aerialColor + mieGlow;
     return mix(sceneRadiance, fogInScatter, fogAmount);
@@ -1871,10 +1900,18 @@ vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec
     vec4 ns = sampleFluidNavierStokes(worldPos.xz, gradH);
     float nsWaveAmp = getLiquidWaveStrength();
 
-    // Advect surface UVs smoothly by solved Navier-Stokes horizontal flow field (with zero server physics change)
-    vec2 flowWarp = vec2(dot(vec3(ns.x, 0.0, ns.y), T), dot(vec3(ns.x, 0.0, ns.y), B)) * (0.28 * nsWaveAmp);
-    vec2 p = vec2(dot(worldPos, T), dot(worldPos, B)) - flowWarp;
-    if (abs(geomNormal.y) < 0.72) {
+    bool seamlessFlow = isDhVolumetricFlowSeamless();
+    bool isHorizontalWater = abs(geomNormal.y) >= 0.72;
+    // Advect surface UVs smoothly by solved Navier-Stokes horizontal flow field + seamless world-space wind drift
+    vec2 farFlowW = seamlessFlow ? (vec2(0.28, -0.14) * (timeSec * 0.22)) : vec2(0.0);
+    vec2 totalFlowW = ns.xy * (0.28 * nsWaveAmp) + farFlowW;
+    vec2 p;
+    if (isHorizontalWater) {
+        // World-space XZ coordinates eliminate wave-direction seams across rotated loaded-chunk / DH quads
+        p = worldPos.xz - totalFlowW;
+    } else {
+        vec2 flowWarp = vec2(dot(vec3(totalFlowW.x, 0.0, totalFlowW.y), T), dot(vec3(totalFlowW.x, 0.0, totalFlowW.y), B));
+        p = vec2(dot(worldPos, T), dot(worldPos, B)) - flowWarp;
         // Vertical / sloped flowing water advection downward
         p.y -= timeSec * 1.35;
     }
@@ -1890,7 +1927,9 @@ vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec
     const vec2 d2 = vec2( 0.929, -0.370);
     const vec2 d3 = vec2(-0.682, -0.731);
 
-    float distAtten = 1.0 / (1.0 + hitDist * 0.016);
+    float distAtten = seamlessFlow
+    ? max(0.32, 1.0 / (1.0 + hitDist * 0.0022))
+    : (1.0 / (1.0 + hitDist * 0.016));
     float oct2Atten = 1.0 / (1.0 + hitDist * 0.038);
     float oct3Atten = 1.0 / (1.0 + hitDist * 0.082);
 
@@ -1900,9 +1939,20 @@ vec3 computeWaterMicroRippleNormalTS(vec3 worldPos, vec3 geomNormal, vec3 T, vec
     grad += d2 * (0.060 * cos(dot(p, d2) *  7.90 - w2 * timeSec)) * oct2Atten;
     grad += d3 * (0.056 * cos(dot(p, d3) * 14.50 - w3 * timeSec)) * oct3Atten;
 
-    // Project GPU Navier-Stokes height gradient into tangent frame
+    // Seamless low-frequency ocean swells visible smoothly past loaded-chunk borders out to 8,192m DH water
+    if (seamlessFlow) {
+        vec2 swell = d0 * (0.032 * cos(dot(p, d0) * 0.38 - w0 * 0.45 * timeSec))
+        + d1 * (0.028 * cos(dot(p, d1) * 0.61 - w1 * 0.40 * timeSec));
+        grad += swell * smoothstep(24.0, 96.0, hitDist);
+    }
+
+    // Project wave gradient (world XZ on horizontal water) & Navier-Stokes height gradient into tangent frame (T, B)
+    vec2 gradScaled = grad * clamp(nsWaveAmp, 0.15, 2.5);
+    vec2 gradTS = isHorizontalWater
+    ? vec2(dot(vec3(gradScaled.x, 0.0, gradScaled.y), T), dot(vec3(gradScaled.x, 0.0, gradScaled.y), B))
+    : gradScaled;
     vec2 nsGradTS = vec2(dot(vec3(gradH.x, 0.0, gradH.y), T), dot(vec3(gradH.x, 0.0, gradH.y), B));
-    grad = grad * clamp(nsWaveAmp, 0.15, 2.5) + nsGradTS * (0.65 * nsWaveAmp);
+    grad = gradTS + nsGradTS * (0.65 * nsWaveAmp);
 
     grad *= distAtten;
     return normalize(vec3(-grad.x, -grad.y, 1.0));
@@ -1916,7 +1966,15 @@ float evaluateNavierStokesWaterFoam(vec3 worldPos, vec3 geomNormal, float timeSe
     vec2 gradH;
     vec4 ns = sampleFluidNavierStokes(worldPos.xz, gradH);
     float steep = clamp(length(gradH) * 2.2, 0.0, 1.0);
-    float crest = smoothstep(0.05, 0.35, ns.a + steep * 0.45);
+    float farCrest = 0.0;
+    if (isDhVolumetricFlowSeamless()) {
+        float wDist = length(worldPos.xz - getFluidDomainOrigin());
+        float farFade = smoothstep(22.0, 38.0, wDist);
+        float swellC = sin(dot(worldPos.xz, vec2(0.821, 0.571)) * 0.38 - timeSec * 0.80)
+        * cos(dot(worldPos.xz, vec2(-0.459, 0.888)) * 0.51 - timeSec * 0.65);
+        farCrest = smoothstep(0.58, 0.92, swellC) * farFade * 0.42;
+    }
+    float crest = smoothstep(0.05, 0.35, ns.a + steep * 0.45 + farCrest);
     float flowSlope = (abs(geomNormal.y) < 0.72) ? 0.55 : 0.0;
 
     vec2 fp = worldPos.xz * 2.8 - ns.xy * 0.4 + vec2(timeSec * 0.18, -timeSec * 0.14);

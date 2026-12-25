@@ -1,7 +1,9 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.core.jvm.JvmTopologyArgAdvisor;
+import net.chiretallyn.jing_zero.safety.security.SecurityScanService;
 import net.chiretallyn.jing_zero.ui.JvmArgsRequirementScreen;
+import net.chiretallyn.jing_zero.ui.security.JZSecurityAlertScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
@@ -34,7 +36,7 @@ public abstract class MinecraftStartupScreenMixin {
 
     @Inject(method = {"setScreen", "m_91152_"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void jingZero$enforceJvmTopologyArgsOnStartup(@Nullable Screen targetScreen, CallbackInfo ci) {
-        if (targetScreen instanceof JvmArgsRequirementScreen) {
+        if (targetScreen instanceof JvmArgsRequirementScreen || targetScreen instanceof JZSecurityAlertScreen) {
             return;
         }
         boolean isInitialMenu = (targetScreen instanceof TitleScreen)
@@ -46,6 +48,11 @@ public abstract class MinecraftStartupScreenMixin {
         if (!audit.compliant()) {
             ci.cancel();
             this.setScreen(new JvmArgsRequirementScreen(audit));
+            return;
+        }
+        if (SecurityScanService.getInstance().shouldPresentStartupAlert()) {
+            ci.cancel();
+            this.setScreen(new JZSecurityAlertScreen(targetScreen instanceof TitleScreen ? targetScreen : new TitleScreen()));
         }
     }
 }

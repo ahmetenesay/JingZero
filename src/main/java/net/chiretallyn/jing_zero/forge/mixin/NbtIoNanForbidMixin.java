@@ -1,6 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.safety.NaNForbidEngine;
+import net.chiretallyn.jing_zero.safety.security.ServerThreatShield;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
@@ -28,6 +29,7 @@ public abstract class NbtIoNanForbidMixin {
     private static void jingZero$onReadDataInput(DataInput input, NbtAccounter accounter, CallbackInfoReturnable<CompoundTag> cir) {
         CompoundTag tag = cir.getReturnValue();
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }
@@ -36,6 +38,7 @@ public abstract class NbtIoNanForbidMixin {
     private static void jingZero$onReadCompressedStream(InputStream stream, CallbackInfoReturnable<CompoundTag> cir) {
         CompoundTag tag = cir.getReturnValue();
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }
@@ -43,6 +46,7 @@ public abstract class NbtIoNanForbidMixin {
     @Inject(method = {"write(Lnet/minecraft/nbt/CompoundTag;Ljava/io/DataOutput;)V", "m_128941_"}, at = @At("HEAD"))
     private static void jingZero$onWriteDataOutput(CompoundTag tag, DataOutput output, CallbackInfo ci) {
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }
@@ -50,6 +54,7 @@ public abstract class NbtIoNanForbidMixin {
     @Inject(method = {"write(Lnet/minecraft/nbt/CompoundTag;Ljava/io/File;)V", "m_128955_"}, at = @At("HEAD"))
     private static void jingZero$onWriteFile(CompoundTag tag, File file, CallbackInfo ci) {
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }
@@ -57,6 +62,7 @@ public abstract class NbtIoNanForbidMixin {
     @Inject(method = {"writeCompressed(Lnet/minecraft/nbt/CompoundTag;Ljava/io/OutputStream;)V", "m_128947_"}, at = @At("HEAD"))
     private static void jingZero$onWriteCompressedStream(CompoundTag tag, OutputStream output, CallbackInfo ci) {
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }
@@ -64,6 +70,7 @@ public abstract class NbtIoNanForbidMixin {
     @Inject(method = {"writeCompressed(Lnet/minecraft/nbt/CompoundTag;Ljava/io/File;)V", "m_128944_"}, at = @At("HEAD"))
     private static void jingZero$onWriteCompressedFile(CompoundTag tag, File file, CallbackInfo ci) {
         if (tag != null) {
+            ServerThreatShield.enforceNbtSafetyLimits(tag);
             NaNForbidEngine.sanitizeCompoundTag(tag);
         }
     }

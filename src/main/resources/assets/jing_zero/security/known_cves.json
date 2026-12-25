@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "group": "org.apache.logging.log4j",
+      "artifact": "log4j-core",
+      "below_version": "2.17.1",
+      "cve": "CVE-2021-44228 / CVE-2021-45046",
+      "severity": "CRITICAL",
+      "summary": "Log4Shell JNDI Remote Code Execution in shaded log4j-core"
+    },
+    {
+      "group": "org.apache.commons",
+      "artifact": "commons-text",
+      "below_version": "1.10.0",
+      "cve": "CVE-2022-42889",
+      "severity": "CRITICAL",
+      "summary": "Text4Shell StringSubstitutor script/url/dns interpolation RCE"
+    },
+    {
+      "group": "org.yaml",
+      "artifact": "snakeyaml",
+      "below_version": "2.0",
+      "cve": "CVE-2022-1471",
+      "severity": "HIGH",
+      "summary": "SnakeYAML unsafe Constructor arbitrary class deserialization RCE"
+    },
+    {
+      "group": "com.alibaba",
+      "artifact": "fastjson",
+      "below_version": "1.2.83",
+      "cve": "CVE-2022-25845",
+      "severity": "CRITICAL",
+      "summary": "Fastjson AutoType bypass Remote Code Execution"
+    },
+    {
+      "group": "commons-collections",
+      "artifact": "commons-collections",
+      "below_version": "3.2.2",
+      "cve": "CVE-2015-6420",
+      "severity": "CRITICAL",
+      "summary": "Apache Commons Collections InvokerTransformer deserialization gadget RCE"
+    },
+    {
+      "group": "com.fasterxml.jackson.core",
+      "artifact": "jackson-databind",
+      "below_version": "2.13.4.2",
+      "cve": "CVE-2022-42003 / CVE-2022-42004",
+      "severity": "HIGH",
+      "summary": "Jackson Databind deeply nested wrapper deserialization / gadget risk"
+    },
+    {
+      "group": "com.h2database",
+      "artifact": "h2",
+      "below_version": "2.1.210",
+      "cve": "CVE-2022-23221 / CVE-2021-42392",
+      "severity": "CRITICAL",
+      "summary": "H2 Database JDBC JNDI / INIT script Remote Code Execution"
+    },
+    {
+      "group": "org.bouncycastle",
+      "artifact": "bcprov-jdk15on",
+      "below_version": "1.70",
+      "cve": "CVE-2020-28052",
+      "severity": "HIGH",
+      "summary": "BouncyCastle OpenBSDBCrypt authentication bypass & legacy crypto vulnerability"
+    }
+  ]
+}

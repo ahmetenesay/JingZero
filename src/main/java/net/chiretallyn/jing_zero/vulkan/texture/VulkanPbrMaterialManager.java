@@ -118,7 +118,7 @@ public final class VulkanPbrMaterialManager {
     public static final int PBR_FLAG_CLEARCOAT = 32768;
 
     public static final int PBR_FLAGS_FULL_5CH = PBR_FLAG_HAS_5CH_ARRAY
-            | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
+            | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM;
 
     // Vulkan BC7 / Fallback Formats
     public static final int VK_FORMAT_R8G8B8A8_UNORM  = 37;
@@ -327,7 +327,7 @@ public final class VulkanPbrMaterialManager {
     private final MemorySegment[] slice2dDiffuseViews = new MemorySegment[MAX_PBR_ARRAY_SLICES];
     private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
     private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
-    private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM;
+    private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM;
     private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice (~60 KB total -> fits directly in ReBAR/BAR1 VRAM!)
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
     private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
@@ -1136,7 +1136,7 @@ public final class VulkanPbrMaterialManager {
         if (topSlice == 0) topSlice = Math.max(northSlice, eastSlice);
         if (bottomSlice == 0) bottomSlice = topSlice;
 
-        int flags = PBR_FLAG_HAS_5CH_ARRAY | (channelFlags & (PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE | PBR_FLAG_HAS_RHGSBM));
+        int flags = PBR_FLAG_HAS_5CH_ARRAY | (channelFlags & (PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM));
         if (enablePom && (flags & PBR_FLAG_HAS_RHGSBM) != 0) {
             flags |= PBR_FLAG_ENABLE_POM;
         }
@@ -1338,9 +1338,7 @@ public final class VulkanPbrMaterialManager {
 
                         int flag = 0;
                         if (baseName.endsWith("_normal")) flag = PBR_FLAG_HAS_NORMAL;
-                        else if (baseName.endsWith("_ao_edge")) flag = PBR_FLAG_HAS_AO | PBR_FLAG_HAS_EDGE;
                         else if (baseName.endsWith("_ao")) flag = PBR_FLAG_HAS_AO;
-                        else if (baseName.endsWith("_edge")) flag = PBR_FLAG_HAS_EDGE;
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) flag = PBR_FLAG_HAS_RHGSBM;
 
                         prefixChannelFlags.merge(prefix, flag, (a, b) -> a | b);
@@ -1655,6 +1653,11 @@ public final class VulkanPbrMaterialManager {
             for (PbrChannelRole role : PbrChannelRole.values()) {
                 int b = role.bindingIndex();
                 int format = role.targetVkFormat();
+                // EDGE and legacy packed AO_EDGE are retired to save ~2 GB VRAM; allocate a 4x4x1 dummy descriptor target
+                boolean isRetiredDummy = (role == PbrChannelRole.EDGE || role == PbrChannelRole.AO_EDGE);
+                int arrRes = isRetiredDummy ? 4 : DEFAULT_PBR_ARRAY_RES;
+                int arrMips = isRetiredDummy ? 1 : DEFAULT_PBR_MIP_LEVELS;
+                int arrSlices = isRetiredDummy ? 1 : MAX_PBR_ARRAY_SLICES;
 
                 MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
                 VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
@@ -1664,12 +1667,12 @@ public final class VulkanPbrMaterialManager {
                 VkImageCreateInfo.format(imgInfo, format);
 
                 MemorySegment extent = VkImageCreateInfo.extent(imgInfo);
-                VkExtent3D.width(extent, DEFAULT_PBR_ARRAY_RES);
-                VkExtent3D.height(extent, DEFAULT_PBR_ARRAY_RES);
+                VkExtent3D.width(extent, arrRes);
+                VkExtent3D.height(extent, arrRes);
                 VkExtent3D.depth(extent, 1);
 
-                VkImageCreateInfo.mipLevels(imgInfo, DEFAULT_PBR_MIP_LEVELS);
-                VkImageCreateInfo.arrayLayers(imgInfo, MAX_PBR_ARRAY_SLICES);
+                VkImageCreateInfo.mipLevels(imgInfo, arrMips);
+                VkImageCreateInfo.arrayLayers(imgInfo, arrSlices);
                 VkImageCreateInfo.samples(imgInfo, 1 /* VK_SAMPLE_COUNT_1_BIT */);
                 VkImageCreateInfo.tiling(imgInfo, 0 /* VK_IMAGE_TILING_OPTIMAL */);
                 VkImageCreateInfo.usage(imgInfo, 4 /* VK_IMAGE_USAGE_SAMPLED_BIT */
@@ -1724,9 +1727,9 @@ public final class VulkanPbrMaterialManager {
                 MemorySegment range = VkImageViewCreateInfo.subresourceRange(viewInfo);
                 VkImageSubresourceRange.aspectMask(range, 1 /* VK_IMAGE_ASPECT_COLOR_BIT */);
                 VkImageSubresourceRange.baseMipLevel(range, 0);
-                VkImageSubresourceRange.levelCount(range, DEFAULT_PBR_MIP_LEVELS);
+                VkImageSubresourceRange.levelCount(range, arrMips);
                 VkImageSubresourceRange.baseArrayLayer(range, 0);
-                VkImageSubresourceRange.layerCount(range, MAX_PBR_ARRAY_SLICES);
+                VkImageSubresourceRange.layerCount(range, arrSlices);
 
                 MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
                 res = Vulkan.vkCreateImageView(device, viewInfo, vkAlloc, pView);
@@ -2168,6 +2171,9 @@ public final class VulkanPbrMaterialManager {
     }
 
     private boolean uploadKtx2SliceInternal(String faceKey, PbrChannelRole role, byte[] ktx2Bytes, Path ktx2Path, boolean keepStaging) {
+        if (role == PbrChannelRole.EDGE || role == PbrChannelRole.AO_EDGE) {
+            return false;
+        }
         int slice = allocateSliceForFace(faceKey);
         if (slice <= 0 || slice >= MAX_PBR_ARRAY_SLICES) return false;
         int b = role.bindingIndex();
@@ -2415,13 +2421,16 @@ public final class VulkanPbrMaterialManager {
                     mappedStaging.set(ValueLayout.JAVA_BYTE, i + 3, rgba[3]);
                 }
 
+                boolean isRetiredDummy = (role == PbrChannelRole.EDGE || role == PbrChannelRole.AO_EDGE);
+                int arrMips = isRetiredDummy ? 1 : DEFAULT_PBR_MIP_LEVELS;
+                int arrSlices = isRetiredDummy ? 1 : MAX_PBR_ARRAY_SLICES;
                 executeTransfer(cmd -> {
                     try (Arena trArena = TbbArena.ofConfined()) {
                         transitionImageLayout(cmd, image,
                                 0 /* UNDEFINED */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
                                 0, 0x00000020 /* VK_ACCESS_SHADER_READ_BIT */,
                                 0x00000001 /* TOP_OF_PIPE */, 0x00010000 /* ALL_COMMANDS_BIT */,
-                                0, DEFAULT_PBR_MIP_LEVELS, 0, MAX_PBR_ARRAY_SLICES, trArena);
+                                0, arrMips, 0, arrSlices, trArena);
                     }
                 });
             }
@@ -2473,9 +2482,7 @@ public final class VulkanPbrMaterialManager {
                         PbrChannelRole role = null;
                         if (baseName.endsWith("_diffuseOriginal") || baseName.endsWith("_diffuse")) role = PbrChannelRole.DIFFUSE;
                         else if (baseName.endsWith("_normal")) role = PbrChannelRole.NORMAL;
-                        else if (baseName.endsWith("_ao_edge")) role = PbrChannelRole.AO_EDGE;
                         else if (baseName.endsWith("_ao")) role = PbrChannelRole.AO;
-                        else if (baseName.endsWith("_edge")) role = PbrChannelRole.EDGE;
                         else if (baseName.endsWith("_rhgsbm") || baseName.endsWith("_rhgsbmt")) role = PbrChannelRole.RHGSBM;
 
                         if (role != null) {

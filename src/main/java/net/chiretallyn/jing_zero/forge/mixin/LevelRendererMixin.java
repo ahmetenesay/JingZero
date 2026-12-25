@@ -99,6 +99,7 @@ public abstract class LevelRendererMixin {
             }
             net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.clear();
             TerrainRenderEngine.getInstance().clearAllMeshes();
+            net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().resetWorld();
             net.chiretallyn.jing_zero.audio.acoustic.EmbreeAcousticEngine.getInstance().clearWorldState();
             net.chiretallyn.jing_zero.physics.LeashPhysicsManager.getInstance().clearClientChains();
         } catch (Throwable t) {
@@ -458,12 +459,14 @@ public abstract class LevelRendererMixin {
                 terrainEngine.processMacroColumnsForFrame(mcCol.level, 8);
             }
             java.util.HashSet<Long> macroCoveredColumns = new java.util.HashSet<>();
+            java.util.HashSet<Long> registeredTlasColumns = new java.util.HashSet<>();
 
             // Two-ring pass: near 360-degree volume (<= 96 blocks, guaranteeing all cave roofs,
             // nearby trees & immediate shadow casters) first, then far horizon chunks (<= 288 blocks).
             double[] maxDistSqRings = {96.0 * 96.0, 288.0 * 288.0};
             double[] minDistSqRings = {0.0, 96.0 * 96.0};
-            int staticBudgetRemaining = Math.max(0, maxInstances - tlas.getDynamicInstanceCount());
+            // Reserve 2 TLAS instance slots for Distant Horizons opaque + water BLASes so loaded chunks never starve DH.
+            int staticBudgetRemaining = Math.max(0, maxInstances - tlas.getDynamicInstanceCount() - 2);
 
             for (int ring = 0; ring < 2 && staticBudgetRemaining > 0; ring++) {
                 double minD2 = minDistSqRings[ring];
@@ -508,6 +511,7 @@ public abstract class LevelRendererMixin {
                                             0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE, 0, frameSyncId,
                                             immediateLocalEdit);
                                     staticBudgetRemaining--;
+                                    registeredTlasColumns.add(colKey2D);
                                 }
                                 if (macroCol.cutoutBlas() != null && macroCol.cutoutBlas().isBuilt()
                                         && !macroCol.cutoutBlas().getHandle().equals(java.lang.foreign.MemorySegment.NULL)
@@ -519,6 +523,7 @@ public abstract class LevelRendererMixin {
                                             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT,
                                             frameSyncId, immediateLocalEdit);
                                     staticBudgetRemaining--;
+                                    registeredTlasColumns.add(colKey2D);
                                 }
                                 if (macroCol.translucentBlas() != null && macroCol.translucentBlas().isBuilt()
                                         && !macroCol.translucentBlas().getHandle().equals(java.lang.foreign.MemorySegment.NULL)
@@ -530,6 +535,7 @@ public abstract class LevelRendererMixin {
                                             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT,
                                             frameSyncId, immediateLocalEdit);
                                     staticBudgetRemaining--;
+                                    registeredTlasColumns.add(colKey2D);
                                 }
                             }
                             continue;
@@ -579,15 +585,16 @@ public abstract class LevelRendererMixin {
                                         frameSyncId
                                 );
                                 staticBudgetRemaining--;
+                                registeredTlasColumns.add(net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.packColumnKey2D(ox >> 4, oz >> 4));
                             }
                         }
                     }
                 }
             }
-            if (mcCol != null && mcCol.level != null && staticBudgetRemaining > 2) {
+            if (mcCol != null && mcCol.level != null) {
                 int loadedRadBlocks = (mcCol.options != null) ? Math.min(288, mcCol.options.renderDistance().get() * 16) : 192;
                 net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().updateAndRegister(
-                        mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId);
+                        mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId, registeredTlasColumns);
             }
             // Automatically evicts chunks that unloaded or moved outside the 288-block open-world horizon
             // and commits coalesced bulk TLAS static waves when count/timeout/pipeline-idle triggers fire.

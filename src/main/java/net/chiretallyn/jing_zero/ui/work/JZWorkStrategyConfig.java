@@ -10,6 +10,8 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import java.util.Properties;
 
 /**
@@ -234,12 +236,12 @@ public final class JZWorkStrategyConfig {
     }
 
     public void load() {
-        if (!Files.exists(CONFIG_PATH)) {
+        java.util.Map<String, String> entries = JZUnifiedXmlConfig.readSectionWithLegacyFallback("workStrategy", CONFIG_PATH);
+        if (entries.isEmpty()) {
             return;
         }
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
-            p.load(in);
+        Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        try {
             strategyMode = parseInt(p.getProperty("strategyMode"), STRATEGY_SOFT_OS_FOCUS, 0, 1);
             adaptiveTickPriorityBoost = parseBool(p.getProperty("adaptiveTickPriorityBoost"), true);
             hybridWorkStealing = parseBool(p.getProperty("hybridWorkStealing"), true);
@@ -251,14 +253,13 @@ public final class JZWorkStrategyConfig {
             tlasCommitWaveMode = parseInt(p.getProperty("tlasCommitWaveMode"), TLAS_WAVE_BALANCED, 0, 4);
             tlasWaveChunkThreshold = parseInt(p.getProperty("tlasWaveChunkThreshold"), 16, 4, 128);
             tlasWaveMaxDelayMs = parseInt(p.getProperty("tlasWaveMaxDelayMs"), 150, 50, 1000);
-        } catch (IOException ignored) {
+        } catch (RuntimeException ignored) {
         }
     }
 
     public void save() {
         applyToEngine();
         try {
-            Files.createDirectories(CONFIG_PATH.getParent());
             Properties p = new Properties();
             p.setProperty("strategyMode", Integer.toString(strategyMode));
             p.setProperty("adaptiveTickPriorityBoost", Boolean.toString(adaptiveTickPriorityBoost));
@@ -271,10 +272,8 @@ public final class JZWorkStrategyConfig {
             p.setProperty("tlasCommitWaveMode", Integer.toString(tlasCommitWaveMode));
             p.setProperty("tlasWaveChunkThreshold", Integer.toString(tlasWaveChunkThreshold));
             p.setProperty("tlasWaveMaxDelayMs", Integer.toString(tlasWaveMaxDelayMs));
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero CPU Work Strategy, Chunk TBB & Async RT Streaming Configuration");
-            }
-        } catch (IOException ignored) {
+            JZUnifiedXmlConfig.writeSection("workStrategy", JZUnifiedXmlConfig.fromProperties(p));
+        } catch (RuntimeException ignored) {
         }
     }
 }

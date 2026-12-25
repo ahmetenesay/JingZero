@@ -10,6 +10,8 @@ import java.nio.file.Path;
 import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
+
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import java.util.Properties;
 
 /**
@@ -225,13 +227,13 @@ public final class JZInputConfig {
     }
 
     public synchronized void load() {
-        if (!Files.exists(CONFIG_PATH)) {
+        java.util.Map<String, String> entries = JZUnifiedXmlConfig.readSectionWithLegacyFallback("input", CONFIG_PATH);
+        if (entries.isEmpty()) {
             clampAll();
             return;
         }
-        Properties p = new Properties();
-        try (InputStream in = Files.newInputStream(CONFIG_PATH)) {
-            p.load(in);
+        Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        try {
             inputDeviceMode = InputDeviceMode.fromId(parseInt(p.getProperty("inputDeviceMode"), 0, 2, 0));
             inputApiBackend = InputApiBackend.fromId(parseInt(p.getProperty("inputApiBackend"), 0, 1, 1));
             activeGamepadSlot = parseInt(p.getProperty("activeGamepadSlot"), -1, 15, -1);
@@ -295,14 +297,9 @@ public final class JZInputConfig {
             p.setProperty("haptic." + evt.configKey + ".balance", String.format(Locale.ROOT, "%.2f", getEventBalance(evt)));
         }
         try {
-            if (CONFIG_PATH.getParent() != null) {
-                Files.createDirectories(CONFIG_PATH.getParent());
-            }
-            try (OutputStream out = Files.newOutputStream(CONFIG_PATH)) {
-                p.store(out, "JingZero Native Panama GLFW/SDL3 Input & Gamepad Configuration");
-            }
+            JZUnifiedXmlConfig.writeSection("input", JZUnifiedXmlConfig.fromProperties(p));
         } catch (Exception e) {
-            LOGGER.warn("[JZInputConfig] Failed to save {}: {}", CONFIG_PATH, e.getMessage());
+            LOGGER.warn("[JZInputConfig] Failed to save <input> in {}: {}", JZUnifiedXmlConfig.getConfigPath(), e.getMessage());
         }
     }
 

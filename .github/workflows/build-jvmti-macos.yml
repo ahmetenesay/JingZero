@@ -1,0 +1,97 @@
+name: Build JZNativeJVMManipulator (macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_to_repo:
+        description: "Commit built macOS .dylib files directly into src/main/resources/natives/jz_jvm_manipulator/"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - "modules/JZNativeJVMManipulator/**"
+      - ".github/workflows/build-jvmti-macos.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS x64 & arm64 JVMTI Agents
+    runs-on: macos-14
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Build macos-arm64 & macos-x64 dylibs with Apple Clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC="modules/JZNativeJVMManipulator"
+          OUT_X64="src/main/resources/natives/jz_jvm_manipulator/macos-x64"
+          OUT_ARM64="src/main/resources/natives/jz_jvm_manipulator/macos-arm64"
+          DIST="$SRC/dist"
+          mkdir -p "$OUT_X64" "$OUT_ARM64" "$DIST"
+
+          echo "JAVA_HOME=$JAVA_HOME"
+          test -f "$JAVA_HOME/include/jvmti.h"
+          test -f "$JAVA_HOME/include/darwin/jni_md.h"
+
+          echo "=== Building macos-arm64 ==="
+          clang++ -std=c++20 -O2 -Wall -Wextra -shared -fPIC -DNDEBUG \
+            -arch arm64 -mmacosx-version-min=12.0 \
+            -I"$SRC/include" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" \
+            "$SRC/src/main/cpp/JZ_Native_JVM_Manipulator.cpp" \
+            -o "$DIST/jz_jvm_manipulator-macos-arm64.dylib"
+
+          echo "=== Building macos-x64 ==="
+          clang++ -std=c++20 -O2 -Wall -Wextra -shared -fPIC -DNDEBUG \
+            -arch x86_64 -mmacosx-version-min=12.0 \
+            -I"$SRC/include" -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/darwin" \
+            "$SRC/src/main/cpp/JZ_Native_JVM_Manipulator.cpp" \
+            -o "$DIST/jz_jvm_manipulator-macos-x64.dylib"
+
+          cp -f "$DIST/jz_jvm_manipulator-macos-arm64.dylib" "$OUT_ARM64/"
+          cp -f "$DIST/jz_jvm_manipulator-macos-x64.dylib" "$OUT_X64/"
+
+          echo "=== Verifying Mach-O Architectures & Exported Symbols ==="
+          file "$OUT_ARM64/jz_jvm_manipulator-macos-arm64.dylib" "$OUT_X64/jz_jvm_manipulator-macos-x64.dylib"
+          for lib in "$OUT_ARM64/jz_jvm_manipulator-macos-arm64.dylib" "$OUT_X64/jz_jvm_manipulator-macos-x64.dylib"; do
+            echo "--- $lib ---"
+            nm -gU "$lib" | grep -E "Agent_OnLoad|Agent_OnAttach|Agent_OnUnload|RuntimeExecutionGuard_isJvmtiShieldActive|RuntimeExecutionGuard_pollNativeSecurityEvents"
+          done
+
+      - name: Upload macOS JVMTI Agent Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jz-jvm-manipulator-macos
+          path: |
+            src/main/resources/natives/jz_jvm_manipulator/macos-x64/jz_jvm_manipulator-macos-x64.dylib
+            src/main/resources/natives/jz_jvm_manipulator/macos-arm64/jz_jvm_manipulator-macos-arm64.dylib
+          if-no-files-found: error
+
+      - name: Commit macOS dylibs back to repo (when requested)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.commit_to_repo == true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add \
+            src/main/resources/natives/jz_jvm_manipulator/macos-x64/jz_jvm_manipulator-macos-x64.dylib \
+            src/main/resources/natives/jz_jvm_manipulator/macos-arm64/jz_jvm_manipulator-macos-arm64.dylib
+          if git diff --cached --quiet; then
+            echo "No changes in macOS dylibs."
+          else
+            git commit -m "chore(natives): update macOS x64/arm64 JZNativeJVMManipulator dylibs"
+            git push
+          fi

@@ -168,7 +168,7 @@ minecraft {
                     '--enable-preview'
             ]
             if (jzAgentFile.exists()) {
-                clientJvmArgs.add(1, "-agentpath:${jzAgentFile.absolutePath}=telemetry=10,earlydisplay=${projectDir}/build/earlydisplay/net/minecraftforge/fml/earlydisplay/DisplayWindow.class".toString())
+                clientJvmArgs.add(1, "-agentpath:${jzAgentFile.absolutePath}=telemetry=10,gamedir=${projectDir}/run,earlydisplay=${projectDir}/build/earlydisplay/net/minecraftforge/fml/earlydisplay/DisplayWindow.class".toString())
             } else {
                 println "[JingZero-Platform] JVMTI agent not found for ${hostJzPlatform} (${jzAgentFile.name}); launching without -agentpath."
             }
@@ -1131,4 +1131,72 @@ tasks.register('runOptimizationPortsTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.OptimizationPortsVerificationTest'
     jvmArgs = ['-Xmx512M', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runSecurityShieldTestSuite', JavaExec) {
+    group = 'verification'
+    description = 'Runs synthetic in-memory AMSI, bytecode constant-pool, Zip-Slip, JNDI, URL, NBT-bomb, and CVE verification suite.'
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.safety.SecurityShieldVerificationTest'
+    jvmArgs = ['-Xmx512M', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runUnifiedXmlConfigTestSuite', JavaExec) {
+    group = 'verification'
+    description = 'Runs headless verification for JZUnifiedXmlConfig (multi-section XML, legacy migration, XXE rejection).'
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.config.UnifiedXmlConfigVerificationTest'
+    jvmArgs = ['-Xmx256M', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('securityAuditDeps') {
+    group = 'verification'
+    description = 'Audits resolved Gradle runtimeClasspath dependencies against assets/jing_zero/security/known_cves.json.'
+    doLast {
+        def cveFile = file('src/main/resources/assets/jing_zero/security/known_cves.json')
+        if (!cveFile.isFile()) {
+            throw new GradleException("[JingZero-SecurityAudit] Missing ${cveFile}")
+        }
+        def json = new groovy.json.JsonSlurper().parseText(cveFile.getText('UTF-8'))
+        def parseVer = { String v ->
+            if (!v) return [0]
+            def out = []
+            for (String tok : v.trim().split(/[._\-+]/)) {
+                def m = (tok =~ /^(\d+)/)
+                if (m.find()) out << Integer.parseInt(m.group(1))
+                else break
+            }
+            return out.isEmpty() ? [0] : out
+        }
+        def cmpVer = { String a, String b ->
+            def pa = parseVer(a)
+            def pb = parseVer(b)
+            int n = Math.max(pa.size(), pb.size())
+            for (int i = 0; i < n; i++) {
+                int x = i < pa.size() ? pa[i] : 0
+                int y = i < pb.size() ? pb[i] : 0
+                if (x != y) return x <=> y
+            }
+            return 0
+        }
+        def hits = []
+        configurations.compileClasspath.resolvedConfiguration.resolvedArtifacts.each { art ->
+            def id = art.moduleVersion.id
+            json.rules.each { r ->
+                if (id.group.equalsIgnoreCase(r.group) && id.name.equalsIgnoreCase(r.artifact)) {
+                    if (cmpVer(id.version, r.below_version) < 0) {
+                        hits << "[${r.severity}] ${id.group}:${id.name}:${id.version} < ${r.below_version} (${r.cve} — ${r.summary})"
+                    }
+                }
+            }
+        }
+        if (!hits.isEmpty()) {
+            throw new GradleException("[JingZero-SecurityAudit] Vulnerable dependencies detected:\n  - " + hits.join('\n  - '))
+        }
+        println "[JingZero-SecurityAudit] OK: 0 known critical CVEs across resolved project dependencies."
+    }
 }
