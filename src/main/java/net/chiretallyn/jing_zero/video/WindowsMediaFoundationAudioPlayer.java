@@ -188,8 +188,8 @@ public final class WindowsMediaFoundationAudioPlayer implements AutoCloseable {
                         int flags = pStreamFlags.get(ValueLayout.JAVA_INT, 0);
                         MemorySegment sample = pSample.get(ValueLayout.ADDRESS, 0);
                         if (!sample.equals(MemorySegment.NULL)) {
-                            // IMFSample::ConvertToContiguousBuffer = vtable slot 43
-                            MethodHandle mhConv = comSlot(linker, sample, 43,
+                            // IMFSample::ConvertToContiguousBuffer = vtable slot 41
+                            MethodHandle mhConv = comSlot(linker, sample, 41,
                                     FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
                             MemorySegment pBuf = arena.allocate(ValueLayout.ADDRESS);
                             if ((int) mhConv.invoke(sample, pBuf) >= 0) {

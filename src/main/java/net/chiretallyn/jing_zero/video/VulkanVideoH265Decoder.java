@@ -729,9 +729,11 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                     0, 0x00010000 /* TRANSFER/DECODE_WRITE */, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
             dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DST_KHR;
 
-            // Prepare reference slot infos
-            int slotCount = hasRef ? 2 : 1;
-            MemorySegment refSlots = VkVideoReferenceSlotInfoKHR.allocateArray(slotCount, a);
+            // Prepare reference slot infos:
+            // In BeginVideoCoding, unactivated setup slots MUST pass slotIndex = -1;
+            // in vkCmdDecodeVideoKHR pSetupReferenceSlot, slotIndex MUST be dstSlot.
+            int beginSlotCount = hasRef ? 2 : 1;
+            MemorySegment beginSlots = VkVideoReferenceSlotInfoKHR.allocateArray(beginSlotCount, a);
 
             MemorySegment dstPicRes = VkVideoPictureResourceInfoKHR.allocate(a);
             VkVideoPictureResourceInfoKHR.sType(dstPicRes, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR());
@@ -748,10 +750,16 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkVideoDecodeH265DpbSlotInfoKHR.sType(dstDpbSlot, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR());
             VkVideoDecodeH265DpbSlotInfoKHR.pStdReferenceInfo(dstDpbSlot, dstDpbRef);
 
-            MemorySegment s0 = VkVideoReferenceSlotInfoKHR.asSlice(refSlots, 0);
+            MemorySegment setupSlot = VkVideoReferenceSlotInfoKHR.allocate(a);
+            VkVideoReferenceSlotInfoKHR.sType(setupSlot, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR());
+            VkVideoReferenceSlotInfoKHR.pNext(setupSlot, dstDpbSlot);
+            VkVideoReferenceSlotInfoKHR.slotIndex(setupSlot, dstSlot);
+            VkVideoReferenceSlotInfoKHR.pPictureResource(setupSlot, dstPicRes);
+
+            MemorySegment s0 = VkVideoReferenceSlotInfoKHR.asSlice(beginSlots, 0);
             VkVideoReferenceSlotInfoKHR.sType(s0, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR());
             VkVideoReferenceSlotInfoKHR.pNext(s0, dstDpbSlot);
-            VkVideoReferenceSlotInfoKHR.slotIndex(s0, dstSlot);
+            VkVideoReferenceSlotInfoKHR.slotIndex(s0, dpbActivated[dstSlot] ? dstSlot : -1);
             VkVideoReferenceSlotInfoKHR.pPictureResource(s0, dstPicRes);
 
             MemorySegment refSlotForDecode = MemorySegment.NULL;
@@ -771,7 +779,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 VkVideoDecodeH265DpbSlotInfoKHR.sType(refDpbSlot, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR());
                 VkVideoDecodeH265DpbSlotInfoKHR.pStdReferenceInfo(refDpbSlot, refInfo);
 
-                MemorySegment s1 = VkVideoReferenceSlotInfoKHR.asSlice(refSlots, 1);
+                MemorySegment s1 = VkVideoReferenceSlotInfoKHR.asSlice(beginSlots, 1);
                 VkVideoReferenceSlotInfoKHR.sType(s1, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR());
                 VkVideoReferenceSlotInfoKHR.pNext(s1, refDpbSlot);
                 VkVideoReferenceSlotInfoKHR.slotIndex(s1, prevRefSlot);
@@ -784,8 +792,8 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkVideoBeginCodingInfoKHR.sType(beginVid, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR());
             VkVideoBeginCodingInfoKHR.videoSession(beginVid, videoSession);
             VkVideoBeginCodingInfoKHR.videoSessionParameters(beginVid, videoSessionParams);
-            VkVideoBeginCodingInfoKHR.referenceSlotCount(beginVid, slotCount);
-            VkVideoBeginCodingInfoKHR.pReferenceSlots(beginVid, refSlots);
+            VkVideoBeginCodingInfoKHR.referenceSlotCount(beginVid, beginSlotCount);
+            VkVideoBeginCodingInfoKHR.pReferenceSlots(beginVid, beginSlots);
             PFN_vkCmdBeginVideoCodingKHR.invoke(fnCmdBeginVideoCoding, videoCmdBuf, beginVid);
 
             if (sessionResetPending) {
@@ -832,7 +840,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             net.chiretallyn.vulkan.video.VkExtent2D.width(VkVideoPictureResourceInfoKHR.codedExtent(decDst), codedWidth);
             net.chiretallyn.vulkan.video.VkExtent2D.height(VkVideoPictureResourceInfoKHR.codedExtent(decDst), codedHeight);
             VkVideoPictureResourceInfoKHR.imageViewBinding(decDst, dpbFullViews[dstSlot]);
-            VkVideoDecodeInfoKHR.pSetupReferenceSlot(decInfo, s0);
+            VkVideoDecodeInfoKHR.pSetupReferenceSlot(decInfo, setupSlot);
             VkVideoDecodeInfoKHR.referenceSlotCount(decInfo, hasRef ? 1 : 0);
             VkVideoDecodeInfoKHR.pReferenceSlots(decInfo, refSlotForDecode);
 
@@ -857,9 +865,14 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             Vulkan.vkResetFences(ctx.getDevice(), 1, a.allocateFrom(ValueLayout.ADDRESS, decodeFence));
             int subRes = Vulkan.vkQueueSubmit(ctx.getVideoDecodeQueue(), 1, sub, decodeFence);
             if (subRes != 0) {
+                LOGGER.warn("[VulkanVideo] vkQueueSubmit failed on sample {}: res={}", sampleIdx, subRes);
                 return false;
             }
-            Vulkan.vkWaitForFences(ctx.getDevice(), 1, a.allocateFrom(ValueLayout.ADDRESS, decodeFence), 1, -1L);
+            int waitRes = Vulkan.vkWaitForFences(ctx.getDevice(), 1, a.allocateFrom(ValueLayout.ADDRESS, decodeFence), 1, 2_000_000_000L);
+            if (waitRes != 0) {
+                LOGGER.warn("[VulkanVideo] vkWaitForFences failed/timed out on sample {}: res={}", sampleIdx, waitRes);
+                return false;
+            }
 
             dpbActivated[dstSlot] = true;
             lastDecodedSlot = dstSlot;

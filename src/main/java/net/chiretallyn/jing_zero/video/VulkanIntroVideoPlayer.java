@@ -64,7 +64,9 @@ public final class VulkanIntroVideoPlayer {
             }
             this.demuxer = Mp4H265AacDemuxer.load(is);
             this.decoder = new VulkanVideoH265Decoder(ctx, demuxer);
+            LOGGER.info("[IntroVideo] Decoding AAC audio via Windows Media Foundation...");
             this.audioPlayer = WindowsMediaFoundationAudioPlayer.createFromMp4Bytes(demuxer.mp4Bytes);
+            LOGGER.info("[IntroVideo] Audio ready={}, decoding keyframe 0 on GPU VideoQueue...", this.audioPlayer != null);
 
             // Decode frame 0 before starting audio clock so frame 0 is immediately ready
             if (!decoder.decodeUpToSample(0)) {
