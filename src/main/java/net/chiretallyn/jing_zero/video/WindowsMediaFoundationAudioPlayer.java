@@ -73,20 +73,98 @@ public final class WindowsMediaFoundationAudioPlayer implements AutoCloseable {
 
     public static WindowsMediaFoundationAudioPlayer createFromMp4Bytes(byte[] mp4Bytes) {
         if (mp4Bytes == null || mp4Bytes.length == 0) return null;
-        if (!System.getProperty("os.name", "").toLowerCase().contains("win")) {
-            return null;
-        }
+        String os = System.getProperty("os.name", "").toLowerCase();
         try {
             MiniaudioLoader.ensureLoaded();
-            byte[] pcmFloat32 = decodeMp4AudioToFloat32(mp4Bytes);
+            byte[] pcmFloat32 = null;
+            if (os.contains("win")) {
+                pcmFloat32 = decodeMp4AudioToFloat32(mp4Bytes);
+            } else if (os.contains("mac")) {
+                pcmFloat32 = decodeMacOsAudioToFloat32(mp4Bytes);
+            } else if (os.contains("nix") || os.contains("nux") || os.contains("aix")) {
+                pcmFloat32 = decodeLinuxAudioToFloat32(mp4Bytes);
+            }
             if (pcmFloat32 == null || pcmFloat32.length < 16) {
                 return null;
             }
             return new WindowsMediaFoundationAudioPlayer(pcmFloat32, 48000, 2);
         } catch (Throwable t) {
-            LOGGER.warn("[VideoAudio] Media Foundation AAC decode unavailable, continuing silent: {}", t.getMessage());
+            LOGGER.warn("[VideoAudio] Cross-platform AAC decode unavailable ({}), continuing silent: {}", os, t.getMessage());
             return null;
         }
+    }
+
+    private static byte[] decodeMacOsAudioToFloat32(byte[] mp4Bytes) throws Throwable {
+        Path tmpMp4 = Files.createTempFile("jz_intro_mac_", ".mp4");
+        Path tmpWav = Files.createTempFile("jz_intro_mac_", ".wav");
+        try {
+            Files.write(tmpMp4, mp4Bytes);
+            Process p = new ProcessBuilder(
+                    "/usr/bin/afconvert", "-f", "WAVE", "-d", "LEF32@48000", "-c", "2",
+                    tmpMp4.toAbsolutePath().toString(), tmpWav.toAbsolutePath().toString()
+            ).redirectErrorStream(true).start();
+            if (p.waitFor() != 0 || !Files.exists(tmpWav)) return null;
+            byte[] wav = Files.readAllBytes(tmpWav);
+            return stripWavHeaderToPcm(wav);
+        } finally {
+            try {
+                Files.deleteIfExists(tmpMp4);
+            } catch (Throwable ignored) {
+            }
+            try {
+                Files.deleteIfExists(tmpWav);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static byte[] decodeLinuxAudioToFloat32(byte[] mp4Bytes) throws Throwable {
+        Path tmpMp4 = Files.createTempFile("jz_intro_lnx_", ".mp4");
+        try {
+            Files.write(tmpMp4, mp4Bytes);
+            String path = tmpMp4.toAbsolutePath().toString();
+            String[][] cmds = {
+                    {"ffmpeg", "-v", "error", "-i", path, "-vn", "-f", "f32le", "-acodec", "pcm_f32le", "-ar", "48000", "-ac", "2", "pipe:1"},
+                    {"gst-launch-1.0", "-q", "filesrc", "location=" + path, "!", "qtdemux", "!", "decodebin", "!", "audioconvert", "!", "audioresample", "!", "audio/x-raw,format=F32LE,rate=48000,channels=2", "!", "fdsink", "fd=1"}
+            };
+            for (String[] cmd : cmds) {
+                try {
+                    Process p = new ProcessBuilder(cmd).start();
+                    byte[] pcm = p.getInputStream().readAllBytes();
+                    if (p.waitFor() == 0 && pcm.length > 16) {
+                        return pcm;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return null;
+        } finally {
+            try {
+                Files.deleteIfExists(tmpMp4);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static byte[] stripWavHeaderToPcm(byte[] wav) {
+        if (wav == null || wav.length < 44) return null;
+        int pos = 12;
+        while (pos + 8 <= wav.length) {
+            int chunkSize = (wav[pos + 4] & 0xFF)
+                    | ((wav[pos + 5] & 0xFF) << 8)
+                    | ((wav[pos + 6] & 0xFF) << 16)
+                    | ((wav[pos + 7] & 0xFF) << 24);
+            if (wav[pos] == 'd' && wav[pos + 1] == 'a' && wav[pos + 2] == 't' && wav[pos + 3] == 'a') {
+                int start = pos + 8;
+                int len = Math.min(chunkSize, wav.length - start);
+                if (len <= 0) return null;
+                byte[] pcm = new byte[len];
+                System.arraycopy(wav, start, pcm, 0, len);
+                return pcm;
+            }
+            pos += 8 + Math.max(0, chunkSize) + (chunkSize & 1);
+        }
+        return null;
     }
 
     private static byte[] decodeMp4AudioToFloat32(byte[] mp4Bytes) throws Throwable {
