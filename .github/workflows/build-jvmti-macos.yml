@@ -21,13 +21,13 @@ permissions:
 jobs:
   build-macos:
     name: Build macOS x64 & arm64 JVMTI Agents
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 25 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "25"

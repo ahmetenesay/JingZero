@@ -472,13 +472,64 @@ public final class VulkanPbrMaterialManager {
         bindAlias("reinforced_deepslate_side", "minecraft:reinforced_deepslate");
         bindAlias("sandstone_side", "minecraft:sandstone");
 
-        // Entity 1K KTX2 PBR textures (assets/jing_zero/textures/entity/lead)
+        // Entity 1K/2K KTX2 PBR textures (assets/jing_zero/textures/entity/*)
         bindAlias("textures/entity/lead.png", "minecraft:lead");
         bindAlias("textures/entity/lead", "minecraft:lead");
         bindAlias("entity/lead", "minecraft:lead");
         bindAlias("textures/entity/lead_knot.png", "minecraft:lead_knot");
         bindAlias("textures/entity/lead_knot", "minecraft:lead_knot");
         bindAlias("entity/lead_knot", "minecraft:lead_knot");
+        bindEntityAlias("blaze", "blaze");
+        bindEntityAlias("skeleton/bogged", "bogged");
+        bindEntityAlias("skeleton/parched", "parched");
+        bindEntityAlias("spider/cave_spider", "cave_spider");
+        bindEntityAlias("spider/spider", "spider");
+        bindEntityAlias("copper_golem/copper_golem", "copper_golem");
+        bindEntityAlias("copper_golem/oxidized_copper_golem", "copper_golem_oxidized");
+        bindEntityAlias("cow/cow", "cow");
+        bindEntityAlias("cow/brown_mooshroom", "mooshroom_brown");
+        bindEntityAlias("cow/red_mooshroom", "mooshroom_red");
+        bindEntityAlias("creaking/creaking", "creaking");
+        bindEntityAlias("creeper/creeper", "creeper");
+        bindEntityAlias("creeper/creeper_armor", "creeper_armor");
+        bindEntityAlias("enderdragon/dragon_fireball", "dragon_fireball");
+        bindEntityAlias("enderdragon/dragon", "ender_dragon");
+        bindEntityAlias("guardian_elder", "elder_guardian");
+        bindEntityAlias("guardian", "guardian");
+        bindEntityAlias("enderman/enderman", "enderman");
+        bindEntityAlias("illager/evoker", "evoker");
+        bindEntityAlias("illager/pillager", "pillager");
+        bindEntityAlias("illager/ravager", "ravager");
+        bindEntityAlias("illager/vindicator", "vindicator");
+        bindEntityAlias("squid/glow_squid", "glow_squid");
+        bindEntityAlias("squid/squid", "squid");
+        bindEntityAlias("hoglin/hoglin", "hoglin");
+        bindEntityAlias("iron_golem/iron_golem", "iron_golem");
+        bindEntityAlias("iron_golem/iron_golem_crackiness_high", "iron_golem_crackiness_high");
+        bindEntityAlias("iron_golem/iron_golem_crackiness_medium", "iron_golem_crackiness_medium");
+        bindEntityAlias("phantom", "phantom");
+        bindEntityAlias("piglin/piglin", "piglin");
+        bindEntityAlias("piglin/piglin_brute", "piglin_brute");
+        bindEntityAlias("sheep/sheep", "sheep");
+        bindEntityAlias("sniffer/sniffer", "sniffer");
+        bindEntityAlias("strider/strider", "strider");
+        bindEntityAlias("strider/strider_cold", "strider_cold");
+        bindEntityAlias("villager/villager", "villager");
+        bindEntityAlias("wandering_trader", "wandering_trader");
+        bindEntityAlias("warden/warden", "warden");
+        bindEntityAlias("warden/warden_bioluminescent_overlay", "warden_bioluminescent_overlay");
+        bindEntityAlias("warden/warden_heart", "warden_heart");
+        bindEntityAlias("witch", "witch");
+        bindEntityAlias("wither/wither", "wither");
+    }
+
+    private void bindEntityAlias(String mcSubPath, String jzEntityKey) {
+        String target = "minecraft:entity/" + jzEntityKey;
+        bindAlias("textures/entity/" + mcSubPath + ".png", target);
+        bindAlias("textures/entity/" + mcSubPath, target);
+        bindAlias("entity/" + mcSubPath, target);
+        bindAlias("textures/entity/" + jzEntityKey + ".png", target);
+        bindAlias("entity/" + jzEntityKey, target);
     }
 
     private void bindAlias(String csCatalogName, String minecraftId) {
