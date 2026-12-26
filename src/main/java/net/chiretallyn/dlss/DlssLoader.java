@@ -20,7 +20,10 @@ public final class DlssLoader {
 
     public static final NativeLoader.LibrarySpec SPEC = NativeLoader.spec("dlss")
             .primary("windows-x64", "sl.interposer.dll",
-                    "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.dlss_d.dll", "sl.reflex.dll", "sl.nis.dll")
+                    "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.dlss_d.dll",
+                    "sl.reflex.dll", "sl.pcl.dll", "sl.nis.dll", "sl.deepdvc.dll",
+                    "NvLowLatencyVk.dll",
+                    "nvngx_dlss.dll", "nvngx_dlssd.dll", "nvngx_dlssg.dll", "nvngx_deepdvc.dll")
             .systemFallbacks("sl.interposer", "nvapi64");
 
     private static volatile boolean loaded = false;

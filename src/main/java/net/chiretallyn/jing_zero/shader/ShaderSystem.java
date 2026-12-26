@@ -2258,6 +2258,8 @@ public final class ShaderSystem {
         boolean xessRan = false;
         boolean dlssRan = false;
         if (cfgGpuDenoiser && (cfgDlssEnabled || cfgXessEnabled || cfgStreamlineNisEnabled || cfgDeepDvcEnabled) && imgXessOutput != null) {
+            long tUp = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::Upscaler");
+            try {
             MemorySegment upPreBars = batchSched.borrowImageBarrierArray(3);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 0, imgMotionVector.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 1, imgReactiveMask.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
@@ -2275,9 +2277,19 @@ public final class ShaderSystem {
                 if (sl.ensureInitialized(vctx.getVkInstance(), vctx.getPhysicalDeviceInfo().device(), device,
                         vctx.getGraphicsQueueFamily(), displayWidth, displayHeight, cfgDlssMode, allowNonNv)) {
                     if (cfgDlssEnabled) {
-                        dlssRan = sl.execute(cmd);
+                        dlssRan = sl.execute(
+                                cmd,
+                                imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(), width, height, 97,
+                                imgMotionVector.image(), imgMotionVector.imageView(), imgMotionVector.memoryHandle(), 83,
+                                imgHwrtDepth.image(), imgHwrtDepth.imageView(), imgHwrtDepth.memoryHandle(), 100,
+                                imgReactiveMask.image(), imgReactiveMask.imageView(), imgReactiveMask.memoryHandle(), 9,
+                                imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97,
+                                lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
                     } else if (cfgStreamlineNisEnabled) {
-                        dlssRan = sl.executeNis(cmd);
+                        dlssRan = sl.executeNis(
+                                cmd,
+                                imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(), width, height, 97,
+                                imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                     }
                     if (cfgDeepDvcEnabled) {
                         sl.executeDeepDvc(cmd);
@@ -2301,6 +2313,9 @@ public final class ShaderSystem {
             if (dlssRan || xessRan) {
                 transitionImage(cmd, imgXessOutput.image(), 1, 5 /* SHADER_READ_ONLY */, shaderRwAccess, shaderRAccess,
                         Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
+            }
+            } finally {
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tUp, "ShaderSystem::Upscaler");
             }
         }
         this.lastXessRan = xessRan;
@@ -2911,7 +2926,7 @@ public final class ShaderSystem {
                 float pTick = mcSpot.getFrameTime();
                 spotCount = emitter.collectFromEntities(
                         mcSpot.level.entitiesForRendering(),
-                        camPos[0], camPos[1], camPos[2],
+                        camX, camY, camZ,
                         96.0 * 96.0, pTick);
             } else {
                 emitter.reset();

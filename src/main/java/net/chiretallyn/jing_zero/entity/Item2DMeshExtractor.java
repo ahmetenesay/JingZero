@@ -562,7 +562,7 @@ public final class Item2DMeshExtractor {
         if (solidCount == 0) {
             return null;
         }
-        return new Ktx2TextureLoader.AlphaMaskGrid(dstW, dstH, clampedMip, solid);
+        return new Ktx2TextureLoader.AlphaMaskGrid(dstW, dstH, solid);
     }
 
     private static int emitQuad(

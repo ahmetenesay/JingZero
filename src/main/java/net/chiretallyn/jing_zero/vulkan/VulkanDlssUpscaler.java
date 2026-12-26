@@ -10,7 +10,14 @@ import net.chiretallyn.dlss.options.sl_NISOptions;
 import net.chiretallyn.dlss.options.sl_Preferences;
 import net.chiretallyn.dlss.options.sl_ReflexOptions;
 import net.chiretallyn.dlss.types.sl_AdapterInfo;
+import net.chiretallyn.dlss.types.sl_BaseStructure;
+import net.chiretallyn.dlss.types.sl_Constants;
+import net.chiretallyn.dlss.types.sl_Extent;
+import net.chiretallyn.dlss.types.sl_Resource;
+import net.chiretallyn.dlss.types.sl_ResourceTag;
+import net.chiretallyn.dlss.types.sl_StructType;
 import net.chiretallyn.dlss.types.sl_ViewportHandle;
+import net.chiretallyn.dlss.types.sl_float2;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -42,8 +49,48 @@ public final class VulkanDlssUpscaler {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-Streamline");
     private static final VulkanDlssUpscaler INSTANCE = new VulkanDlssUpscaler();
 
-    private static final long SL_SDK_VERSION = 20000L; // Streamline 2.x
+    // Exact NVIDIA Streamline 2.14.16 Host SDK Version bit-packing (verified against sl.interposer.dll):
+    //   [63:48] = major (2), [47:32] = minor (14), [31:16] = build (16), [15:0] = magic (0xFEDC)
+    public static final long SL_SDK_VERSION = (2L << 48) | (14L << 32) | (16L << 16) | 0xFEDCL;
     private static final int SL_RESULT_OK = 0;
+
+    // Streamline sl_BufferType constants (sl_core_types.h)
+    private static final int SL_BUFFER_DEPTH = 0;
+    private static final int SL_BUFFER_MOTION_VECTORS = 1;
+    private static final int SL_BUFFER_SCALING_INPUT_COLOR = 3;
+    private static final int SL_BUFFER_SCALING_OUTPUT_COLOR = 4;
+    private static final int SL_BUFFER_BIAS_CURRENT_COLOR_HINT = 29;
+
+    // Exact official NVIDIA Streamline StructType GUID tails
+    private static final byte[] UUID_PREFERENCES = {(byte) 0x8d, (byte) 0xa1, (byte) 0x67, (byte) 0x16, (byte) 0xd8, (byte) 0x79, (byte) 0xfb, (byte) 0x14};
+    private static final byte[] UUID_ADAPTER_INFO = {(byte) 0x9f, (byte) 0x42, (byte) 0xcb, (byte) 0x61, (byte) 0x42, (byte) 0xc9, (byte) 0xc3, (byte) 0xd4};
+    private static final byte[] UUID_VULKAN_INFO = {(byte) 0xbd, (byte) 0xb5, (byte) 0x47, (byte) 0xa5, (byte) 0xba, (byte) 0x2f, (byte) 0x45, (byte) 0xd6};
+    private static final byte[] UUID_VIEWPORT = {(byte) 0x99, (byte) 0x94, (byte) 0xfb, (byte) 0xe5, (byte) 0x25, (byte) 0x69, (byte) 0xaa, (byte) 0xa4};
+    private static final byte[] UUID_CONSTANTS = {(byte) 0xa9, (byte) 0x0c, (byte) 0xe0, (byte) 0xc4, (byte) 0x9e, (byte) 0xb2, (byte) 0x3a, (byte) 0xfe};
+    private static final byte[] UUID_RESOURCE = {(byte) 0x83, (byte) 0x91, (byte) 0x13, (byte) 0xf8, (byte) 0x72, (byte) 0x1c, (byte) 0x72, (byte) 0x61};
+    private static final byte[] UUID_RESOURCE_TAG = {(byte) 0x87, (byte) 0xff, (byte) 0x1a, (byte) 0xf3, (byte) 0x84, (byte) 0x5b, (byte) 0xe6, (byte) 0x53};
+    private static final byte[] UUID_DLSS_OPTS = {(byte) 0xa9, (byte) 0x2d, (byte) 0x63, (byte) 0x8d, (byte) 0x42, (byte) 0x10, (byte) 0x57, (byte) 0xb8};
+    private static final byte[] UUID_DLSSD_OPTS = {(byte) 0x96, (byte) 0x33, (byte) 0xa4, (byte) 0x4d, (byte) 0x1f, (byte) 0x7f, (byte) 0x9c, (byte) 0xb8};
+    private static final byte[] UUID_DLSSG_OPTS = {(byte) 0xa1, (byte) 0xe6, (byte) 0x3a, (byte) 0x9e, (byte) 0x86, (byte) 0x52, (byte) 0x56, (byte) 0xc5};
+    private static final byte[] UUID_NIS_OPTS = {(byte) 0x9c, (byte) 0x8a, (byte) 0xf4, (byte) 0x95, (byte) 0xd0, (byte) 0x1b, (byte) 0x36, (byte) 0xf3};
+    private static final byte[] UUID_REFLEX_OPTS = {(byte) 0xa6, (byte) 0x51, (byte) 0xc4, (byte) 0x96, (byte) 0x5e, (byte) 0x21, (byte) 0x54, (byte) 0x34};
+    private static final byte[] UUID_DEEPDVC_OPTS = {(byte) 0x91, (byte) 0x67, (byte) 0x27, (byte) 0xda, (byte) 0x30, (byte) 0xa3, (byte) 0x04, (byte) 0x6b};
+
+    private static void initBaseStructure(MemorySegment base, int d1, int d2, int d3, byte[] d4, long structVersion) {
+        sl_BaseStructure.next(base, MemorySegment.NULL);
+        MemorySegment st = sl_BaseStructure.structType(base);
+        sl_StructType.data1(st, d1);
+        sl_StructType.data2(st, (short) d2);
+        sl_StructType.data3(st, (short) d3);
+        for (int i = 0; i < 8; i++) {
+            st.set(ValueLayout.JAVA_BYTE, 8L + i, d4[i]);
+        }
+        sl_BaseStructure.structVersion(base, structVersion);
+    }
+
+    public static long getStreamlineSdkVersion() {
+        return SL_SDK_VERSION;
+    }
 
     private boolean initAttempted = false;
     private boolean slInitialized = false;
@@ -126,20 +173,23 @@ public final class VulkanDlssUpscaler {
         }
     }
 
-    public void configureReflex(boolean enabled, boolean boost) {
-        this.cfgReflexEnabled = enabled;
-        this.cfgReflexBoost = boost;
-        if (slInitialized && vulkanBound && reflexSupported) {
-            try (Arena arena = Arena.ofConfined()) {
-                MemorySegment rOpts = sl_ReflexOptions.allocate(arena);
-                rOpts.fill((byte) 0);
-                sl_ReflexOptions.mode(rOpts, !enabled ? 0 : (boost ? 2 : 1)); // 0=Off, 1=LowLatency, 2=LowLatencyWithBoost
-                sl_ReflexOptions.frameLimitUs(rOpts, 0);
-                sl_ReflexOptions.useMarkersToOptimize(rOpts, true);
-                DLSS.slReflexSetOptions(rOpts);
-            } catch (Throwable ignored) {
-            }
-        }
+    private static void populateVkTex2dResource(
+            MemorySegment res,
+            MemorySegment img, MemorySegment view, long memHandle,
+            int w, int h, int vkFormat, int vkLayout, int vkUsage) {
+        res.fill((byte) 0);
+        initBaseStructure(sl_Resource.base(res), 0x3a9d70cf, 0x2418, 0x4b72, UUID_RESOURCE, 1L);
+        sl_Resource.type(res, DLSS.sl_ResourceType_eTex2d());
+        sl_Resource.native_(res, img);
+        sl_Resource.memory(res, memHandle != 0L ? MemorySegment.ofAddress(memHandle) : MemorySegment.NULL);
+        sl_Resource.view(res, view);
+        sl_Resource.state(res, vkLayout);
+        sl_Resource.width(res, w);
+        sl_Resource.height(res, h);
+        sl_Resource.nativeFormat(res, vkFormat);
+        sl_Resource.mipLevels(res, 1);
+        sl_Resource.arrayLayers(res, 1);
+        sl_Resource.usage(res, vkUsage);
     }
 
     public synchronized boolean ensureInitialized(
@@ -151,6 +201,43 @@ public final class VulkanDlssUpscaler {
             int outputHeight,
             int upscalingMode) {
         return ensureInitialized(vkInstance, vkPhysicalDevice, vkDevice, queueFamily, outputWidth, outputHeight, upscalingMode, false);
+    }
+
+    private static void populateResourceTag(
+            MemorySegment tag, MemorySegment resPtr, int bufferType, int w, int h) {
+        tag.fill((byte) 0);
+        initBaseStructure(sl_ResourceTag.base(tag), 0x4c6a5aad, 0xb445, 0x496c, UUID_RESOURCE_TAG, 1L);
+        sl_ResourceTag.resource(tag, resPtr);
+        sl_ResourceTag.type(tag, bufferType);
+        sl_ResourceTag.lifecycle(tag, DLSS.sl_ResourceLifecycle_eValidUntilEvaluate());
+        MemorySegment ext = sl_ResourceTag.extent(tag);
+        sl_Extent.top(ext, 0);
+        sl_Extent.left(ext, 0);
+        sl_Extent.width(ext, w);
+        sl_Extent.height(ext, h);
+    }
+
+    public void configureReflex(boolean enabled, boolean boost) {
+        this.cfgReflexEnabled = enabled;
+        this.cfgReflexBoost = boost;
+        if (slInitialized && vulkanBound && reflexSupported) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment rOpts = sl_ReflexOptions.allocate(arena);
+                rOpts.fill((byte) 0);
+                initBaseStructure(sl_ReflexOptions.base(rOpts), 0xf03af81a, 0x6d0b, 0x4902, UUID_REFLEX_OPTS, 1L);
+                sl_ReflexOptions.mode(rOpts, !enabled ? 0 : (boost ? 2 : 1)); // 0=Off, 1=LowLatency, 2=LowLatencyWithBoost
+                sl_ReflexOptions.frameLimitUs(rOpts, 0);
+                sl_ReflexOptions.useMarkersToOptimize(rOpts, true);
+                DLSS.slReflexSetOptions(rOpts);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public synchronized boolean execute(MemorySegment cmd) {
+        return executeFeature(cmd, (cfgRayReconstruction && dlssRrSupported)
+                ? DLSS.SL_FEATURE_DLSS_RR()
+                : DLSS.SL_FEATURE_DLSS());
     }
 
     public synchronized boolean ensureInitialized(
@@ -196,18 +283,7 @@ public final class VulkanDlssUpscaler {
 
                     MemorySegment pref = sl_Preferences.allocate(arena);
                     pref.fill((byte) 0);
-                    // Populate exact NVIDIA Streamline sl_BaseStructure (structType = kStructTypePreferences, structVersion = 1)
-                    // Leaving structType zeroed causes slInit to reject with sl_Result_eErrorInvalidParameter (25)!
-                    MemorySegment base = sl_Preferences.base(pref);
-                    MemorySegment st = net.chiretallyn.dlss.types.sl_BaseStructure.structType(base);
-                    net.chiretallyn.dlss.types.sl_StructType.data1(st, 0x1ca10965);
-                    net.chiretallyn.dlss.types.sl_StructType.data2(st, (short) 0xbf8e);
-                    net.chiretallyn.dlss.types.sl_StructType.data3(st, (short) 0x432b);
-                    byte[] prefUuidTail = {(byte) 0x8d, (byte) 0xa1, (byte) 0x67, (byte) 0x16, (byte) 0xd8, (byte) 0x79, (byte) 0xfb, (byte) 0x14};
-                    for (int ui = 0; ui < 8; ui++) {
-                        st.set(ValueLayout.JAVA_BYTE, 8L + ui, prefUuidTail[ui]);
-                    }
-                    net.chiretallyn.dlss.types.sl_BaseStructure.structVersion(base, 1L);
+                    initBaseStructure(sl_Preferences.base(pref), 0x1ca10965, 0xbf8e, 0x432b, UUID_PREFERENCES, 1L);
                     sl_Preferences.showConsole(pref, false);
                     sl_Preferences.logLevel(pref, DLSS.sl_LogLevel_eOff());
                     if (pluginDirStr != null) {
@@ -237,11 +313,7 @@ public final class VulkanDlssUpscaler {
                     sl_Preferences.projectId(pref, arena.allocateFrom("JingZero"));
                     sl_Preferences.renderAPI(pref, DLSS.sl_RenderAPI_eVulkan());
 
-                    long sdkVer214 = (2L << 32) | (14L << 16) | 16L;
-                    int initRes = DLSS.slInit(pref, sdkVer214);
-                    if (initRes != SL_RESULT_OK) {
-                        initRes = DLSS.slInit(pref, SL_SDK_VERSION);
-                    }
+                    int initRes = DLSS.slInit(pref, SL_SDK_VERSION);
                     if (initRes != SL_RESULT_OK) {
                         LOGGER.warn("[VulkanDlssUpscaler] slInit returned {}; falling back cleanly.", initRes);
                         return false;
@@ -250,6 +322,7 @@ public final class VulkanDlssUpscaler {
 
                     MemorySegment adapterInfo = sl_AdapterInfo.allocate(arena);
                     adapterInfo.fill((byte) 0);
+                    initBaseStructure(sl_AdapterInfo.base(adapterInfo), 0x0677315f, 0xa746, 0x4492, UUID_ADAPTER_INFO, 1L);
                     dlssSupported = (DLSS.slIsFeatureSupported(DLSS.SL_FEATURE_DLSS(), adapterInfo) == SL_RESULT_OK);
                     dlssRrSupported = (DLSS.slIsFeatureSupported(DLSS.SL_FEATURE_DLSS_RR(), adapterInfo) == SL_RESULT_OK);
                     dlssGSupported = (DLSS.slIsFeatureSupported(DLSS.SL_FEATURE_DLSS_G(), adapterInfo) == SL_RESULT_OK);
@@ -272,15 +345,27 @@ public final class VulkanDlssUpscaler {
                         LOGGER.info("[VulkanDlssUpscaler] Streamline slSetVulkanInfo symbol unavailable; Vulkan Streamline requires interposer hook.");
                         return false;
                     }
-                    MemorySegment vkInfo = arena.allocate(64L, 8L);
+                    // Exact sl::VulkanInfo v3 layout (sl_helpers_vk.h):
+                    //   [0..31]  sl_BaseStructure (structType=0EED6FD5-82CD-43A9-BDB5-47A5BA2F45D6, version=3)
+                    //   [32..39] VkDevice device
+                    //   [40..47] VkInstance instance
+                    //   [48..55] VkPhysicalDevice physicalDevice
+                    //   [56..79] compute/graphics/opticalFlow queue index & family (6 x uint32_t)
+                    //   [80]     bool useNativeOpticalFlowMode (+ 3 bytes pad)
+                    //   [84..95] compute/graphics/opticalFlow queue create flags (3 x uint32_t)
+                    MemorySegment vkInfo = arena.allocate(96L, 8L);
                     vkInfo.fill((byte) 0);
-                    vkInfo.set(ValueLayout.JAVA_LONG, 0L, vkDevice.address());
-                    vkInfo.set(ValueLayout.JAVA_LONG, 8L, vkInstance.address());
-                    vkInfo.set(ValueLayout.JAVA_LONG, 16L, vkPhysicalDevice.address());
-                    vkInfo.set(ValueLayout.JAVA_INT, 24L, 0);
-                    vkInfo.set(ValueLayout.JAVA_INT, 28L, queueFamily);
-                    vkInfo.set(ValueLayout.JAVA_INT, 32L, 0);
-                    vkInfo.set(ValueLayout.JAVA_INT, 36L, queueFamily);
+                    initBaseStructure(vkInfo.asSlice(0L, 32L), 0x0eed6fd5, 0x82cd, 0x43a9, UUID_VULKAN_INFO, 3L);
+                    vkInfo.set(ValueLayout.JAVA_LONG, 32L, vkDevice.address());
+                    vkInfo.set(ValueLayout.JAVA_LONG, 40L, vkInstance.address());
+                    vkInfo.set(ValueLayout.JAVA_LONG, 48L, vkPhysicalDevice.address());
+                    vkInfo.set(ValueLayout.JAVA_INT, 56L, 0);
+                    vkInfo.set(ValueLayout.JAVA_INT, 60L, queueFamily);
+                    vkInfo.set(ValueLayout.JAVA_INT, 64L, 0);
+                    vkInfo.set(ValueLayout.JAVA_INT, 68L, queueFamily);
+                    vkInfo.set(ValueLayout.JAVA_INT, 72L, 0);
+                    vkInfo.set(ValueLayout.JAVA_INT, 76L, queueFamily);
+                    vkInfo.set(ValueLayout.JAVA_BYTE, 80L, (byte) 0);
 
                     MethodHandle mhSetVk = Linker.nativeLinker().downcallHandle(
                             optSetVk.get(), FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
@@ -305,38 +390,48 @@ public final class VulkanDlssUpscaler {
         }
     }
 
+    public synchronized boolean executeNis(MemorySegment cmd) {
+        if (!nisSupported) return false;
+        return executeFeature(cmd, DLSS.SL_FEATURE_NIS());
+    }
+
     private void applyDynamicFeatureOptions() {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment vp = sl_ViewportHandle.allocate(arena);
             vp.fill((byte) 0);
+            initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
 
             if (dlssSupported) {
                 MemorySegment opts = sl_DLSSOptions.allocate(arena);
                 opts.fill((byte) 0);
+                initBaseStructure(sl_DLSSOptions.base(opts), 0x6ac826e4, 0x4c61, 0x4101, UUID_DLSS_OPTS, 3L);
                 sl_DLSSOptions.mode(opts, activeMode);
                 sl_DLSSOptions.outputWidth(opts, activeOutW);
                 sl_DLSSOptions.outputHeight(opts, activeOutH);
                 sl_DLSSOptions.sharpness(opts, 0.0f);
                 sl_DLSSOptions.preExposure(opts, 1.0f);
                 sl_DLSSOptions.exposureScale(opts, 1.0f);
-                sl_DLSSOptions.colorBuffersHDR(opts, 1);
+                sl_DLSSOptions.colorBuffersHDR(opts, DLSS.sl_Boolean_eTrue());
+                sl_DLSSOptions.useAutoExposure(opts, DLSS.sl_Boolean_eTrue());
                 DLSS.slDLSSSetOptions(vp, opts);
             }
             if (dlssRrSupported) {
                 MemorySegment rrOpts = sl_DLSSDOptions.allocate(arena);
                 rrOpts.fill((byte) 0);
+                initBaseStructure(sl_DLSSDOptions.base(rrOpts), 0x0ad87504, 0x774e, 0x4bf3, UUID_DLSSD_OPTS, 3L);
                 sl_DLSSDOptions.mode(rrOpts, cfgRayReconstruction ? activeMode : 0);
                 sl_DLSSDOptions.outputWidth(rrOpts, activeOutW);
                 sl_DLSSDOptions.outputHeight(rrOpts, activeOutH);
                 sl_DLSSDOptions.sharpness(rrOpts, 0.0f);
                 sl_DLSSDOptions.preExposure(rrOpts, 1.0f);
                 sl_DLSSDOptions.exposureScale(rrOpts, 1.0f);
-                sl_DLSSDOptions.colorBuffersHDR(rrOpts, 1);
+                sl_DLSSDOptions.colorBuffersHDR(rrOpts, DLSS.sl_Boolean_eTrue());
                 DLSS.slDLSSDSetOptions(vp, rrOpts);
             }
             if (dlssGSupported) {
                 MemorySegment gOpts = sl_DLSSGOptions.allocate(arena);
                 gOpts.fill((byte) 0);
+                initBaseStructure(sl_DLSSGOptions.base(gOpts), 0xfac5f1cb, 0x2dfd, 0x4f36, UUID_DLSSG_OPTS, 5L);
                 sl_DLSSGOptions.mode(gOpts, cfgFrameGenMode > 0 ? 1 : 0);
                 sl_DLSSGOptions.numFramesToGenerate(gOpts, cfgFrameGenMode > 0 ? 1 : 0);
                 DLSS.slDLSSGSetOptions(vp, gOpts);
@@ -344,6 +439,7 @@ public final class VulkanDlssUpscaler {
             if (nisSupported) {
                 MemorySegment nOpts = sl_NISOptions.allocate(arena);
                 nOpts.fill((byte) 0);
+                initBaseStructure(sl_NISOptions.base(nOpts), 0x676610e5, 0x9674, 0x4d3a, UUID_NIS_OPTS, 1L);
                 sl_NISOptions.mode(nOpts, 1 /* eScaler */);
                 sl_NISOptions.hdrMode(nOpts, 1 /* eLinear */);
                 sl_NISOptions.sharpness(nOpts, cfgNisSharpness);
@@ -352,6 +448,7 @@ public final class VulkanDlssUpscaler {
             if (deepDvcSupported) {
                 MemorySegment dOpts = sl_DeepDVCOptions.allocate(arena);
                 dOpts.fill((byte) 0);
+                initBaseStructure(sl_DeepDVCOptions.base(dOpts), 0x23288aad, 0x7e7e, 0xbe2a, UUID_DEEPDVC_OPTS, 1L);
                 sl_DeepDVCOptions.mode(dOpts, cfgDeepDvcEnabled ? 1 : 0);
                 sl_DeepDVCOptions.intensity(dOpts, cfgDeepDvcIntensity);
                 sl_DeepDVCOptions.saturationBoost(dOpts, cfgDeepDvcSatBoost);
@@ -364,20 +461,131 @@ public final class VulkanDlssUpscaler {
         }
     }
 
-    public synchronized boolean execute(MemorySegment cmd) {
-        return executeFeature(cmd, (cfgRayReconstruction && dlssRrSupported)
-                ? DLSS.SL_FEATURE_DLSS_RR()
-                : DLSS.SL_FEATURE_DLSS());
-    }
-
-    public synchronized boolean executeNis(MemorySegment cmd) {
-        if (!nisSupported) return false;
-        return executeFeature(cmd, DLSS.SL_FEATURE_NIS());
-    }
-
     public synchronized boolean executeDeepDvc(MemorySegment cmd) {
         if (!cfgDeepDvcEnabled || !deepDvcSupported) return false;
         return executeFeature(cmd, DLSS.SL_FEATURE_DEEPDVC());
+    }
+
+    public synchronized boolean execute(
+            MemorySegment cmd,
+            MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt,
+            MemorySegment mvecImg, MemorySegment mvecView, long mvecMem, int mvecFmt,
+            MemorySegment depthImg, MemorySegment depthView, long depthMem, int depthFmt,
+            MemorySegment reactiveImg, MemorySegment reactiveView, long reactiveMem, int reactiveFmt,
+            MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
+            float jitterX, float jitterY, boolean reset, float fovYRad) {
+        int featureId = (cfgRayReconstruction && dlssRrSupported)
+                ? DLSS.SL_FEATURE_DLSS_RR()
+                : DLSS.SL_FEATURE_DLSS();
+        return executeFeatureWithResources(cmd, featureId,
+                colorImg, colorView, colorMem, renderW, renderH, colorFmt,
+                mvecImg, mvecView, mvecMem, mvecFmt,
+                depthImg, depthView, depthMem, depthFmt,
+                reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                outImg, outView, outMem, outW, outH, outFmt,
+                jitterX, jitterY, reset, fovYRad);
+    }
+
+    public synchronized boolean executeNis(
+            MemorySegment cmd,
+            MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt,
+            MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt) {
+        if (!nisSupported) return false;
+        return executeFeatureWithResources(cmd, DLSS.SL_FEATURE_NIS(),
+                colorImg, colorView, colorMem, renderW, renderH, colorFmt,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                outImg, outView, outMem, outW, outH, outFmt,
+                0.0f, 0.0f, false, (float) Math.toRadians(70.0));
+    }
+
+    private boolean executeFeatureWithResources(
+            MemorySegment cmd, int featureId,
+            MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt,
+            MemorySegment mvecImg, MemorySegment mvecView, long mvecMem, int mvecFmt,
+            MemorySegment depthImg, MemorySegment depthView, long depthMem, int depthFmt,
+            MemorySegment reactiveImg, MemorySegment reactiveView, long reactiveMem, int reactiveFmt,
+            MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
+            float jitterX, float jitterY, boolean reset, float fovYRad) {
+        if (!slInitialized || !vulkanBound || cmd == null || cmd.equals(MemorySegment.NULL)
+                || colorImg == null || colorImg.equals(MemorySegment.NULL)
+                || outImg == null || outImg.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment pFrameIdx = arena.allocateFrom(ValueLayout.JAVA_INT, ++frameIndex);
+            MemorySegment pToken = arena.allocate(ValueLayout.JAVA_LONG);
+            if (DLSS.slGetNewFrameToken(pToken, pFrameIdx) != SL_RESULT_OK) {
+                return false;
+            }
+            MemorySegment token = MemorySegment.ofAddress(pToken.get(ValueLayout.JAVA_LONG, 0L));
+            MemorySegment vp = sl_ViewportHandle.allocate(arena);
+            vp.fill((byte) 0);
+            initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
+
+            // 1. Supply per-frame Streamline Constants (jitter, mvec scale, depth convention, reset)
+            MemorySegment consts = sl_Constants.allocate(arena);
+            consts.fill((byte) 0);
+            initBaseStructure(sl_Constants.base(consts), 0xdcd35ad7, 0x4e4a, 0x4bad, UUID_CONSTANTS, 2L);
+            MemorySegment jit = sl_Constants.jitterOffset(consts);
+            sl_float2.x(jit, jitterX);
+            sl_float2.y(jit, jitterY);
+            MemorySegment mvScale = sl_Constants.mvecScale(consts);
+            sl_float2.x(mvScale, 1.0f);
+            sl_float2.y(mvScale, 1.0f);
+            sl_Constants.cameraNear(consts, 0.05f);
+            sl_Constants.cameraFar(consts, 16384.0f);
+            sl_Constants.cameraFOV(consts, fovYRad > 0.05f ? fovYRad : (float) Math.toRadians(70.0));
+            sl_Constants.cameraAspectRatio(consts, (float) Math.max(1, outW) / (float) Math.max(1, outH));
+            sl_Constants.depthInverted(consts, DLSS.sl_Boolean_eFalse());
+            sl_Constants.cameraMotionIncluded(consts, DLSS.sl_Boolean_eTrue());
+            sl_Constants.motionVectors3D(consts, DLSS.sl_Boolean_eFalse());
+            sl_Constants.reset(consts, reset ? DLSS.sl_Boolean_eTrue() : DLSS.sl_Boolean_eFalse());
+            sl_Constants.orthographicProjection(consts, DLSS.sl_Boolean_eFalse());
+            sl_Constants.motionVectorsDilated(consts, DLSS.sl_Boolean_eFalse());
+            sl_Constants.motionVectorsJittered(consts, DLSS.sl_Boolean_eFalse());
+            DLSS.slSetConstants(consts, token, vp);
+
+            // 2. Tag input/output Vulkan VkImages for Streamline DLSS / NIS
+            int maxTags = 5;
+            MemorySegment resArr = sl_Resource.allocateArray(maxTags, arena);
+            MemorySegment tagArr = sl_ResourceTag.allocateArray(maxTags, arena);
+            int tagCount = 0;
+
+            final int USAGE_SAMPLED_STORAGE = 0x04 | 0x08; // VK_IMAGE_USAGE_SAMPLED_BIT | STORAGE_BIT
+            MemorySegment rColor = sl_Resource.asSlice(resArr, tagCount);
+            populateVkTex2dResource(rColor, colorImg, colorView, colorMem, renderW, renderH, colorFmt, 5 /* SHADER_READ_ONLY */, USAGE_SAMPLED_STORAGE);
+            populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rColor, SL_BUFFER_SCALING_INPUT_COLOR, renderW, renderH);
+
+            MemorySegment rOut = sl_Resource.asSlice(resArr, tagCount);
+            populateVkTex2dResource(rOut, outImg, outView, outMem, outW, outH, outFmt, 1 /* GENERAL */, USAGE_SAMPLED_STORAGE);
+            populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rOut, SL_BUFFER_SCALING_OUTPUT_COLOR, outW, outH);
+
+            if (depthImg != null && !depthImg.equals(MemorySegment.NULL)) {
+                MemorySegment rDepth = sl_Resource.asSlice(resArr, tagCount);
+                populateVkTex2dResource(rDepth, depthImg, depthView, depthMem, renderW, renderH, depthFmt, 5, USAGE_SAMPLED_STORAGE);
+                populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rDepth, SL_BUFFER_DEPTH, renderW, renderH);
+            }
+            if (mvecImg != null && !mvecImg.equals(MemorySegment.NULL)) {
+                MemorySegment rMvec = sl_Resource.asSlice(resArr, tagCount);
+                populateVkTex2dResource(rMvec, mvecImg, mvecView, mvecMem, renderW, renderH, mvecFmt, 5, USAGE_SAMPLED_STORAGE);
+                populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rMvec, SL_BUFFER_MOTION_VECTORS, renderW, renderH);
+            }
+            if (reactiveImg != null && !reactiveImg.equals(MemorySegment.NULL)) {
+                MemorySegment rReact = sl_Resource.asSlice(resArr, tagCount);
+                populateVkTex2dResource(rReact, reactiveImg, reactiveView, reactiveMem, renderW, renderH, reactiveFmt, 5, USAGE_SAMPLED_STORAGE);
+                populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rReact, SL_BUFFER_BIAS_CURRENT_COLOR_HINT, renderW, renderH);
+            }
+
+            if (DLSS.slSetTag(vp, tagArr, tagCount, cmd) != SL_RESULT_OK) {
+                return false;
+            }
+            MemorySegment inputs = arena.allocateFrom(ValueLayout.JAVA_LONG, vp.address());
+            return DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd) == SL_RESULT_OK;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private boolean executeFeature(MemorySegment cmd, int featureId) {
@@ -393,6 +601,7 @@ public final class VulkanDlssUpscaler {
             MemorySegment token = MemorySegment.ofAddress(pToken.get(ValueLayout.JAVA_LONG, 0L));
             MemorySegment vp = sl_ViewportHandle.allocate(arena);
             vp.fill((byte) 0);
+            initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
             MemorySegment inputs = arena.allocateFrom(ValueLayout.JAVA_LONG, vp.address());
             return DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd) == SL_RESULT_OK;
         } catch (Throwable t) {

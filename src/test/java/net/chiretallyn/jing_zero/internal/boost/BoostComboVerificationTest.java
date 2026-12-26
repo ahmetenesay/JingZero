@@ -5,15 +5,19 @@ import com.mojang.brigadier.ParseResults;
 import net.chiretallyn.advisor.AdvisorLoader;
 import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
 import net.chiretallyn.jing_zero.entity.Item2DMeshExtractor;
+import net.chiretallyn.jing_zero.profiler.AdvisorProfilerBackend;
 import net.chiretallyn.jing_zero.profiler.JzProfilerCommand;
 import net.chiretallyn.jing_zero.profiler.JzProfilerManager;
+import net.chiretallyn.jing_zero.profiler.NvtxProfilerBackend;
 import net.chiretallyn.jing_zero.profiler.ProfilerDomain;
 import net.chiretallyn.jing_zero.profiler.ProfilerTool;
 import net.chiretallyn.jing_zero.profiler.TraceTimelineRecorder;
 import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
+import net.chiretallyn.jing_zero.server.tick.SynchronizedLongLinkedOpenHashSet;
 import net.chiretallyn.jing_zero.server.tick.TbbServerTickDag;
 import net.chiretallyn.jing_zero.shader.ShaderSystem;
 import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
+import net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler;
 import net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline;
 import net.chiretallyn.nvtx.NvtxLoader;
 import net.chiretallyn.vtune.VtuneLoader;
@@ -56,6 +60,10 @@ public final class BoostComboVerificationTest {
             runProfilerSubprocessProbe();
             return;
         }
+        if (args.length > 0 && "--dlss-probe".equals(args[0])) {
+            runDlssSubprocessProbe();
+            return;
+        }
 
         System.out.println("================================================================================");
         System.out.println("  JingZero Boost-Combo Full Verification Suite (4 Workstreams + Edge Cases)");
@@ -66,16 +74,20 @@ public final class BoostComboVerificationTest {
         test("A2. Resolution & FOV Adaptive RT-to-Raster Cutoff Math + Edge Cases", BoostComboVerificationTest::testAdaptiveRtCutoffMath);
         test("A3. Distant Horizons Raster Meshlet Builder + Edge Cases", BoostComboVerificationTest::testDhMeshletBuilder);
         test("A4. Compiled SPIR-V Shaders Magic & Non-Empty Integrity", BoostComboVerificationTest::testCompiledSpirvIntegrity);
+        test("A5. DH Meshlet Builder Zero Truncation on 200 Unshared Quads (400 Tris)", BoostComboVerificationTest::testDhMeshletZeroTruncation);
+        test("A6. NVIDIA Streamline Host SDK Version Live slInit == 0 Probe", BoostComboVerificationTest::testStreamlineLiveSlInit);
 
         // Workstream B
         test("B1. TBB Cooperative Parallel DAG 2000-Item Stress & Pump", BoostComboVerificationTest::testTbbCooperativeDagStress);
         test("B2. TBB Cooperative DAG Worker Exception Resilience (No Deadlock)", BoostComboVerificationTest::testTbbDagExceptionResilience);
         test("B3. DeferredServerMutationQueue 8-Thread Concurrency & Deterministic Drain", BoostComboVerificationTest::testDeferredMutationQueueConcurrency);
+        test("B4. SynchronizedLongLinkedOpenHashSet 8-Thread Concurrency Stress", BoostComboVerificationTest::testSynchronizedLongLinkedSetStress);
 
         // Workstream C
         test("C1. Watertight 2D Item Manifold Invariants (Donut, Checker, Single, Empty)", BoostComboVerificationTest::testWatertightItemSyntheticInvariants);
         test("C2. Watertight BlockElement Generation & UV [0..16] Bounds", BoostComboVerificationTest::testWatertightBlockElements);
         test("C3. Real KTX2 Mip-Scaled Extraction (diamond_sword Mips 0..6 -> 1024px..16px)", BoostComboVerificationTest::testRealKtx2MipScaledExtraction);
+        test("C4. Exact Half-Texel FP16 UV Invariant Across All 7 Mips + Atlas Sub-Rect", BoostComboVerificationTest::testHalfTexelFp16UvAndAtlasSubRect);
 
         // Workstream D
         test("D1. Profiler Default-Disabled Zero-Overhead Contract", BoostComboVerificationTest::testProfilerDefaultDisabled);
@@ -83,6 +95,7 @@ public final class BoostComboVerificationTest {
         test("D3. TraceTimelineRecorder Multi-Thread Perfetto JSON + Summary Output", BoostComboVerificationTest::testTraceTimelineRecorder);
         test("D4. Brigadier /jz profiler Command Tree Parsing & Validation", BoostComboVerificationTest::testBrigadierCommandTree);
         test("D5. Subprocess Real Profiling Flags (-Djz.profile=true + FramePointer + DebugNonSafepoints)", BoostComboVerificationTest::testProfilerSubprocessActive);
+        test("D6. Nvtx Windows 5-Col nsys Parser & Advisor Active Result Dir Discovery", BoostComboVerificationTest::testProfilerCliParsers);
 
         System.out.println("================================================================================");
         System.out.printf("  BOOST-COMBO RESULTS: Passed: %d | Failed: %d%n", passed, failed);
@@ -651,6 +664,263 @@ public final class BoostComboVerificationTest {
                 + ":advisor=" + pm.advisor().isNativeReady()
                 + ":nvtx=" + pm.nvtx().isNativeReady()
                 + ":any=" + pm.isAnyNativeReady());
+    }
+
+    private static void testDhMeshletZeroTruncation() {
+        // 200 disconnected quads = 800 unique vertices = 400 triangles.
+        // Each 64-vertex meshlet holds 16 quads (32 tris) -> needs 13 meshlets (previously estMaxMeshlets=(400+63)/64+16=23,
+        // so scale to 4000 disconnected quads = 8000 tris -> needs 250 meshlets; old formula capped at 141 and dropped 44%!).
+        final int quadCount = 4000;
+        final int vCount = quadCount * 4;
+        final int iCount = quadCount * 6;
+        float[] pos3 = new float[vCount * 3];
+        float[] norm3 = new float[vCount * 3];
+        float[] uv2 = new float[vCount * 2];
+        int[] rgba = new int[vCount];
+        int[] idx = new int[iCount];
+        for (int q = 0; q < quadCount; q++) {
+            float ox = (q % 64) * 16.0f;
+            float oz = (q / 64) * 16.0f;
+            int vb = q * 4;
+            float[][] pts = {{ox, 64f, oz}, {ox + 16f, 64f, oz}, {ox + 16f, 64f, oz + 16f}, {ox, 64f, oz + 16f}};
+            for (int k = 0; k < 4; k++) {
+                int v = vb + k;
+                pos3[v * 3] = pts[k][0];
+                pos3[v * 3 + 1] = pts[k][1];
+                pos3[v * 3 + 2] = pts[k][2];
+                norm3[v * 3 + 1] = 1.0f;
+                uv2[v * 2] = (k == 1 || k == 2) ? 1.0f : 0.0f;
+                uv2[v * 2 + 1] = (k >= 2) ? 1.0f : 0.0f;
+                rgba[v] = 0xFF66AA44;
+            }
+            int ib = q * 6;
+            idx[ib] = vb;
+            idx[ib + 1] = vb + 1;
+            idx[ib + 2] = vb + 2;
+            idx[ib + 3] = vb;
+            idx[ib + 4] = vb + 2;
+            idx[ib + 5] = vb + 3;
+        }
+        VulkanGraphicsPipeline.CachedChunkMeshlets dh = VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                pos3, norm3, uv2, rgba, null, null, null, null, idx, vCount, iCount);
+        assertTrue(dh != null, "4000-quad DH mesh must build");
+        try {
+            assertTrue(dh.primCount == quadCount * 2,
+                    "Zero DH triangles may be truncated! Expected " + (quadCount * 2) + ", got " + dh.primCount);
+            assertTrue(dh.meshletCount == 250, "Expected 250 meshlets (16 quads each), got " + dh.meshletCount);
+        } finally {
+            dh.close();
+        }
+    }
+
+    private static void testStreamlineLiveSlInit() throws Exception {
+        long sdkVer = VulkanDlssUpscaler.getStreamlineSdkVersion();
+        assertTrue((sdkVer & 0xFFFFL) == 0xFEDCL, "SL_SDK_VERSION must carry Streamline 0xFEDC magic");
+        assertTrue((sdkVer >>> 48) == 2L, "SL_SDK_VERSION major must be 2");
+
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            return;
+        }
+        String javaExe = ProcessHandle.current().info().command()
+                .orElse("C:\\Program Files\\Java\\jdk-25\\bin\\java.exe");
+        String cp = System.getProperty("java.class.path");
+        Process proc = new ProcessBuilder(
+                javaExe, "--enable-preview", "--enable-native-access=ALL-UNNAMED",
+                "--add-modules", "jdk.incubator.vector", "-cp", cp,
+                BoostComboVerificationTest.class.getName(), "--dlss-probe"
+        ).redirectErrorStream(true).start();
+        String output = new String(proc.getInputStream().readAllBytes()).trim();
+        int exit = proc.waitFor();
+        assertTrue(exit == 0, "DLSS probe subprocess exited " + exit + ":\n" + output);
+        String probeLine = null;
+        for (String line : output.split("\\R")) {
+            if (line.startsWith("JZ_DLSS_PROBE:")) {
+                probeLine = line.trim();
+                break;
+            }
+        }
+        assertTrue(probeLine != null && probeLine.startsWith("JZ_DLSS_PROBE:slInit=0:"),
+                "Expected slInit=0 (SL_RESULT_OK), got: " + probeLine + "\nFull output:\n" + output);
+        System.out.println("    [Streamline Live] " + probeLine);
+    }
+
+    private static void runDlssSubprocessProbe() {
+        if (!net.chiretallyn.dlss.DlssLoader.isAvailable()) {
+            System.out.println("JZ_DLSS_PROBE:slInit=-1:unavailable");
+            return;
+        }
+        try (java.lang.foreign.Arena arena = java.lang.foreign.Arena.ofConfined()) {
+            var loadedPath = net.chiretallyn.dlss.DlssLoader.getLoadedPath();
+            String pluginDir = (loadedPath != null && loadedPath.getParent() != null)
+                    ? loadedPath.getParent().toAbsolutePath().toString()
+                    : null;
+            var pref = net.chiretallyn.dlss.options.sl_Preferences.allocate(arena);
+            pref.fill((byte) 0);
+            var base = net.chiretallyn.dlss.options.sl_Preferences.base(pref);
+            var st = net.chiretallyn.dlss.types.sl_BaseStructure.structType(base);
+            net.chiretallyn.dlss.types.sl_StructType.data1(st, 0x1ca10965);
+            net.chiretallyn.dlss.types.sl_StructType.data2(st, (short) 0xbf8e);
+            net.chiretallyn.dlss.types.sl_StructType.data3(st, (short) 0x432b);
+            byte[] tail = {(byte) 0x8d, (byte) 0xa1, (byte) 0x67, (byte) 0x16, (byte) 0xd8, (byte) 0x79, (byte) 0xfb, (byte) 0x14};
+            for (int i = 0; i < 8; i++) st.set(java.lang.foreign.ValueLayout.JAVA_BYTE, 8L + i, tail[i]);
+            net.chiretallyn.dlss.types.sl_BaseStructure.structVersion(base, 1L);
+            net.chiretallyn.dlss.options.sl_Preferences.showConsole(pref, false);
+            net.chiretallyn.dlss.options.sl_Preferences.logLevel(pref, net.chiretallyn.dlss.DLSS.sl_LogLevel_eOff());
+            if (pluginDir != null) {
+                byte[] u16 = (pluginDir + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
+                var wDir = arena.allocate(u16.length, 2L);
+                java.lang.foreign.MemorySegment.copy(java.lang.foreign.MemorySegment.ofArray(u16), 0L, wDir, 0L, u16.length);
+                net.chiretallyn.dlss.options.sl_Preferences.pathsToPlugins(pref, arena.allocateFrom(java.lang.foreign.ValueLayout.JAVA_LONG, wDir.address()));
+                net.chiretallyn.dlss.options.sl_Preferences.numPathsToPlugins(pref, 1);
+            }
+            net.chiretallyn.dlss.options.sl_Preferences.flags(pref,
+                    (long) net.chiretallyn.dlss.DLSS.sl_PreferenceFlags_eUseManualHooking()
+                            | (long) net.chiretallyn.dlss.DLSS.sl_PreferenceFlags_eDisableDebugText());
+            var feats = arena.allocateFrom(java.lang.foreign.ValueLayout.JAVA_INT,
+                    net.chiretallyn.dlss.DLSS.SL_FEATURE_DLSS(),
+                    net.chiretallyn.dlss.DLSS.SL_FEATURE_NIS(),
+                    net.chiretallyn.dlss.DLSS.SL_FEATURE_REFLEX());
+            net.chiretallyn.dlss.options.sl_Preferences.featuresToLoad(pref, feats);
+            net.chiretallyn.dlss.options.sl_Preferences.numFeaturesToLoad(pref, 3);
+            net.chiretallyn.dlss.options.sl_Preferences.applicationId(pref, 0x4A5A5230);
+            net.chiretallyn.dlss.options.sl_Preferences.engine(pref, net.chiretallyn.dlss.DLSS.sl_EngineType_eCustom());
+            net.chiretallyn.dlss.options.sl_Preferences.renderAPI(pref, net.chiretallyn.dlss.DLSS.sl_RenderAPI_eVulkan());
+
+            int rc = net.chiretallyn.dlss.DLSS.slInit(pref, VulkanDlssUpscaler.getStreamlineSdkVersion());
+            int dlss = -1, nis = -1, reflex = -1;
+            if (rc == 0) {
+                var ai = net.chiretallyn.dlss.types.sl_AdapterInfo.allocate(arena);
+                ai.fill((byte) 0);
+                var ab = net.chiretallyn.dlss.types.sl_AdapterInfo.base(ai);
+                var ast = net.chiretallyn.dlss.types.sl_BaseStructure.structType(ab);
+                net.chiretallyn.dlss.types.sl_StructType.data1(ast, 0x0677315f);
+                net.chiretallyn.dlss.types.sl_StructType.data2(ast, (short) 0xa746);
+                net.chiretallyn.dlss.types.sl_StructType.data3(ast, (short) 0x4492);
+                byte[] aTail = {(byte) 0x9f, (byte) 0x42, (byte) 0xcb, (byte) 0x61, (byte) 0x42, (byte) 0xc9, (byte) 0xc3, (byte) 0xd4};
+                for (int i = 0; i < 8; i++) ast.set(java.lang.foreign.ValueLayout.JAVA_BYTE, 8L + i, aTail[i]);
+                net.chiretallyn.dlss.types.sl_BaseStructure.structVersion(ab, 1L);
+                dlss = net.chiretallyn.dlss.DLSS.slIsFeatureSupported(net.chiretallyn.dlss.DLSS.SL_FEATURE_DLSS(), ai);
+                nis = net.chiretallyn.dlss.DLSS.slIsFeatureSupported(net.chiretallyn.dlss.DLSS.SL_FEATURE_NIS(), ai);
+                reflex = net.chiretallyn.dlss.DLSS.slIsFeatureSupported(net.chiretallyn.dlss.DLSS.SL_FEATURE_REFLEX(), ai);
+                net.chiretallyn.dlss.DLSS.slShutdown();
+            }
+            System.out.println("JZ_DLSS_PROBE:slInit=" + rc + ":dlss=" + dlss + ":nis=" + nis + ":reflex=" + reflex);
+        }
+    }
+
+    private static void testSynchronizedLongLinkedSetStress() throws Exception {
+        SynchronizedLongLinkedOpenHashSet set = new SynchronizedLongLinkedOpenHashSet();
+        int threads = 8;
+        int perThread = 500;
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        List<Throwable> errors = new CopyOnWriteArrayList<>();
+        try {
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                pool.execute(() -> {
+                    try {
+                        start.await();
+                        for (int i = 0; i < perThread; i++) {
+                            long k = ((long) tid << 20) | i;
+                            set.add(k);
+                            if ((i & 7) == 0) {
+                                set.contains(k);
+                                set.firstLong();
+                            }
+                            if ((i & 3) == 1) {
+                                set.remove(k);
+                            }
+                        }
+                    } catch (Throwable err) {
+                        errors.add(err);
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertTrue(done.await(15, TimeUnit.SECONDS), "SynchronizedLongLinkedOpenHashSet stress timed out");
+        } finally {
+            pool.shutdownNow();
+        }
+        assertTrue(errors.isEmpty(), "Expected 0 concurrency errors, saw " + errors);
+        int expectedSize = threads * (perThread - (perThread / 4));
+        assertTrue(set.size() == expectedSize, "Expected size=" + expectedSize + ", got " + set.size());
+    }
+
+    private static void testHalfTexelFp16UvAndAtlasSubRect() {
+        // Verify exact FP16 UV safety at Mip 0 (1024px) through Mip 6 (16px):
+        // Every FP16-quantized vertex UV must map strictly inside a SOLID pixel of the binary mask!
+        for (int mip = 0; mip <= 6; mip++) {
+            var grid = Item2DMeshExtractor.loadKtx2ItemMaskAtMip("diamond_sword", mip);
+            assertTrue(grid != null, "diamond_sword mask must load at mip " + mip);
+            boolean[] cleaned = Item2DMeshExtractor.cleanMask(grid.solid(), grid.width(), grid.height());
+            var mesh = Item2DMeshExtractor.buildWatertightRawMesh(grid.solid(), grid.width(), grid.height());
+            assertTrue(mesh != null, "mesh must build at mip " + mip);
+            int gw = grid.width();
+            int gh = grid.height();
+            for (int i = 0; i < mesh.vertexCount(); i++) {
+                float uFp16 = Float.float16ToFloat(Float.floatToFloat16(mesh.u()[i]));
+                float vFp16 = Float.float16ToFloat(Float.floatToFloat16(mesh.v()[i]));
+                assertTrue(Math.abs(uFp16 - mesh.u()[i]) == 0.0f && Math.abs(vFp16 - mesh.v()[i]) == 0.0f,
+                        "Half-texel center UV must be 100% bit-exact in FP16 at mip " + mip
+                                + " (u=" + mesh.u()[i] + "->" + uFp16 + ", v=" + mesh.v()[i] + "->" + vFp16 + ")");
+                int px = Math.min(gw - 1, Math.max(0, (int) Math.floor(uFp16 * gw)));
+                int py = Math.min(gh - 1, Math.max(0, (int) Math.floor(vFp16 * gh)));
+                assertTrue(cleaned[py * gw + px],
+                        "FP16 UV landed on TRANSPARENT pixel (" + px + "," + py + ") at mip " + mip);
+            }
+        }
+
+        // Verify non-KTX2 sprite downsampling & atlas sub-rect mapping
+        int[] pixels = new int[64 * 64];
+        for (int y = 8; y < 56; y++) {
+            for (int x = 8; x < 56; x++) {
+                pixels[y * 64 + x] = 0xFFFFFFFF;
+            }
+        }
+        var m6 = Item2DMeshExtractor.buildSpriteMaskAtMip(pixels, 64, 64, 6, 128);
+        assertTrue(m6 != null && m6.width() == 16 && m6.height() == 16, "64px sprite at mip 6 must scale to 16x16");
+        var subMesh = Item2DMeshExtractor.buildWatertightRawMeshInAtlasRect(
+                m6.solid(), m6.width(), m6.height(), 0.25f, 0.50f, 0.50f, 0.75f);
+        assertTrue(subMesh != null && subMesh.vertexCount() > 0, "Atlas sub-rect watertight mesh must build");
+        for (int i = 0; i < subMesh.vertexCount(); i++) {
+            assertTrue(subMesh.u()[i] >= 0.25f && subMesh.u()[i] <= 0.50f, "Sub-rect U out of [0.25, 0.50]");
+            assertTrue(subMesh.v()[i] >= 0.50f && subMesh.v()[i] <= 0.75f, "Sub-rect V out of [0.50, 0.75]");
+        }
+    }
+
+    private static void testProfilerCliParsers() throws Exception {
+        // Real Windows Nsight Systems 2025.5.2 5-column output where NAME is column 5 (not column 2 TIME!)
+        String winNsysTable = String.join("\n",
+                "    ID      TIME   STATE  LAUNCH       NAME",
+                "======  ========  ======  ======  =========",
+                "   1    00:02     Active  Manual  jingzero "
+        );
+        String parsed = NvtxProfilerBackend.parseActiveNsysSessionOutput(winNsysTable);
+        assertTrue("jingzero".equals(parsed), "Expected nsys session 'jingzero', got: " + parsed);
+
+        String inactiveTable = String.join("\n",
+                "    ID      TIME   STATE  LAUNCH       NAME",
+                "======  ========  ======  ======  =========",
+                "   1    00:00     Exited  Manual  old_sess "
+        );
+        assertTrue(NvtxProfilerBackend.parseActiveNsysSessionOutput(inactiveTable) == null,
+                "Inactive nsys session must return null");
+
+        // Verify AdvisorProfilerBackend discovers e000/hs000 active result directory
+        Path tmpAdv = Files.createTempDirectory("jz-adv-res-");
+        try {
+            Path hsDir = tmpAdv.resolve("e000").resolve("hs000");
+            Files.createDirectories(hsDir);
+            Files.writeString(hsDir.resolve("MasterCollectionFlag.dflgadvixe"), "active");
+            Path resolved = AdvisorProfilerBackend.resolveActiveResultDir(tmpAdv);
+            assertTrue(hsDir.equals(resolved), "Expected Advisor result dir " + hsDir + ", got " + resolved);
+        } finally {
+            deleteRecursive(tmpAdv);
+        }
     }
 
     // =========================================================================

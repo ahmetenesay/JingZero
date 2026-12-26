@@ -150,17 +150,17 @@ void main() {
 
     prd.radiance = toFp16Hdr(finalSky);
     prd.hitT = 10000.0;
-    prd.normal = -rayDir;
-    prd.roughness = 1.0;
-    prd.albedo = vec3(0.0);
-    prd.metallic = 0.0;
+    prd.normal = toFp16Norm3(-rayDir);
+    prd.roughness = float16_t(1.0);
+    prd.albedo = f16vec3(0.0);
+    prd.metallic = float16_t(0.0);
     prd.worldPos = gl_WorldRayOriginEXT + rayDir * 10000.0;
     prd.hitKind = 0u; // Miss
-    prd.skyLight = 1.0;
-    prd.sunVisibility = 1.0;
+    prd.skyLight = float16_t(1.0);
+    prd.sunVisibility = float16_t(1.0);
     prd.transKind = 0u;
-    prd.hitAlpha = 1.0;
-    prd.waterColor = vec3(1.0);
-    prd.emissiveMask = 0.0;
-    prd.blockLight = 0.0;
+    prd.hitAlpha = float16_t(1.0);
+    prd.waterColor = f16vec3(1.0);
+    prd.emissiveMask = float16_t(0.0);
+    prd.blockLight = float16_t(0.0);
 }

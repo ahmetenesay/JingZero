@@ -1365,6 +1365,52 @@ void evaluateScannedEmissive(
     outEmissiveMask = clamp(finalMask * lightNorm, 0.0, 1.0);
 }
 
+float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint);
+
+// 3-head Wither lighthouse spotlights (#C0C0C0 silver-white, 20 deg inner / 39 deg outer cone)
+vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo, float roughness, float metalness, float ao, bool castShadowRay) {
+    const vec3 kSpotLinearColor = vec3(0.5271, 0.5271, 0.5271); // linear #C0C0C0
+    const float kCosOuter = 0.9426415; // cos(39 deg / 2)
+    vec3 accum = vec3(0.0);
+    for (int i = 0; i < 6; ++i) {
+        vec4 pr = camera.witherSpotPosRange[i];
+        if (pr.w <= 0.0) continue;
+        vec3 toLight = pr.xyz - worldPos;
+        float distSq = dot(toLight, toLight);
+        float maxDist = pr.w;
+        if (distSq >= maxDist * maxDist || distSq < 0.0025) continue;
+        float dist = sqrt(distSq);
+        vec3 Lspot = toLight / dist;
+        vec4 dc = camera.witherSpotDirCosIn[i];
+        float spotCos = dot(-Lspot, normalize(dc.xyz));
+        if (spotCos <= kCosOuter) continue;
+        float cone = clamp((spotCos - kCosOuter) / max(1e-4, dc.w - kCosOuter), 0.0, 1.0);
+        cone = cone * cone * (3.0 - 2.0 * cone);
+        float ndl = max(0.0, dot(shadingN, Lspot));
+        if (ndl <= 0.001) continue;
+        float normDist = dist / maxDist;
+        float atten = max(0.0, 1.0 - normDist * normDist);
+        atten = (atten * atten) / (0.18 + distSq * 0.028);
+        float vis = 1.0;
+        vec3 tint = vec3(1.0);
+        if (castShadowRay && dist > 0.35) {
+            vis = traceVisibilityRay(worldPos + shadingN * 0.035, Lspot, tint);
+            if (vis <= 0.001) continue;
+        }
+        vec3 H = normalize(V + Lspot);
+        float ndh = max(0.0, dot(shadingN, H));
+        float rough = max(0.06, roughness);
+        float a2 = rough * rough * rough * rough;
+        float denom = ndh * ndh * (a2 - 1.0) + 1.0;
+        float D = a2 / (PI * denom * denom + 1e-5);
+        vec3 F0 = mix(vec3(0.04), albedo, metalness);
+        vec3 spec = F0 * min(D * 0.08, 2.5);
+        vec3 diff = albedo * (1.0 - metalness) * (1.0 / PI);
+        accum += (diff + spec) * kSpotLinearColor * tint * (ndl * cone * atten * vis * 18.0 * mix(0.65, 1.0, ao));
+    }
+    return accum;
+}
+
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
     shadowPrd.visibility      = float16_t(0.0);
     shadowPrd.shadowColorTint = f16vec3(1.0);
@@ -1866,6 +1912,7 @@ void main() {
             indirect = mix(mat.waterTint * fastSky * 0.65 * skyTerm, skyRefl, clamp(fW * 1.15, 0.08, 0.88));
         }
         vec3 torchL = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(bLight, 2.3) * mat.ao;
+        vec3 witherSpotL = evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, false);
         vec3 emitL = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 2.4) : vec3(0.0);
 
         prd.hitKind = 1u;
@@ -1880,7 +1927,7 @@ void main() {
         prd.blockLight = toFp16Unit(bLight);
         prd.emissiveMask = float16_t(((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? 0.85 : 0.0);
         prd.sunVisibility = toFp16Unit(horizonShadow);
-        prd.radiance = toFp16Hdr((direct + indirect + torchL + emitL) * vec3(prd.transmittanceTint));
+        prd.radiance = toFp16Hdr((direct + indirect + torchL + witherSpotL + emitL) * vec3(prd.transmittanceTint));
         return;
     }
 
@@ -2287,7 +2334,8 @@ void main() {
         }
     }
 
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
+    vec3 witherSpotLight = evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, prd.bounceIndex == 0u);
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + witherSpotLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
 
     // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {

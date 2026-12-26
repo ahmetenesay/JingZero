@@ -2,12 +2,12 @@
   "jing_zero_emissive": {
     "light_level": 15,
     "blind_scan_weight": 0.0,
-    "dark_damp": 0.18,
-    "max_hdr_gain": 6.5,
+    "dark_damp": 0.16,
+    "max_hdr_gain": 6.8,
     "hue_bands": [
       { "hue_min": 0.0,   "hue_max": 360.0, "sat_min": 0.0,  "val_min": 0.78, "emission": 1.0 },
-      { "hue_min": 170.0, "hue_max": 220.0, "sat_min": 0.22, "val_min": 0.45, "emission": 0.85 },
-      { "hue_min": 165.0, "hue_max": 230.0, "sat_min": 0.35, "val_min": 0.30, "emission": 0.48 }
+      { "hue_min": 165.0, "hue_max": 225.0, "sat_min": 0.20, "val_min": 0.42, "emission": 0.92 },
+      { "hue_min": 160.0, "hue_max": 235.0, "sat_min": 0.30, "val_min": 0.26, "emission": 0.60 }
     ]
   }
 }

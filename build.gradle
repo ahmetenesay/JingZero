@@ -287,9 +287,10 @@ dependencies {
         exclude group: 'io.netty'
     }
 
-    // Just Enough Items (JEI) — optional compile API + runtime mod for Skia UI theming
+    // Just Enough Items (JEI) — optional compile API + GUI classes for Skia mixins + runtime mod
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge-api:15.75.0.244")
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-common-api:15.75.0.244")
+    compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:15.75.0.244")
     runtimeOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:15.75.0.244")
 }
 
