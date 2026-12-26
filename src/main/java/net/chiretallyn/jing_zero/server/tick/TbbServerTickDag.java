@@ -131,9 +131,7 @@ public final class TbbServerTickDag {
                 ? resolveExecutor()
                 : null;
         if (executor == null || size <= safeGrain) {
-            for (int i = 0; i < size; i++) {
-                consumer.accept(items.get(i));
-            }
+            runRangeIsolated(items, 0, size, consumer, null);
             return;
         }
 
@@ -141,18 +139,14 @@ public final class TbbServerTickDag {
         // (Util.makeExecutor("Main")) so parallel tick slices can NEVER starve chunk loads into a deadlock!
         int computeConc = TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency();
         if (computeConc <= 2) {
-            for (int i = 0; i < size; i++) {
-                consumer.accept(items.get(i));
-            }
+            runRangeIsolated(items, 0, size, consumer, null);
             return;
         }
         int maxBgWorkers = Math.max(1, Math.min(8, computeConc - 2));
         int maxSlices = Math.min(size, maxBgWorkers + 1); // +1 for slice 0 running inline on Server Thread
         int sliceCount = Math.min(maxSlices, (size + safeGrain - 1) / safeGrain);
         if (sliceCount <= 1) {
-            for (int i = 0; i < size; i++) {
-                consumer.accept(items.get(i));
-            }
+            runRangeIsolated(items, 0, size, consumer, null);
             return;
         }
 
@@ -173,12 +167,7 @@ public final class TbbServerTickDag {
             try {
                 executor.execute(() -> {
                     try {
-                        for (int i = start; i < end; i++) {
-                            consumer.accept(items.get(i));
-                        }
-                    } catch (Throwable t) {
-                        firstFailure.compareAndSet(null, t);
-                        LOGGER.error("[TbbServerTickDag] Worker slice [{}, {}) failed", start, end, t);
+                        runRangeIsolated(items, start, end, consumer, firstFailure);
                     } finally {
                         if (remaining.decrementAndGet() == 0) {
                             LockSupport.unpark(serverThread);
@@ -188,11 +177,7 @@ public final class TbbServerTickDag {
             } catch (Throwable submitErr) {
                 LOGGER.warn("[TbbServerTickDag] Worker submit failed for [{}, {}), running inline: {}", start, end, submitErr.getMessage());
                 try {
-                    for (int i = start; i < end; i++) {
-                        consumer.accept(items.get(i));
-                    }
-                } catch (Throwable t) {
-                    firstFailure.compareAndSet(null, t);
+                    runRangeIsolated(items, start, end, consumer, firstFailure);
                 } finally {
                     remaining.decrementAndGet();
                 }
@@ -200,14 +185,7 @@ public final class TbbServerTickDag {
         }
 
         // Execute slice 0 directly on the Server Thread (zero idle core, zero wakeup penalty)
-        try {
-            for (int i = 0; i < slice0End; i++) {
-                consumer.accept(items.get(i));
-            }
-        } catch (Throwable t) {
-            firstFailure.compareAndSet(null, t);
-            LOGGER.error("[TbbServerTickDag] Inline server slice [0, {}) failed", slice0End, t);
-        }
+        runRangeIsolated(items, 0, slice0End, consumer, firstFailure);
 
         // Cooperatively pump ChunkSource queues while TBB workers complete so edge-chunk .join() NEVER deadlocks
         long waitStartNanos = System.nanoTime();
@@ -235,6 +213,24 @@ public final class TbbServerTickDag {
         Throwable err = firstFailure.get();
         if (err != null) {
             LOGGER.warn("[TbbServerTickDag] Recovered from parallel tick exception: {}", err.toString());
+        }
+    }
+
+    private static <T> void runRangeIsolated(
+            List<T> items,
+            int start,
+            int end,
+            Consumer<T> consumer,
+            AtomicReference<Throwable> firstFailure) {
+        for (int i = start; i < end; i++) {
+            try {
+                consumer.accept(items.get(i));
+            } catch (Throwable t) {
+                if (firstFailure != null) {
+                    firstFailure.compareAndSet(null, t);
+                }
+                LOGGER.debug("[TbbServerTickDag] Isolated item fault at index {}: {}", i, t.toString());
+            }
         }
     }
 

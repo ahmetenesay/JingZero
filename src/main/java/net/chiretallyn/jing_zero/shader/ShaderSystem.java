@@ -170,10 +170,15 @@ public final class ShaderSystem {
      */
     public static float computeAdaptiveRtCutoffBlocks(int outputHeightPx, float tanHalfFovY, float renderDistBlocks) {
         int h = Math.max(360, outputHeightPx);
-        float fovTan = Math.max(0.15f, Math.min(2.5f, tanHalfFovY));
+        float fovTan = (Float.isFinite(tanHalfFovY) && tanHalfFovY > 0.0f)
+                ? Math.max(0.15f, Math.min(2.5f, tanHalfFovY))
+                : 0.7002f;
+        float safeRender = (Float.isFinite(renderDistBlocks) && renderDistBlocks > 0.0f)
+                ? renderDistBlocks
+                : 192.0f;
         // 720p@70deg -> ~57m | 1080p@70deg -> ~86m | 1440p@70deg -> ~114m | 4K@70deg -> ~171m
         float opticalDist = (float) h / (2.0f * fovTan * 9.0f);
-        float maxCap = Math.max(48.0f, renderDistBlocks * 0.92f);
+        float maxCap = Math.max(48.0f, safeRender * 0.92f);
         return Math.max(40.0f, Math.min(maxCap, opticalDist));
     }
 

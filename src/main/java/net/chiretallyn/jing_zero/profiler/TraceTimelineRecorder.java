@@ -326,8 +326,8 @@ public final class TraceTimelineRecorder {
             }
         }
 
-        LOGGER.info("[TraceTimelineRecorder] Flushed {} events ({} dropped, {:.2f}s) -> {}",
-                count, dropped, durationSec, timelineJsonPath.toAbsolutePath());
+        LOGGER.info("[TraceTimelineRecorder] Flushed {} events ({} dropped, {}s) -> {}",
+                count, dropped, String.format(Locale.ROOT, "%.2f", durationSec), timelineJsonPath.toAbsolutePath());
         return new FlushResult(count, dropped, durationSec, timelineJsonPath, summaryTxtPath);
     }
 

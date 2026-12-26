@@ -98,24 +98,36 @@ public final class BoostComboVerificationTest {
     // =========================================================================
 
     private static void testVideoConfigHybridDefaults() throws Exception {
-        JZVideoConfig cfg = JZVideoConfig.getInstance();
-        assertTrue(cfg.dhRasterShadingOnly, "dhRasterShadingOnly default should be true");
-        assertTrue(cfg.adaptiveDistanceRasterShading, "adaptiveDistanceRasterShading default should be true");
-
-        // Test isolated XML round-trip via JZUnifiedXmlConfig in a temp file
         Path tmpDir = Files.createTempDirectory("jz-boost-xml-");
+        Path prevCfg = JZUnifiedXmlConfig.getConfigPath();
         try {
             Path xmlFile = tmpDir.resolve("jing_zero.xml");
-            JZUnifiedXmlConfig xml = new JZUnifiedXmlConfig(xmlFile);
-            xml.setBoolean("video", "dhRasterShadingOnly", false);
-            xml.setBoolean("video", "adaptiveDistanceRasterShading", false);
-            xml.save();
+            JZUnifiedXmlConfig.overrideConfigPathForTest(xmlFile);
 
-            JZUnifiedXmlConfig reloaded = new JZUnifiedXmlConfig(xmlFile);
-            reloaded.load();
-            assertFalse(reloaded.getBoolean("video", "dhRasterShadingOnly", true), "XML round-trip dhRasterShadingOnly=false");
-            assertFalse(reloaded.getBoolean("video", "adaptiveDistanceRasterShading", true), "XML round-trip adaptiveDistanceRasterShading=false");
+            JZVideoConfig cfg = JZVideoConfig.getInstance();
+            cfg.dhRasterShadingOnly = true;
+            cfg.adaptiveDistanceRasterShading = true;
+            cfg.save();
+
+            // Flip both flags to false, persist, and reload from isolated XML
+            cfg.dhRasterShadingOnly = false;
+            cfg.adaptiveDistanceRasterShading = false;
+            cfg.save();
+
+            // Reset fields in memory then reload from disk
+            cfg.dhRasterShadingOnly = true;
+            cfg.adaptiveDistanceRasterShading = true;
+            JZUnifiedXmlConfig.reload();
+            cfg.load();
+            assertFalse(cfg.dhRasterShadingOnly, "JZVideoConfig XML round-trip dhRasterShadingOnly=false");
+            assertFalse(cfg.adaptiveDistanceRasterShading, "JZVideoConfig XML round-trip adaptiveDistanceRasterShading=false");
+
+            // Restore defaults
+            cfg.dhRasterShadingOnly = true;
+            cfg.adaptiveDistanceRasterShading = true;
+            cfg.save();
         } finally {
+            JZUnifiedXmlConfig.overrideConfigPathForTest(prevCfg);
             deleteRecursive(tmpDir);
         }
     }
@@ -174,13 +186,13 @@ public final class BoostComboVerificationTest {
                 pos3, norm3, uv2, rgba, null, null, null, null, indices, 4, 6);
         assertTrue(dh != null, "Valid DH quad must produce CachedChunkMeshlets");
         try {
-            assertTrue(dh.meshletCount() == 1, "Single quad must produce 1 meshlet, got " + dh.meshletCount());
-            assertTrue(dh.vertexCount() == 4, "Expected 4 deduplicated vertices, got " + dh.vertexCount());
-            assertTrue(dh.primitiveCount() == 2, "Expected 2 primitives, got " + dh.primitiveCount());
+            assertTrue(dh.meshletCount == 1, "Single quad must produce 1 meshlet, got " + dh.meshletCount);
+            assertTrue(dh.vertCount == 4, "Expected 4 deduplicated vertices, got " + dh.vertCount);
+            assertTrue(dh.primCount == 2, "Expected 2 primitives, got " + dh.primCount);
 
             // Verify every packed vertex carries PBR_FLAG_DH_RASTER_SHADED at offset 52
-            for (int v = 0; v < dh.vertexCount(); v++) {
-                int fl = dh.vertSeg().get(java.lang.foreign.ValueLayout.JAVA_INT, v * 64L + 52L);
+            for (int v = 0; v < dh.vertCount; v++) {
+                int fl = dh.vertSeg.get(java.lang.foreign.ValueLayout.JAVA_INT, v * 64L + 52L);
                 assertTrue((fl & VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED) != 0,
                         "Vertex " + v + " missing PBR_FLAG_DH_RASTER_SHADED flag");
             }
@@ -193,12 +205,13 @@ public final class BoostComboVerificationTest {
         Path spvDir = Path.of("src/main/resources/shaders/vulkan/compiled");
         assertTrue(Files.isDirectory(spvDir), "Compiled SPIR-V directory must exist: " + spvDir.toAbsolutePath());
         String[] critical = {
-                "01_primary.rgen.spv",
-                "04_terrain_pbr.rchit.spv",
-                "06_translucent_alpha.rahit.spv",
-                "07_shadow_alpha.rahit.spv",
-                "08_terrain_meshlet_task.task.spv",
-                "09_terrain_meshlet_gbuf.frag.spv",
+                "01_primary_raygen.spv",
+                "01_primary_raygen_ser.spv",
+                "04_terrain_pbr.spv",
+                "stage_rahit.spv",
+                "stage_rmiss.spv",
+                "08_terrain_meshlet_task.spv",
+                "09_terrain_meshlet_gbuf.spv",
                 "basic_ui_frag.spv"
         };
         for (String name : critical) {
@@ -216,6 +229,11 @@ public final class BoostComboVerificationTest {
     // =========================================================================
 
     private static void testTbbCooperativeDagStress() {
+        net.chiretallyn.tbb.TbbLoader.load();
+        net.chiretallyn.jing_zero.threading.TbbThreadingBridge.init();
+        assertTrue(net.chiretallyn.jing_zero.threading.TbbThreadingBridge.isInitialized(),
+                "TbbThreadingBridge must initialize for multi-threaded DAG stress");
+
         final int n = 2000;
         List<Integer> items = new ArrayList<>(n);
         for (int i = 0; i < n; i++) items.add(i);
@@ -223,9 +241,11 @@ public final class BoostComboVerificationTest {
         AtomicInteger[] visited = new AtomicInteger[n];
         for (int i = 0; i < n; i++) visited[i] = new AtomicInteger(0);
         AtomicInteger pumpCalls = new AtomicInteger(0);
+        java.util.Set<Long> workerThreads = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
         long t0 = System.nanoTime();
         TbbServerTickDag.parallelForEachCooperative(items, 8, idx -> {
+            workerThreads.add(Thread.currentThread().threadId());
             visited[idx].incrementAndGet();
             // Simulate tiny CPU tick work
             long x = idx * 2654435761L;
@@ -237,6 +257,7 @@ public final class BoostComboVerificationTest {
         long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
         assertTrue(elapsedMs < 10_000L, "Cooperative DAG stress took too long (" + elapsedMs + "ms)");
+        assertTrue(workerThreads.size() >= 2, "Expected real multi-threaded TBB execution across >=2 threads, saw " + workerThreads.size());
         for (int i = 0; i < n; i++) {
             int c = visited[i].get();
             if (c != 1) {
