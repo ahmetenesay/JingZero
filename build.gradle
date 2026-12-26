@@ -1289,8 +1289,7 @@ tasks.register('runClientNsys', Exec) {
         if (!modClassesVal || modClassesVal.contains('{')) {
             def mcDirs = [
                     file("${buildDir}/resources/main"),
-                    file("${buildDir}/classes/java/main"),
-                    file("${buildDir}/classes/java/googleaccess")
+                    file("${buildDir}/classes/java/main")
             ].findAll { it.exists() }.collect { "${mod_id}%%${it.absolutePath}" }
             if (!mcDirs.isEmpty()) {
                 environment('MOD_CLASSES', mcDirs.join(File.pathSeparator))
