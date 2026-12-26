@@ -1,5 +1,7 @@
 package net.chiretallyn.jing_zero.forge.mixin;
 
+import it.unimi.dsi.fastutil.longs.LongSet;
+import it.unimi.dsi.fastutil.longs.LongSets;
 import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
 import net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator;
 import net.minecraft.core.BlockPos;
@@ -8,7 +10,10 @@ import net.minecraft.core.SectionPos;
 import net.minecraft.world.entity.ai.village.poi.PoiManager;
 import net.minecraft.world.entity.ai.village.poi.PoiType;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Mutable;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -16,12 +21,24 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import java.util.function.BooleanSupplier;
 
 /**
- * Protects {@link PoiManager} and its internal {@code DistanceTracker} from
- * concurrent mutation during parallel TBB chunk/entity ticks by deferring
- * state-mutating calls onto the deterministic Phase 3 server-thread barrier.
+ * Protects {@link PoiManager} and its internal {@code DistanceTracker} / {@code loadedChunks}
+ * from concurrent mutation during parallel TBB chunk/entity ticks by synchronizing
+ * {@code loadedChunks} and deferring state-mutating calls onto the deterministic Phase 3 barrier.
  */
 @Mixin(value = PoiManager.class, remap = false)
 public abstract class PoiManagerMixin {
+
+    @Mutable
+    @Shadow(aliases = {"f_27030_"})
+    @Final
+    private LongSet loadedChunks;
+
+    @Inject(method = "<init>", at = @At("RETURN"), require = 0)
+    private void jingZero$synchronizeLoadedChunks(CallbackInfo ci) {
+        if (this.loadedChunks != null) {
+            this.loadedChunks = LongSets.synchronize(this.loadedChunks);
+        }
+    }
 
     @Inject(method = {"add", "m_217919_"}, at = @At("HEAD"), cancellable = true, require = 0)
     private void jingZero$onAdd(BlockPos pos, Holder<PoiType> type, CallbackInfo ci) {

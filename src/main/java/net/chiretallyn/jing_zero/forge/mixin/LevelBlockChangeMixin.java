@@ -5,9 +5,11 @@ import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
 import net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator;
 import net.chiretallyn.jing_zero.world.spatial.WorldSpatialManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.util.profiling.InactiveProfiler;
 import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
@@ -62,12 +64,93 @@ public abstract class LevelBlockChangeMixin {
         if (!DeferredServerMutationQueue.isOnParallelTickWorker()) {
             return;
         }
-        String dimId = level.dimension().location().toString();
-        if (!DeferredServerMutationQueue.isRegionOwned(dimId, pos.getX() >> 4, pos.getZ() >> 4)) {
-            BlockPos immutablePos = pos.immutable();
-            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
-                    () -> level.setBlock(immutablePos, state, flags, recursionLeft));
-            cir.setReturnValue(true);
+        // Unconditionally defer ALL server-side setBlock calls from parallel TBB tick workers.
+        // Even within an owned 2x2 chunk region, Level.setBlock mutates dimension-global
+        // unsynchronized structures (CollectingNeighborUpdater ArrayDeque, LevelLightEngine
+        // FastUtil hash maps, ChunkHolder ShortOpenHashSet, and PoiManager).
+        BlockPos immutablePos = pos.immutable();
+        TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                () -> level.setBlock(immutablePos, state, flags, recursionLeft));
+        cir.setReturnValue(true);
+    }
+
+    @Inject(method = {"updateNeighborsAt", "m_46672_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onUpdateNeighborsAtHead(BlockPos pos, Block block, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> level.updateNeighborsAt(imm, block));
+                ci.cancel();
+            }
+        }
+    }
+
+    @Inject(method = {"updateNeighborsAtExceptFromFacing", "m_46590_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onUpdateNeighborsAtExceptHead(BlockPos pos, Block block, Direction skipSide, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                        () -> level.updateNeighborsAtExceptFromFacing(imm, block, skipSide));
+                ci.cancel();
+            }
+        }
+    }
+
+    @Inject(method = {"neighborChanged(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/core/BlockPos;)V", "m_46586_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onNeighborChangedPosHead(BlockPos pos, Block block, BlockPos fromPos, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                BlockPos immFrom = fromPos != null ? fromPos.immutable() : imm;
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                        () -> level.neighborChanged(imm, block, immFrom));
+                ci.cancel();
+            }
+        }
+    }
+
+    @Inject(method = {"neighborChanged(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/core/BlockPos;Z)V", "m_213960_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onNeighborChangedStateHead(BlockState state, BlockPos pos, Block block, BlockPos fromPos, boolean isMoving, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                BlockPos immFrom = fromPos != null ? fromPos.immutable() : imm;
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                        () -> level.neighborChanged(state, imm, block, immFrom, isMoving));
+                ci.cancel();
+            }
+        }
+    }
+
+    @Inject(method = {"neighborShapeChanged", "m_213683_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onNeighborShapeChangedHead(Direction dir, BlockState queried, BlockPos pos, BlockPos offsetPos, int flags, int recursionLevel, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                BlockPos immOff = offsetPos != null ? offsetPos.immutable() : imm;
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                        () -> level.neighborShapeChanged(dir, queried, imm, immOff, flags, recursionLevel));
+                ci.cancel();
+            }
+        }
+    }
+
+    @Inject(method = {"updateNeighbourForOutputSignal", "m_46717_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onUpdateNeighbourForOutputSignalHead(BlockPos pos, Block block, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                BlockPos imm = pos.immutable();
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                        () -> level.updateNeighbourForOutputSignal(imm, block));
+                ci.cancel();
+            }
         }
     }
 

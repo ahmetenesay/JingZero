@@ -104,13 +104,18 @@ void main() {
     uint pCount = min(desc.primitiveCount, 124u);
     SetMeshOutputsEXT(vCount, pCount);
 
+    bool isDhMeshlet = (desc.chunkOffset.w > 0.5);
     for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
         MeshletVertex v = vertices[desc.vertexOffset + i];
         vec3 shiftedPos = v.posAndUvU.xyz + desc.chunkOffset.xyz;
         vec3 baseWorldPos = shiftedPos + scene.camPosTime.xyz;
-        vec3 windOff = jzComputeFoliageWindOffset(baseWorldPos, v.meta.y);
+        vec3 windOff = isDhMeshlet ? vec3(0.0) : jzComputeFoliageWindOffset(baseWorldPos, v.meta.y);
         vec3 localPos = shiftedPos + windOff;
         vec4 currClip = push.viewProj * vec4(localPos, 1.0);
+        // Exact Vulkan [0,1] extended-far projective depth (near = 0.05m, far = 16384.0m) shared by BOTH
+        // standard chunks and Distant Horizons meshlets so DH renders out to 16km with zero far-plane clipping
+        // and clean monotonic D32F depth ordering behind standard terrain!
+        currClip.z = currClip.w * 1.00000305176 - 0.05000015259;
         vec4 prevClip = scene.prevViewProj * vec4(localPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;
         outNormal[i] = v.normAndUvV.xyz;

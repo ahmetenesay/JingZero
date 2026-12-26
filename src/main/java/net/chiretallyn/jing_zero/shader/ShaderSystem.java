@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 592L; // 576B base + hybridRasterParams (16B)
+    private static final long CAMERA_UBO_SIZE = 784L; // 592B base + 6 Wither spotlights (192B)
     private static final int FLUID_GRID_SIZE = 256;
     private static final float FLUID_DOMAIN_METERS = 64.0f;
     private static final float FLUID_TEXEL_METERS = FLUID_DOMAIN_METERS / FLUID_GRID_SIZE; // 0.25m/texel
@@ -631,6 +631,8 @@ public final class ShaderSystem {
     }
 
     private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private final net.chiretallyn.jing_zero.lighting.WitherSpotlightEmitter witherSpotlightEmitter =
+            new net.chiretallyn.jing_zero.lighting.WitherSpotlightEmitter();
     private final VulkanVramCleaner.VulkanBufferCarrier[] cameraUboCarriers = new VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
     private final VulkanVramCleaner.VulkanBufferCarrier[] instanceSsboCarriers = new VulkanVramCleaner.VulkanBufferCarrier[FRAME_SLOTS];
     private final MemorySegment[] mappedCameraUbo = new MemorySegment[FRAME_SLOTS];
@@ -2899,6 +2901,39 @@ public final class ShaderSystem {
                 .putFloat(12.0f)
                 .putFloat(cfgDhRasterShadingOnly ? 1.0f : 0.0f)
                 .putFloat((float) effScreenH);
+
+        // 3-head Wither lighthouse spotlights (#C0C0C0, 20 deg inner / 39 deg outer, up to 6 slots: bytes 592..783)
+        int spotCount = 0;
+        net.chiretallyn.jing_zero.lighting.WitherSpotlightEmitter emitter = this.witherSpotlightEmitter;
+        try {
+            net.minecraft.client.Minecraft mcSpot = net.minecraft.client.Minecraft.getInstance();
+            if (mcSpot != null && mcSpot.level != null) {
+                float pTick = mcSpot.getFrameTime();
+                spotCount = emitter.collectFromEntities(
+                        mcSpot.level.entitiesForRendering(),
+                        camPos[0], camPos[1], camPos[2],
+                        96.0 * 96.0, pTick);
+            } else {
+                emitter.reset();
+            }
+        } catch (Throwable ignored) {
+            emitter.reset();
+        }
+        int uploadSpots = Math.min(6, spotCount);
+        for (int i = 0; i < 6; i++) {
+            if (i < uploadSpots) {
+                bb.putFloat(emitter.posX[i]).putFloat(emitter.posY[i]).putFloat(emitter.posZ[i]).putFloat(emitter.range[i]);
+            } else {
+                bb.putFloat(0.0f).putFloat(0.0f).putFloat(0.0f).putFloat(0.0f);
+            }
+        }
+        for (int i = 0; i < 6; i++) {
+            if (i < uploadSpots) {
+                bb.putFloat(emitter.dirX[i]).putFloat(emitter.dirY[i]).putFloat(emitter.dirZ[i]).putFloat(emitter.cosInner[i]);
+            } else {
+                bb.putFloat(0.0f).putFloat(-1.0f).putFloat(0.0f).putFloat(1.0f);
+            }
+        }
 
         System.arraycopy(scratchCurViewProj, 0, prevViewProj, 0, 16);
     }

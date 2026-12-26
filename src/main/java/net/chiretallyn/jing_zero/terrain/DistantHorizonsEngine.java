@@ -517,6 +517,7 @@ public final class DistantHorizonsEngine {
         this.lodTextureMode = (textureMode == 1) ? 1 : 0;
         this.lodGeometryMode = (geometryMode == 0) ? 0 : 1;
         this.volumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
+        boolean prevRasterOnly = this.rasterShadingOnly;
         this.rasterShadingOnly = rasterShadingOnly;
         if (!enabled) {
             pendingGpuJob = null;
@@ -525,6 +526,9 @@ public final class DistantHorizonsEngine {
             completedMeshUpload.set(null);
             hasMoreProgressiveTiles = false;
             releaseLodBlases();
+            lastCenterSnapX = Integer.MIN_VALUE;
+        } else if (prevRasterOnly && !rasterShadingOnly && opaqueLodBlas == null && opaqueLodMeshlets != null) {
+            // User switched DH back from raster-only to HWRT: trigger rebuild so opaqueLodBlas is constructed
             lastCenterSnapX = Integer.MIN_VALUE;
         }
     }
@@ -1588,12 +1592,20 @@ public final class DistantHorizonsEngine {
         VulkanBLAS newWater = null;
         net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newOpaqueMeshlets = null;
         if (data.opV() > 0 && data.opI() > 0) {
-            newOpaque = uploadLodBlas(ctx.getDevice(),
-                    data.opPos(), data.opNorm(), data.opUv(),
-                    data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
-                    data.opIdx(), data.opV(), data.opI());
-            if (net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+            var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
+            if (gPipe.isMeshletPipelineReady()) {
                 newOpaqueMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                        data.opPos(), data.opNorm(), data.opUv(),
+                        data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
+                        data.opIdx(), data.opV(), data.opI());
+            }
+            // Skip allocating & building the large DH opaque HWRT BLAS when rasterShadingOnly + Mesh Shaders
+            // already rasterize DH directly on the Meshlet G-Buffer pass (saves VRAM & eliminates BVH build spikes).
+            boolean skipOpaqueBlas = this.rasterShadingOnly
+                    && newOpaqueMeshlets != null
+                    && gPipe.isHybridMeshletGbufferPipelineReady();
+            if (!skipOpaqueBlas) {
+                newOpaque = uploadLodBlas(ctx.getDevice(),
                         data.opPos(), data.opNorm(), data.opUv(),
                         data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
                         data.opIdx(), data.opV(), data.opI());

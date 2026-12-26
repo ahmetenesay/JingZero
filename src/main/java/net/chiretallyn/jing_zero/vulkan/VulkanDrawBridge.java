@@ -1103,6 +1103,8 @@ public final class VulkanDrawBridge {
             return;
         }
 
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "VulkanDrawBridge::flush");
         try {
             long cmdAddr = cmd.address();
             var offscreenTexMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
@@ -1433,6 +1435,7 @@ public final class VulkanDrawBridge {
             pipe.clearQueuedMeshlets();
             VulkanGlBridge.discardPendingOffscreenOps();
             net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().resetFrameFlag();
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, profT0, "VulkanDrawBridge::flush");
         }
     }
 

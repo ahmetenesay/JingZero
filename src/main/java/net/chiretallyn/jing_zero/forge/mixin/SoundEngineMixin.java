@@ -73,20 +73,32 @@ public abstract class SoundEngineMixin {
 
     @Inject(method = {"tick", "m_120302_"}, at = @At("HEAD"))
     private void onTickHead(boolean isGamePaused, CallbackInfo ci) {
-        if (JZAudioConfig.getInstance().consumeTopologyDirty()) {
-            this.reload();
-            return;
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_AUDIO, "SoundEngine::tick");
+        try {
+            if (JZAudioConfig.getInstance().consumeTopologyDirty()) {
+                this.reload();
+                return;
+            }
+            MiniaudioAudioEngine.getInstance().tick();
+            WeatherAudioEngine.getInstance().tick(isGamePaused);
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_AUDIO, profT0, "SoundEngine::tick");
         }
-        MiniaudioAudioEngine.getInstance().tick();
-        WeatherAudioEngine.getInstance().tick(isGamePaused);
     }
 
     @Inject(method = {"updateSource", "m_120270_"}, at = @At("HEAD"))
     private void onUpdateSourceHead(Camera camera, CallbackInfo ci) {
         if (camera == null || !camera.isInitialized()) return;
-        Minecraft mc = Minecraft.getInstance();
-        Vec3 pos = camera.getPosition();
-        EmbreeAcousticEngine.getInstance().updateListener(mc != null ? mc.level : null, pos.x, pos.y, pos.z);
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_AUDIO, "EmbreeAcoustic::updateListener");
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            Vec3 pos = camera.getPosition();
+            EmbreeAcousticEngine.getInstance().updateListener(mc != null ? mc.level : null, pos.x, pos.y, pos.z);
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_AUDIO, profT0, "EmbreeAcoustic::updateListener");
+        }
     }
 
     @Unique

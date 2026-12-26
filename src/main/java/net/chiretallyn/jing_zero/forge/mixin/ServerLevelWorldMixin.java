@@ -7,6 +7,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
@@ -76,6 +77,34 @@ public abstract class ServerLevelWorldMixin {
         if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
             ServerLevel self = (ServerLevel) (Object) this;
             TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addDuringTeleport(entity));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"addDuringCommandTeleport", "m_8622_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onAddDuringCommandTeleport(ServerPlayer player, CallbackInfo ci) {
+        if (player != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addDuringCommandTeleport(player));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"addDuringPortalTeleport", "m_8817_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onAddDuringPortalTeleport(ServerPlayer player, CallbackInfo ci) {
+        if (player != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.addDuringPortalTeleport(player));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"blockUpdated", "m_6289_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onBlockUpdated(BlockPos pos, Block block, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            BlockPos imm = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.blockUpdated(imm, block));
             ci.cancel();
         }
     }
@@ -216,7 +245,7 @@ public abstract class ServerLevelWorldMixin {
         }
     }
 
-    @Inject(method = {"tick", "m_8793_"}, at = @At("TAIL"), require = 0)
+    @Inject(method = {"tick", "m_8793_"}, at = @At("RETURN"), require = 0)
     private void onServerLevelTickTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         try {
             TbbServerTickCoordinator.getInstance().commitDeferredMutationsOnServerThread();

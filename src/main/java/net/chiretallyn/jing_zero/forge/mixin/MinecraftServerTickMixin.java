@@ -49,7 +49,7 @@ public abstract class MinecraftServerTickMixin {
         TbbServerTickCoordinator.getInstance().beginServerTick((MinecraftServer) (Object) this);
     }
 
-    @Inject(method = {"tickChildren", "m_5703_"}, at = @At("TAIL"), require = 0)
+    @Inject(method = {"tickChildren", "m_5703_"}, at = @At("RETURN"), require = 0)
     private void jingZero$onTickChildrenTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
         try {
             TbbServerTickCoordinator.getInstance().endServerTick((MinecraftServer) (Object) this);

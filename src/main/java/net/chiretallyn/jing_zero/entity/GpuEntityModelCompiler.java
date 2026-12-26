@@ -142,11 +142,16 @@ public final class GpuEntityModelCompiler {
         try {
             if (model != null && model.getParticleIcon() != null && model.getParticleIcon().contents() != null) {
                 var loc = model.getParticleIcon().contents().name();
-                if (loc != null && loc.getPath().startsWith("item/")) {
-                    String name = loc.getPath().substring("item/".length());
-                    if (!name.isEmpty()) {
-                        return name;
+                if (loc != null) {
+                    String path = loc.getPath();
+                    if (path.startsWith("item/")) {
+                        String name = path.substring("item/".length());
+                        // Explicit variant sprite (e.g. bow_pulling_1, crossbow_arrow, compass_12):
+                        // return exact sprite name and do NOT fall back to base item registry name!
+                        return name.isEmpty() ? null : name;
                     }
+                    // Block-derived or non-item sprite (e.g. block/torch) -> do not substitute unrelated item KTX2
+                    return null;
                 }
             }
         } catch (Throwable ignored) {
@@ -668,6 +673,7 @@ public final class GpuEntityModelCompiler {
             // Only clear entries from the cache map; VulkanVramCleaner reclaims old BLAS VRAM safely
             // after in-flight GPU frames finish without risking live command-buffer use-after-free.
             bakedItemModelsCache.clear();
+            bakedItemPbrBindings.clear();
             watertightItemModels.clear();
         }
     }
@@ -781,9 +787,11 @@ public final class GpuEntityModelCompiler {
             if (blocksAtlasId <= 0 || !VulkanTextureManager.getInstance().hasTexture(blocksAtlasId)) {
                 return false;
             }
-            pbrFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
-            sbtOffset = 2;
-            instFlags = VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS;
+            boolean isWatertight2D = watertightItemModels.contains(model);
+            pbrFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                    | (isWatertight2D ? 0 : VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT);
+            sbtOffset = isWatertight2D ? 0 : 2;
+            instFlags = isWatertight2D ? VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE : VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS;
             instanceIdx = recordGpuBoneInstance(
                     baked, worldMat4, idNorm3, blocksAtlasId, pbrFlags, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);
             if (instanceIdx >= 0 && isEnchanted) {
@@ -811,16 +819,44 @@ public final class GpuEntityModelCompiler {
     }
 
     private BakedModelPart16 bakeItemModelInternal(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, "GpuEntityModelCompiler::bakeItemModel");
         try {
-            // 1. Live mip-scaled Watertight 2D Item Extraction for flat/KTX2 items (Mip 0=1024px .. Mip 6=16px):
-            //    Re-extracts directly from the active mip of the KTX2 item diffuse texture with greedy-merged
-            //    front (+Z), back (-Z), and side walls -> 100% closed manifold, zero transparent edges!
-            boolean isFlatCandidate = !model.isGui3d()
-                    || (stack != null && !stack.isEmpty() && !(stack.getItem() instanceof net.minecraft.world.item.BlockItem));
-            if (isFlatCandidate) {
+            net.minecraft.util.RandomSource rand = net.minecraft.util.RandomSource.create(42L);
+            java.util.ArrayList<net.minecraft.client.renderer.block.model.BakedQuad> allQuads = new java.util.ArrayList<>();
+            for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {
+                List<net.minecraft.client.renderer.block.model.BakedQuad> q = model.getQuads(null, dir, rand);
+                if (q != null && !q.isEmpty()) allQuads.addAll(q);
+            }
+            List<net.minecraft.client.renderer.block.model.BakedQuad> unculled = model.getQuads(null, null, rand);
+            if (unculled != null && !unculled.isEmpty()) allQuads.addAll(unculled);
+
+            // Detect multi-layer or tinted flat items (e.g. potions, leather armor, spawn eggs, tipped arrows)
+            // so we NEVER collapse multi-layer models into a single-layer KTX2 silhouette.
+            boolean isSingleLayerUntinted = true;
+            net.minecraft.client.renderer.texture.TextureAtlasSprite firstSprite = null;
+            for (net.minecraft.client.renderer.block.model.BakedQuad q : allQuads) {
+                if (q.isTinted()) {
+                    isSingleLayerUntinted = false;
+                    break;
+                }
+                var sp = q.getSprite();
+                if (sp != null) {
+                    if (firstSprite == null) {
+                        firstSprite = sp;
+                    } else if (firstSprite != sp) {
+                        isSingleLayerUntinted = false;
+                        break;
+                    }
+                }
+            }
+
+            // 1. Live mip-scaled Watertight 2D Item Extraction strictly for flat 2D models (!model.isGui3d()):
+            //    Preserves 3D items (shields, tridents, spyglasses, modded 3D weapons) untouched!
+            if (!model.isGui3d() && isSingleLayerUntinted) {
+                int activeMip = this.activeBakedItemMipLevel;
                 String ktxItemName = resolveItemKtx2Key(model, stack);
                 if (ktxItemName != null) {
-                    int activeMip = this.activeBakedItemMipLevel;
                     Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.tryBuildWatertightItemMesh(ktxItemName, activeMip);
                     if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
                         var pbrMgr = VulkanPbrMaterialManager.getInstance();
@@ -839,16 +875,44 @@ public final class GpuEntityModelCompiler {
                         }
                     }
                 }
+
+                // 1b. Non-KTX2 flat 2D items (vanilla variants / modded sprites): extract watertight mesh
+                //     directly from the sprite's NativeImage at activeMip mapped into its atlas sub-rect!
+                try {
+                    var sprite = (firstSprite != null) ? firstSprite : model.getParticleIcon();
+                    if (sprite != null && sprite.contents() != null) {
+                        com.mojang.blaze3d.platform.NativeImage img = sprite.contents().getOriginalImage();
+                        int fw = sprite.contents().width();
+                        int fh = sprite.contents().height();
+                        if (img != null && fw > 0 && fh > 0 && img.getWidth() >= fw && img.getHeight() >= fh) {
+                            int[] pixels = new int[fw * fh];
+                            for (int y = 0; y < fh; y++) {
+                                int row = y * fw;
+                                for (int x = 0; x < fw; x++) {
+                                    pixels[row + x] = img.getPixelRGBA(x, y);
+                                }
+                            }
+                            var mask = Item2DMeshExtractor.buildSpriteMaskAtMip(
+                                    pixels, fw, fh, activeMip, Item2DMeshExtractor.DEFAULT_ALPHA_THRESHOLD);
+                            if (mask != null) {
+                                Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.buildWatertightRawMeshInAtlasRect(
+                                        mask.solid(), mask.width(), mask.height(),
+                                        sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1());
+                                if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
+                                    watertightItemModels.add(model);
+                                    return bakeRawGeometryToFp16(
+                                            raw.posX(), raw.posY(), raw.posZ(),
+                                            raw.normX(), raw.normY(), raw.normZ(),
+                                            raw.u(), raw.v(), raw.indices(),
+                                            raw.vertexCount(), raw.indexCount());
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
             }
 
-            net.minecraft.util.RandomSource rand = net.minecraft.util.RandomSource.create(42L);
-            java.util.ArrayList<net.minecraft.client.renderer.block.model.BakedQuad> allQuads = new java.util.ArrayList<>();
-            for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {
-                List<net.minecraft.client.renderer.block.model.BakedQuad> q = model.getQuads(null, dir, rand);
-                if (q != null && !q.isEmpty()) allQuads.addAll(q);
-            }
-            List<net.minecraft.client.renderer.block.model.BakedQuad> unculled = model.getQuads(null, null, rand);
-            if (unculled != null && !unculled.isEmpty()) allQuads.addAll(unculled);
             if (allQuads.isEmpty()) {
                 return null;
             }
@@ -935,6 +999,8 @@ public final class GpuEntityModelCompiler {
             return bakeRawGeometryToFp16(posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vCur, iCur);
         } catch (Throwable t) {
             return null;
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, profT0, "GpuEntityModelCompiler::bakeItemModel");
         }
     }
 

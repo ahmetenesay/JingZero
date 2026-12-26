@@ -93,6 +93,14 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (mixinClassName != null && mixinClassName.contains(".mixin.jei.")) {
+            try {
+                Class.forName("mezz.jei.api.IModPlugin", false, JingZeroMixinPlugin.class.getClassLoader());
+                return true;
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
         return true;
     }
 

@@ -245,6 +245,8 @@ struct CameraData {
     vec4 explosionShockParams; // x = HDR flash lumen, y = spherical shock alpha, z = power, w = shell thickness (m)
     vec4 explosionCustomColor; // rgb = linear custom blast color (#8000FF etc), w = mode (0=normal, 1=implosion, 2=custom explosion)
     vec4 hybridRasterParams;   // x = adaptiveRtCutoffDist (blocks), y = blendWidth (blocks), z = dhRasterShadingOnly (>0.5), w = displayHeightPx
+    vec4 witherSpotPosRange[6];// xyz = Wither head world pos, w = range (<= 0 inactive) [bytes 592..687]
+    vec4 witherSpotDirCosIn[6];// xyz = normalized head dir, w = cos(innerHalfAngle = 10 deg) [bytes 688..783]
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -500,36 +502,78 @@ layout(push_constant) uniform PushConstants {
 } push;
 
 // -----------------------------------------------------------------------------
-// Ray Payloads
+// Ray Payloads (FP16-Compressed for High SM Warp Occupancy & Zero Register Spills)
+// Keeps worldPos + hitT + rngSeed + integer flags in FP32 while packing all unit
+// normals, albedo, HDR radiance (<=60000), and material scalars into native FP16.
 // -----------------------------------------------------------------------------
 struct HitPayload {
-    vec3 radiance;
-    float hitT;
-    vec3 normal;
-    float roughness;
-    vec3 albedo;
-    float metallic;
-    vec3 worldPos;
-    uint hitKind;           // 0 = miss, 1 = opaque, 2 = translucent
-    vec3 transmittanceTint; // Cumulative Stieltjes colored transmittance through glass_panes / translucent media
-    float transmittance;    // Scalar optical transmittance T in [0, 1] (collapses at tau_term = 0.01)
-    vec3 geomNormal;        // True geometric triangle normal (for safe bounce origin offsets & sampling)
-    float ao;               // Sampled PBR ambient occlusion [0, 1]
-    uint rngSeed;           // Propagated PCG seed for jittered NEE soft shadows
-    uint bounceIndex;       // 0 = primary ray, 1+ = indirect bounces
-    float skyLight;         // Minecraft UV2 skylight [0, 1] for cave-gated aerial fog & caustics
-    float sunVisibility;    // Direct solar shadow visibility [0, 1] for shadow-gated caustics
-    uint transKind;         // 0 = opaque, 1 = entering water, 2 = entering glass/ice, 3 = exiting water, 4 = spec refl, 5 = exiting glass/ice
-    float hitAlpha;         // Surface diffuse alpha [0, 1]
-    vec3 waterColor;        // Linear biome water tint for Beer-Lambert underwater absorption
-    float emissiveMask;     // Soft-knee HDR emissive mask [0, 1] computed from diffuse pixel brightness scan
-    float blockLight;       // Minecraft UV2 local block light [0, 1] for emissive-proximate GI sampling
+    vec3      worldPos;          // Full FP32 world coordinates (supports +/-30M Minecraft coords)
+    float     hitT;              // Full FP32 ray distance
+    uint      hitKind;           // 0 = miss, 1 = opaque, 2 = translucent
+    uint      rngSeed;           // Propagated 32-bit PCG seed
+    uint      bounceIndex;       // 0 = primary ray, 1+ = indirect bounces
+    uint      transKind;         // 0 = opaque, 1..3/5..7 = water/glass/diamond, 4 = spec refl, 10 = glint, 11 = raster-only
+    f16vec3   radiance;          // Clamped HDR radiance (FP16 max ~65504)
+    float16_t roughness;         // Perceptual roughness [0.045, 1]
+    f16vec3   normal;            // Shading unit normal
+    float16_t metallic;          // Metalness [0, 1]
+    f16vec3   albedo;            // Linear albedo [0, 1]
+    float16_t transmittance;     // Scalar optical transmittance T in [0, 1]
+    f16vec3   transmittanceTint; // Cumulative colored transmittance
+    float16_t ao;                // Sampled PBR ambient occlusion [0, 1]
+    f16vec3   geomNormal;        // True geometric triangle normal
+    float16_t skyLight;          // Minecraft UV2 skylight [0, 1]
+    f16vec3   waterColor;        // Linear biome water tint / tangent / unified emissive color
+    float16_t sunVisibility;     // Direct solar shadow visibility [0, 1]
+    float16_t hitAlpha;          // Surface diffuse alpha [0, 1]
+    float16_t emissiveMask;      // Soft-knee HDR emissive mask [0, 1]
+    float16_t blockLight;        // Minecraft UV2 local block light [0, 1]
 };
 
 struct ShadowPayload {
-    float visibility;       // 1.0 = fully lit, 0.0 = fully occluded, (0..1) = partial translucent shadow
-    vec3  shadowColorTint;  // Colored caustic shadow tint from stained glass panes
+    float16_t visibility;        // 1.0 = fully lit, 0.0 = fully occluded
+    f16vec3   shadowColorTint;   // Colored caustic shadow tint from stained glass panes
 };
+
+f16vec3 toFp16Hdr(vec3 v) {
+    return f16vec3(clamp(v, vec3(0.0), vec3(60000.0)));
+}
+
+f16vec3 toFp16Norm3(vec3 v) {
+    return f16vec3(clamp(v, vec3(-1.0), vec3(1.0)));
+}
+
+f16vec3 toFp16Unit3(vec3 v) {
+    return f16vec3(clamp(v, vec3(0.0), vec3(1.0)));
+}
+
+float16_t toFp16Unit(float x) {
+    return float16_t(clamp(x, 0.0, 1.0));
+}
+
+void initHitPayload(out HitPayload p, vec3 farWorldPos, float maxT, float rough, uint seed, uint bounce, uint transKind, vec3 initWaterCol) {
+    p.worldPos = farWorldPos;
+    p.hitT = maxT;
+    p.hitKind = 0u;
+    p.rngSeed = seed;
+    p.bounceIndex = bounce;
+    p.transKind = transKind;
+    p.radiance = f16vec3(0.0);
+    p.roughness = toFp16Unit(rough);
+    p.normal = f16vec3(0.0, 1.0, 0.0);
+    p.metallic = float16_t(0.0);
+    p.albedo = f16vec3(0.0);
+    p.transmittance = float16_t(1.0);
+    p.transmittanceTint = f16vec3(1.0);
+    p.ao = float16_t(1.0);
+    p.geomNormal = f16vec3(0.0, 1.0, 0.0);
+    p.skyLight = float16_t(1.0);
+    p.waterColor = toFp16Hdr(initWaterCol);
+    p.sunVisibility = float16_t(0.0);
+    p.hitAlpha = float16_t(1.0);
+    p.emissiveMask = float16_t(0.0);
+    p.blockLight = float16_t(0.0);
+}
 
 // -----------------------------------------------------------------------------
 // Shared HDR Skybox Panorama & Image-Based Lighting (IBL) Helpers

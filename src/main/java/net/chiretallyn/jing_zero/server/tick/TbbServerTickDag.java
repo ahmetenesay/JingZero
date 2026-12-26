@@ -135,14 +135,14 @@ public final class TbbServerTickDag {
             return;
         }
 
-        // Reserve at least 2 threads inside COMPUTE_ARENA for Minecraft chunk-generation/lighting tasks
-        // (Util.makeExecutor("Main")) so parallel tick slices can NEVER starve chunk loads into a deadlock!
+        // Reserve at least two-thirds of COMPUTE_ARENA threads for Minecraft chunk-generation,
+        // lighting, and client meshing so parallel server tick slices NEVER starve chunk loads!
         int computeConc = TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency();
         if (computeConc <= 2) {
             runRangeIsolated(items, 0, size, consumer, null);
             return;
         }
-        int maxBgWorkers = Math.max(1, Math.min(8, computeConc - 2));
+        int maxBgWorkers = Math.max(1, Math.min(4, Math.max(1, computeConc / 3)));
         int maxSlices = Math.min(size, maxBgWorkers + 1); // +1 for slice 0 running inline on Server Thread
         int sliceCount = Math.min(maxSlices, (size + safeGrain - 1) / safeGrain);
         if (sliceCount <= 1) {

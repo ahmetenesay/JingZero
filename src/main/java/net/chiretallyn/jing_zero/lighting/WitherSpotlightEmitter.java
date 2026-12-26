@@ -54,39 +54,6 @@ public final class WitherSpotlightEmitter {
 
     private int activeCount = 0;
 
-    /**
-     * Convenience test helper to compute a normalized forward direction vector from MC yaw/pitch.
-     */
-    public static Vec3 directionFromYawPitch(float yawDeg, float pitchDeg) {
-        double yawRad = Math.toRadians(yawDeg);
-        double pitchRad = Math.toRadians(pitchDeg);
-        double cosPitch = Math.cos(pitchRad);
-        double x = -Math.sin(yawRad) * cosPitch;
-        double y = -Math.sin(pitchRad);
-        double z = Math.cos(yawRad) * cosPitch;
-        return new Vec3(x, y, z);
-    }
-
-    private static double lerp(float t, double a, double b) {
-        return a + (b - a) * t;
-    }
-
-    private static float lerp(float t, float a, float b) {
-        return a + (b - a) * t;
-    }
-
-    private static float lerpAngle(float t, float start, float end) {
-        float diff = end - start;
-        while (diff < -180.0f) diff += 360.0f;
-        while (diff >= 180.0f) diff -= 360.0f;
-        return start + diff * t;
-    }
-
-    @SuppressWarnings("unused")
-    public static boolean hasWitherInLevel(Level level) {
-        return level != null;
-    }
-
     public int getActiveCount() {
         return activeCount;
     }
@@ -204,6 +171,19 @@ public final class WitherSpotlightEmitter {
     }
 
     /**
+     * Convenience test helper to compute a normalized forward direction vector from MC yaw/pitch.
+     */
+    public static Vec3 directionFromYawPitch(float yawDeg, float pitchDeg) {
+        double yawRad = Math.toRadians(yawDeg);
+        double pitchRad = Math.toRadians(pitchDeg);
+        double cosPitch = Math.cos(pitchRad);
+        double x = -Math.sin(yawRad) * cosPitch;
+        double y = -Math.sin(pitchRad);
+        double z = Math.cos(yawRad) * cosPitch;
+        return new Vec3(x, y, z);
+    }
+
+    /**
      * Packs active spotlights into a flat GPU-ready float array (12 floats per spotlight:
      * {@code [px,py,pz,range, dx,dy,dz,cosInner, r,g,b,packedCosOuterIntensity]} or 16 floats aligned vec4).
      */
@@ -229,5 +209,25 @@ public final class WitherSpotlightEmitter {
             dst[o + 15] = 1.0f; // type = SPOTLIGHT
         }
         return count;
+    }
+
+    private static double lerp(float t, double a, double b) {
+        return a + (b - a) * t;
+    }
+
+    private static float lerp(float t, float a, float b) {
+        return a + (b - a) * t;
+    }
+
+    private static float lerpAngle(float t, float start, float end) {
+        float diff = end - start;
+        while (diff < -180.0f) diff += 360.0f;
+        while (diff >= 180.0f) diff -= 360.0f;
+        return start + diff * t;
+    }
+
+    @SuppressWarnings("unused")
+    public static boolean hasWitherInLevel(Level level) {
+        return level != null;
     }
 }

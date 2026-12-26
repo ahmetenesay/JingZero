@@ -189,8 +189,10 @@ public final class Item2DMeshExtractor {
         boolean[] solid = cleanMask(rawSolid, gw, gh);
         float cellW = 16.0F / (float) gw;
         float cellH = 16.0F / (float) gh;
-        float uvInsetX = Math.min(cellW * 0.18F, 0.04F);
-        float uvInsetY = Math.min(cellH * 0.18F, 0.04F);
+        // Exact half-texel center clamping guarantees all 4 bilinear taps stay inside solid texels
+        // across every mip resolution (16px..1024px) and is bit-exact in IEEE 754 FP16.
+        float uvInsetX = cellW * 0.5F;
+        float uvInsetY = cellH * 0.5F;
 
         // 1. Greedy-merged solid FRONT (+Z) & BACK (-Z) rectangles matching exact silhouette mask
         List<int[]> rects = computeGreedySolidRects(solid, gw, gh);
@@ -201,19 +203,13 @@ public final class Item2DMeshExtractor {
             float yBot = 16.0F - rect[3] * cellH;
             float u0 = x0 + uvInsetX;
             float u1 = x1 - uvInsetX;
-            if (u1 <= u0) {
-                float uMid = 0.5F * (x0 + x1);
-                float uHalf = Math.min(cellW * 0.12F, 0.015F);
-                u0 = uMid - uHalf;
-                u1 = uMid + uHalf;
+            if (u1 < u0) {
+                u0 = u1 = 0.5F * (x0 + x1);
             }
             float v0 = rect[1] * cellH + uvInsetY;
             float v1 = rect[3] * cellH - uvInsetY;
-            if (v1 <= v0) {
-                float vMid = 0.5F * (rect[1] + rect[3]) * cellH;
-                float vHalf = Math.min(cellH * 0.12F, 0.015F);
-                v0 = vMid - vHalf;
-                v1 = vMid + vHalf;
+            if (v1 < v0) {
+                v0 = v1 = 0.5F * (rect[1] + rect[3]) * cellH;
             }
             Map<Direction, BlockElementFace> fb = Maps.newHashMap();
             fb.put(Direction.SOUTH, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
@@ -285,19 +281,13 @@ public final class Item2DMeshExtractor {
 
         float u0 = x0 + uvInsetX;
         float u1 = x1 - uvInsetX;
-        if (u1 <= u0) {
-            float uMid = 0.5F * (x0 + x1);
-            float uHalf = Math.min(cellW * 0.12F, 0.015F);
-            u0 = uMid - uHalf;
-            u1 = uMid + uHalf;
+        if (u1 < u0) {
+            u0 = u1 = 0.5F * (x0 + x1);
         }
         float vMid = (gy + 0.5F) * cellH;
-        float vHalf = Math.min(cellH * 0.10F, 0.015F);
-        float v0 = vMid - vHalf;
-        float v1 = vMid + vHalf;
 
         Map<Direction, BlockElementFace> faces = Maps.newHashMap();
-        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
+        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, vMid, u1, vMid}, 0)));
         out.add(new BlockElement(new Vector3f(x0, fy, ITEM_MIN_Z_16), new Vector3f(x1, fy, ITEM_MAX_Z_16), faces, null, true));
     }
 
@@ -310,20 +300,14 @@ public final class Item2DMeshExtractor {
         float y1 = 16.0F - gy0 * cellH;
 
         float uMid = (gx + 0.5F) * cellW;
-        float uHalf = Math.min(cellW * 0.10F, 0.015F);
-        float u0 = uMid - uHalf;
-        float u1 = uMid + uHalf;
         float v0 = gy0 * cellH + uvInsetY;
         float v1 = gy1 * cellH - uvInsetY;
-        if (v1 <= v0) {
-            float vMid = 0.5F * (gy0 + gy1) * cellH;
-            float vHalf = Math.min(cellH * 0.12F, 0.015F);
-            v0 = vMid - vHalf;
-            v1 = vMid + vHalf;
+        if (v1 < v0) {
+            v0 = v1 = 0.5F * (gy0 + gy1) * cellH;
         }
 
         Map<Direction, BlockElementFace> faces = Maps.newHashMap();
-        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{u0, v0, u1, v1}, 0)));
+        faces.put(dir, new BlockElementFace(null, layerIndex, textureKey, new BlockFaceUV(new float[]{uMid, v0, uMid, v1}, 0)));
         out.add(new BlockElement(new Vector3f(xPos, y0, ITEM_MIN_Z_16), new Vector3f(xPos, y1, ITEM_MAX_Z_16), faces, null, true));
     }
 
@@ -340,9 +324,22 @@ public final class Item2DMeshExtractor {
     }
 
     /**
-     * Builds a watertight closed 3D manifold mesh from any binary {@code solid[gw * gh]} mask.
+     * Builds a watertight closed 3D manifold mesh from any binary {@code solid[gw * gh]} mask
+     * with normalized {@code [0..1]} UVs.
      */
     public static RawItemMesh buildWatertightRawMesh(boolean[] rawSolid, int gw, int gh) {
+        return buildWatertightRawMeshInAtlasRect(rawSolid, gw, gh, 0.0f, 0.0f, 1.0f, 1.0f);
+    }
+
+    /**
+     * Builds a watertight closed 3D manifold mesh from any binary {@code solid[gw * gh]} mask,
+     * mapping UVs into {@code [uMin..uMax, vMin..vMax]} with exact half-texel center clamping
+     * ({@code (g + 0.5) / dim}) so all 4 bilinear taps remain strictly inside solid texels and
+     * FP16 UV quantization is bit-exact across all power-of-two mip levels (16px..1024px).
+     */
+    public static RawItemMesh buildWatertightRawMeshInAtlasRect(
+            boolean[] rawSolid, int gw, int gh,
+            float uMin, float vMin, float uMax, float vMax) {
         if (rawSolid == null || gw <= 0 || gh <= 0) {
             return null;
         }
@@ -415,30 +412,24 @@ public final class Item2DMeshExtractor {
 
         final float invW = 1.0f / (float) gw;
         final float invH = 1.0f / (float) gh;
+        final float uSpan = uMax - uMin;
+        final float vSpan = vMax - vMin;
         final float zMin = ITEM_MIN_Z_16 / 16.0f; // 0.46875f
         final float zMax = ITEM_MAX_Z_16 / 16.0f; // 0.53125f
-        final float epsU = invW * 0.20f;
-        final float epsV = invH * 0.20f;
 
         int vc = 0;
         int ic = 0;
 
-        // Front (+Z) & Back (-Z) solid rectangles
+        // Front (+Z) & Back (-Z) solid rectangles with exact half-texel center UV clamping
         for (int[] r : rects) {
             float x0 = r[0] * invW;
             float x1 = r[2] * invW;
             float yTop = 1.0f - r[1] * invH;
             float yBot = 1.0f - r[3] * invH;
-            float u0 = x0 + epsU;
-            float u1 = x1 - epsU;
-            if (u1 <= u0) {
-                u0 = u1 = 0.5f * (x0 + x1);
-            }
-            float vTop = r[1] * invH + epsV;
-            float vBot = r[3] * invH - epsV;
-            if (vBot <= vTop) {
-                vTop = vBot = 0.5f * (r[1] + r[3]) * invH;
-            }
+            float u0 = uMin + ((r[0] + 0.5f) * invW) * uSpan;
+            float u1 = uMin + ((r[2] - 0.5f) * invW) * uSpan;
+            float vTop = vMin + ((r[1] + 0.5f) * invH) * vSpan;
+            float vBot = vMin + ((r[3] - 0.5f) * invH) * vSpan;
 
             // Front (+Z, CCW from +Z)
             vc = emitQuad(px, py, pz, nx, ny, nz, u, v, idx, vc, ic,
@@ -466,12 +457,9 @@ public final class Item2DMeshExtractor {
             float x1 = hs[2] * invW;
             int gy = hs[3];
             float fy = isUp ? (1.0f - gy * invH) : (1.0f - (gy + 1) * invH);
-            float u0 = x0 + epsU;
-            float u1 = x1 - epsU;
-            if (u1 <= u0) {
-                u0 = u1 = 0.5f * (x0 + x1);
-            }
-            float vMid = (gy + 0.5f) * invH;
+            float u0 = uMin + ((hs[1] + 0.5f) * invW) * uSpan;
+            float u1 = uMin + ((hs[2] - 0.5f) * invW) * uSpan;
+            float vMid = vMin + ((gy + 0.5f) * invH) * vSpan;
 
             if (isUp) {
                 vc = emitQuad(px, py, pz, nx, ny, nz, u, v, idx, vc, ic,
@@ -498,12 +486,9 @@ public final class Item2DMeshExtractor {
             float fx = isEast ? ((gx + 1) * invW) : (gx * invW);
             float yBot = 1.0f - vs[3] * invH;
             float yTop = 1.0f - vs[2] * invH;
-            float uMid = (gx + 0.5f) * invW;
-            float vTop = vs[2] * invH + epsV;
-            float vBot = vs[3] * invH - epsV;
-            if (vBot <= vTop) {
-                vTop = vBot = 0.5f * (vs[2] + vs[3]) * invH;
-            }
+            float uMid = uMin + ((gx + 0.5f) * invW) * uSpan;
+            float vTop = vMin + ((vs[2] + 0.5f) * invH) * vSpan;
+            float vBot = vMin + ((vs[3] - 0.5f) * invH) * vSpan;
 
             if (isEast) {
                 vc = emitQuad(px, py, pz, nx, ny, nz, u, v, idx, vc, ic,
@@ -525,6 +510,59 @@ public final class Item2DMeshExtractor {
 
         return new RawItemMesh(gw, gh, rects.size(), hSpans.size() + vSpans.size(),
                 px, py, pz, nx, ny, nz, u, v, idx, vc, ic);
+    }
+
+    /**
+     * Downsamples an arbitrary RGBA sprite mask (e.g. a non-KTX2 vanilla or modded {@code NativeImage}
+     * first frame) to the target resolution implied by {@code targetMipLevel} (0=1024px .. 6=16px),
+     * capped at the sprite's native resolution so lower-res sprites are never artificially upscaled.
+     */
+    public static Ktx2TextureLoader.AlphaMaskGrid buildSpriteMaskAtMip(
+            int[] abgrPixels, int srcW, int srcH, int targetMipLevel, int alphaThreshold) {
+        if (abgrPixels == null || srcW <= 0 || srcH <= 0 || abgrPixels.length < srcW * srcH) {
+            return null;
+        }
+        int clampedMip = Math.max(0, Math.min(6, targetMipLevel));
+        int maxRes = 1024 >> clampedMip; // 1024, 512, 256, 128, 64, 32, 16
+        int dstW = Math.max(1, Math.min(srcW, maxRes));
+        int dstH = Math.max(1, Math.min(srcH, maxRes));
+        boolean[] solid = new boolean[dstW * dstH];
+        int solidCount = 0;
+        if (dstW == srcW && dstH == srcH) {
+            for (int i = 0; i < solid.length; i++) {
+                int a = (abgrPixels[i] >>> 24) & 0xFF;
+                if (a >= alphaThreshold) {
+                    solid[i] = true;
+                    solidCount++;
+                }
+            }
+        } else {
+            for (int dy = 0; dy < dstH; dy++) {
+                int sy0 = (int) (((long) dy * srcH) / dstH);
+                int sy1 = Math.max(sy0 + 1, (int) (((long) (dy + 1) * srcH) / dstH));
+                for (int dx = 0; dx < dstW; dx++) {
+                    int sx0 = (int) (((long) dx * srcW) / dstW);
+                    int sx1 = Math.max(sx0 + 1, (int) (((long) (dx + 1) * srcW) / dstW));
+                    int alphaSum = 0;
+                    int samples = 0;
+                    for (int sy = sy0; sy < sy1 && sy < srcH; sy++) {
+                        int row = sy * srcW;
+                        for (int sx = sx0; sx < sx1 && sx < srcW; sx++) {
+                            alphaSum += (abgrPixels[row + sx] >>> 24) & 0xFF;
+                            samples++;
+                        }
+                    }
+                    if (samples > 0 && (alphaSum / samples) >= alphaThreshold) {
+                        solid[dy * dstW + dx] = true;
+                        solidCount++;
+                    }
+                }
+            }
+        }
+        if (solidCount == 0) {
+            return null;
+        }
+        return new Ktx2TextureLoader.AlphaMaskGrid(dstW, dstH, clampedMip, solid);
     }
 
     private static int emitQuad(

@@ -230,6 +230,17 @@ repositories {
     maven {
         name = 'PaperMC'
         url = 'https://repo.papermc.io/repository/maven-public/'
+        content {
+            includeGroup 'com.velocitypowered'
+        }
+    }
+    maven {
+        name = 'BlameJared'
+        url = 'https://maven.blamejared.com/'
+        content {
+            includeGroup 'mezz.jei'
+            includeGroup 'net.mezzdev.config'
+        }
     }
 }
 
@@ -275,6 +286,11 @@ dependencies {
         exclude group: 'com.google.guava'
         exclude group: 'io.netty'
     }
+
+    // Just Enough Items (JEI) — optional compile API + runtime mod for Skia UI theming
+    compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge-api:15.75.0.244")
+    compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-common-api:15.75.0.244")
+    runtimeOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:15.75.0.244")
 }
 
 // ==============================================================================
@@ -1208,8 +1224,8 @@ tasks.register('securityAuditDeps') {
 
 tasks.register('runClientNsys', Exec) {
     group = 'fg_runs'
-    description = 'Launches runClient inside an interactive NVIDIA Nsight Systems session (session=jingzero, trace=vulkan,nvtx,osrt) so /jz profiler nvtx start/stop produces GPU+Vulkan .nsys-rep captures.'
-    dependsOn 'prepareRunClient', 'classes'
+    description = 'Launches runClient inside an interactive NVIDIA Nsight Systems session (session=jingzero) so /jz profiler nvtx start/stop produces GPU+Vulkan+NVTX .nsys-rep captures.'
+    dependsOn 'prepareRunClient', 'classes', 'compileEarlyDisplay', 'compileShaders'
     doFirst {
         def nsysCandidates = [
                 System.getProperty('jz.profiler.nsys'),
@@ -1222,7 +1238,11 @@ tasks.register('runClientNsys', Exec) {
         def rc = tasks.named('runClient').get()
         workingDir = rc.workingDir
         environment(rc.environment)
-        def fullCmd = [nsysCandidates[0], 'launch', '--session-new=jingzero', '--trace=vulkan,nvtx,osrt', '--']
+        boolean isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
+        // On Windows, 'osrt' is illegal in nsys --trace (causes immediate launch failure);
+        // use vulkan,vulkan-annotations,nvtx for full Vulkan GPU + NVTX timeline correlation.
+        String traceSpec = isWindows ? 'vulkan,vulkan-annotations,nvtx' : 'vulkan,nvtx,osrt'
+        def fullCmd = [nsysCandidates[0], 'launch', '--session-new=jingzero', "--trace=${traceSpec}", '--']
         fullCmd.addAll(rc.commandLine)
         commandLine(fullCmd)
     }

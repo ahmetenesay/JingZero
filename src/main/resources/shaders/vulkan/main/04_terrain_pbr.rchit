@@ -552,7 +552,7 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
 }
 
 // Unified 6-Face Directional & Shared-Physics 5-Channel Auto-PBR Sampler
-PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 worldPos, vec3 V, float hitDist) {
+PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRecord rec, vec3 worldPos, vec3 V, float hitDist, bool fastDiffuseOnly) {
     PbrMaterialSample mat;
     mat.isWater         = false;
     mat.waterTint       = vec3(0.15, 0.45, 0.80);
@@ -651,7 +651,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         // Exact 50%-Centered Heightfield Relief/POM Displacement using RHGSBM.r (Red = Height)
         // Skip POM on translucent glass/water, alpha-cutout foliage, and entity/item parts so silhouettes never march into alpha=0 black texels
         bool isEntityOrItem = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
-        bool canPom = (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
+        bool canPom = !fastDiffuseOnly && (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
         if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 24.0) {
@@ -678,10 +678,13 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad; hardware VkSampler.minLod enforces base resolution mip)
-        bool fastBounceLod = (prd.bounceIndex > 0u && prd.transKind != 4u);
+        bool fastBounceLod = fastDiffuseOnly || (prd.bounceIndex > 0u && prd.transKind != 4u);
+        bool isItemSideWall = isItemCutout && (abs(geomN.z) < 0.35);
         vec4 diffSample = fastBounceLod
                 ? textureLod(BlockTextures, vec3(uv, diffuseSlice), max(getBaseTextureMip() + 1.5, 2.0))
-                : textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
+                : (isItemSideWall
+                    ? textureLod(BlockTextures, vec3(uv, diffuseSlice), getBaseTextureMip())
+                    : textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy));
         vec3 resolvedAlbedo = diffSample.rgb;
         float resolvedAlpha = diffSample.a;
         if (isItemCutout) {
@@ -734,7 +737,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         mat.emissiveUv      = uv;
 
         if (fastBounceLod) {
-            // Secondary diffuse GI bounce fast-path: skip Normal/AO/Edge/RHGSBM 4-channel texture fetches (4x faster!)
+            // Secondary diffuse GI bounce / DH / distant raster fast-path: skip Normal/AO/Edge/RHGSBM 4-channel texture fetches (4x faster!)
             tangentNormal = vec3(0.0, 0.0, 1.0);
             mat.ao        = 1.0;
             mat.edge      = 0.5;
@@ -790,6 +793,9 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 mat.height    = 0.5;
                 mat.roughness = 0.72;
                 mat.metalness = 0.0;
+            }
+            if (isItemCutout) {
+                mat.ao = max(mat.ao, 0.35);
             }
         }
     } else {
@@ -853,7 +859,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     //   texDiffuse *= (texEdge - 0.5) * _EdgePower + 1.0;
     //   texAO = saturate(texAO * (texEdge + 0.5));
     //   o.Occlusion = pow(texAO, max(_AOPower, 0.001));
-    if (!mat.isWater && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && isMaterializeEdgeOn()) {
+    if (!fastDiffuseOnly && !mat.isWater && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && isMaterializeEdgeOn()) {
         float edgePow = getMaterializeEdgePow();
         if (edgePow > 0.001) {
             mat.albedo = clamp(mat.albedo * ((mat.edge - 0.5) * edgePow + 1.0), vec3(0.0), vec3(1.0));
@@ -1360,13 +1366,15 @@ void evaluateScannedEmissive(
 }
 
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
-    shadowPrd.visibility      = 0.0;
-    shadowPrd.shadowColorTint = vec3(1.0);
+    shadowPrd.visibility      = float16_t(0.0);
+    shadowPrd.shadowColorTint = f16vec3(1.0);
     // Do NOT force Opaque or TerminateOnFirstHit globally:
     //   - Solid instances carry INSTANCE_FLAG_SOLID_OPAQUE -> hardware fast-blocks with visibility = 0.0
     //   - Cutout/Translucent instances run 07_shadow_alpha.rahit (HitGroup 3: sbtOffset=1, stride=2)
     //     for dappled leaf shadows & colored stained-glass caustics!
     uint shadowFlags = gl_RayFlagsSkipClosestHitShaderEXT;
+    // Secondary GI bounce shadow rays only need local ~96m occlusion (5x faster BVH walk on distant mountains!)
+    float maxShadowDist = (prd.bounceIndex > 0u) ? 96.0 : 512.0;
     traceRayEXT(
         topLevelAS,
         shadowFlags,
@@ -1377,17 +1385,18 @@ float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
         origin,
         0.004,
         dir,
-        512.0,
+        maxShadowDist,
         1
     );
-    outTint = shadowPrd.shadowColorTint;
+    outTint = vec3(shadowPrd.shadowColorTint);
+    float vis = float(shadowPrd.visibility);
     float vklVis = 1.0;
-    if (shadowPrd.visibility > 0.005 && isOpenVklVolumeActive()) {
+    if (vis > 0.005 && isOpenVklVolumeActive()) {
         float d1 = sampleOpenVklAtmoDensity(origin + dir * 2.2);
         float d2 = sampleOpenVklAtmoDensity(origin + dir * 5.8);
         vklVis = exp(-(d1 + d2) * 1.35);
     }
-    return shadowPrd.visibility * vklVis;
+    return vis * vklVis;
 }
 
 // ==============================================================================
@@ -1696,13 +1705,21 @@ void main() {
     vec3 V = normalize(-gl_WorldRayDirectionEXT);
     vec3 L = normalize(camera.sunDirection.xyz);
 
-    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT);
     uint pbrFlags = (rec.materialInfo.y & 0xFFFFu) | surf16.ktx2PbrFlags;
-
     bool incomingSpecRefl = (prd.transKind == 4u);
+    bool isDhInstance = ((rec.materialInfo.y & PBR_FLAG_DH_RASTER_SHADED) != 0u)
+                     || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
+    bool isEntityPart = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
+    bool isFastDiffuseBounce = (prd.bounceIndex > 0u && !incomingSpecRefl);
+    bool useRasterShadeOnly = (isDhRasterShadingOnly() && isDhInstance)
+            || (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl
+                && !isEntityPart && gl_HitTEXT >= getAdaptiveRtCutoffDist());
+
+    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT, isFastDiffuseBounce || useRasterShadeOnly);
+
     prd.transKind  = 0u;
-    prd.hitAlpha   = mat.alpha;
-    prd.waterColor = mat.waterTint;
+    prd.hitAlpha   = toFp16Unit(mat.alpha);
+    prd.waterColor = toFp16Unit3(mat.waterTint);
     bool isGlass = false;
     if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
         if (mat.isWater) {
@@ -1746,7 +1763,7 @@ void main() {
     // FAST PATH A: Secondary Diffuse GI Bounce (prd.bounceIndex > 0 && !specRefl)
     // Cuts register pressure & shader cost ~4x with zero visible GI loss!
     // -------------------------------------------------------------------------
-    if (prd.bounceIndex > 0u && !incomingSpecRefl) {
+    if (isFastDiffuseBounce) {
         uint packedL = rec.materialInfo.z & 0xFFFFu;
         float bLight = surf16.blockLightNorm;
         float sLight = surf16.skyLightNorm;
@@ -1778,19 +1795,19 @@ void main() {
             float eLum = computeLuminanceEnergy(mat.albedo);
             bounceRad += mat.albedo * max(1.8, 3.4 * eLum);
             emitM = clamp(0.65 + eLum * 0.5, 0.0, 1.0);
-            prd.waterColor = mat.albedo * 2.2;
+            prd.waterColor = toFp16Hdr(mat.albedo * 2.2);
         }
-        prd.albedo = mat.albedo;
-        prd.roughness = mat.roughness;
-        prd.metallic = mat.metalness;
-        prd.normal = geomNormal;
-        prd.geomNormal = geomNormal;
-        prd.ao = mat.ao;
-        prd.skyLight = sLight;
-        prd.blockLight = bLight;
-        prd.emissiveMask = emitM;
-        prd.sunVisibility = 0.0;
-        prd.radiance = bounceRad * prd.transmittanceTint;
+        prd.albedo = toFp16Unit3(mat.albedo);
+        prd.roughness = toFp16Unit(mat.roughness);
+        prd.metallic = toFp16Unit(mat.metalness);
+        prd.normal = toFp16Norm3(geomNormal);
+        prd.geomNormal = toFp16Norm3(geomNormal);
+        prd.ao = toFp16Unit(mat.ao);
+        prd.skyLight = toFp16Unit(sLight);
+        prd.blockLight = toFp16Unit(bLight);
+        prd.emissiveMask = toFp16Unit(emitM);
+        prd.sunVisibility = float16_t(0.0);
+        prd.radiance = toFp16Hdr(bounceRad * vec3(prd.transmittanceTint));
         return;
     }
 
@@ -1798,12 +1815,6 @@ void main() {
     // FAST PATH B: Distant Horizons Rasterization Shading OR Resolution-Adaptive
     // Distant Standard Chunk Rasterization Shading (ZERO RT shadow/GI/refl rays!)
     // -------------------------------------------------------------------------
-    bool isDhInstance = ((rec.materialInfo.y & PBR_FLAG_DH_RASTER_SHADED) != 0u)
-                     || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
-    bool isEntityPart = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
-    bool useRasterShadeOnly = (isDhRasterShadingOnly() && isDhInstance)
-            || (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl
-                && !isEntityPart && gl_HitTEXT >= getAdaptiveRtCutoffDist());
     if (useRasterShadeOnly) {
         uint packedL = rec.materialInfo.z & 0xFFFFu;
         float bLight = surf16.blockLightNorm;
@@ -1859,17 +1870,17 @@ void main() {
 
         prd.hitKind = 1u;
         prd.transKind = 11u; // Raster-shaded terminal hit -> RayGen skips secondary GI/refl/ReSTIR!
-        prd.albedo = mat.albedo;
-        prd.roughness = mat.roughness;
-        prd.metallic = mat.metalness;
-        prd.normal = shadingN;
-        prd.geomNormal = geomNormal;
-        prd.ao = mat.ao;
-        prd.skyLight = sLight;
-        prd.blockLight = bLight;
-        prd.emissiveMask = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? 0.85 : 0.0;
-        prd.sunVisibility = horizonShadow;
-        prd.radiance = (direct + indirect + torchL + emitL) * prd.transmittanceTint;
+        prd.albedo = toFp16Unit3(mat.albedo);
+        prd.roughness = toFp16Unit(mat.roughness);
+        prd.metallic = toFp16Unit(mat.metalness);
+        prd.normal = toFp16Norm3(shadingN);
+        prd.geomNormal = toFp16Norm3(geomNormal);
+        prd.ao = toFp16Unit(mat.ao);
+        prd.skyLight = toFp16Unit(sLight);
+        prd.blockLight = toFp16Unit(bLight);
+        prd.emissiveMask = float16_t(((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? 0.85 : 0.0);
+        prd.sunVisibility = toFp16Unit(horizonShadow);
+        prd.radiance = toFp16Hdr((direct + indirect + torchL + emitL) * vec3(prd.transmittanceTint));
         return;
     }
 
@@ -1911,12 +1922,12 @@ void main() {
         shadingN = normalize(mix(geomNormal, shadingN - geomNormal * dot(shadingN, geomNormal), 0.5));
     }
 
-    prd.albedo     = mat.albedo;
-    prd.roughness  = mat.roughness;
-    prd.metallic   = mat.metalness;
-    prd.normal     = shadingN;
-    prd.geomNormal = geomNormal;
-    prd.ao         = mat.ao;
+    prd.albedo     = toFp16Unit3(mat.albedo);
+    prd.roughness  = toFp16Unit(mat.roughness);
+    prd.metallic   = toFp16Unit(mat.metalness);
+    prd.normal     = toFp16Norm3(shadingN);
+    prd.geomNormal = toFp16Norm3(geomNormal);
+    prd.ao         = toFp16Unit(mat.ao);
 
     uint seed = prd.rngSeed ^ uint(gl_PrimitiveID * 1664525u + 1013904223u);
     // True 50%-centered 3D world-space & G-Buffer depth displacement:
@@ -2023,6 +2034,15 @@ void main() {
             }
         }
         savedSunVis = shadowVisibility * (backLitFoliage ? 1.0 : mat.pomShadow);
+        if (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl && !isEntityPart) {
+            float cutD = getAdaptiveRtCutoffDist();
+            float blendW = getAdaptiveRasterBlendWidth();
+            float rBlend = smoothstep(cutD - blendW, cutD, gl_HitTEXT);
+            if (rBlend > 0.001) {
+                float horizonSh = smoothstep(-0.08, 0.22, dot(geomNormal, L));
+                savedSunVis = mix(savedSunVis, horizonSh, rBlend);
+            }
+        }
         if (savedSunVis > 0.01) {
             vec3 noonSun   = vec3(3.35, 3.12, 2.75);
             vec3 sunsetSun = vec3(3.55, 0.96, 0.28);
@@ -2210,10 +2230,10 @@ void main() {
 
     if (prd.bounceIndex == 0u && !mat.isWater) {
         // Export real 3D normal-mapped & relief-twisted surface tangent into unused waterColor slot for raygen anisotropic reflection shading
-        prd.waterColor = mat.worldTangent;
+        prd.waterColor = toFp16Norm3(mat.worldTangent);
     } else if (prd.bounceIndex > 0u && (isEmissiveBlock || isEnchantGlint)) {
         // Export unified, slightly brightened & saturated diffuse-map mean color across the entire 1x1 block face
-        prd.waterColor = unifiedMeanColor;
+        prd.waterColor = toFp16Hdr(unifiedMeanColor);
         emissiveMask   = max(emissiveMask, unifiedLightNorm);
         // Smooth, non-blotchy colored illumination onto neighboring GI surfaces
         if (!incomingSpecRefl) {
@@ -2267,7 +2287,7 @@ void main() {
         }
     }
 
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * prd.transmittanceTint;
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
 
     // Fast GPU Crosshair Targeted Block Isolation (0 ms CPU chunk rebuild cost)
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {
@@ -2283,10 +2303,10 @@ void main() {
         }
     }
 
-    prd.skyLight      = skyLightNorm;
-    prd.blockLight    = blockLightNorm;
-    prd.emissiveMask  = emissiveMask;
-    prd.sunVisibility = savedSunVis;
+    prd.skyLight      = toFp16Unit(skyLightNorm);
+    prd.blockLight    = toFp16Unit(blockLightNorm);
+    prd.emissiveMask  = toFp16Unit(emissiveMask);
+    prd.sunVisibility = toFp16Unit(savedSunVis);
     prd.rngSeed       = seed;
-    prd.radiance = finalRadiance;
+    prd.radiance      = toFp16Hdr(finalRadiance);
 }

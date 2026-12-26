@@ -1,1 +1,1 @@
-{"jing_zero":{"emissive":true,"hdr_nits":18.0,"scanline":false}}
+{"jing_zero_emissive":{"light_level":12,"blind_scan_weight":0.0,"dark_damp":0.25,"max_hdr_gain":4.5,"hue_bands":[{"hue_min":175.0,"hue_max":225.0,"sat_min":0.25,"val_min":0.55,"emission":1.0}]}}

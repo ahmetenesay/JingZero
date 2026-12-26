@@ -92,7 +92,9 @@ void main() {
     vec3 sunDir = normalize(camera.sunDirection.xyz);
 
     bool isSpecReflection = (prd.transKind == 4u);
-    float skyLod = isSpecReflection ? clamp(prd.roughness * prd.roughness * 5.0, 0.0, 4.0) : ((prd.bounceIndex == 0u) ? 0.0 : 3.5);
+    float prdRough = float(prd.roughness);
+    vec3 prdTint = vec3(prd.transmittanceTint);
+    float skyLod = isSpecReflection ? clamp(prdRough * prdRough * 5.0, 0.0, 4.0) : ((prd.bounceIndex == 0u) ? 0.0 : 3.5);
 
     float twilightFactor;
     vec3 panoramicSky = samplePanoramicSky(rayDir, sunDir, skyLod, twilightFactor);
@@ -119,14 +121,14 @@ void main() {
 
     vec3 finalSky;
     if (isEndDimension()) {
-        finalSky = panoramicSky * prd.transmittanceTint;
+        finalSky = panoramicSky * prdTint;
     } else {
         vec3 skyWithSun = panoramicSky;
         if (prd.bounceIndex == 0u || isSpecReflection) {
             vec3 solar = computeSolarFlare(rayDir, sunDir, twilightFactor);
             if (isSpecReflection) {
                 // Smooth metals & glass reflect a vivid solar corona & razor-sharp blazing HDR solar disc
-                float smoothSpec = pow(clamp(1.0 - prd.roughness, 0.0, 1.0), 1.6);
+                float smoothSpec = pow(clamp(1.0 - prdRough, 0.0, 1.0), 1.6);
                 float sunAlign = smoothstep(0.990, 0.9995, dot(rayDir, sunDir));
                 float sunBoost = mix(0.65, 5.2, sunAlign * smoothSpec);
                 solar *= sunBoost;
@@ -143,10 +145,10 @@ void main() {
         vec3 preCloudSky = compositeLunarDisc(skyWithSun, rayDir, sunDir);
         float cloudDither = fract(sin(dot(gl_LaunchIDEXT.xy, vec2(12.9898, 78.233)) + float(camera.screenDim.z & 63u) * 0.6180339) * 43758.5453);
         vec3 cloudedSky = evaluateAtmosphereClouds(gl_WorldRayOriginEXT, rayDir, sunDir, preCloudSky, twilightFactor, (prd.bounceIndex == 0u), isSpecReflection, cloudDither);
-        finalSky = cloudedSky * prd.transmittanceTint;
+        finalSky = cloudedSky * prdTint;
     }
 
-    prd.radiance = finalSky;
+    prd.radiance = toFp16Hdr(finalSky);
     prd.hitT = 10000.0;
     prd.normal = -rayDir;
     prd.roughness = 1.0;

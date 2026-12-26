@@ -186,7 +186,19 @@ public final class JvmTopologyArgAdvisor {
         args.add("-XX:VMThreadPriority=7");
         args.add("-XX:+UseCompactObjectHeaders");
         args.add("-XX:+UseStringDeduplication");
-        args.add("-XX:+PerfDisableSharedMem");
+        boolean profilingEnabled = Boolean.getBoolean("jz.profile")
+                || Boolean.getBoolean("jingzero.profiling")
+                || Boolean.getBoolean("jz.profile.vtune")
+                || Boolean.getBoolean("jz.profile.advisor")
+                || Boolean.getBoolean("jz.profile.nvtx");
+        if (profilingEnabled) {
+            args.add("-Djz.profile=true");
+            args.add("-XX:+PreserveFramePointer");
+            args.add("-XX:+DebugNonSafepoints");
+            args.add("-XX:-PerfDisableSharedMem");
+        } else {
+            args.add("-XX:+PerfDisableSharedMem");
+        }
 
         // Stutter elimination & Panama FFM C2 inlining
         args.add("-XX:GuaranteedSafepointInterval=0");

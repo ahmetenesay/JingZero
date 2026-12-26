@@ -325,6 +325,36 @@ public final class AdvisorProfilerBackend {
     }
 
     /**
+     * Resolves the active Intel Advisor collection result subdirectory (typically {@code <projectDir>/e000/hs000})
+     * required by {@code advisor --command=stop -r <resultDir>}.
+     */
+    public static Path resolveActiveResultDir(Path projectDir) {
+        if (projectDir == null) return null;
+        try {
+            if (Files.isDirectory(projectDir)) {
+                try (var walk = Files.walk(projectDir, 3)) {
+                    Optional<Path> ipcDir = walk
+                            .filter(Files::isRegularFile)
+                            .filter(p -> {
+                                String fn = p.getFileName().toString();
+                                return fn.equals("MasterCollectionFlag.dflgadvixe")
+                                        || (fn.startsWith("runtool.") && fn.endsWith(".ipc"))
+                                        || fn.endsWith(".advixe");
+                            })
+                            .map(Path::getParent)
+                            .filter(Files::isDirectory)
+                            .findFirst();
+                    if (ipcDir.isPresent()) {
+                        return ipcDir.get().toAbsolutePath().normalize();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return projectDir.resolve("e000").resolve("hs000").toAbsolutePath().normalize();
+    }
+
+    /**
      * Gracefully stops the running Intel Advisor Survey capture and finalizes the project.
      */
     public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
@@ -343,18 +373,25 @@ public final class AdvisorProfilerBackend {
         Thread stopper = new Thread(() -> {
             try {
                 if (cli != null && projectDir != null && collector != null && collector.isAlive()) {
+                    Path activeResDir = resolveActiveResultDir(projectDir);
                     Process stopProc = new ProcessBuilder(
                             cli.toString(),
                             "--command=stop",
-                            "--project-dir=" + projectDir
+                            "-r", activeResDir.toString()
                     ).redirectErrorStream(true).start();
-                    stopProc.waitFor(20, TimeUnit.SECONDS);
+                    byte[] stopOut = stopProc.getInputStream().readAllBytes();
+                    boolean stopDone = stopProc.waitFor(20, TimeUnit.SECONDS);
+                    int stopCode = stopDone ? stopProc.exitValue() : -1;
+                    if (stopCode != 0) {
+                        LOGGER.warn("[Advisor] --command=stop -r {} exited with code {}: {}",
+                                activeResDir, stopCode, new String(stopOut, StandardCharsets.UTF_8).trim());
+                    }
 
-                    boolean exited = collector.waitFor(60, TimeUnit.SECONDS);
+                    boolean exited = collector.waitFor(180, TimeUnit.SECONDS);
                     if (!exited) {
-                        LOGGER.warn("[Advisor] Collector finalization exceeded 60s; terminating gracefully.");
+                        LOGGER.warn("[Advisor] Collector finalization exceeded 180s; terminating gracefully.");
                         collector.destroy();
-                        collector.waitFor(10, TimeUnit.SECONDS);
+                        collector.waitFor(15, TimeUnit.SECONDS);
                     }
                 }
                 if (onComplete != null) {
@@ -362,7 +399,7 @@ public final class AdvisorProfilerBackend {
                 }
                 LOGGER.info("[Advisor] Survey capture finalized -> {}", projectDir);
                 feedback.accept("[JingZero-Profiler] Intel Advisor capture SAVED -> " + projectDir
-                        + " (open in Intel Advisor GUI or analyze via 'advisor --report=survey --project-dir="
+                        + " (open " + projectDir.getFileName() + ".advixeproj in Intel Advisor GUI or run 'advisor --report=survey --project-dir="
                         + projectDir + "')");
             } catch (Throwable t) {
                 LOGGER.error("[Advisor] Error stopping capture", t);
@@ -385,9 +422,10 @@ public final class AdvisorProfilerBackend {
         this.activeCollectorProcess = null;
         try {
             if (cli != null && projectDir != null && collector != null && collector.isAlive()) {
-                new ProcessBuilder(cli.toString(), "--command=stop", "--project-dir=" + projectDir)
+                Path activeResDir = resolveActiveResultDir(projectDir);
+                new ProcessBuilder(cli.toString(), "--command=stop", "-r", activeResDir.toString())
                         .redirectErrorStream(true).start().waitFor(10, TimeUnit.SECONDS);
-                collector.waitFor(15, TimeUnit.SECONDS);
+                collector.waitFor(20, TimeUnit.SECONDS);
             }
         } catch (Throwable ignored) {
         }

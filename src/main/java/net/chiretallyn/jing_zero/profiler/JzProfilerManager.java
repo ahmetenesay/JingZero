@@ -31,13 +31,14 @@ public final class JzProfilerManager {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-Profiler");
     private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
+    private static final ProfilerTool[] ALL_TOOLS = ProfilerTool.values();
     private static final JzProfilerManager INSTANCE = new JzProfilerManager();
 
     private final VtuneProfilerBackend vtune = new VtuneProfilerBackend();
     private final AdvisorProfilerBackend advisor = new AdvisorProfilerBackend();
     private final NvtxProfilerBackend nvtx = new NvtxProfilerBackend();
 
-    private final EnumMap<ProfilerTool, TraceTimelineRecorder> timelineRecorders = new EnumMap<>(ProfilerTool.class);
+    private final TraceTimelineRecorder[] timelineRecorders = new TraceTimelineRecorder[ALL_TOOLS.length];
     private final EnumMap<ProfilerTool, Path> activePrefixes = new EnumMap<>(ProfilerTool.class);
 
     private final AtomicBoolean initialized = new AtomicBoolean(false);
@@ -47,8 +48,8 @@ public final class JzProfilerManager {
     private volatile boolean anyTimelineRecording = false;
 
     private JzProfilerManager() {
-        for (ProfilerTool tool : ProfilerTool.values()) {
-            timelineRecorders.put(tool, new TraceTimelineRecorder());
+        for (int i = 0; i < ALL_TOOLS.length; i++) {
+            timelineRecorders[i] = new TraceTimelineRecorder();
         }
     }
 
@@ -251,8 +252,8 @@ public final class JzProfilerManager {
     public void nameCurrentThread(String threadName) {
         if (threadName == null || threadName.isBlank()) return;
         long tid = Thread.currentThread().threadId();
-        for (TraceTimelineRecorder rec : timelineRecorders.values()) {
-            rec.registerThreadName(tid, threadName);
+        for (int i = 0; i < timelineRecorders.length; i++) {
+            timelineRecorders[i].registerThreadName(tid, threadName);
         }
         if (this.anyNativeReady) {
             vtune.nameCurrentThread(threadName);
@@ -283,7 +284,7 @@ public final class JzProfilerManager {
 
         String ts = LocalDateTime.now().format(TS_FMT);
         Path prefix = outDir.resolve(tool.cliName() + "_" + ts);
-        TraceTimelineRecorder recorder = timelineRecorders.get(tool);
+        TraceTimelineRecorder recorder = timelineRecorders[tool.ordinal()];
 
         boolean started = switch (tool) {
             case VTUNE -> vtune.startCapture(prefix, safeFeedback);
@@ -309,20 +310,23 @@ public final class JzProfilerManager {
         mark(ProfilerDomain.JZ_CAPTURE, "StopSession:" + tool.cliName());
 
         Path prefix = activePrefixes.remove(tool);
-        TraceTimelineRecorder recorder = timelineRecorders.get(tool);
-        Runnable flushTimeline = () -> flushCompanionTimeline(tool, recorder, prefix, safeFeedback);
+        TraceTimelineRecorder recorder = timelineRecorders[tool.ordinal()];
+        // Freeze & flush companion timeline immediately so post-stop ticks don't bleed into the recording
+        boolean hadTimeline = recorder.isRecording();
+        if (hadTimeline) {
+            Thread flusher = new Thread(() -> flushCompanionTimeline(tool, recorder, prefix, safeFeedback),
+                    "JZ-Timeline-Flush-" + tool.cliName());
+            flusher.setDaemon(true);
+            flusher.start();
+        }
 
         boolean stopped = switch (tool) {
-            case VTUNE -> vtune.stopCapture(safeFeedback, flushTimeline);
-            case ADVISOR -> advisor.stopCapture(safeFeedback, flushTimeline);
-            case NVTX -> nvtx.stopCapture(safeFeedback, flushTimeline);
+            case VTUNE -> vtune.stopCapture(safeFeedback, null);
+            case ADVISOR -> advisor.stopCapture(safeFeedback, null);
+            case NVTX -> nvtx.stopCapture(safeFeedback, null);
         };
 
-        if (!stopped && recorder.isRecording()) {
-            flushTimeline.run();
-            stopped = true;
-        }
-        return stopped;
+        return stopped || hadTimeline;
     }
 
     public boolean isSessionRunning(ProfilerTool tool) {
@@ -369,8 +373,9 @@ public final class JzProfilerManager {
 
     private void shutdownAllSessionsSync() {
         try {
-            for (ProfilerTool tool : ProfilerTool.values()) {
-                TraceTimelineRecorder rec = timelineRecorders.get(tool);
+            for (int i = 0; i < ALL_TOOLS.length; i++) {
+                ProfilerTool tool = ALL_TOOLS[i];
+                TraceTimelineRecorder rec = timelineRecorders[i];
                 Path prefix = activePrefixes.remove(tool);
                 if (rec != null && rec.isRecording()) {
                     Path base = (prefix != null) ? prefix : getOutputDirectory().resolve(tool.cliName() + "_shutdown");
@@ -392,8 +397,8 @@ public final class JzProfilerManager {
 
     private void refreshTimelineFlag() {
         boolean any = false;
-        for (TraceTimelineRecorder rec : timelineRecorders.values()) {
-            if (rec.isRecording()) {
+        for (int i = 0; i < timelineRecorders.length; i++) {
+            if (timelineRecorders[i].isRecording()) {
                 any = true;
                 break;
             }
@@ -402,27 +407,27 @@ public final class JzProfilerManager {
     }
 
     private void recordSpanToActiveTimelines(ProfilerDomain domain, String name, long startNs, long endNs) {
-        for (ProfilerTool tool : ProfilerTool.values()) {
-            TraceTimelineRecorder rec = timelineRecorders.get(tool);
-            if (rec != null && rec.isRecording()) {
+        for (int i = 0; i < timelineRecorders.length; i++) {
+            TraceTimelineRecorder rec = timelineRecorders[i];
+            if (rec.isRecording()) {
                 rec.recordSpan(domain, name, startNs, endNs);
             }
         }
     }
 
     private void recordMarkToActiveTimelines(ProfilerDomain domain, String name) {
-        for (ProfilerTool tool : ProfilerTool.values()) {
-            TraceTimelineRecorder rec = timelineRecorders.get(tool);
-            if (rec != null && rec.isRecording()) {
+        for (int i = 0; i < timelineRecorders.length; i++) {
+            TraceTimelineRecorder rec = timelineRecorders[i];
+            if (rec.isRecording()) {
                 rec.recordMark(domain, name);
             }
         }
     }
 
     private void recordCounterToActiveTimelines(ProfilerDomain domain, String name, double value) {
-        for (ProfilerTool tool : ProfilerTool.values()) {
-            TraceTimelineRecorder rec = timelineRecorders.get(tool);
-            if (rec != null && rec.isRecording()) {
+        for (int i = 0; i < timelineRecorders.length; i++) {
+            TraceTimelineRecorder rec = timelineRecorders[i];
+            if (rec.isRecording()) {
                 rec.recordCounter(domain, name, value);
             }
         }

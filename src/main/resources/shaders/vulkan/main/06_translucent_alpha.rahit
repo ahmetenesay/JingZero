@@ -9,6 +9,11 @@ hitAttributeEXT vec2 attribs;
 layout(location = 0) rayPayloadInEXT HitPayload prd;
 
 vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
+    // Immediate early-out for instance-level translucent water/glass BEFORE any BDA memory loads!
+    if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        return vec4(1.0);
+    }
+
     vec2 uv = vec2(0.0);
     f16vec3 geomNormal16 = f16vec3(0.0, 1.0, 0.0);
 
@@ -23,34 +28,37 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
             i2 = ibuf.indices[i2];
         }
 
-        float w0 = 1.0 - attribs.x - attribs.y;
-        float w1 = attribs.x;
-        float w2 = attribs.y;
-
         if ((effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
             ChunkVertex32Buffer cbuf = ChunkVertex32Buffer(rec.vertexBufferBDA);
             PackedChunkVertex32 v0 = cbuf.vertices[i0];
-            PackedChunkVertex32 v1 = cbuf.vertices[i1];
-            PackedChunkVertex32 v2 = cbuf.vertices[i2];
-            uv = v0.uv32 * w0 + v1.uv32 * w1 + v2.uv32 * w2;
-            geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
             uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
             uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
             effFlags |= vPbrFlags;
             if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-                // Always accept translucent glass/stained_glass/water/ice hits so rchit + raygen run
-                // real Fresnel reflection, Snell refraction, and colored spectral transmission!
                 return vec4(1.0);
             }
+            if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u) {
+                return vec4(1.0);
+            }
+            // Chlorophyll-style distant foliage & GI-bounce opaque canopy fast-path:
+            // skips 1K KTX2 alpha sampling beyond imperceptible distance or on distant diffuse bounces!
+            if ((isAdaptiveDistRasterEnabled() && gl_HitTEXT >= getAdaptiveRtCutoffDist())
+                    || (prd.bounceIndex > 0u && prd.transKind != 4u && gl_HitTEXT > 48.0)) {
+                return vec4(1.0);
+            }
+            PackedChunkVertex32 v1 = cbuf.vertices[i1];
+            PackedChunkVertex32 v2 = cbuf.vertices[i2];
+            float w1 = attribs.x;
+            float w2 = attribs.y;
+            float w0 = 1.0 - w1 - w2;
+            uv = v0.uv32 * w0 + v1.uv32 * w1 + v2.uv32 * w2;
             if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-                if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u) {
-                    return vec4(1.0);
-                }
                 float baseMip = getBaseTextureMip();
                 float bounceBias = (prd.bounceIndex > 0u && prd.transKind != 4u) ? 1.5 : 0.0;
                 float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip + bounceBias, baseMip, 6.0);
                 return textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), alphaLod);
             }
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
         } else {
             ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
             PackedModelVertex16 v0 = vbuf.vertices[i0];

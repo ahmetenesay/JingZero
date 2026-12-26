@@ -38,7 +38,9 @@ public final class VtuneProfilerBackend {
     private final Arena arena = Arena.ofShared();
     private final MemorySegment[] domainHandles = new MemorySegment[ProfilerDomain.VALUES.length];
     private final ConcurrentHashMap<String, MemorySegment> stringHandles = new ConcurrentHashMap<>(256);
-    private final ConcurrentHashMap<String, CounterSlot> counterSlots = new ConcurrentHashMap<>(64);
+    @SuppressWarnings("unchecked")
+    private final ConcurrentHashMap<String, CounterSlot>[] counterSlotsByDomain =
+            new ConcurrentHashMap[ProfilerDomain.VALUES.length];
     private final AtomicBoolean captureRunning = new AtomicBoolean(false);
     private volatile MemorySegment nullIttId = MemorySegment.NULL;
     private volatile boolean initialized = false;
@@ -46,6 +48,12 @@ public final class VtuneProfilerBackend {
     private volatile Path activeResultDir = null;
     private volatile Path activeCliPath = null;
     private volatile Process activeCollectorProcess = null;
+
+    public VtuneProfilerBackend() {
+        for (int i = 0; i < counterSlotsByDomain.length; i++) {
+            counterSlotsByDomain[i] = new ConcurrentHashMap<>(16);
+        }
+    }
 
     private static String readTailSafe(Path file, int maxChars) {
         try {
@@ -179,11 +187,10 @@ public final class VtuneProfilerBackend {
     }
 
     public void setCounter(ProfilerDomain domain, String name, double value) {
-        if (!nativeReady) return;
-        String key = domain.domainName() + "::" + name;
-        CounterSlot slot = counterSlots.computeIfAbsent(key, k -> {
+        if (!nativeReady || domain == null || name == null) return;
+        CounterSlot slot = counterSlotsByDomain[domain.ordinal()].computeIfAbsent(name, k -> {
             try {
-                MemorySegment cName = arena.allocateFrom(name);
+                MemorySegment cName = arena.allocateFrom(k);
                 MemorySegment cDom = arena.allocateFrom(domain.domainName());
                 MemorySegment handle = VTune.__itt_counter_create_typedA(cName, cDom, VTune.__itt_metadata_double());
                 MemorySegment valSeg = arena.allocate(ValueLayout.JAVA_DOUBLE);
@@ -193,10 +200,12 @@ public final class VtuneProfilerBackend {
             }
         });
         if (slot.handle.address() == 0L || slot.valueSeg.address() == 0L) return;
-        try {
-            slot.valueSeg.set(ValueLayout.JAVA_DOUBLE, 0L, value);
-            VTune.__itt_counter_set_value(slot.handle, slot.valueSeg);
-        } catch (Throwable ignored) {
+        synchronized (slot) {
+            try {
+                slot.valueSeg.set(ValueLayout.JAVA_DOUBLE, 0L, value);
+                VTune.__itt_counter_set_value(slot.handle, slot.valueSeg);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -268,6 +277,7 @@ public final class VtuneProfilerBackend {
                     cli.toString(),
                     "-collect", "hotspots",
                     "-knob", "sampling-mode=sw",
+                    "-no-summary",
                     "-target-pid", Long.toString(pid),
                     "-r", activeResultDir.toString()
             );
@@ -334,11 +344,11 @@ public final class VtuneProfilerBackend {
                     ).redirectErrorStream(true).start();
                     stopProc.waitFor(20, TimeUnit.SECONDS);
 
-                    boolean exited = collector.waitFor(60, TimeUnit.SECONDS);
+                    boolean exited = collector.waitFor(180, TimeUnit.SECONDS);
                     if (!exited) {
-                        LOGGER.warn("[VTune] Collector finalization exceeded 60s; terminating gracefully.");
+                        LOGGER.warn("[VTune] Collector finalization exceeded 180s; terminating gracefully.");
                         collector.destroy();
-                        collector.waitFor(10, TimeUnit.SECONDS);
+                        collector.waitFor(15, TimeUnit.SECONDS);
                     }
                 }
                 if (onComplete != null) {

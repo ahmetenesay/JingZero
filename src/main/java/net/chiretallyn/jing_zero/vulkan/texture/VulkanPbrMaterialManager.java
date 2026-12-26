@@ -521,6 +521,7 @@ public final class VulkanPbrMaterialManager {
         bindEntityAlias("warden/warden_heart", "warden_heart");
         bindEntityAlias("witch", "witch");
         bindEntityAlias("wither/wither", "wither");
+        bindEntityAlias("wither/wither_armor", "wither_armor");
     }
 
     private void bindEntityAlias(String mcSubPath, String jzEntityKey) {

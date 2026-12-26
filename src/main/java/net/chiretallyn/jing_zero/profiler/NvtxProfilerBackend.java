@@ -46,7 +46,9 @@ public final class NvtxProfilerBackend {
 
     private final Arena arena = Arena.ofShared();
     private final MemorySegment[] domainHandles = new MemorySegment[ProfilerDomain.VALUES.length];
-    private final ConcurrentHashMap<String, MemorySegment> eventAttrCache = new ConcurrentHashMap<>(256);
+    @SuppressWarnings("unchecked")
+    private final ConcurrentHashMap<String, MemorySegment>[] eventAttrByDomain =
+            new ConcurrentHashMap[ProfilerDomain.VALUES.length];
     private final AtomicBoolean captureRunning = new AtomicBoolean(false);
     private volatile boolean initialized = false;
     private volatile boolean nativeReady = false;
@@ -55,6 +57,59 @@ public final class NvtxProfilerBackend {
     private volatile String activeNsysSession = null;
     private volatile Path activeNsysCli = null;
     private volatile Path activeOutputPrefix = null;
+
+    public NvtxProfilerBackend() {
+        for (int i = 0; i < eventAttrByDomain.length; i++) {
+            eventAttrByDomain[i] = new ConcurrentHashMap<>(32);
+        }
+    }
+
+    /**
+     * Parses the stdout table of {@code nsys sessions list} (e.g. Windows Nsight Systems 2025.5.2:
+     * {@code ID TIME STATE LAUNCH NAME -> 1011248 00:02 Launched 1 jingzero}) and returns the active
+     * session name (preferring {@link #PREFERRED_NSYS_SESSION}), or {@code null} if none exist.
+     */
+    public static String parseActiveNsysSessionOutput(String out) {
+        if (out == null || out.isBlank()) return null;
+        int nameColIdx = -1;
+        String firstSession = null;
+        for (String rawLine : out.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("---")
+                    || line.toLowerCase(Locale.ROOT).contains("no active sessions")) {
+                continue;
+            }
+            String[] cols = line.split("\\s+");
+            if (cols[0].equalsIgnoreCase("ID")) {
+                for (int c = 0; c < cols.length; c++) {
+                    if (cols[c].equalsIgnoreCase("NAME")) {
+                        nameColIdx = c;
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (cols.length >= 2) {
+                String candidate;
+                if (nameColIdx >= 0 && nameColIdx < cols.length) {
+                    candidate = cols[nameColIdx].trim();
+                } else {
+                    // Fallback: NAME is the last column in modern nsys ("ID TIME STATE LAUNCH NAME")
+                    candidate = cols[cols.length - 1].trim();
+                }
+                if (candidate.isEmpty() || candidate.contains(":")) {
+                    continue;
+                }
+                if (candidate.equalsIgnoreCase(PREFERRED_NSYS_SESSION)) {
+                    return candidate;
+                }
+                if (firstSession == null) {
+                    firstSession = candidate;
+                }
+            }
+        }
+        return firstSession;
+    }
 
     /**
      * Queries {@code nsys sessions list} and returns the active session name (preferring {@code jingzero}),
@@ -70,27 +125,7 @@ public final class NvtxProfilerBackend {
             if (!finished || p.exitValue() != 0) {
                 return null;
             }
-            String out = new String(bytes, StandardCharsets.UTF_8);
-            String firstSession = null;
-            for (String rawLine : out.split("\\R")) {
-                String line = rawLine.trim();
-                if (line.isEmpty() || line.startsWith("ID") || line.startsWith("---")
-                        || line.toLowerCase(Locale.ROOT).contains("no active sessions")) {
-                    continue;
-                }
-                // Typical columns: ID  NAME  STATE ... (e.g. "1   jingzero   Idle")
-                String[] cols = line.split("\\s+");
-                if (cols.length >= 2) {
-                    String candidate = cols[1].trim();
-                    if (candidate.equalsIgnoreCase(PREFERRED_NSYS_SESSION)) {
-                        return candidate;
-                    }
-                    if (firstSession == null && !candidate.isEmpty()) {
-                        firstSession = candidate;
-                    }
-                }
-            }
-            return firstSession;
+            return parseActiveNsysSessionOutput(new String(bytes, StandardCharsets.UTF_8));
         } catch (Throwable ignored) {
             return null;
         }
@@ -221,8 +256,8 @@ public final class NvtxProfilerBackend {
     }
 
     private MemorySegment getOrCreateEventAttributes(ProfilerDomain domain, MemorySegment domHandle, String name) {
-        String key = domain.ordinal() + ":" + name;
-        return eventAttrCache.computeIfAbsent(key, k -> {
+        if (domain == null || name == null) return MemorySegment.NULL;
+        return eventAttrByDomain[domain.ordinal()].computeIfAbsent(name, k -> {
             try {
                 MemorySegment attrs = nvtxEventAttributes_v2.allocate(arena);
                 nvtxEventAttributes_v2.version(attrs, (short) Nvtx.NVTX_VERSION());
@@ -230,7 +265,7 @@ public final class NvtxProfilerBackend {
                 nvtxEventAttributes_v2.colorType(attrs, Nvtx.NVTX_COLOR_ARGB());
                 nvtxEventAttributes_v2.color(attrs, domain.argbColor());
 
-                MemorySegment asciiSeg = arena.allocateFrom(name);
+                MemorySegment asciiSeg = arena.allocateFrom(k);
                 MemorySegment regHandle = MemorySegment.NULL;
                 if (domHandle != null && domHandle.address() != 0L) {
                     try {

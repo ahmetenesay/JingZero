@@ -63,8 +63,10 @@ public final class VulkanGraphicsPipeline {
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
     // Mesh Shader Terrain Pipeline (08_terrain_meshlet_task/mesh + 09_terrain_meshlet_frag & 09_terrain_meshlet_gbuf)
-    // Double-buffered per MAX_FRAMES_IN_FLIGHT so CPU meshlet queuing NEVER overwrites an in-flight GPU frame (fixes VK_ERROR_DEVICE_LOST!)
-    private static final int MESHLET_FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    // Ring-buffered with MAX_FRAMES_IN_FLIGHT + 1 (4 slots) indexed by submittedFrameCounter so CPU
+    // meshlet queuing during LevelRenderer.renderLevel() (BEFORE beginFrame/vkWaitForFences) can
+    // NEVER overwrite a GPU slot still in flight (eliminates VK_ERROR_DEVICE_LOST!).
+    private static final int MESHLET_FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT + 1;
     private final float[] queuedMeshletViewProj16 = new float[16];
     private final float[] prevMeshletViewProj16 = new float[16];
     private final float[] prevMeshletCamPos = new float[3];
@@ -117,7 +119,9 @@ public final class VulkanGraphicsPipeline {
             return null;
         }
         int triCount = indexCount / 3;
-        int estMaxMeshlets = Math.min(MESHLET_MAX_MESHLETS, Math.max(1, (triCount + 63) / 64 + 16));
+        // Worst-case 64-vertex meshlet holds 21 unshared triangles (32 quad triangles); allocate
+        // (triCount + 20) / 21 + 16 so large DH meshes are NEVER silently truncated!
+        int estMaxMeshlets = Math.min(MESHLET_MAX_MESHLETS, Math.max(1, (triCount + 20) / 21 + 16));
         int estMaxVerts = Math.min(MESHLET_MAX_VERTICES, triCount * 3);
         int estMaxPrims = Math.min(MESHLET_MAX_PRIMITIVES, triCount);
 
@@ -1529,7 +1533,7 @@ public final class VulkanGraphicsPipeline {
     }
 
     private int activeMeshletSlot() {
-        return Math.floorMod(VulkanContext.getInstance().getCurrentFrame(), MESHLET_FRAME_SLOTS);
+        return Math.floorMod((int) VulkanContext.getInstance().getSubmittedFrameCounter(), MESHLET_FRAME_SLOTS);
     }
 
     private MemorySegment mapMeshletBuffer(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier carrier,
@@ -2023,6 +2027,8 @@ public final class VulkanGraphicsPipeline {
             return false;
         }
 
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "VulkanGraphicsPipeline::HybridMeshletGbufferPass");
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             long cmdAddr = cmd.address();
             var sched = VulkanBatchCallScheduler.getInstance();
@@ -2168,16 +2174,22 @@ public final class VulkanGraphicsPipeline {
                             | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                     0, 0, 0L, 0, 0L, 5, postBars.address());
 
-            // 4. Downsample primary raster depth into conservative Hi-Z mip pyramid for next frame's Task Shader occlusion culling!
-            if (drewMeshlets && net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
-                VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH, 0);
+            // 4. Mark G-Buffer valid unconditionally whenever meshlets rendered; skip redundant Hi-Z
+            //    downsample when HWRT is active because ShaderSystem builds Hi-Z from unified imgHwrtDepth!
+            if (drewMeshlets) {
                 gbufPopulatedThisFrame = true;
+                if (!ctx.isRayTracingEnabled()
+                        && net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().cullingEnabled) {
+                    VulkanHiZPyramid.getInstance().dispatchDownsample(cmd, gbufDepth.image(), gbufDepth.imageView(), rtW, rtH, 0);
+                }
             }
             return drewMeshlets;
         } catch (Throwable t) {
             LOGGER.warn("[VulkanGraphicsPipeline] Hybrid Meshlet G-Buffer pass warning: {}", t.getMessage());
             clearQueuedMeshlets();
             return false;
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, profT0, "VulkanGraphicsPipeline::HybridMeshletGbufferPass");
         }
     }
 

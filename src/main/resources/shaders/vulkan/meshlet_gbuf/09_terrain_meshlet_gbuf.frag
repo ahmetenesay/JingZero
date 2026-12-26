@@ -59,12 +59,13 @@ void main() {
     }
 
     int pomQuality = (scene.targetedBlockPos.w >> 2) & 3;
+    int baseTexMip = (scene.targetedBlockPos.w >> 4) & 15;
     float pomHeightDepth = clamp(float((scene.targetedBlockPos.w >> 8) & 255) * 0.001, 0.005, 0.18);
 
     float screenW = max(1.0, scene.mipAdaptiveParams.x);
     float screenH = max(1.0, scene.mipAdaptiveParams.y);
     float resNorm = sqrt(screenW * screenH) / sqrt(1920.0 * 1080.0);
-    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -1.5, 1.5)) / clamp(sqrt(resNorm), 0.70, 1.40);
+    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -1.5, 1.5) + float(baseTexMip)) / clamp(sqrt(resNorm), 0.70, 1.40);
     vec2 dUdx = dFdx(inUv) * gradScale;
     vec2 dUdy = dFdy(inUv) * gradScale;
 
@@ -110,7 +111,7 @@ void main() {
             vec2 rawDdx = dFdx(inUv) * vec2(rhgDim);
             vec2 rawDdy = dFdy(inUv) * vec2(rhgDim);
             float rawRho2 = max(dot(rawDdx, rawDdx), dot(rawDdy, rawDdy));
-            float pomLod = clamp(0.5 * log2(max(rawRho2, 1.0)) + 0.5, 0.0, float(rhgLevels - 1));
+            float pomLod = clamp(max(float(baseTexMip), 0.5 * log2(max(rawRho2, 1.0)) + 0.5), 0.0, float(rhgLevels - 1));
 
             vec3 Vw = viewW / max(hitDist, 1e-4);
             vec3 viewTS = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, geomN));
@@ -181,7 +182,7 @@ void main() {
             albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
         }
 
-        if (!isDhRaster) {
+        if (!isDhRaster && hitDist < 48.0) {
             if ((pbrFlags & 32u) != 0u) {
                 vec3 rawN = textureGrad(BlockNormalTextures, vec3(uv, physSlice), dUdx, dUdy).rgb * 2.0 - 1.0;
                 shadingN = normalize(T * rawN.x + B * rawN.y + geomN * max(0.15, rawN.z));

@@ -139,38 +139,44 @@ public final class DeferredServerMutationQueue {
         if (pendingCount.get() <= 0 && globalQueue.isEmpty()) {
             return 0;
         }
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, "DeferredServerMutationQueue::drain");
         int executed = 0;
-        for (int pass = 0; pass < MAX_DRAIN_PASSES; pass++) {
-            List<Runnable> batch = null;
-            Runnable next;
-            while ((next = globalQueue.poll()) != null) {
-                pendingCount.decrementAndGet();
-                if (batch == null) {
-                    batch = new ArrayList<>(32);
+        try {
+            for (int pass = 0; pass < MAX_DRAIN_PASSES; pass++) {
+                List<Runnable> batch = null;
+                Runnable next;
+                while ((next = globalQueue.poll()) != null) {
+                    pendingCount.decrementAndGet();
+                    if (batch == null) {
+                        batch = new ArrayList<>(32);
+                    }
+                    batch.add(next);
                 }
-                batch.add(next);
-            }
-            if (batch == null || batch.isEmpty()) {
-                break;
-            }
-            for (int i = 0; i < batch.size(); i++) {
-                try {
-                    batch.get(i).run();
-                    executed++;
-                } catch (Throwable t) {
-                    LOGGER.error("[DeferredServerMutationQueue] Error applying deferred server tick mutation", t);
+                if (batch == null || batch.isEmpty()) {
+                    break;
+                }
+                for (int i = 0; i < batch.size(); i++) {
+                    try {
+                        batch.get(i).run();
+                        executed++;
+                    } catch (Throwable t) {
+                        LOGGER.error("[DeferredServerMutationQueue] Error applying deferred server tick mutation", t);
+                    }
                 }
             }
+            if (!globalQueue.isEmpty()) {
+                long warnNum = cascadeLimitWarnings.incrementAndGet();
+                LOGGER.warn("[DeferredServerMutationQueue] Deferred mutation cascade exceeded {} passes (remaining≈{}, warning #{}). Remaining work deferred to next tick.",
+                        MAX_DRAIN_PASSES, Math.max(1, pendingCount.get()), warnNum);
+            }
+            if (executed > 0) {
+                totalDrained.addAndGet(executed);
+            }
+            return executed;
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, profT0, "DeferredServerMutationQueue::drain");
         }
-        if (!globalQueue.isEmpty()) {
-            long warnNum = cascadeLimitWarnings.incrementAndGet();
-            LOGGER.warn("[DeferredServerMutationQueue] Deferred mutation cascade exceeded {} passes (remaining≈{}, warning #{}). Remaining work deferred to next tick.",
-                    MAX_DRAIN_PASSES, Math.max(1, pendingCount.get()), warnNum);
-        }
-        if (executed > 0) {
-            totalDrained.addAndGet(executed);
-        }
-        return executed;
     }
 
     public int getPendingCount() {

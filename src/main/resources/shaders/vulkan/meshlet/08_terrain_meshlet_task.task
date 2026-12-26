@@ -62,8 +62,9 @@ bool isMeshletVisible(MeshletDesc d) {
         return false;
     }
 
-    // 2. 6-Plane View Frustum Cull
-    for (int i = 0; i < 6; i++) {
+    // 2. View Frustum Cull (skip plane 5 = standard MC far plane for Distant Horizons meshlets!)
+    int planeCount = isDhMeshlet ? 5 : 6;
+    for (int i = 0; i < planeCount; i++) {
         if (dot(push.frustumPlanes[i].xyz, center) + push.frustumPlanes[i].w < -radius) {
             return false;
         }
@@ -77,8 +78,8 @@ bool isMeshletVisible(MeshletDesc d) {
         }
     }
 
-    // 4. Conservative Previous-Frame Hi-Z Occlusion Cull (rejects hidden subterranean caves & behind-hill chunks)
-    if (scene.dimFlags.y > 0.5 && dist > radius * 2.5 + 4.0) {
+    // 4. Conservative Previous-Frame Hi-Z Occlusion Cull (standard chunks only; DH extends beyond MC far plane)
+    if (!isDhMeshlet && scene.dimFlags.y > 0.5 && dist > radius * 2.5 + 4.0) {
         // Reproject current camera-relative center into previous frame clip space
         vec3 prevRelCenter = center + scene.prevCamDelta.xyz;
         vec4 prevClip = scene.prevViewProj * vec4(prevRelCenter, 1.0);

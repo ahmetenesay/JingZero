@@ -397,6 +397,16 @@ public final class TerrainRenderEngine {
                 || !VulkanContext.getInstance().isRayTracingEnabled()) {
             return;
         }
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "TerrainRenderEngine::processMacroColumns");
+        try {
+            processMacroColumnsForFrameInternal(level, maxBuildsPerFrame);
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, profT0, "TerrainRenderEngine::processMacroColumns");
+        }
+    }
+
+    private void processMacroColumnsForFrameInternal(net.minecraft.world.level.Level level, int maxBuildsPerFrame) {
         if (activeClientLevel != level) {
             clearMacroColumns();
             activeClientLevel = level;
@@ -539,6 +549,8 @@ public final class TerrainRenderEngine {
             inFlightMacroColumns.put(key, gen);
             dispatched++;
             computeExec.execute(() -> {
+                var wProf = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+                long wT0 = wProf.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "TbbMesher::buildColumn");
                 try {
                     if (activeClientLevel != level) return;
                     FullColumnGreedyMesher.ColumnCpuData cpu =
@@ -553,6 +565,7 @@ public final class TerrainRenderEngine {
                     }
                 } finally {
                     inFlightMacroColumns.remove(key, gen);
+                    wProf.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, wT0, "TbbMesher::buildColumn");
                 }
             });
         }
