@@ -1237,15 +1237,144 @@ tasks.register('runClientNsys', Exec) {
             throw new GradleException('[JingZero-Profiler] nsys.exe not found! Pass -Djz.profiler.nsys=<path-to-nsys.exe>.')
         }
         def rc = tasks.named('runClient').get()
-        workingDir = rc.workingDir
-        environment(rc.environment)
+        def runCfg = project.extensions.getByName('minecraft').runs.getByName('client')
+
+        // Resolve ForgeGradle RunConfig tokens ({minecraft_classpath_file}, {modules}, {assets_root}, {asset_index}, etc.)
+        def tokenMap = new LinkedHashMap<String, String>()
+        try {
+            def rawTokens = (runCfg.tokens instanceof org.gradle.api.provider.Provider) ? runCfg.tokens.getOrElse([:]) : runCfg.tokens
+            if (rawTokens instanceof Map) {
+                rawTokens.each { k, v ->
+                    def val = (v instanceof org.gradle.api.provider.Provider) ? v.getOrNull() : v
+                    if (k != null && val != null) tokenMap.put(k.toString(), val.toString())
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        def cpTxt = file("${buildDir}/classpath/runClient_minecraftClasspath.txt")
+        if (!tokenMap.containsKey('minecraft_classpath_file') && cpTxt.isFile()) {
+            tokenMap.put('minecraft_classpath_file', cpTxt.absolutePath)
+        }
+        def resolveTokens = { String s ->
+            if (s == null) return null
+            String out = s
+            tokenMap.each { k, v -> out = out.replace('{' + k + '}', v) }
+            return out
+        }
+
+        def wd = null
+        try {
+            wd = (runCfg.workingDirectory instanceof org.gradle.api.provider.Provider) ? runCfg.workingDirectory.getOrNull()?.asFile : file(runCfg.workingDirectory)
+        } catch (Throwable ignored) {
+        }
+        if (wd == null) wd = file('run')
+        wd.mkdirs()
+        workingDir = wd
+
+        if (runCfg.environment) {
+            def rawEnv = (runCfg.environment instanceof org.gradle.api.provider.Provider) ? runCfg.environment.getOrElse([:]) : runCfg.environment
+            if (rawEnv instanceof Map) {
+                rawEnv.each { k, v ->
+                    def val = (v instanceof org.gradle.api.provider.Provider) ? v.getOrNull() : v
+                    if (k != null && val != null) environment(k.toString(), resolveTokens(val.toString()))
+                }
+            }
+        }
+        if (rc.environment) {
+            rc.environment.each { k, v ->
+                if (k != null && v != null) environment(k.toString(), resolveTokens(v.toString()))
+            }
+        }
+        def modClassesVal = environment.get('MOD_CLASSES')?.toString()
+        if (!modClassesVal || modClassesVal.contains('{')) {
+            def mcDirs = [
+                    file("${buildDir}/resources/main"),
+                    file("${buildDir}/classes/java/main"),
+                    file("${buildDir}/classes/java/googleaccess")
+            ].findAll { it.exists() }.collect { "${mod_id}%%${it.absolutePath}" }
+            if (!mcDirs.isEmpty()) {
+                environment('MOD_CLASSES', mcDirs.join(File.pathSeparator))
+            }
+        }
+
+        def javaExe = rc.executable ?: rc.javaLauncher?.orNull?.executablePath?.asFile?.absolutePath
+        if (!javaExe) {
+            javaExe = file('C:/Program Files/Java/jdk-25/bin/java.exe').isFile()
+                    ? 'C:/Program Files/Java/jdk-25/bin/java.exe'
+                    : org.gradle.internal.jvm.Jvm.current().javaExecutable.absolutePath
+        }
+
+        def javaArgs = []
+        // 1. ForgeGradle RunConfig properties (-D...) and jvmArgs
+        if (runCfg.properties) {
+            runCfg.properties.each { k, v ->
+                if (k != null && v != null) {
+                    javaArgs.add("-D${k}=${resolveTokens(v.toString())}".toString())
+                }
+            }
+        }
+        def cfgJvmArgs = (runCfg.jvmArgs ?: []).findAll { it != null }.collect { resolveTokens(it.toString()) }
+        javaArgs.addAll(cfgJvmArgs)
+
+        // 2. Any extra system properties / jvmArgs on JavaExec itself (avoiding duplicates)
+        def existingSet = new HashSet(javaArgs)
+        (rc.allJvmArgs ?: []).findAll { it != null }.each { a ->
+            String s = resolveTokens(a.toString())
+            if (!existingSet.contains(s)) {
+                javaArgs.add(s)
+                existingSet.add(s)
+            }
+        }
+
+        // 3. Classpath: ForgeGradle writes runClient_minecraftClasspath.txt during prepareRunClient
+        boolean hasCp = javaArgs.any { it == '-cp' || it == '-classpath' || it == '--class-path' }
+        if (!hasCp) {
+            def cpEntries = new LinkedHashSet<String>()
+            if (cpTxt.isFile()) {
+                cpTxt.readLines('UTF-8').each { line ->
+                    String trimmed = line.trim()
+                    if (!trimmed.isEmpty()) cpEntries.add(trimmed)
+                }
+            }
+            if (rc.classpath != null && !rc.classpath.empty) {
+                rc.classpath.files.each { f -> cpEntries.add(f.absolutePath) }
+            }
+            if (!cpEntries.isEmpty()) {
+                javaArgs.add('-cp')
+                javaArgs.add(cpEntries.join(File.pathSeparator))
+            }
+        }
+
+        // 4. Main class & program args
+        def mainCls = rc.mainClass?.orNull ?: runCfg.main ?: 'cpw.mods.bootstraplauncher.BootstrapLauncher'
+        javaArgs.add(mainCls.toString())
+
+        def progArgs = []
+        if (runCfg.args) {
+            progArgs.addAll(runCfg.args.findAll { it != null }.collect { resolveTokens(it.toString()) })
+        }
+        if (rc.args) {
+            rc.args.findAll { it != null }.each { a ->
+                String s = resolveTokens(a.toString())
+                if (!progArgs.contains(s)) progArgs.add(s)
+            }
+        }
+        javaArgs.addAll(progArgs)
+
+        println "[JingZero-Profiler] runClientNsys prepared: wd=${wd}, java=${javaExe}, tokens=${tokenMap.keySet()}, totalArgs=${javaArgs.size()}"
+
+        def argDir = layout.buildDirectory.dir('tmp/runClientNsys').get().asFile
+        argDir.mkdirs()
+        def argFile = new File(argDir, 'java.args')
+        argFile.setText(javaArgs.collect { String a ->
+            '"' + a.replace('\\', '\\\\').replace('"', '\\"') + '"'
+        }.join('\n'), 'UTF-8')
+
         boolean isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
-        // On Windows, 'osrt' is illegal in nsys --trace (causes immediate launch failure);
-        // use vulkan,vulkan-annotations,nvtx for full Vulkan GPU + NVTX timeline correlation.
-        String traceSpec = isWindows ? 'vulkan,vulkan-annotations,nvtx' : 'vulkan,nvtx,osrt'
-        def fullCmd = [nsysCandidates[0], 'launch', '--session-new=jingzero', "--trace=${traceSpec}", '--']
-        fullCmd.addAll(rc.commandLine)
-        commandLine(fullCmd)
+        // On Windows, 'osrt' and 'vulkan-annotations' cause nsys launch to fail on JVM processes;
+        // use vulkan,nvtx for full Vulkan GPU + NVTX timeline correlation.
+        String traceSpec = isWindows ? 'vulkan,nvtx' : 'vulkan,nvtx,osrt'
+        commandLine([nsysCandidates[0], 'launch', '--session-new=jingzero', "--trace=${traceSpec}", '--', javaExe, "@${argFile.absolutePath}"])
     }
 }
 
