@@ -173,8 +173,13 @@ surf.cornerEdgeMask = ((edgeTagByte & 0xF0u) == 0xA0u) ? (edgeTagByte & 0x0Fu): 
 
             f16vec3 interpNormal16 = f16BarycentricLerp3(v0.normalAndUv.xyz, v1.normalAndUv.xyz, v2.normalAndUv.xyz, bary16);
             f16vec3 rotatedNormal16 = boneRot16 * interpNormal16;
-            f16vec3 worldNorm16 = f16vec3(normalize(gl_ObjectToWorldEXT * vec4(vec3(rotatedNormal16), 0.0)));
-            surf.geomNormal16 = f16RenormalizeUnit(worldNorm16);
+            // Use inverse-transpose (transpose(mat3(gl_WorldToObjectEXT))) so non-uniform/mirrored bone scales never skew normals
+            vec3 worldNorm32 = normalize(transpose(mat3(gl_WorldToObjectEXT)) * vec3(rotatedNormal16));
+            // Flip backfacing entity bone quads toward incoming ray to eliminate dark self-shadowing stripes
+            if (dot(worldNorm32, -gl_WorldRayDirectionEXT) < 0.0) {
+                worldNorm32 = -worldNorm32;
+            }
+            surf.geomNormal16 = f16RenormalizeUnit(f16vec3(worldNorm32));
 
             f16vec2 uv0 = f16vec2(clamp(v0.posAndScale.w, float16_t(0.0), float16_t(1.0)), clamp(v0.normalAndUv.w, float16_t(0.0), float16_t(1.0)));
             f16vec2 uv1 = f16vec2(clamp(v1.posAndScale.w, float16_t(0.0), float16_t(1.0)), clamp(v1.normalAndUv.w, float16_t(0.0), float16_t(1.0)));
@@ -1987,7 +1992,9 @@ void main() {
         prd.worldPos = displacedOrigin;
         prd.hitT = max(push.rayMinDist, gl_HitTEXT - clampedPomOff / max(abs(dot(V, geomNormal)), 0.22));
     }
-    vec3 shadowOrigin = displacedOrigin + geomNormal * 0.012;
+    // Larger shadow origin bias on FP16-quantized entity bones prevents horizontal black shadow-acne striping
+    float shadowBias = isEntityPart ? 0.042 : 0.012;
+    vec3 shadowOrigin = displacedOrigin + geomNormal * shadowBias;
 
     bool endDim = isEndDimension();
     bool netherDim = isNetherDimension();

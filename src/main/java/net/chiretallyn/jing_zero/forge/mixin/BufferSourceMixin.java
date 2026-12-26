@@ -131,6 +131,13 @@ public abstract class BufferSourceMixin {
             }
         }
         try {
+            if (path != null && path.startsWith("textures/entity/")) {
+                var pbrBinding = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager
+                        .getInstance().resolveEntityMaterial(loc);
+                if (pbrBinding != null && pbrBinding.has5ChannelArray()) {
+                    GpuEntityModelCompiler.getInstance().bindConsumerPbr(consumer, pbrBinding);
+                }
+            }
             AbstractTexture tex = Minecraft.getInstance().getTextureManager().getTexture(loc);
             if (tex != null) {
                 int texId = tex.getId();

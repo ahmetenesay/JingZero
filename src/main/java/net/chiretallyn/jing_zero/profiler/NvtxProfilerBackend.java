@@ -72,10 +72,11 @@ public final class NvtxProfilerBackend {
     public static String parseActiveNsysSessionOutput(String out) {
         if (out == null || out.isBlank()) return null;
         int nameColIdx = -1;
+        int stateColIdx = -1;
         String firstSession = null;
         for (String rawLine : out.split("\\R")) {
             String line = rawLine.trim();
-            if (line.isEmpty() || line.startsWith("---")
+            if (line.isEmpty() || line.startsWith("---") || line.startsWith("===")
                     || line.toLowerCase(Locale.ROOT).contains("no active sessions")) {
                 continue;
             }
@@ -84,12 +85,20 @@ public final class NvtxProfilerBackend {
                 for (int c = 0; c < cols.length; c++) {
                     if (cols[c].equalsIgnoreCase("NAME")) {
                         nameColIdx = c;
-                        break;
+                    } else if (cols[c].equalsIgnoreCase("STATE")) {
+                        stateColIdx = c;
                     }
                 }
                 continue;
             }
             if (cols.length >= 2) {
+                if (stateColIdx >= 0 && stateColIdx < cols.length) {
+                    String st = cols[stateColIdx].trim().toLowerCase(Locale.ROOT);
+                    if (st.equals("exited") || st.equals("stopped") || st.equals("terminated")
+                            || st.equals("finished") || st.equals("failed") || st.equals("dead")) {
+                        continue;
+                    }
+                }
                 String candidate;
                 if (nameColIdx >= 0 && nameColIdx < cols.length) {
                     candidate = cols[nameColIdx].trim();
@@ -97,7 +106,7 @@ public final class NvtxProfilerBackend {
                     // Fallback: NAME is the last column in modern nsys ("ID TIME STATE LAUNCH NAME")
                     candidate = cols[cols.length - 1].trim();
                 }
-                if (candidate.isEmpty() || candidate.contains(":")) {
+                if (candidate.isEmpty() || candidate.contains(":") || candidate.startsWith("===")) {
                     continue;
                 }
                 if (candidate.equalsIgnoreCase(PREFERRED_NSYS_SESSION)) {

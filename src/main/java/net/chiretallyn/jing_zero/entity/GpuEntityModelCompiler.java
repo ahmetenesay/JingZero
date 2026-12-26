@@ -190,6 +190,8 @@ public final class GpuEntityModelCompiler {
             new ThreadLocal<>();
     private final Map<VertexConsumer, Integer> consumerTextureMap =
             Collections.synchronizedMap(new IdentityHashMap<>());
+    private final Map<VertexConsumer, VulkanPbrMaterialManager.PbrMaterialBinding> consumerPbrMap =
+            Collections.synchronizedMap(new IdentityHashMap<>());
     private final ThreadLocal<Integer> activeEntityTextureId = new ThreadLocal<>();
 
     public void bindConsumerTexture(VertexConsumer consumer, int texId) {
@@ -198,6 +200,27 @@ public final class GpuEntityModelCompiler {
         }
         consumerTextureMap.put(consumer, texId);
         activeEntityTextureId.set(texId);
+    }
+
+    public void bindConsumerPbr(VertexConsumer consumer, VulkanPbrMaterialManager.PbrMaterialBinding binding) {
+        if (consumer == null || binding == null || !binding.has5ChannelArray()) {
+            return;
+        }
+        consumerPbrMap.put(consumer, binding);
+    }
+
+    public VulkanPbrMaterialManager.PbrMaterialBinding resolveConsumerPbr(VertexConsumer consumer) {
+        VulkanPbrMaterialManager.PbrMaterialBinding explicit = activeEntityPbrOverride.get();
+        if (explicit != null && explicit.has5ChannelArray()) {
+            return explicit;
+        }
+        if (consumer != null) {
+            VulkanPbrMaterialManager.PbrMaterialBinding mapped = consumerPbrMap.get(consumer);
+            if (mapped != null && mapped.has5ChannelArray()) {
+                return mapped;
+            }
+        }
+        return null;
     }
 
     public int resolveConsumerTexture(VertexConsumer consumer) {
@@ -255,6 +278,7 @@ public final class GpuEntityModelCompiler {
         this.viewmodelRecordingActive = false;
         this.activeEntityTextureId.remove();
         this.consumerTextureMap.clear();
+        this.consumerPbrMap.clear();
     }
 
     public void setWorldRecording(boolean active) {
@@ -545,15 +569,25 @@ public final class GpuEntityModelCompiler {
             float[] worldMat4 = toWorldSpaceMat4(mat4);
             // Identity boneRot in SSBO because worldMat4 inside TLAS 3x4 transform already contains bone rotation
             float[] idNorm3 = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
-            VulkanPbrMaterialManager.PbrMaterialBinding pbrOverride = activeEntityPbrOverride.get();
+            VulkanPbrMaterialManager.PbrMaterialBinding pbrOverride = resolveConsumerPbr(consumer);
             if (pbrOverride != null && pbrOverride.has5ChannelArray()) {
                 int pbrFlags = pbrOverride.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+                String mKey = pbrOverride.materialKey() != null ? pbrOverride.materialKey() : "";
+                boolean isTransOverlay = mKey.contains("wither_armor")
+                        || mKey.contains("creeper_armor")
+                        || mKey.contains("bioluminescent")
+                        || mKey.contains("warden_heart");
+                if (isTransOverlay) {
+                    pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE;
+                }
                 int instanceIdx = recordGpuDirectionalBlockInstance(
                         baked, worldMat4, idNorm3, pbrOverride, packedLight, packedOverlay, red, green, blue, alpha);
                 if (instanceIdx >= 0) {
                     long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
                     int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                    instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, prevFlags | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART);
+                    int finalFlags = prevFlags | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                            | (isTransOverlay ? (VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE) : 0);
+                    instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, finalFlags);
                     float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
                     tlas.addInstance(
                             baked.getStaticBoneBlas(),
@@ -562,7 +596,7 @@ public final class GpuEntityModelCompiler {
                             0xFF,
                             0,
                             pbrOverride.topSlice(),
-                            VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                            isTransOverlay ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
                             pbrFlags,
                             instanceIdx);
                 }

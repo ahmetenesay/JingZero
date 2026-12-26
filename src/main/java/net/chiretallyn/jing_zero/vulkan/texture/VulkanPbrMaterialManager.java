@@ -539,6 +539,54 @@ public final class VulkanPbrMaterialManager {
     }
 
     /**
+     * Resolves a Minecraft entity texture {@link net.minecraft.resources.ResourceLocation}
+     * (e.g. {@code minecraft:textures/entity/wither/wither_invulnerable.png}) to its packaged
+     * 2K KTX2 {@link PbrMaterialBinding}, or {@code null} if no KTX2 material exists yet.
+     */
+    public PbrMaterialBinding resolveEntityMaterial(net.minecraft.resources.ResourceLocation texLoc) {
+        if (texLoc == null) {
+            return null;
+        }
+        String path = texLoc.getPath();
+        if (path == null || path.isEmpty()) {
+            return null;
+        }
+        String lower = path.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("textures/entity/") && !lower.startsWith("entity/")) {
+            return null;
+        }
+        // 1. Direct alias match (with or without .png)
+        String aliased = csCatalogToMinecraftAliases.get(lower);
+        if (aliased == null && lower.endsWith(".png")) {
+            aliased = csCatalogToMinecraftAliases.get(lower.substring(0, lower.length() - 4));
+        }
+        if (aliased != null) {
+            PbrMaterialBinding b = materialRegistry.get(aliased);
+            if (b != null && b.has5ChannelArray()) {
+                return b;
+            }
+        }
+        // 2. Strip prefix/extension and look up minecraft:entity/<basename>
+        String stripped = lower;
+        if (stripped.startsWith("textures/entity/")) {
+            stripped = stripped.substring("textures/entity/".length());
+        } else if (stripped.startsWith("entity/")) {
+            stripped = stripped.substring("entity/".length());
+        }
+        if (stripped.endsWith(".png")) {
+            stripped = stripped.substring(0, stripped.length() - 4);
+        }
+        int lastSlash = stripped.lastIndexOf('/');
+        String baseName = (lastSlash >= 0) ? stripped.substring(lastSlash + 1) : stripped;
+        PbrMaterialBinding direct = materialRegistry.get("minecraft:entity/" + baseName);
+        if (direct != null && direct.has5ChannelArray()) {
+            return direct;
+        }
+        PbrMaterialBinding fallback = materialRegistry.get("minecraft:" + baseName);
+        return (fallback != null && fallback.has5ChannelArray()) ? fallback : null;
+    }
+
+    /**
      * Normalizes a CS Edition catalog block or color name (including {@code grey_*} &rarr; {@code gray_*},
      * {@code turquoise_*} / {@code sky_*} &rarr; {@code light_blue_*}, {@code stanied} &rarr; {@code stained})
      * into its canonical {@code minecraft:<block>} key.
