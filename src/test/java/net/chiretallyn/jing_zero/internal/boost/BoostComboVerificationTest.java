@@ -1,0 +1,675 @@
+package net.chiretallyn.jing_zero.internal.boost;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.ParseResults;
+import net.chiretallyn.advisor.AdvisorLoader;
+import net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig;
+import net.chiretallyn.jing_zero.entity.Item2DMeshExtractor;
+import net.chiretallyn.jing_zero.profiler.JzProfilerCommand;
+import net.chiretallyn.jing_zero.profiler.JzProfilerManager;
+import net.chiretallyn.jing_zero.profiler.ProfilerDomain;
+import net.chiretallyn.jing_zero.profiler.ProfilerTool;
+import net.chiretallyn.jing_zero.profiler.TraceTimelineRecorder;
+import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
+import net.chiretallyn.jing_zero.server.tick.TbbServerTickDag;
+import net.chiretallyn.jing_zero.shader.ShaderSystem;
+import net.chiretallyn.jing_zero.ui.video.JZVideoConfig;
+import net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline;
+import net.chiretallyn.nvtx.NvtxLoader;
+import net.chiretallyn.vtune.VtuneLoader;
+import net.minecraft.client.renderer.block.model.BlockElement;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.core.Direction;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+/**
+ * Comprehensive headless verification suite covering all 4 Boost-Combo workstreams:
+ * <ol>
+ *   <li>Hybrid RT/Rasterization settings, resolution-adaptive RT cutoff, DH meshlet builder, compiled SPIR-V</li>
+ *   <li>TBB parallel tick DAG concurrency stress, worker exception resilience, deferred mutation queue</li>
+ *   <li>Mip-scaled watertight 2D item mesh extraction (synthetic manifold invariants + real KTX2 mips 0..6)</li>
+ *   <li>Unified Intel VTune / Intel Advisor / NVIDIA NVTX profiler + Brigadier /jz command + subprocess JVM flags</li>
+ * </ol>
+ */
+public final class BoostComboVerificationTest {
+
+    private static int passed = 0;
+    private static int failed = 0;
+
+    static void main(String[] args) {
+        if (args.length > 0 && "--profiler-probe".equals(args[0])) {
+            runProfilerSubprocessProbe();
+            return;
+        }
+
+        System.out.println("================================================================================");
+        System.out.println("  JingZero Boost-Combo Full Verification Suite (4 Workstreams + Edge Cases)");
+        System.out.println("================================================================================");
+
+        // Workstream A
+        test("A1. Video Config Hybrid RT/Raster Defaults & XML Round-Trip", BoostComboVerificationTest::testVideoConfigHybridDefaults);
+        test("A2. Resolution & FOV Adaptive RT-to-Raster Cutoff Math + Edge Cases", BoostComboVerificationTest::testAdaptiveRtCutoffMath);
+        test("A3. Distant Horizons Raster Meshlet Builder + Edge Cases", BoostComboVerificationTest::testDhMeshletBuilder);
+        test("A4. Compiled SPIR-V Shaders Magic & Non-Empty Integrity", BoostComboVerificationTest::testCompiledSpirvIntegrity);
+
+        // Workstream B
+        test("B1. TBB Cooperative Parallel DAG 2000-Item Stress & Pump", BoostComboVerificationTest::testTbbCooperativeDagStress);
+        test("B2. TBB Cooperative DAG Worker Exception Resilience (No Deadlock)", BoostComboVerificationTest::testTbbDagExceptionResilience);
+        test("B3. DeferredServerMutationQueue 8-Thread Concurrency & Deterministic Drain", BoostComboVerificationTest::testDeferredMutationQueueConcurrency);
+
+        // Workstream C
+        test("C1. Watertight 2D Item Manifold Invariants (Donut, Checker, Single, Empty)", BoostComboVerificationTest::testWatertightItemSyntheticInvariants);
+        test("C2. Watertight BlockElement Generation & UV [0..16] Bounds", BoostComboVerificationTest::testWatertightBlockElements);
+        test("C3. Real KTX2 Mip-Scaled Extraction (diamond_sword Mips 0..6 -> 1024px..16px)", BoostComboVerificationTest::testRealKtx2MipScaledExtraction);
+
+        // Workstream D
+        test("D1. Profiler Default-Disabled Zero-Overhead Contract", BoostComboVerificationTest::testProfilerDefaultDisabled);
+        test("D2. Windows CLI Auto-Discovery (VTune, Advisor, Nsight Systems, Nsight Compute)", BoostComboVerificationTest::testProfilerCliDiscovery);
+        test("D3. TraceTimelineRecorder Multi-Thread Perfetto JSON + Summary Output", BoostComboVerificationTest::testTraceTimelineRecorder);
+        test("D4. Brigadier /jz profiler Command Tree Parsing & Validation", BoostComboVerificationTest::testBrigadierCommandTree);
+        test("D5. Subprocess Real Profiling Flags (-Djz.profile=true + FramePointer + DebugNonSafepoints)", BoostComboVerificationTest::testProfilerSubprocessActive);
+
+        System.out.println("================================================================================");
+        System.out.printf("  BOOST-COMBO RESULTS: Passed: %d | Failed: %d%n", passed, failed);
+        System.out.println("================================================================================");
+
+        if (failed > 0) {
+            throw new RuntimeException("BoostComboVerificationTest failed with " + failed + " failure(s)!");
+        }
+    }
+
+    // =========================================================================
+    // WORKSTREAM A
+    // =========================================================================
+
+    private static void testVideoConfigHybridDefaults() throws Exception {
+        JZVideoConfig cfg = JZVideoConfig.getInstance();
+        assertTrue(cfg.dhRasterShadingOnly, "dhRasterShadingOnly default should be true");
+        assertTrue(cfg.adaptiveDistanceRasterShading, "adaptiveDistanceRasterShading default should be true");
+
+        // Test isolated XML round-trip via JZUnifiedXmlConfig in a temp file
+        Path tmpDir = Files.createTempDirectory("jz-boost-xml-");
+        try {
+            Path xmlFile = tmpDir.resolve("jing_zero.xml");
+            JZUnifiedXmlConfig xml = new JZUnifiedXmlConfig(xmlFile);
+            xml.setBoolean("video", "dhRasterShadingOnly", false);
+            xml.setBoolean("video", "adaptiveDistanceRasterShading", false);
+            xml.save();
+
+            JZUnifiedXmlConfig reloaded = new JZUnifiedXmlConfig(xmlFile);
+            reloaded.load();
+            assertFalse(reloaded.getBoolean("video", "dhRasterShadingOnly", true), "XML round-trip dhRasterShadingOnly=false");
+            assertFalse(reloaded.getBoolean("video", "adaptiveDistanceRasterShading", true), "XML round-trip adaptiveDistanceRasterShading=false");
+        } finally {
+            deleteRecursive(tmpDir);
+        }
+    }
+
+    private static void testAdaptiveRtCutoffMath() {
+        float fov70 = (float) Math.tan(Math.toRadians(35.0)); // ~0.7002
+        float renderDist = 256.0f;
+
+        float cut720 = ShaderSystem.computeAdaptiveRtCutoffBlocks(720, fov70, renderDist);
+        float cut1080 = ShaderSystem.computeAdaptiveRtCutoffBlocks(1080, fov70, renderDist);
+        float cut1440 = ShaderSystem.computeAdaptiveRtCutoffBlocks(1440, fov70, renderDist);
+        float cut2160 = ShaderSystem.computeAdaptiveRtCutoffBlocks(2160, fov70, renderDist);
+
+        assertTrue(cut720 >= 32.0f && cut720 < cut1080, "720p cutoff < 1080p cutoff: " + cut720 + " vs " + cut1080);
+        assertTrue(cut1080 < cut1440, "1080p cutoff < 1440p cutoff: " + cut1080 + " vs " + cut1440);
+        assertTrue(cut1440 < cut2160, "1440p cutoff < 4K cutoff: " + cut1440 + " vs " + cut2160);
+        assertTrue(cut2160 <= renderDist, "4K cutoff must not exceed renderDistBlocks");
+
+        // Zooming in (smaller tanHalfFovY) increases pixel density -> cutoff distance must increase!
+        float fovZoom = (float) Math.tan(Math.toRadians(15.0));
+        float cut1080Zoom = ShaderSystem.computeAdaptiveRtCutoffBlocks(1080, fovZoom, renderDist);
+        assertTrue(cut1080Zoom > cut1080, "Zoomed FOV must push RT cutoff further: " + cut1080Zoom + " vs " + cut1080);
+
+        // Edge / degenerate inputs must never return NaN/Inf or negative
+        float deg1 = ShaderSystem.computeAdaptiveRtCutoffBlocks(0, 0.0f, 16.0f);
+        float deg2 = ShaderSystem.computeAdaptiveRtCutoffBlocks(-100, Float.NaN, 128.0f);
+        assertTrue(Float.isFinite(deg1) && deg1 >= 32.0f, "Degenerate zero input must be finite >= 32m: " + deg1);
+        assertTrue(Float.isFinite(deg2) && deg2 >= 32.0f, "Degenerate NaN input must be finite >= 32m: " + deg2);
+    }
+
+    private static void testDhMeshletBuilder() {
+        // Edge cases: null / empty / <3 indices must safely return null
+        assertTrue(VulkanGraphicsPipeline.buildCachedDhMeshlets(null, null, null, null, null, null, null, null, null, 0, 0) == null,
+                "null inputs must return null");
+        assertTrue(VulkanGraphicsPipeline.buildCachedDhMeshlets(new float[9], new float[9], new float[6], new int[3],
+                null, null, null, null, new int[]{0, 1}, 3, 2) == null, "<3 indices must return null");
+
+        // Build a 2-triangle quad for a Distant Horizons LOD cell
+        float[] pos3 = {
+                0f, 64f, 0f,
+                16f, 64f, 0f,
+                16f, 64f, 16f,
+                0f, 64f, 16f
+        };
+        float[] norm3 = {
+                0f, 1f, 0f,
+                0f, 1f, 0f,
+                0f, 1f, 0f,
+                0f, 1f, 0f
+        };
+        float[] uv2 = {0f, 0f, 1f, 0f, 1f, 1f, 0f, 1f};
+        int[] rgba = {0xFF55AA44, 0xFF55AA44, 0xFF55AA44, 0xFF55AA44};
+        int[] indices = {0, 1, 2, 0, 2, 3};
+
+        VulkanGraphicsPipeline.CachedChunkMeshlets dh = VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                pos3, norm3, uv2, rgba, null, null, null, null, indices, 4, 6);
+        assertTrue(dh != null, "Valid DH quad must produce CachedChunkMeshlets");
+        try {
+            assertTrue(dh.meshletCount() == 1, "Single quad must produce 1 meshlet, got " + dh.meshletCount());
+            assertTrue(dh.vertexCount() == 4, "Expected 4 deduplicated vertices, got " + dh.vertexCount());
+            assertTrue(dh.primitiveCount() == 2, "Expected 2 primitives, got " + dh.primitiveCount());
+
+            // Verify every packed vertex carries PBR_FLAG_DH_RASTER_SHADED at offset 52
+            for (int v = 0; v < dh.vertexCount(); v++) {
+                int fl = dh.vertSeg().get(java.lang.foreign.ValueLayout.JAVA_INT, v * 64L + 52L);
+                assertTrue((fl & VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED) != 0,
+                        "Vertex " + v + " missing PBR_FLAG_DH_RASTER_SHADED flag");
+            }
+        } finally {
+            dh.close();
+        }
+    }
+
+    private static void testCompiledSpirvIntegrity() throws Exception {
+        Path spvDir = Path.of("src/main/resources/shaders/vulkan/compiled");
+        assertTrue(Files.isDirectory(spvDir), "Compiled SPIR-V directory must exist: " + spvDir.toAbsolutePath());
+        String[] critical = {
+                "01_primary.rgen.spv",
+                "04_terrain_pbr.rchit.spv",
+                "06_translucent_alpha.rahit.spv",
+                "07_shadow_alpha.rahit.spv",
+                "08_terrain_meshlet_task.task.spv",
+                "09_terrain_meshlet_gbuf.frag.spv",
+                "basic_ui_frag.spv"
+        };
+        for (String name : critical) {
+            Path p = spvDir.resolve(name);
+            assertTrue(Files.isRegularFile(p), "Missing compiled SPV: " + name);
+            byte[] bytes = Files.readAllBytes(p);
+            assertTrue(bytes.length >= 20 && (bytes.length % 4) == 0, "Invalid SPV byte length: " + name);
+            int magic = ByteBuffer.wrap(bytes, 0, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+            assertTrue(magic == 0x07230203, "Invalid SPIR-V magic in " + name + ": 0x" + Integer.toHexString(magic));
+        }
+    }
+
+    // =========================================================================
+    // WORKSTREAM B
+    // =========================================================================
+
+    private static void testTbbCooperativeDagStress() {
+        final int n = 2000;
+        List<Integer> items = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) items.add(i);
+
+        AtomicInteger[] visited = new AtomicInteger[n];
+        for (int i = 0; i < n; i++) visited[i] = new AtomicInteger(0);
+        AtomicInteger pumpCalls = new AtomicInteger(0);
+
+        long t0 = System.nanoTime();
+        TbbServerTickDag.parallelForEachCooperative(items, 8, idx -> {
+            visited[idx].incrementAndGet();
+            // Simulate tiny CPU tick work
+            long x = idx * 2654435761L;
+            if ((x & 0x7FFF) == 0) Thread.yield();
+        }, () -> {
+            pumpCalls.incrementAndGet();
+            return false;
+        });
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+
+        assertTrue(elapsedMs < 10_000L, "Cooperative DAG stress took too long (" + elapsedMs + "ms)");
+        for (int i = 0; i < n; i++) {
+            int c = visited[i].get();
+            if (c != 1) {
+                throw new AssertionError("Item " + i + " executed " + c + " times instead of 1");
+            }
+        }
+    }
+
+    private static void testTbbDagExceptionResilience() {
+        List<Integer> items = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
+        AtomicInteger okCount = new AtomicInteger(0);
+
+        // Even when multiple items throw RuntimeException, cooperative barrier must NEVER deadlock!
+        TbbServerTickDag.parallelForEachCooperative(items, 1, idx -> {
+            if (idx % 4 == 0) {
+                throw new IllegalStateException("Synthetic worker fault on item " + idx);
+            }
+            okCount.incrementAndGet();
+        }, () -> false);
+
+        assertTrue(okCount.get() == 12, "Expected 12 non-throwing items to complete, got " + okCount.get());
+    }
+
+    private static void testDeferredMutationQueueConcurrency() throws Exception {
+        DeferredServerMutationQueue queue = new DeferredServerMutationQueue();
+        int threads = 8;
+        int perThread = 1000;
+        AtomicInteger executed = new AtomicInteger(0);
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(threads);
+        try {
+            for (int t = 0; t < threads; t++) {
+                final int tid = t;
+                pool.execute(() -> {
+                    try {
+                        start.await();
+                        DeferredServerMutationQueue.WorkerScope scope =
+                                queue.enterRegionScope("minecraft:overworld", tid & 3, tid, 0);
+                        try {
+                            assertTrue(DeferredServerMutationQueue.isOnParallelTickWorker(),
+                                    "Worker thread must be flagged as parallel tick worker");
+                            for (int i = 0; i < perThread; i++) {
+                                queue.defer(executed::incrementAndGet);
+                            }
+                        } finally {
+                            queue.exitRegionScope(scope);
+                        }
+                        assertFalse(DeferredServerMutationQueue.isOnParallelTickWorker(),
+                                "Worker thread must clear parallel flag on exit");
+                    } catch (Throwable ignored) {
+                    } finally {
+                        done.countDown();
+                    }
+                });
+            }
+            start.countDown();
+            assertTrue(done.await(15, TimeUnit.SECONDS), "Mutation queue worker threads timed out");
+        } finally {
+            pool.shutdownNow();
+        }
+
+        int drained = queue.drainOnServerThread();
+        assertTrue(drained == threads * perThread,
+                "Expected " + (threads * perThread) + " drained mutations, got " + drained);
+        assertTrue(executed.get() == threads * perThread,
+                "Expected " + (threads * perThread) + " executed mutations, got " + executed.get());
+    }
+
+    // =========================================================================
+    // WORKSTREAM C
+    // =========================================================================
+
+    private static void testWatertightItemSyntheticInvariants() {
+        // 1. Empty / all-transparent mask must return null safely
+        boolean[] empty = new boolean[16 * 16];
+        assertTrue(Item2DMeshExtractor.buildWatertightRawMesh(empty, 16, 16) == null,
+                "All-transparent mask must produce null mesh");
+
+        // 2. Single-pixel mask (1x1 solid inside 16x16): 1 front rect, 1 back rect, 4 side spans -> 6 quads = 24 verts, 36 indices
+        boolean[] single = new boolean[16 * 16];
+        single[5 * 16 + 7] = true;
+        Item2DMeshExtractor.RawItemMesh mSingle = Item2DMeshExtractor.buildWatertightRawMesh(single, 16, 16);
+        assertTrue(mSingle != null, "Single pixel mask must build mesh");
+        assertTrue(mSingle.frontBackRectCount() == 1, "Single pixel must yield 1 front/back rect");
+        assertTrue(mSingle.sideSpanCount() == 4, "Single pixel must yield 4 side walls, got " + mSingle.sideSpanCount());
+        assertTrue(mSingle.vertexCount() == 24 && mSingle.indexCount() == 36, "Single pixel must yield 6 quads (24v/36i)");
+
+        // 3. Hollow 8x8 donut (outer 8x8 minus inner 4x4 = 48 solid pixels, exposed perimeter = 32 outer + 16 inner = 48 edges)
+        boolean[] donut = new boolean[16 * 16];
+        int solidCount = 0;
+        for (int y = 4; y < 12; y++) {
+            for (int x = 4; x < 12; x++) {
+                boolean hole = (x >= 6 && x < 10 && y >= 6 && y < 10);
+                if (!hole) {
+                    donut[y * 16 + x] = true;
+                    solidCount++;
+                }
+            }
+        }
+        List<int[]> rects = Item2DMeshExtractor.computeGreedySolidRects(donut, 16, 16);
+        int coveredArea = 0;
+        for (int[] r : rects) {
+            coveredArea += (r[2] - r[0]) * (r[3] - r[1]);
+        }
+        assertTrue(coveredArea == solidCount, "Greedy rects must exactly cover all " + solidCount + " solid cells, got " + coveredArea);
+        assertTrue(rects.size() < solidCount, "Greedy meshing must coalesce cells (" + rects.size() + " < " + solidCount + ")");
+
+        Item2DMeshExtractor.RawItemMesh mDonut = Item2DMeshExtractor.buildWatertightRawMesh(donut, 16, 16);
+        assertTrue(mDonut != null && mDonut.sideSpanCount() == 8,
+                "Hollow donut must yield exactly 8 merged side walls (4 outer + 4 inner), got "
+                        + (mDonut == null ? -1 : mDonut.sideSpanCount()));
+        verifyMeshGeometryInvariants(mDonut, "donut");
+
+        // 4. 16x16 checkerboard (worst-case topology: 128 solid cells)
+        boolean[] checker = new boolean[16 * 16];
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                checker[y * 16 + x] = ((x + y) & 1) == 0;
+            }
+        }
+        Item2DMeshExtractor.RawItemMesh mCheck = Item2DMeshExtractor.buildWatertightRawMesh(checker, 16, 16);
+        assertTrue(mCheck != null && mCheck.frontBackRectCount() == 128, "Checkerboard must cover all 128 pixels");
+        verifyMeshGeometryInvariants(mCheck, "checkerboard");
+    }
+
+    private static void testWatertightBlockElements() {
+        boolean[] swordLike = new boolean[32 * 32];
+        for (int i = 2; i < 30; i++) {
+            swordLike[i * 32 + i] = true;
+            if (i + 1 < 32) swordLike[i * 32 + (i + 1)] = true;
+        }
+        List<BlockElement> elems = Item2DMeshExtractor.buildWatertightBlockElements(0, "layer0", swordLike, 32, 32);
+        assertTrue(!elems.isEmpty(), "BlockElement list must not be empty");
+        boolean sawNorth = false, sawSouth = false, sawSide = false;
+        for (BlockElement el : elems) {
+            assertTrue(el.from.x >= 0f && el.to.x <= 16.001f && el.from.y >= 0f && el.to.y <= 16.001f,
+                    "BlockElement coordinates out of [0, 16]");
+            for (var entry : el.faces.entrySet()) {
+                Direction dir = entry.getKey();
+                if (dir == Direction.NORTH) sawNorth = true;
+                else if (dir == Direction.SOUTH) sawSouth = true;
+                else sawSide = true;
+                float[] uvs = entry.getValue().uv.uvs;
+                assertTrue(uvs != null && uvs.length == 4, "Face UV must have 4 floats");
+                for (float uvVal : uvs) {
+                    assertTrue(Float.isFinite(uvVal) && uvVal >= 0f && uvVal <= 16.001f,
+                            "Face UV out of [0, 16]: " + uvVal);
+                }
+            }
+        }
+        assertTrue(sawNorth && sawSouth && sawSide, "Watertight BlockElements must emit NORTH, SOUTH, and side wall faces");
+    }
+
+    private static void testRealKtx2MipScaledExtraction() {
+        // Verify all 7 mip levels (0=1024px down to 6=16px) decode from real diamond_sword KTX2 resource!
+        int prevWidth = Integer.MAX_VALUE;
+        for (int mip = 0; mip <= 6; mip++) {
+            int expectedDim = 1024 >> mip;
+            Item2DMeshExtractor.RawItemMesh mesh = Item2DMeshExtractor.tryBuildWatertightItemMesh("diamond_sword", mip);
+            assertTrue(mesh != null, "diamond_sword KTX2 must decode at mip " + mip);
+            assertTrue(mesh.gridWidth() == expectedDim && mesh.gridHeight() == expectedDim,
+                    "Mip " + mip + " expected " + expectedDim + "x" + expectedDim
+                            + ", got " + mesh.gridWidth() + "x" + mesh.gridHeight());
+            assertTrue(mesh.gridWidth() < prevWidth, "Grid resolution must strictly scale down with mip");
+            prevWidth = mesh.gridWidth();
+            assertTrue(mesh.frontBackRectCount() > 0 && mesh.sideSpanCount() > 0,
+                    "Mip " + mip + " must emit front/back rects and side walls");
+            verifyMeshGeometryInvariants(mesh, "diamond_sword@mip" + mip);
+            System.out.printf("    [KTX2 Mip %d] %4dx%-4d -> frontBackRects=%d, sideWalls=%d, verts=%d, tris=%d%n",
+                    mip, mesh.gridWidth(), mesh.gridHeight(),
+                    mesh.frontBackRectCount(), mesh.sideSpanCount(),
+                    mesh.vertexCount(), mesh.indexCount() / 3);
+        }
+    }
+
+    private static void verifyMeshGeometryInvariants(Item2DMeshExtractor.RawItemMesh mesh, String tag) {
+        assertTrue(mesh.vertexCount() > 0 && (mesh.vertexCount() % 4) == 0, tag + ": vertexCount multiple of 4");
+        assertTrue(mesh.indexCount() == (mesh.vertexCount() / 4) * 6, tag + ": indexCount == quads * 6");
+        for (int i = 0; i < mesh.vertexCount(); i++) {
+            float u = mesh.u()[i];
+            float v = mesh.v()[i];
+            assertTrue(Float.isFinite(u) && u >= 0.0f && u <= 1.0f, tag + ": U out of [0,1]: " + u);
+            assertTrue(Float.isFinite(v) && v >= 0.0f && v <= 1.0f, tag + ": V out of [0,1]: " + v);
+            float nLen = (float) Math.sqrt(
+                    mesh.normX()[i] * mesh.normX()[i]
+                            + mesh.normY()[i] * mesh.normY()[i]
+                            + mesh.normZ()[i] * mesh.normZ()[i]);
+            assertTrue(Math.abs(nLen - 1.0f) < 1e-4f, tag + ": normal not unit length: " + nLen);
+        }
+        for (int i = 0; i < mesh.indexCount(); i++) {
+            int idx = mesh.indices()[i];
+            assertTrue(idx >= 0 && idx < mesh.vertexCount(), tag + ": index out of range: " + idx);
+        }
+    }
+
+    // =========================================================================
+    // WORKSTREAM D
+    // =========================================================================
+
+    private static void testProfilerDefaultDisabled() {
+        assertFalse(VtuneLoader.isEnabled(), "VtuneLoader disabled in default test JVM");
+        assertFalse(AdvisorLoader.isEnabled(), "AdvisorLoader disabled in default test JVM");
+        assertFalse(NvtxLoader.isEnabled(), "NvtxLoader disabled in default test JVM");
+
+        JzProfilerManager pm = JzProfilerManager.getInstance();
+        pm.init();
+        assertFalse(pm.isAnyNativeReady(), "No native profiler backend should activate without -Djz.profile");
+        // Must safely no-op at zero cost
+        long t0 = pm.begin(ProfilerDomain.JZ_VULKAN, "NoOpSpan");
+        pm.end(ProfilerDomain.JZ_VULKAN, t0, "NoOpSpan");
+        pm.beginSite("NoOpSite");
+        pm.endSite();
+        pm.mark(ProfilerDomain.MC_CLIENT, "NoOpMark");
+        pm.setCounter(ProfilerDomain.JZ_VULKAN, "NoOpCounter", 60.0);
+    }
+
+    private static void testProfilerCliDiscovery() {
+        Optional<Path> vtune = ProfilerTool.resolveVtuneCli();
+        Optional<Path> advisor = ProfilerTool.resolveAdvisorCli();
+        Optional<Path> nsys = ProfilerTool.resolveNsysCli();
+        Optional<Path> ncu = ProfilerTool.resolveNcuCli();
+
+        System.out.println("    [CLI] VTune   : " + vtune.map(Path::toString).orElse("NOT_FOUND"));
+        System.out.println("    [CLI] Advisor : " + advisor.map(Path::toString).orElse("NOT_FOUND"));
+        System.out.println("    [CLI] Nsys    : " + nsys.map(Path::toString).orElse("NOT_FOUND"));
+        System.out.println("    [CLI] Ncu     : " + ncu.map(Path::toString).orElse("NOT_FOUND"));
+
+        assertTrue(vtune.isPresent() && Files.isRegularFile(vtune.get()), "Intel VTune CLI must be discovered");
+        assertTrue(advisor.isPresent() && Files.isRegularFile(advisor.get()), "Intel Advisor CLI must be discovered");
+        assertTrue(nsys.isPresent() && Files.isRegularFile(nsys.get()), "NVIDIA Nsight Systems CLI must be discovered");
+        assertTrue(ncu.isPresent() && Files.isRegularFile(ncu.get()), "NVIDIA Nsight Compute CLI must be discovered");
+
+        assertTrue(ProfilerTool.fromCliName("vtune") == ProfilerTool.VTUNE, "fromCliName vtune");
+        assertTrue(ProfilerTool.fromCliName("ADVISOR") == ProfilerTool.ADVISOR, "fromCliName advisor");
+        assertTrue(ProfilerTool.fromCliName("nvtx") == ProfilerTool.NVTX, "fromCliName nvtx");
+        assertTrue(ProfilerTool.fromCliName("invalid") == null, "fromCliName invalid -> null");
+    }
+
+    private static void testTraceTimelineRecorder() throws Exception {
+        Path tmpDir = Files.createTempDirectory("jz-profiler-trace-");
+        try {
+            TraceTimelineRecorder rec = new TraceTimelineRecorder();
+            assertTrue(rec.start(), "Recorder must start cleanly");
+            assertFalse(rec.start(), "Double start must return false");
+
+            rec.registerThreadName(Thread.currentThread().threadId(), "Test-Main-Thread");
+            long t0 = System.nanoTime();
+            Thread.sleep(5);
+            rec.recordSpan(ProfilerDomain.JZ_VULKAN, "VulkanContext::endFrame", t0, System.nanoTime());
+            rec.recordSpan(ProfilerDomain.MC_SERVER_TICK, "MinecraftServer::tickChildren", t0, System.nanoTime());
+            rec.recordMark(ProfilerDomain.JZ_CAPTURE, "TestMarker");
+            rec.recordCounter(ProfilerDomain.JZ_VULKAN, "InstantFPS", 120.0);
+
+            Path jsonOut = tmpDir.resolve("nvtx_test_timeline.json");
+            Path sumOut = tmpDir.resolve("nvtx_test_summary.txt");
+            TraceTimelineRecorder.FlushResult res = rec.stopAndFlush(jsonOut, sumOut);
+
+            assertTrue(res.recordedEvents() == 4, "Expected 4 recorded events, got " + res.recordedEvents());
+            assertTrue(Files.isRegularFile(jsonOut) && Files.size(jsonOut) > 100, "Timeline JSON must exist & be non-empty");
+            assertTrue(Files.isRegularFile(sumOut) && Files.size(sumOut) > 100, "Summary TXT must exist & be non-empty");
+
+            String jsonText = Files.readString(jsonOut);
+            assertTrue(jsonText.startsWith("{\"displayTimeUnit\":\"ms\",\"traceEvents\":["), "Valid Chrome Trace header");
+            assertTrue(jsonText.contains("VulkanContext::endFrame"), "JSON must contain Vulkan span");
+            assertTrue(jsonText.contains("MinecraftServer::tickChildren"), "JSON must contain MC tick span");
+            assertTrue(jsonText.contains("Test-Main-Thread"), "JSON must contain thread_name metadata");
+
+            String sumText = Files.readString(sumOut);
+            assertTrue(sumText.contains("JingZero::Vulkan") && sumText.contains("Minecraft::ServerTick"),
+                    "Summary table must contain domain aggregates");
+        } finally {
+            deleteRecursive(tmpDir);
+        }
+    }
+
+    private static void testBrigadierCommandTree() throws Exception {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        JzProfilerCommand.register(dispatcher, false);
+
+        // Verify every required command path parses without error
+        String[] validCommands = {
+                "jz profiler vtune start",
+                "jz profiler vtune stop",
+                "jz profiler advisor start",
+                "jz profiler advisor stop",
+                "jz profiler nvtx start",
+                "jz profiler nvtx stop",
+                "jz profiler status"
+        };
+        for (String cmd : validCommands) {
+            ParseResults<CommandSourceStack> parsed = dispatcher.parse(cmd, null);
+            assertTrue(parsed.getExceptions().isEmpty() && !parsed.getReader().canRead(),
+                    "Command must parse cleanly: /" + cmd + " -> " + parsed.getExceptions());
+        }
+
+        // Verify invalid tool/action is rejected
+        ParseResults<CommandSourceStack> badTool = dispatcher.parse("jz profiler unknown start", null);
+        assertTrue(!badTool.getExceptions().isEmpty() || badTool.getReader().canRead(),
+                "Invalid profiler tool must fail parsing");
+        ParseResults<CommandSourceStack> badAction = dispatcher.parse("jz profiler vtune pause", null);
+        assertTrue(!badAction.getExceptions().isEmpty() || badAction.getReader().canRead(),
+                "Invalid profiler action must fail parsing");
+
+        // Execute live NVTX session start -> instrumented spans -> stop into isolated temp output dir!
+        Path tmpOut = Files.createTempDirectory("jz-cmd-nvtx-");
+        String prevOut = System.getProperty("jz.profiler.out");
+        try {
+            System.setProperty("jz.profiler.out", tmpOut.toString());
+            List<String> msgs = new CopyOnWriteArrayList<>();
+            JzProfilerManager pm = JzProfilerManager.getInstance();
+            assertTrue(pm.startSession(ProfilerTool.NVTX, msgs::add), "NVTX session must start");
+            long t0 = pm.begin(ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::cmdTraceRaysKHR");
+            Thread.sleep(5);
+            pm.end(ProfilerDomain.JZ_RAYTRACING, t0, "ShaderSystem::cmdTraceRaysKHR");
+            assertTrue(pm.stopSession(ProfilerTool.NVTX, msgs::add), "NVTX session must stop");
+
+            // Wait up to 5s for async stopper thread to flush companion timeline JSON
+            long deadline = System.currentTimeMillis() + 5000L;
+            boolean foundJson = false;
+            while (System.currentTimeMillis() < deadline) {
+                try (Stream<Path> files = Files.list(tmpOut)) {
+                    if (files.anyMatch(p -> p.getFileName().toString().endsWith("_timeline.json"))) {
+                        foundJson = true;
+                        break;
+                    }
+                }
+                Thread.sleep(50);
+            }
+            assertTrue(foundJson, "NVTX stop must flush *_timeline.json into " + tmpOut);
+        } finally {
+            if (prevOut == null) System.clearProperty("jz.profiler.out");
+            else System.setProperty("jz.profiler.out", prevOut);
+            deleteRecursive(tmpOut);
+        }
+    }
+
+    private static void testProfilerSubprocessActive() throws Exception {
+        String javaExe = ProcessHandle.current().info().command()
+                .orElse("C:\\Program Files\\Java\\jdk-25\\bin\\java.exe");
+        String cp = System.getProperty("java.class.path");
+
+        List<String> cmd = List.of(
+                javaExe,
+                "--enable-preview",
+                "--enable-native-access=ALL-UNNAMED",
+                "--add-modules", "jdk.incubator.vector",
+                "-XX:+UnlockDiagnosticVMOptions",
+                "-XX:+PreserveFramePointer",
+                "-XX:+DebugNonSafepoints",
+                "-XX:-PerfDisableSharedMem",
+                "-Djz.profile=true",
+                "-cp", cp,
+                BoostComboVerificationTest.class.getName(),
+                "--profiler-probe"
+        );
+        Process proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        String output = new String(proc.getInputStream().readAllBytes()).trim();
+        int exit = proc.waitFor();
+        if (exit != 0) {
+            throw new AssertionError("Profiler subprocess exited with " + exit + ":\n" + output);
+        }
+        String probeLine = null;
+        for (String line : output.split("\\R")) {
+            if (line.startsWith("JZ_PROF_PROBE:")) {
+                probeLine = line.trim();
+                break;
+            }
+        }
+        assertTrue("JZ_PROF_PROBE:vtune=true:advisor=true:nvtx=true:any=true".equals(probeLine),
+                "Expected all 3 profiler backends active in subprocess, got: " + probeLine + "\nFull output:\n" + output);
+    }
+
+    private static void runProfilerSubprocessProbe() {
+        JzProfilerManager pm = JzProfilerManager.getInstance();
+        pm.init();
+        pm.nameCurrentThread("JZ-Probe-Main");
+        pm.beginFrame(ProfilerDomain.JZ_VULKAN);
+        long t0 = pm.begin(ProfilerDomain.JZ_RAYTRACING, "Probe::RayTrace");
+        pm.beginSite("Probe::ParallelSite");
+        pm.beginModelTask("Probe::Task");
+        pm.mark(ProfilerDomain.MC_RENDER, "Probe::Mark");
+        pm.setCounter(ProfilerDomain.JZ_VULKAN, "ProbeFPS", 144.0);
+        pm.endModelTask();
+        pm.endSite();
+        pm.end(ProfilerDomain.JZ_RAYTRACING, t0, "Probe::RayTrace");
+        pm.endFrame(ProfilerDomain.JZ_VULKAN);
+
+        System.out.println("JZ_PROF_PROBE:vtune=" + pm.vtune().isNativeReady()
+                + ":advisor=" + pm.advisor().isNativeReady()
+                + ":nvtx=" + pm.nvtx().isNativeReady()
+                + ":any=" + pm.isAnyNativeReady());
+    }
+
+    // =========================================================================
+    // HARNESS HELPERS
+    // =========================================================================
+
+    private static void test(String name, ThrowingRunnable r) {
+        try {
+            r.run();
+            System.out.println("  [PASS] " + name);
+            passed++;
+        } catch (Throwable t) {
+            System.err.println("  [FAIL] " + name + " -> " + t);
+            t.printStackTrace(System.err);
+            failed++;
+        }
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("Expected true: " + msg);
+    }
+
+    private static void assertFalse(boolean cond, String msg) {
+        if (cond) throw new AssertionError("Expected false: " + msg);
+    }
+
+    private static void deleteRecursive(Path dir) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @FunctionalInterface
+    private interface ThrowingRunnable {
+        void run() throws Exception;
+    }
+}
