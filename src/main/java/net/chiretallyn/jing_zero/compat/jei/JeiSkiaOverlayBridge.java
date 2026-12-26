@@ -76,9 +76,9 @@ public final class JeiSkiaOverlayBridge {
         skia.drawVectorCard(
                 x, y, width, height, cornerRadius,
                 JeiSkiaThemePalette.PANEL_BG,
-                JeiSkiaThemePalette.PANEL_BG_GRADIENT_BOTTOM,
                 JeiSkiaThemePalette.PANEL_BORDER,
-                1.25f
+                1.25f,
+                true
         );
     }
 
