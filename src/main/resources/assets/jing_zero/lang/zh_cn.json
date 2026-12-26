@@ -835,5 +835,9 @@
   "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
   "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
   "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
-  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire.",
+  "jz.video.opt.dh_raster_shading": "远景地平线光栅化着色",
+  "jz.video.opt.dh_raster_shading.desc": "使用高速硬件光栅化而非光线追踪（RT）对远景地平线区块进行着色。\\n• 开启（推荐）：跳过远景重度 RT 光线，大幅提升帧率。\\n• 关闭：对远景地平线使用完整硬件光线追踪。",
+  "jz.video.opt.adaptive_dist_raster": "分辨率自适应远距 RT 阈值",
+  "jz.video.opt.adaptive_dist_raster.desc": "根据屏幕分辨率与视野（FOV）自动将人眼难以察觉距离之外的标准区块从 RT 切换为高速光栅化着色。\\n• 1080p: ~86米 | 1440p: ~114米 | 4K: ~171米。\\n• 关闭：全渲染距离保持完整硬件光线追踪。"
 }

@@ -348,7 +348,13 @@ void main() {
         // shaderMode == 4: 1K KTX2 BC7_SRGB block slice (linear -> sRGB) with Studio IBL + PBR Specular
         // shaderMode == 5: Inventory/Hotbar 2D/3D Item & Equipment with Studio IBL + GGX Specular PBR
         float rawAlpha = texColor.a * fragColor.a;
-        if (rawAlpha < push.alphaCutout) {
+        if (push.shaderMode == 5 && fragColor.a > 0.98) {
+            // Binary-alpha silhouette snap for GUI 2D items: eliminates faded semi-transparent edge halos
+            if (rawAlpha < 0.5) {
+                discard;
+            }
+            rawAlpha = 1.0;
+        } else if (rawAlpha < push.alphaCutout) {
             discard;
         }
         vec3 tClamped = clamp(texColor.rgb, vec3(0.0), vec3(1.0));

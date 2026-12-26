@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 576L; // 480B base + targetedBlockPos (16B) + mipAdaptiveParams (16B) + enchantGlintConfig (16B) + explosionShockSphere (16B) + explosionShockParams (16B) + explosionCustomColor (16B)
+    private static final long CAMERA_UBO_SIZE = 592L; // 576B base + hybridRasterParams (16B)
     private static final int FLUID_GRID_SIZE = 256;
     private static final float FLUID_DOMAIN_METERS = 64.0f;
     private static final float FLUID_TEXEL_METERS = FLUID_DOMAIN_METERS / FLUID_GRID_SIZE; // 0.25m/texel
@@ -159,11 +159,40 @@ public final class ShaderSystem {
     private volatile boolean cfgDhEnabled = true;
     private volatile int cfgDhDistanceBlocks = 2048;
     private volatile int cfgDhVolumetricFlowMode = 1;        // 0=Static Sampling, 1=Seamless Continuous Flow
+    private volatile boolean cfgDhRasterShadingOnly = true;
+    private volatile boolean cfgAdaptiveDistanceRasterShading = true;
+
+    /**
+     * Computes the resolution- and FOV-adaptive imperceptible RT-to-rasterization cutoff distance (in blocks).
+     * Beyond this distance a 1x1x1 block projects to fewer than ~9 screen pixels (sub-pixel PBR/GI detail),
+     * so switching standard chunks from multi-ray HWRT to fast hardware rasterization shading is visually
+     * seamless while dramatically raising FPS across all GPUs.
+     */
+    public static float computeAdaptiveRtCutoffBlocks(int outputHeightPx, float tanHalfFovY, float renderDistBlocks) {
+        int h = Math.max(360, outputHeightPx);
+        float fovTan = Math.max(0.15f, Math.min(2.5f, tanHalfFovY));
+        // 720p@70deg -> ~57m | 1080p@70deg -> ~86m | 1440p@70deg -> ~114m | 4K@70deg -> ~171m
+        float opticalDist = (float) h / (2.0f * fovTan * 9.0f);
+        float maxCap = Math.max(48.0f, renderDistBlocks * 0.92f);
+        return Math.max(40.0f, Math.min(maxCap, opticalDist));
+    }
 
     public void applyDhHorizonConfig(boolean enabled, int distanceBlocks, int volumetricFlowMode) {
+        applyDhHorizonConfig(enabled, distanceBlocks, volumetricFlowMode,
+                this.cfgDhRasterShadingOnly, this.cfgAdaptiveDistanceRasterShading);
+    }
+
+    public void applyDhHorizonConfig(
+            boolean enabled,
+            int distanceBlocks,
+            int volumetricFlowMode,
+            boolean dhRasterShadingOnly,
+            boolean adaptiveDistanceRasterShading) {
         this.cfgDhEnabled = enabled;
         this.cfgDhDistanceBlocks = Math.max(256, Math.min(8192, distanceBlocks));
         this.cfgDhVolumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
+        this.cfgDhRasterShadingOnly = dhRasterShadingOnly;
+        this.cfgAdaptiveDistanceRasterShading = adaptiveDistanceRasterShading;
     }
 
     public void applyDynamicShaderPerfConfig(
@@ -1957,22 +1986,33 @@ public final class ShaderSystem {
         MemorySegment set0 = set0DescriptorSets[slot];
 
         // 1. Upload CameraUBO & InstanceGeometrySSBO into current frame slot
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long tUbo = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::UboAndInstanceSsbo");
         updateCameraUbo(slot, arena);
         updateInstanceSsbo(slot, instances, arena);
+        prof.setCounter(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "TlasInstances", instances.size());
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tUbo, "ShaderSystem::UboAndInstanceSsbo");
 
         // 1.25 Sync Faz 2 Hybrid Meshlet Primary G-Buffer views & record OpenVKL 3D atmospheric density upload (zero-stall)
         syncHybridGbufferDescriptors(arena);
+        long tVkl = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "OpenVKL::AtmosphereUpload");
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().updateAndRecordUpload(
                 cmd, arena, frameCounter,
                 lastFluidCamX, lastFluidCamY, lastFluidCamZ,
                 fluidRainStrength, cfgCloudCoverage,
                 (float) ((System.nanoTime() - postStartNanoTime) * 1e-9));
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tVkl, "OpenVKL::AtmosphereUpload");
 
         // 1.5 Run GPU Compute Navier-Stokes Visual Fluid Simulation (world-anchored 256x256 RGBA16F ping-pong)
+        long tFluid = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::FluidNavierStokes");
         dispatchFluidNavierStokes(cmd, arena);
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tFluid, "ShaderSystem::FluidNavierStokes");
 
         // 2. Build TLAS directly on frame cmd (slot-isolated)
-        if (!tlas.buildOnCommandBuffer(cmd, arena) || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
+        long tTlas = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "TLAS::BuildOnCommandBuffer");
+        boolean tlasBuilt = tlas.buildOnCommandBuffer(cmd, arena);
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTlas, "TLAS::BuildOnCommandBuffer");
+        if (!tlasBuilt || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
             if (!loggedTlasFailOnce) {
                 loggedTlasFailOnce = true;
                 LOGGER.warn("[ShaderSystem] HWRT skipped because TLAS build failed (instances={}).", instances.size());
@@ -2055,6 +2095,7 @@ public final class ShaderSystem {
         VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
 
         // 6. Trace Primary Rays (C2 constant-folded MutableCallSite via VulkanFastCmd.bindDeviceProcs)
+        long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::cmdTraceRaysKHR");
         VulkanFastCmd.cmdTraceRaysKHR(
                 cmdAddr,
                 activeSBT.getRaygenRegion().address(),
@@ -2065,6 +2106,7 @@ public final class ShaderSystem {
                 height,
                 1
         );
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::cmdTraceRaysKHR");
 
         // 7. Barrier RT -> Compute Denoiser / Transfer
         MemorySegment memBarrier = VkMemoryBarrier.allocate(arena);
@@ -2124,6 +2166,7 @@ public final class ShaderSystem {
             dpc.set(ValueLayout.JAVA_FLOAT, 20, cfgAutoExposureEnabled ? 1.0f : 0.0f);
             dpc.set(ValueLayout.JAVA_INT, 24, resolveStarburstArms());
 
+            long tDen = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::DenoiserSVGF");
             for (int pass = 0; pass < totalPasses; pass++) {
                 pDenSet.set(ValueLayout.JAVA_LONG, 0, denoiserDescriptorSets[pass & 1].address());
                 VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pDenSet.address(), 0, 0L);
@@ -2140,6 +2183,7 @@ public final class ShaderSystem {
                             0, 1, memBarrier.address(), 0, 0L, 0, 0L);
                 }
             }
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tDen, "ShaderSystem::DenoiserSVGF");
 
             // If an odd number of A-Trous passes ran (1 or 3), result landed in imgRadiance -> copy to imgDenoised mip 0
             boolean landedInRadiance = ((totalPasses & 1) == 0);
@@ -2170,8 +2214,10 @@ public final class ShaderSystem {
             // Final pass landed in imgDenoised mip 0 (GENERAL) -> generate full 1x1 hardware HDR mipmap chain
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
+            long tPost = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::GlareAndPost");
             dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
             dispatchPostEffects(cmd, cmdAddr, width, height, arena);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tPost, "ShaderSystem::GlareAndPost");
         } else {
             this.lastXessRan = false;
             this.lastUpscalerRan = false;
@@ -2194,8 +2240,10 @@ public final class ShaderSystem {
                 shaderWAccess, shaderRAccess,
                 0x00200000 /* RAY_TRACING_SHADER_BIT_KHR */,
                 0x00000080 /* FRAGMENT */ | 0x00000800 /* COMPUTE */, 1, arena);
+        long tHiz = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "HiZ::Downsample");
         net.chiretallyn.jing_zero.vulkan.VulkanHiZPyramid.getInstance()
                 .dispatchDownsample(cmd, imgHwrtDepth.image(), imgHwrtDepth.imageView(), width, height, 1);
+        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, tHiz, "HiZ::Downsample");
 
         // Super-Resolution Upscaler Pass (DLSS-SR / DLSS-RR / XeSS-SR / XeAA / Streamline NIS / DeepDVC)
         // AFTER Auto-Exposure + FH5 Starburst Glare + Post Effects:
@@ -2707,6 +2755,12 @@ public final class ShaderSystem {
         if (cfgDhVolumetricFlowMode == 1) {
             perfFlags |= (1 << 18);
         }
+        if (cfgDhRasterShadingOnly) {
+            perfFlags |= (1 << 19);
+        }
+        if (cfgAdaptiveDistanceRasterShading) {
+            perfFlags |= (1 << 20);
+        }
         float nightVisionStrength = 0.0f;
         try {
             net.minecraft.client.Minecraft mcNv = net.minecraft.client.Minecraft.getInstance();
@@ -2831,6 +2885,16 @@ public final class ShaderSystem {
             bb.putFloat(shockUbo[i]);
         }
 
+        // Hybrid RT-to-Rasterization Cutoff & DH Raster Shading Parameters (vec4 hybridRasterParams: bytes 576..591)
+        int effScreenH = Math.max(displayHeight, height);
+        float adaptiveCutoff = cfgAdaptiveDistanceRasterShading
+                ? computeAdaptiveRtCutoffBlocks(effScreenH, tanHalfFovY, renderDistBlocks)
+                : 1_000_000.0f;
+        bb.putFloat(adaptiveCutoff)
+                .putFloat(12.0f)
+                .putFloat(cfgDhRasterShadingOnly ? 1.0f : 0.0f)
+                .putFloat((float) effScreenH);
+
         System.arraycopy(scratchCurViewProj, 0, prevViewProj, 0, 16);
     }
 
@@ -2921,7 +2985,7 @@ public final class ShaderSystem {
             dst.set(ValueLayout.JAVA_SHORT, off + 46L, tex16);
             dst.set(ValueLayout.JAVA_INT, off + 48L, (e.textureId() & 0xFFFF) | ((e.textureId() & 0xFFFF) << 16));
             int encodedLight = (e.entitySsboSlot() <= -2) ? (-(e.entitySsboSlot() + 2) & 0xFFFF) : 0;
-            int packedFlags = (e.entitySsboSlot() <= -2) ? e.pbrFlags() : (e.pbrFlags() & 0xFFFF);
+            int packedFlags = (e.entitySsboSlot() <= -2) ? e.pbrFlags() : (e.pbrFlags() & 0x4000FFFF);
             dst.set(ValueLayout.JAVA_INT, off + 52L, packedFlags);
             dst.set(ValueLayout.JAVA_INT, off + 56L, encodedLight);
             dst.set(ValueLayout.JAVA_INT, off + 60L, 0xFFFFFFFF);

@@ -196,8 +196,18 @@ public final class VulkanDlssUpscaler {
 
                     MemorySegment pref = sl_Preferences.allocate(arena);
                     pref.fill((byte) 0);
-                    // Populate sl_BaseStructure structVersion = 1 (kStructVersion1)
-                    sl_Preferences.base(pref).set(ValueLayout.JAVA_LONG, 24L, 1L);
+                    // Populate exact NVIDIA Streamline sl_BaseStructure (structType = kStructTypePreferences, structVersion = 1)
+                    // Leaving structType zeroed causes slInit to reject with sl_Result_eErrorInvalidParameter (25)!
+                    MemorySegment base = sl_Preferences.base(pref);
+                    MemorySegment st = net.chiretallyn.dlss.types.sl_BaseStructure.structType(base);
+                    net.chiretallyn.dlss.types.sl_StructType.data1(st, 0x1ca10965);
+                    net.chiretallyn.dlss.types.sl_StructType.data2(st, (short) 0xbf8e);
+                    net.chiretallyn.dlss.types.sl_StructType.data3(st, (short) 0x432b);
+                    byte[] prefUuidTail = {(byte) 0x8d, (byte) 0xa1, (byte) 0x67, (byte) 0x16, (byte) 0xd8, (byte) 0x79, (byte) 0xfb, (byte) 0x14};
+                    for (int ui = 0; ui < 8; ui++) {
+                        st.set(ValueLayout.JAVA_BYTE, 8L + ui, prefUuidTail[ui]);
+                    }
+                    net.chiretallyn.dlss.types.sl_BaseStructure.structVersion(base, 1L);
                     sl_Preferences.showConsole(pref, false);
                     sl_Preferences.logLevel(pref, DLSS.sl_LogLevel_eOff());
                     if (pluginDirStr != null) {

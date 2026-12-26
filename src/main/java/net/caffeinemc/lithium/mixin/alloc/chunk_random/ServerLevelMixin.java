@@ -17,7 +17,8 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 @Mixin(value = ServerLevel.class, remap = false)
 public abstract class ServerLevelMixin {
     @Unique
-    private final BlockPos.MutableBlockPos lithium$randomPosInChunkCachedPos = new BlockPos.MutableBlockPos();
+    private static final ThreadLocal<BlockPos.MutableBlockPos> LITHIUM_RANDOM_POS_IN_CHUNK =
+            ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
     @Redirect(
             method = {"tickChunk", "m_8714_"},
@@ -28,8 +29,9 @@ public abstract class ServerLevelMixin {
             require = 0
     )
     private BlockPos lithium$redirectTickGetRandomPosInChunk(ServerLevel serverWorld, int x, int y, int z, int mask) {
-        ((ChunkRandomSource) serverWorld).lithium$getRandomPosInChunk(x, y, z, mask, this.lithium$randomPosInChunkCachedPos);
-        return this.lithium$randomPosInChunkCachedPos;
+        BlockPos.MutableBlockPos cached = LITHIUM_RANDOM_POS_IN_CHUNK.get();
+        ((ChunkRandomSource) serverWorld).lithium$getRandomPosInChunk(x, y, z, mask, cached);
+        return cached;
     }
 
     @ModifyArg(

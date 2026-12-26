@@ -835,5 +835,9 @@
   "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
   "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
   "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
-  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire.",
+  "jz.video.opt.dh_raster_shading": "Sombreado Rasterizado en Horizonte Lejano",
+  "jz.video.opt.dh_raster_shading.desc": "Sombrea los chunks del Horizonte Lejano mediante rasterización por hardware en lugar de trazado de rayos (RT).\\n• Activado (Recomendado): Gran aumento de FPS al omitir rayos RT lejanos.\\n• Desactivado: Trazado de rayos completo en el horizonte.",
+  "jz.video.opt.adaptive_dist_raster": "Corte RT Adaptativo por Resolución",
+  "jz.video.opt.adaptive_dist_raster.desc": "Cambia automáticamente los chunks estándar más allá de una distancia imperceptible (según resolución y FOV) de RT a sombreado rasterizado.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Desactivado: RT completo en todos los chunks estándar."
 }

@@ -140,7 +140,12 @@ minecraft {
                     '-XX:VMThreadPriority=7',
                     '-XX:+UseCompactObjectHeaders',
                     '-XX:+UseStringDeduplication',
-                    '-XX:+PerfDisableSharedMem',
+
+                    // Profiling Suite Instrumentation (Intel VTune ITT + Intel Advisor + NVIDIA NVTX v3 + JIT Symbols)
+                    '-Djz.profile=true',
+                    '-XX:+PreserveFramePointer',
+                    '-XX:+DebugNonSafepoints',
+                    '-XX:-PerfDisableSharedMem',
 
                     // Stutter-Elimination & Panama FFM Inlining
                     '-XX:GuaranteedSafepointInterval=0',
@@ -1199,4 +1204,36 @@ tasks.register('securityAuditDeps') {
         }
         println "[JingZero-SecurityAudit] OK: 0 known critical CVEs across resolved project dependencies."
     }
+}
+
+tasks.register('runClientNsys', Exec) {
+    group = 'fg_runs'
+    description = 'Launches runClient inside an interactive NVIDIA Nsight Systems session (session=jingzero, trace=vulkan,nvtx,osrt) so /jz profiler nvtx start/stop produces GPU+Vulkan .nsys-rep captures.'
+    dependsOn 'prepareRunClient', 'classes'
+    doFirst {
+        def nsysCandidates = [
+                System.getProperty('jz.profiler.nsys'),
+                'C:/Program Files/NVIDIA Corporation/Nsight Systems 2025.5.2/target-windows-x64/nsys.exe',
+                'C:/Program Files/NVIDIA Corporation/Nsight Systems 2025.5.2/host-windows-x64/nsys.exe'
+        ].findAll { it != null && file(it).isFile() }
+        if (nsysCandidates.isEmpty()) {
+            throw new GradleException('[JingZero-Profiler] nsys.exe not found! Pass -Djz.profiler.nsys=<path-to-nsys.exe>.')
+        }
+        def rc = tasks.named('runClient').get()
+        workingDir = rc.workingDir
+        environment(rc.environment)
+        def fullCmd = [nsysCandidates[0], 'launch', '--session-new=jingzero', '--trace=vulkan,nvtx,osrt', '--']
+        fullCmd.addAll(rc.commandLine)
+        commandLine(fullCmd)
+    }
+}
+
+tasks.register('runBoostComboVerificationTestSuite', JavaExec) {
+    group = 'verification'
+    description = 'Runs comprehensive verification for Hybrid RT/Raster video settings, Server Tick concurrency fixes, Mip-Scaled Watertight 2D Item Extraction, and Unified Profiler + /jz Command.'
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.boost.BoostComboVerificationTest'
+    jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }

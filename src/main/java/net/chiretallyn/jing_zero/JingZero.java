@@ -50,6 +50,7 @@ public class JingZero {
         me.steinborn.krypton.mod.shared.KryptonSharedInitializer.init();
         MinecraftForge.EVENT_BUS.register(ClientEvents.class);
         MinecraftForge.EVENT_BUS.register(PhysicsEvents.class);
+        MinecraftForge.EVENT_BUS.register(net.chiretallyn.jing_zero.profiler.JzProfilerCommand.class);
 
         // 0. Intel oneTBB & tbbmalloc C2-Critical Memory & Threading Engine (Foundation for all native modules)
         try {
@@ -61,6 +62,13 @@ public class JingZero {
         } catch (Throwable t) {
             NativeAPIEventHandler.recordInit(NativeAPIEventHandler.NativeAPI.TBB, false, t.getMessage());
             LOGGER.error("[JingZero] Failed initializing Intel oneTBB / tbbmalloc engine", t);
+        }
+
+        // 0.25. Unified Profiling Runtime (Intel VTune ITT + Intel Advisor + NVIDIA NVTX v3 + CLI Session Controller)
+        try {
+            net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().init();
+        } catch (Throwable t) {
+            LOGGER.warn("[JingZero] Profiler initialization warning: {}", t.getMessage());
         }
 
         // 0.5. JZNativeJVMManipulator — JVMTI Agent (Bytecode Transform + Telemetry)
@@ -248,7 +256,13 @@ public class JingZero {
         public static void onLevelTick(net.minecraftforge.event.TickEvent.LevelTickEvent event) {
             if (event.phase == net.minecraftforge.event.TickEvent.Phase.END
                     && event.level != null && !event.level.isClientSide()) {
-                net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer(event.level);
+                var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+                long t0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_PHYSICS, "BepuPhysics::tickServer");
+                try {
+                    net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer(event.level);
+                } finally {
+                    prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_PHYSICS, t0, "BepuPhysics::tickServer");
+                }
             }
         }
 
@@ -257,7 +271,13 @@ public class JingZero {
             if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc != null && mc.level != null) {
-                    net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(mc.level);
+                    var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+                    long t0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_PHYSICS, "BepuPhysics::tickClient");
+                    try {
+                        net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(mc.level);
+                    } finally {
+                        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_PHYSICS, t0, "BepuPhysics::tickClient");
+                    }
                 }
             }
         }

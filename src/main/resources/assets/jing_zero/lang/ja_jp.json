@@ -835,5 +835,9 @@
   "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
   "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
   "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
-  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire.",
+  "jz.video.opt.dh_raster_shading": "遠景ホライズンのラスタライズ描画",
+  "jz.video.opt.dh_raster_shading.desc": "遠景ホライズン（Distant Horizon）の地形をレイトレーシングではなく高速なハードウェアラスタライズでシェーディングします。\\n• オン（推奨）：遠景の重いRT計算を省きFPSを大幅に向上。\\n• オフ：遠景にもフルハードウェアRTを適用。",
+  "jz.video.opt.adaptive_dist_raster": "解像度連動の遠距離RT切替",
+  "jz.video.opt.adaptive_dist_raster.desc": "画面解像度とFOVに基づき視覚的に判別できない距離以遠の標準チャンクをRTから高速ラスタライズへ自動切替します。\\n• 1080p: 約86m | 1440p: 約114m | 4K: 約171m。\\n• オフ：描画距離全体でフルRTを維持。"
 }

@@ -134,8 +134,17 @@ public class LevelChunkTicksMixin<T> {
         queue.offer(orderedTick);
 
         if (this.onTickAdded != null) {
-            //noinspection unchecked
-            this.onTickAdded.accept((LevelChunkTicks<T>) (Object) this, orderedTick);
+            final BiConsumer<LevelChunkTicks<T>, ScheduledTick<T>> callback = this.onTickAdded;
+            @SuppressWarnings("unchecked") final LevelChunkTicks<T> self = (LevelChunkTicks<T>) (Object) this;
+            if (net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue.isOnParallelTickWorker()) {
+                // LevelTicks.updateContainerScheduling mutates unsynchronized Long2LongOpenHashMap + Queue;
+                // defer to Phase 3 Server Thread barrier to prevent FastUtil infinite probe loops!
+                net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator.getInstance()
+                        .getMutationQueue()
+                        .defer(() -> callback.accept(self, orderedTick));
+            } else {
+                callback.accept(self, orderedTick);
+            }
         }
     }
 
@@ -217,11 +226,15 @@ public class LevelChunkTicksMixin<T> {
 
     /**
      * @author 2No2Name / Lithium
-     * @reason Stream across bucket queues
+     * @reason Thread-safe snapshot stream across bucket queues
      */
     @Overwrite(aliases = {"m_193196_"})
-    public Stream<ScheduledTick<T>> getAll() {
-        return this.lithium$tickQueuesByTimeAndPriority.values().stream().flatMap(Collection::stream);
+    public synchronized Stream<ScheduledTick<T>> getAll() {
+        List<ScheduledTick<T>> snapshot = new ArrayList<>(this.lithium$allTicks.size());
+        for (OrderedTickQueue<T> queue : this.lithium$tickQueuesByTimeAndPriority.values()) {
+            snapshot.addAll(queue);
+        }
+        return snapshot.stream();
     }
 
     /**

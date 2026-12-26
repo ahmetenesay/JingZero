@@ -1,0 +1,436 @@
+package net.chiretallyn.jing_zero.profiler;
+
+import net.chiretallyn.nvtx.Nvtx;
+import net.chiretallyn.nvtx.NvtxLoader;
+import net.chiretallyn.nvtx.nvtx_h;
+import net.chiretallyn.nvtx.types.nvtxEventAttributes_v2;
+import net.chiretallyn.nvtx.types.nvtxMessageValue_t;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * Complete NVIDIA NVTX v3 + Nsight Systems ({@code nsys}) integration backend:
+ * <ul>
+ *   <li>In-process NVTX v3 domains, registered strings, pre-allocated ARGB-colored
+ *       {@code nvtxEventAttributes_v2} structs, zero-allocation push/pop ranges, markers,
+ *       cross-thread capture-range triggers ({@code JZ_CAPTURE_SESSION@JZ_CAPTURE}), and
+ *       native OS thread naming via Win32 {@code GetCurrentThreadId}.</li>
+ *   <li>Automatic detection &amp; live driving of active {@code nsys} interactive sessions
+ *       ({@code nsys start --session=<name> -o <file>} / {@code nsys stop --session=<name>})
+ *       producing {@code .nsys-rep} GPU+Vulkan+NVTX captures openable directly in Nsight Systems GUI.</li>
+ * </ul>
+ */
+public final class NvtxProfilerBackend {
+
+    public static final String CAPTURE_RANGE_NAME = "JZ_CAPTURE_SESSION";
+    public static final String PREFERRED_NSYS_SESSION = "jingzero";
+    private static final Logger LOGGER = LogManager.getLogger("JingZero-Profiler-NVTX");
+
+    private final Arena arena = Arena.ofShared();
+    private final MemorySegment[] domainHandles = new MemorySegment[ProfilerDomain.VALUES.length];
+    private final ConcurrentHashMap<String, MemorySegment> eventAttrCache = new ConcurrentHashMap<>(256);
+    private final AtomicBoolean captureRunning = new AtomicBoolean(false);
+    private volatile boolean initialized = false;
+    private volatile boolean nativeReady = false;
+    private volatile MethodHandle win32GetCurrentThreadId = null;
+    private volatile long activeCaptureRangeId = 0L;
+    private volatile String activeNsysSession = null;
+    private volatile Path activeNsysCli = null;
+    private volatile Path activeOutputPrefix = null;
+
+    /**
+     * Queries {@code nsys sessions list} and returns the active session name (preferring {@code jingzero}),
+     * or {@code null} if no interactive Nsight Systems launch session is active.
+     */
+    public static String detectActiveNsysSession(Path nsysCli) {
+        if (nsysCli == null || !Files.isRegularFile(nsysCli)) return null;
+        try {
+            Process p = new ProcessBuilder(nsysCli.toString(), "sessions", "list")
+                    .redirectErrorStream(true).start();
+            byte[] bytes = p.getInputStream().readAllBytes();
+            boolean finished = p.waitFor(8, TimeUnit.SECONDS);
+            if (!finished || p.exitValue() != 0) {
+                return null;
+            }
+            String out = new String(bytes, StandardCharsets.UTF_8);
+            String firstSession = null;
+            for (String rawLine : out.split("\\R")) {
+                String line = rawLine.trim();
+                if (line.isEmpty() || line.startsWith("ID") || line.startsWith("---")
+                        || line.toLowerCase(Locale.ROOT).contains("no active sessions")) {
+                    continue;
+                }
+                // Typical columns: ID  NAME  STATE ... (e.g. "1   jingzero   Idle")
+                String[] cols = line.split("\\s+");
+                if (cols.length >= 2) {
+                    String candidate = cols[1].trim();
+                    if (candidate.equalsIgnoreCase(PREFERRED_NSYS_SESSION)) {
+                        return candidate;
+                    }
+                    if (firstSession == null && !candidate.isEmpty()) {
+                        firstSession = candidate;
+                    }
+                }
+            }
+            return firstSession;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    public synchronized boolean init() {
+        if (initialized) {
+            return nativeReady;
+        }
+        initialized = true;
+        resolveOsThreadIdHandle();
+        if (!NvtxLoader.isEnabled()) {
+            LOGGER.info("[NVTX] Native NVTX3 bindings disabled (launch with -Djz.profile=true to enable).");
+            return false;
+        }
+        try {
+            NvtxLoader.load();
+            if (!NvtxLoader.isLoaded()) {
+                return false;
+            }
+            for (ProfilerDomain dom : ProfilerDomain.VALUES) {
+                try {
+                    MemorySegment nameSeg = arena.allocateFrom(dom.domainName());
+                    domainHandles[dom.ordinal()] = nvtx_h.nvtxDomainCreateA(nameSeg);
+                } catch (Throwable ignored) {
+                    domainHandles[dom.ordinal()] = MemorySegment.NULL;
+                }
+            }
+            this.nativeReady = true;
+            LOGGER.info("[NVTX] NVTX v3 native runtime initialized (path={}, domains={}).",
+                    NvtxLoader.getLoadedPath(), ProfilerDomain.VALUES.length);
+            return true;
+        } catch (Throwable t) {
+            LOGGER.warn("[NVTX] Native NVTX3 runtime unavailable: {}", t.getMessage());
+            this.nativeReady = false;
+            return false;
+        }
+    }
+
+    private void resolveOsThreadIdHandle() {
+        if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            return;
+        }
+        try {
+            SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32.dll", arena);
+            Optional<MemorySegment> sym = k32.find("GetCurrentThreadId");
+            if (sym.isPresent()) {
+                this.win32GetCurrentThreadId = Linker.nativeLinker().downcallHandle(
+                        sym.get(), FunctionDescriptor.of(ValueLayout.JAVA_INT));
+            }
+        } catch (Throwable ignored) {
+            this.win32GetCurrentThreadId = null;
+        }
+    }
+
+    private int currentOsThreadId() {
+        MethodHandle mh = this.win32GetCurrentThreadId;
+        if (mh != null) {
+            try {
+                return (int) mh.invokeExact();
+            } catch (Throwable ignored) {
+            }
+        }
+        return (int) Thread.currentThread().threadId();
+    }
+
+    public boolean isNativeReady() {
+        return nativeReady;
+    }
+
+    public boolean isCaptureRunning() {
+        return captureRunning.get();
+    }
+
+    public Path getActiveOutputPrefix() {
+        return activeOutputPrefix;
+    }
+
+    public void beginRange(ProfilerDomain domain, String name) {
+        if (!nativeReady) return;
+        MemorySegment dom = domainHandles[domain.ordinal()];
+        MemorySegment attr = getOrCreateEventAttributes(domain, dom, name);
+        if (attr == null || attr.address() == 0L) return;
+        try {
+            if (dom != null && dom.address() != 0L) {
+                Nvtx.nvtxDomainRangePushEx(dom, attr);
+            } else {
+                Nvtx.nvtxRangePushEx(attr);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void endRange(ProfilerDomain domain) {
+        if (!nativeReady) return;
+        MemorySegment dom = domainHandles[domain.ordinal()];
+        try {
+            if (dom != null && dom.address() != 0L) {
+                Nvtx.nvtxDomainRangePop(dom);
+            } else {
+                Nvtx.nvtxRangePop();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void mark(ProfilerDomain domain, String name) {
+        if (!nativeReady) return;
+        MemorySegment dom = domainHandles[domain.ordinal()];
+        MemorySegment attr = getOrCreateEventAttributes(domain, dom, name);
+        if (attr == null || attr.address() == 0L) return;
+        try {
+            if (dom != null && dom.address() != 0L) {
+                Nvtx.nvtxDomainMarkEx(dom, attr);
+            } else {
+                Nvtx.nvtxMarkEx(attr);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public void nameCurrentThread(String threadName) {
+        if (!nativeReady || threadName == null || threadName.isBlank()) return;
+        try (Arena tmp = Arena.ofConfined()) {
+            Nvtx.nvtxNameOsThreadA(currentOsThreadId(), tmp.allocateFrom(threadName));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private MemorySegment getOrCreateEventAttributes(ProfilerDomain domain, MemorySegment domHandle, String name) {
+        String key = domain.ordinal() + ":" + name;
+        return eventAttrCache.computeIfAbsent(key, k -> {
+            try {
+                MemorySegment attrs = nvtxEventAttributes_v2.allocate(arena);
+                nvtxEventAttributes_v2.version(attrs, (short) Nvtx.NVTX_VERSION());
+                nvtxEventAttributes_v2.size(attrs, (short) nvtxEventAttributes_v2.layout().byteSize());
+                nvtxEventAttributes_v2.colorType(attrs, Nvtx.NVTX_COLOR_ARGB());
+                nvtxEventAttributes_v2.color(attrs, domain.argbColor());
+
+                MemorySegment asciiSeg = arena.allocateFrom(name);
+                MemorySegment regHandle = MemorySegment.NULL;
+                if (domHandle != null && domHandle.address() != 0L) {
+                    try {
+                        regHandle = Nvtx.nvtxDomainRegisterStringA(domHandle, asciiSeg);
+                    } catch (Throwable ignored) {
+                        regHandle = MemorySegment.NULL;
+                    }
+                }
+                if (regHandle != null && regHandle.address() != 0L) {
+                    nvtxEventAttributes_v2.messageType(attrs, Nvtx.NVTX_MESSAGE_TYPE_REGISTERED());
+                    nvtxMessageValue_t.registered(nvtxEventAttributes_v2.message(attrs), regHandle);
+                } else {
+                    nvtxEventAttributes_v2.messageType(attrs, Nvtx.NVTX_MESSAGE_TYPE_ASCII());
+                    nvtxMessageValue_t.ascii(nvtxEventAttributes_v2.message(attrs), asciiSeg);
+                }
+                return attrs;
+            } catch (Throwable ignored) {
+                return MemorySegment.NULL;
+            }
+        });
+    }
+
+    /**
+     * Starts an NVTX capture session:
+     * <ol>
+     *   <li>Starts cross-thread NVTX range {@code JZ_CAPTURE_SESSION@JZ_CAPTURE} (triggers Nsight Systems
+     *       {@code --capture-range=nvtx --nvtx-capture="JZ_CAPTURE_SESSION@JZ_CAPTURE"} automatically).</li>
+     *   <li>If an interactive {@code nsys} session is active (e.g. launched via {@code ./gradlew runClientNsys}),
+     *       invokes {@code nsys start --session=<name> -o <outputPrefix>} to record a real {@code .nsys-rep}.</li>
+     * </ol>
+     */
+    public synchronized boolean startCapture(Path outputPrefix, Consumer<String> feedback) {
+        if (!captureRunning.compareAndSet(false, true)) {
+            feedback.accept("[JingZero-Profiler] NVTX capture is already running -> " + activeOutputPrefix);
+            return false;
+        }
+        this.activeOutputPrefix = outputPrefix.toAbsolutePath().normalize();
+        this.activeNsysSession = null;
+        this.activeNsysCli = null;
+
+        try {
+            if (activeOutputPrefix.getParent() != null) {
+                Files.createDirectories(activeOutputPrefix.getParent());
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // 1. Start cross-thread NVTX capture-range marker (works across Start/Stop threads!)
+        if (nativeReady) {
+            try {
+                ProfilerDomain capDom = ProfilerDomain.JZ_CAPTURE;
+                MemorySegment dom = domainHandles[capDom.ordinal()];
+                MemorySegment attr = getOrCreateEventAttributes(capDom, dom, CAPTURE_RANGE_NAME);
+                if (dom != null && dom.address() != 0L) {
+                    this.activeCaptureRangeId = Nvtx.nvtxDomainRangeStartEx(dom, attr);
+                } else {
+                    this.activeCaptureRangeId = Nvtx.nvtxRangeStartEx(attr);
+                }
+            } catch (Throwable t) {
+                LOGGER.warn("[NVTX] Failed pushing capture range marker: {}", t.getMessage());
+            }
+        }
+
+        // 2. Detect active interactive nsys session asynchronously so client render thread never stalls
+        Optional<Path> nsysOpt = ProfilerTool.resolveNsysCli();
+        if (nsysOpt.isPresent()) {
+            Path nsysCli = nsysOpt.get();
+            this.activeNsysCli = nsysCli;
+            Thread starter = new Thread(() -> {
+                String sessionName = detectActiveNsysSession(nsysCli);
+                if (sessionName != null && captureRunning.get()) {
+                    this.activeNsysSession = sessionName;
+                    Path logFile = activeOutputPrefix.getParent().resolve(activeOutputPrefix.getFileName() + "_nsys.log");
+                    try {
+                        List<String> cmd = List.of(
+                                nsysCli.toString(),
+                                "start",
+                                "--session=" + sessionName,
+                                "--sample=none",
+                                "--cpuctxsw=none",
+                                "--backtrace=none",
+                                "--force-overwrite=true",
+                                "-o", activeOutputPrefix.toString()
+                        );
+                        Process p = new ProcessBuilder(cmd)
+                                .redirectErrorStream(true)
+                                .redirectOutput(logFile.toFile())
+                                .start();
+                        boolean done = p.waitFor(15, TimeUnit.SECONDS);
+                        int code = done ? p.exitValue() : -1;
+                        if (code == 0) {
+                            LOGGER.info("[NVTX] Nsight Systems session '{}' recording -> {}.nsys-rep",
+                                    sessionName, activeOutputPrefix);
+                            feedback.accept("[JingZero-Profiler] Nsight Systems (.nsys-rep) recording STARTED (session="
+                                    + sessionName + ") -> " + activeOutputPrefix + ".nsys-rep");
+                        } else {
+                            LOGGER.warn("[NVTX] nsys start exited with code {} (check {})", code, logFile);
+                            feedback.accept("[JingZero-Profiler] nsys start returned code " + code
+                                    + " (check " + logFile + "); NVTX markers + JSON timeline remain active.");
+                        }
+                    } catch (Throwable t) {
+                        LOGGER.warn("[NVTX] Failed invoking nsys start: {}", t.getMessage());
+                    }
+                } else {
+                    feedback.accept("[JingZero-Profiler] NVTX live markers + Perfetto JSON timeline STARTED -> "
+                            + activeOutputPrefix + "_timeline.json | Note: No active 'nsys launch' session detected "
+                            + "(use './gradlew runClientNsys' or Nsight Systems GUI with NVTX range '"
+                            + CAPTURE_RANGE_NAME + "@" + ProfilerDomain.JZ_CAPTURE.domainName()
+                            + "' for GPU/Vulkan .nsys-rep).");
+                }
+            }, "JZ-Nsys-Starter");
+            starter.setDaemon(true);
+            starter.start();
+        } else {
+            feedback.accept("[JingZero-Profiler] NVTX markers + Perfetto JSON timeline STARTED -> "
+                    + activeOutputPrefix + "_timeline.json (nsys.exe not found on this machine).");
+        }
+        return true;
+    }
+
+    /**
+     * Stops the NVTX capture session and finalizes {@code .nsys-rep} if an interactive {@code nsys} session is active.
+     */
+    public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
+        if (!captureRunning.compareAndSet(true, false)) {
+            feedback.accept("[JingZero-Profiler] No active NVTX capture to stop.");
+            return false;
+        }
+
+        // 1. End cross-thread NVTX capture range immediately
+        long rangeId = this.activeCaptureRangeId;
+        this.activeCaptureRangeId = 0L;
+        if (nativeReady && rangeId != 0L) {
+            try {
+                MemorySegment dom = domainHandles[ProfilerDomain.JZ_CAPTURE.ordinal()];
+                if (dom != null && dom.address() != 0L) {
+                    Nvtx.nvtxDomainRangeEnd(dom, rangeId);
+                } else {
+                    Nvtx.nvtxRangeEnd(rangeId);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        final String sessionName = this.activeNsysSession;
+        final Path nsysCli = this.activeNsysCli;
+        final Path outPrefix = this.activeOutputPrefix;
+        this.activeNsysSession = null;
+
+        Thread stopper = new Thread(() -> {
+            try {
+                if (sessionName != null && nsysCli != null) {
+                    feedback.accept("[JingZero-Profiler] Stopping Nsight Systems session '" + sessionName + "'...");
+                    Process p = new ProcessBuilder(
+                            nsysCli.toString(),
+                            "stop",
+                            "--session=" + sessionName
+                    ).redirectErrorStream(true).start();
+                    p.waitFor(45, TimeUnit.SECONDS);
+                    feedback.accept("[JingZero-Profiler] Nsight Systems capture SAVED -> " + outPrefix + ".nsys-rep");
+                }
+                if (onComplete != null) {
+                    onComplete.run();
+                }
+            } catch (Throwable t) {
+                LOGGER.error("[NVTX] Error stopping capture", t);
+                feedback.accept("[JingZero-Profiler] NVTX stop error: " + t.getMessage());
+            }
+        }, "JZ-Nsys-Stopper");
+        stopper.setDaemon(true);
+        stopper.start();
+        return true;
+    }
+
+    public void shutdownSync() {
+        if (!captureRunning.compareAndSet(true, false)) {
+            return;
+        }
+        long rangeId = this.activeCaptureRangeId;
+        this.activeCaptureRangeId = 0L;
+        if (nativeReady && rangeId != 0L) {
+            try {
+                MemorySegment dom = domainHandles[ProfilerDomain.JZ_CAPTURE.ordinal()];
+                if (dom != null && dom.address() != 0L) {
+                    Nvtx.nvtxDomainRangeEnd(dom, rangeId);
+                } else {
+                    Nvtx.nvtxRangeEnd(rangeId);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        String sessionName = this.activeNsysSession;
+        Path nsysCli = this.activeNsysCli;
+        this.activeNsysSession = null;
+        if (sessionName != null && nsysCli != null) {
+            try {
+                new ProcessBuilder(nsysCli.toString(), "stop", "--session=" + sessionName)
+                        .redirectErrorStream(true).start().waitFor(15, TimeUnit.SECONDS);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+}

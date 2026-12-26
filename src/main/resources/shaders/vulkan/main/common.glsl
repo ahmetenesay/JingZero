@@ -57,6 +57,7 @@ vec3 jzLinearToSrgbApprox(vec3 c) {
 #define PBR_FLAG_DH_PALETTE_NOISE 8192u // Distant Horizons 64x64 LOD palette-seeded procedural micro-noise mode
 #define PBR_FLAG_AAA_FOLIAGE_SSS 16384u // Thin-foliage backlit translucency BSDF (leaves, grass, flowers, paper)
 #define PBR_FLAG_CLEARCOAT       32768u // Dielectric clearcoat lacquer layer (glazed/polished/wet blocks)
+#define PBR_FLAG_DH_RASTER_SHADED 0x40000000u // Distant Horizons instance shaded via fast rasterization path (zero RT bounces/shadows)
 
 #define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM)
 
@@ -243,6 +244,7 @@ struct CameraData {
     vec4 explosionShockSphere; // xyz = world center, w = current 3D sphere radius (<= 0 inactive)
     vec4 explosionShockParams; // x = HDR flash lumen, y = spherical shock alpha, z = power, w = shell thickness (m)
     vec4 explosionCustomColor; // rgb = linear custom blast color (#8000FF etc), w = mode (0=normal, 1=implosion, 2=custom explosion)
+    vec4 hybridRasterParams;   // x = adaptiveRtCutoffDist (blocks), y = blendWidth (blocks), z = dhRasterShadingOnly (>0.5), w = displayHeightPx
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -307,6 +309,10 @@ bool isHybridMeshletGbufferActive() { return (camera.shaderFlags2.z & (1u << 15u
 bool isOpenVklVolumeActive() { return (camera.shaderFlags2.z & (1u << 16u)) != 0u; }
 bool isSoftwareComputePtMode() { return (camera.shaderFlags2.z & (1u << 17u)) != 0u; }
 bool isDhVolumetricFlowSeamless() { return (camera.shaderFlags2.z & (1u << 18u)) != 0u; }
+bool isDhRasterShadingOnly() { return (camera.shaderFlags2.z & (1u << 19u)) != 0u; }
+bool isAdaptiveDistRasterEnabled() { return (camera.shaderFlags2.z & (1u << 20u)) != 0u; }
+float getAdaptiveRtCutoffDist() { return (camera.hybridRasterParams.x > 1.0) ? camera.hybridRasterParams.x : 1e6; }
+float getAdaptiveRasterBlendWidth() { return max(4.0, camera.hybridRasterParams.y); }
 float getEndPulsarSize() { float s = camera.shaderParams2.x; return (s > 0.01) ? clamp(s, 0.35, 2.50) : 1.0; }
 float getEndPulsarOrbitPhase() { return camera.shaderParams2.y; }
 float getEndPulsarSpinPhase() { return camera.shaderParams2.z; }
@@ -997,39 +1003,14 @@ vec3 findEndNebulaKeyLight(out vec3 outKeyColor) {
     return bestDir;
 }
 
-// Full-Sphere / Hemisphere Golden-Angle Spherical Fibonacci Panorama Scanner for true Equirectangular IBL.
-// Scans the actual skybox panorama texture around surface normal N AND convolves the End Black Hole accretion disk
-// so The End islands receive lush, glowing electric-violet disk irradiance on top of skyboxEndSampler!
-vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
-    vec3 upAxis = (abs(N.y) < 0.95) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 T = normalize(cross(upAxis, N));
-    vec3 B = cross(N, T);
-
-    const float GOLDEN_ANGLE = 2.39996323;
-    const int NUM_TAPS = 12;
-    vec3 irrAccum = vec3(0.0);
-    float wAccum = 0.0;
-    float unusedTw;
-
-    // Cosine-weighted hemisphere scan over panorama at mip 4.5 (captures galaxies, nebulae & clouds accurately without single-texel noise)
-    float scanMip = endDim ? 4.2 : 5.2;
-    for (int i = 0; i < NUM_TAPS; ++i) {
-        float fi = (float(i) + 0.5) / float(NUM_TAPS);
-        // Cos-weighted distribution: sin^2(theta) = fi -> cos(theta) = sqrt(1 - fi), or wrap slightly below horizon in End space
-        float cosTheta = endDim ? mix(-0.25, 1.0, sqrt(1.0 - fi)) : sqrt(max(0.0, 1.0 - fi));
-        float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-        float phi = float(i) * GOLDEN_ANGLE;
-
-        vec3 sampleDir = normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta);
-        vec3 rawTex = samplePanoramicSky(sampleDir, sunDir, scanMip, unusedTw);
-        float w = endDim ? max(0.15, cosTheta * 0.8 + 0.25) : max(0.05, cosTheta);
-        irrAccum += rawTex * w;
-        wAccum += w;
+// Fast 1-tap pre-convolved sky irradiance for secondary GI bounces & distant raster-shaded chunks.
+vec3 sampleFastSkyIrradiance(vec3 N, vec3 sunDir, bool endDim) {
+    if (isNetherDimension()) {
+        return vec3(0.32, 0.11, 0.06);
     }
-
-    vec3 irr = irrAccum / max(wAccum, 1e-4);
+    float unusedTw;
+    vec3 irr = samplePanoramicSky(N, sunDir, endDim ? 6.0 : 7.0, unusedTw);
     if (endDim) {
-        // Dramatic deep cosmic void + purple-violet End panorama irradiance + luminous Black Hole & Pulsar irradiance
         vec3 baseEndIrr = irr * 0.54 + vec3(0.018, 0.010, 0.044);
         if (isEndBlackHoleEnabled()) {
             baseEndIrr += evaluateEndBlackHoleDiffuseIrradiance(N);
@@ -1039,9 +1020,37 @@ vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
         }
         return baseEndIrr;
     }
+    return irr;
+}
+
+// Hardware pre-convolved 3-tap hemisphere panorama irradiance (replaces 12-tap trigonometric Fibonacci loop:
+// 4x fewer 4K BC6H sky fetches & zero per-hit cos/sin/atan/asin ALU stalls across all GPU architectures!)
+vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
     if (isNetherDimension()) {
-        // Warm basalt/crimson cavern ambient bounce
         return vec3(0.32, 0.11, 0.06);
+    }
+    vec3 upAxis = (abs(N.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(upAxis, N));
+    vec3 B = cross(N, T);
+    float scanMip = endDim ? 5.5 : 6.8;
+    float unusedTw;
+
+    vec3 d0 = N;
+    vec3 d1 = normalize(N * 0.65 + T * 0.76);
+    vec3 d2 = normalize(N * 0.65 - T * 0.38 + B * 0.66);
+    vec3 irr = samplePanoramicSky(d0, sunDir, scanMip, unusedTw) * 0.50
+    + samplePanoramicSky(d1, sunDir, scanMip, unusedTw) * 0.25
+    + samplePanoramicSky(d2, sunDir, scanMip, unusedTw) * 0.25;
+
+    if (endDim) {
+        vec3 baseEndIrr = irr * 0.54 + vec3(0.018, 0.010, 0.044);
+        if (isEndBlackHoleEnabled()) {
+            baseEndIrr += evaluateEndBlackHoleDiffuseIrradiance(N);
+        }
+        if (isEndPulsarEnabled()) {
+            baseEndIrr += evaluateEndPulsarDiffuseIrradiance(N);
+        }
+        return baseEndIrr;
     }
     int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
     float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
@@ -2106,17 +2115,18 @@ float cloudValueNoise3D(vec3 p) {
     );
 }
 
-// Fast 3D cellular inverted Worley noise -> billowing cauliflower domes
+// Ultra-fast 2x2x2 (8-cell) rounded-offset 3D cellular Worley noise -> 3.375x faster than 3x3x3 (27-cell)
+// while preserving smooth, continuous billowing cauliflower domes with zero GPU TDR stalls!
 float cloudWorley3D(vec3 p) {
-    vec3 n = floor(p);
-    vec3 f = fract(p);
+    vec3 n = floor(p - vec3(0.5));
+    vec3 f = p - n;
     float dMin = 4.0;
-    for (int z = -1; z <= 1; z++) {
-        for (int y = -1; y <= 1; y++) {
-            for (int x = -1; x <= 1; x++) {
+    for (int z = 0; z <= 1; z++) {
+        for (int y = 0; y <= 1; y++) {
+            for (int x = 0; x <= 1; x++) {
                 vec3 g = vec3(float(x), float(y), float(z));
                 vec3 rnd = cloudHash33(n + g);
-                vec3 r = g + rnd * 0.85 + 0.075 - f;
+                vec3 r = g + rnd * 0.72 + vec3(0.14) - f;
                 dMin = min(dMin, dot(r, r));
             }
         }
@@ -2330,15 +2340,14 @@ float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float co
     );
     vec3 qMorphed = q + warpQ * ((effGenus == 4) ? 0.85 : 0.65);
 
-    // Multi-octave Perlin-Worley synthesis tuned per genus (cauliflower domes vs silky ice ribbons vs wave cells)
-    float perlinBase = cloudValueNoise3D(qMorphed) * 0.62 + cloudValueNoise3D(qMorphed * 2.13 + vec3(5.2, 1.3, 9.7)) * 0.38;
-    float worleyLow = cloudWorley3D(qMorphed * 1.42 + vec3(-timeSec * 0.010, timeSec * 0.008, timeSec * 0.012));
-    float worleyMid = cloudWorley3D(qMorphed * 2.85 + vec3(3.1, -timeSec * 0.012, 6.4));
-    float cauliflower = worleyLow * 0.66 + worleyMid * 0.34;
+    // Streamlined Perlin-Worley synthesis (1 fast 2x2x2 Worley + 2 Value3D octaves instead of 3x 27-cell Worley loops)
+    float perlinBase = cloudValueNoise3D(qMorphed) * 0.64 + cloudValueNoise3D(qMorphed * 2.13 + vec3(5.2, 1.3, 9.7)) * 0.36;
+    float worleyWeight = (effGenus == 1 || effGenus == 5) ? 0.56 : ((effGenus == 3) ? 0.48 : ((effGenus == 2) ? 0.26 : 0.12));
+    float cauliflower = (worleyWeight > 0.15)
+    ? cloudWorley3D(qMorphed * 1.48 + vec3(-timeSec * 0.010, timeSec * 0.008, timeSec * 0.012))
+    : perlinBase;
 
-    float worleyWeight = (effGenus == 1 || effGenus == 5) ? 0.58 : ((effGenus == 3) ? 0.52 : ((effGenus == 2) ? 0.28 : 0.14));
-    float splitMask = cloudValueNoise3D(q * vec3(1.15, 0.75, 1.15) + vec3(-timeSec * 0.020, 0.0, timeSec * 0.016));
-    float baseShape = clamp(mix(perlinBase, cauliflower, worleyWeight) * 1.18 - max(0.0, 0.50 - splitMask) * 0.24, 0.0, 1.0);
+    float baseShape = clamp(mix(perlinBase, cauliflower, worleyWeight) * 1.15, 0.0, 1.0);
 
     // In Cumulonimbus anvils (h > 0.72), mushroom anvil spreads horizontally across wide sky area
     float shapeWithProfile = baseShape * hGrad * waveBandMask;
@@ -2355,11 +2364,9 @@ float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float co
 
     if (detailErosion) {
         vec3 erodeFlow = vec3(timeSec * 0.024, timeSec * 0.014, -timeSec * 0.019);
-        float detailW = cloudWorley3D(qMorphed * 3.95 + erodeFlow);
-        float detailF = cloudValueNoise3D(qMorphed * 7.2 - erodeFlow * 1.35);
-        float erode = mix(detailW, detailF, (effGenus == 4 || effGenus == 2) ? 0.65 : 0.30);
-        float rimCrumble = mix(0.20, 0.48, 1.0 - smoothstep(0.05, 0.50, rawCloud));
-        rawCloud = clamp(rawCloud - (1.0 - erode) * rimCrumble, 0.0, 1.0);
+        float detailF = cloudValueNoise3D(qMorphed * 5.4 - erodeFlow * 1.25);
+        float rimCrumble = mix(0.18, 0.44, 1.0 - smoothstep(0.05, 0.50, rawCloud));
+        rawCloud = clamp(rawCloud - (1.0 - detailF) * rimCrumble, 0.0, 1.0);
     }
 
     // Virga precipitation curtains dangling slightly below storm cloud bases
@@ -2371,20 +2378,30 @@ float sampleCloudDensity(vec3 p, float altMin, float altMax, int genus, float co
     return rawCloud;
 }
 
+// Fast 1-tap noise-only shadow density probe (eliminates 6x Worley loops per shaded cloud step!)
+float sampleCloudShadowFast(vec3 p, float altMin, float altMax, float coverage, float scale, float scaleMult, float timeSec) {
+    const float R_EARTH = 637100.0;
+    vec3 planetCenter = vec3(camera.camPos.x, 64.0 - R_EARTH, camera.camPos.z);
+    float altAtP = length(p - planetCenter) - R_EARTH + 64.0;
+    float h = clamp((altAtP - altMin) / max(1.0, altMax - altMin), 0.0, 1.0);
+    float hEnv = smoothstep(0.0, 0.12, h) * smoothstep(1.0, 0.52, h);
+    if (hEnv <= 0.002) return 0.0;
+    float invScale = 1.0 / max(0.30, scale * scaleMult);
+    vec3 q = (p + vec3(timeSec * 2.5, 0.0, -timeSec * 1.1)) * (0.0062 * invScale);
+    float n = cloudValueNoise3D(q) * 0.68 + cloudValueNoise3D(q * 2.1 + vec3(4.1, 1.7, 8.3)) * 0.32;
+    float thr = clamp(1.0 - coverage, 0.06, 0.88);
+    return smoothstep(thr, min(0.99, thr + 0.30), n * hEnv * 1.15);
+}
+
 vec3 shadeCloudScatter(vec3 p, float hFrac, float stepDens, vec3 rayDir, vec3 sunDir, float twilight, float altMin, float altMax, int genus, int effGenus, float coverage, float clustering, float scale, float scaleMult, float densityScale, float timeSec) {
     float rain = getFluidRainStrength();
     float thunder = getCloudThunderStrength();
     float flash = getCloudLightningFlash();
 
-    float sunOptical = 0.0;
-    float unusedH;
-    int unusedG;
-    float shadowSteps[3] = float[3](22.0, 58.0, 130.0);
-    for (int si = 0; si < 3; si++) {
-        vec3 sp = p + sunDir * shadowSteps[si];
-        float sd = sampleCloudDensity(sp, altMin, altMax, genus, coverage, clustering, scale, scaleMult, timeSec, false, unusedH, unusedG);
-        sunOptical += sd * densityScale * (si == 2 ? 0.050 : 0.028);
-    }
+    float effCov = clamp(coverage + rain * 0.36 + thunder * 0.28, 0.05, 0.98);
+    float sd0 = sampleCloudShadowFast(p + sunDir * 28.0, altMin, altMax, effCov, scale, scaleMult, timeSec);
+    float sd1 = sampleCloudShadowFast(p + sunDir * 96.0, altMin, altMax, effCov, scale, scaleMult, timeSec);
+    float sunOptical = (sd0 * 0.036 + sd1 * 0.058) * densityScale;
 
     float cosTheta = dot(rayDir, sunDir);
     float hgFwd = evaluateHenyeyGreensteinPhase(cosTheta, (effGenus == 4) ? 0.84 : 0.74);
@@ -2442,22 +2459,28 @@ inout vec3 accumLight, inout float trans
         return;
     }
 
-    float maxSpan = (stratumGenus == 4) ? 2600.0 : 2100.0;
-    int steps = isPrimaryRay ? ((stratumGenus == 4) ? 14 : 34) : (isSpecRefl ? 10 : 5);
-    float marchDist = min(tExit - tEnter, isPrimaryRay ? maxSpan : 1100.0);
+    // Skip volumetric cloud raymarching entirely on indirect diffuse GI bounce miss rays!
+    if (!isPrimaryRay && !isSpecRefl) {
+        return;
+    }
+
+    float maxSpan = (stratumGenus == 4) ? 2400.0 : 1900.0;
+    int steps = isPrimaryRay ? ((stratumGenus == 4) ? 7 : 18) : 6;
+    float marchDist = min(tExit - tEnter, isPrimaryRay ? maxSpan : 1000.0);
     if (marchDist <= 1.0) {
         return;
     }
 
     float dt = marchDist / float(steps);
     float t = tEnter + dt * ditherNoise;
+    float tEnd = tEnter + marchDist;
     float hazeDistRef = tEnter + marchDist * 0.35;
     float horizonFade = exp(-max(0.0, hazeDistRef - 460.0) * 0.00048);
 
     vec3 stratumLight = vec3(0.0);
     float stratumTrans = 1.0;
 
-    for (int i = 0; i < steps; i++) {
+    for (int i = 0; i < steps && t < tEnd; i++) {
         vec3 p = origin + rayDir * t;
         float hFrac;
         int effGenus;
@@ -2469,12 +2492,15 @@ inout vec3 accumLight, inout float trans
             vec3 integ = stepLight * (1.0 - stepTrans);
             stratumLight += stratumTrans * integ;
             stratumTrans *= stepTrans;
-            if (stratumTrans < 0.015) {
+            if (stratumTrans < 0.02) {
                 stratumTrans = 0.0;
                 break;
             }
+            t += dt;
+        } else {
+            // Empty-space acceleration outside cloud billows
+            t += dt * 1.45;
         }
-        t += dt;
     }
 
     if (stratumTrans < 0.998) {

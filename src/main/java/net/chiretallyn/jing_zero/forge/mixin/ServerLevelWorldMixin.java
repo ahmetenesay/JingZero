@@ -4,10 +4,18 @@ import net.chiretallyn.jing_zero.server.tick.DeferredServerMutationQueue;
 import net.chiretallyn.jing_zero.server.tick.TbbServerTickCoordinator;
 import net.chiretallyn.jing_zero.world.spatial.WorldSpatialManager;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
+import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.entity.EntityTickList;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Constant;
@@ -27,8 +35,13 @@ import java.util.function.Consumer;
 @Mixin(value = ServerLevel.class, remap = false)
 public abstract class ServerLevelWorldMixin {
 
+    @org.spongepowered.asm.mixin.Unique
+    private long jz$levelTickStartNs = 0L;
+
     @Inject(method = {"tick", "m_8793_"}, at = @At("HEAD"))
     private void onServerLevelTick(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
+        this.jz$levelTickStartNs = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance()
+                .begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_SERVER_TICK, "ServerLevel::tick");
         ServerLevel self = (ServerLevel) (Object) this;
         if (TbbServerTickCoordinator.getInstance().wasLevelSyncedThisTick(self)) {
             return;
@@ -85,10 +98,135 @@ public abstract class ServerLevelWorldMixin {
         }
     }
 
+    @Inject(method = {"blockEvent", "m_7696_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onBlockEvent(BlockPos pos, Block block, int b0, int b1, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            BlockPos imm = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.blockEvent(imm, block, b0, b1));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"gameEvent", "m_214171_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onGameEvent(GameEvent event, Vec3 pos, GameEvent.Context context, CallbackInfo ci) {
+        if (event != null && pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.gameEvent(event, pos, context));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"sendBlockUpdated", "m_7260_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onSendBlockUpdated(BlockPos pos, BlockState oldState, BlockState newState, int flags, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            BlockPos imm = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.sendBlockUpdated(imm, oldState, newState, flags));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"broadcastEntityEvent", "m_7605_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onBroadcastEntityEvent(Entity entity, byte state, CallbackInfo ci) {
+        if (entity != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.broadcastEntityEvent(entity, state));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"levelEvent", "m_5898_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onLevelEvent(Player player, int type, BlockPos pos, int data, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            BlockPos imm = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.levelEvent(player, type, imm, data));
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = {"globalLevelEvent", "m_6798_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void jingZero$onGlobalLevelEvent(int type, BlockPos pos, int data, CallbackInfo ci) {
+        if (pos != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            BlockPos imm = pos.immutable();
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> self.globalLevelEvent(type, imm, data));
+            ci.cancel();
+        }
+    }
+
+    @Inject(
+            method = {
+                    "playSeededSound(Lnet/minecraft/world/entity/player/Player;DDDLnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V",
+                    "m_263505_"
+            },
+            at = @At("HEAD"),
+            cancellable = true,
+            require = 0
+    )
+    private void jingZero$onPlaySeededSoundPos(
+            Player player, double x, double y, double z, Holder<SoundEvent> sound,
+            SoundSource source, float volume, float pitch, long seed, CallbackInfo ci) {
+        if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                    () -> self.playSeededSound(player, x, y, z, sound, source, volume, pitch, seed));
+            ci.cancel();
+        }
+    }
+
+    @Inject(
+            method = {
+                    "playSeededSound(Lnet/minecraft/world/entity/player/Player;Lnet/minecraft/world/entity/Entity;Lnet/minecraft/core/Holder;Lnet/minecraft/sounds/SoundSource;FFJ)V",
+                    "m_213760_"
+            },
+            at = @At("HEAD"),
+            cancellable = true,
+            require = 0
+    )
+    private void jingZero$onPlaySeededSoundEntity(
+            Player player, Entity entity, Holder<SoundEvent> sound,
+            SoundSource source, float volume, float pitch, long seed, CallbackInfo ci) {
+        if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                    () -> self.playSeededSound(player, entity, sound, source, volume, pitch, seed));
+            ci.cancel();
+        }
+    }
+
+    @Inject(
+            method = {
+                    "sendParticles(Lnet/minecraft/core/particles/ParticleOptions;DDDIDDDD)I",
+                    "m_8767_"
+            },
+            at = @At("HEAD"),
+            cancellable = true,
+            require = 0
+    )
+    private <T extends ParticleOptions> void jingZero$onSendParticles(
+            T type, double x, double y, double z, int count,
+            double dx, double dy, double dz, double speed, CallbackInfoReturnable<Integer> cir) {
+        if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            ServerLevel self = (ServerLevel) (Object) this;
+            TbbServerTickCoordinator.getInstance().getMutationQueue().defer(
+                    () -> self.sendParticles(type, x, y, z, count, dx, dy, dz, speed));
+            cir.setReturnValue(0);
+        }
+    }
+
     @Inject(method = {"tick", "m_8793_"}, at = @At("TAIL"), require = 0)
     private void onServerLevelTickTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
-        TbbServerTickCoordinator.getInstance().commitDeferredMutationsOnServerThread();
-        net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer((ServerLevel) (Object) this);
+        try {
+            TbbServerTickCoordinator.getInstance().commitDeferredMutationsOnServerThread();
+            net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickServer((ServerLevel) (Object) this);
+        } finally {
+            net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().end(
+                    net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_SERVER_TICK,
+                    this.jz$levelTickStartNs,
+                    "ServerLevel::tick");
+        }
     }
 
     @Inject(method = {"onBlockStateChange", "m_6559_"}, at = @At("TAIL"))

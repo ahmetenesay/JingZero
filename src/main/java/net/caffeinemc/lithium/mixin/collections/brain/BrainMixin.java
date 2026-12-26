@@ -49,8 +49,8 @@ public class BrainMixin {
             at = @At("RETURN")
     )
     private void lithium$reinitializeBrainCollections(CallbackInfo ci) {
-        this.memories = new Reference2ObjectOpenHashMap<>(this.memories);
-        this.sensors = new Reference2ReferenceLinkedOpenHashMap<>(this.sensors);
+        this.memories = java.util.Collections.synchronizedMap(new Reference2ObjectOpenHashMap<>(this.memories));
+        this.sensors = java.util.Collections.synchronizedMap(new Reference2ReferenceLinkedOpenHashMap<>(this.sensors));
         this.activityRequirements = new Object2ObjectOpenHashMap<>(this.activityRequirements);
     }
 }

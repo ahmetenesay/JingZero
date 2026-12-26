@@ -1,6 +1,8 @@
 package net.chiretallyn.jing_zero.profile;
 
 import net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge;
+import net.chiretallyn.jing_zero.profiler.JzProfilerManager;
+import net.chiretallyn.jing_zero.profiler.ProfilerDomain;
 import net.chiretallyn.vtune.VtuneLoader;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -70,27 +72,43 @@ public final class JzFrameProfiler {
         return INSTANCE;
     }
 
+    private static final ProfilerDomain[] SLOT_DOMAINS = {
+            ProfilerDomain.JZ_MESHLET,
+            ProfilerDomain.JZ_RAYTRACING,
+            ProfilerDomain.JZ_MESHLET,
+            ProfilerDomain.JZ_PHYSICS,
+            ProfilerDomain.JZ_PHYSICS
+    };
+
     /**
-     * Begins a timed profiler section and pushes an NVTX range if NVTX is active.
+     * Begins a timed profiler section and emits unified VTune + Advisor + NVTX + Timeline markers.
      *
      * @return start timestamp in nanoseconds from {@link System#nanoTime()}
      */
     public long begin(int slot) {
-        if (slot >= 0 && slot < SLOT_COUNT && UniversalNativeFastBridge.isNvtxFastAvailable()) {
-            UniversalNativeFastBridge.nvtxPushAscii(LABEL_ADDRS[slot]);
+        if (slot >= 0 && slot < SLOT_COUNT) {
+            JzProfilerManager pm = JzProfilerManager.getInstance();
+            if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+                pm.begin(SLOT_DOMAINS[slot], SLOT_LABELS[slot]);
+            } else if (UniversalNativeFastBridge.isNvtxFastAvailable()) {
+                UniversalNativeFastBridge.nvtxPushAscii(LABEL_ADDRS[slot]);
+            }
         }
         return System.nanoTime();
     }
 
     /**
-     * Ends a timed profiler section and pops the NVTX range if NVTX is active.
+     * Ends a timed profiler section and closes unified VTune + Advisor + NVTX + Timeline markers.
      */
     public void end(int slot, long startNanos) {
         long elapsed = System.nanoTime() - startNanos;
         if (slot >= 0 && slot < SLOT_COUNT) {
             accNanos[slot].addAndGet(Math.max(0L, elapsed));
             accCalls[slot].incrementAndGet();
-            if (UniversalNativeFastBridge.isNvtxFastAvailable()) {
+            JzProfilerManager pm = JzProfilerManager.getInstance();
+            if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+                pm.end(SLOT_DOMAINS[slot], startNanos, SLOT_LABELS[slot]);
+            } else if (UniversalNativeFastBridge.isNvtxFastAvailable()) {
                 UniversalNativeFastBridge.nvtxPop();
             }
         }
@@ -105,6 +123,14 @@ public final class JzFrameProfiler {
         long prev = lastFrameEndNanos.getAndSet(now);
         if (prev > 0L) {
             long frameNs = now - prev;
+            JzProfilerManager pm = JzProfilerManager.getInstance();
+            if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+                double frameMs = frameNs * 1e-6;
+                pm.setCounter(ProfilerDomain.JZ_VULKAN, "FrameTimeMs", frameMs);
+                if (frameMs > 0.01) {
+                    pm.setCounter(ProfilerDomain.JZ_VULKAN, "InstantFPS", 1000.0 / frameMs);
+                }
+            }
             long curPeak = peakFrameNanos.get();
             while (frameNs > curPeak && !peakFrameNanos.compareAndSet(curPeak, frameNs)) {
                 curPeak = peakFrameNanos.get();

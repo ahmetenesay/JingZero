@@ -277,7 +277,7 @@ vec4 evaluateOpenVklSmokeDustFire(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    int steps = max(16, min(72, stepCount * 2));
+    int steps = max(8, min(24, stepCount));
     float span = tExit - tEnter;
     float dt = span / float(steps);
 
@@ -297,7 +297,12 @@ vec4 evaluateOpenVklSmokeDustFire(
     for (int i = 0; i < steps; ++i) {
         float t = tEnter + (float(i) + jitter) * dt;
         vec3 p = rayOrigin + rayDir * t;
-        // Domain-warp the VKL lookup with smooth 3D FBM so 1m voxel grid boundaries never appear pixelated
+        // Fast empty-voxel early-out BEFORE evaluating 3x 3D noise warp! (Saves ~1,500 ALU ops/px!)
+        vec4 rawProbe = sampleOpenVklVolumeRGBA(p);
+        if (rawProbe.r < 0.002 && rawProbe.g < 0.004) {
+            continue;
+        }
+        // Domain-warp only occupied smoke/dust/fire voxels so silhouettes stay organic
         vec3 warp = vec3(
             vklNoise3(p * 0.55 + vec3(0.0, -timeSec * 0.9, 1.3)) - 0.5,
             vklNoise3(p * 0.55 + vec3(3.7, -timeSec * 1.2, 0.0)) - 0.5,
@@ -941,10 +946,13 @@ void main() {
                 if (gPosValid.w > 0.5 && !any(isnan(gPosValid.xyz)) && !any(isinf(gPosValid.xyz))) {
                     vec3 gWorldPos = gPosValid.xyz;
                     float gDist = length(gWorldPos - sOrigin);
+                    bool isDhRasterHit = (gPosValid.w > 1.5);
                     if (gDist > push.rayMinDist && gDist < push.rayMaxDist) {
                         // Fast entity/translucent/cutout foreground check (mask 0x02 skips ALL static solid terrain BLASes!)
-                        if (gDist > 0.12) {
-                            JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, gDist - 0.04);
+                        // Cap foreground cutout check at standard render distance for DH raster hits to avoid 8192m BVH walks!
+                        float fgMaxDist = isDhRasterHit ? min(gDist - 0.04, max(64.0, camera.mipAdaptiveParams.z + 16.0)) : (gDist - 0.04);
+                        if (fgMaxDist > 0.12) {
+                            JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
                         }
                         if (prd.hitKind == 0u) {
                             vec4 gAlbAo = textureLod(gbufAlbedoAoSampler, unjitteredUV, 0.0);
@@ -952,6 +960,9 @@ void main() {
                             vec4 gMotM  = textureLod(gbufMotionMetalSampler, unjitteredUV, 0.0);
                             vec3 gN = (dot(gNormR.xyz, gNormR.xyz) > 0.01) ? normalize(gNormR.xyz) : vec3(0.0, 1.0, 0.0);
                             if (dot(gN, sDir) > 0.0) gN = -gN;
+
+                            bool useRasterShadingOnly = isDhRasterHit
+                            || (isAdaptiveDistRasterEnabled() && gDist >= getAdaptiveRtCutoffDist());
 
                             prd.hitKind = 1u;
                             prd.hitT = gDist;
@@ -965,16 +976,21 @@ void main() {
                             prd.emissiveMask = clamp(gMotM.a, 0.0, 1.0);
                             prd.skyLight = 1.0;
                             prd.blockLight = prd.emissiveMask;
+                            prd.transKind = useRasterShadingOnly ? 11u : 0u;
 
-                            // Direct Sun/Moon hardware shadow ray + Kulla-Conty PBR + Sky IBL + 3D Irradiance Brick Cache
+                            // Direct Sun/Moon PBR:
+                            //   - Near HWRT chunks: real hardware shadow ray + secondary GI/reflections
+                            //   - Distant Horizons (w==2.0) or past resolution-adaptive cutoff: analytical raster shading (0 RT rays!)
                             vec3 gV = normalize(-sDir);
                             vec3 gDirect = vec3(0.0);
                             float sunElev = smoothstep(-0.06, 0.10, sunDirNorm.y);
                             if (!isNetherDimension() && !isEndDimension() && camera.sunDirection.w > 0.001 && sunElev > 0.001 && dot(gN, sunDirNorm) > 0.0) {
                                 vec3 shTint = vec3(1.0);
-                                float shVis = (push.enableShadows != 0u)
-                                        ? traceVolumetricVisibility(gWorldPos + gN * 0.02, sunDirNorm, shTint)
-                                        : 1.0;
+                                float shVis = useRasterShadingOnly
+                                ? smoothstep(-0.08, 0.22, dot(gN, sunDirNorm))
+                                : ((push.enableShadows != 0u)
+                                ? traceVolumetricVisibility(gWorldPos + gN * 0.02, sunDirNorm, shTint)
+                                : 1.0);
                                 prd.sunVisibility = shVis;
                                 if (shVis > 0.01) {
                                     float sunTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
@@ -997,14 +1013,15 @@ void main() {
                                     vec3 spec = D * F * G;
                                     vec3 diff = (vec3(1.0) - F) * 0.96 * (1.0 - prd.metallic) * (prd.albedo / PI);
                                     gDirect = (diff + spec) * ndl * sunCol * shVis * mix(0.84, 1.0, prd.ao);
-                                    primarySpecularAccum += spec * ndl * sunCol * shVis;
+                                    if (!useRasterShadingOnly) {
+                                        primarySpecularAccum += spec * ndl * sunCol * shVis;
+                                    }
                                 }
                             }
-                            float gTwilight = 0.0;
-                            vec3 skyEnv = samplePanoramicSky(gN, sunDirNorm, 4.0, gTwilight);
-                            float gAmbScale = (push.enableGI != 0u) ? 0.34 : 0.85;
+                            vec3 skyEnv = sampleFastSkyIrradiance(gN, sunDirNorm, isEndDimension());
+                            float gAmbScale = (push.enableGI != 0u && !useRasterShadingOnly) ? 0.34 : 0.85;
                             vec3 brickIrr = queryIrradianceBrickCache(gWorldPos);
-                            vec3 gIbl = prd.albedo * (1.0 - prd.metallic) * (skyEnv * gAmbScale + brickIrr * 0.22) * prd.ao;
+                            vec3 gIbl = prd.albedo * (1.0 - prd.metallic) * (skyEnv * gAmbScale + brickIrr * 0.24) * prd.ao;
                             vec3 gEmit = (prd.emissiveMask > 0.05) ? (prd.albedo * 2.4 * prd.emissiveMask) : vec3(0.0);
                             prd.radiance = gDirect + gIbl + gEmit;
 
@@ -1132,6 +1149,12 @@ void main() {
                 }
             }
             sampleRad += contrib;
+
+            // Terminal raster-shaded hit (Distant Horizons rasterization OR beyond resolution-adaptive standard chunk cutoff):
+            // Skip secondary GI bounces, RT specular reflection rays, and ReSTIR reservoir passes completely!
+            if (prd.transKind == 11u) {
+                break;
+            }
 
             vec3 geomN = normalize(prd.geomNormal);
             vec3 shadingN = normalize(prd.normal);
@@ -1279,11 +1302,11 @@ void main() {
                             sunDirNorm, prd.skyLight
                         );
                     }
-                    if (!isWaterExit) {
+                    if (!isWaterExit && isOpenVklVolumeActive()) {
                         float rDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
                         vec4 rVol = evaluateOpenVklSmokeDustFire(
                             hitWorldPos + geomN * 0.02, reflDir, rDist, sunDirNorm,
-                            SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 10);
+                            SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 8);
                         reflRad = reflRad * rVol.a + rVol.rgb;
                     }
                     float rLum = Luminance(reflRad);
@@ -1461,7 +1484,7 @@ void main() {
                                 sunDirNorm, prd.skyLight
                             );
                         }
-                        if (savedRough < 0.45) {
+                        if (savedRough < 0.45 && isOpenVklVolumeActive()) {
                             float sDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
                             vec4 sVol = evaluateOpenVklSmokeDustFire(
                                 savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
@@ -1812,8 +1835,9 @@ void main() {
     vec3 unjitRayDir = normalize(unjitDir.xyz);
     vec3 volShafts = evaluateVolumetricCelestialShafts(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
-    vec4 vklSmokeFire = evaluateOpenVklSmokeDustFire(
-        rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 32);
+    vec4 vklSmokeFire = isOpenVklVolumeActive()
+    ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 24)
+    : vec4(0.0, 0.0, 0.0, 1.0);
     vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, camera.camPos.w);
     vec3 explosionShockFlash = evaluateExplosionShockwaveAndFlash(

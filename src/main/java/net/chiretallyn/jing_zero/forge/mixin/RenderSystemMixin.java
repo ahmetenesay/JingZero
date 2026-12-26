@@ -98,55 +98,65 @@ public abstract class RenderSystemMixin {
      */
     @Overwrite
     public static void flipFrame(long window) {
-        pollEvents();
-        RenderSystem.replayQueue();
-        Tesselator.getInstance().getBuilder().clear();
-
-        // 1. Acquire Vulkan swapchain image FIRST so Skia overlay buffer is never cleared on skipped frames
-        VulkanContext ctx = VulkanContext.getInstance();
-        boolean vkReady = ctx.isInitialized();
-        int acquiredImage = -1;
-        if (vkReady) {
-            try {
-                acquiredImage = ctx.beginFrame();
-            } catch (Throwable t) {
-                org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan beginFrame: ", t);
-                acquiredImage = -1;
-            }
-        }
-
-        if (vkReady && acquiredImage < 0) {
-            net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().discardPendingFrame();
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long tFlip = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_RENDER, "RenderSystem::flipFrame");
+        try {
             pollEvents();
-            return;
-        }
+            RenderSystem.replayQueue();
+            Tesselator.getInstance().getBuilder().clear();
 
-        // 2. Route Skia 2D overlay either directly through Ganesh GPU Swapchain compositing or raster fallback
-        boolean preparedOverlay = false;
-        try {
-            preparedOverlay = Skia2DRenderer.getInstance().prepareOverlayForPresent(acquiredImage, vkReady);
-        } catch (Throwable ignored) {}
-
-        // 3. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
-        try {
-            if (vkReady && acquiredImage >= 0) {
-                ctx.endFrame(acquiredImage);
+            // 1. Acquire Vulkan swapchain image FIRST so Skia overlay buffer is never cleared on skipped frames
+            VulkanContext ctx = VulkanContext.getInstance();
+            boolean vkReady = ctx.isInitialized();
+            int acquiredImage = -1;
+            if (vkReady) {
+                try {
+                    acquiredImage = ctx.beginFrame();
+                } catch (Throwable t) {
+                    org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan beginFrame: ", t);
+                    acquiredImage = -1;
+                }
             }
-        } catch (Throwable t) {
-            org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
+
+            if (vkReady && acquiredImage < 0) {
+                net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().discardPendingFrame();
+                pollEvents();
+                return;
+            }
+
+            // 2. Route Skia 2D overlay either directly through Ganesh GPU Swapchain compositing or raster fallback
+            boolean preparedOverlay = false;
+            long tSkia = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "Skia2D::prepareOverlay");
+            try {
+                preparedOverlay = Skia2DRenderer.getInstance().prepareOverlayForPresent(acquiredImage, vkReady);
+            } catch (Throwable ignored) {
+            } finally {
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, tSkia, "Skia2D::prepareOverlay");
+            }
+
+            // 3. 100% Pure Bare-Metal Vulkan presentation (ZERO glfwSwapBuffers, ZERO OpenGL tearing)
+            try {
+                if (vkReady && acquiredImage >= 0) {
+                    ctx.endFrame(acquiredImage);
+                }
+            } catch (Throwable t) {
+                org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
+            } finally {
+                if (preparedOverlay) {
+                    Skia2DRenderer.getInstance().clearOverlayAfterPresent();
+                }
+            }
+
+            pollEvents();
+            long nowFlipNanos = System.nanoTime();
+            long prevFlipNanos = jingZero$lastFlipFrameNanos;
+            jingZero$lastFlipFrameNanos = nowFlipNanos;
+            if (prevFlipNanos > 0L) {
+                net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
+                        .getInstance().recordClientFrameNanos(nowFlipNanos - prevFlipNanos);
+            }
         } finally {
-            if (preparedOverlay) {
-                Skia2DRenderer.getInstance().clearOverlayAfterPresent();
-            }
-        }
-
-        pollEvents();
-        long nowFlipNanos = System.nanoTime();
-        long prevFlipNanos = jingZero$lastFlipFrameNanos;
-        jingZero$lastFlipFrameNanos = nowFlipNanos;
-        if (prevFlipNanos > 0L) {
-            net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
-                    .getInstance().recordClientFrameNanos(nowFlipNanos - prevFlipNanos);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_RENDER, tFlip, "RenderSystem::flipFrame");
         }
     }
 

@@ -56,7 +56,12 @@ public final class TbbServerTickDag {
                         inlineNext = dep;
                     } else {
                         final Node toSubmit = dep;
-                        executor.execute(() -> runNodeChain(toSubmit, executor, completion, firstFailure));
+                        try {
+                            executor.execute(() -> runNodeChain(toSubmit, executor, completion, firstFailure));
+                        } catch (Throwable submitErr) {
+                            LOGGER.warn("[TbbServerTickDag] Dependent submit failed, running inline: {}", submitErr.getMessage());
+                            runNodeChain(toSubmit, executor, completion, firstFailure);
+                        }
                     }
                 }
             }
@@ -132,8 +137,18 @@ public final class TbbServerTickDag {
             return;
         }
 
-        int maxWorkers = Math.max(2, Math.min(size, TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency()));
-        int sliceCount = Math.min(maxWorkers, (size + safeGrain - 1) / safeGrain);
+        // Reserve at least 2 threads inside COMPUTE_ARENA for Minecraft chunk-generation/lighting tasks
+        // (Util.makeExecutor("Main")) so parallel tick slices can NEVER starve chunk loads into a deadlock!
+        int computeConc = TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency();
+        if (computeConc <= 2) {
+            for (int i = 0; i < size; i++) {
+                consumer.accept(items.get(i));
+            }
+            return;
+        }
+        int maxBgWorkers = Math.max(1, Math.min(8, computeConc - 2));
+        int maxSlices = Math.min(size, maxBgWorkers + 1); // +1 for slice 0 running inline on Server Thread
+        int sliceCount = Math.min(maxSlices, (size + safeGrain - 1) / safeGrain);
         if (sliceCount <= 1) {
             for (int i = 0; i < size; i++) {
                 consumer.accept(items.get(i));
@@ -155,20 +170,33 @@ public final class TbbServerTickDag {
             final int start = cursor;
             final int end = start + baseChunk + (s < rem ? 1 : 0);
             cursor = end;
-            executor.execute(() -> {
+            try {
+                executor.execute(() -> {
+                    try {
+                        for (int i = start; i < end; i++) {
+                            consumer.accept(items.get(i));
+                        }
+                    } catch (Throwable t) {
+                        firstFailure.compareAndSet(null, t);
+                        LOGGER.error("[TbbServerTickDag] Worker slice [{}, {}) failed", start, end, t);
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) {
+                            LockSupport.unpark(serverThread);
+                        }
+                    }
+                });
+            } catch (Throwable submitErr) {
+                LOGGER.warn("[TbbServerTickDag] Worker submit failed for [{}, {}), running inline: {}", start, end, submitErr.getMessage());
                 try {
                     for (int i = start; i < end; i++) {
                         consumer.accept(items.get(i));
                     }
                 } catch (Throwable t) {
                     firstFailure.compareAndSet(null, t);
-                    LOGGER.error("[TbbServerTickDag] Worker slice [{}, {}) failed", start, end, t);
                 } finally {
-                    if (remaining.decrementAndGet() == 0) {
-                        LockSupport.unpark(serverThread);
-                    }
+                    remaining.decrementAndGet();
                 }
-            });
+            }
         }
 
         // Execute slice 0 directly on the Server Thread (zero idle core, zero wakeup penalty)
@@ -181,7 +209,9 @@ public final class TbbServerTickDag {
             LOGGER.error("[TbbServerTickDag] Inline server slice [0, {}) failed", slice0End, t);
         }
 
-        // Cooperatively pump Server Thread queues while TBB workers complete so .join() NEVER deadlocks
+        // Cooperatively pump ChunkSource queues while TBB workers complete so edge-chunk .join() NEVER deadlocks
+        long waitStartNanos = System.nanoTime();
+        boolean loggedStallWarning = false;
         while (remaining.get() > 0) {
             boolean didWork = false;
             if (cooperativePump != null) {
@@ -194,6 +224,10 @@ public final class TbbServerTickDag {
                 }
             }
             if (remaining.get() > 0 && !didWork) {
+                if (!loggedStallWarning && (System.nanoTime() - waitStartNanos) > 10_000_000_000L) {
+                    loggedStallWarning = true;
+                    logWorkerStallDiagnostics(remaining.get(), sliceCount - 1);
+                }
                 LockSupport.parkNanos(AdaptiveTickPriorityGovernor.getInstance().getCooperativeParkNanos());
             }
         }
@@ -202,6 +236,23 @@ public final class TbbServerTickDag {
         if (err != null) {
             LOGGER.warn("[TbbServerTickDag] Recovered from parallel tick exception: {}", err.toString());
         }
+    }
+
+    private static void logWorkerStallDiagnostics(int remainingWorkers, int totalWorkers) {
+        StringBuilder sb = new StringBuilder(1024);
+        sb.append("[TbbServerTickDag] Parallel tick barrier waited >10s (remaining=")
+                .append(remainingWorkers).append('/').append(totalWorkers).append("). Active TBB workers:\n");
+        for (java.util.Map.Entry<Thread, StackTraceElement[]> e : Thread.getAllStackTraces().entrySet()) {
+            Thread t = e.getKey();
+            if (t.getName().contains("TbbWorker") || t.getName().contains("Server thread")) {
+                sb.append("  ").append(t.getName()).append(" [").append(t.getState()).append("]\n");
+                StackTraceElement[] st = e.getValue();
+                for (int i = 0; i < Math.min(8, st.length); i++) {
+                    sb.append("    at ").append(st[i]).append('\n');
+                }
+            }
+        }
+        LOGGER.error(sb.toString());
     }
 
     private static ExecutorService resolveExecutor() {
@@ -285,7 +336,12 @@ public final class TbbServerTickDag {
         // Submit all root nodes except one; run the first root inline on the caller to save 1 wakeup
         for (int i = 1; i < roots.size(); i++) {
             final Node root = roots.get(i);
-            executor.execute(() -> runNodeChain(root, executor, completion, firstFailure));
+            try {
+                executor.execute(() -> runNodeChain(root, executor, completion, firstFailure));
+            } catch (Throwable submitErr) {
+                LOGGER.warn("[TbbServerTickDag] Root submit failed, running inline: {}", submitErr.getMessage());
+                runNodeChain(root, executor, completion, firstFailure);
+            }
         }
         runNodeChain(roots.get(0), executor, completion, firstFailure);
 

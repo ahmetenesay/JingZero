@@ -835,5 +835,9 @@
   "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
   "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
   "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
-  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire.",
+  "jz.video.opt.dh_raster_shading": "원거리 지평선 래스터화 셰이딩",
+  "jz.video.opt.dh_raster_shading.desc": "원거리 지평선(Distant Horizon) 청크를 레이 트레이싱 대신 고속 하드웨어 래스터화로 셰이딩합니다.\\n• 켜짐(권장): 원거리 RT 광선을 생략하여 FPS를 크게 향상합니다.\\n• 꺼짐: 원거리 지평선에도 전체 하드웨어 RT를 적용합니다.",
+  "jz.video.opt.adaptive_dist_raster": "해상도 적응형 원거리 RT 전환",
+  "jz.video.opt.adaptive_dist_raster.desc": "화면 해상도와 시야각(FOV)에 따라 육안으로 구분하기 어려운 거리 밖의 일반 청크를 RT에서 고속 래스터화 셰이딩으로 자동 전환합니다.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• 꺼짐: 모든 일반 청크에서 전체 RT를 유지합니다."
 }

@@ -879,5 +879,9 @@
   "jz.security.btn.exit": "Exit Game",
   "jz.security.toast.quarantined": "Quarantined: %s",
   "jz.security.toast.dismissed": "Alert dismissed.",
-  "jz.security.toast.report_saved": "Report saved: %s"
+  "jz.security.toast.report_saved": "Report saved: %s",
+  "jz.video.opt.dh_raster_shading": "Distant Horizon Rasterization Shading",
+  "jz.video.opt.dh_raster_shading.desc": "Shades Distant Horizon LOD terrain using fast hardware rasterization instead of Hardware Ray Tracing.\\n• On (Recommended): Excludes distant horizon geometry from heavy RT bounces, reflections, and shadow rays for a major FPS boost.\\n• Off: Renders Distant Horizons through full Hardware Ray Tracing.",
+  "jz.video.opt.adaptive_dist_raster": "Resolution-Adaptive Distant RT Cutoff",
+  "jz.video.opt.adaptive_dist_raster.desc": "Automatically switches standard terrain chunks beyond an imperceptible distance (scaled by screen resolution & FOV) from multi-ray RT to fast rasterization shading.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Off: Keeps full Hardware Ray Tracing up to max render distance."
 }

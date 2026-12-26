@@ -62,7 +62,7 @@ public final class JZVideoConfig {
     public float normalStrength = 1.0f;     // 0.0 .. 2.0 (Materialize Normal harita şiddeti)
     public float glassIor = 1.50f;          // 1.10 .. 1.80 (Cam kırılma indisi)
     public float aoStrength = 1.0f;         // 0.0 .. 1.5 (Ortam Kapatma / Kavite şiddeti)
-    public int maxBounces = 1;              // 1 .. 4 (2. sekme 3D Irradiance Cache'ten okunur; RTX 3060 dengeli taban)
+    public int maxBounces = 1;              // 1 .. 4 (2. sekme 3D Irradiance Cache'ten okunur; evrensel dengeli taban)
     public int samplesPerPixel = 1;         // 1 .. 4 (QMC Sobol+STBN + 2-geçiş SVGF)
     public int volumetricShaftsQuality = 1; // 0=Kapalı, 1=Düşük (Hızlı), 2=Orta, 3=Yüksek
     public boolean rtSpecReflections = true; // Donanımsal RT Yansımalar
@@ -109,6 +109,8 @@ public final class JZVideoConfig {
     public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
     public int dhLodGeometryMode = 1;       // 0=Voxel, 1=Gerçek Arazi Geometrisi (AAA Smooth)
     public int dhVolumetricFlowMode = 1;    // 0=Statik Örnekleme, 1=Kesintisiz / Dikişsiz Akış (Sıvı & Gaz)
+    public boolean dhRasterShadingOnly = true;            // Uzak Ufuk (DH) yığınlarını RT yerine donanımsal rasterizasyon ile gölgele
+    public boolean adaptiveDistanceRasterShading = true;  // Ekran çözünürlüğüne göre gözle fark edilemeyen uzaklıktaki standart yığınlarda RT yerine rasterizasyon gölgeleme kullan
 
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
     public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
@@ -331,6 +333,8 @@ public final class JZVideoConfig {
             dhLodTextureMode = clampInt(p.getProperty("dhLodTextureMode"), 0, 1, dhLodTextureMode);
             dhLodGeometryMode = clampInt(p.getProperty("dhLodGeometryMode"), 0, 1, dhLodGeometryMode);
             dhVolumetricFlowMode = clampInt(p.getProperty("dhVolumetricFlowMode"), 0, 1, dhVolumetricFlowMode);
+            dhRasterShadingOnly = parseBool(p.getProperty("dhRasterShadingOnly"), dhRasterShadingOnly);
+            adaptiveDistanceRasterShading = parseBool(p.getProperty("adaptiveDistanceRasterShading"), adaptiveDistanceRasterShading);
 
             aaMode = clampInt(p.getProperty("aaMode"), 0, 4, aaMode);
             rgssMode = clampInt(p.getProperty("rgssMode"), 0, 2, rgssMode);
@@ -615,10 +619,11 @@ public final class JZVideoConfig {
         } catch (Throwable ignored) {}
         VulkanPbrMaterialManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias, baseTextureMipLevel);
         VulkanTextureManager.getInstance().updateSamplerSettings(textureFilterMode, aniso, mipLodBias);
-        ss.applyDhHorizonConfig(dhLodEnabled, dhLodDistanceBlocks, dhVolumetricFlowMode);
+        net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().onBaseTextureMipChanged(baseTextureMipLevel);
+        ss.applyDhHorizonConfig(dhLodEnabled, dhLodDistanceBlocks, dhVolumetricFlowMode, dhRasterShadingOnly, adaptiveDistanceRasterShading);
         net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance()
                 .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
-                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode);
+                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode, dhRasterShadingOnly);
     }
 
     private static int hsbToRgb(float hue, float saturation, float brightness) {
@@ -757,6 +762,8 @@ public final class JZVideoConfig {
         p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));
         p.setProperty("dhLodGeometryMode", Integer.toString(dhLodGeometryMode));
         p.setProperty("dhVolumetricFlowMode", Integer.toString(dhVolumetricFlowMode));
+        p.setProperty("dhRasterShadingOnly", Boolean.toString(dhRasterShadingOnly));
+        p.setProperty("adaptiveDistanceRasterShading", Boolean.toString(adaptiveDistanceRasterShading));
 
         p.setProperty("aaMode", Integer.toString(aaMode));
         p.setProperty("rgssMode", Integer.toString(rgssMode));

@@ -879,5 +879,9 @@
   "jz.security.btn.exit": "Oyunu Kapat",
   "jz.security.toast.quarantined": "Karantinaya alındı: %s",
   "jz.security.toast.dismissed": "Uyarı kapatıldı.",
-  "jz.security.toast.report_saved": "Rapor kaydedildi: %s"
+  "jz.security.toast.report_saved": "Rapor kaydedildi: %s",
+  "jz.video.opt.dh_raster_shading": "Uzak Ufuk Rasterizasyon Gölgelemesi",
+  "jz.video.opt.dh_raster_shading.desc": "Uzak Ufuk (Distant Horizon) yığınlarını Işın İzleme (RT) yerine hızlı donanımsal rasterizasyon ile gölgeler.\\n• Açık (Önerilen): Uzak ufuk geometrisini ağır RT sekmeleri, yansımaları ve gölge ışınlarından çıkararak ciddi FPS artışı sağlar.\\n• Kapalı: Uzak ufku tam Donanımsal Işın İzleme ile işler.",
+  "jz.video.opt.adaptive_dist_raster": "Çözünürlüğe Duyarlı Uzak RT Sınırı",
+  "jz.video.opt.adaptive_dist_raster.desc": "Ekran çözünürlüğü ve görüş açısına (FOV) göre gözle fark edilemeyen uzaklıktan sonraki standart yığınlarda RT yerine hızlı rasterizasyon gölgelemesi kullanır.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Kapalı: Tüm standart yığınlarda tam Donanımsal Işın İzleme kullanır."
 }

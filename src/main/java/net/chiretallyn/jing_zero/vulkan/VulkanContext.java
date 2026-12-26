@@ -37,7 +37,7 @@ public final class VulkanContext {
     public static final int MAX_FRAMES_IN_FLIGHT = 3;
     public static final Object QUEUE_LOCK = new Object();
 
-    // Zero-allocation pre-baked NVTX phase strings for Nsight / VTune frame profiling
+    // Zero-allocation pre-baked NVTX/VTune/Advisor phase descriptors for frame profiling
     private static final Arena NVTX_LABEL_ARENA = Arena.global();
     private static final long NVTX_LBL_ASYNC_COMPUTE = NVTX_LABEL_ARENA.allocateFrom("JZ::AsyncCompute").address();
     private static final long NVTX_LBL_BLAS_BUILD = NVTX_LABEL_ARENA.allocateFrom("JZ::BlasBuild").address();
@@ -48,12 +48,25 @@ public final class VulkanContext {
     // Deferred destruction monotonic frame ring (MAX_FRAMES_IN_FLIGHT = 3)
     private final AtomicLong currentFrameIndex = new AtomicLong(0L);
 
-    private static boolean pushNvtxPhase(long asciiPtr) {
+    private static long beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain dom, String name, long asciiPtr) {
+        var pm = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+            return pm.begin(dom, name);
+        }
         if (asciiPtr != 0L && net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.isNvtxFastAvailable()) {
             net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.nvtxPushAscii(asciiPtr);
-            return true;
+            return -1L;
         }
-        return false;
+        return 0L;
+    }
+
+    private static void endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain dom, String name, long token) {
+        var pm = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+            pm.end(dom, token, name);
+        } else if (token == -1L) {
+            net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.nvtxPop();
+        }
     }
 
     private boolean initialized = false;
@@ -160,11 +173,6 @@ public final class VulkanContext {
     private volatile float lastGpuFrameTimeMs = 0.0f;
     private volatile float engineGpuOverheadPercent = 0.0f;
 
-    private static void popNvtxPhase(boolean pushed) {
-        if (pushed) {
-            net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.nvtxPop();
-        }
-    }
     private final long[] slotSubmittedFrame = new long[MAX_FRAMES_IN_FLIGHT];
     private final java.util.concurrent.ConcurrentLinkedQueue<DeferredAction> deferredQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
@@ -1313,7 +1321,17 @@ public final class VulkanContext {
      */
     public synchronized int beginFrame() {
         if (!initialized || swapchain == null || deviceLost) return -1;
+        var pm = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        pm.beginFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
+        long profBeginT = pm.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "VulkanContext::beginFrame");
+        try {
+            return beginFrameInternal();
+        } finally {
+            pm.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, profBeginT, "VulkanContext::beginFrame");
+        }
+    }
 
+    private int beginFrameInternal() {
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             // 0. Optional VK_NV_low_latency2 frame pacing sleep (reduces input-to-photon latency with zero GPU bubble)
             long nextFrameId = currentFrameIndex.get() + 1L;
@@ -1521,7 +1539,7 @@ public final class VulkanContext {
                     var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
                     var dhEngine = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
                     boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhEngine.hasPendingGpuDispatch();
-                    boolean nvtxComp = pushNvtxPhase(NVTX_LBL_ASYNC_COMPUTE);
+                        long nvtxComp = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", NVTX_LBL_ASYNC_COMPUTE);
                     try {
                         if (hasAsyncComputeWork
                                 && physicalDeviceInfo.dedicatedComputeQueue()
@@ -1577,14 +1595,14 @@ public final class VulkanContext {
                             }
                         }
                     } finally {
-                        popNvtxPhase(nvtxComp);
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", nvtxComp);
                     }
                     // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions:
                     //    When Async Compute BLAS is enabled on a dedicated Compute Queue (Queue 2), static terrain
                     //    OMM/BLAS/Compactions execute 100% asynchronously on Queue 2 (waits GPU-to-GPU on Queue 1 DMA,
                     //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
                     //    urgent 0-latency dynamic entities / local player block edits!
-                    boolean nvtxBlas = pushNvtxPhase(NVTX_LBL_BLAS_BUILD);
+                        long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
                     try {
                         var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
                         boolean canAsyncBlas = isAsyncComputeBlasActive();
@@ -1644,30 +1662,30 @@ public final class VulkanContext {
                             blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
                         }
                     } finally {
-                        popNvtxPhase(nvtxBlas);
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
                     }
                     // 2.5. Hybrid Meshlet Primary G-Buffer Pass (activates RTX hardware raster units BEFORE HWRT!)
                     if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
-                        boolean nvtxGbuf = pushNvtxPhase(NVTX_LBL_HYBRID_GBUF);
+                        long nvtxGbuf = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", NVTX_LBL_HYBRID_GBUF);
                         try {
                             VulkanGraphicsPipeline.getInstance().recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight);
                         } finally {
-                            popNvtxPhase(nvtxGbuf);
+                            endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", nvtxGbuf);
                         }
                     }
                     // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare + Upscaler
-                    boolean nvtxRt = pushNvtxPhase(NVTX_LBL_HWRT);
+                        long nvtxRt = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", NVTX_LBL_HWRT);
                     try {
                         dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
                     } finally {
-                        popNvtxPhase(nvtxRt);
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", nvtxRt);
                     }
                     // 4. Coalesced Graphics DrawBridge + Zero-Stall Skia 2D Composite + PRESENT_SRC_KHR transition
-                    boolean nvtxDraw = pushNvtxPhase(NVTX_LBL_DRAW_BRIDGE);
+                        long nvtxDraw = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", NVTX_LBL_DRAW_BRIDGE);
                     try {
                         VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
                     } finally {
-                        popNvtxPhase(nvtxDraw);
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", nvtxDraw);
                     }
                     }
                     if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
@@ -1795,7 +1813,7 @@ public final class VulkanContext {
             if (lowLatency2Enabled) {
                 setLowLatency2Marker(arena, presentId, 4 /* PRESENT_START */);
             }
-            boolean nvtxPres = pushNvtxPhase(NVTX_LBL_PRESENT);
+            long nvtxPres = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", NVTX_LBL_PRESENT);
             try {
                 synchronized (QUEUE_LOCK) {
                     res = swapchain.present(presentQueue, presentSem, imageIndex);
@@ -1804,7 +1822,7 @@ public final class VulkanContext {
                     }
                 }
             } finally {
-                popNvtxPhase(nvtxPres);
+                endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", nvtxPres);
             }
             if (lowLatency2Enabled) {
                 setLowLatency2Marker(arena, presentId, 5 /* PRESENT_END */);
@@ -1840,6 +1858,9 @@ public final class VulkanContext {
 
             long totalFrames = currentFrameIndex.getAndIncrement();
             net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().markFramePresent();
+            var pmEnd = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+            pmEnd.setCounter(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "GpuFrameTimeMs", lastGpuFrameTimeMs);
+            pmEnd.endFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
             slotSubmittedFrame[currentFrame] = totalFrames;
             if (totalFrames > 0 && totalFrames % 300 == 0) {
                 LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%) | {}.",

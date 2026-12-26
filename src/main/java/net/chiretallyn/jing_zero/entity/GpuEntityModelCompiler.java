@@ -132,6 +132,36 @@ public final class GpuEntityModelCompiler {
             Collections.synchronizedMap(new IdentityHashMap<>());
     private final Map<net.minecraft.client.resources.model.BakedModel, VulkanPbrMaterialManager.PbrMaterialBinding> bakedItemPbrBindings =
             Collections.synchronizedMap(new IdentityHashMap<>());
+    private final java.util.Set<net.minecraft.client.resources.model.BakedModel> watertightItemModels =
+            Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
+    private volatile int activeBakedItemMipLevel = Item2DMeshExtractor.resolveActiveBaseMipLevel();
+
+    private static String resolveItemKtx2Key(
+            net.minecraft.client.resources.model.BakedModel model,
+            net.minecraft.world.item.ItemStack stack) {
+        try {
+            if (model != null && model.getParticleIcon() != null && model.getParticleIcon().contents() != null) {
+                var loc = model.getParticleIcon().contents().name();
+                if (loc != null && loc.getPath().startsWith("item/")) {
+                    String name = loc.getPath().substring("item/".length());
+                    if (!name.isEmpty()) {
+                        return name;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (stack != null && !stack.isEmpty()) {
+                var key = net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(stack.getItem());
+                if (key != null && !key.getPath().isEmpty()) {
+                    return key.getPath();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
     private final float[] frameInvViewMat = new float[]{
             1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1
     };
@@ -624,6 +654,61 @@ public final class GpuEntityModelCompiler {
     }
 
     /**
+     * Live-invalidates cached 2D item BLASes whenever the user changes the Video Settings
+     * {@code baseTextureMipLevel} slider (0=1024px .. 6=16px) so held/dropped/framed 3D item
+     * extrusion immediately re-scales to match the active mip resolution.
+     */
+    public void onBaseTextureMipChanged(int newBaseMipLevel) {
+        int clamped = Math.max(0, Math.min(6, newBaseMipLevel));
+        if (clamped == this.activeBakedItemMipLevel) {
+            return;
+        }
+        this.activeBakedItemMipLevel = clamped;
+        synchronized (bakedItemModelsCache) {
+            // Only clear entries from the cache map; VulkanVramCleaner reclaims old BLAS VRAM safely
+            // after in-flight GPU frames finish without risking live command-buffer use-after-free.
+            bakedItemModelsCache.clear();
+            watertightItemModels.clear();
+        }
+    }
+
+    /**
+     * Submits a dynamic moving block / BlockEntity model (moving pistons, falling sand/gravel,
+     * primed TNT, minecart display blocks) directly into Tier 2 dynamic {@link VulkanTLAS} using
+     * its baked FP16 {@link VulkanBLAS} and 5-channel PBR KTX2 binding.
+     */
+    public void submitBakedBlockStateToTlas(
+            net.minecraft.world.level.block.state.BlockState state,
+            net.minecraft.client.resources.model.BakedModel model,
+            PoseStack poseStack,
+            int combinedLight,
+            int combinedOverlay) {
+        if (state == null || state.isAir() || model == null || poseStack == null || !isWorldOrViewmodelActive()) {
+            return;
+        }
+        net.minecraft.world.item.Item item = state.getBlock().asItem();
+        net.minecraft.world.item.ItemStack stack = (item != null && item != net.minecraft.world.item.Items.AIR)
+                ? new net.minecraft.world.item.ItemStack(item)
+                : net.minecraft.world.item.ItemStack.EMPTY;
+        submitBakedItemModelToTlas(model, stack, poseStack, combinedLight, combinedOverlay);
+    }
+
+    public BakedModelPart16 getOrBakeItemModel(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
+        if (model == null) return null;
+        BakedModelPart16 existing = bakedItemModelsCache.get(model);
+        if (existing != null) return existing;
+        synchronized (bakedItemModelsCache) {
+            existing = bakedItemModelsCache.get(model);
+            if (existing != null) return existing;
+            BakedModelPart16 baked = bakeItemModelInternal(model, stack);
+            if (baked != null) {
+                bakedItemModelsCache.put(model, baked);
+            }
+            return baked;
+        }
+    }
+
+    /**
      * Bakes and submits a Minecraft {@link net.minecraft.client.resources.model.BakedModel} (held item/block,
      * dropped item, item frame, armor stand equipment) into GPU VRAM {@link VulkanBLAS} + active {@link VulkanTLAS}.
      */
@@ -664,22 +749,33 @@ public final class GpuEntityModelCompiler {
         int instFlags;
         if (preBinding != null && preBinding.has5ChannelArray()) {
             var binding = preBinding;
-            boolean isFlatSpriteItem = (stack != null && !(stack.getItem() instanceof net.minecraft.world.item.BlockItem))
-                    || !model.isGui3d();
+            boolean isWatertight2D = watertightItemModels.contains(model);
+            boolean isFlatSpriteItem = !isWatertight2D
+                    && ((stack != null && !(stack.getItem() instanceof net.minecraft.world.item.BlockItem))
+                    || !model.isGui3d());
             int extraFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
                     | (isFlatSpriteItem ? VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT : 0);
             pbrFlags = binding.packFlagsAndSharedPhysics() | extraFlags;
-            boolean isAlphaOrTrans = isFlatSpriteItem
-                    || ((pbrFlags & (VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT | VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)) != 0);
+            // Watertight greedy-extruded 2D items are 100% closed solid manifolds: mark SOLID_OPAQUE
+            // so AnyHit NEVER discards FP16 border texels (eliminates transparent item edges completely!)
+            boolean isAlphaOrTrans = !isWatertight2D && (isFlatSpriteItem
+                    || ((pbrFlags & (VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT | VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)) != 0));
+            if (isWatertight2D) {
+                pbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+            }
             sbtOffset = isAlphaOrTrans ? 2 : 0;
             instFlags = isAlphaOrTrans ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE;
             instanceIdx = recordGpuDirectionalBlockInstance(
                     baked, worldMat4, idNorm3, binding, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);
-            // Preserve PBR_FLAG_IS_ENTITY_PART (+ PBR_FLAG_ALPHA_CUTOUT for 2D/flat items) + INSTANCE_FLAG_ENCHANT_GLINT
+            // Preserve PBR_FLAG_IS_ENTITY_PART (+ INSTANCE_FLAG_ENCHANT_GLINT) and clear cutout on watertight items
             if (instanceIdx >= 0) {
                 long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
                 int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, (prevFlags & 0x7FFFFFFF) | extraFlags | enchantBit);
+                int finalFlags = (prevFlags & 0x7FFFFFFF) | extraFlags | enchantBit;
+                if (isWatertight2D) {
+                    finalFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+                }
+                instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, finalFlags);
             }
         } else {
             if (blocksAtlasId <= 0 || !VulkanTextureManager.getInstance().hasTexture(blocksAtlasId)) {
@@ -714,44 +810,37 @@ public final class GpuEntityModelCompiler {
         return false;
     }
 
-    /**
-     * Submits a dynamic moving block / BlockEntity model (moving pistons, falling sand/gravel,
-     * primed TNT, minecart display blocks) directly into Tier 2 dynamic {@link VulkanTLAS} using
-     * its baked FP16 {@link VulkanBLAS} and 5-channel PBR KTX2 binding.
-     */
-    public void submitBakedBlockStateToTlas(
-            net.minecraft.world.level.block.state.BlockState state,
-            net.minecraft.client.resources.model.BakedModel model,
-            PoseStack poseStack,
-            int combinedLight,
-            int combinedOverlay) {
-        if (state == null || state.isAir() || model == null || poseStack == null || !isWorldOrViewmodelActive()) {
-            return;
-        }
-        net.minecraft.world.item.Item item = state.getBlock().asItem();
-        net.minecraft.world.item.ItemStack stack = (item != null && item != net.minecraft.world.item.Items.AIR)
-                ? new net.minecraft.world.item.ItemStack(item)
-                : net.minecraft.world.item.ItemStack.EMPTY;
-        submitBakedItemModelToTlas(model, stack, poseStack, combinedLight, combinedOverlay);
-    }
-
-    public BakedModelPart16 getOrBakeItemModel(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
-        if (model == null) return null;
-        BakedModelPart16 existing = bakedItemModelsCache.get(model);
-        if (existing != null) return existing;
-        synchronized (bakedItemModelsCache) {
-            existing = bakedItemModelsCache.get(model);
-            if (existing != null) return existing;
-            BakedModelPart16 baked = bakeItemModelInternal(model, stack);
-            if (baked != null) {
-                bakedItemModelsCache.put(model, baked);
-            }
-            return baked;
-        }
-    }
-
     private BakedModelPart16 bakeItemModelInternal(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
         try {
+            // 1. Live mip-scaled Watertight 2D Item Extraction for flat/KTX2 items (Mip 0=1024px .. Mip 6=16px):
+            //    Re-extracts directly from the active mip of the KTX2 item diffuse texture with greedy-merged
+            //    front (+Z), back (-Z), and side walls -> 100% closed manifold, zero transparent edges!
+            boolean isFlatCandidate = !model.isGui3d()
+                    || (stack != null && !stack.isEmpty() && !(stack.getItem() instanceof net.minecraft.world.item.BlockItem));
+            if (isFlatCandidate) {
+                String ktxItemName = resolveItemKtx2Key(model, stack);
+                if (ktxItemName != null) {
+                    int activeMip = this.activeBakedItemMipLevel;
+                    Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.tryBuildWatertightItemMesh(ktxItemName, activeMip);
+                    if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
+                        var pbrMgr = VulkanPbrMaterialManager.getInstance();
+                        VulkanPbrMaterialManager.PbrMaterialBinding itemBind = pbrMgr.resolveMaterial("item/" + ktxItemName, 0);
+                        if (!itemBind.has5ChannelArray()) {
+                            itemBind = pbrMgr.resolveMaterial(ktxItemName, 0);
+                        }
+                        if (itemBind.has5ChannelArray()) {
+                            bakedItemPbrBindings.put(model, itemBind);
+                            watertightItemModels.add(model);
+                            return bakeRawGeometryToFp16(
+                                    raw.posX(), raw.posY(), raw.posZ(),
+                                    raw.normX(), raw.normY(), raw.normZ(),
+                                    raw.u(), raw.v(), raw.indices(),
+                                    raw.vertexCount(), raw.indexCount());
+                        }
+                    }
+                }
+            }
+
             net.minecraft.util.RandomSource rand = net.minecraft.util.RandomSource.create(42L);
             java.util.ArrayList<net.minecraft.client.renderer.block.model.BakedQuad> allQuads = new java.util.ArrayList<>();
             for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {

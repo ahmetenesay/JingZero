@@ -46,7 +46,9 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
                 if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u) {
                     return vec4(1.0);
                 }
-                float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + getBaseTextureMip(), getBaseTextureMip(), 6.0);
+                float baseMip = getBaseTextureMip();
+                float bounceBias = (prd.bounceIndex > 0u && prd.transKind != 4u) ? 1.5 : 0.0;
+                float alphaLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip + bounceBias, baseMip, 6.0);
                 return textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), alphaLod);
             }
         } else {
@@ -54,11 +56,12 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
             PackedModelVertex16 v0 = vbuf.vertices[i0];
             PackedModelVertex16 v1 = vbuf.vertices[i1];
             PackedModelVertex16 v2 = vbuf.vertices[i2];
-            vec2 uv0 = vec2(float(v0.posAndScale.w), float(v0.normalAndUv.w));
-            vec2 uv1 = vec2(float(v1.posAndScale.w), float(v1.normalAndUv.w));
-            vec2 uv2 = vec2(float(v2.posAndScale.w), float(v2.normalAndUv.w));
-            uv = uv0 * w0 + uv1 * w1 + uv2 * w2;
-            geomNormal16 = f16BarycentricLerp3(v0.normalAndUv.xyz, v1.normalAndUv.xyz, v2.normalAndUv.xyz, f16vec2(attribs));
+            f16vec2 bary16 = f16vec2(attribs);
+            uv = vec2(f16BarycentricLerp2(
+                    f16vec2(v0.posAndScale.w, v0.normalAndUv.w),
+                    f16vec2(v1.posAndScale.w, v1.normalAndUv.w),
+                    f16vec2(v2.posAndScale.w, v2.normalAndUv.w), bary16));
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUv.xyz, v1.normalAndUv.xyz, v2.normalAndUv.xyz, bary16);
         }
     }
 
@@ -70,18 +73,19 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
         bool isItemCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
                          && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
         if (isItemCutout) {
-            // Extruded 3D side walls are only emitted along solid silhouette pixels by ItemModelGeneratorMixin;
-            // accept them directly so FP16 UV quantization never shreds item blade/edge walls.
+            // Extruded 3D watertight side walls & solid front/back mask quads match active baseTextureMip exactly!
             if (abs(float(geomNormal16.z)) < 0.35) {
                 return vec4(1.0);
             }
-            // Front/back faces: bypass VkSampler (minLod, LINEAR, REPEAT) for exact mip-0 1K silhouette at ALL mip settings (16x..1K)
-            ivec2 dim = textureSize(BlockTextures, 0).xy;
+            int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
+            int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
+            ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
             ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
-            return texelFetch(BlockTextures, ivec3(px, int(sliceId)), 0);
+            return texelFetch(BlockTextures, ivec3(px, int(sliceId)), activeMip);
         }
         float baseMip = getBaseTextureMip();
-        float alphaLod = (gl_HitTEXT < 3.0) ? 0.0 : clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip, baseMip, 6.0);
+        float bounceBias = (prd.bounceIndex > 0u && prd.transKind != 4u) ? 1.5 : 0.0;
+        float alphaLod = (gl_HitTEXT < 3.0 && prd.bounceIndex == 0u) ? baseMip : clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip + bounceBias, baseMip, 6.0);
         return textureLod(BlockTextures, vec3(uv, float(sliceId)), alphaLod);
     }
     return textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);

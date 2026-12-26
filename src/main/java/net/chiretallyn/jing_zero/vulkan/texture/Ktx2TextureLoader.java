@@ -340,11 +340,101 @@ public final class Ktx2TextureLoader {
     }
 
     /**
+     * Decodes a KTX2 diffuse texture's alpha channel into a binary solid mask at the exact requested
+     * mip level ({@code targetMipLevel}: 0=1024px, 1=512px, 2=256px, 3=128px, 4=64px, 5=32px, 6=16px).
+     * Automatically loads libktx via {@link KtxLoader#ensureLoaded()} so startup item extrusion never
+     * silently falls back to vanilla 16x16 sprites.
+     */
+    public static AlphaMaskGrid decodeSolidAlphaMaskAtMip(byte[] ktx2Bytes, int targetMipLevel, int alphaThreshold) {
+        if (ktx2Bytes == null || ktx2Bytes.length < 64) {
+            return null;
+        }
+        try {
+            KtxLoader.ensureLoaded();
+        } catch (Throwable t) {
+            LOGGER.debug("[Ktx2TextureLoader] libktx unavailable for mip alpha mask decode: {}", t.getMessage());
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length);
+            MemorySegment.copy(ktx2Bytes, 0, nativeBytes, ValueLayout.JAVA_BYTE, 0, ktx2Bytes.length);
+
+            MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
+            int createRes = KTX.ktxTexture2_CreateFromMemory(
+                    nativeBytes,
+                    nativeBytes.byteSize(),
+                    1 /* KTX_TEXTURE_CREATE_LOAD_IMAGE_DATA_BIT */,
+                    pTex
+            );
+            if (createRes != 0) {
+                return null;
+            }
+            MemorySegment ktxTex = ktxTexture2.reinterpret(pTex.get(ValueLayout.ADDRESS, 0), arena, null);
+            try {
+                if (KTX.ktxTexture2_NeedsTranscoding(ktxTex)) {
+                    int tr = KTX.ktxTexture2_TranscodeBasis(ktxTex, KTX.KTX_TTF_RGBA32(), 0);
+                    if (tr != 0) {
+                        return null;
+                    }
+                }
+                int vkFmt = ktxTexture2.vkFormat(ktxTex);
+                if (vkFmt != 0 && vkFmt != 37 && vkFmt != 43) {
+                    return null;
+                }
+                int baseW = ktxTexture2.baseWidth(ktxTex);
+                int baseH = ktxTexture2.baseHeight(ktxTex);
+                int levels = Math.max(1, ktxTexture2.numLevels(ktxTex));
+                if (baseW <= 0 || baseH <= 0) {
+                    return null;
+                }
+
+                int chosenMip = Math.max(0, Math.min(levels - 1, targetMipLevel));
+                int mipW = Math.max(1, baseW >> chosenMip);
+                int mipH = Math.max(1, baseH >> chosenMip);
+
+                long totalDataSize = ktxTexture2.dataSize(ktxTex);
+                MemorySegment dataPtr = ktxTexture2.pData(ktxTex).reinterpret(totalDataSize);
+                MemorySegment pOffset = arena.allocate(ValueLayout.JAVA_LONG);
+                if (KTX.ktxTexture2_GetImageOffset(ktxTex, chosenMip, 0, 0, pOffset) != 0) {
+                    return null;
+                }
+                long offset = pOffset.get(ValueLayout.JAVA_LONG, 0);
+                long needed = (long) mipW * mipH * 4L;
+                if (offset < 0L || offset + needed > totalDataSize) {
+                    return null;
+                }
+
+                boolean[] solid = new boolean[mipW * mipH];
+                for (int y = 0; y < mipH; y++) {
+                    long rowBase = offset + (long) y * mipW * 4L;
+                    int dstRow = y * mipW;
+                    for (int x = 0; x < mipW; x++) {
+                        int alpha = dataPtr.get(ValueLayout.JAVA_BYTE, rowBase + (long) x * 4L + 3L) & 0xFF;
+                        solid[dstRow + x] = alpha >= alphaThreshold;
+                    }
+                }
+                return new AlphaMaskGrid(mipW, mipH, solid);
+            } finally {
+                KTX.ktxTexture2_Destroy(ktxTex);
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[Ktx2TextureLoader] decodeSolidAlphaMaskAtMip(mip={}) failed: {}", targetMipLevel, t.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Decodes a KTX2 diffuse texture's alpha channel into a downsampled binary solid mask
      * (at most {@code maxGrid x maxGrid}) for CPU-side 3D item extrusion matching the 1K KTX2 silhouette.
      */
     public static AlphaMaskGrid decodeSolidAlphaMask(byte[] ktx2Bytes, int maxGrid, int alphaThreshold) {
         if (ktx2Bytes == null || ktx2Bytes.length < 64) {
+            return null;
+        }
+        try {
+            KtxLoader.ensureLoaded();
+        } catch (Throwable t) {
+            LOGGER.debug("[Ktx2TextureLoader] libktx unavailable for alpha mask decode: {}", t.getMessage());
             return null;
         }
         try (Arena arena = Arena.ofConfined()) {

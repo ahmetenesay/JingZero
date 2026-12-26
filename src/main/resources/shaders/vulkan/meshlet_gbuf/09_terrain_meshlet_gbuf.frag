@@ -49,12 +49,17 @@ void main() {
     uint sliceId = inSliceAndFlags.x & 0xFFFFu;
     uint physId = (inSliceAndFlags.x >> 16u) & 0xFFFFu;
     uint pbrFlags = inSliceAndFlags.y;
-    bool use5Ch = (scene.dimFlags.x > 0.5) && ((pbrFlags & 1u) != 0u) && (sliceId > 0u);
+    bool isDhRaster = ((pbrFlags & 0x40000000u) != 0u);
+    bool isDhPalette = ((pbrFlags & 8192u) != 0u);
+    bool use5Ch = (scene.dimFlags.x > 0.5) && ((pbrFlags & 1u) != 0u) && (sliceId > 0u) && !isDhPalette;
 
     // Cutout / translucent blocks stay on exact HWRT primary traversal for OMM + glass/water refraction
-    if ((pbrFlags & (1024u | 2048u)) != 0u) {
+    if (!isDhRaster && (pbrFlags & (1024u | 2048u)) != 0u) {
         discard;
     }
+
+    int pomQuality = (scene.targetedBlockPos.w >> 2) & 3;
+    float pomHeightDepth = clamp(float((scene.targetedBlockPos.w >> 8) & 255) * 0.001, 0.005, 0.18);
 
     float screenW = max(1.0, scene.mipAdaptiveParams.x);
     float screenH = max(1.0, scene.mipAdaptiveParams.y);
@@ -71,7 +76,13 @@ void main() {
     float roughness = 0.72;
     float metalness = 0.0;
 
-    if (use5Ch) {
+    if (isDhPalette) {
+        vec3 baseLin = jzSrgbToLinear(inColor.rgb);
+        float microH = fract(sin(dot(floor(inWorldPos.xz * 0.5), vec2(12.9898, 78.233))) * 43758.5453);
+        albedo = clamp(baseLin * (0.90 + 0.20 * microH), vec3(0.01), vec3(1.0));
+        alpha = 1.0;
+        roughness = 0.84;
+    } else if (use5Ch) {
         float diffSlice = float(sliceId);
         float physSlice = ((pbrFlags & 512u) != 0u && physId > 0u) ? float(physId) : diffSlice;
         vec2 uv = inUv;
@@ -92,23 +103,21 @@ void main() {
         vec3 viewW = scene.camPosTime.xyz - inWorldPos;
         float hitDist = length(viewW);
 
-        // Compute explicit heightfield mip LOD BEFORE any divergent loop (implicit texture() inside a break loop breaks dFdx/dFdy!)
-        int rhgLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
-        ivec2 rhgDim = max(textureSize(BlockRHGSBMTextures, 0).xy, ivec2(16));
-        // Use un-sharpened derivatives for POM height marching so negative DLSS/XeSS upscale mip bias never causes pancake stepping
-        vec2 rawDdx = dFdx(inUv) * vec2(rhgDim);
-        vec2 rawDdy = dFdy(inUv) * vec2(rhgDim);
-        float rawRho2 = max(dot(rawDdx, rawDdx), dot(rawDdy, rawDdy));
-        float pomLod = clamp(0.5 * log2(max(rawRho2, 1.0)) + 0.5, 0.0, float(rhgLevels - 1));
+        // Respect Video Settings pomEnabled/pomQuality cleanly (zero cost when POM is OFF, distant, or DH!)
+        if (!isDhRaster && pomQuality > 0 && (pbrFlags & 256u) != 0u && hitDist < 18.0) {
+            int rhgLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
+            ivec2 rhgDim = max(textureSize(BlockRHGSBMTextures, 0).xy, ivec2(16));
+            vec2 rawDdx = dFdx(inUv) * vec2(rhgDim);
+            vec2 rawDdy = dFdy(inUv) * vec2(rhgDim);
+            float rawRho2 = max(dot(rawDdx, rawDdx), dot(rawDdy, rawDdy));
+            float pomLod = clamp(0.5 * log2(max(rawRho2, 1.0)) + 0.5, 0.0, float(rhgLevels - 1));
 
-        // Continuous 50%-Centered 3D Relief POM inside Hybrid G-Buffer (angle-adaptive + binary/secant refined)
-        if ((pbrFlags & 256u) != 0u && hitDist < 20.0) {
             vec3 Vw = viewW / max(hitDist, 1e-4);
             vec3 viewTS = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, geomN));
             float vz = abs(viewTS.z);
-            float distFade = 1.0 - smoothstep(11.0, 20.0, hitDist);
+            float distFade = 1.0 - smoothstep(10.0, 18.0, hitDist);
             float angleTaper = smoothstep(0.08, 0.28, vz);
-            float depthPom = 0.065 * distFade * angleTaper;
+            float depthPom = pomHeightDepth * 0.85 * distFade * angleTaper;
             if (depthPom > 1e-4) {
                 vec2 dirUV = vec2(-viewTS.x, -viewTS.y) * (depthPom / max(vz, 0.28));
                 float maxShift = 0.22 * distFade;
@@ -117,7 +126,8 @@ void main() {
                     dirUV *= (maxShift / shiftLen);
                 }
                 vec2 uvTop = uv - dirUV * 0.5;
-                int steps = int(mix(28.0, 10.0, clamp(vz, 0.0, 1.0)));
+                float maxQSteps = (pomQuality == 1) ? 10.0 : ((pomQuality == 2) ? 14.0 : 20.0);
+                int steps = int(mix(maxQSteps, 6.0, clamp(vz, 0.0, 1.0)));
                 float dt = 1.0 / float(steps);
                 float tPrev = 0.0;
                 float tCurr = 0.0;
@@ -139,7 +149,7 @@ void main() {
                     float hi = tCurr;
                     float loDiff = hPrev - (1.0 - tPrev);
                     float hiDiff = hCurr - (1.0 - tCurr);
-                    for (int b = 0; b < 5; ++b) {
+                    for (int b = 0; b < 3; ++b) {
                         float den = hiDiff - loDiff;
                         float sec = (abs(den) > 1e-4) ? clamp(-loDiff / den, 0.15, 0.85) : 0.5;
                         float mid = mix(lo, hi, sec);
@@ -171,18 +181,26 @@ void main() {
             albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
         }
 
-        if ((pbrFlags & 32u) != 0u) {
-            vec3 rawN = textureGrad(BlockNormalTextures, vec3(uv, physSlice), dUdx, dUdy).rgb * 2.0 - 1.0;
-            shadingN = normalize(T * rawN.x + B * rawN.y + geomN * max(0.15, rawN.z));
+        if (!isDhRaster) {
+            if ((pbrFlags & 32u) != 0u) {
+                vec3 rawN = textureGrad(BlockNormalTextures, vec3(uv, physSlice), dUdx, dUdy).rgb * 2.0 - 1.0;
+                shadingN = normalize(T * rawN.x + B * rawN.y + geomN * max(0.15, rawN.z));
+            }
+            if ((pbrFlags & 64u) != 0u) {
+                ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physSlice), dUdx, dUdy).r, 0.25, 1.0);
+            }
+            if ((pbrFlags & 256u) != 0u) {
+                vec3 rhg = textureGrad(BlockRHGSBMTextures, vec3(uv, physSlice), dUdx, dUdy).rgb;
+                roughness = clamp(1.0 - rhg.g, 0.06, 0.96);
+                metalness = clamp(rhg.b, 0.0, 1.0);
+            }
+        } else {
+            roughness = 0.82;
         }
-        if ((pbrFlags & 64u) != 0u) {
-            ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physSlice), dUdx, dUdy).r, 0.25, 1.0);
-        }
-        if ((pbrFlags & 256u) != 0u) {
-            vec3 rhg = textureGrad(BlockRHGSBMTextures, vec3(uv, physSlice), dUdx, dUdy).rgb;
-            roughness = clamp(1.0 - rhg.g, 0.06, 0.96);
-            metalness = clamp(rhg.b, 0.0, 1.0);
-        }
+    } else if (isDhRaster) {
+        albedo = jzSrgbToLinear(inColor.rgb);
+        alpha = 1.0;
+        roughness = 0.84;
     } else {
         vec4 texColor = textureGrad(uBlockAtlas, inUv, dUdx, dUdy);
         albedo = jzSrgbToLinear(texColor.rgb * inColor.rgb);
@@ -209,5 +227,6 @@ void main() {
     outGbufAlbedoAo = vec4(max(albedo, vec3(0.0)), ao);
     outGbufNormalRough = vec4(normalize(shadingN), roughness);
     outGbufMotionMetal = vec4(motionUv, metalness, emissiveHint);
-    outGbufWorldPosValid = vec4(inWorldPos, 1.0);
+    // w = 1.0 for standard terrain hit, w = 2.0 for Distant Horizons hardware-rasterized hit!
+    outGbufWorldPosValid = vec4(inWorldPos, isDhRaster ? 2.0 : 1.0);
 }

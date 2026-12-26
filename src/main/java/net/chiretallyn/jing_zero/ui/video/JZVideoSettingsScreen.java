@@ -727,6 +727,11 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.dynamicBlockDistance = (int) Math.round(2 + v * 30);
                                     cfg.applyToEngine();
                                 }),
+                        switchOpt(x, w, "adaptive_dist_raster", cfg.adaptiveDistanceRasterShading,
+                                val -> {
+                                    cfg.adaptiveDistanceRasterShading = val;
+                                    cfg.applyToEngine();
+                                }),
                         sliderOpt(x, w, "biome_blend", options.biomeBlendRadius().get() / 7.0,
                                 v -> {
                                     int r = (int) Math.round(v * 7.0);
@@ -798,6 +803,11 @@ public class JZVideoSettingsScreen extends Screen {
                         dropdownOpt(x, w, "dh_vol_flow", trOptions("jz.video.val.dh_vol", 2), cfg.dhVolumetricFlowMode,
                                 idx -> {
                                     cfg.dhVolumetricFlowMode = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        switchOpt(x, w, "dh_raster_shading", cfg.dhRasterShadingOnly,
+                                val -> {
+                                    cfg.dhRasterShadingOnly = val;
                                     cfg.applyToEngine();
                                 })
                 ));

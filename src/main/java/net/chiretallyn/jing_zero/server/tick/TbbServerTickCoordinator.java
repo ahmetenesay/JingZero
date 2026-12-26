@@ -218,6 +218,9 @@ public final class TbbServerTickCoordinator {
     private static boolean pumpServerQueues(ServerLevel level) {
         if (level == null) return false;
         boolean pumped = false;
+        // CRITICAL: Pump ONLY ChunkSource.mainThreadProcessor (for synchronous edge-chunk loads).
+        // NEVER call MinecraftServer.pollTask() re-entrantly mid-tick while TBB workers are concurrently
+        // ticking entities & chunks (prevents re-entrant world save/unload/packet mutations & deadlocks).
         try {
             if (level.getChunkSource() != null && level.getChunkSource().pollTask()) {
                 pumped = true;
@@ -226,8 +229,14 @@ public final class TbbServerTickCoordinator {
         }
         try {
             MinecraftServer srv = level.getServer();
-            if (srv != null && srv.pollTask()) {
-                pumped = true;
+            if (srv != null) {
+                for (ServerLevel other : srv.getAllLevels()) {
+                    if (other != null && other != level && other.getChunkSource() != null) {
+                        if (other.getChunkSource().pollTask()) {
+                            pumped = true;
+                        }
+                    }
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -269,6 +278,18 @@ public final class TbbServerTickCoordinator {
         }
 
         long t0 = System.nanoTime();
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, "TBB::ParallelEntities");
+        prof.beginSite("TBB::ParallelEntities");
+        try {
+            parallelTickEntitiesInternal(level, entityList, entityTicker, t0);
+        } finally {
+            prof.endSite();
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, profT, "TBB::ParallelEntities");
+        }
+    }
+
+    private void parallelTickEntitiesInternal(ServerLevel level, EntityTickList entityList, Consumer<Entity> entityTicker, long t0) {
         ArrayList<Entity> players = new ArrayList<>(8);
         @SuppressWarnings("unchecked")
         Long2ObjectOpenHashMap<EntityRegionBucket>[] colorMaps = new Long2ObjectOpenHashMap[4];
@@ -413,6 +434,10 @@ public final class TbbServerTickCoordinator {
         final java.util.function.BooleanSupplier pump = () -> pumpServerQueues(level);
         int totalRegions = 0;
 
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, "TBB::4ColorChunkTicks");
+        prof.beginSite("TBB::4ColorChunkTicks");
+        try {
         for (int c = 0; c < 4; c++) {
             if (colorMaps[c].isEmpty()) continue;
             final int activeColor = c;
@@ -438,6 +463,10 @@ public final class TbbServerTickCoordinator {
                     AdaptiveTickPriorityGovernor.getInstance().exitParallelTickWorker(prioBoosted);
                 }
             }, pump);
+        }
+        } finally {
+            prof.endSite();
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, profT, "TBB::4ColorChunkTicks");
         }
 
         mutationQueue.drainOnServerThread();
@@ -537,7 +566,13 @@ public final class TbbServerTickCoordinator {
      * Deterministically drains all deferred cross-region mutations on the main Server Thread.
      */
     public int commitDeferredMutationsOnServerThread() {
-        return mutationQueue.drainOnServerThread();
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long t0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, "TBB::DrainDeferredMutations");
+        try {
+            return mutationQueue.drainOnServerThread();
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TBB_TICK, t0, "TBB::DrainDeferredMutations");
+        }
     }
 
     /**

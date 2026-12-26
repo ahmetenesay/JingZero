@@ -25,8 +25,20 @@ public abstract class MinecraftServerTickMixin {
     @Shadow(aliases = {"f_129726_"})
     private long nextTickTime;
 
+    @org.spongepowered.asm.mixin.Unique
+    private long jz$tickProfStartNs = 0L;
+
+    @org.spongepowered.asm.mixin.Unique
+    private boolean jz$serverThreadNamed = false;
+
     @Inject(method = {"tickChildren", "m_5703_"}, at = @At("HEAD"), require = 0)
     private void jingZero$onTickChildrenHead(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        if (!jz$serverThreadNamed) {
+            jz$serverThreadNamed = true;
+            prof.nameCurrentThread("Minecraft-Server-Thread");
+        }
+        jz$tickProfStartNs = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_SERVER_TICK, "MinecraftServer::tickChildren");
         long nowMs = Util.getMillis();
         long drift = nowMs - this.nextTickTime;
         if (drift > 2500L || drift < -2500L) {
@@ -39,6 +51,13 @@ public abstract class MinecraftServerTickMixin {
 
     @Inject(method = {"tickChildren", "m_5703_"}, at = @At("TAIL"), require = 0)
     private void jingZero$onTickChildrenTail(BooleanSupplier hasTimeLeft, CallbackInfo ci) {
-        TbbServerTickCoordinator.getInstance().endServerTick((MinecraftServer) (Object) this);
+        try {
+            TbbServerTickCoordinator.getInstance().endServerTick((MinecraftServer) (Object) this);
+        } finally {
+            net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().end(
+                    net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_SERVER_TICK,
+                    jz$tickProfStartNs,
+                    "MinecraftServer::tickChildren");
+        }
     }
 }

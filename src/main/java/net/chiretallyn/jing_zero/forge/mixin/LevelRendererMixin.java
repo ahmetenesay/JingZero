@@ -404,6 +404,8 @@ public abstract class LevelRendererMixin {
             LightTexture lightTexture,
             Matrix4f projectionMatrix,
             CallbackInfo ci) {
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long tTlasSync = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "LevelRenderer::TlasAndChunkSync");
         try {
             net.chiretallyn.jing_zero.shader.ShaderSystem shaderSys = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
             VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
@@ -615,6 +617,7 @@ public abstract class LevelRendererMixin {
             net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().setWorldRecording(false);
             net.chiretallyn.jing_zero.physics.LeashPhysicsManager.getInstance().onClientFrameEnd();
             net.chiretallyn.jing_zero.physics.BepuPhysicsEngine.getInstance().tickClient(this.level);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, tTlasSync, "LevelRenderer::TlasAndChunkSync");
         }
     }
 

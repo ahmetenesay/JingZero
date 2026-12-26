@@ -59,6 +59,8 @@ public abstract class RegionFileStorageMixin {
         if (store == null || chunkPos == null) {
             return;
         }
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long t0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_WORLD_IO, "RegionStorage::read");
         try {
             // Fast O(1) hit from TBB IO_ARENA parallel prefetch cache
             CompoundTag prefetched = store.pollPrefetchedChunk(chunkPos.x, chunkPos.z);
@@ -95,6 +97,8 @@ public abstract class RegionFileStorageMixin {
             JZ_STORAGE_LOG.error("[RegionFileStorageMixin] Unrecoverable corrupt chunk {} isolated & skipped safely: {}",
                     chunkPos, corrupt.getMessage());
             cir.setReturnValue(null);
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_WORLD_IO, t0, "RegionStorage::read");
         }
     }
 
@@ -131,17 +135,23 @@ public abstract class RegionFileStorageMixin {
         if (store == null || chunkPos == null) {
             return;
         }
-        if (chunkData == null) {
-            store.writeRawChunk(chunkPos.x, chunkPos.z, null);
-        } else {
-            NaNForbidEngine.sanitizeCompoundTag(chunkData);
-            ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
-            try (DataOutputStream dos = new DataOutputStream(baos)) {
-                NbtIo.write(chunkData, dos);
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long t0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_WORLD_IO, "RegionStorage::write");
+        try {
+            if (chunkData == null) {
+                store.writeRawChunk(chunkPos.x, chunkPos.z, null);
+            } else {
+                NaNForbidEngine.sanitizeCompoundTag(chunkData);
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(8192);
+                try (DataOutputStream dos = new DataOutputStream(baos)) {
+                    NbtIo.write(chunkData, dos);
+                }
+                store.writeRawChunk(chunkPos.x, chunkPos.z, baos.toByteArray());
             }
-            store.writeRawChunk(chunkPos.x, chunkPos.z, baos.toByteArray());
+            ci.cancel();
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_WORLD_IO, t0, "RegionStorage::write");
         }
-        ci.cancel();
     }
 
     @Inject(method = {"flush", "m_63705_"}, at = @At("HEAD"), cancellable = true)

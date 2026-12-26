@@ -8,6 +8,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.profiling.InactiveProfiler;
 import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.TickingBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -30,6 +31,17 @@ public abstract class LevelBlockChangeMixin {
     private void onGetProfilerHead(CallbackInfoReturnable<ProfilerFiller> cir) {
         if (DeferredServerMutationQueue.isOnParallelTickWorker()) {
             cir.setReturnValue(InactiveProfiler.INSTANCE);
+        }
+    }
+
+    @Inject(method = {"addBlockEntityTicker", "m_151523_"}, at = @At("HEAD"), cancellable = true, require = 0)
+    private void onAddBlockEntityTickerHead(TickingBlockEntity ticker, CallbackInfo ci) {
+        if (ticker != null && DeferredServerMutationQueue.isOnParallelTickWorker()) {
+            Level level = (Level) (Object) this;
+            if (!level.isClientSide) {
+                TbbServerTickCoordinator.getInstance().getMutationQueue().defer(() -> level.addBlockEntityTicker(ticker));
+                ci.cancel();
+            }
         }
     }
 

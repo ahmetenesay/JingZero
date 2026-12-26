@@ -53,8 +53,9 @@ bool isMeshletVisible(MeshletDesc d) {
     vec3 center = d.boundingSphere.xyz;
     float radius = d.boundingSphere.w;
 
-    // 1. Distance Cull
-    float maxDrawDist = max(96.0, scene.mipAdaptiveParams.z + 48.0);
+    // 1. Distance Cull (bypass standard renderDist cap for Distant Horizons raster meshlets where chunkOffset.w > 0.5)
+    bool isDhMeshlet = (d.chunkOffset.w > 0.5);
+    float maxDrawDist = isDhMeshlet ? 12500.0 : max(96.0, scene.mipAdaptiveParams.z + 48.0);
     float distSq = dot(center, center);
     float dist = sqrt(max(distSq, 1e-6));
     if (dist - radius > maxDrawDist) {

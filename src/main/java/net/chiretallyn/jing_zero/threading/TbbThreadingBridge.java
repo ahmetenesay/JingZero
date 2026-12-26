@@ -78,7 +78,9 @@ public final class TbbThreadingBridge {
             schedulerObserver = new TbbObserver(
                     isWorker -> {
                         if (isWorker) {
-                            Thread.currentThread().setName("JingZero-TbbWorker-" + Thread.currentThread().threadId());
+                            String workerName = "JingZero-TbbWorker-" + Thread.currentThread().threadId();
+                            Thread.currentThread().setName(workerName);
+                            net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().nameCurrentThread(workerName);
                         }
                     },
                     null

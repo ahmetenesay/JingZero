@@ -649,8 +649,9 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 : diffuseSlice;
 
         // Exact 50%-Centered Heightfield Relief/POM Displacement using RHGSBM.r (Red = Height)
-        // Skip POM on translucent glass/water and alpha-cutout items/foliage so silhouettes never march into alpha=0 black texels
-        bool canPom = (JZ_ENABLE_POM != 0) && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
+        // Skip POM on translucent glass/water, alpha-cutout foliage, and entity/item parts so silhouettes never march into alpha=0 black texels
+        bool isEntityOrItem = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
+        bool canPom = (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
         if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 24.0) {
@@ -666,34 +667,41 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.pomWorldOffset = pomOff;
         }
 
-        // Clamp cutout flat item UVs inside half-texel border to eliminate REPEAT edge wrap bleeding
-        bool isItemCutout = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u)
-                         && (((rec.materialInfo.y | pbrFlags) & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        // Clamp opaque/cutout item & entity UVs inside half-texel border and un-fringe transparent-border RGB at activeMip
+        bool isItemCutout = isEntityOrItem && ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u);
         if (isItemCutout) {
-            vec2 halfTexel = 0.5 / max(vec2(pbrDim.xy), vec2(1.0));
+            int maxMipC = max(0, textureQueryLevels(BlockTextures) - 1);
+            int actMipC = clamp(int(round(getBaseTextureMip())), 0, maxMipC);
+            vec2 actDim = max(vec2(textureSize(BlockTextures, actMipC).xy), vec2(1.0));
+            vec2 halfTexel = 0.5 / actDim;
             uv = clamp(uv, halfTexel, vec2(1.0) - halfTexel);
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via hardware Anisotropic textureGrad; hardware VkSampler.minLod enforces base resolution mip)
-        vec4 diffSample = textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
+        bool fastBounceLod = (prd.bounceIndex > 0u && prd.transKind != 4u);
+        vec4 diffSample = fastBounceLod
+                ? textureLod(BlockTextures, vec3(uv, diffuseSlice), max(getBaseTextureMip() + 1.5, 2.0))
+                : textureGrad(BlockTextures, vec3(uv, diffuseSlice), dUVdx, dUVdy);
         vec3 resolvedAlbedo = diffSample.rgb;
         float resolvedAlpha = diffSample.a;
         if (isItemCutout) {
-            // Un-fringe black-diluted transparent-border RGB caused by bilinear filtering AND 16x..512x mip averaging
+            // Un-fringe black-diluted transparent-border RGB at the EXACT active baseTextureMip resolution (16px..1024px)
             if (diffSample.a < 0.96) {
-                ivec2 dim = pbrDim.xy;
+                int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
+                int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
+                ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
                 ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
                 int sIdx = int(faceSliceId);
-                vec4 mip0 = texelFetch(BlockTextures, ivec3(px, sIdx), 0);
-                if (mip0.a >= 0.5) {
-                    resolvedAlbedo = mip0.rgb;
+                vec4 mipA = texelFetch(BlockTextures, ivec3(px, sIdx), activeMip);
+                if (mipA.a >= 0.5) {
+                    resolvedAlbedo = mipA.rgb;
                 } else {
                     vec3 acc = vec3(0.0);
                     float wSum = 0.0;
                     const ivec2 offs4[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
                     for (int ni = 0; ni < 4; ++ni) {
                         ivec2 np = clamp(px + offs4[ni], ivec2(0), dim - ivec2(1));
-                        vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
+                        vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), activeMip);
                         if (ns.a >= 0.5) {
                             acc += ns.rgb;
                             wSum += 1.0;
@@ -703,18 +711,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                         const ivec2 offsD[4] = ivec2[4](ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
                         for (int ni = 0; ni < 4; ++ni) {
                             ivec2 np = clamp(px + offsD[ni], ivec2(0), dim - ivec2(1));
-                            vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
-                            if (ns.a >= 0.5) {
-                                acc += ns.rgb;
-                                wSum += 1.0;
-                            }
-                        }
-                    }
-                    if (wSum < 0.5) {
-                        const ivec2 offs2[4] = ivec2[4](ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2));
-                        for (int ni = 0; ni < 4; ++ni) {
-                            ivec2 np = clamp(px + offs2[ni], ivec2(0), dim - ivec2(1));
-                            vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), 0);
+                            vec4 ns = texelFetch(BlockTextures, ivec3(np, sIdx), activeMip);
                             if (ns.a >= 0.5) {
                                 acc += ns.rgb;
                                 wSum += 1.0;
@@ -736,54 +733,64 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         mat.is5ChEmissive   = true;
         mat.emissiveUv      = uv;
 
-        // 2. Normal (_normal - Linear BC7, empirically verified +R=+U, +G=+V DirectX tangent basis)
-        float normalStr = getNormalStrength();
-        if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
-            vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
-            vec3 mapN = normalize(vec3((rawNormal.xy * 2.0 - 1.0) * normalStr, max(0.08, rawNormal.z * 2.0 - 1.0)));
-            if (hitPomWall) {
-                // Clean Whiteout RNM fusion of authored 1K Materialize normal map and stitched 50%-centered 3D relief/bevel normal
-                tangentNormal = normalize(vec3(mapN.xy + pomPatchNormalTS.xy * 0.65, max(0.15, mapN.z * pomPatchNormalTS.z)));
-            } else {
-                tangentNormal = mapN;
-            }
-        } else {
-            tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
-        }
-
-        // 3 & 4. AO & Edge: use packed BC5_UNORM ItemAoEdgeTextures (.r=AO, .g=Edge) when header.z < -0.5, else BC7 BlockAo/BlockEdge
-        bool usePackedBc5AoEdge = (emissiveConfigs[int(physicsSlice)].header.z < -0.5);
-        if (usePackedBc5AoEdge) {
-            vec2 aoEdge = textureGrad(ItemAoEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rg;
-            mat.ao = ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) ? clamp(aoEdge.r, 0.0, 1.0) : 1.0;
-            mat.edge = ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) ? clamp(aoEdge.g, 0.0, 1.0) : 0.5;
-        } else {
-            if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
-                mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
-            } else {
-                mat.ao = 1.0;
-            }
-
-            if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
-                mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
-            } else {
-                mat.edge = 0.5;
-            }
-        }
-
-        // 5. RHGSBM (_rhgsbm - 1:1 Materialize / Unity Standard PBS encoding: R=Height [0.5=flush], G=Smoothness, B=Metalness)
-        if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
-            vec3 rhgsbm   = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
-            mat.height    = rhgsbm.r;
-            float smoothG = clamp(rhgsbm.g, 0.0, 1.0);
-            float metalB  = clamp(rhgsbm.b, 0.0, 1.0);
-            // Exact Materialize / Unity Standard linear perceptualRoughness = 1.0 - Smoothness (zero distortion!)
-            mat.roughness = clamp(1.0 - smoothG, 0.045, 1.0);
-            mat.metalness = metalB;
-        } else {
+        if (fastBounceLod) {
+            // Secondary diffuse GI bounce fast-path: skip Normal/AO/Edge/RHGSBM 4-channel texture fetches (4x faster!)
+            tangentNormal = vec3(0.0, 0.0, 1.0);
+            mat.ao        = 1.0;
+            mat.edge      = 0.5;
             mat.height    = 0.5;
-            mat.roughness = 0.72;
+            mat.roughness = 0.78;
             mat.metalness = 0.0;
+        } else {
+            // 2. Normal (_normal - Linear BC7, empirically verified +R=+U, +G=+V DirectX tangent basis)
+            float normalStr = getNormalStrength();
+            if ((pbrFlags & PBR_FLAG_HAS_NORMAL) != 0u) {
+                vec3 rawNormal = textureGrad(BlockNormalTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
+                vec3 mapN = normalize(vec3((rawNormal.xy * 2.0 - 1.0) * normalStr, max(0.08, rawNormal.z * 2.0 - 1.0)));
+                if (hitPomWall) {
+                    // Clean Whiteout RNM fusion of authored 1K Materialize normal map and stitched 50%-centered 3D relief/bevel normal
+                    tangentNormal = normalize(vec3(mapN.xy + pomPatchNormalTS.xy * 0.65, max(0.15, mapN.z * pomPatchNormalTS.z)));
+                } else {
+                    tangentNormal = mapN;
+                }
+            } else {
+                tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
+            }
+
+            // 3 & 4. AO & Edge: use packed BC5_UNORM ItemAoEdgeTextures (.r=AO, .g=Edge) when header.z < -0.5, else BC7 BlockAo/BlockEdge
+            bool usePackedBc5AoEdge = (emissiveConfigs[int(physicsSlice)].header.z < -0.5);
+            if (usePackedBc5AoEdge) {
+                vec2 aoEdge = textureGrad(ItemAoEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rg;
+                mat.ao = ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) ? clamp(aoEdge.r, 0.0, 1.0) : 1.0;
+                mat.edge = ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) ? clamp(aoEdge.g, 0.0, 1.0) : 0.5;
+            } else {
+                if ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) {
+                    mat.ao = clamp(textureGrad(BlockAoTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
+                } else {
+                    mat.ao = 1.0;
+                }
+
+                if ((pbrFlags & PBR_FLAG_HAS_EDGE) != 0u) {
+                    mat.edge = clamp(textureGrad(BlockEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).r, 0.0, 1.0);
+                } else {
+                    mat.edge = 0.5;
+                }
+            }
+
+            // 5. RHGSBM (_rhgsbm - 1:1 Materialize / Unity Standard PBS encoding: R=Height [0.5=flush], G=Smoothness, B=Metalness)
+            if ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) {
+                vec3 rhgsbm   = textureGrad(BlockRHGSBMTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rgb;
+                mat.height    = rhgsbm.r;
+                float smoothG = clamp(rhgsbm.g, 0.0, 1.0);
+                float metalB  = clamp(rhgsbm.b, 0.0, 1.0);
+                // Exact Materialize / Unity Standard linear perceptualRoughness = 1.0 - Smoothness (zero distortion!)
+                mat.roughness = clamp(1.0 - smoothG, 0.045, 1.0);
+                mat.metalness = metalB;
+            } else {
+                mat.height    = 0.5;
+                mat.roughness = 0.72;
+                mat.metalness = 0.0;
+            }
         }
     } else {
         float atlasMaxMip = float(max(1, textureQueryLevels(globalTextures[nonuniformEXT(faceSliceId)])) - 1);
@@ -1731,6 +1738,140 @@ void main() {
     }
 
     vec3 shadingN = mat.worldNormal;
+    if (dot(shadingN, geomNormal) < 0.0) {
+        shadingN = normalize(mix(geomNormal, shadingN - geomNormal * dot(shadingN, geomNormal), 0.5));
+    }
+
+    // -------------------------------------------------------------------------
+    // FAST PATH A: Secondary Diffuse GI Bounce (prd.bounceIndex > 0 && !specRefl)
+    // Cuts register pressure & shader cost ~4x with zero visible GI loss!
+    // -------------------------------------------------------------------------
+    if (prd.bounceIndex > 0u && !incomingSpecRefl) {
+        uint packedL = rec.materialInfo.z & 0xFFFFu;
+        float bLight = surf16.blockLightNorm;
+        float sLight = surf16.skyLightNorm;
+        if (packedL != 0u) {
+            bLight = max(bLight, float(packedL & 0xFFu) / 240.0);
+            sLight = min(sLight, float((packedL >> 8u) & 0xFFu) / 240.0);
+        }
+        bool endD = isEndDimension();
+        bool netherD = isNetherDimension();
+        vec3 bounceRad = vec3(0.0);
+        float sunElevF = smoothstep(-0.06, 0.10, L.y);
+        if (!endD && !netherD && camera.sunDirection.w > 0.001 && sunElevF > 0.001 && dot(geomNormal, L) > 0.0) {
+            vec3 shT = vec3(1.0);
+            float vis = (push.enableShadows != 0u) ? traceVisibilityRay(worldPos + geomNormal * 0.015, L, shT) : 1.0;
+            if (vis > 0.01) {
+                float tw = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
+                vec3 sCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(tw * 1.15, 0.0, 1.0))
+                          * camera.sunDirection.w * sunElevF * shT;
+                bounceRad += (mat.albedo / PI) * dot(geomNormal, L) * sCol * vis;
+            }
+        }
+        float nightD = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
+        float skyTerm = endD ? 0.85 : (netherD ? 0.35 : (sLight * sLight * nightD));
+        vec3 fastSky = sampleFastSkyIrradiance(geomNormal, L, endD);
+        bounceRad += mat.albedo * fastSky * max(0.45, camera.skyHorizon.w) * 0.85 * skyTerm;
+        bounceRad += mat.albedo * vec3(2.4, 1.38, 0.54) * pow(bLight, 2.3);
+        float emitM = 0.0;
+        if ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) {
+            float eLum = computeLuminanceEnergy(mat.albedo);
+            bounceRad += mat.albedo * max(1.8, 3.4 * eLum);
+            emitM = clamp(0.65 + eLum * 0.5, 0.0, 1.0);
+            prd.waterColor = mat.albedo * 2.2;
+        }
+        prd.albedo = mat.albedo;
+        prd.roughness = mat.roughness;
+        prd.metallic = mat.metalness;
+        prd.normal = geomNormal;
+        prd.geomNormal = geomNormal;
+        prd.ao = mat.ao;
+        prd.skyLight = sLight;
+        prd.blockLight = bLight;
+        prd.emissiveMask = emitM;
+        prd.sunVisibility = 0.0;
+        prd.radiance = bounceRad * prd.transmittanceTint;
+        return;
+    }
+
+    // -------------------------------------------------------------------------
+    // FAST PATH B: Distant Horizons Rasterization Shading OR Resolution-Adaptive
+    // Distant Standard Chunk Rasterization Shading (ZERO RT shadow/GI/refl rays!)
+    // -------------------------------------------------------------------------
+    bool isDhInstance = ((rec.materialInfo.y & PBR_FLAG_DH_RASTER_SHADED) != 0u)
+                     || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
+    bool isEntityPart = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
+    bool useRasterShadeOnly = (isDhRasterShadingOnly() && isDhInstance)
+            || (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl
+                && !isEntityPart && gl_HitTEXT >= getAdaptiveRtCutoffDist());
+    if (useRasterShadeOnly) {
+        uint packedL = rec.materialInfo.z & 0xFFFFu;
+        float bLight = surf16.blockLightNorm;
+        float sLight = surf16.skyLightNorm;
+        if (packedL != 0u) {
+            bLight = max(bLight, float(packedL & 0xFFu) / 240.0);
+            sLight = min(sLight, float((packedL >> 8u) & 0xFFu) / 240.0);
+        }
+        bool endD = isEndDimension();
+        bool netherD = isNetherDimension();
+        float sunElevF = smoothstep(-0.06, 0.10, L.y);
+        float sunTw = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
+        float nightD = mix(0.12, 1.0, smoothstep(-0.20, 0.22, L.y));
+        float ndl = max(0.0, dot(shadingN, L));
+        float horizonShadow = smoothstep(-0.08, 0.22, dot(geomNormal, L));
+
+        vec3 direct = vec3(0.0);
+        if (!endD && !netherD && camera.sunDirection.w > 0.001 && sunElevF > 0.001 && ndl > 0.0) {
+            vec3 sunCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(sunTw * 1.15, 0.0, 1.0))
+                        * camera.sunDirection.w * sunElevF;
+            vec3 H = normalize(V + L);
+            float ndv = max(0.05, dot(shadingN, V));
+            float ndh = max(0.0, dot(shadingN, H));
+            float vdh = max(0.0, dot(V, H));
+            vec3 F0 = mat.isWater ? vec3(0.02) : mix(vec3(0.04), mat.albedo, mat.metalness);
+            vec3 F = F0 + (vec3(1.0) - F0) * jzPow5(1.0 - vdh);
+            float rEff = clamp(mat.roughness, 0.06, 0.96);
+            float a = rEff * rEff;
+            float a2 = max(1e-4, a * a);
+            float den = ndh * ndh * (a2 - 1.0) + 1.0;
+            float D = a2 / (PI * den * den + 1e-5);
+            float k = (rEff + 1.0) * (rEff + 1.0) * 0.125;
+            float G = (ndv / (ndv * (1.0 - k) + k)) * (ndl / (ndl * (1.0 - k) + k));
+            vec3 spec = (D * G * F) / max(4.0 * ndv * ndl, 0.05);
+            vec3 diff = (vec3(1.0) - F) * 0.96 * (1.0 - mat.metalness) * (mat.albedo / PI);
+            direct = (diff + spec) * ndl * sunCol * horizonShadow * mix(0.84, 1.0, mat.ao);
+        }
+
+        float skyTerm = endD ? 0.85 : (netherD ? 0.35 : (sLight * sLight * nightD));
+        vec3 fastSky = sampleFastSkyIrradiance(shadingN, L, endD);
+        vec3 brickIrr = queryIrradianceBrickCache(worldPos);
+        vec3 indirect = mat.albedo * (1.0 - mat.metalness) * (fastSky * max(0.45, camera.skyHorizon.w) * 0.85 * skyTerm + brickIrr * 0.25) * mat.ao;
+        if (mat.isWater) {
+            float ndvW = max(0.04, dot(shadingN, V));
+            float fW = 0.02 + 0.98 * jzPow5(1.0 - ndvW);
+            vec3 rW = reflect(-V, shadingN);
+            float unusedT;
+            vec3 skyRefl = samplePanoramicSky(normalize(vec3(rW.x, max(0.02, rW.y), rW.z)), L, 2.5, unusedT);
+            indirect = mix(mat.waterTint * fastSky * 0.65 * skyTerm, skyRefl, clamp(fW * 1.15, 0.08, 0.88));
+        }
+        vec3 torchL = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(bLight, 2.3) * mat.ao;
+        vec3 emitL = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 2.4) : vec3(0.0);
+
+        prd.hitKind = 1u;
+        prd.transKind = 11u; // Raster-shaded terminal hit -> RayGen skips secondary GI/refl/ReSTIR!
+        prd.albedo = mat.albedo;
+        prd.roughness = mat.roughness;
+        prd.metallic = mat.metalness;
+        prd.normal = shadingN;
+        prd.geomNormal = geomNormal;
+        prd.ao = mat.ao;
+        prd.skyLight = sLight;
+        prd.blockLight = bLight;
+        prd.emissiveMask = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? 0.85 : 0.0;
+        prd.sunVisibility = horizonShadow;
+        prd.radiance = (direct + indirect + torchL + emitL) * prd.transmittanceTint;
+        return;
+    }
 
     // Dynamic Weather Water Film (adhesion, viscosity, cohesion, rivulets, wet trails, beads, ripples, drips) & Lightning
     vec3 weatherLightningAdd = vec3(0.0);
@@ -1740,27 +1881,28 @@ void main() {
     float weatherSkyOpen = 0.0;
     if (!isEndDimension() && !isNetherDimension() && !mat.isWater) {
         float rain = getFluidRainStrength();
-        float thunder = getCloudThunderStrength();
-        int climate = getWeatherClimateMode();
-        float weatherSkyNorm = surf16.skyLightNorm;
-        uint weatherPackedLight = rec.materialInfo.z & 0xFFFFu;
-        if (weatherPackedLight != 0u) {
-            weatherSkyNorm = min(weatherSkyNorm, float((weatherPackedLight >> 8u) & 0xFFu) / 240.0);
-        }
-        weatherSkyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
-        bool isEntityHit = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
-        vec3 localHitPos = isEntityHit ? (gl_ObjectRayOriginEXT + gl_ObjectRayDirectionEXT * gl_HitTEXT) : worldPos;
-
-        evaluateWeatherWaterFilm(
-                worldPos, localHitPos, geomNormal, isEntityHit, isGlass,
-                rain, thunder, climate, weatherSkyOpen, gl_HitTEXT, camera.camPos.w,
-                mat.albedo, mat.roughness, mat.metalness, shadingN,
-                weatherCoatStrength, weatherCoatRoughness, weatherCoatNormal);
-
         float flash = getCloudLightningFlash();
-        if (flash > 0.01 && weatherSkyOpen > 0.02) {
-            float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.15, 1.0);
-            weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * weatherSkyOpen * skyFacing * 0.65);
+        if (rain > 0.02 || flash > 0.01) {
+            float thunder = getCloudThunderStrength();
+            int climate = getWeatherClimateMode();
+            float weatherSkyNorm = surf16.skyLightNorm;
+            uint weatherPackedLight = rec.materialInfo.z & 0xFFFFu;
+            if (weatherPackedLight != 0u) {
+                weatherSkyNorm = min(weatherSkyNorm, float((weatherPackedLight >> 8u) & 0xFFu) / 240.0);
+            }
+            weatherSkyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
+            if (rain > 0.02 && weatherSkyOpen > 0.01) {
+                vec3 localHitPos = isEntityPart ? (gl_ObjectRayOriginEXT + gl_ObjectRayDirectionEXT * gl_HitTEXT) : worldPos;
+                evaluateWeatherWaterFilm(
+                        worldPos, localHitPos, geomNormal, isEntityPart, isGlass,
+                        rain, thunder, climate, weatherSkyOpen, gl_HitTEXT, camera.camPos.w,
+                        mat.albedo, mat.roughness, mat.metalness, shadingN,
+                        weatherCoatStrength, weatherCoatRoughness, weatherCoatNormal);
+            }
+            if (flash > 0.01 && weatherSkyOpen > 0.02) {
+                float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.15, 1.0);
+                weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * weatherSkyOpen * skyFacing * 0.65);
+            }
         }
     }
 

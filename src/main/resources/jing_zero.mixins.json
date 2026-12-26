@@ -151,7 +151,9 @@
       "DownloadedPackSourceSecurityMixin",
       "ClientPacketSecurityMixin",
       "ParticleEngineMixin",
-      "LightningBoltRendererMixin"
+      "LightningBoltRendererMixin",
+      "MinecraftClientProfilerMixin",
+      "GameRendererProfilerMixin"
     ],
     "injectors": {
         "defaultRequire": 1

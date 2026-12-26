@@ -835,5 +835,9 @@
   "jz.physics.opt.impact_audio": "Debris Impact Clatter Audio",
   "jz.physics.desc.impact_audio": "Plays throttled material-matched block impact and shatter sounds when BEPU shards collide with terrain.",
   "jz.physics.opt.suppress_vanilla_particles": "Replace Vanilla 2D Break Particles",
-  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire."
+  "jz.physics.desc.suppress_vanilla_particles": "Disables flat 2D Minecraft block-break squares and explosion billboard sprites in favor of 3D BEPU shards and OpenVKL 3D volumetric dust/smoke/fire.",
+  "jz.video.opt.dh_raster_shading": "Растеризация дальнего горизонта",
+  "jz.video.opt.dh_raster_shading.desc": "Затеняет чанки дальнего горизонта аппаратной растеризацией вместо трассировки лучей (RT).\\n• Вкл. (Рекомендуется): Значительно повышает FPS за счёт отказа от дальних RT-лучей.\\n• Выкл.: Полная аппаратная трассировка лучей для горизонта.",
+  "jz.video.opt.adaptive_dist_raster": "Адаптивная граница RT по разрешению",
+  "jz.video.opt.adaptive_dist_raster.desc": "Автоматически переключает стандартные чанки за пределами незаметного глазу расстояния (по разрешению экрана и FOV) с RT на быструю растеризацию.\\n• 1080p: ~86м | 1440p: ~114м | 4K: ~171м.\\n• Выкл.: Полный RT на всей дистанции прорисовки."
 }

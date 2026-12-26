@@ -117,6 +117,7 @@ public final class DistantHorizonsEngine {
     private volatile int lodTransitionThreshold = 4; // 1 .. 16 DH macro-chunks (64x64) per LOD ring
     private volatile int lodGeometryMode = 1; // 0=Voxel SVO, 1=Smooth Real Terrain
     private volatile int volumetricFlowMode = 1; // 0=Static Sampling, 1=Seamless Continuous Flow
+    private volatile boolean rasterShadingOnly = true; // True = shade DH via hardware meshlet rasterization / non-RT shading
     private int lastCenterSnapX = Integer.MIN_VALUE;
 
     private MemorySegment device = MemorySegment.NULL;
@@ -148,6 +149,7 @@ public final class DistantHorizonsEngine {
 
     private VulkanBLAS opaqueLodBlas = null;
     private VulkanBLAS waterLodBlas = null;
+    private net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets opaqueLodMeshlets = null;
     private float builtOriginX = 0f;
     private float builtOriginZ = 0f;
 
@@ -492,6 +494,20 @@ public final class DistantHorizonsEngine {
             int textureMode,
             int geometryMode,
             int volumetricFlowMode) {
+        configure(enabled, lodDevice, distanceBlocks, lodLevels, transitionThreshold,
+                textureMode, geometryMode, volumetricFlowMode, this.rasterShadingOnly);
+    }
+
+    public synchronized void configure(
+            boolean enabled,
+            int lodDevice,
+            int distanceBlocks,
+            int lodLevels,
+            int transitionThreshold,
+            int textureMode,
+            int geometryMode,
+            int volumetricFlowMode,
+            boolean rasterShadingOnly) {
         this.enabled = enabled;
         this.lodDevice = (lodDevice == 0) ? 0 : 1;
         this.distanceBlocks = Math.max(MIN_DH_DISTANCE_BLOCKS,
@@ -501,6 +517,7 @@ public final class DistantHorizonsEngine {
         this.lodTextureMode = (textureMode == 1) ? 1 : 0;
         this.lodGeometryMode = (geometryMode == 0) ? 0 : 1;
         this.volumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
+        this.rasterShadingOnly = rasterShadingOnly;
         if (!enabled) {
             pendingGpuJob = null;
             inFlightGpuReadback = null;
@@ -510,6 +527,10 @@ public final class DistantHorizonsEngine {
             releaseLodBlases();
             lastCenterSnapX = Integer.MIN_VALUE;
         }
+    }
+
+    public boolean isRasterShadingOnly() {
+        return rasterShadingOnly;
     }
 
     /**
@@ -1295,6 +1316,25 @@ public final class DistantHorizonsEngine {
         if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
             return;
         }
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long tDh = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "DH::UpdateAndRegister");
+        try {
+            updateAndRegisterInternal(level, camX, camZ, loadedRadiusBlocks, tlas, blocksAtlasId, frameSyncId, registeredChunkColumns, ctx);
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, tDh, "DH::UpdateAndRegister");
+        }
+    }
+
+    private void updateAndRegisterInternal(
+            Level level,
+            double camX,
+            double camZ,
+            int loadedRadiusBlocks,
+            VulkanTLAS tlas,
+            int blocksAtlasId,
+            long frameSyncId,
+            Set<Long> registeredChunkColumns,
+            VulkanContext ctx) {
 
         // 1. Upload any completed off-thread DH mesh non-blockingly into GPU BLASes
         DhMeshCpuData readyMesh = completedMeshUpload.getAndSet(null);
@@ -1476,23 +1516,46 @@ public final class DistantHorizonsEngine {
             });
         }
 
-        // 7. Register currently resident opaque & water DH BLASes into frame TLAS
-        if (opaqueLodBlas != null && opaqueLodBlas.isBuilt()
+        // 7. Register currently resident opaque & water DH geometry:
+        //    - When rasterShadingOnly is ON and Hybrid Meshlet G-Buffer is active: rasterize DH opaque meshlets
+        //      directly on hardware Mesh Shaders (w=2.0) and SKIP adding DH opaque BLAS to HWRT TLAS (saves huge BVH traversal!).
+        //    - When rasterShadingOnly is OFF (or Mesh Shaders unavailable): register opaqueLodBlas into HWRT TLAS.
+        var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
+        boolean dhQueuedOnRaster = false;
+        if (rasterShadingOnly && opaqueLodMeshlets != null && gPipe.isHybridMeshletGbufferPipelineReady()) {
+            float camY = 64.0f;
+            try {
+                var mc = net.minecraft.client.Minecraft.getInstance();
+                if (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+                    camY = (float) mc.gameRenderer.getMainCamera().getPosition().y;
+                }
+            } catch (Throwable ignored) {
+            }
+            int added = gPipe.queueCachedChunkMeshlets(
+                    opaqueLodMeshlets, null, blocksAtlasId,
+                    builtOriginX - (float) camX, -camY, builtOriginZ - (float) camZ, true);
+            dhQueuedOnRaster = (added > 0);
+        }
+        if (!dhQueuedOnRaster && opaqueLodBlas != null && opaqueLodBlas.isBuilt()
                 && !opaqueLodBlas.getHandle().equals(MemorySegment.NULL)) {
+            int dhOpFlags = ((lodTextureMode == 1) ? PBR_FLAG_DH_PALETTE_NOISE : 0)
+                    | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
             tlas.touchStaticChunkInstance(
                     LOD_STATIC_KEY_OPAQUE, opaqueLodBlas,
                     builtOriginX, 0f, builtOriginZ,
                     0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
-                    (lodTextureMode == 1) ? PBR_FLAG_DH_PALETTE_NOISE : 0,
+                    dhOpFlags,
                     frameSyncId);
         }
         if (waterLodBlas != null && waterLodBlas.isBuilt()
                 && !waterLodBlas.getHandle().equals(MemorySegment.NULL)) {
+            int dhWaterFlags = VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE
+                    | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
             tlas.touchStaticChunkInstance(
                     LOD_STATIC_KEY_WATER, waterLodBlas,
                     builtOriginX, 0f, builtOriginZ,
                     2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
-                    VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE,
+                    dhWaterFlags,
                     frameSyncId);
         }
     }
@@ -1523,11 +1586,18 @@ public final class DistantHorizonsEngine {
     private void applyCompletedMeshUpload(VulkanContext ctx, DhMeshCpuData data) {
         VulkanBLAS newOpaque = null;
         VulkanBLAS newWater = null;
+        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newOpaqueMeshlets = null;
         if (data.opV() > 0 && data.opI() > 0) {
             newOpaque = uploadLodBlas(ctx.getDevice(),
                     data.opPos(), data.opNorm(), data.opUv(),
                     data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
                     data.opIdx(), data.opV(), data.opI());
+            if (net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+                newOpaqueMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                        data.opPos(), data.opNorm(), data.opUv(),
+                        data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
+                        data.opIdx(), data.opV(), data.opI());
+            }
         }
         if (data.wV() > 0 && data.wI() > 0) {
             newWater = uploadLodBlas(ctx.getDevice(),
@@ -1538,6 +1608,7 @@ public final class DistantHorizonsEngine {
         releaseLodBlases();
         this.opaqueLodBlas = newOpaque;
         this.waterLodBlas = newWater;
+        this.opaqueLodMeshlets = newOpaqueMeshlets;
         this.builtOriginX = data.originX();
         this.builtOriginZ = data.originZ();
     }
@@ -1748,6 +1819,10 @@ public final class DistantHorizonsEngine {
         if (waterLodBlas != null) {
             waterLodBlas.destroy();
             waterLodBlas = null;
+        }
+        if (opaqueLodMeshlets != null) {
+            opaqueLodMeshlets.close();
+            opaqueLodMeshlets = null;
         }
     }
 
