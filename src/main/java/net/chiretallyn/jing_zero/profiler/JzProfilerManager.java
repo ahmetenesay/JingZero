@@ -286,6 +286,16 @@ public final class JzProfilerManager {
         Path prefix = outDir.resolve(tool.cliName() + "_" + ts);
         TraceTimelineRecorder recorder = timelineRecorders[tool.ordinal()];
 
+        // Intel VTune and Intel Advisor both inject TPSS/Pin into the JVM PID and deadlock if attached concurrently.
+        if (tool == ProfilerTool.VTUNE && advisor.isCollectorBusy()) {
+            safeFeedback.accept("[JingZero-Profiler] Cannot start VTune while Intel Advisor is still recording or finalizing (Intel Pin/TPSS collectors cannot attach to the same PID simultaneously). Wait for Advisor to finish first.");
+            return false;
+        }
+        if (tool == ProfilerTool.ADVISOR && vtune.isCollectorBusy()) {
+            safeFeedback.accept("[JingZero-Profiler] Cannot start Intel Advisor while VTune is still recording or finalizing (Intel Pin/TPSS collectors cannot attach to the same PID simultaneously). Wait for VTune to finish first.");
+            return false;
+        }
+
         boolean started = switch (tool) {
             case VTUNE -> vtune.startCapture(prefix, safeFeedback);
             case ADVISOR -> advisor.startCapture(prefix, safeFeedback);

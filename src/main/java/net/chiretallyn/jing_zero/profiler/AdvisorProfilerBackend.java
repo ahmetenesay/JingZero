@@ -40,6 +40,7 @@ public final class AdvisorProfilerBackend {
     private final ConcurrentHashMap<String, MemorySegment> stringHandles = new ConcurrentHashMap<>(256);
     private final ConcurrentHashMap<String, MemorySegment> cStringCache = new ConcurrentHashMap<>(128);
     private final AtomicBoolean captureRunning = new AtomicBoolean(false);
+    private final AtomicBoolean finalizing = new AtomicBoolean(false);
     private volatile MemorySegment nullIttId = MemorySegment.NULL;
     private volatile boolean initialized = false;
     private volatile boolean nativeReady = false;
@@ -254,10 +255,75 @@ public final class AdvisorProfilerBackend {
         });
     }
 
+    private static boolean hasRuntoolIpc(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return false;
+        try (var stream = Files.list(dir)) {
+            return stream.anyMatch(p -> {
+                String fn = p.getFileName().toString();
+                return fn.startsWith("runtool.") && fn.endsWith(".ipc");
+            });
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void terminateProcessTree(Process proc) {
+        if (proc == null) return;
+        try {
+            proc.descendants().forEach(ProcessHandle::destroy);
+            proc.destroy();
+            if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                proc.destroyForcibly();
+                proc.waitFor(5, TimeUnit.SECONDS);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Resolves the active Intel Advisor collection result subdirectory (typically {@code <projectDir>/e000/hs000})
+     * required by {@code advisor --command=stop -r <resultDir>}.
+     */
+    public static Path resolveActiveResultDir(Path projectDir) {
+        if (projectDir == null) return null;
+        try {
+            if (Files.isDirectory(projectDir)) {
+                try (var walk = Files.walk(projectDir, 3)) {
+                    Optional<Path> ipcDir = walk
+                            .filter(Files::isRegularFile)
+                            .filter(p -> {
+                                String fn = p.getFileName().toString();
+                                return fn.equals("MasterCollectionFlag.dflgadvixe")
+                                        || (fn.startsWith("runtool.") && fn.endsWith(".ipc"))
+                                        || fn.endsWith(".advixe");
+                            })
+                            .map(Path::getParent)
+                            .filter(Files::isDirectory)
+                            .findFirst();
+                    if (ipcDir.isPresent()) {
+                        return ipcDir.get().toAbsolutePath().normalize();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return projectDir.resolve("e000").resolve("hs000").toAbsolutePath().normalize();
+    }
+
+    public boolean isCollectorBusy() {
+        Process p = this.activeCollectorProcess;
+        return captureRunning.get() || finalizing.get() || (p != null && p.isAlive());
+    }
+
     /**
      * Starts a real Intel Advisor Survey capture attached to this JVM PID.
      */
     public synchronized boolean startCapture(Path projectDir, Consumer<String> feedback) {
+        if (finalizing.get()) {
+            feedback.accept("[JingZero-Profiler] Intel Advisor is still finalizing the previous capture -> " + activeProjectDir + "; please wait.");
+            return false;
+        }
         if (!captureRunning.compareAndSet(false, true)) {
             feedback.accept("[JingZero-Profiler] Advisor capture is already running -> " + activeProjectDir);
             return false;
@@ -326,36 +392,6 @@ public final class AdvisorProfilerBackend {
     }
 
     /**
-     * Resolves the active Intel Advisor collection result subdirectory (typically {@code <projectDir>/e000/hs000})
-     * required by {@code advisor --command=stop -r <resultDir>}.
-     */
-    public static Path resolveActiveResultDir(Path projectDir) {
-        if (projectDir == null) return null;
-        try {
-            if (Files.isDirectory(projectDir)) {
-                try (var walk = Files.walk(projectDir, 3)) {
-                    Optional<Path> ipcDir = walk
-                            .filter(Files::isRegularFile)
-                            .filter(p -> {
-                                String fn = p.getFileName().toString();
-                                return fn.equals("MasterCollectionFlag.dflgadvixe")
-                                        || (fn.startsWith("runtool.") && fn.endsWith(".ipc"))
-                                        || fn.endsWith(".advixe");
-                            })
-                            .map(Path::getParent)
-                            .filter(Files::isDirectory)
-                            .findFirst();
-                    if (ipcDir.isPresent()) {
-                        return ipcDir.get().toAbsolutePath().normalize();
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        return projectDir.resolve("e000").resolve("hs000").toAbsolutePath().normalize();
-    }
-
-    /**
      * Gracefully stops the running Intel Advisor Survey capture and finalizes the project.
      */
     public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
@@ -363,6 +399,7 @@ public final class AdvisorProfilerBackend {
             feedback.accept("[JingZero-Profiler] No active Advisor capture to stop.");
             return false;
         }
+        finalizing.set(true);
         pauseCollection();
         final Path cli = this.activeCliPath;
         final Path projectDir = this.activeProjectDir;
@@ -373,38 +410,72 @@ public final class AdvisorProfilerBackend {
 
         Thread stopper = new Thread(() -> {
             try {
+                boolean cleanExit = true;
+                int collectorExit = 0;
                 if (cli != null && projectDir != null && collector != null && collector.isAlive()) {
+                    // Wait for advixe-runss cold-start IPC socket (runtool.<pid>.ipc) before sending stop
+                    long ipcDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                     Path activeResDir = resolveActiveResultDir(projectDir);
-                    Process stopProc = new ProcessBuilder(
-                            cli.toString(),
-                            "--command=stop",
-                            "-r", activeResDir.toString()
-                    ).redirectErrorStream(true).start();
-                    byte[] stopOut = stopProc.getInputStream().readAllBytes();
-                    boolean stopDone = stopProc.waitFor(20, TimeUnit.SECONDS);
-                    int stopCode = stopDone ? stopProc.exitValue() : -1;
-                    if (stopCode != 0) {
-                        LOGGER.warn("[Advisor] --command=stop -r {} exited with code {}: {}",
-                                activeResDir, stopCode, new String(stopOut, StandardCharsets.UTF_8).trim());
+                    while (collector.isAlive() && !hasRuntoolIpc(activeResDir) && System.nanoTime() < ipcDeadline) {
+                        Thread.sleep(250);
+                        activeResDir = resolveActiveResultDir(projectDir);
+                    }
+                    if (collector.isAlive() && hasRuntoolIpc(activeResDir)) {
+                        Thread.sleep(600);
+                    }
+
+                    for (int attempt = 1; attempt <= 5 && collector.isAlive(); attempt++) {
+                        activeResDir = resolveActiveResultDir(projectDir);
+                        Process stopProc = new ProcessBuilder(
+                                cli.toString(),
+                                "--command=stop",
+                                "-r", activeResDir.toString()
+                        ).redirectErrorStream(true).start();
+                        byte[] stopOut = stopProc.getInputStream().readAllBytes();
+                        boolean stopDone = stopProc.waitFor(20, TimeUnit.SECONDS);
+                        int stopCode = stopDone ? stopProc.exitValue() : -1;
+                        if (stopCode == 0) {
+                            break;
+                        }
+                        LOGGER.warn("[Advisor] --command=stop -r {} attempt {}/5 exited with code {}: {}",
+                                activeResDir, attempt, stopCode, new String(stopOut, StandardCharsets.UTF_8).trim());
+                        if (collector.isAlive()) {
+                            Thread.sleep(2000);
+                        }
                     }
 
                     boolean exited = collector.waitFor(180, TimeUnit.SECONDS);
                     if (!exited) {
-                        LOGGER.warn("[Advisor] Collector finalization exceeded 180s; terminating gracefully.");
-                        collector.destroy();
-                        collector.waitFor(15, TimeUnit.SECONDS);
+                        cleanExit = false;
+                        LOGGER.warn("[Advisor] Collector finalization exceeded 180s; terminating process tree.");
+                        terminateProcessTree(collector);
+                    } else {
+                        collectorExit = collector.exitValue();
                     }
                 }
                 if (onComplete != null) {
                     onComplete.run();
                 }
-                LOGGER.info("[Advisor] Survey capture finalized -> {}", projectDir);
-                feedback.accept("[JingZero-Profiler] Intel Advisor capture SAVED -> " + projectDir
-                        + " (open " + projectDir.getFileName() + ".advixeproj in Intel Advisor GUI or run 'advisor --report=survey --project-dir="
-                        + projectDir + "')");
+                Path projFile = projectDir != null
+                        ? projectDir.resolve(projectDir.getFileName() + ".advixeproj")
+                        : null;
+                boolean hasResult = projFile != null && Files.isRegularFile(projFile);
+                if (cleanExit && hasResult) {
+                    LOGGER.info("[Advisor] Survey capture finalized (exit={}) -> {}", collectorExit, projectDir);
+                    feedback.accept("[JingZero-Profiler] Intel Advisor capture SAVED -> " + projectDir
+                            + " (open " + projectDir.getFileName() + ".advixeproj in Intel Advisor GUI or run 'advisor --report=survey --project-dir="
+                            + projectDir + "')");
+                } else {
+                    LOGGER.warn("[Advisor] Survey capture finished with warnings (cleanExit={}, exit={}, hasResult={}) -> {}",
+                            cleanExit, collectorExit, hasResult, projectDir);
+                    feedback.accept("[JingZero-Profiler] Intel Advisor capture finished with warnings (cleanExit=" + cleanExit
+                            + ", exit=" + collectorExit + ") -> " + projectDir);
+                }
             } catch (Throwable t) {
                 LOGGER.error("[Advisor] Error stopping capture", t);
                 feedback.accept("[JingZero-Profiler] Advisor stop error: " + t.getMessage());
+            } finally {
+                finalizing.set(false);
             }
         }, "JZ-Advisor-Stopper");
         stopper.setDaemon(true);
@@ -426,9 +497,13 @@ public final class AdvisorProfilerBackend {
                 Path activeResDir = resolveActiveResultDir(projectDir);
                 new ProcessBuilder(cli.toString(), "--command=stop", "-r", activeResDir.toString())
                         .redirectErrorStream(true).start().waitFor(10, TimeUnit.SECONDS);
-                collector.waitFor(20, TimeUnit.SECONDS);
+                if (!collector.waitFor(20, TimeUnit.SECONDS)) {
+                    terminateProcessTree(collector);
+                }
             }
         } catch (Throwable ignored) {
+        } finally {
+            finalizing.set(false);
         }
     }
 }

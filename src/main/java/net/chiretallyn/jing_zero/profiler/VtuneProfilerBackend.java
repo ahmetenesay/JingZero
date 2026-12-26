@@ -42,6 +42,7 @@ public final class VtuneProfilerBackend {
     private final ConcurrentHashMap<String, CounterSlot>[] counterSlotsByDomain =
             new ConcurrentHashMap[ProfilerDomain.VALUES.length];
     private final AtomicBoolean captureRunning = new AtomicBoolean(false);
+    private final AtomicBoolean finalizing = new AtomicBoolean(false);
     private volatile MemorySegment nullIttId = MemorySegment.NULL;
     private volatile boolean initialized = false;
     private volatile boolean nativeReady = false;
@@ -245,10 +246,45 @@ public final class VtuneProfilerBackend {
         });
     }
 
+    private static boolean hasRuntoolIpc(Path dir) {
+        if (dir == null || !Files.isDirectory(dir)) return false;
+        try (var stream = Files.list(dir)) {
+            return stream.anyMatch(p -> {
+                String fn = p.getFileName().toString();
+                return fn.startsWith("runtool.") && fn.endsWith(".ipc");
+            });
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void terminateProcessTree(Process proc) {
+        if (proc == null) return;
+        try {
+            proc.descendants().forEach(ProcessHandle::destroy);
+            proc.destroy();
+            if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                proc.descendants().forEach(ProcessHandle::destroyForcibly);
+                proc.destroyForcibly();
+                proc.waitFor(5, TimeUnit.SECONDS);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isCollectorBusy() {
+        Process p = this.activeCollectorProcess;
+        return captureRunning.get() || finalizing.get() || (p != null && p.isAlive());
+    }
+
     /**
      * Starts a real Intel VTune CLI hotspots capture attached to this JVM PID.
      */
     public synchronized boolean startCapture(Path resultDir, Consumer<String> feedback) {
+        if (finalizing.get()) {
+            feedback.accept("[JingZero-Profiler] VTune is still finalizing the previous capture -> " + activeResultDir + "; please wait.");
+            return false;
+        }
         if (!captureRunning.compareAndSet(false, true)) {
             feedback.accept("[JingZero-Profiler] VTune capture is already running -> " + activeResultDir);
             return false;
@@ -327,6 +363,7 @@ public final class VtuneProfilerBackend {
             feedback.accept("[JingZero-Profiler] No active VTune capture to stop.");
             return false;
         }
+        finalizing.set(true);
         pauseCollection();
         final Path cli = this.activeCliPath;
         final Path resultDir = this.activeResultDir;
@@ -337,33 +374,70 @@ public final class VtuneProfilerBackend {
 
         Thread stopper = new Thread(() -> {
             try {
+                boolean cleanExit = true;
+                int collectorExit = 0;
                 if (cli != null && resultDir != null && collector != null && collector.isAlive()) {
-                    Process stopProc = new ProcessBuilder(
-                            cli.toString(),
-                            "-command", "stop",
-                            "-r", resultDir.toString()
-                    ).redirectErrorStream(true).start();
-                    stopProc.waitFor(20, TimeUnit.SECONDS);
+                    // Wait for amplxe-runss cold-start IPC socket (runtool.<pid>.ipc) before sending stop
+                    long ipcDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+                    while (collector.isAlive() && !hasRuntoolIpc(resultDir) && System.nanoTime() < ipcDeadline) {
+                        Thread.sleep(250);
+                    }
+                    if (collector.isAlive() && hasRuntoolIpc(resultDir)) {
+                        // Brief settle so Pin/MRTE attach finishes before detach RPC arrives
+                        Thread.sleep(600);
+                    }
+
+                    // Send stop command with retry if collector is still initializing RPC handler
+                    for (int attempt = 1; attempt <= 5 && collector.isAlive(); attempt++) {
+                        Process stopProc = new ProcessBuilder(
+                                cli.toString(),
+                                "-command", "stop",
+                                "-r", resultDir.toString()
+                        ).redirectErrorStream(true).start();
+                        byte[] stopOut = stopProc.getInputStream().readAllBytes();
+                        boolean stopDone = stopProc.waitFor(20, TimeUnit.SECONDS);
+                        int stopCode = stopDone ? stopProc.exitValue() : -1;
+                        if (stopCode == 0) {
+                            break;
+                        }
+                        LOGGER.warn("[VTune] -command stop attempt {}/5 exited with code {}: {}",
+                                attempt, stopCode, new String(stopOut, StandardCharsets.UTF_8).trim());
+                        if (collector.isAlive()) {
+                            Thread.sleep(2000);
+                        }
+                    }
 
                     boolean exited = collector.waitFor(180, TimeUnit.SECONDS);
                     if (!exited) {
-                        LOGGER.warn("[VTune] Collector finalization exceeded 180s; terminating gracefully.");
-                        collector.destroy();
-                        collector.waitFor(15, TimeUnit.SECONDS);
+                        cleanExit = false;
+                        LOGGER.warn("[VTune] Collector finalization exceeded 180s; terminating process tree.");
+                        terminateProcessTree(collector);
+                    } else {
+                        collectorExit = collector.exitValue();
                     }
                 }
                 if (onComplete != null) {
                     onComplete.run();
                 }
-                String vtuneFile = resultDir != null
-                        ? resultDir.resolve(resultDir.getFileName() + ".vtune").toString()
-                        : "<unknown>";
-                LOGGER.info("[VTune] Capture finalized -> {}", vtuneFile);
-                feedback.accept("[JingZero-Profiler] VTune capture SAVED -> " + vtuneFile
-                        + " (open in Intel VTune GUI or analyze via 'vtune -report hotspots -r " + resultDir + "')");
+                Path vtunePath = resultDir != null
+                        ? resultDir.resolve(resultDir.getFileName() + ".vtune")
+                        : null;
+                boolean hasResult = vtunePath != null && Files.isRegularFile(vtunePath);
+                if (cleanExit && hasResult) {
+                    LOGGER.info("[VTune] Capture finalized (exit={}) -> {}", collectorExit, vtunePath);
+                    feedback.accept("[JingZero-Profiler] VTune capture SAVED -> " + vtunePath
+                            + " (open in Intel VTune GUI or analyze via 'vtune -report hotspots -r " + resultDir + "')");
+                } else {
+                    LOGGER.warn("[VTune] Capture finished with warnings (cleanExit={}, exit={}, hasResult={}) -> {}",
+                            cleanExit, collectorExit, hasResult, resultDir);
+                    feedback.accept("[JingZero-Profiler] VTune capture finished with warnings (cleanExit=" + cleanExit
+                            + ", exit=" + collectorExit + ") -> " + resultDir);
+                }
             } catch (Throwable t) {
                 LOGGER.error("[VTune] Error stopping capture", t);
                 feedback.accept("[JingZero-Profiler] VTune stop error: " + t.getMessage());
+            } finally {
+                finalizing.set(false);
             }
         }, "JZ-VTune-Stopper");
         stopper.setDaemon(true);
@@ -384,9 +458,13 @@ public final class VtuneProfilerBackend {
             if (cli != null && resultDir != null && collector != null && collector.isAlive()) {
                 new ProcessBuilder(cli.toString(), "-command", "stop", "-r", resultDir.toString())
                         .redirectErrorStream(true).start().waitFor(10, TimeUnit.SECONDS);
-                collector.waitFor(15, TimeUnit.SECONDS);
+                if (!collector.waitFor(15, TimeUnit.SECONDS)) {
+                    terminateProcessTree(collector);
+                }
             }
         } catch (Throwable ignored) {
+        } finally {
+            finalizing.set(false);
         }
     }
 
