@@ -57,6 +57,7 @@ public final class NvtxProfilerBackend {
     private volatile String activeNsysSession = null;
     private volatile Path activeNsysCli = null;
     private volatile Path activeOutputPrefix = null;
+    private volatile Thread activeStarterThread = null;
 
     public NvtxProfilerBackend() {
         for (int i = 0; i < eventAttrByDomain.length; i++) {
@@ -346,7 +347,6 @@ public final class NvtxProfilerBackend {
             Thread starter = new Thread(() -> {
                 String sessionName = detectActiveNsysSession(nsysCli);
                 if (sessionName != null && captureRunning.get()) {
-                    this.activeNsysSession = sessionName;
                     Path logFile = activeOutputPrefix.getParent().resolve(activeOutputPrefix.getFileName() + "_nsys.log");
                     try {
                         List<String> cmd = List.of(
@@ -366,6 +366,7 @@ public final class NvtxProfilerBackend {
                         boolean done = p.waitFor(15, TimeUnit.SECONDS);
                         int code = done ? p.exitValue() : -1;
                         if (code == 0) {
+                            this.activeNsysSession = sessionName;
                             LOGGER.info("[NVTX] Nsight Systems session '{}' recording -> {}.nsys-rep",
                                     sessionName, activeOutputPrefix);
                             feedback.accept("[JingZero-Profiler] Nsight Systems (.nsys-rep) recording STARTED (session="
@@ -387,6 +388,7 @@ public final class NvtxProfilerBackend {
                 }
             }, "JZ-Nsys-Starter");
             starter.setDaemon(true);
+            this.activeStarterThread = starter;
             starter.start();
         } else {
             feedback.accept("[JingZero-Profiler] NVTX markers + Perfetto JSON timeline STARTED -> "
@@ -419,13 +421,22 @@ public final class NvtxProfilerBackend {
             }
         }
 
-        final String sessionName = this.activeNsysSession;
+        final Thread starterToJoin = this.activeStarterThread;
         final Path nsysCli = this.activeNsysCli;
         final Path outPrefix = this.activeOutputPrefix;
-        this.activeNsysSession = null;
+        this.activeStarterThread = null;
 
         Thread stopper = new Thread(() -> {
             try {
+                if (starterToJoin != null) {
+                    try {
+                        starterToJoin.join(10_000L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                String sessionName = this.activeNsysSession;
+                this.activeNsysSession = null;
                 if (sessionName != null && nsysCli != null) {
                     feedback.accept("[JingZero-Profiler] Stopping Nsight Systems session '" + sessionName + "'...");
                     Process p = new ProcessBuilder(

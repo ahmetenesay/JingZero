@@ -285,6 +285,7 @@ public final class AdvisorProfilerBackend {
             List<String> cmd = List.of(
                     cli.toString(),
                     "--collect=survey",
+                    "--strategy=trace:notrace",
                     "--target-pid=" + pid,
                     "--project-dir=" + activeProjectDir
             );

@@ -277,6 +277,7 @@ public final class VtuneProfilerBackend {
                     cli.toString(),
                     "-collect", "hotspots",
                     "-knob", "sampling-mode=sw",
+                    "-no-follow-child",
                     "-no-summary",
                     "-target-pid", Long.toString(pid),
                     "-r", activeResultDir.toString()
