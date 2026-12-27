@@ -55,6 +55,7 @@ public final class JZVideoConfig {
     public boolean giEnabled = true;        // Küresel Aydınlatma (GI)
     public boolean shadowsEnabled = true;   // Gerçek Zamanlı Gölgeler
     public int shadowSoftness = 1;          // 0=Keskin, 1=Yumuşak (0.5°), 2=Geniş (1.5°)
+    public int shadowMapResolution = 1;     // 0=1K (1024), 1=2K (2048), 2=4K (4096), 3=8K (8192)
     public boolean pomEnabled = true;       // Parallax Occlusion Mapping (50%-merkezli POM)
     public int pomQuality = 2;              // 0=Kapalı, 1=Hızlı (12+4), 2=Dengeli (18+5), 3=Ultra (28+6)
     public float pomHeightDepth = 0.080f;   // 0.01 .. 0.18 (50% merkezli ±kabarma & çökme derinliği)
@@ -271,6 +272,7 @@ public final class JZVideoConfig {
             giEnabled = parseBool(p.getProperty("giEnabled"), giEnabled);
             shadowsEnabled = parseBool(p.getProperty("shadowsEnabled"), shadowsEnabled);
             shadowSoftness = clampInt(p.getProperty("shadowSoftness"), 0, 2, shadowSoftness);
+            shadowMapResolution = clampInt(p.getProperty("shadowMapResolution"), 0, 3, shadowMapResolution);
             pomEnabled = parseBool(p.getProperty("pomEnabled"), pomEnabled);
             pomQuality = clampInt(p.getProperty("pomQuality"), 0, 3, pomQuality);
             pomHeightDepth = clampFloat(p.getProperty("pomHeightDepth"), 0.01f, 0.18f, pomHeightDepth);
@@ -709,6 +711,7 @@ public final class JZVideoConfig {
         p.setProperty("giEnabled", Boolean.toString(giEnabled));
         p.setProperty("shadowsEnabled", Boolean.toString(shadowsEnabled));
         p.setProperty("shadowSoftness", Integer.toString(shadowSoftness));
+        p.setProperty("shadowMapResolution", Integer.toString(shadowMapResolution));
         p.setProperty("pomEnabled", Boolean.toString(pomEnabled));
         p.setProperty("pomQuality", Integer.toString(pomQuality));
         p.setProperty("pomHeightDepth", Float.toString(pomHeightDepth));
@@ -833,5 +836,13 @@ public final class JZVideoConfig {
 
     public int resolveEnchantGlintResolution() {
         return normalizeGlintResolution(enchantGlintResolution);
+    }
+
+    /**
+     * Resolves the Hardware Meshlet Sun/Moon Shadow Map resolution in texels ({@code 1024..8192}).
+     */
+    public int resolveShadowMapResolution() {
+        int idx = Math.max(0, Math.min(3, shadowMapResolution));
+        return 1024 << idx;
     }
 }

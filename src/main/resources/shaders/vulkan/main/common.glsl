@@ -394,21 +394,27 @@ layout (binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
 // Hardware Meshlet 2048x2048 D32F Sun Shadow Map with native Hardware PCF (Set 0, Binding 23)
 layout (binding = 23, set = 0) uniform sampler2DShadow sunShadowMapSampler;
 
-// Evaluates Hardware-Rasterized 2048x2048 Sun Shadow Map via native TMU Hardware PCF (0 RT rays!).
-// Returns sun visibility [0..1] and sets inShadowBounds=true when worldPos lies inside the active 144m shadow box.
-float sampleSunShadowMapPcf(
+// Evaluates Hardware-Rasterized 1K..8K Sun/Moon Shadow Map via native TMU Hardware PCF (0 RT rays!).
+// camera.sunShadowParams.x: 0.0 = off, 1.0 = Sun shadow map (day), 2.0 = Moon shadow map (night).
+float sampleCelestialShadowMapPcf(
     vec3 worldPos,
     vec3 normalDir,
     float hitDist,
     vec2 blueNoise,
     bool highQualityPcf,
+    bool isMoonCaster,
     out bool inShadowBounds) {
     inShadowBounds = false;
-    if (camera.sunShadowParams.x < 0.5) {
+    bool modeMatch = isMoonCaster
+    ? (camera.sunShadowParams.x > 1.5)
+    : (camera.sunShadowParams.x > 0.5 && camera.sunShadowParams.x < 1.5);
+    if (!modeMatch) {
         return 1.0;
     }
-    // Normal-offset + slight slope-safe bias eliminates shadow acne on voxel faces & beveled POM relief
-    float nBias = (highQualityPcf ? 0.085 : 0.14) + clamp(hitDist * 0.0014, 0.0, 0.16);
+    // Scale normal offset gently with shadow map resolution (finer bias at 4K/8K, safer bias at 1K)
+    float invRes = max(camera.sunShadowParams.y, 1.0 / 8192.0);
+    float resScale = clamp(invRes * 2048.0, 0.45, 1.65);
+    float nBias = ((highQualityPcf ? 0.085 : 0.14) * resScale) + clamp(hitDist * 0.0012, 0.0, 0.14);
     vec3 relPos = (worldPos + normalDir * nBias) - camera.sunShadowOriginRadius.xyz;
     vec4 sc = camera.sunShadowViewProj * vec4(relPos, 1.0);
     vec2 suv = sc.xy * 0.5 + 0.5;
@@ -417,13 +423,12 @@ float sampleSunShadowMapPcf(
         return 1.0;
     }
     inShadowBounds = true;
-    float refZ = sc.z - 0.00055;
+    float refZ = sc.z - (0.00055 * resScale);
     if (!highQualityPcf) {
         // 1-tap native hardware 2x2 bilinear PCF on TMU (zero RT shadow rays for GI bounces & reflections!)
         return textureLod(sunShadowMapSampler, vec3(suv, refZ), 0.0);
     }
     // 5-tap blue-noise-rotated Vogel disk Hardware PCF (20 hardware depth comparisons -> silky soft penumbras!)
-    float invRes = max(camera.sunShadowParams.y, 1.0 / 4096.0);
     float sSoft = camera.sunShadowParams.z;
     float radiusTexels = (sSoft < 0.5) ? 0.85 : ((sSoft > 1.5) ? 2.60 : 1.55);
     float filterR = invRes * radiusTexels;
@@ -443,6 +448,16 @@ float sampleSunShadowMapPcf(
         acc += textureLod(sunShadowMapSampler, vec3(suv + ro, refZ), 0.0);
     }
     return acc * 0.20;
+}
+
+float sampleSunShadowMapPcf(
+    vec3 worldPos,
+    vec3 normalDir,
+    float hitDist,
+    vec2 blueNoise,
+    bool highQualityPcf,
+    out bool inShadowBounds) {
+    return sampleCelestialShadowMapPcf(worldPos, normalDir, hitDist, blueNoise, highQualityPcf, false, inShadowBounds);
 }
 
 uint computeIrradianceBrickIndex(vec3 worldPos) {

@@ -349,41 +349,87 @@ public final class NvtxProfilerBackend {
                 String sessionName = detectActiveNsysSession(nsysCli);
                 if (sessionName != null && captureRunning.get()) {
                     Path logFile = activeOutputPrefix.getParent().resolve(activeOutputPrefix.getFileName() + "_nsys.log");
-                    try {
-                        List<String> cmd = List.of(
-                                nsysCli.toString(),
-                                "start",
-                                "--session=" + sessionName,
-                                "--sample=none",
-                                "--cpuctxsw=none",
-                                "--backtrace=none",
-                                "--force-overwrite=true",
-                                "-o", activeOutputPrefix.toString()
-                        );
-                        Process p = new ProcessBuilder(cmd)
-                                .redirectErrorStream(true)
-                                .redirectOutput(logFile.toFile())
-                                .start();
-                        boolean done = p.waitFor(15, TimeUnit.SECONDS);
-                        int code = done ? p.exitValue() : -1;
-                        if (code == 0) {
-                            this.activeNsysSession = sessionName;
-                            LOGGER.info("[NVTX] Nsight Systems session '{}' recording -> {}.nsys-rep",
-                                    sessionName, activeOutputPrefix);
+                    String gpuName = String.valueOf(net.chiretallyn.jing_zero.hardware.HardwareMonitor.gpuName).toUpperCase(Locale.ROOT);
+                    String metricsSet = null;
+                    if (gpuName.contains("RTX 30") || gpuName.contains("A2000") || gpuName.contains("A4000") || gpuName.contains("A5000") || gpuName.contains("A6000")) {
+                        metricsSet = "ga10x-gfxt"; // Ampere GA10x Graphics Throughput (SM, RT, Raster/ROP, Tensor, FP16/32, L1/L2, DRAM)
+                    } else if (gpuName.contains("RTX 40") || gpuName.contains("ADA")) {
+                        metricsSet = "ad10x-gfxt";
+                    } else if (gpuName.contains("RTX 20") || gpuName.contains("TITAN RTX")) {
+                        metricsSet = "tu10x-gfxt";
+                    } else if (gpuName.contains("RTX 50")) {
+                        metricsSet = "gb20x";
+                    }
+
+                    java.util.ArrayList<String> tier1 = new java.util.ArrayList<>(List.of(
+                            nsysCli.toString(), "start", "--session=" + sessionName,
+                            "--gpu-metrics-devices=all", "--gpu-metrics-frequency=10000",
+                            "--sample=process-tree", "--cpuctxsw=process-tree", "--backtrace=lbr",
+                            "--force-overwrite=true", "-o", activeOutputPrefix.toString()));
+                    java.util.ArrayList<String> tier2 = new java.util.ArrayList<>(List.of(
+                            nsysCli.toString(), "start", "--session=" + sessionName,
+                            "--gpu-metrics-devices=all", "--gpu-metrics-frequency=10000",
+                            "--sample=none", "--cpuctxsw=none", "--backtrace=none",
+                            "--force-overwrite=true", "-o", activeOutputPrefix.toString()));
+                    if (metricsSet != null) {
+                        tier1.add(4, "--gpu-metrics-set=" + metricsSet);
+                        tier2.add(4, "--gpu-metrics-set=" + metricsSet);
+                    }
+                    List<String> tier3 = List.of(
+                            nsysCli.toString(), "start", "--session=" + sessionName,
+                            "--sample=none", "--cpuctxsw=none", "--backtrace=none",
+                            "--force-overwrite=true", "-o", activeOutputPrefix.toString());
+
+                    List<List<String>> tiers = List.of(tier1, tier2, tier3);
+                    String[] tierModes = {
+                            "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + CPU LBR + Vulkan",
+                            "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + Vulkan + NVTX",
+                            "Vulkan + NVTX + GPU Pass (Donanım sayaç yetkisi kapalı)"
+                    };
+
+                    int startedTier = -1;
+                    int lastCode = -1;
+                    for (int t = 0; t < tiers.size() && captureRunning.get(); t++) {
+                        try {
+                            Process p = new ProcessBuilder(tiers.get(t))
+                                    .redirectErrorStream(true)
+                                    .redirectOutput(logFile.toFile())
+                                    .start();
+                            boolean done = p.waitFor(15, TimeUnit.SECONDS);
+                            lastCode = done ? p.exitValue() : -1;
+                            if (lastCode == 0) {
+                                startedTier = t;
+                                break;
+                            }
+                            LOGGER.warn("[NVTX] nsys start tier {} exited with code {} (check {})", t + 1, lastCode, logFile);
+                        } catch (Throwable ex) {
+                            LOGGER.warn("[NVTX] nsys start tier {} failed: {}", t + 1, ex.getMessage());
+                        }
+                    }
+
+                    if (startedTier >= 0) {
+                        this.activeNsysSession = sessionName;
+                        LOGGER.info("[NVTX] Nsight Systems session '{}' recording [tier={}] -> {}.nsys-rep",
+                                sessionName, tierModes[startedTier], activeOutputPrefix);
+                        if (startedTier == 2) {
                             feedback.accept(JzProfilerCliFormatter.started("NVTX / Nsight Systems",
                                     JzProfilerCliFormatter.kv("Oturum", "\u00a7b", sessionName)
-                                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", "Vulkan + NVTX + GPU Pass"),
+                                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7e", tierModes[startedTier]),
+                                    "\u00a7e10kHz GPU Silikon sayaçları için NVIDIA Denetim Masası > Geliştirici > GPU Performans Sayaçlarına İzin Ver açın.",
                                     JzProfilerCliFormatter.kv("Çıktı", "\u00a7e", activeOutputPrefix.getFileName() + ".nsys-rep"),
                                     JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler nvtx stop")));
                         } else {
-                            LOGGER.warn("[NVTX] nsys start exited with code {} (check {})", code, logFile);
-                            feedback.accept(JzProfilerCliFormatter.warning("NSYS BAŞLATILAMADI (NVTX AKTİF)",
-                                    JzProfilerCliFormatter.kv("Çıkış Kodu", "\u00a7e", Integer.toString(code)),
-                                    JzProfilerCliFormatter.kv("Log", "\u00a77", JzProfilerCliFormatter.shortenPath(logFile)),
-                                    "\u00a77NVTX işaretleyicileri ve JSON timeline kaydı devam ediyor."));
+                            feedback.accept(JzProfilerCliFormatter.started("NVTX / Nsight Systems (Donanım)",
+                                    JzProfilerCliFormatter.kv("Oturum", "\u00a7b", sessionName)
+                                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", tierModes[startedTier]),
+                                    JzProfilerCliFormatter.kv("Çıktı", "\u00a7e", activeOutputPrefix.getFileName() + ".nsys-rep"),
+                                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler nvtx stop")));
                         }
-                    } catch (Throwable t) {
-                        LOGGER.warn("[NVTX] Failed invoking nsys start: {}", t.getMessage());
+                    } else {
+                        feedback.accept(JzProfilerCliFormatter.warning("NSYS BAŞLATILAMADI (NVTX AKTİF)",
+                                JzProfilerCliFormatter.kv("Çıkış Kodu", "\u00a7e", Integer.toString(lastCode)),
+                                JzProfilerCliFormatter.kv("Log", "\u00a77", JzProfilerCliFormatter.shortenPath(logFile)),
+                                "\u00a77NVTX işaretleyicileri ve JSON timeline kaydı devam ediyor."));
                     }
                 } else {
                     feedback.accept(JzProfilerCliFormatter.started("NVTX + Perfetto JSON",

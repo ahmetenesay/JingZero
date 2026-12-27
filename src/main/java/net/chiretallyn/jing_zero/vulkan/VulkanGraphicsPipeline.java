@@ -317,11 +317,12 @@ public final class VulkanGraphicsPipeline {
     private MemorySegment meshletShadowPipeline = MemorySegment.NULL;
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier sunShadowDepth;
     private MemorySegment sunShadowSampler = MemorySegment.NULL;
+    private volatile int activeSunShadowSize = SUN_SHADOW_SIZE;
     private volatile int sunShadowGeneration = 0;
     private volatile boolean sunShadowPopulatedThisFrame = false;
-    private volatile float lastMeshletSunX = 0.45f, lastMeshletSunY = 0.82f, lastMeshletSunZ = 0.35f, lastMeshletSunInt = 1.0f;
+    private volatile int sunShadowCasterMode = 0; // 0=off, 1=Sun (day), 2=Moon (night)
+    private volatile float lastMeshletCasterX = 0.45f, lastMeshletCasterY = 0.82f, lastMeshletCasterZ = 0.35f;
     private volatile float lastMeshletCamX = 0f, lastMeshletCamY = 64f, lastMeshletCamZ = 0f;
-    private volatile boolean lastMeshletSunEligible = false;
 
     private MemorySegment gbufSampler = MemorySegment.NULL;
     private int gbufWidth = 0;
@@ -1254,13 +1255,14 @@ public final class VulkanGraphicsPipeline {
     private static void buildSunShadowViewProj(
             float sunX, float sunY, float sunZ,
             float camX, float camY, float camZ,
+            int shadowMapSize,
             float[] outMat16) {
         float lLen = (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
         float lx = sunX / Math.max(1e-5f, lLen);
         float ly = sunY / Math.max(1e-5f, lLen);
         float lz = sunZ / Math.max(1e-5f, lLen);
 
-        // Right-handed light orthonormal basis (R, U, L) where L points TOWARD the sun
+        // Right-handed light orthonormal basis (R, U, L) where L points TOWARD the celestial caster (Sun or Moon)
         float upX = 0.0f, upY = (Math.abs(ly) > 0.98f) ? 0.0f : 1.0f, upZ = (Math.abs(ly) > 0.98f) ? 1.0f : 0.0f;
         float rx = upY * lz - upZ * ly;
         float ry = upZ * lx - upX * lz;
@@ -1274,8 +1276,8 @@ public final class VulkanGraphicsPipeline {
         float uy = lz * rx - lx * rz;
         float uz = lx * ry - ly * rx;
 
-        // World-grid texel snapping eliminates shadow shimmering during camera movement
-        double texelWorld = (2.0 * SUN_SHADOW_RADIUS) / (double) SUN_SHADOW_SIZE;
+        // World-grid texel snapping at active 1K..8K resolution eliminates shadow shimmering during camera movement
+        double texelWorld = (2.0 * SUN_SHADOW_RADIUS) / (double) Math.max(1024, shadowMapSize);
         double camLX = (double) camX * rx + (double) camY * ry + (double) camZ * rz;
         double camLY = (double) camX * ux + (double) camY * uy + (double) camZ * uz;
         float snapOffX = (float) (camLX - Math.floor(camLX / texelWorld) * texelWorld);
@@ -1284,7 +1286,7 @@ public final class VulkanGraphicsPipeline {
         float invR = 1.0f / SUN_SHADOW_RADIUS;
         float invD = 1.0f / (2.0f * SUN_SHADOW_HALF_DEPTH);
 
-        // Column-major Vulkan [0,1] orthographic projection (closer-to-sun => smaller depth z -> 0)
+        // Column-major Vulkan [0,1] orthographic projection (closer-to-light => smaller depth z -> 0)
         outMat16[0] = rx * invR;
         outMat16[4] = ry * invR;
         outMat16[8] = rz * invR;
@@ -1313,6 +1315,14 @@ public final class VulkanGraphicsPipeline {
 
     public int getSunShadowGeneration() {
         return sunShadowGeneration;
+    }
+
+    public int getActiveSunShadowSize() {
+        return activeSunShadowSize;
+    }
+
+    public int getSunShadowCasterMode() {
+        return sunShadowPopulatedThisFrame ? sunShadowCasterMode : 0;
     }
 
     public MemorySegment getSunShadowView() {
@@ -2406,7 +2416,7 @@ public final class VulkanGraphicsPipeline {
         if (cmd == null || cmd.equals(MemorySegment.NULL)
                 || meshletShadowPipeline.equals(MemorySegment.NULL)
                 || queuedMeshletCount <= 0
-                || !lastMeshletSunEligible
+                || sunShadowCasterMode == 0
                 || !net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isShadowsEnabled()) {
             return false;
         }
@@ -2414,6 +2424,7 @@ public final class VulkanGraphicsPipeline {
         if (!ensureSunShadowTarget(ctx)) {
             return false;
         }
+        int shadowRes = activeSunShadowSize;
         int slot = activeMeshletSlot();
         MemorySegment activeSet = meshletDescriptorSets[slot];
         if (activeSet == null || activeSet.equals(MemorySegment.NULL)) {
@@ -2427,14 +2438,15 @@ public final class VulkanGraphicsPipeline {
             var sched = VulkanBatchCallScheduler.getInstance();
 
             buildSunShadowViewProj(
-                    lastMeshletSunX, lastMeshletSunY, lastMeshletSunZ,
+                    lastMeshletCasterX, lastMeshletCasterY, lastMeshletCasterZ,
                     lastMeshletCamX, lastMeshletCamY, lastMeshletCamZ,
+                    shadowRes,
                     sunShadowViewProj16);
             sunShadowOrigin3[0] = lastMeshletCamX;
             sunShadowOrigin3[1] = lastMeshletCamY;
             sunShadowOrigin3[2] = lastMeshletCamZ;
 
-            // 1. Transition Sun Shadow Map D32F -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            // 1. Transition Celestial Shadow Map D32F -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             MemorySegment preBar = sched.borrowImageBarrierArray(1);
             VulkanBatchCallScheduler.writeImageBarrier(preBar, 0, sunShadowDepth.image().address(),
                     0 /* UNDEFINED */, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */,
@@ -2445,7 +2457,7 @@ public final class VulkanGraphicsPipeline {
                     Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
                     0, 0, 0L, 0, 0L, 1, preBar.address());
 
-            // 2. Depth-Only Dynamic Rendering (2048x2048 D32F, clear depth = 1.0f)
+            // 2. Depth-Only Dynamic Rendering (1K..8K D32F, clear depth = 1.0f)
             MemorySegment depthAtt = VkRenderingAttachmentInfo.allocate(arena);
             depthAtt.fill((byte) 0);
             VkRenderingAttachmentInfo.sType(depthAtt, 1000044001);
@@ -2461,8 +2473,8 @@ public final class VulkanGraphicsPipeline {
             MemorySegment area = VkRenderingInfo.renderArea(rInfo);
             VkOffset2D.x(VkRect2D.offset(area), 0);
             VkOffset2D.y(VkRect2D.offset(area), 0);
-            VkExtent2D.width(VkRect2D.extent(area), SUN_SHADOW_SIZE);
-            VkExtent2D.height(VkRect2D.extent(area), SUN_SHADOW_SIZE);
+            VkExtent2D.width(VkRect2D.extent(area), shadowRes);
+            VkExtent2D.height(VkRect2D.extent(area), shadowRes);
             VkRenderingInfo.layerCount(rInfo, 1);
             VkRenderingInfo.colorAttachmentCount(rInfo, 0);
             VkRenderingInfo.pColorAttachments(rInfo, MemorySegment.NULL);
@@ -2478,8 +2490,8 @@ public final class VulkanGraphicsPipeline {
                 MemorySegment vp = VkViewport.allocate(arena);
                 VkViewport.x(vp, 0f);
                 VkViewport.y(vp, 0f);
-                VkViewport.width(vp, (float) SUN_SHADOW_SIZE);
-                VkViewport.height(vp, (float) SUN_SHADOW_SIZE);
+                VkViewport.width(vp, (float) shadowRes);
+                VkViewport.height(vp, (float) shadowRes);
                 VkViewport.minDepth(vp, 0f);
                 VkViewport.maxDepth(vp, 1f);
                 VulkanFastCmd.cmdSetViewport(cmdAddr, 0, 1, vp.address());
@@ -2487,8 +2499,8 @@ public final class VulkanGraphicsPipeline {
                 MemorySegment sc = VkRect2D.allocate(arena);
                 VkOffset2D.x(VkRect2D.offset(sc), 0);
                 VkOffset2D.y(VkRect2D.offset(sc), 0);
-                VkExtent2D.width(VkRect2D.extent(sc), SUN_SHADOW_SIZE);
-                VkExtent2D.height(VkRect2D.extent(sc), SUN_SHADOW_SIZE);
+                VkExtent2D.width(VkRect2D.extent(sc), shadowRes);
+                VkExtent2D.height(VkRect2D.extent(sc), shadowRes);
                 VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, sc.address());
 
                 MemorySegment push = arena.allocate(164L, 4L);
@@ -2524,7 +2536,7 @@ public final class VulkanGraphicsPipeline {
                 }
             }
 
-            // 3. Transition Sun Shadow Map D32F -> SHADER_READ_ONLY_OPTIMAL for Hardware PCF in HWRT!
+            // 3. Transition Celestial Shadow Map D32F -> SHADER_READ_ONLY_OPTIMAL for Hardware PCF in HWRT!
             MemorySegment postBar = sched.borrowImageBarrierArray(1);
             VulkanBatchCallScheduler.writeImageBarrier(postBar, 0, sunShadowDepth.image().address(),
                     3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
@@ -2538,7 +2550,7 @@ public final class VulkanGraphicsPipeline {
             sunShadowPopulatedThisFrame = true;
             return true;
         } catch (Throwable t) {
-            LOGGER.warn("[VulkanGraphicsPipeline] Hardware Meshlet Sun Shadow Map pass warning: {}", t.getMessage());
+            LOGGER.warn("[VulkanGraphicsPipeline] Hardware Meshlet Celestial Shadow Map pass warning: {}", t.getMessage());
             return false;
         } finally {
             prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, profT0, "VulkanGraphicsPipeline::MeshletSunShadowPass");
@@ -2546,7 +2558,9 @@ public final class VulkanGraphicsPipeline {
     }
 
     private boolean ensureSunShadowTarget(VulkanContext ctx) {
-        if (isSunShadowReady()) {
+        int desiredSize = Math.max(1024, Math.min(8192,
+                net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().resolveShadowMapResolution()));
+        if (isSunShadowReady() && activeSunShadowSize == desiredSize) {
             return true;
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
@@ -2571,18 +2585,27 @@ public final class VulkanGraphicsPipeline {
                     sunShadowSampler = MemorySegment.ofAddress(pSamp.get(ValueLayout.JAVA_LONG, 0));
                 }
             }
+            if (sunShadowDepth != null && activeSunShadowSize != desiredSize) {
+                Vulkan.vkDeviceWaitIdle(device);
+                sunShadowDepth.close();
+                sunShadowDepth = null;
+            }
             if (sunShadowDepth == null) {
                 sunShadowDepth = ctx.createImageCarrier(
-                        SUN_SHADOW_SIZE, SUN_SHADOW_SIZE,
+                        desiredSize, desiredSize,
                         126 /* VK_FORMAT_D32_SFLOAT */,
                         32 /* DEPTH_STENCIL_ATTACHMENT */ | 4 /* SAMPLED */,
                         1);
                 if (sunShadowDepth != null) {
+                    activeSunShadowSize = desiredSize;
                     sunShadowGeneration++;
+                    LOGGER.info("[VulkanGraphicsPipeline] Allocated {}x{} D32F Celestial Shadow Map (gen={}).",
+                            desiredSize, desiredSize, sunShadowGeneration);
                 }
             }
         } catch (Throwable t) {
-            LOGGER.warn("[VulkanGraphicsPipeline] Sun Shadow Map target allocation skipped: {}", t.getMessage());
+            LOGGER.warn("[VulkanGraphicsPipeline] Celestial Shadow Map ({}x{}) allocation skipped: {}",
+                    desiredSize, desiredSize, t.getMessage());
             return false;
         }
         return isSunShadowReady();
@@ -2971,24 +2994,34 @@ public final class VulkanGraphicsPipeline {
         prevMeshletCamPos[1] = camY;
         prevMeshletCamPos[2] = camZ;
         hasPrevMeshletCamera = true;
-        lastMeshletSunX = sunX;
-        lastMeshletSunY = sunY;
-        lastMeshletSunZ = sunZ;
-        lastMeshletSunInt = sunInt;
         lastMeshletCamX = camX;
         lastMeshletCamY = camY;
         lastMeshletCamZ = camZ;
-        boolean overworldDay = (sunY > 0.02f && sunInt > 0.01f);
+        boolean overworld = true;
         try {
             var mcDim = net.minecraft.client.Minecraft.getInstance();
             if (mcDim != null && mcDim.level != null
                     && (mcDim.level.dimension() == net.minecraft.world.level.Level.NETHER
                     || mcDim.level.dimension() == net.minecraft.world.level.Level.END)) {
-                overworldDay = false;
+                overworld = false;
             }
         } catch (Throwable ignored) {
         }
-        lastMeshletSunEligible = overworldDay;
+        if (!overworld) {
+            sunShadowCasterMode = 0;
+        } else if (sunY > 0.02f && sunInt > 0.01f) {
+            sunShadowCasterMode = 1; // Sun (daytime)
+            lastMeshletCasterX = sunX;
+            lastMeshletCasterY = sunY;
+            lastMeshletCasterZ = sunZ;
+        } else if (-sunY > 0.02f) {
+            sunShadowCasterMode = 2; // Moon (nighttime)
+            lastMeshletCasterX = -sunX;
+            lastMeshletCasterY = -sunY;
+            lastMeshletCasterZ = -sunZ;
+        } else {
+            sunShadowCasterMode = 0;
+        }
     }
 
     private void ensureGbufSamplerAndDummyHiZ(VulkanContext ctx, Arena arena) {

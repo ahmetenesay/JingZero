@@ -378,6 +378,11 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.shadowSoftness = idx;
                                     cfg.applyToEngine();
                                 }),
+                        dropdownOpt(x, w, "shadow_map_res", trOptions("jz.video.val.shadowres", 4), cfg.shadowMapResolution,
+                                idx -> {
+                                    cfg.shadowMapResolution = idx;
+                                    cfg.applyToEngine();
+                                }),
                         sliderOpt(x, w, "refraction_depth", (cfg.maxTransBounces - 1.0) / 6.0,
                                 v -> String.valueOf(1 + (int) Math.round(v * 6.0)),
                                 v -> {

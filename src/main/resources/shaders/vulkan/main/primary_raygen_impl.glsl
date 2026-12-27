@@ -171,9 +171,9 @@ vec3 evaluateVolumetricCelestialShafts(
 
         vec3 shadowTint = vec3(1.0);
         float geomVis;
-        if (useSun && !endDim) {
+        if (!endDim) {
             bool inSm = false;
-            float smVis = sampleSunShadowMapPcf(samplePos, vec3(0.0), tSample, vec2(jitter, 0.5), false, inSm);
+            float smVis = sampleCelestialShadowMapPcf(samplePos, vec3(0.0), tSample, vec2(jitter, 0.5), false, !useSun, inSm);
             geomVis = inSm ? smVis : traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
         } else {
             geomVis = traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
@@ -1036,6 +1036,51 @@ void main() {
                                     gDirect = (diff + spec) * ndl * sunCol * shVis * mix(0.84, 1.0, gAo);
                                     if (!useRasterShadingOnly) {
                                         primarySpecularAccum += spec * ndl * sunCol * shVis;
+                                    }
+                                }
+                            } else if (!isNetherDimension() && !isEndDimension() && sunElev < 0.12) {
+                                // Nighttime Direct Moonlight PBR with 1K..8K Hardware Meshlet Moon Shadow Map (0 RT rays!)
+                                vec3 moonDir = -sunDirNorm;
+                                float moonElev = smoothstep(-0.02, 0.14, moonDir.y);
+                                float mNdl = dot(gN, moonDir);
+                                if (moonElev > 0.01 && mNdl > 0.0) {
+                                    vec3 mTint = vec3(1.0);
+                                    float mHorVis = smoothstep(-0.08, 0.22, mNdl);
+                                    float mVis;
+                                    if (useRasterShadingOnly) {
+                                        mVis = mHorVis;
+                                    } else if (push.enableShadows != 0u) {
+                                        bool inMoonBox = false;
+                                        vec2 mBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 23u);
+                                        float smM = sampleCelestialShadowMapPcf(gWorldPos, gN, gDist, mBlue, true, true, inMoonBox);
+                                        float baseM = inMoonBox
+                                        ? smM
+                                        : traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, moonDir, 64.0, true, mTint);
+                                        mVis = mix(baseM, mHorVis, rTransition);
+                                    } else {
+                                        mVis = 1.0;
+                                    }
+                                    if (mVis > 0.01) {
+                                        vec3 moonCol = vec3(0.30, 0.40, 0.66) * moonElev * mTint;
+                                        vec3 H = normalize(gV + moonDir);
+                                        float ndv = max(0.01, dot(gN, gV));
+                                        float ndh = max(0.0, dot(gN, H));
+                                        float vdh = max(0.0, dot(gV, H));
+                                        vec3 F0 = mix(vec3(0.04), gAlb, gMetal);
+                                        vec3 F = F0 + (vec3(1.0) - F0) * jzPow5(1.0 - vdh);
+                                        float a = gRough * gRough;
+                                        float a2 = max(1e-5, a * a);
+                                        float den = ndh * ndh * (a2 - 1.0) + 1.0;
+                                        float D = a2 / (PI * den * den + 1e-6);
+                                        float gV_t = mNdl * sqrt((-ndv * a2 + ndv) * ndv + a2);
+                                        float gL_t = ndv * sqrt((-mNdl * a2 + mNdl) * mNdl + a2);
+                                        float G = 0.5 / max(gV_t + gL_t, 1e-5);
+                                        vec3 spec = D * F * G;
+                                        vec3 diff = (vec3(1.0) - F) * 0.96 * (1.0 - gMetal) * (gAlb / PI);
+                                        gDirect = (diff + spec) * mNdl * moonCol * mVis * mix(0.84, 1.0, gAo);
+                                        if (!useRasterShadingOnly) {
+                                            primarySpecularAccum += spec * mNdl * moonCol * mVis;
+                                        }
                                     }
                                 }
                             }

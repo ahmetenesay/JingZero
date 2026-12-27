@@ -3068,9 +3068,9 @@ public final class ShaderSystem {
             }
         }
 
-        // Hardware Meshlet 2048x2048 Sun Shadow Map matrix & parameters (bytes 784..879)
+        // Hardware Meshlet 1K..8K Celestial (Sun + Moon) Shadow Map matrix & parameters (bytes 784..879)
         var gPipeSh = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
-        boolean sunShValid = gPipeSh.isSunShadowPopulatedThisFrame() && cfgEnableShadows;
+        int casterMode = cfgEnableShadows ? gPipeSh.getSunShadowCasterMode() : 0;
         float[] shMat = gPipeSh.getSunShadowViewProj16();
         float[] shOrig = gPipeSh.getSunShadowOrigin3();
         for (int i = 0; i < 16; i++) {
@@ -3078,8 +3078,8 @@ public final class ShaderSystem {
         }
         bb.putFloat(shOrig[0]).putFloat(shOrig[1]).putFloat(shOrig[2])
                 .putFloat(net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.SUN_SHADOW_RADIUS);
-        bb.putFloat(sunShValid ? 1.0f : 0.0f)
-                .putFloat(1.0f / (float) net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.SUN_SHADOW_SIZE)
+        bb.putFloat((float) casterMode)
+                .putFloat(1.0f / (float) Math.max(1024, gPipeSh.getActiveSunShadowSize()))
                 .putFloat((float) cfgShadowSoftness)
                 .putFloat(net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.SUN_SHADOW_HALF_DEPTH);
 

@@ -277,8 +277,27 @@ public final class VtuneProfilerBackend {
         return captureRunning.get() || finalizing.get() || (p != null && p.isAlive());
     }
 
+    private static void deleteDirQuietly(Path dir) {
+        if (dir == null || !Files.exists(dir)) return;
+        try (var walk = Files.walk(dir)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
     /**
-     * Starts a real Intel VTune CLI hotspots capture attached to this JVM PID.
+     * Starts a maximum-detail Intel VTune CLI capture attached to this JVM PID with a 3-tier
+     * hardware PMU &mu;Ops escalation ladder:
+     * <ol>
+     *   <li>{@code uarch-exploration} (0.5 ms hardware PMU &mu;Ops pipeline slots, Frontend/Backend/Memory/Core/Retiring + DRAM bandwidth)</li>
+     *   <li>{@code hotspots (hw)} (0.5 ms hardware PMU sampling + full call stacks)</li>
+     *   <li>{@code hotspots (sw)} (fallback if Windows non-Admin blocks Intel SEP driver)</li>
+     * </ol>
      */
     public synchronized boolean startCapture(Path resultDir, Consumer<String> feedback) {
         if (finalizing.get()) {
@@ -300,45 +319,125 @@ public final class VtuneProfilerBackend {
                     "\u00a77veya JVM bayrağı: \u00a7b-Djz.profiler.vtune=<yol>"));
             return false;
         }
-        Path cli = cliOpt.get();
-        long pid = ProcessHandle.current().pid();
+        final Path cli = cliOpt.get();
+        final long pid = ProcessHandle.current().pid();
         this.activeCliPath = cli;
         this.activeResultDir = resultDir.toAbsolutePath().normalize();
-        Path logFile = activeResultDir.getParent().resolve(activeResultDir.getFileName() + "_cli.log");
+        final Path targetDir = this.activeResultDir;
+        final Path logFile = targetDir.getParent().resolve(targetDir.getFileName() + "_cli.log");
 
         try {
-            if (activeResultDir.getParent() != null) {
-                Files.createDirectories(activeResultDir.getParent());
+            if (targetDir.getParent() != null) {
+                Files.createDirectories(targetDir.getParent());
             }
             resumeCollection();
 
-            List<String> cmd = List.of(
-                    cli.toString(),
-                    "-collect", "hotspots",
-                    "-knob", "sampling-mode=sw",
-                    "-no-follow-child",
-                    "-no-summary",
-                    "-target-pid", Long.toString(pid),
-                    "-r", activeResultDir.toString()
-            );
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectErrorStream(true);
-            pb.redirectOutput(logFile.toFile());
-            Process proc = pb.start();
-            this.activeCollectorProcess = proc;
+            Thread starter = new Thread(() -> {
+                List<List<String>> tiers = List.of(
+                        // Tier 1: Full Hardware PMU µOps Microarchitecture Exploration (0.5ms, all pipeline slots + DRAM BW)
+                        List.of(
+                                cli.toString(),
+                                "-collect", "uarch-exploration",
+                                "-knob", "sampling-interval=0.5",
+                                "-knob", "collect-frontend-bound=true",
+                                "-knob", "collect-bad-speculation=true",
+                                "-knob", "collect-memory-bound=true",
+                                "-knob", "collect-core-bound=true",
+                                "-knob", "collect-retiring=true",
+                                "-knob", "collect-memory-bandwidth=true",
+                                "-knob", "pmu-collection-mode=detailed",
+                                "-no-follow-child",
+                                "-no-summary",
+                                "-target-pid", Long.toString(pid),
+                                "-r", targetDir.toString()
+                        ),
+                        // Tier 2: Hardware PMU Hotspots + Full Call Stacks (0.5ms)
+                        List.of(
+                                cli.toString(),
+                                "-collect", "hotspots",
+                                "-knob", "sampling-mode=hw",
+                                "-knob", "sampling-interval=0.5",
+                                "-knob", "enable-stack-collection=true",
+                                "-no-follow-child",
+                                "-no-summary",
+                                "-target-pid", Long.toString(pid),
+                                "-r", targetDir.toString()
+                        ),
+                        // Tier 3: Software Hotspots fallback (works without Windows Admin / SEP driver)
+                        List.of(
+                                cli.toString(),
+                                "-collect", "hotspots",
+                                "-knob", "sampling-mode=sw",
+                                "-knob", "sampling-interval=1",
+                                "-no-follow-child",
+                                "-no-summary",
+                                "-target-pid", Long.toString(pid),
+                                "-r", targetDir.toString()
+                        )
+                );
+                String[] tierLabels = {
+                        "uarch-exploration (\u00b5Ops PMU 0.5ms)",
+                        "hotspots (HW PMU 0.5ms + stacks)",
+                        "hotspots (SW fallback 1ms)"
+                };
 
-            LOGGER.info("[VTune] Started CLI capture: {} (log={})", String.join(" ", cmd), logFile);
-            feedback.accept(JzProfilerCliFormatter.started("VTune Hotspots",
-                    JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
-                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7b", "hotspots (sw)"),
-                    JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeResultDir)),
-                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
+                Process launched = null;
+                int chosenTier = -1;
+                for (int t = 0; t < tiers.size() && captureRunning.get(); t++) {
+                    if (t > 0) {
+                        deleteDirQuietly(targetDir);
+                    }
+                    try {
+                        ProcessBuilder pb = new ProcessBuilder(tiers.get(t));
+                        pb.redirectErrorStream(true);
+                        pb.redirectOutput(logFile.toFile());
+                        Process proc = pb.start();
+                        this.activeCollectorProcess = proc;
+                        // Give collector 3.5s to verify SEP/PMU privileges; immediate failure triggers next tier!
+                        boolean exitedEarly = proc.waitFor(3500, TimeUnit.MILLISECONDS);
+                        if (!exitedEarly) {
+                            launched = proc;
+                            chosenTier = t;
+                            break;
+                        }
+                        int code = proc.exitValue();
+                        String tail = readTailSafe(logFile, 280);
+                        LOGGER.warn("[VTune] Tier {} ({}) exited early (code={}): {}", t + 1, tierLabels[t], code, tail);
+                    } catch (Throwable ex) {
+                        LOGGER.warn("[VTune] Tier {} launch error: {}", t + 1, ex.getMessage());
+                    }
+                }
 
-            // Monitor early unexpected crash of vtune.exe asynchronously without blocking game thread
-            Thread watcher = new Thread(() -> {
+                if (launched == null || chosenTier < 0) {
+                    if (captureRunning.compareAndSet(true, false)) {
+                        this.activeCollectorProcess = null;
+                        feedback.accept(JzProfilerCliFormatter.error("VTUNE BAŞLATILAMADI",
+                                JzProfilerCliFormatter.kv("Log", "\u00a7e", JzProfilerCliFormatter.shortenPath(logFile))));
+                    }
+                    return;
+                }
+
+                LOGGER.info("[VTune] Started CLI capture [{}]: {} (log={})",
+                        tierLabels[chosenTier], String.join(" ", tiers.get(chosenTier)), logFile);
+                if (chosenTier == 2) {
+                    feedback.accept(JzProfilerCliFormatter.started("VTune Hotspots (SW)",
+                            JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
+                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7e", tierLabels[chosenTier]),
+                            "\u00a7eDonanım \u00b5Ops PMU için IntelliJ/oyunu Yönetici olarak çalıştırın.",
+                            JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(targetDir)),
+                            JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
+                } else {
+                    feedback.accept(JzProfilerCliFormatter.started("VTune Donanım \u00b5Ops",
+                            JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
+                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", tierLabels[chosenTier]),
+                            JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(targetDir)),
+                            JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
+                }
+
+                final Process watched = launched;
                 try {
-                    int exit = proc.waitFor();
-                    if (captureRunning.get() && activeCollectorProcess == proc && exit != 0) {
+                    int exit = watched.waitFor();
+                    if (captureRunning.get() && activeCollectorProcess == watched && exit != 0) {
                         String tail = readTailSafe(logFile, 400);
                         LOGGER.warn("[VTune] Collector exited early (code={}): {}", exit, tail);
                         captureRunning.set(false);
@@ -349,9 +448,9 @@ public final class VtuneProfilerBackend {
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
-            }, "JZ-VTune-Watcher");
-            watcher.setDaemon(true);
-            watcher.start();
+            }, "JZ-VTune-Starter");
+            starter.setDaemon(true);
+            starter.start();
             return true;
         } catch (Throwable t) {
             captureRunning.set(false);

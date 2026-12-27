@@ -354,7 +354,8 @@ public final class AdvisorProfilerBackend {
             List<String> cmd = List.of(
                     cli.toString(),
                     "--collect=survey",
-                    "--strategy=trace:notrace",
+                    "--stacks",
+                    "--interval=5",
                     "--target-pid=" + pid,
                     "--project-dir=" + activeProjectDir
             );
@@ -364,10 +365,10 @@ public final class AdvisorProfilerBackend {
             Process proc = pb.start();
             this.activeCollectorProcess = proc;
 
-            LOGGER.info("[Advisor] Started CLI survey capture: {} (log={})", String.join(" ", cmd), logFile);
-            feedback.accept(JzProfilerCliFormatter.started("Intel Advisor Survey",
+            LOGGER.info("[Advisor] Started high-density CLI survey+stacks capture: {} (log={})", String.join(" ", cmd), logFile);
+            feedback.accept(JzProfilerCliFormatter.started("Intel Advisor Survey (SIMD/ISA/Stacks)",
                     JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
-                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7d", "survey (notrace)"),
+                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7d", "survey 5ms + stacks + ISA"),
                     JzProfilerCliFormatter.kv("Proje", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeProjectDir)),
                     JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler advisor stop")));
 

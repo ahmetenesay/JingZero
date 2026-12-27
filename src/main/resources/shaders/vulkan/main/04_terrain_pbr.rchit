@@ -2142,7 +2142,12 @@ void main() {
         vec3 moonTint = vec3(1.0);
         if (dot(geomNormal, Lmoon) > 0.0) {
             if (push.enableShadows != 0u) {
-                moonVis = traceVisibilityRayDist(shadowOrigin, Lmoon, 128.0, (prd.bounceIndex > 0u) || (gl_HitTEXT > 40.0), moonTint);
+                bool inMoonSm = false;
+                vec2 mBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 29u);
+                float smMoon = sampleCelestialShadowMapPcf(worldPos, geomNormal, gl_HitTEXT, mBlue, prd.bounceIndex == 0u, true, inMoonSm);
+                moonVis = inMoonSm
+                        ? smMoon
+                        : traceVisibilityRayDist(shadowOrigin, Lmoon, 128.0, (prd.bounceIndex > 0u) || (gl_HitTEXT > 40.0), moonTint);
             } else {
                 moonVis = 1.0;
             }
