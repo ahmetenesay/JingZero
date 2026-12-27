@@ -161,8 +161,8 @@ public final class VulkanContext {
     private int subgroupSupportedOperations = 0;
     private MemorySegment pfnVkCmdTraceRaysKHR = null;
 
-    // Vulkan GPU Timestamp Profiler (per in-flight frame slot: start + end timestamp)
-    private static final int TIMESTAMPS_PER_FRAME = 2;
+    // Vulkan GPU Timestamp Profiler (per in-flight frame slot: 16 named passes = 32 timestamps)
+    private static final int TIMESTAMPS_PER_FRAME = VulkanGpuProfiler.QUERIES_PER_FRAME;
     private MemorySegment timestampQueryPool = MemorySegment.NULL;
     private float timestampPeriodNs = 0.0f;
     private long timestampValidMask = -1L;
@@ -419,6 +419,9 @@ public final class VulkanContext {
                 addInstanceExtIfSupported("VK_KHR_xcb_surface", availableExts, addedExts, extensions, arena);
                 addInstanceExtIfSupported("VK_KHR_wayland_surface", availableExts, addedExts, extensions, arena);
             }
+            boolean wantDebugUtils = Boolean.getBoolean("jz.profile") || Boolean.getBoolean("jz.vk.debug");
+            boolean debugUtilsRequested = wantDebugUtils && addInstanceExtIfSupported(
+                    "VK_EXT_debug_utils", availableExts, addedExts, extensions, arena);
 
             MemorySegment pExtNames = arena.allocate(MemoryLayout.sequenceLayout(Math.max(1, extensions.size()), Vulkan.C_POINTER));
             for (int i = 0; i < extensions.size(); i++) {
@@ -442,6 +445,7 @@ public final class VulkanContext {
             }
 
             this.instance = MemorySegment.ofAddress(pInstance.get(ValueLayout.JAVA_LONG, 0));
+            VulkanGpuProfiler.getInstance().initDebugUtils(this.instance, debugUtilsRequested);
             LOGGER.info("[VulkanContext] VkInstance created: 0x{}", Long.toHexString(this.instance.address()));
         }
     }
@@ -1239,7 +1243,9 @@ public final class VulkanContext {
                 if (res == Vulkan.VK_SUCCESS()) {
                     this.timestampQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
                     this.timestampsSupported = true;
-                    LOGGER.info("[VulkanContext] GPU Timestamp Query Pool armed (period={}ns, validBits={}).", periodNs, validBits);
+                    VulkanGpuProfiler.getInstance().bindQueryPool(this.timestampQueryPool, periodNs, this.timestampValidMask);
+                    LOGGER.info("[VulkanContext] GPU Timestamp Query Pool armed ({} passes / {} queries/frame, period={}ns, validBits={}).",
+                            VulkanGpuProfiler.PASS_COUNT, TIMESTAMPS_PER_FRAME, periodNs, validBits);
                 }
             }
         } catch (Throwable t) {
@@ -1252,24 +1258,7 @@ public final class VulkanContext {
             return;
         }
         slotHasPendingTimestamps[slot] = false;
-        MemorySegment pResults = arena.allocate(MemoryLayout.sequenceLayout(TIMESTAMPS_PER_FRAME, ValueLayout.JAVA_LONG));
-        int res = VulkanFastCmd.getQueryPoolResults(
-                device.address(),
-                timestampQueryPool.address(),
-                slot * TIMESTAMPS_PER_FRAME,
-                TIMESTAMPS_PER_FRAME,
-                (long) TIMESTAMPS_PER_FRAME * 8L,
-                pResults.address(),
-                8L,
-                Vulkan.VK_QUERY_RESULT_64_BIT()
-        );
-        if (res != Vulkan.VK_SUCCESS()) {
-            return;
-        }
-        long tStart = pResults.getAtIndex(ValueLayout.JAVA_LONG, 0);
-        long tEnd = pResults.getAtIndex(ValueLayout.JAVA_LONG, 1);
-        long deltaTicks = (tEnd - tStart) & timestampValidMask;
-        double gpuNs = (double) deltaTicks * (double) timestampPeriodNs;
+        double gpuNs = VulkanGpuProfiler.getInstance().readCompletedSlot(device.address(), slot, arena);
         if (gpuNs >= 0.0 && gpuNs < 1_000_000_000.0) {
             float gpuMs = (float) (gpuNs * 1e-6);
             long wallNs = Math.max(500_000L, Math.min(250_000_000L, slotFrameIntervalNs[slot]));
@@ -1520,15 +1509,18 @@ public final class VulkanContext {
             VulkanBatchCallScheduler.getInstance().beginFrame();
             long pendingAsyncComputeSignalVal = 0L;
             boolean recordedTimestamps = false;
-            int qBase = currentFrame * TIMESTAMPS_PER_FRAME;
+            VulkanGpuProfiler gpuProf = VulkanGpuProfiler.getInstance();
             if (imageIndex < swapchain.getImages().size()) {
                 try {
-                    if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
-                        VulkanFastCmd.cmdResetQueryPool(cmdAddr, timestampQueryPool.address(), qBase, TIMESTAMPS_PER_FRAME);
-                        VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), timestampQueryPool.address(), qBase);
-                    }
+                    gpuProf.resetFrameSlot(cmdAddr, currentFrame);
+                    gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
                     // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
-                    net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
+                    gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                    try {
+                        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
+                    } finally {
+                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                    }
 
                     if (net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()) {
                         net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().recordPresentFrame(
@@ -1587,11 +1579,16 @@ public final class VulkanContext {
                                 }
                             }
                         } else if (hasAsyncComputeWork) {
-                            if (dibssGpu.hasQueuedComputeDispatch()) {
-                                dibssGpu.flushQueuedComputePass(cmd);
-                            }
-                            if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
-                                dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
+                            gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
+                            try {
+                                if (dibssGpu.hasQueuedComputeDispatch()) {
+                                    dibssGpu.flushQueuedComputePass(cmd);
+                                }
+                                if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
+                                    dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
+                                }
+                            } finally {
+                                gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
                             }
                         }
                     } finally {
@@ -1603,6 +1600,7 @@ public final class VulkanContext {
                     //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
                     //    urgent 0-latency dynamic entities / local player block edits!
                         long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
                     try {
                         var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
                         boolean canAsyncBlas = isAsyncComputeBlasActive();
@@ -1662,14 +1660,17 @@ public final class VulkanContext {
                             blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
                         }
                     } finally {
+                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
                         endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
                     }
                     // 2.5. Hybrid Meshlet Primary G-Buffer Pass (activates RTX hardware raster units BEFORE HWRT!)
                     if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
                         long nvtxGbuf = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", NVTX_LBL_HYBRID_GBUF);
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
                         try {
                             VulkanGraphicsPipeline.getInstance().recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight);
                         } finally {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
                             endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", nvtxGbuf);
                         }
                     }
@@ -1682,14 +1683,16 @@ public final class VulkanContext {
                     }
                     // 4. Coalesced Graphics DrawBridge + Zero-Stall Skia 2D Composite + PRESENT_SRC_KHR transition
                         long nvtxDraw = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", NVTX_LBL_DRAW_BRIDGE);
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
                     try {
                         VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
                     } finally {
+                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
                         endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", nvtxDraw);
                     }
                     }
+                    gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
                     if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
-                        VulkanFastCmd.cmdWriteTimestamp(cmdAddr, Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(), timestampQueryPool.address(), qBase + 1);
                         recordedTimestamps = true;
                     }
                 } catch (Throwable t) {
@@ -1948,6 +1951,7 @@ public final class VulkanContext {
                 skiaGaneshTargetTexId[i] = 0;
             }
         }
+        VulkanGpuProfiler.getInstance().shutdown();
         if (timestampQueryPool != null && !timestampQueryPool.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyQueryPool(device, timestampQueryPool, vkAlloc);
             timestampQueryPool = MemorySegment.NULL;
@@ -2177,12 +2181,18 @@ public final class VulkanContext {
             return 0;
         }
         boolean submitted;
-        synchronized (QUEUE_LOCK) {
-            submitted = net.chiretallyn.skia.SkiaVulkanContext.compositeOffscreenFrame(
-                    skiaGaneshTargets[idx].image(),
-                    width, height, fmt, usage,
-                    swapchain.getGraphicsQueueFamily(),
-                    overlay);
+        var skiaProf = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long tSkiaG = skiaProf.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "SkiaGanesh::compositeOffscreen");
+        try {
+            synchronized (QUEUE_LOCK) {
+                submitted = net.chiretallyn.skia.SkiaVulkanContext.compositeOffscreenFrame(
+                        skiaGaneshTargets[idx].image(),
+                        width, height, fmt, usage,
+                        swapchain.getGraphicsQueueFamily(),
+                        overlay);
+            }
+        } finally {
+            skiaProf.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, tSkiaG, "SkiaGanesh::compositeOffscreen");
         }
         return submitted ? skiaGaneshTargetTexId[idx] : 0;
     }

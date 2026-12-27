@@ -1370,10 +1370,25 @@ tasks.register('runClientNsys', Exec) {
         }.join('\n'), 'UTF-8')
 
         boolean isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
+        if (isWindows) {
+            // Enable NVIDIA Nsight Systems implicit Vulkan layer so Panama FFM vulkan-1.dll calls
+            // and VK_EXT_debug_utils GPU pass markers show up directly on the GPU timeline!
+            environment('ENABLE_VK_LAYER_NV_nsight_sys', '1')
+            def vkLayerDir = file(nsysCandidates[0]).parentFile.toPath().resolve('vulkan-layers').toFile()
+            if (vkLayerDir.isDirectory()) {
+                def prevLayerPath = environment.get('VK_LAYER_PATH')?.toString() ?: System.getenv('VK_LAYER_PATH') ?: ''
+                def newLayerPath = prevLayerPath.isEmpty()
+                        ? vkLayerDir.absolutePath
+                        : (vkLayerDir.absolutePath + File.pathSeparator + prevLayerPath)
+                environment('VK_LAYER_PATH', newLayerPath)
+            }
+        }
         // On Windows, 'osrt' and 'vulkan-annotations' cause nsys launch to fail on JVM processes;
-        // use vulkan,nvtx for full Vulkan GPU + NVTX timeline correlation.
+        // use vulkan,nvtx + --vulkan-gpu-workload=individual for full Vulkan GPU + NVTX timeline correlation.
         String traceSpec = isWindows ? 'vulkan,nvtx' : 'vulkan,nvtx,osrt'
-        commandLine([nsysCandidates[0], 'launch', '--session-new=jingzero', "--trace=${traceSpec}", '--', javaExe, "@${argFile.absolutePath}"])
+        commandLine([nsysCandidates[0], 'launch', '--session-new=jingzero',
+                     "--trace=${traceSpec}", '--vulkan-gpu-workload=individual',
+                     '--', javaExe, "@${argFile.absolutePath}"])
     }
 }
 

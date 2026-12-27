@@ -2001,24 +2001,41 @@ public final class ShaderSystem {
         prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tUbo, "ShaderSystem::UboAndInstanceSsbo");
 
         // 1.25 Sync Faz 2 Hybrid Meshlet Primary G-Buffer views & record OpenVKL 3D atmospheric density upload (zero-stall)
+        var gpuProf = net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.getInstance();
         syncHybridGbufferDescriptors(arena);
         long tVkl = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "OpenVKL::AtmosphereUpload");
-        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().updateAndRecordUpload(
-                cmd, arena, frameCounter,
-                lastFluidCamX, lastFluidCamY, lastFluidCamZ,
-                fluidRainStrength, cfgCloudCoverage,
-                (float) ((System.nanoTime() - postStartNanoTime) * 1e-9));
-        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tVkl, "OpenVKL::AtmosphereUpload");
+        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.OPENVKL_ATMO);
+        try {
+            net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().updateAndRecordUpload(
+                    cmd, arena, frameCounter,
+                    lastFluidCamX, lastFluidCamY, lastFluidCamZ,
+                    fluidRainStrength, cfgCloudCoverage,
+                    (float) ((System.nanoTime() - postStartNanoTime) * 1e-9));
+        } finally {
+            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.OPENVKL_ATMO);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tVkl, "OpenVKL::AtmosphereUpload");
+        }
 
         // 1.5 Run GPU Compute Navier-Stokes Visual Fluid Simulation (world-anchored 256x256 RGBA16F ping-pong)
         long tFluid = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::FluidNavierStokes");
-        dispatchFluidNavierStokes(cmd, arena);
-        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tFluid, "ShaderSystem::FluidNavierStokes");
+        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.FLUID_NS);
+        try {
+            dispatchFluidNavierStokes(cmd, arena);
+        } finally {
+            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.FLUID_NS);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tFluid, "ShaderSystem::FluidNavierStokes");
+        }
 
         // 2. Build TLAS directly on frame cmd (slot-isolated)
         long tTlas = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "TLAS::BuildOnCommandBuffer");
-        boolean tlasBuilt = tlas.buildOnCommandBuffer(cmd, arena);
-        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTlas, "TLAS::BuildOnCommandBuffer");
+        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
+        boolean tlasBuilt;
+        try {
+            tlasBuilt = tlas.buildOnCommandBuffer(cmd, arena);
+        } finally {
+            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTlas, "TLAS::BuildOnCommandBuffer");
+        }
         if (!tlasBuilt || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
             if (!loggedTlasFailOnce) {
                 loggedTlasFailOnce = true;
@@ -2103,17 +2120,22 @@ public final class ShaderSystem {
 
         // 6. Trace Primary Rays (C2 constant-folded MutableCallSite via VulkanFastCmd.bindDeviceProcs)
         long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::cmdTraceRaysKHR");
-        VulkanFastCmd.cmdTraceRaysKHR(
-                cmdAddr,
-                activeSBT.getRaygenRegion().address(),
-                activeSBT.getMissRegion().address(),
-                activeSBT.getHitRegion().address(),
-                activeSBT.getCallableRegion().address(),
-                width,
-                height,
-                1
-        );
-        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::cmdTraceRaysKHR");
+        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+        try {
+            VulkanFastCmd.cmdTraceRaysKHR(
+                    cmdAddr,
+                    activeSBT.getRaygenRegion().address(),
+                    activeSBT.getMissRegion().address(),
+                    activeSBT.getHitRegion().address(),
+                    activeSBT.getCallableRegion().address(),
+                    width,
+                    height,
+                    1
+            );
+        } finally {
+            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::cmdTraceRaysKHR");
+        }
 
         // 7. Barrier RT -> Compute Denoiser / Transfer
         MemorySegment memBarrier = VkMemoryBarrier.allocate(arena);
@@ -2174,23 +2196,28 @@ public final class ShaderSystem {
             dpc.set(ValueLayout.JAVA_INT, 24, resolveStarburstArms());
 
             long tDen = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::DenoiserSVGF");
-            for (int pass = 0; pass < totalPasses; pass++) {
-                pDenSet.set(ValueLayout.JAVA_LONG, 0, denoiserDescriptorSets[pass & 1].address());
-                VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pDenSet.address(), 0, 0L);
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.DENOISER_SVGF);
+            try {
+                for (int pass = 0; pass < totalPasses; pass++) {
+                    pDenSet.set(ValueLayout.JAVA_LONG, 0, denoiserDescriptorSets[pass & 1].address());
+                    VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pDenSet.address(), 0, 0L);
 
-                dpc.set(ValueLayout.JAVA_INT, 0, allSteps[pass]);
-                dpc.set(ValueLayout.JAVA_FLOAT, 4, phiColors[pass]);
-                VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 28, dpc.address());
-                VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
+                    dpc.set(ValueLayout.JAVA_INT, 0, allSteps[pass]);
+                    dpc.set(ValueLayout.JAVA_FLOAT, 4, phiColors[pass]);
+                    VulkanFastCmd.cmdPushConstants(cmdAddr, denoiserPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 28, dpc.address());
+                    VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
 
-                if (pass + 1 < totalPasses) {
-                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                            0, 1, memBarrier.address(), 0, 0L, 0, 0L);
+                    if (pass + 1 < totalPasses) {
+                        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                0, 1, memBarrier.address(), 0, 0L, 0, 0L);
+                    }
                 }
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.DENOISER_SVGF);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tDen, "ShaderSystem::DenoiserSVGF");
             }
-            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tDen, "ShaderSystem::DenoiserSVGF");
 
             // If an odd number of A-Trous passes ran (1 or 3), result landed in imgRadiance -> copy to imgDenoised mip 0
             boolean landedInRadiance = ((totalPasses & 1) == 0);
@@ -2222,9 +2249,14 @@ public final class ShaderSystem {
             generateHdrMipmapsAndTransitionToShaderRead(cmd, imgDenoised.image(), width, height, denoisedMipLevels,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), arena);
             long tPost = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::GlareAndPost");
-            dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
-            dispatchPostEffects(cmd, cmdAddr, width, height, arena);
-            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tPost, "ShaderSystem::GlareAndPost");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.GLARE_POST);
+            try {
+                dispatchSurfaceWarpedOpticalGlare(cmd, cmdAddr, width, height, !landedInRadiance, arena);
+                dispatchPostEffects(cmd, cmdAddr, width, height, arena);
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.GLARE_POST);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tPost, "ShaderSystem::GlareAndPost");
+            }
         } else {
             this.lastXessRan = false;
             this.lastUpscalerRan = false;
@@ -2248,9 +2280,14 @@ public final class ShaderSystem {
                 0x00200000 /* RAY_TRACING_SHADER_BIT_KHR */,
                 0x00000080 /* FRAGMENT */ | 0x00000800 /* COMPUTE */, 1, arena);
         long tHiz = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "HiZ::Downsample");
-        net.chiretallyn.jing_zero.vulkan.VulkanHiZPyramid.getInstance()
-                .dispatchDownsample(cmd, imgHwrtDepth.image(), imgHwrtDepth.imageView(), width, height, 1);
-        prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, tHiz, "HiZ::Downsample");
+        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HIZ_DOWNSAMPLE);
+        try {
+            net.chiretallyn.jing_zero.vulkan.VulkanHiZPyramid.getInstance()
+                    .dispatchDownsample(cmd, imgHwrtDepth.image(), imgHwrtDepth.imageView(), width, height, 1);
+        } finally {
+            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HIZ_DOWNSAMPLE);
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, tHiz, "HiZ::Downsample");
+        }
 
         // Super-Resolution Upscaler Pass (DLSS-SR / DLSS-RR / XeSS-SR / XeAA / Streamline NIS / DeepDVC)
         // AFTER Auto-Exposure + FH5 Starburst Glare + Post Effects:
@@ -2259,6 +2296,7 @@ public final class ShaderSystem {
         boolean dlssRan = false;
         if (cfgGpuDenoiser && (cfgDlssEnabled || cfgXessEnabled || cfgStreamlineNisEnabled || cfgDeepDvcEnabled) && imgXessOutput != null) {
             long tUp = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::Upscaler");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.UPSCALER);
             try {
             MemorySegment upPreBars = batchSched.borrowImageBarrierArray(3);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 0, imgMotionVector.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
@@ -2315,6 +2353,7 @@ public final class ShaderSystem {
                         Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 1, arena);
             }
             } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.UPSCALER);
                 prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tUp, "ShaderSystem::Upscaler");
             }
         }

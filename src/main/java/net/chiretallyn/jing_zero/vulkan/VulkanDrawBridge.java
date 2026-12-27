@@ -1114,8 +1114,15 @@ public final class VulkanDrawBridge {
 
             // Execute offscreen RenderTarget clears, Dynamic Rendering FBO passes, and PostChain FBO->FBO blits
             if (useDynamicRendering) {
-                executeOffscreenRenderTargets(cmd, cmdAddr, pipe, offscreenTexMgr,
-                        offscreenClears, offscreenBlits, offscreenTimeSec);
+                var gpuProf = VulkanGpuProfiler.getInstance();
+                int slot = VulkanContext.getInstance().getCurrentFrame();
+                gpuProf.beginPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
+                try {
+                    executeOffscreenRenderTargets(cmd, cmdAddr, pipe, offscreenTexMgr,
+                            offscreenClears, offscreenBlits, offscreenTimeSec);
+                } finally {
+                    gpuProf.endPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
+                }
             }
 
             final int ganeshTexId = this.skiaGaneshOverlayTexId;

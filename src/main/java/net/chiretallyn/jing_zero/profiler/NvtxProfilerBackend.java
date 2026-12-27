@@ -447,6 +447,12 @@ public final class NvtxProfilerBackend {
                     p.waitFor(45, TimeUnit.SECONDS);
                     feedback.accept("[JingZero-Profiler] Nsight Systems capture SAVED -> " + outPrefix + ".nsys-rep");
                 }
+                if (outPrefix != null && outPrefix.getParent() != null) {
+                    Path gpuReport = outPrefix.getParent().resolve(outPrefix.getFileName() + "_gpu_passes.txt");
+                    if (net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.getInstance().writeReport(gpuReport)) {
+                        feedback.accept("[JingZero-Profiler] Hardware GPU Pass Report SAVED -> " + gpuReport);
+                    }
+                }
                 if (onComplete != null) {
                     onComplete.run();
                 }

@@ -86,7 +86,7 @@ public final class JzFrameProfiler {
      * @return start timestamp in nanoseconds from {@link System#nanoTime()}
      */
     public long begin(int slot) {
-        if (slot >= 0 && slot < SLOT_COUNT) {
+        if (slot >= 0 && slot < SLOT_COUNT && slot != SLOT_MESHLET_QUEUE) {
             JzProfilerManager pm = JzProfilerManager.getInstance();
             if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
                 pm.begin(SLOT_DOMAINS[slot], SLOT_LABELS[slot]);
@@ -105,11 +105,13 @@ public final class JzFrameProfiler {
         if (slot >= 0 && slot < SLOT_COUNT) {
             accNanos[slot].addAndGet(Math.max(0L, elapsed));
             accCalls[slot].incrementAndGet();
-            JzProfilerManager pm = JzProfilerManager.getInstance();
-            if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
-                pm.end(SLOT_DOMAINS[slot], startNanos, SLOT_LABELS[slot]);
-            } else if (UniversalNativeFastBridge.isNvtxFastAvailable()) {
-                UniversalNativeFastBridge.nvtxPop();
+            if (slot != SLOT_MESHLET_QUEUE) {
+                JzProfilerManager pm = JzProfilerManager.getInstance();
+                if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
+                    pm.end(SLOT_DOMAINS[slot], startNanos, SLOT_LABELS[slot]);
+                } else if (UniversalNativeFastBridge.isNvtxFastAvailable()) {
+                    UniversalNativeFastBridge.nvtxPop();
+                }
             }
         }
     }

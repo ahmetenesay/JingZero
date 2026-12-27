@@ -312,7 +312,13 @@ public class JingZero {
                 int width = event.getWindow().getGuiScaledWidth();
                 int height = event.getWindow().getGuiScaledHeight();
                 net.chiretallyn.jing_zero.ui.JZTelemetryController.markOverlayRenderedThisFrame();
-                F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, gameInfo, systemInfo);
+                var f3Prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+                long tF3 = f3Prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "2D::F3Overlay::render");
+                try {
+                    F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, gameInfo, systemInfo);
+                } finally {
+                    f3Prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, tF3, "2D::F3Overlay::render");
+                }
             }
         }
 
@@ -333,7 +339,13 @@ public class JingZero {
                     net.chiretallyn.jing_zero.ui.JZTelemetryController.markOverlayRenderedThisFrame();
                     int width = event.getWindow().getGuiScaledWidth();
                     int height = event.getWindow().getGuiScaledHeight();
-                    F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, null, null);
+                    var f3Prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+                    long tF3 = f3Prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "2D::F3Overlay::render");
+                    try {
+                        F3Overlay.render(event.getGuiGraphics(), mc.font, width, height, null, null);
+                    } finally {
+                        f3Prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, tF3, "2D::F3Overlay::render");
+                    }
                 }
             }
         }
