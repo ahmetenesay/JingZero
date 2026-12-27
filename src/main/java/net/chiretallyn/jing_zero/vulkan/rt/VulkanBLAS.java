@@ -572,6 +572,9 @@ public final class VulkanBLAS {
         }
         BuildProfile effectiveProfile = (profile != null) ? profile : BuildProfile.STATIC_TERRAIN;
         var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+        if (ctx.isDeviceLost()) {
+            return;
+        }
         if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
             buildFromTriangles(hostPosFloat32.address(), vertexCount, 12, hostIndices32.address(), triangleCount);
             return;
@@ -1024,7 +1027,7 @@ public final class VulkanBLAS {
 
         var slab = net.chiretallyn.jing_zero.vulkan.VulkanSlabAllocator.getInstance();
         this.gpuAsCarrier = slab.allocateDeviceBuffer(ctx, device, asSize,
-                0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */, false);
+                0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1 /* DEVICE_LOCAL */, true);
 
         MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
         VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());

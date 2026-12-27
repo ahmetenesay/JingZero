@@ -48,12 +48,12 @@ void main() {
     bool isDhInstance = ((rec.materialInfo.y & PBR_FLAG_DH_RASTER_SHADED) != 0u)
                      || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
     bool isEntityPart = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
-    bool isFastDiffuseBounce = (prd.bounceIndex > 0u && !incomingSpecRefl);
+    bool isFastSecondaryBounce = (prd.bounceIndex > 0u);
     bool useRasterShadeOnly = (isDhRasterShadingOnly() && isDhInstance)
             || (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl
                 && !isEntityPart && gl_HitTEXT >= getAdaptiveRtCutoffDist());
 
-    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT, isFastDiffuseBounce || useRasterShadeOnly);
+    PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT, isFastSecondaryBounce || useRasterShadeOnly);
 
     prd.transKind  = 0u;
     prd.hitAlpha   = toFp16Unit(mat.alpha);
@@ -93,9 +93,11 @@ void main() {
     }
 
     // -------------------------------------------------------------------------
-    // FAST PATH A: Secondary Diffuse GI Bounce (prd.bounceIndex > 0 && !specRefl)
+    // FAST PATH A: Secondary Diffuse GI & Specular Reflection Bounces (prd.bounceIndex > 0)
+    // Uses 0 secondary RT shadow rays (samples hardware sun shadow map PCF or analytical horizon)
+    // and skips primary-only POM/weather-film/Wither passes -> cuts RTX 3060 HWRT_TraceRays time >2x!
     // -------------------------------------------------------------------------
-    if (isFastDiffuseBounce) {
+    if (isFastSecondaryBounce) {
         uint packedL = rec.materialInfo.z & 0xFFFFu;
         float bLight = surf16.blockLightNorm;
         float sLight = surf16.skyLightNorm;
@@ -108,17 +110,16 @@ void main() {
         vec3 bounceRad = vec3(0.0);
         float sunElevF = smoothstep(-0.06, 0.10, L.y);
         if (!endD && !netherD && camera.sunDirection.w > 0.001 && sunElevF > 0.001 && dot(geomNormal, L) > 0.0) {
-            vec3 shT = vec3(1.0);
             float vis = 1.0;
             if (push.enableShadows != 0u) {
                 bool inSm = false;
                 float smVis = sampleSunShadowMapPcf(worldPos, geomNormal, gl_HitTEXT, vec2(0.25, 0.75), false, inSm);
-                vis = inSm ? smVis : traceVisibilityRayDist(worldPos + geomNormal * 0.015, L, 48.0, true, shT);
+                vis = inSm ? smVis : smoothstep(-0.08, 0.22, dot(geomNormal, L));
             }
             if (vis > 0.01) {
                 float tw = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
                 vec3 sCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(tw * 1.15, 0.0, 1.0))
-                          * camera.sunDirection.w * sunElevF * shT;
+                          * camera.sunDirection.w * sunElevF;
                 bounceRad += (mat.albedo / PI) * dot(geomNormal, L) * sCol * vis;
             }
         }

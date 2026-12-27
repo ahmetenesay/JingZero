@@ -1378,10 +1378,18 @@ public final class VulkanContext {
                         VkSemaphoreWaitInfo.semaphoreCount(bWait, 1);
                         VkSemaphoreWaitInfo.pSemaphores(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
                         VkSemaphoreWaitInfo.pValues(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, prevBlasVal));
-                        Vulkan.vkWaitSemaphores(device, bWait, 2_000_000_000L);
-                        curCompleted = prevBlasVal;
+                        int bWaitRes = Vulkan.vkWaitSemaphores(device, bWait, 2_000_000_000L);
+                        if (bWaitRes == -4 /* VK_ERROR_DEVICE_LOST */) {
+                            markDeviceLost("vkWaitSemaphores(blasComputeTimelineSemaphore) returned VK_ERROR_DEVICE_LOST");
+                            return -1;
+                        }
+                        if (bWaitRes == Vulkan.VK_SUCCESS()) {
+                            curCompleted = prevBlasVal;
+                        }
                     }
-                    blasComputeSlotTimelineValue[currentFrame] = 0L;
+                    if (curCompleted >= prevBlasVal) {
+                        blasComputeSlotTimelineValue[currentFrame] = 0L;
+                    }
                     net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance()
                             .pollCompletedAsyncBuilds(curCompleted, this);
                 } else {
@@ -2452,11 +2460,24 @@ public final class VulkanContext {
 
             int gFam = (physicalDeviceInfo != null) ? physicalDeviceInfo.graphicsQueueFamily() : 0;
             int tFam = (physicalDeviceInfo != null) ? physicalDeviceInfo.transferQueueFamily() : -1;
+            int cFam = (physicalDeviceInfo != null && physicalDeviceInfo.dedicatedComputeQueue()) ? physicalDeviceInfo.computeQueueFamily() : -1;
+            int[] fams = new int[3];
+            int famCount = 0;
+            fams[famCount++] = gFam;
             if (concurrentTransferGraphics && dmaEngine.isInitialized() && dmaEngine.isDedicatedTransferQueue()
                     && tFam >= 0 && tFam != gFam) {
-                MemorySegment pFamilies = arena.allocateFrom(ValueLayout.JAVA_INT, gFam, tFam);
+                fams[famCount++] = tFam;
+            }
+            if (concurrentTransferGraphics && cFam >= 0 && cFam != gFam && cFam != tFam) {
+                fams[famCount++] = cFam;
+            }
+            if (famCount >= 2) {
+                MemorySegment pFamilies = arena.allocate(ValueLayout.JAVA_INT, famCount);
+                for (int fi = 0; fi < famCount; fi++) {
+                    pFamilies.setAtIndex(ValueLayout.JAVA_INT, fi, fams[fi]);
+                }
                 VkBufferCreateInfo.sharingMode(bufInfo, 1 /* VK_SHARING_MODE_CONCURRENT */);
-                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 2);
+                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, famCount);
                 VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, pFamilies);
             } else {
                 VkBufferCreateInfo.sharingMode(bufInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
@@ -2678,6 +2699,17 @@ public final class VulkanContext {
     }
     public VulkanDmaEngine getDmaEngine() { return dmaEngine; }
     public int getCurrentFrame() { return currentFrame; }
+
+    public boolean isDeviceLost() {
+        return deviceLost;
+    }
+
+    public void markDeviceLost(String reason) {
+        if (!deviceLost) {
+            deviceLost = true;
+            LOGGER.error("[VulkanContext] GPU Device Lost ({}); halting all Vulkan queues & allocations.", reason);
+        }
+    }
     public long getSubmittedFrameCounter() { return currentFrameIndex.get(); }
     public boolean isTimelineSemaphoreEnabled() { return timelineSemaphoreEnabled; }
 

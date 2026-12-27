@@ -272,7 +272,7 @@ public final class VulkanDmaEngine {
      * @return the timeline value signaled upon transfer completion
      */
     public long uploadBuffersBatch(VulkanContext ctx, List<CopySlice> slices, boolean waitCompletion) {
-        if (!initialized || slices == null || slices.isEmpty()) {
+        if (!initialized || slices == null || slices.isEmpty() || (ctx != null && ctx.isDeviceLost())) {
             return 0L;
         }
 
@@ -476,6 +476,13 @@ public final class VulkanDmaEngine {
         Object queueSubmitLock = dedicatedTransferQueue ? transferQueueSubmitLock : VulkanContext.QUEUE_LOCK;
         synchronized (queueSubmitLock) {
             int res = Vulkan.vkQueueSubmit(transferQueue, 1, submitInfo, submitFence);
+            if (res == -4 /* VK_ERROR_DEVICE_LOST */) {
+                VulkanContext.getInstance().markDeviceLost("VulkanDmaEngine transfer queue vkQueueSubmit returned -4");
+                slot.signalValue = 0L;
+                slot.ringStart = 0L;
+                slot.ringEnd = 0L;
+                return;
+            }
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanDmaEngine] vkQueueSubmit on transfer queue failed: " + res);
             }

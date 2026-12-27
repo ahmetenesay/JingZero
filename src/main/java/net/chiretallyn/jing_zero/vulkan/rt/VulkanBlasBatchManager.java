@@ -50,8 +50,8 @@ public final class VulkanBlasBatchManager {
     private static final int VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR = 1000150000;
     private static final int VK_COPY_AS_MODE_COMPACT_KHR = 1;
     private static final long MIN_SCRATCH_POOL_BYTES = 16L * 1024L * 1024L; // 16 MB per scratch slot
-    private static final int SCRATCH_SLOT_INLINE = VulkanContext.MAX_FRAMES_IN_FLIGHT;
-    private static final int SCRATCH_SLOT_COUNT = VulkanContext.MAX_FRAMES_IN_FLIGHT + 1;
+    private static final int SCRATCH_SLOT_INLINE_BASE = VulkanContext.MAX_FRAMES_IN_FLIGHT;
+    private static final int SCRATCH_SLOT_COUNT = VulkanContext.MAX_FRAMES_IN_FLIGHT * 2;
     private final ArrayDeque<PendingBlasBuild> asyncStaticBuildQueue = new ArrayDeque<>(256);
     private final ArrayDeque<PendingBlasBuild> urgentInlineBuildQueue = new ArrayDeque<>(64);
     private final ArrayDeque<InFlightAsyncBatch> inFlightAsyncBatches = new ArrayDeque<>(16);
@@ -59,6 +59,7 @@ public final class VulkanBlasBatchManager {
     private final long[] scratchCaps = new long[SCRATCH_SLOT_COUNT];
     private final long[] scratchDeviceAddrs = new long[SCRATCH_SLOT_COUNT];
     private long pendingAsyncDmaTimelineValue = 0L;
+    private volatile long lastCompletedAsyncTimelineVal = 0L;
     private volatile long totalAsyncComputeBuilds = 0L;
 
     public synchronized boolean hasAsyncStaticWork() {
@@ -70,6 +71,9 @@ public final class VulkanBlasBatchManager {
      * {@code blasComputeTimelineSemaphore} value has been reached on the GPU.
      */
     public synchronized int pollCompletedAsyncBuilds(long completedComputeTimelineVal, VulkanContext ctx) {
+        if (completedComputeTimelineVal > this.lastCompletedAsyncTimelineVal) {
+            this.lastCompletedAsyncTimelineVal = completedComputeTimelineVal;
+        }
         if (inFlightAsyncBatches.isEmpty()) {
             return 0;
         }
@@ -104,14 +108,6 @@ public final class VulkanBlasBatchManager {
         return promoted;
     }
 
-    private record PendingCompactionQuery(
-            VulkanBLAS owner,
-            MemorySegment srcAs,
-            long originalAsSize,
-            int querySlot,
-            long submittedFrameId
-    ) {}
-
     /**
      * Records a 1-frame pipelined batch of {@code STATIC_TERRAIN} OMM + BLAS builds and static compactions
      * onto dedicated Vulkan Async Compute Queue 2 (zero Queue 0 stall!).
@@ -119,7 +115,7 @@ public final class VulkanBlasBatchManager {
     public synchronized AsyncBlasSubmitResult recordAsyncComputeStaticBatch(
             MemorySegment computeCmd, Arena arena, int frameSlot, long targetComputeTimelineVal) {
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled() || computeCmd == null || computeCmd.equals(MemorySegment.NULL)) {
+        if (!ctx.isInitialized() || ctx.isDeviceLost() || !ctx.isRayTracingEnabled() || computeCmd == null || computeCmd.equals(MemorySegment.NULL)) {
             return new AsyncBlasSubmitResult(0, 0, 0L);
         }
         if (asyncStaticBuildQueue.isEmpty() && compactionQueue.isEmpty()) {
@@ -161,13 +157,18 @@ public final class VulkanBlasBatchManager {
         long requiredDmaVal = 0L;
         if (!batch.isEmpty() && pendingAsyncDmaTimelineValue > 0L) {
             requiredDmaVal = pendingAsyncDmaTimelineValue;
-            pendingAsyncDmaTimelineValue = 0L;
+            // CRITICAL SYNC FIX: Keep pendingAsyncDmaTimelineValue active while remaining queued static
+            // BLASes still depend on recently submitted DMA copies; only clear once the queue drains!
+            if (asyncStaticBuildQueue.isEmpty()) {
+                pendingAsyncDmaTimelineValue = 0L;
+            }
         }
 
         List<DeferredAsyncCompaction> deferredCompactions = new ArrayList<>(8);
         int builtCount = recordBatchBuildsInternal(
                 ctx, computeCmd, arena, scratchSlot, batch,
-                Math.max(totalScratchNeeded, totalMicromapScratchNeeded), false /* defer markGpuBuildRecorded */);
+                Math.max(totalScratchNeeded, totalMicromapScratchNeeded), false /* defer markGpuBuildRecorded */,
+                targetComputeTimelineVal);
         int compactedCount = recordCompactionsInternal(
                 ctx, computeCmd, arena, true /* asyncComputeDeferSwap */, deferredCompactions);
 
@@ -184,14 +185,6 @@ public final class VulkanBlasBatchManager {
     }
 
     /**
-     * Records a budgeted batch of pending BLAS builds (ONE {@code vkCmdBuildAccelerationStructuresKHR} call!)
-     * and processes ready async BLAS compactions onto the active Queue 0 command buffer BEFORE TLAS &amp; RT.
-     */
-    public synchronized int recordBatchedBuildsAndCompactions(MemorySegment cmd, Arena arena) {
-        return recordBatchedBuildsAndCompactions(cmd, arena, false);
-    }
-
-    /**
      * When {@code asyncStaticHandledOnQueue2} is {@code true}, Queue 0 executes ONLY urgent low-latency
      * {@code ACTIVE_TERRAIN} (local player edits) and {@code DYNAMIC_ENTITY} BLASes while static terrain
      * chunk BLASes and compactions execute completely asynchronously on Queue 2.
@@ -199,7 +192,7 @@ public final class VulkanBlasBatchManager {
     public synchronized int recordBatchedBuildsAndCompactions(
             MemorySegment cmd, Arena arena, boolean asyncStaticHandledOnQueue2) {
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled() || cmd == null || cmd.equals(MemorySegment.NULL)) {
+        if (!ctx.isInitialized() || ctx.isDeviceLost() || !ctx.isRayTracingEnabled() || cmd == null || cmd.equals(MemorySegment.NULL)) {
             return 0;
         }
         if (asyncStaticHandledOnQueue2 && urgentInlineBuildQueue.isEmpty()) {
@@ -273,12 +266,15 @@ public final class VulkanBlasBatchManager {
                     dma.waitTimeline(pendingDmaTimelineValue);
                 }
             }
-            pendingDmaTimelineValue = 0L;
+            if (urgentInlineBuildQueue.isEmpty() && (asyncStaticHandledOnQueue2 || asyncStaticBuildQueue.isEmpty())) {
+                pendingDmaTimelineValue = 0L;
+            }
         }
 
+        int inlineSlot = SCRATCH_SLOT_INLINE_BASE + Math.max(0, Math.min(VulkanContext.MAX_FRAMES_IN_FLIGHT - 1, ctx.getCurrentFrame()));
         int builtCount = recordBatchBuildsInternal(
-                ctx, cmd, arena, SCRATCH_SLOT_INLINE, batch,
-                Math.max(totalScratchNeeded, totalMicromapScratchNeeded), true /* markBuiltImmediately */);
+                ctx, cmd, arena, inlineSlot, batch,
+                Math.max(totalScratchNeeded, totalMicromapScratchNeeded), true /* markBuiltImmediately */, 0L);
         int compactedCount = asyncStaticHandledOnQueue2
                 ? 0
                 : recordCompactionsInternal(ctx, cmd, arena, false, null);
@@ -291,16 +287,19 @@ public final class VulkanBlasBatchManager {
         }
         return builtCount + compactedCount;
     }
-    private final ArrayDeque<PendingCompactionQuery> compactionQueue = new ArrayDeque<>(128);
-    private final boolean[] querySlotInUse = new boolean[COMPACTION_QUERY_POOL_SIZE];
-    private int queryCursor = 0;
 
-    private MemorySegment device = MemorySegment.NULL;
-    private MemorySegment compactionQueryPool = MemorySegment.NULL;
+    /**
+     * Records a budgeted batch of pending BLAS builds (ONE {@code vkCmdBuildAccelerationStructuresKHR} call!)
+     * and processes ready async BLAS compactions onto the active Queue 0 command buffer BEFORE TLAS &amp; RT.
+     */
+    public synchronized int recordBatchedBuildsAndCompactions(MemorySegment cmd, Arena arena) {
+        return recordBatchedBuildsAndCompactions(cmd, arena, false);
+    }
 
     private int recordBatchBuildsInternal(
             VulkanContext ctx, MemorySegment cmd, Arena arena, int scratchSlot,
-            List<PendingBlasBuild> batch, long requiredScratchBytes, boolean markBuiltImmediately) {
+            List<PendingBlasBuild> batch, long requiredScratchBytes, boolean markBuiltImmediately,
+            long asyncCompletionTimelineVal) {
         if (batch == null || batch.isEmpty()) {
             return 0;
         }
@@ -523,13 +522,20 @@ public final class VulkanBlasBatchManager {
                                     cmdAddr, 1, pAsSingle.address(),
                                     VK_QUERY_TYPE_AS_COMPACTED_SIZE_KHR, compactionQueryPool.address(), qSlot);
                             compactionQueue.addLast(new PendingCompactionQuery(
-                                    job.owner(), job.accelerationStructure(), job.originalAsSizeBytes(), qSlot, currentFrameId));
+                                    job.owner(), job.accelerationStructure(), job.originalAsSizeBytes(),
+                                    qSlot, currentFrameId, asyncCompletionTimelineVal));
                         }
                     }
                 }
                 totalBatchedBuilds += builtCount;
         return builtCount;
     }
+    private final ArrayDeque<PendingCompactionQuery> compactionQueue = new ArrayDeque<>(128);
+    private final boolean[] querySlotInUse = new boolean[COMPACTION_QUERY_POOL_SIZE];
+    private int queryCursor = 0;
+
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment compactionQueryPool = MemorySegment.NULL;
 
     private int recordCompactionsInternal(
             VulkanContext ctx, MemorySegment cmd, Arena arena,
@@ -554,7 +560,11 @@ public final class VulkanBlasBatchManager {
 
         while (!compactionQueue.isEmpty() && compactedCount < maxCompacts) {
             PendingCompactionQuery q = compactionQueue.peekFirst();
-            // Wait until the frame that wrote this query has retired (at least MAX_FRAMES_IN_FLIGHT + 1 frames ago for async safety)
+            // For Queue 2 async builds, strictly wait until Queue 2's timeline semaphore has retired the build!
+            if (q.requiredAsyncTimelineVal() > 0L && lastCompletedAsyncTimelineVal < q.requiredAsyncTimelineVal()) {
+                break;
+            }
+            // Also ensure Queue 0 in-flight frames that may reference this BLAS have retired
             long retireFrames = deferSwapUntilAsyncComplete
                     ? (VulkanContext.MAX_FRAMES_IN_FLIGHT + 1L)
                     : VulkanContext.MAX_FRAMES_IN_FLIGHT;
@@ -578,7 +588,7 @@ public final class VulkanBlasBatchManager {
                 if (compactedSize > 0L && compactedSize < (long) (q.originalAsSize() * 0.85)) {
                     VulkanVramCleaner.VulkanBufferCarrier compactCarrier = VulkanSlabAllocator.getInstance()
                             .allocateDeviceBuffer(ctx, device, compactedSize,
-                                    0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1, false);
+                                    0x00100000 | 0x00020000 /* AS_STORAGE | DEVICE_ADDR */, 1, true);
                     MemorySegment asCreate = VkAccelerationStructureCreateInfoKHR.allocate(arena);
                     VkAccelerationStructureCreateInfoKHR.sType(asCreate, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR());
                     VkAccelerationStructureCreateInfoKHR.pNext(asCreate, MemorySegment.NULL);
@@ -647,6 +657,15 @@ public final class VulkanBlasBatchManager {
         }
         return compactedCount;
     }
+
+    private record PendingCompactionQuery(
+            VulkanBLAS owner,
+            MemorySegment srcAs,
+            long originalAsSize,
+            int querySlot,
+            long submittedFrameId,
+            long requiredAsyncTimelineVal
+    ) {}
 
     public synchronized void enqueueBuild(PendingBlasBuild job) {
         if (job == null || job.owner() == null) return;

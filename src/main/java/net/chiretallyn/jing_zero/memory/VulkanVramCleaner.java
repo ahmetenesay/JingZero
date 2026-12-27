@@ -824,8 +824,7 @@ public final class VulkanVramCleaner {
 
     public static long computeDynamicVmaBlockBytes() {
         long vram = detectedDedicatedVramBytes;
-        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
-        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
+        if (vram >= 20L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
         return 64L * 1024L * 1024L;
     }
 
@@ -835,30 +834,27 @@ public final class VulkanVramCleaner {
 
     public static long computeDynamicDmaRingBytes() {
         long vram = detectedDedicatedVramBytes;
-        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
-        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
+        if (vram >= 20L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
         return 64L * 1024L * 1024L;
     }
 
     public static long computeDynamicDrawBridgeVertexBytes() {
         long vram = detectedDedicatedVramBytes;
-        if (vram >= 10L * 1024L * 1024L * 1024L) return 256L * 1024L * 1024L;
-        if (vram >= 6L * 1024L * 1024L * 1024L) return 128L * 1024L * 1024L;
-        return 64L * 1024L * 1024L;
+        if (vram >= 20L * 1024L * 1024L * 1024L) return 64L * 1024L * 1024L;
+        return 32L * 1024L * 1024L;
     }
 
     public static long computeDynamicDrawBridgeIndexBytes() {
         long vram = detectedDedicatedVramBytes;
-        if (vram >= 10L * 1024L * 1024L * 1024L) return 64L * 1024L * 1024L;
-        if (vram >= 6L * 1024L * 1024L * 1024L) return 32L * 1024L * 1024L;
-        return 16L * 1024L * 1024L;
+        if (vram >= 20L * 1024L * 1024L * 1024L) return 16L * 1024L * 1024L;
+        return 8L * 1024L * 1024L;
     }
 
     public static long computeDynamicSkiaGaneshCacheBytes() {
         long vram = detectedDedicatedVramBytes;
-        if (vram <= 0L) return 256L * 1024L * 1024L;
-        long target = (long) (vram * 0.12); // 12% of VRAM (~1.44 GB on 12 GB GPU vs 96 MB Skia default)
-        return Math.max(256L * 1024L * 1024L, Math.min(2048L * 1024L * 1024L, target));
+        if (vram <= 0L) return 192L * 1024L * 1024L;
+        long target = (long) (vram * 0.025); // 2.5% of VRAM (~256-300 MB on 12 GB GPU — plenty for 2D UI without starving HWRT/BLAS)
+        return Math.max(192L * 1024L * 1024L, Math.min(512L * 1024L * 1024L, target));
     }
 
     private static void triggerEmergencyGc(String reason, long currentBytes, long threshold) {

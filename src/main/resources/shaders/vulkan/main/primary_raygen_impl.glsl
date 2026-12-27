@@ -149,7 +149,7 @@ void main() {
         uint maxIters = maxB + maxTrans + 2u;
 
         for (uint iter = 0u; iter < maxIters; iter++) {
-            float activeRayMax = (bounce >= 1u) ? min(push.rayMaxDist, 64.0) : push.rayMaxDist;
+            float activeRayMax = (bounce >= 1u) ? min(push.rayMaxDist, 32.0) : push.rayMaxDist;
             if (iter > 0u && max(sThroughput.r, max(sThroughput.g, sThroughput.b)) < 0.03) {
                 break;
             }
@@ -230,7 +230,7 @@ void main() {
                                     float smVis = sampleSunShadowMapPcf(gWorldPos, gN, gDist, shBlue, true, inShadowBox);
                                     float baseVis = inShadowBox
                                     ? smVis
-                                    : traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 64.0, true, shTint);
+                                    : ((gDist > 72.0) ? horizonVis : traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 48.0, true, shTint));
                                     shVis = mix(baseVis, horizonVis, rTransition);
                                 } else {
                                     shVis = 1.0;
@@ -687,11 +687,10 @@ void main() {
             vec3 restirCandPos = vec3(0.0);
             vec3 restirCandCol = vec3(0.0);
             bool hasRestirCand = false;
-            // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
-            // Full-rate on smooth mirrors (rough <= 0.20); temporal checkerboard on rough-glossy (0.20..0.55)
-            bool doCheckerSpec = (surfPercepRough <= 0.20)
+            // Deterministic GGX VNDF reflection ray on mirror/glossy surfaces (rough < 0.35; rougher surfaces use IBL + SVGF!)
+            bool doCheckerSpec = (surfPercepRough <= 0.14)
             || (((uint(pixel.x) ^ uint(pixel.y) ^ (frameIdx + 1u)) & 1u) == 0u);
-            if (rtSpecReflOn && doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.55 && rtSpecW > 0.12) {
+            if (rtSpecReflOn && doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.35 && rtSpecW > 0.15) {
                 vec3 savedHitPos = prd.worldPos;
                 vec3 savedAlbedo = surfAlbedo;
                 float savedRough = surfPercepRough;
@@ -732,7 +731,7 @@ void main() {
                     vec3 foundEmitCenter = vec3(0.0);
 
                     if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.008) {
-                        float reflMaxDist = mix(min(push.rayMaxDist, 160.0), 24.0, clamp(savedRough, 0.0, 1.0));
+                        float reflMaxDist = mix(min(push.rayMaxDist, 64.0), 16.0, clamp(savedRough * 2.5, 0.0, 1.0));
                         initHitPayload(prd, savedHitPos + specDir * reflMaxDist, reflMaxDist, savedRough,
                             rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu), 1u, 4u, vec3(0.0));
 
@@ -913,8 +912,9 @@ void main() {
                     // NPU-style branchless shadow-ray eligibility + temporal checkerboard (ReSTIR reservoir reuses history!)
                     bool doCheckerRestirSh = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
                     float resScore = step(0.01, dot(geomN, L_res))
-                            * step(0.15, distL) * (1.0 - step(16.0, distL))
-                            * step(0.05, rEffW);
+                    * step(0.15, distL) * (1.0 - step(12.0, distL))
+                    * step(0.15, Luminance(rWinCol))
+                    * step(0.08, rEffW);
                     if (resScore > 0.5 && doCheckerRestirSh) {
                         shadowPrd.visibility = float16_t(0.0);
                         shadowPrd.shadowColorTint = f16vec3(1.0);

@@ -106,6 +106,7 @@ public final class VulkanDrawBridge {
 
     private static final byte BATCH_FLAG_DEPTH_CLEAR = 1;
     private static final byte BATCH_FLAG_VERTEX_BUFFER = 2;
+    private static final byte BATCH_FLAG_WORLD_OR_VIEWMODEL = 16;
     private byte[] batchFlags = new byte[batchCapacity]; // bit 0 = isDepthClear, bit 1 = isVertexBufferBatch, bit 2 = flushMeshlets, bit 3 = preWorldDepthClear
     private int[] batchOffscreenSeq = new int[batchCapacity];
 
@@ -480,6 +481,10 @@ public final class VulkanDrawBridge {
                 blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp, statePolygonOffset
         );
         byte flags = recordingVertexBuffer ? BATCH_FLAG_VERTEX_BUFFER : (byte) 0;
+        if (!guiItemPbrActive && (worldRenderPhase
+                || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())) {
+            flags |= BATCH_FLAG_WORLD_OR_VIEWMODEL;
+        }
         int targetFboTex = VulkanGlBridge.getActiveOffscreenColorTexId();
         appendOrCoalesceBatch(firstIndex, indexCount, 0, tempMvp, tempColorMod,
                 effectiveTexId, stateKey, shaderMode, alphaCutout, flags, targetFboTex);
@@ -718,6 +723,13 @@ public final class VulkanDrawBridge {
                 && vertexCount >= 4 && (vertexCount % 4) == 0);
 
         if (isBlockAtlasQuads) {
+            // HARD GUARD: During HWRT world / first-person viewmodel rendering (outside GUI hotbar/inventory),
+            // never route stray vanilla block/held-item quads through 2D KTX2 slices on top of RT_COMPOSITE_TEX_ID!
+            if (!guiItemPbrActive
+                    && (worldRenderPhase || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())
+                    && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+                return;
+            }
             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager pbrMgr =
                     net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
             int quadCount = vertexCount / 4;
@@ -1297,6 +1309,11 @@ public final class VulkanDrawBridge {
                     if (rtActive && ((bFlags & BATCH_FLAG_VERTEX_BUFFER) != 0 || sMode == 1 || sMode == 2)) {
                         continue;
                     }
+                    // Suppress ALL textured 3D world & first-person viewmodel Blaze3D fallback draws over HWRT
+                    // (eliminates fullscreen held-item/TNT KTX2 & grey-white flashes behind crosshair while keeping untextured 3D block outline lines!)
+                    if (rtActive && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchTextureId[b] > 0) {
+                        continue;
+                    }
                     if ((bFlags & BATCH_FLAG_DEPTH_CLEAR) != 0) {
                         if ((bFlags & BATCH_FLAG_PRE_WORLD_DEPTH_CLEAR) != 0 && (rtActive || meshletActive)) {
                             continue;
@@ -1363,13 +1380,16 @@ public final class VulkanDrawBridge {
                 }
 
                 // Composite any offscreen RenderTarget / PostChain blits targeted to main backbuffer
-                int skipBlockAtlasId = texMgr.getBlockAtlasTextureId();
-                for (var blit : offscreenBlits) {
-                    if (blit.toMainScreen() && blit.srcTexId() != skipBlockAtlasId && texMgr.hasTexture(blit.srcTexId())) {
-                        emitFullscreenQuad(
-                                cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
-                                blit.srcTexId(), VulkanGraphicsPipeline.BLEND_ALPHA, 0);
-                        emittedDrawCalls++;
+                // (skipped when HWRT owns the 3D main viewport so stale MainRenderTarget/PostChain blits never flash fullscreen!)
+                if (!rtActive) {
+                    int skipBlockAtlasId = texMgr.getBlockAtlasTextureId();
+                    for (var blit : offscreenBlits) {
+                        if (blit.toMainScreen() && blit.srcTexId() != skipBlockAtlasId && texMgr.hasTexture(blit.srcTexId())) {
+                            emitFullscreenQuad(
+                                    cmdAddr, pipe, texMgr, pDescSetPtr, pPushConstants, timeSec,
+                                    blit.srcTexId(), VulkanGraphicsPipeline.BLEND_ALPHA, 0);
+                            emittedDrawCalls++;
+                        }
                     }
                 }
 

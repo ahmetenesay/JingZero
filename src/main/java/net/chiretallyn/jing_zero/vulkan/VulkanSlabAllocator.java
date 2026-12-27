@@ -137,8 +137,8 @@ public final class VulkanSlabAllocator {
             int usageFlags,
             int propertyFlags,
             boolean concurrentTransferGraphics) {
-        if (ctx == null || device == null || device.equals(MemorySegment.NULL) || sizeBytes <= 0L) {
-            throw new IllegalArgumentException("[VulkanSlabAllocator] Invalid allocation parameters.");
+        if (ctx == null || ctx.isDeviceLost() || device == null || device.equals(MemorySegment.NULL) || sizeBytes <= 0L) {
+            throw new IllegalArgumentException("[VulkanSlabAllocator] Invalid allocation parameters or GPU device lost.");
         }
 
         try (Arena arena = TbbArena.ofConfined()) {
@@ -154,11 +154,24 @@ public final class VulkanSlabAllocator {
             var dma = ctx.getDmaEngine();
             int gFam = (phys != null) ? phys.graphicsQueueFamily() : 0;
             int tFam = (phys != null) ? phys.transferQueueFamily() : -1;
+            int cFam = (phys != null && phys.dedicatedComputeQueue()) ? phys.computeQueueFamily() : -1;
+            int[] fams = new int[3];
+            int famCount = 0;
+            fams[famCount++] = gFam;
             if (concurrentTransferGraphics && dma.isInitialized() && dma.isDedicatedTransferQueue()
                     && tFam >= 0 && tFam != gFam) {
-                MemorySegment pFamilies = arena.allocateFrom(ValueLayout.JAVA_INT, gFam, tFam);
+                fams[famCount++] = tFam;
+            }
+            if (concurrentTransferGraphics && cFam >= 0 && cFam != gFam && cFam != tFam) {
+                fams[famCount++] = cFam;
+            }
+            if (famCount >= 2) {
+                MemorySegment pFamilies = arena.allocate(ValueLayout.JAVA_INT, famCount);
+                for (int fi = 0; fi < famCount; fi++) {
+                    pFamilies.setAtIndex(ValueLayout.JAVA_INT, fi, fams[fi]);
+                }
                 VkBufferCreateInfo.sharingMode(bufInfo, 1 /* CONCURRENT */);
-                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 2);
+                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, famCount);
                 VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, pFamilies);
             } else {
                 VkBufferCreateInfo.sharingMode(bufInfo, 0 /* EXCLUSIVE */);
