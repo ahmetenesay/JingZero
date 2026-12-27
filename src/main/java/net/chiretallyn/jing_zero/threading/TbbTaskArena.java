@@ -160,9 +160,9 @@ public final class TbbTaskArena implements AutoCloseable {
                 obs = new TbbObserver(
                         handle,
                         isWorker -> {
-                            // Only re-pin/re-prioritize TBB worker threads; never hijack an external caller
-                            // (e.g. P-Core RenderThread) onto E-Cores + EcoQoS when it invokes execute()!
-                            if (isWorker) {
+                            // Re-pin/re-prioritize TBB worker threads AND ensure external callers entering
+                            // RENDER_ARENA get soft P-core focus (never hijack external callers onto E-core EcoQoS!).
+                            if (isWorker || role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS) {
                                 CpuThreadScheduler.applyRoleToCurrentThread(role);
                             }
                         },
@@ -290,7 +290,7 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private static TbbTaskArena createRenderArena() {
         int threadsPerCore = 1;
-        int concurrency = Math.max(2, Math.min(4, CpuArchitecture.getOptimalRenderTileConcurrency()));
+        int concurrency = Math.max(2, Math.min(6, CpuArchitecture.getOptimalRenderTileConcurrency()));
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
         // Primary: coreType = -1 + soft Windows CPU Sets (Render P-Core focus, E-core spill on IRQ stalls).

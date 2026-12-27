@@ -83,10 +83,11 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
         if (isEntityCutout) {
             // Exact pixel-accurate alpha test across ALL 6 faces of 3D entity bones & overlays
             // (Warden bioluminescence/heart, Wither/Creeper armor, Iron Golem crackiness) at active baseTextureMip
+            vec2 safeUv = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? fract(uv) : uv;
             int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
             int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
             ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
-            ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            ivec2 px = clamp(ivec2(floor(safeUv * vec2(dim))), ivec2(0), dim - ivec2(1));
             return texelFetch(BlockTextures, ivec3(px, int(sliceId)), activeMip);
         }
         float baseMip = getBaseTextureMip();

@@ -2,62 +2,6 @@
   "entity.lightning_bolt.thunder": {
     "replace": true,
     "subtitle": "subtitles.entity.lightning_bolt.thunder",
-    "sounds": [
-      {
-        "name": "jing_zero:ambient/weather/thunder_1",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_2",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_3",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_4",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_5",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_6",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_7",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_8",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_9",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_10",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      },
-      {
-        "name": "jing_zero:ambient/weather/thunder_11",
-        "volume": 1.0,
-        "attenuation_distance": 420
-      }
-    ]
+    "sounds": []
   }
 }

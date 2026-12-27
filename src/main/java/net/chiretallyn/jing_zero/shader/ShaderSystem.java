@@ -695,8 +695,8 @@ public final class ShaderSystem {
         VkSamplerCreateInfo.minFilter(samplerInfo, 1 /* VK_FILTER_LINEAR */);
         VkSamplerCreateInfo.mipmapMode(samplerInfo, 1 /* VK_SAMPLER_MIPMAP_MODE_LINEAR */);
         VkSamplerCreateInfo.addressModeU(samplerInfo, addressModeU);
-        VkSamplerCreateInfo.addressModeV(samplerInfo, 3 /* CLAMP_TO_EDGE */);
-        VkSamplerCreateInfo.addressModeW(samplerInfo, 3 /* CLAMP_TO_EDGE */);
+        VkSamplerCreateInfo.addressModeV(samplerInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE());
+        VkSamplerCreateInfo.addressModeW(samplerInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE());
         VkSamplerCreateInfo.mipLodBias(samplerInfo, 0.0f);
         VkSamplerCreateInfo.anisotropyEnable(samplerInfo, 0);
         VkSamplerCreateInfo.maxAnisotropy(samplerInfo, 1.0f);
@@ -716,8 +716,8 @@ public final class ShaderSystem {
 
     private void initSkyboxes() {
         try (Arena arena = TbbArena.ofConfined()) {
-            skySampler = createLinearSampler(arena, 0 /* REPEAT horizontally for equirectangular */);
-            moonSampler = createLinearSampler(arena, 3 /* CLAMP_TO_EDGE for 2D disc */);
+            skySampler = createLinearSampler(arena, Vulkan.VK_SAMPLER_ADDRESS_MODE_REPEAT());
+            moonSampler = createLinearSampler(arena, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE());
 
             long[] dayHandles = uploadKtx2Skybox("/assets/jing_zero/textures/sky/skybox_day_4k.ktx2");
             if (dayHandles != null) {

@@ -1328,7 +1328,7 @@ public final class VulkanTextureManager {
         VkSamplerCreateInfo.compareOp(samplerInfo, 0 /* VK_COMPARE_OP_NEVER */);
         VkSamplerCreateInfo.minLod(samplerInfo, 0.0f);
         VkSamplerCreateInfo.maxLod(samplerInfo, 0.0f);
-        VkSamplerCreateInfo.borderColor(samplerInfo, 2 /* VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE */);
+        VkSamplerCreateInfo.borderColor(samplerInfo, Vulkan.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE());
         VkSamplerCreateInfo.unnormalizedCoordinates(samplerInfo, 0);
 
         MemorySegment pSampler = arena.allocate(Vulkan.C_POINTER);

@@ -404,13 +404,18 @@ public final class AdvisorProfilerBackend {
                     } catch (Throwable ignored) {
                     }
                     try {
+                        long tierLogStart = 0L;
+                        try {
+                            tierLogStart = Files.isRegularFile(logFile) ? Files.size(logFile) : 0L;
+                        } catch (Throwable ignored) {
+                        }
                         ProcessBuilder pb = new ProcessBuilder(tiers.get(t));
                         pb.redirectErrorStream(true);
                         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
                         Process proc = pb.start();
                         this.activeCollectorProcess = proc;
 
-                        long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                        long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
                         boolean ipcReady = false;
                         boolean exitedEarly = false;
                         while (captureRunning.get() && System.nanoTime() < readyDeadline) {
@@ -421,12 +426,24 @@ public final class AdvisorProfilerBackend {
                             Path resDir = resolveActiveResultDir(targetProjectDir);
                             if (hasRuntoolIpc(resDir)) {
                                 exitedEarly = proc.waitFor(600, TimeUnit.MILLISECONDS);
-                                ipcReady = !exitedEarly;
+                                ipcReady = !exitedEarly && proc.isAlive();
                                 break;
+                            }
+                            try {
+                                if (Files.isRegularFile(logFile) && Files.size(logFile) > tierLogStart) {
+                                    byte[] all = Files.readAllBytes(logFile);
+                                    int st = (int) Math.max(0L, Math.min(tierLogStart, all.length));
+                                    String delta = new String(all, st, all.length - st, StandardCharsets.UTF_8);
+                                    if (delta.contains("advisor: Error:")) {
+                                        proc.waitFor(2, TimeUnit.SECONDS);
+                                        break;
+                                    }
+                                }
+                            } catch (Throwable ignored) {
                             }
                             Thread.sleep(250);
                         }
-                        if (!exitedEarly && proc.isAlive() && (ipcReady || System.nanoTime() >= readyDeadline)) {
+                        if (ipcReady && !exitedEarly && proc.isAlive()) {
                             launched = proc;
                             chosenTier = t;
                             break;
@@ -437,6 +454,8 @@ public final class AdvisorProfilerBackend {
                                     t + 1, tierLabels[t], code, readTailSafe(logFile, 280));
                         } else {
                             terminateProcessTree(proc);
+                            LOGGER.warn("[Advisor] Tier {} ({}) timed out waiting for runtool.ipc; escalating.",
+                                    t + 1, tierLabels[t]);
                         }
                     } catch (Throwable ex) {
                         LOGGER.warn("[Advisor] Tier {} launch error: {}", t + 1, ex.getMessage());

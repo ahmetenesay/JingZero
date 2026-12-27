@@ -1354,6 +1354,10 @@ public final class VulkanGraphicsPipeline {
         return queuedMeshletCount > 0;
     }
 
+    public synchronized boolean isQueuedMeshletViewProjSet() {
+        return queuedMeshletViewProjSet;
+    }
+
     public synchronized void clearQueuedMeshlets() {
         queuedMeshletCount = 0;
         queuedMeshletVertCount = 0;
@@ -2600,10 +2604,10 @@ public final class VulkanGraphicsPipeline {
                 VkSamplerCreateInfo.magFilter(sInfo, 1 /* VK_FILTER_LINEAR -> Hardware 2x2 PCF! */);
                 VkSamplerCreateInfo.minFilter(sInfo, 1 /* VK_FILTER_LINEAR */);
                 VkSamplerCreateInfo.mipmapMode(sInfo, 0 /* NEAREST */);
-                VkSamplerCreateInfo.addressModeU(sInfo, 3 /* CLAMP_TO_BORDER */);
-                VkSamplerCreateInfo.addressModeV(sInfo, 3 /* CLAMP_TO_BORDER */);
-                VkSamplerCreateInfo.addressModeW(sInfo, 3 /* CLAMP_TO_BORDER */);
-                VkSamplerCreateInfo.borderColor(sInfo, 2 /* VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE -> lit outside bounds */);
+                VkSamplerCreateInfo.addressModeU(sInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER());
+                VkSamplerCreateInfo.addressModeV(sInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER());
+                VkSamplerCreateInfo.addressModeW(sInfo, Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER());
+                VkSamplerCreateInfo.borderColor(sInfo, Vulkan.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE());
                 VkSamplerCreateInfo.compareEnable(sInfo, 1);
                 VkSamplerCreateInfo.compareOp(sInfo, 3 /* VK_COMPARE_OP_LESS_OR_EQUAL */);
                 VkSamplerCreateInfo.maxAnisotropy(sInfo, 1.0f);

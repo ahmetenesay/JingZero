@@ -213,8 +213,7 @@ float vklBillowFbm(vec3 p, float t) {
     vec3 q = p * 0.72 - vec3(0.0, t * 1.15, 0.0);
     float a = vklNoise3(q);
     float b = vklNoise3(q * 2.13 + vec3(4.1, -t * 1.7, 2.7));
-    float c = vklNoise3(q * 4.31 + vec3(-2.3, -t * 2.4, 5.1));
-    return a * 0.56 + b * 0.29 + c * 0.15;
+    return a * 0.65 + b * 0.35;
 }
 
 vec3 evaluateBlackbodyFireColor(float temp) {
@@ -284,11 +283,13 @@ vec4 evaluateOpenVklSmokeDustFire(
         if (rawProbe.r < 0.002 && rawProbe.g < 0.004) {
             continue;
         }
+        // Fast trigonometric curl warp + 2-octave billow (cuts per-step noise ALU ~4.5x during Wither blast barrages!)
+        vec3 wp = p * 0.52 + vec3(0.0, -timeSec * 0.95, 0.0);
         vec3 warp = vec3(
-            vklNoise3(p * 0.55 + vec3(0.0, -timeSec * 0.9, 1.3)) - 0.5,
-            vklNoise3(p * 0.55 + vec3(3.7, -timeSec * 1.2, 0.0)) - 0.5,
-            vklNoise3(p * 0.55 + vec3(0.0, -timeSec * 0.8, 5.9)) - 0.5
-        ) * 1.35;
+            sin(wp.y * 1.7 + cos(wp.z * 1.3)),
+            cos(wp.x * 1.5 - sin(wp.z * 1.4)),
+            sin(wp.x * 1.3 + cos(wp.y * 1.6))
+        ) * 0.75;
         vec4 vkl = sampleOpenVklVolumeRGBA(p + warp);
         float rawDens = vkl.r;
         float rawFire = vkl.g;
@@ -298,7 +299,8 @@ vec4 evaluateOpenVklSmokeDustFire(
 
         float detail = vklBillowFbm(p + warp * 0.5, timeSec);
         float effDens = rawDens * mix(0.42, 1.62, detail);
-        float effFire = rawFire * mix(0.65, 1.75, vklBillowFbm(p * 1.55 + vec3(1.7), timeSec * 1.9));
+        float fireRipple = (rawFire > 0.008) ? (0.5 + 0.5 * sin(p.y * 2.1 - timeSec * 7.5 + detail * 4.2)) : 0.0;
+        float effFire = rawFire * mix(0.65, 1.75, fireRipple);
 
         float lum = vkl.b;
         float warmth = vkl.a;

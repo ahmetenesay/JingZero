@@ -636,11 +636,12 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         // Clamp opaque/cutout item & entity UVs inside half-texel border and un-fringe transparent-border RGB at activeMip
         bool isEntityCutout = isEntityOrItem && ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u);
         if (isEntityCutout) {
+            vec2 safeEntUv = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? fract(uv) : uv;
             int maxMipC = max(0, textureQueryLevels(BlockTextures) - 1);
             int actMipC = clamp(int(round(getBaseTextureMip())), 0, maxMipC);
             vec2 actDim = max(vec2(textureSize(BlockTextures, actMipC).xy), vec2(1.0));
             vec2 halfTexel = 0.5 / actDim;
-            uv = clamp(uv, halfTexel, vec2(1.0) - halfTexel);
+            uv = clamp(safeEntUv, halfTexel, vec2(1.0) - halfTexel);
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via full hardware Anisotropic textureGrad on all 6 faces)
@@ -784,7 +785,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     }
 
     if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
-        bool hasWaterTint = (rawVertexTint.b > rawVertexTint.r * 1.10) || (rawVertexTint.g > rawVertexTint.r * 1.10);
+        bool hasWaterTint = (rawVertexTint.b > rawVertexTint.r * 1.06) || (rawVertexTint.g > rawVertexTint.r * 1.06);
         bool isVanillaOrDhWater = ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) == 0u) || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
         if (hasWaterTint && ((isVanillaOrDhWater && mat.alpha > 0.05) || (mat.alpha > 0.15 && mat.alpha < 0.96))) {
             mat.isWater = true;

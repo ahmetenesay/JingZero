@@ -84,6 +84,12 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
     private int jingZero$uploadGeneration = 0;
 
     @Unique
+    private static final ThreadLocal<Matrix4f> JZ_TEMP_MAT_A = ThreadLocal.withInitial(Matrix4f::new);
+
+    @Unique
+    private static final ThreadLocal<Matrix4f> JZ_TEMP_MAT_B = ThreadLocal.withInitial(Matrix4f::new);
+
+    @Unique
     private volatile boolean jingZero$gpuUploadPending = false;
 
     @Override
@@ -346,15 +352,6 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         }
 
         try {
-            Matrix4f effectiveMv = new Matrix4f(modelView);
-            if (shader != null && shader.CHUNK_OFFSET != null) {
-                java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
-                if (coBuf != null && coBuf.capacity() >= 3) {
-                    effectiveMv.translate(coBuf.get(0), coBuf.get(1), coBuf.get(2));
-                }
-            }
-
-            Matrix4f mvp = new Matrix4f(projection).mul(effectiveMv);
             int textureId = RenderSystem.getShaderTexture(0);
             if (textureId <= 0) {
                 textureId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
@@ -381,18 +378,23 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                     || shader == net.minecraft.client.renderer.GameRenderer.getRendertypeCutoutShader()
                     || shader == net.minecraft.client.renderer.GameRenderer.getRendertypeCutoutMippedShader())
                     && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridMeshletGbufferPipelineReady()) {
-                float offX = 0f, offY = 0f, offZ = 0f;
-                java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
-                if (coBuf != null && coBuf.capacity() >= 3) {
-                    offX = coBuf.get(0);
-                    offY = coBuf.get(1);
-                    offZ = coBuf.get(2);
-                }
-                Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
                 if (this.jingZero$cachedMeshlets != null) {
+                    float offX = 0f, offY = 0f, offZ = 0f;
+                    java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
+                    if (coBuf != null && coBuf.capacity() >= 3) {
+                        offX = coBuf.get(0);
+                        offY = coBuf.get(1);
+                        offZ = coBuf.get(2);
+                    }
+                    // Zero per-chunk Matrix4f allocation: skip matrix multiply entirely once frame VP is already set!
+                    Matrix4f camViewProj = null;
+                    if (!net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isQueuedMeshletViewProjSet()) {
+                        camViewProj = JZ_TEMP_MAT_A.get().set(projection).mul(modelView);
+                    }
                     VulkanDrawBridge.getInstance().submitCachedHybridGbufferMeshlets(
                             this.jingZero$cachedMeshlets, camViewProj, textureId, offX, offY, offZ);
                 }
+                return;
             }
 
             boolean skipVanillaSkyInRt = rtReady
@@ -405,22 +407,30 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 if (isChunkMesh && !rtReady
                         && shader != net.minecraft.client.renderer.GameRenderer.getRendertypeTranslucentShader()
                         && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
-                    float offX = 0f, offY = 0f, offZ = 0f;
-                    if (shader.CHUNK_OFFSET != null) {
-                        java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
-                        if (coBuf != null && coBuf.capacity() >= 3) {
-                            offX = coBuf.get(0);
-                            offY = coBuf.get(1);
-                            offZ = coBuf.get(2);
-                        }
-                    }
-                    Matrix4f camViewProj = new Matrix4f(projection).mul(modelView);
                     if (this.jingZero$cachedMeshlets != null) {
+                        float offX = 0f, offY = 0f, offZ = 0f;
+                        if (shader.CHUNK_OFFSET != null) {
+                            java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
+                            if (coBuf != null && coBuf.capacity() >= 3) {
+                                offX = coBuf.get(0);
+                                offY = coBuf.get(1);
+                                offZ = coBuf.get(2);
+                            }
+                        }
+                        Matrix4f camViewProj = JZ_TEMP_MAT_A.get().set(projection).mul(modelView);
                         dispatchedMeshlets = drawBridge.submitCachedTerrainMeshlets(
                                 this.jingZero$cachedMeshlets, camViewProj, textureId, offX, offY, offZ) > 0;
                     }
                 }
                 if (!dispatchedMeshlets) {
+                    Matrix4f effectiveMv = JZ_TEMP_MAT_A.get().set(modelView);
+                    if (shader != null && shader.CHUNK_OFFSET != null) {
+                        java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();
+                        if (coBuf != null && coBuf.capacity() >= 3) {
+                            effectiveMv.translate(coBuf.get(0), coBuf.get(1), coBuf.get(2));
+                        }
+                    }
+                    Matrix4f mvp = JZ_TEMP_MAT_B.get().set(projection).mul(effectiveMv);
                     drawBridge.setRecordingVertexBuffer(true);
                     try {
                         drawBridge.recordRawMesh(

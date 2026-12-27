@@ -574,8 +574,9 @@ void main() {
                             sunDirNorm, float(prd.skyLight)
                         );
                     }
-                    if (!isWaterExit && isOpenVklVolumeActive()) {
-                        float rDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+                    if (!isWaterExit && isOpenVklVolumeActive()
+                        && (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u)) {
+                        float rDist = min((prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist, 64.0);
                         vec4 rVol = evaluateOpenVklSmokeDustFire(
                             hitWorldPos + geomN * 0.02, reflDir, rDist, sunDirNorm,
                             SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 4);
@@ -745,8 +746,9 @@ void main() {
                                 sunDirNorm, float(prd.skyLight)
                             );
                         }
-                        if (savedRough < 0.14 && isOpenVklVolumeActive()) {
-                            float sDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+                        if (savedRough < 0.14 && isOpenVklVolumeActive()
+                            && (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u)) {
+                            float sDist = min((prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist, 64.0);
                             vec4 sVol = evaluateOpenVklSmokeDustFire(
                                 savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
                                 SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 4);
@@ -1084,7 +1086,7 @@ void main() {
     vec3 volShafts = evaluateVolumetricCelestialShafts(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
     vec4 vklSmokeFire = isOpenVklVolumeActive()
-    ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 12)
+    ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 8)
     : vec4(0.0, 0.0, 0.0, 1.0);
     vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, camera.camPos.w);

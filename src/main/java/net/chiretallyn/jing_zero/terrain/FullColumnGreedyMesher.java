@@ -69,75 +69,7 @@ public final class FullColumnGreedyMesher {
         return new float[]{u0, v0, u1, v1};
     }
 
-    private static float[] resolveVanillaAtlasSpriteUv4(Minecraft mc, BlockState st, Direction dir) {
-        if (mc == null || st == null) return FALLBACK_UNIT_UV4;
-        int curAtlasId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
-        if (curAtlasId != cachedAtlasTexId) {
-            cachedAtlasTexId = curAtlasId;
-            VANILLA_ATLAS_UV_CACHE.clear();
-            cachedWaterUv4 = null;
-            cachedLavaUv4 = null;
-        }
-        if (st.getFluidState().is(net.minecraft.tags.FluidTags.WATER) || st.is(Blocks.WATER)) {
-            float[] w = cachedWaterUv4;
-            if (w != null) return w;
-            try {
-                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
-                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/water_still")));
-                if (resolved != null) {
-                    cachedWaterUv4 = resolved;
-                    return resolved;
-                }
-            } catch (Throwable ignored) {
-            }
-            return FALLBACK_UNIT_UV4;
-        }
-        if (st.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || st.is(Blocks.LAVA)) {
-            float[] l = cachedLavaUv4;
-            if (l != null) return l;
-            try {
-                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
-                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/lava_still")));
-                if (resolved != null) {
-                    cachedLavaUv4 = resolved;
-                    return resolved;
-                }
-            } catch (Throwable ignored) {
-            }
-            return FALLBACK_UNIT_UV4;
-        }
-        long key = (((long) Block.getId(st)) << 3) | (dir.ordinal() & 7L);
-        float[] cached = VANILLA_ATLAS_UV_CACHE.get(key);
-        if (cached != null) return cached;
-        float[] uv4 = FALLBACK_UNIT_UV4;
-        try {
-            var model = mc.getBlockRenderer().getBlockModel(st);
-            if (model != null) {
-                net.minecraft.util.RandomSource rng = net.minecraft.util.RandomSource.create(42L);
-                net.minecraft.client.renderer.texture.TextureAtlasSprite sp = null;
-                var quads = model.getQuads(st, dir, rng);
-                if (quads != null && !quads.isEmpty() && quads.get(0) != null) {
-                    sp = quads.get(0).getSprite();
-                }
-                if (sp == null) {
-                    var genQuads = model.getQuads(st, null, rng);
-                    if (genQuads != null && !genQuads.isEmpty() && genQuads.get(0) != null) {
-                        sp = genQuads.get(0).getSprite();
-                    }
-                }
-                if (sp == null) {
-                    sp = model.getParticleIcon();
-                }
-                float[] extracted = extractRawSpriteUv4(sp);
-                if (extracted != null) {
-                    uv4 = extracted;
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        VANILLA_ATLAS_UV_CACHE.putIfAbsent(key, uv4);
-        return uv4;
-    }
+    private static final int DEFAULT_WATER_TINT_ABGR = 0xFFE4763F;   // Overworld ocean #3F76E4 (R=0x3F, G=0x76, B=0xE4)
 
     private static boolean has5ChArraySlice(VulkanPbrMaterialManager.ResolvedBlockFace resolved) {
         return resolved.faceSlice() > 0
@@ -216,6 +148,207 @@ public final class FullColumnGreedyMesher {
             return null;
         }
         return buildColumnCpuData(level, ChunkColumnSnapshot.capture(level, chunk, northChunk, southChunk, westChunk, eastChunk));
+    }
+    private static final int DEFAULT_FOLIAGE_TINT_ABGR = 0xFF6BBD7C; // Plains foliage #7CBD6B (R=0x7C, G=0xBD, B=0x6B)
+
+    /**
+     * Non-blocking Render-Thread GPU upload of pre-meshed {@link ColumnCpuData} into Two-Speed
+     * hardware {@link VulkanBLAS} objects via {@code VulkanDmaEngine} + {@code VulkanBlasBatchManager}.
+     */
+    public static MacroColumnMesh uploadColumnMesh(ColumnCpuData cpu, VulkanBLAS.BuildProfile profile) {
+        if (cpu == null) return null;
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+            return null;
+        }
+        MemorySegment device = ctx.getDevice();
+        VulkanBLAS.BuildProfile eff = (profile != null) ? profile : VulkanBLAS.BuildProfile.STATIC_TERRAIN;
+        VulkanBLAS opBlas = (cpu.opaque() != null) ? cpu.opaque().buildBlas(device, eff) : null;
+        VulkanBLAS cuBlas = (cpu.cutout() != null) ? cpu.cutout().buildBlas(device, eff) : null;
+        VulkanBLAS trBlas = (cpu.translucent() != null) ? cpu.translucent().buildBlas(device, eff) : null;
+        return new MacroColumnMesh(cpu.chunkX(), cpu.chunkZ(), cpu.minY(), opBlas, cuBlas, trBlas, cpu.totalQuads());
+    }
+
+    private static void greedyMerge2D(
+            long[] keys, int[] rgbas, int[] lights, int[] flags, byte[] layers,
+            int width, int height, QuadConsumer out) {
+        for (int v = 0; v < height; v++) {
+            int row = v * width;
+            for (int u = 0; u < width; ) {
+                long k = keys[row + u];
+                if (k == 0L) {
+                    u++;
+                    continue;
+                }
+                int rgba = rgbas[row + u];
+                int light = lights[row + u];
+                int fl = flags[row + u];
+                byte lay = layers[row + u];
+                int w = 1;
+                while (u + w < width && keys[row + u + w] == k
+                        && rgbas[row + u + w] == rgba && lights[row + u + w] == light
+                        && flags[row + u + w] == fl && layers[row + u + w] == lay) {
+                    w++;
+                }
+                int h = 1;
+                outer:
+                while (v + h < height) {
+                    int nextRow = (v + h) * width;
+                    for (int x = 0; x < w; x++) {
+                        int c = nextRow + u + x;
+                        if (keys[c] != k || rgbas[c] != rgba || lights[c] != light
+                                || flags[c] != fl || layers[c] != lay) {
+                            break outer;
+                        }
+                    }
+                    h++;
+                }
+                out.accept(u, v, w, h, k, rgba, light, fl, lay);
+                for (int y = 0; y < h; y++) {
+                    int clearRow = (v + y) * width;
+                    Arrays.fill(keys, clearRow + u, clearRow + u + w, 0L);
+                }
+                u += w;
+            }
+        }
+    }
+
+    private static long packGreedyKey(int slice, int phys, int flags, int tint, int light, int layer) {
+        // Guaranteed non-zero when layer > 0
+        long low = ((long) slice & 0xFFFFL) | (((long) phys & 0xFFFFL) << 16);
+        long high = ((long) (flags & 0xFFF) << 32)
+                | ((long) (light & 0xFFFF) << 44)
+                | ((long) (tint & 0xF) << 60);
+        long k = low | high | ((long) (layer & 3) << 62);
+        return (k == 0L) ? (1L << 62) : k;
+    }
+
+    private static LayerBuilder pickLayer(byte layer, LayerBuilder op, LayerBuilder cu, LayerBuilder tr) {
+        return switch (layer) {
+            case 2 -> tr;
+            case 3 -> cu;
+            default -> op;
+        };
+    }
+
+    private static byte classifyFullVoxel(BlockAndTintGetter level, BlockState st, BlockPos pos) {
+        if (!st.getFluidState().isEmpty() && st.getFluidState().isSource()) {
+            return st.is(Blocks.LAVA) ? (byte) 1 : (byte) 2;
+        }
+        if (st.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock) {
+            return 3;
+        }
+        if (st.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock
+                || st.is(Blocks.ICE) || st.is(Blocks.TINTED_GLASS)) {
+            return 2;
+        }
+        if (st.isCollisionShapeFullBlock(level, pos) && st.canOcclude()) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private static boolean shouldEmitFace(byte selfKind, byte neighborKind) {
+        if (neighborKind == 0) return true;
+        if (selfKind == 1) return neighborKind != 1; // opaque hidden only by opaque
+        if (selfKind == 2)
+            return neighborKind != 1 && neighborKind != 2; // translucent culled by opaque or same translucent
+        return neighborKind != 1; // cutout leaves always visible next to translucent/cutout, hidden only by opaque
+    }
+
+    private static byte sampleNeighborKind(
+            byte[] voxelKind, Level level, ChunkColumnSnapshot snap,
+            int lx, int ly, int lz, int yStart, int yEnd,
+            int minBlockX, int minY, int minBlockZ, BlockPos.MutableBlockPos nPos) {
+        if (ly < 0 || minY + ly >= snap.maxY) {
+            return 0;
+        }
+        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
+            if (ly >= yStart && ly < yEnd) {
+                return voxelKind[(ly - yStart) * 256 + lz * 16 + lx];
+            }
+            return 0; // Outside active non-air Y bounds -> guaranteed air
+        }
+        BlockState nState = snap.getBorderBlockState(lx, ly, lz);
+        if (nState == null || nState.isAir()) {
+            return 0;
+        }
+        nPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
+        return classifyFullVoxel(level, nState, nPos);
+    }
+
+    private static float[] resolveVanillaAtlasSpriteUv4(Minecraft mc, BlockState st, Direction dir) {
+        if (mc == null || st == null) return FALLBACK_UNIT_UV4;
+        int curAtlasId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
+        if (curAtlasId != cachedAtlasTexId) {
+            cachedAtlasTexId = curAtlasId;
+            VANILLA_ATLAS_UV_CACHE.clear();
+            cachedWaterUv4 = null;
+            cachedLavaUv4 = null;
+        }
+        if (st.getFluidState().is(net.minecraft.tags.FluidTags.WATER) || st.is(Blocks.WATER)) {
+            float[] w = cachedWaterUv4;
+            if (w != null) return w;
+            try {
+                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/water_still")));
+                if (resolved != null) {
+                    cachedWaterUv4 = resolved;
+                    return resolved;
+                }
+            } catch (Throwable ignored) {
+            }
+            return FALLBACK_UNIT_UV4;
+        }
+        if (st.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || st.is(Blocks.LAVA)) {
+            float[] l = cachedLavaUv4;
+            if (l != null) return l;
+            try {
+                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/lava_still")));
+                if (resolved != null) {
+                    cachedLavaUv4 = resolved;
+                    return resolved;
+                }
+            } catch (Throwable ignored) {
+            }
+            return FALLBACK_UNIT_UV4;
+        }
+        long key = (((long) Block.getId(st)) << 3) | (dir.ordinal() & 7L);
+        float[] cached = VANILLA_ATLAS_UV_CACHE.get(key);
+        if (cached != null) return cached;
+        float[] uv4 = null;
+        try {
+            var model = mc.getBlockRenderer().getBlockModel(st);
+            if (model != null) {
+                net.minecraft.util.RandomSource rng = net.minecraft.util.RandomSource.create(42L);
+                net.minecraft.client.renderer.texture.TextureAtlasSprite sp = null;
+                var quads = model.getQuads(st, dir, rng);
+                if (quads != null && !quads.isEmpty() && quads.get(0) != null) {
+                    sp = quads.get(0).getSprite();
+                }
+                if (sp == null) {
+                    var genQuads = model.getQuads(st, null, rng);
+                    if (genQuads != null && !genQuads.isEmpty() && genQuads.get(0) != null) {
+                        sp = genQuads.get(0).getSprite();
+                    }
+                }
+                if (sp == null) {
+                    sp = model.getParticleIcon();
+                }
+                float[] extracted = extractRawSpriteUv4(sp);
+                if (extracted != null) {
+                    uv4 = extracted;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        // NEVER cache FALLBACK_UNIT_UV4 on transient early/off-thread lookup failure (prevents permanent full-atlas stamping!)
+        if (uv4 != null) {
+            VANILLA_ATLAS_UV_CACHE.putIfAbsent(key, uv4);
+            return uv4;
+        }
+        return FALLBACK_UNIT_UV4;
     }
 
     /**
@@ -297,7 +430,7 @@ public final class FullColumnGreedyMesher {
                         subVolOpaqueMask[svIdx] |= svBit;
                         colOpaqueSlabs[colZOff + lx] |= yBit;
                     } else if (k == 0) {
-                        emitNonFullBlockGeometry(level, st, mPos, minBlockX, minY, minBlockZ,
+                        emitNonFullBlockGeometry(level, snap, st, mPos, minBlockX, minY, minBlockZ,
                                 mc, pbrMgr, opaque, cutout, translucent);
                     }
                 }
@@ -702,134 +835,8 @@ public final class FullColumnGreedyMesher {
         return new ColumnCpuData(chunkX, chunkZ, minY, opData, cuData, trData, totalQuads, skippedSubVolumes);
     }
 
-    /**
-     * Non-blocking Render-Thread GPU upload of pre-meshed {@link ColumnCpuData} into Two-Speed
-     * hardware {@link VulkanBLAS} objects via {@code VulkanDmaEngine} + {@code VulkanBlasBatchManager}.
-     */
-    public static MacroColumnMesh uploadColumnMesh(ColumnCpuData cpu, VulkanBLAS.BuildProfile profile) {
-        if (cpu == null) return null;
-        VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
-            return null;
-        }
-        MemorySegment device = ctx.getDevice();
-        VulkanBLAS.BuildProfile eff = (profile != null) ? profile : VulkanBLAS.BuildProfile.STATIC_TERRAIN;
-        VulkanBLAS opBlas = (cpu.opaque() != null) ? cpu.opaque().buildBlas(device, eff) : null;
-        VulkanBLAS cuBlas = (cpu.cutout() != null) ? cpu.cutout().buildBlas(device, eff) : null;
-        VulkanBLAS trBlas = (cpu.translucent() != null) ? cpu.translucent().buildBlas(device, eff) : null;
-        return new MacroColumnMesh(cpu.chunkX(), cpu.chunkZ(), cpu.minY(), opBlas, cuBlas, trBlas, cpu.totalQuads());
-    }
-
-    private static void greedyMerge2D(
-            long[] keys, int[] rgbas, int[] lights, int[] flags, byte[] layers,
-            int width, int height, QuadConsumer out) {
-        for (int v = 0; v < height; v++) {
-            int row = v * width;
-            for (int u = 0; u < width; ) {
-                long k = keys[row + u];
-                if (k == 0L) {
-                    u++;
-                    continue;
-                }
-                int rgba = rgbas[row + u];
-                int light = lights[row + u];
-                int fl = flags[row + u];
-                byte lay = layers[row + u];
-                int w = 1;
-                while (u + w < width && keys[row + u + w] == k
-                        && rgbas[row + u + w] == rgba && lights[row + u + w] == light
-                        && flags[row + u + w] == fl && layers[row + u + w] == lay) {
-                    w++;
-                }
-                int h = 1;
-                outer:
-                while (v + h < height) {
-                    int nextRow = (v + h) * width;
-                    for (int x = 0; x < w; x++) {
-                        int c = nextRow + u + x;
-                        if (keys[c] != k || rgbas[c] != rgba || lights[c] != light
-                                || flags[c] != fl || layers[c] != lay) {
-                            break outer;
-                        }
-                    }
-                    h++;
-                }
-                out.accept(u, v, w, h, k, rgba, light, fl, lay);
-                for (int y = 0; y < h; y++) {
-                    int clearRow = (v + y) * width;
-                    Arrays.fill(keys, clearRow + u, clearRow + u + w, 0L);
-                }
-                u += w;
-            }
-        }
-    }
-
-    private static long packGreedyKey(int slice, int phys, int flags, int tint, int light, int layer) {
-        // Guaranteed non-zero when layer > 0
-        long low = ((long) slice & 0xFFFFL) | (((long) phys & 0xFFFFL) << 16);
-        long high = ((long) (flags & 0xFFF) << 32)
-                | ((long) (light & 0xFFFF) << 44)
-                | ((long) (tint & 0xF) << 60);
-        long k = low | high | ((long) (layer & 3) << 62);
-        return (k == 0L) ? (1L << 62) : k;
-    }
-
-    private static LayerBuilder pickLayer(byte layer, LayerBuilder op, LayerBuilder cu, LayerBuilder tr) {
-        return switch (layer) {
-            case 2 -> tr;
-            case 3 -> cu;
-            default -> op;
-        };
-    }
-
-    private static byte classifyFullVoxel(BlockAndTintGetter level, BlockState st, BlockPos pos) {
-        if (!st.getFluidState().isEmpty() && st.getFluidState().isSource()) {
-            return st.is(Blocks.LAVA) ? (byte) 1 : (byte) 2;
-        }
-        if (st.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock) {
-            return 3;
-        }
-        if (st.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock
-                || st.is(Blocks.ICE) || st.is(Blocks.TINTED_GLASS)) {
-            return 2;
-        }
-        if (st.isCollisionShapeFullBlock(level, pos) && st.canOcclude()) {
-            return 1;
-        }
-        return 0;
-    }
-
-    private static boolean shouldEmitFace(byte selfKind, byte neighborKind) {
-        if (neighborKind == 0) return true;
-        if (selfKind == 1) return neighborKind != 1; // opaque hidden only by opaque
-        if (selfKind == 2)
-            return neighborKind != 1 && neighborKind != 2; // translucent culled by opaque or same translucent
-        return neighborKind != 1; // cutout leaves always visible next to translucent/cutout, hidden only by opaque
-    }
-
-    private static byte sampleNeighborKind(
-            byte[] voxelKind, Level level, ChunkColumnSnapshot snap,
-            int lx, int ly, int lz, int yStart, int yEnd,
-            int minBlockX, int minY, int minBlockZ, BlockPos.MutableBlockPos nPos) {
-        if (ly < 0 || minY + ly >= snap.maxY) {
-            return 0;
-        }
-        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
-            if (ly >= yStart && ly < yEnd) {
-                return voxelKind[(ly - yStart) * 256 + lz * 16 + lx];
-            }
-            return 0; // Outside active non-air Y bounds -> guaranteed air
-        }
-        BlockState nState = snap.getBorderBlockState(lx, ly, lz);
-        if (nState == null || nState.isAir()) {
-            return 0;
-        }
-        nPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
-        return classifyFullVoxel(level, nState, nPos);
-    }
-
     private static void emitNonFullBlockGeometry(
-            Level level, BlockState st, BlockPos pos,
+            Level level, ChunkColumnSnapshot snap, BlockState st, BlockPos pos,
             int minBlockX, int minY, int minBlockZ,
             Minecraft mc, VulkanPbrMaterialManager pbrMgr,
             LayerBuilder opaque, LayerBuilder cutout, LayerBuilder translucent) {
@@ -849,12 +856,19 @@ public final class FullColumnGreedyMesher {
                     bx + 1f, by + h, bz + 1f, upUv[2], upUv[3],
                     bx, by + h, bz + 1f, upUv[0], upUv[3],
                     0f, 1f, 0f, tint, light, rUp.faceSlice(), rUp.sharedPhysicsSlice(), rUp.pbrFlags());
-            // Emit exposed axial side faces for flowing waterfalls/streams
+            // Emit exposed axial side faces for flowing waterfalls/streams (read from lock-free snapshot!)
             BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
+            int baseLx = pos.getX() - minBlockX;
+            int baseLy = pos.getY() - minY;
+            int baseLz = pos.getZ() - minBlockZ;
             for (Direction side : DIRS_HORIZ) {
+                int nlx = baseLx + side.getStepX();
+                int nlz = baseLz + side.getStepZ();
+                BlockState ns = (nlx >= 0 && nlx < 16 && nlz >= 0 && nlz < 16)
+                        ? snap.getBlockState(nlx, baseLy, nlz)
+                        : snap.getBorderBlockState(nlx, baseLy, nlz);
                 np.setWithOffset(pos, side);
-                BlockState ns = level.getBlockState(np);
-                if (!ns.getFluidState().isEmpty() || (ns.isCollisionShapeFullBlock(level, np) && ns.canOcclude())) {
+                if (ns != null && (!ns.getFluidState().isEmpty() || (ns.isCollisionShapeFullBlock(level, np) && ns.canOcclude()))) {
                     continue;
                 }
                 var rSide = pbrMgr.resolveBlockStateFaceMaterial(st, side);
@@ -990,8 +1004,15 @@ public final class FullColumnGreedyMesher {
         }
     }
 
+    public static int resolveFallbackTintForFlags(boolean isWater, boolean isLeaves) {
+        if (isWater) return DEFAULT_WATER_TINT_ABGR;
+        if (isLeaves) return DEFAULT_FOLIAGE_TINT_ABGR;
+        return 0xFFFFFFFF;
+    }
+
     private static int resolveTintColor(Minecraft mc, Level level, BlockState st, BlockPos pos,
                                         VulkanPbrMaterialManager.ResolvedBlockFace res) {
+        boolean isLeaves = st != null && st.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock;
         boolean allowBiomeTint = (res.pbrFlags() & VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0
                 || res.isWater()
                 || !has5ChArraySlice(res);
@@ -999,14 +1020,18 @@ public final class FullColumnGreedyMesher {
             return 0xFFFFFFFF;
         }
         try {
-            int col = mc.getBlockColors().getColor(st, level, pos, 0);
-            if (col == -1) return 0xFFFFFFFF;
+            int col = (mc != null && mc.getBlockColors() != null)
+                    ? mc.getBlockColors().getColor(st, level, pos, 0)
+                    : -1;
+            if (col == -1 || (res.isWater() && (col & 0xFFFFFF) == 0xFFFFFF)) {
+                return resolveFallbackTintForFlags(res.isWater(), isLeaves);
+            }
             int r = (col >> 16) & 0xFF;
             int g = (col >> 8) & 0xFF;
             int b = col & 0xFF;
             return (r) | (g << 8) | (b << 16) | 0xFF000000;
         } catch (Throwable ignored) {
-            return 0xFFFFFFFF;
+            return resolveFallbackTintForFlags(res.isWater(), isLeaves);
         }
     }
 

@@ -388,7 +388,7 @@ public final class NvtxProfilerBackend {
 
                     List<List<String>> tiers = List.of(tier1, tier2, tier3, tier4);
                     String[] tierModes = {
-                            "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + CPU LBR + Vulkan",
+                            "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + CPU " + (isWindowsOs ? "Auto" : "LBR") + " + Vulkan",
                             "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + Vulkan + NVTX",
                             "CPU Process-Tree + Vulkan + NVTX (GPU sayaç yetkisi kapalı)",
                             "Vulkan + NVTX + GPU Pass (Donanım sayaç yetkisi kapalı)"
@@ -533,7 +533,13 @@ public final class NvtxProfilerBackend {
                             "stop",
                             "--session=" + sessionName
                     ).redirectErrorStream(true).start();
-                    p.waitFor(45, TimeUnit.SECONDS);
+                    byte[] stopOut = p.getInputStream().readAllBytes();
+                    boolean stopDone = p.waitFor(45, TimeUnit.SECONDS);
+                    int stopCode = stopDone ? p.exitValue() : -1;
+                    if (stopCode != 0) {
+                        LOGGER.warn("[NVTX] nsys stop --session={} exited with code {}: {}",
+                                sessionName, stopCode, new String(stopOut, StandardCharsets.UTF_8).trim());
+                    }
                     feedback.accept(JzProfilerCliFormatter.saved("Nsight Systems",
                             JzProfilerCliFormatter.kv("Rapor", "\u00a7e", outPrefix.getFileName() + ".nsys-rep"),
                             JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(outPrefix.getParent()))));

@@ -90,10 +90,11 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
         bool isEntityCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
                            && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
         if (isEntityCutout) {
+            vec2 safeUv = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? fract(uv) : uv;
             int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
             int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
             ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
-            ivec2 px = clamp(ivec2(floor(uv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            ivec2 px = clamp(ivec2(floor(safeUv * vec2(dim))), ivec2(0), dim - ivec2(1));
             texSample = texelFetch(BlockTextures, ivec3(px, int(sliceId)), activeMip);
             isAlreadyLinear = true;
             return;

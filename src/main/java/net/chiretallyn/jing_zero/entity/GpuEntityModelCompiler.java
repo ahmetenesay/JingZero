@@ -82,6 +82,15 @@ public final class GpuEntityModelCompiler {
     private static final VarHandle VH_VERTEX_U;
     private static final VarHandle VH_VERTEX_V;
 
+    // Wrapper consumer unwrapping handles (VertexMultiConsumer$Double/Multiple, SpriteCoordinateExpander)
+    private static final Class<?> CLS_VMC_DOUBLE;
+    private static final VarHandle VH_VMC_DOUBLE_FIRST;
+    private static final VarHandle VH_VMC_DOUBLE_SECOND;
+    private static final Class<?> CLS_VMC_MULTIPLE;
+    private static final VarHandle VH_VMC_MULTIPLE_DELEGATES;
+    private static final Class<?> CLS_SPRITE_EXPANDER;
+    private static final VarHandle VH_SPRITE_EXPANDER_DELEGATE;
+
     static {
         VarHandle vhCubes = null;
         VarHandle vhPolygons = null;
@@ -90,6 +99,13 @@ public final class GpuEntityModelCompiler {
         VarHandle vhPos = null;
         VarHandle vhU = null;
         VarHandle vhV = null;
+        Class<?> clsVmcDouble = null;
+        VarHandle vhVmcFirst = null;
+        VarHandle vhVmcSecond = null;
+        Class<?> clsVmcMulti = null;
+        VarHandle vhVmcDelegates = null;
+        Class<?> clsSpriteExp = null;
+        VarHandle vhSpriteDel = null;
         try {
             MethodHandles.Lookup lookup = MethodHandles.privateLookupIn(ModelPart.class, MethodHandles.lookup());
             Class<?> cubeCls = Class.forName("net.minecraft.client.model.geom.ModelPart$Cube");
@@ -107,6 +123,22 @@ public final class GpuEntityModelCompiler {
         } catch (Throwable t) {
             LOGGER.warn("[GpuEntityModelCompiler] VarHandle resolution warning (fallback active): {}", t.getMessage());
         }
+        try {
+            clsVmcDouble = Class.forName("com.mojang.blaze3d.vertex.VertexMultiConsumer$Double");
+            vhVmcFirst = resolveAnyVarHandle(clsVmcDouble, VertexConsumer.class, "first", "f_86170_");
+            vhVmcSecond = resolveAnyVarHandle(clsVmcDouble, VertexConsumer.class, "second", "f_86171_");
+        } catch (Throwable ignored) {
+        }
+        try {
+            clsVmcMulti = Class.forName("com.mojang.blaze3d.vertex.VertexMultiConsumer$Multiple");
+            vhVmcDelegates = resolveAnyVarHandle(clsVmcMulti, VertexConsumer[].class, "delegates", "f_167060_");
+        } catch (Throwable ignored) {
+        }
+        try {
+            clsSpriteExp = Class.forName("net.minecraft.client.renderer.SpriteCoordinateExpander");
+            vhSpriteDel = resolveAnyVarHandle(clsSpriteExp, VertexConsumer.class, "delegate", "f_110796_");
+        } catch (Throwable ignored) {
+        }
         VH_MODELPART_CUBES  = vhCubes;
         VH_CUBE_POLYGONS    = vhPolygons;
         VH_POLYGON_VERTICES = vhVertices;
@@ -114,6 +146,35 @@ public final class GpuEntityModelCompiler {
         VH_VERTEX_POS       = vhPos;
         VH_VERTEX_U         = vhU;
         VH_VERTEX_V         = vhV;
+        CLS_VMC_DOUBLE = clsVmcDouble;
+        VH_VMC_DOUBLE_FIRST = vhVmcFirst;
+        VH_VMC_DOUBLE_SECOND = vhVmcSecond;
+        CLS_VMC_MULTIPLE = clsVmcMulti;
+        VH_VMC_MULTIPLE_DELEGATES = vhVmcDelegates;
+        CLS_SPRITE_EXPANDER = clsSpriteExp;
+        VH_SPRITE_EXPANDER_DELEGATE = vhSpriteDel;
+    }
+
+    private static VarHandle resolveAnyVarHandle(Class<?> owner, Class<?> type, String... names) {
+        try {
+            MethodHandles.Lookup priv = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
+            for (String n : names) {
+                try {
+                    return priv.findVarHandle(owner, n, type);
+                } catch (NoSuchFieldException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        for (String n : names) {
+            try {
+                java.lang.reflect.Field f = owner.getDeclaredField(n);
+                f.setAccessible(true);
+                return MethodHandles.lookup().unreflectVarHandle(f);
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
     }
 
     private static VarHandle findVarHandleWithFallback(
@@ -219,29 +280,55 @@ public final class GpuEntityModelCompiler {
         }
     }
 
+    private static boolean needsGpuRebake(BakedModelPart16 existing) {
+        if (existing == null) return true;
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+            return false;
+        }
+        VulkanBLAS blas = existing.getStaticBoneBlas();
+        return blas == null || blas.isDestroyed() || (blas.isBuilt() && blas.getDeviceAddress() == 0L);
+    }
+
+    /**
+     * Composes the 3x4 row-major Vulkan TLAS instance transform that maps the bone's
+     * {@code [-1, +1]} unit-domain {@link VulkanBLAS} directly into World/Camera space:
+     * {@code P_world = M_pose * (Center + halfExtent * P_unit)}.
+     */
+    public static float[] buildBoneTlasTransform3x4(BakedModelPart16 baked, float[] mat4) {
+        return buildBoneTlasTransform3x4Inflated(baked, mat4, 1.0f);
+    }
+
+    /**
+     * Composes the 3x4 row-major Vulkan TLAS instance transform with optional outward scale inflation
+     * about the bone's local center ({@code scaleInflation > 1.0f}) to eliminate coplanar TLAS Z-fighting
+     * on entity cutout overlay layers (Warden bioluminescence/heart, Iron Golem crackiness, eyes).
+     */
+    public static float[] buildBoneTlasTransform3x4Inflated(BakedModelPart16 baked, float[] mat4, float scaleInflation) {
+        float s = baked.getHalfExtent() * Math.max(0.5f, scaleInflation);
+        float cx = baked.getCenterX();
+        float cy = baked.getCenterY();
+        float cz = baked.getCenterZ();
+
+        // JOML column-major mat4 layout from MklMath.extractMatrix4x4:
+        //   col0 = mat4[0..3], col1 = mat4[4..7], col2 = mat4[8..11], col3 = mat4[12..15]
+        float m00 = mat4[0], m01 = mat4[4], m02 = mat4[8],  m03 = mat4[12];
+        float m10 = mat4[1], m11 = mat4[5], m12 = mat4[9],  m13 = mat4[13];
+        float m20 = mat4[2], m21 = mat4[6], m22 = mat4[10], m23 = mat4[14];
+
+        return new float[]{
+                m00 * s, m01 * s, m02 * s, m00 * cx + m01 * cy + m02 * cz + m03,
+                m10 * s, m11 * s, m12 * s, m10 * cx + m11 * cy + m12 * cz + m13,
+                m20 * s, m21 * s, m22 * s, m20 * cx + m21 * cy + m22 * cz + m23
+        };
+    }
+
     public VulkanPbrMaterialManager.PbrMaterialBinding resolveConsumerPbr(VertexConsumer consumer) {
         VulkanPbrMaterialManager.PbrMaterialBinding explicit = activeEntityPbrOverride.get();
         if (explicit != null && explicit.has5ChannelArray()) {
             return explicit;
         }
-        if (consumer != null) {
-            VulkanPbrMaterialManager.PbrMaterialBinding mapped = consumerPbrMap.get(consumer);
-            if (mapped != null && mapped.has5ChannelArray()) {
-                return mapped;
-            }
-        }
-        return null;
-    }
-
-    public int resolveConsumerTexture(VertexConsumer consumer) {
-        if (consumer != null) {
-            Integer mapped = consumerTextureMap.get(consumer);
-            if (mapped != null && mapped > 0) {
-                return mapped;
-            }
-        }
-        Integer active = activeEntityTextureId.get();
-        return (active != null && active > 0) ? active : 0;
+        return resolveConsumerPbrRecursive(consumer, 0);
     }
 
     public void setActiveEntityPbrOverride(VulkanPbrMaterialManager.PbrMaterialBinding binding) {
@@ -437,26 +524,51 @@ public final class GpuEntityModelCompiler {
         return gpuDirectExclusiveMode;
     }
 
-    /**
-     * Retrieves or bakes a Minecraft {@link ModelPart} into a pure 16-bit {@link BakedModelPart16} + static {@link VulkanBLAS}.
-     */
-    public BakedModelPart16 getOrBakeModelPart(ModelPart part) {
-        if (part == null) return null;
-        BakedModelPart16 existing = bakedPartsCache.get(part);
-        if (existing != null) {
-            return existing;
+    private VulkanPbrMaterialManager.PbrMaterialBinding resolveConsumerPbrRecursive(VertexConsumer consumer, int depth) {
+        if (consumer == null || depth > 4) {
+            return null;
         }
-        synchronized (bakedPartsCache) {
-            existing = bakedPartsCache.get(part);
-            if (existing != null) {
-                return existing;
-            }
-            BakedModelPart16 baked = bakeModelPartInternal(part);
-            if (baked != null) {
-                bakedPartsCache.put(part, baked);
-            }
-            return baked;
+        VulkanPbrMaterialManager.PbrMaterialBinding mapped = consumerPbrMap.get(consumer);
+        if (mapped != null && mapped.has5ChannelArray()) {
+            return mapped;
         }
+        try {
+            if (CLS_VMC_DOUBLE != null && CLS_VMC_DOUBLE.isInstance(consumer)) {
+                // Check second before first because ItemRenderer.getFoilBuffer wraps (glint, base)
+                if (VH_VMC_DOUBLE_SECOND != null) {
+                    VertexConsumer second = (VertexConsumer) VH_VMC_DOUBLE_SECOND.get(consumer);
+                    VulkanPbrMaterialManager.PbrMaterialBinding b = resolveConsumerPbrRecursive(second, depth + 1);
+                    if (b != null) return b;
+                }
+                if (VH_VMC_DOUBLE_FIRST != null) {
+                    VertexConsumer first = (VertexConsumer) VH_VMC_DOUBLE_FIRST.get(consumer);
+                    VulkanPbrMaterialManager.PbrMaterialBinding b = resolveConsumerPbrRecursive(first, depth + 1);
+                    if (b != null) return b;
+                }
+            } else if (CLS_VMC_MULTIPLE != null && CLS_VMC_MULTIPLE.isInstance(consumer) && VH_VMC_MULTIPLE_DELEGATES != null) {
+                VertexConsumer[] dels = (VertexConsumer[]) VH_VMC_MULTIPLE_DELEGATES.get(consumer);
+                if (dels != null) {
+                    for (int i = dels.length - 1; i >= 0; i--) {
+                        VulkanPbrMaterialManager.PbrMaterialBinding b = resolveConsumerPbrRecursive(dels[i], depth + 1);
+                        if (b != null) return b;
+                    }
+                }
+            } else if (CLS_SPRITE_EXPANDER != null && CLS_SPRITE_EXPANDER.isInstance(consumer) && VH_SPRITE_EXPANDER_DELEGATE != null) {
+                VertexConsumer del = (VertexConsumer) VH_SPRITE_EXPANDER_DELEGATE.get(consumer);
+                return resolveConsumerPbrRecursive(del, depth + 1);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    public int resolveConsumerTexture(VertexConsumer consumer) {
+        int resolved = resolveConsumerTextureRecursive(consumer, 0);
+        if (resolved > 0) {
+            return resolved;
+        }
+        Integer active = activeEntityTextureId.get();
+        return (active != null && active > 0) ? active : 0;
     }
 
     @SuppressWarnings("unchecked")
@@ -543,130 +655,38 @@ public final class GpuEntityModelCompiler {
         }
     }
 
-    /**
-     * Intercepts {@code ModelPart.compile(PoseStack.Pose, VertexConsumer, int, int, float, float, float, float)}.
-     * <p>
-     * Populates the GPU {@code InstanceGeometrySSBO} (64-byte {@code GeometryInstanceRecord}) + {@link VulkanTLAS}
-     * instance transform, and optionally emits transformed vertices via the zero-allocation {@link Fp16ModelALU}
-     * fast path when drawing to a 2D UI {@link VertexConsumer}.
-     *
-     * @return {@code true} if handled by the GPU/FP16 compiler (caller should cancel vanilla {@code compile()})
-     */
-    public boolean compileModelPartGpu(
-            ModelPart part,
-            PoseStack.Pose pose,
-            VertexConsumer consumer,
-            int packedLight,
-            int packedOverlay,
-            float red, float green, float blue, float alpha) {
-
-        BakedModelPart16 baked = getOrBakeModelPart(part);
-        if (baked == null) {
-            return false; // Empty ModelPart (no cubes) -> nothing to draw
+    private int resolveConsumerTextureRecursive(VertexConsumer consumer, int depth) {
+        if (consumer == null || depth > 4) {
+            return 0;
         }
-
-        // Extract 4x4 Pose matrix and 3x3 Normal matrix in true GLSL/JOML column-major layout
-        float[] mat4 = (pose != null) ? MklMath.extractMatrix4x4ColMajor(pose.pose()) : new float[]{
-                1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1
-        };
-        float[] norm3 = (pose != null) ? MklMath.extractMatrix3x3ColMajor(pose.normal()) : new float[]{
-                1, 0, 0,  0, 1, 0,  0, 0, 1
-        };
-
-        // Only register into active World VulkanTLAS when rendering inside world or first-person hand (skip 2D UI dolls)
-        boolean submittedToTlas = false;
-        VulkanTLAS tlas = this.activeFrameTlas;
-        if (tlas != null && isWorldOrViewmodelActive() && baked.getStaticBoneBlas() != null && baked.getStaticBoneBlas().isBuilt()) {
-            float[] worldMat4 = toWorldSpaceMat4(mat4);
-            // Identity boneRot in SSBO because worldMat4 inside TLAS 3x4 transform already contains bone rotation
-            float[] idNorm3 = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
-            VulkanPbrMaterialManager.PbrMaterialBinding pbrOverride = resolveConsumerPbr(consumer);
-            if (pbrOverride != null && pbrOverride.has5ChannelArray()) {
-                int pbrFlags = pbrOverride.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
-                String mKey = pbrOverride.materialKey() != null ? pbrOverride.materialKey() : "";
-                boolean isEmissiveOverlay = mKey.contains("wither_armor")
-                        || mKey.contains("creeper_armor")
-                        || mKey.contains("bioluminescent")
-                        || mKey.contains("warden_heart")
-                        || mKey.contains("_eyes");
-                boolean isCutoutOverlay = isEmissiveOverlay
-                        || mKey.contains("crackiness")
-                        || mKey.contains("overlay")
-                        || alpha < 0.99f;
-                // Use ALPHA_CUTOUT + sbtOffset=2 (HitGroup 2 AnyHit) instead of glass-like TRANSLUCENT refraction
-                // so transparent pixels on Warden bioluminescence/heart, Wither/Creeper armor & Iron Golem cracks
-                // pass straight through via ignoreIntersectionEXT with zero black boxes & zero refraction ray explosion!
-                pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
-                pbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT;
-                if (isEmissiveOverlay) {
-                    pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE;
+        Integer mapped = consumerTextureMap.get(consumer);
+        if (mapped != null && mapped > 0) {
+            return mapped;
+        }
+        try {
+            if (CLS_VMC_DOUBLE != null && CLS_VMC_DOUBLE.isInstance(consumer)) {
+                if (VH_VMC_DOUBLE_SECOND != null) {
+                    int t = resolveConsumerTextureRecursive((VertexConsumer) VH_VMC_DOUBLE_SECOND.get(consumer), depth + 1);
+                    if (t > 0) return t;
                 }
-                int instanceIdx = recordGpuDirectionalBlockInstance(
-                        baked, worldMat4, idNorm3, pbrOverride, packedLight, packedOverlay, red, green, blue, alpha);
-                if (instanceIdx >= 0) {
-                    long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
-                    int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                    int finalFlags = (prevFlags & ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)
-                            | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
-                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
-                            | (isEmissiveOverlay ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0);
-                    instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, finalFlags);
-                    float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
-                    tlas.addInstance(
-                            baked.getStaticBoneBlas(),
-                            transform3x4,
-                            tlas.getInstanceCount(),
-                            0xFF,
-                            2,
-                            pbrOverride.topSlice(),
-                            VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
-                            pbrFlags,
-                            instanceIdx);
-                    submittedToTlas = true;
+                if (VH_VMC_DOUBLE_FIRST != null) {
+                    int t = resolveConsumerTextureRecursive((VertexConsumer) VH_VMC_DOUBLE_FIRST.get(consumer), depth + 1);
+                    if (t > 0) return t;
                 }
-            } else {
-                int bindlessTexId = resolveConsumerTexture(consumer);
-                if (bindlessTexId <= 0) {
-                    bindlessTexId = VulkanTextureManager.getInstance().getBoundTexture();
-                }
-                VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
-                // Guard: never submit a pitch-black or glint-textured bone into VulkanTLAS!
-                if (bindlessTexId > 0 && texMgr.hasTexture(bindlessTexId) && !texMgr.isGlintTexture(bindlessTexId)) {
-                    int entityVanillaFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
-                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
-                    int instanceIdx = recordGpuBoneInstance(baked, worldMat4, idNorm3, bindlessTexId,
-                            entityVanillaFlags,
-                            packedLight, packedOverlay, red, green, blue, alpha);
-                    if (instanceIdx >= 0) {
-                        float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
-                        tlas.addInstance(
-                                baked.getStaticBoneBlas(),
-                                transform3x4,
-                                tlas.getInstanceCount(),
-                                0xFF,
-                                2,
-                                bindlessTexId,
-                                VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
-                                entityVanillaFlags,
-                                instanceIdx);
-                        submittedToTlas = true;
+            } else if (CLS_VMC_MULTIPLE != null && CLS_VMC_MULTIPLE.isInstance(consumer) && VH_VMC_MULTIPLE_DELEGATES != null) {
+                VertexConsumer[] dels = (VertexConsumer[]) VH_VMC_MULTIPLE_DELEGATES.get(consumer);
+                if (dels != null) {
+                    for (int i = dels.length - 1; i >= 0; i--) {
+                        int t = resolveConsumerTextureRecursive(dels[i], depth + 1);
+                        if (t > 0) return t;
                     }
                 }
+            } else if (CLS_SPRITE_EXPANDER != null && CLS_SPRITE_EXPANDER.isInstance(consumer) && VH_SPRITE_EXPANDER_DELEGATE != null) {
+                return resolveConsumerTextureRecursive((VertexConsumer) VH_SPRITE_EXPANDER_DELEGATE.get(consumer), depth + 1);
             }
+        } catch (Throwable ignored) {
         }
-
-        // 3. Pure GPU HWRT Exclusive World Submission: once submitted to active HWRT TLAS, NEVER emit
-        //    duplicate unshaded 16x Blaze3D vertices on top (eliminates 16x overwrite & Z-fighting horizontal stripes!).
-        //    Keep CPU emission strictly for 2D GUI entity dolls or non-RT fallback!
-        if (gpuDirectExclusiveMode || consumer == null
-                || (submittedToTlas && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady())) {
-            return true;
-        }
-
-        // 4. Hybrid / 2D GUI Entity Preview Mode: emit vertices from baked FP16 unit buffer
-        //    with ZERO heap allocations (eliminating vanilla's new Vector3f + new Vector4f per vertex!)
-        emitBakedFp16ToConsumerZeroAlloc(baked, mat4, norm3, consumer, packedLight, packedOverlay, red, green, blue, alpha);
-        return true;
+        return 0;
     }
 
     /**
@@ -763,16 +783,23 @@ public final class GpuEntityModelCompiler {
         submitBakedItemModelToTlas(model, stack, poseStack, combinedLight, combinedOverlay);
     }
 
-    public BakedModelPart16 getOrBakeItemModel(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
-        if (model == null) return null;
-        BakedModelPart16 existing = bakedItemModelsCache.get(model);
-        if (existing != null) return existing;
-        synchronized (bakedItemModelsCache) {
-            existing = bakedItemModelsCache.get(model);
-            if (existing != null) return existing;
-            BakedModelPart16 baked = bakeItemModelInternal(model, stack);
+    /**
+     * Retrieves or bakes a Minecraft {@link ModelPart} into a pure 16-bit {@link BakedModelPart16} + static {@link VulkanBLAS}.
+     */
+    public BakedModelPart16 getOrBakeModelPart(ModelPart part) {
+        if (part == null) return null;
+        BakedModelPart16 existing = bakedPartsCache.get(part);
+        if (existing != null && !needsGpuRebake(existing)) {
+            return existing;
+        }
+        synchronized (bakedPartsCache) {
+            existing = bakedPartsCache.get(part);
+            if (existing != null && !needsGpuRebake(existing)) {
+                return existing;
+            }
+            BakedModelPart16 baked = bakeModelPartInternal(part);
             if (baked != null) {
-                bakedItemModelsCache.put(model, baked);
+                bakedPartsCache.put(part, baked);
             }
             return baked;
         }
@@ -882,190 +909,136 @@ public final class GpuEntityModelCompiler {
         return false;
     }
 
-    private BakedModelPart16 bakeItemModelInternal(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
-        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
-        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, "GpuEntityModelCompiler::bakeItemModel");
-        try {
-            net.minecraft.util.RandomSource rand = net.minecraft.util.RandomSource.create(42L);
-            java.util.ArrayList<net.minecraft.client.renderer.block.model.BakedQuad> allQuads = new java.util.ArrayList<>();
-            for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {
-                List<net.minecraft.client.renderer.block.model.BakedQuad> q = model.getQuads(null, dir, rand);
-                if (q != null && !q.isEmpty()) allQuads.addAll(q);
-            }
-            List<net.minecraft.client.renderer.block.model.BakedQuad> unculled = model.getQuads(null, null, rand);
-            if (unculled != null && !unculled.isEmpty()) allQuads.addAll(unculled);
+    /**
+     * Intercepts {@code ModelPart.compile(PoseStack.Pose, VertexConsumer, int, int, float, float, float, float)}.
+     * <p>
+     * Populates the GPU {@code InstanceGeometrySSBO} (64-byte {@code GeometryInstanceRecord}) + {@link VulkanTLAS}
+     * instance transform, and optionally emits transformed vertices via the zero-allocation {@link Fp16ModelALU}
+     * fast path when drawing to a 2D UI {@link VertexConsumer}.
+     *
+     * @return {@code true} if handled by the GPU/FP16 compiler (caller should cancel vanilla {@code compile()})
+     */
+    public boolean compileModelPartGpu(
+            ModelPart part,
+            PoseStack.Pose pose,
+            VertexConsumer consumer,
+            int packedLight,
+            int packedOverlay,
+            float red, float green, float blue, float alpha) {
 
-            // Detect multi-layer or tinted flat items (e.g. potions, leather armor, spawn eggs, tipped arrows)
-            // so we NEVER collapse multi-layer models into a single-layer KTX2 silhouette.
-            boolean isSingleLayerUntinted = true;
-            net.minecraft.client.renderer.texture.TextureAtlasSprite firstSprite = null;
-            for (net.minecraft.client.renderer.block.model.BakedQuad q : allQuads) {
-                if (q.isTinted()) {
-                    isSingleLayerUntinted = false;
-                    break;
-                }
-                var sp = q.getSprite();
-                if (sp != null) {
-                    if (firstSprite == null) {
-                        firstSprite = sp;
-                    } else if (firstSprite != sp) {
-                        isSingleLayerUntinted = false;
-                        break;
-                    }
-                }
-            }
-
-            // 1. Live mip-scaled Watertight 2D Item Extraction strictly for flat 2D models (!model.isGui3d()):
-            //    Preserves 3D items (shields, tridents, spyglasses, modded 3D weapons) untouched!
-            if (!model.isGui3d() && isSingleLayerUntinted) {
-                int activeMip = this.activeBakedItemMipLevel;
-                String ktxItemName = resolveItemKtx2Key(model, stack);
-                if (ktxItemName != null) {
-                    Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.tryBuildWatertightItemMesh(ktxItemName, activeMip);
-                    if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
-                        var pbrMgr = VulkanPbrMaterialManager.getInstance();
-                        VulkanPbrMaterialManager.PbrMaterialBinding itemBind = pbrMgr.resolveMaterial("item/" + ktxItemName, 0);
-                        if (!itemBind.has5ChannelArray()) {
-                            itemBind = pbrMgr.resolveMaterial(ktxItemName, 0);
-                        }
-                        if (itemBind.has5ChannelArray()) {
-                            bakedItemPbrBindings.put(model, itemBind);
-                            watertightItemModels.add(model);
-                            return bakeRawGeometryToFp16(
-                                    raw.posX(), raw.posY(), raw.posZ(),
-                                    raw.normX(), raw.normY(), raw.normZ(),
-                                    raw.u(), raw.v(), raw.indices(),
-                                    raw.vertexCount(), raw.indexCount());
-                        }
-                    }
-                }
-
-                // 1b. Non-KTX2 flat 2D items (vanilla variants / modded sprites): extract watertight mesh
-                //     directly from the sprite's NativeImage at activeMip mapped into its atlas sub-rect!
-                try {
-                    var sprite = (firstSprite != null) ? firstSprite : model.getParticleIcon();
-                    if (sprite != null && sprite.contents() != null) {
-                        com.mojang.blaze3d.platform.NativeImage img = sprite.contents().getOriginalImage();
-                        int fw = sprite.contents().width();
-                        int fh = sprite.contents().height();
-                        if (img != null && fw > 0 && fh > 0 && img.getWidth() >= fw && img.getHeight() >= fh) {
-                            int[] pixels = new int[fw * fh];
-                            for (int y = 0; y < fh; y++) {
-                                int row = y * fw;
-                                for (int x = 0; x < fw; x++) {
-                                    pixels[row + x] = img.getPixelRGBA(x, y);
-                                }
-                            }
-                            var mask = Item2DMeshExtractor.buildSpriteMaskAtMip(
-                                    pixels, fw, fh, activeMip, Item2DMeshExtractor.DEFAULT_ALPHA_THRESHOLD);
-                            if (mask != null) {
-                                Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.buildWatertightRawMeshInAtlasRect(
-                                        mask.solid(), mask.width(), mask.height(),
-                                        sprite.getU0(), sprite.getV0(), sprite.getU1(), sprite.getV1());
-                                if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
-                                    watertightItemModels.add(model);
-                                    return bakeRawGeometryToFp16(
-                                            raw.posX(), raw.posY(), raw.posZ(),
-                                            raw.normX(), raw.normY(), raw.normZ(),
-                                            raw.u(), raw.v(), raw.indices(),
-                                            raw.vertexCount(), raw.indexCount());
-                                }
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (allQuads.isEmpty()) {
-                return null;
-            }
-
-            int quadCount = allQuads.size();
-            int vertexCount = quadCount * 4;
-            int indexCount = quadCount * 6;
-
-            float[] posX = new float[vertexCount];
-            float[] posY = new float[vertexCount];
-            float[] posZ = new float[vertexCount];
-            float[] normX = new float[vertexCount];
-            float[] normY = new float[vertexCount];
-            float[] normZ = new float[vertexCount];
-            float[] uArr = new float[vertexCount];
-            float[] vArr = new float[vertexCount];
-            int[] indices = new int[indexCount];
-
-            int vCur = 0;
-            int iCur = 0;
-            for (net.minecraft.client.renderer.block.model.BakedQuad quad : allQuads) {
-                int[] verts = quad.getVertices();
-                if (verts == null || verts.length < 32) continue;
-                int stride = verts.length / 4; // Usually 8 ints (32 bytes) per vertex
-                net.minecraft.core.Direction face = quad.getDirection();
-                float fx = face != null ? face.getStepX() : 0.0f;
-                float fy = face != null ? face.getStepY() : 1.0f;
-                float fz = face != null ? face.getStepZ() : 0.0f;
-
-                int baseV = vCur;
-                float qUMid = 0.0f;
-                float qVMid = 0.0f;
-                for (int k = 0; k < 4; k++) {
-                    int b = k * stride;
-                    posX[vCur] = Float.intBitsToFloat(verts[b]);
-                    posY[vCur] = Float.intBitsToFloat(verts[b + 1]);
-                    posZ[vCur] = Float.intBitsToFloat(verts[b + 2]);
-                    float qU = Float.intBitsToFloat(verts[b + 4]);
-                    float qV = Float.intBitsToFloat(verts[b + 5]);
-                    uArr[vCur] = qU;
-                    vArr[vCur] = qV;
-                    qUMid += qU;
-                    qVMid += qV;
-                    int packedN = (stride >= 8) ? verts[b + 7] : 0;
-                    if (packedN != 0) {
-                        float nx = ((byte) (packedN & 0xFF)) / 127.0f;
-                        float ny = ((byte) ((packedN >> 8) & 0xFF)) / 127.0f;
-                        float nz = ((byte) ((packedN >> 16) & 0xFF)) / 127.0f;
-                        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-                        if (len > 1e-4f) {
-                            normX[vCur] = nx / len;
-                            normY[vCur] = ny / len;
-                            normZ[vCur] = nz / len;
-                        } else {
-                            normX[vCur] = fx;
-                            normY[vCur] = fy;
-                            normZ[vCur] = fz;
-                        }
-                    } else {
-                        normX[vCur] = fx;
-                        normY[vCur] = fy;
-                        normZ[vCur] = fz;
-                    }
-                    vCur++;
-                }
-                var ktx2Entry = VulkanPbrMaterialManager.getInstance()
-                        .resolveAtlasTriangleMaterial(qUMid * 0.25f, qVMid * 0.25f);
-                if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
-                    bakedItemPbrBindings.putIfAbsent(model, ktx2Entry.binding());
-                    for (int k = 0; k < 4; k++) {
-                        int idxV = baseV + k;
-                        uArr[idxV] = ktx2Entry.normalizeU(uArr[idxV]);
-                        vArr[idxV] = ktx2Entry.normalizeV(vArr[idxV]);
-                    }
-                }
-                indices[iCur++] = baseV;
-                indices[iCur++] = baseV + 1;
-                indices[iCur++] = baseV + 2;
-                indices[iCur++] = baseV;
-                indices[iCur++] = baseV + 2;
-                indices[iCur++] = baseV + 3;
-            }
-            if (vCur == 0 || iCur == 0) return null;
-            return bakeRawGeometryToFp16(posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vCur, iCur);
-        } catch (Throwable t) {
-            return null;
-        } finally {
-            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, profT0, "GpuEntityModelCompiler::bakeItemModel");
+        BakedModelPart16 baked = getOrBakeModelPart(part);
+        if (baked == null) {
+            return false; // Empty ModelPart (no cubes) -> nothing to draw
         }
+
+        // Extract 4x4 Pose matrix and 3x3 Normal matrix in true GLSL/JOML column-major layout
+        float[] mat4 = (pose != null) ? MklMath.extractMatrix4x4ColMajor(pose.pose()) : new float[]{
+                1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1
+        };
+        float[] norm3 = (pose != null) ? MklMath.extractMatrix3x3ColMajor(pose.normal()) : new float[]{
+                1, 0, 0,  0, 1, 0,  0, 0, 1
+        };
+
+        // Only register into active World VulkanTLAS when rendering inside world or first-person hand (skip 2D UI dolls)
+        boolean submittedToTlas = false;
+        VulkanTLAS tlas = this.activeFrameTlas;
+        if (tlas != null && isWorldOrViewmodelActive() && baked.getStaticBoneBlas() != null && baked.getStaticBoneBlas().isBuilt()) {
+            float[] worldMat4 = toWorldSpaceMat4(mat4);
+            // Identity boneRot in SSBO because worldMat4 inside TLAS 3x4 transform already contains bone rotation
+            float[] idNorm3 = new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1};
+            VulkanPbrMaterialManager.PbrMaterialBinding pbrOverride = resolveConsumerPbr(consumer);
+            if (pbrOverride != null && pbrOverride.has5ChannelArray()) {
+                int pbrFlags = pbrOverride.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+                String mKey = pbrOverride.materialKey() != null ? pbrOverride.materialKey() : "";
+                boolean isPreInflatedArmor = mKey.contains("wither_armor")
+                        || mKey.contains("creeper_armor");
+                boolean isEmissiveOverlay = isPreInflatedArmor
+                        || mKey.contains("bioluminescent")
+                        || mKey.contains("warden_heart")
+                        || mKey.contains("_eyes");
+                boolean isCutoutOverlay = isEmissiveOverlay
+                        || mKey.contains("crackiness")
+                        || mKey.contains("overlay")
+                        || alpha < 0.99f;
+                // Coplanar entity layers (Warden bioluminescence/heart, Iron Golem crackiness, mob eyes)
+                // render the EXACT same ModelPart cubes at 0.0 offset over the base body. Inflate slightly
+                // (1.006x around bone center) so overlay triangles sit ~2-4mm outside base geometry with
+                // ZERO coplanar TLAS Z-fighting or horizontal black striping!
+                float overlayScaleInflation = (isCutoutOverlay && !isPreInflatedArmor) ? 1.006f : 1.0f;
+                // Use ALPHA_CUTOUT + sbtOffset=2 (HitGroup 2 AnyHit) instead of glass-like TRANSLUCENT refraction
+                // so transparent pixels on Warden bioluminescence/heart, Wither/Creeper armor & Iron Golem cracks
+                // pass straight through via ignoreIntersectionEXT with zero black boxes & zero refraction ray explosion!
+                pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+                pbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT;
+                if (isEmissiveOverlay) {
+                    pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE;
+                }
+                int instanceIdx = recordGpuDirectionalBlockInstance(
+                        baked, worldMat4, idNorm3, pbrOverride, packedLight, packedOverlay, red, green, blue, alpha);
+                if (instanceIdx >= 0) {
+                    long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
+                    int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
+                    int finalFlags = (prevFlags & ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)
+                            | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
+                            | (isEmissiveOverlay ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0);
+                    instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, finalFlags);
+                    float[] transform3x4 = buildBoneTlasTransform3x4Inflated(baked, worldMat4, overlayScaleInflation);
+                    tlas.addInstance(
+                            baked.getStaticBoneBlas(),
+                            transform3x4,
+                            tlas.getInstanceCount(),
+                            0xFF,
+                            2,
+                            pbrOverride.topSlice(),
+                            VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                            pbrFlags,
+                            instanceIdx);
+                    submittedToTlas = true;
+                }
+            } else {
+                int bindlessTexId = resolveConsumerTexture(consumer);
+                if (bindlessTexId <= 0) {
+                    bindlessTexId = VulkanTextureManager.getInstance().getBoundTexture();
+                }
+                VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
+                // Guard: never submit a pitch-black or glint-textured bone into VulkanTLAS!
+                if (bindlessTexId > 0 && texMgr.hasTexture(bindlessTexId) && !texMgr.isGlintTexture(bindlessTexId)) {
+                    int entityVanillaFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+                    int instanceIdx = recordGpuBoneInstance(baked, worldMat4, idNorm3, bindlessTexId,
+                            entityVanillaFlags,
+                            packedLight, packedOverlay, red, green, blue, alpha);
+                    if (instanceIdx >= 0) {
+                        float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
+                        tlas.addInstance(
+                                baked.getStaticBoneBlas(),
+                                transform3x4,
+                                tlas.getInstanceCount(),
+                                0xFF,
+                                2,
+                                bindlessTexId,
+                                VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                                entityVanillaFlags,
+                                instanceIdx);
+                        submittedToTlas = true;
+                    }
+                }
+            }
+        }
+
+        // 3. Pure GPU HWRT Exclusive World Submission: once submitted to active HWRT TLAS, NEVER emit
+        //    duplicate unshaded 16x Blaze3D vertices on top (eliminates 16x overwrite & Z-fighting horizontal stripes!).
+        //    Keep CPU emission strictly for 2D GUI entity dolls or non-RT fallback!
+        if (gpuDirectExclusiveMode || consumer == null
+                || (submittedToTlas && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady())) {
+            return true;
+        }
+
+        // 4. Hybrid / 2D GUI Entity Preview Mode: emit vertices from baked FP16 unit buffer
+        //    with ZERO heap allocations (eliminating vanilla's new Vector3f + new Vector4f per vertex!)
+        emitBakedFp16ToConsumerZeroAlloc(baked, mat4, norm3, consumer, packedLight, packedOverlay, red, green, blue, alpha);
+        return true;
     }
 
     /**
@@ -1280,28 +1253,217 @@ public final class GpuEntityModelCompiler {
         return slot;
     }
 
-    /**
-     * Composes the 3x4 row-major Vulkan TLAS instance transform that maps the bone's
-     * {@code [-1, +1]} unit-domain {@link VulkanBLAS} directly into World/Camera space:
-     * {@code P_world = M_pose * (Center + halfExtent * P_unit)}.
-     */
-    public static float[] buildBoneTlasTransform3x4(BakedModelPart16 baked, float[] mat4) {
-        float s  = baked.getHalfExtent();
-        float cx = baked.getCenterX();
-        float cy = baked.getCenterY();
-        float cz = baked.getCenterZ();
+    public BakedModelPart16 getOrBakeItemModel(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
+        if (model == null) return null;
+        BakedModelPart16 existing = bakedItemModelsCache.get(model);
+        if (existing != null && !needsGpuRebake(existing)) return existing;
+        synchronized (bakedItemModelsCache) {
+            existing = bakedItemModelsCache.get(model);
+            if (existing != null && !needsGpuRebake(existing)) return existing;
+            BakedModelPart16 baked = bakeItemModelInternal(model, stack);
+            if (baked != null) {
+                bakedItemModelsCache.put(model, baked);
+            }
+            return baked;
+        }
+    }
 
-        // JOML column-major mat4 layout from MklMath.extractMatrix4x4:
-        //   col0 = mat4[0..3], col1 = mat4[4..7], col2 = mat4[8..11], col3 = mat4[12..15]
-        float m00 = mat4[0], m01 = mat4[4], m02 = mat4[8],  m03 = mat4[12];
-        float m10 = mat4[1], m11 = mat4[5], m12 = mat4[9],  m13 = mat4[13];
-        float m20 = mat4[2], m21 = mat4[6], m22 = mat4[10], m23 = mat4[14];
+    private BakedModelPart16 bakeItemModelInternal(net.minecraft.client.resources.model.BakedModel model, net.minecraft.world.item.ItemStack stack) {
+        var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, "GpuEntityModelCompiler::bakeItemModel");
+        try {
+            net.minecraft.util.RandomSource rand = net.minecraft.util.RandomSource.create(42L);
+            java.util.ArrayList<net.minecraft.client.renderer.block.model.BakedQuad> allQuads = new java.util.ArrayList<>();
+            for (net.minecraft.core.Direction dir : net.minecraft.core.Direction.values()) {
+                List<net.minecraft.client.renderer.block.model.BakedQuad> q = model.getQuads(null, dir, rand);
+                if (q != null && !q.isEmpty()) allQuads.addAll(q);
+            }
+            List<net.minecraft.client.renderer.block.model.BakedQuad> unculled = model.getQuads(null, null, rand);
+            if (unculled != null && !unculled.isEmpty()) allQuads.addAll(unculled);
 
-        return new float[]{
-                m00 * s, m01 * s, m02 * s, m00 * cx + m01 * cy + m02 * cz + m03,
-                m10 * s, m11 * s, m12 * s, m10 * cx + m11 * cy + m12 * cz + m13,
-                m20 * s, m21 * s, m22 * s, m20 * cx + m21 * cy + m22 * cz + m23
-        };
+            // Detect multi-layer or tinted flat items (e.g. potions, leather armor, spawn eggs, tipped arrows)
+            // so we NEVER collapse multi-layer models into a single-layer KTX2 silhouette.
+            boolean isSingleLayerUntinted = true;
+            net.minecraft.client.renderer.texture.TextureAtlasSprite firstSprite = null;
+            for (net.minecraft.client.renderer.block.model.BakedQuad q : allQuads) {
+                if (q.isTinted()) {
+                    isSingleLayerUntinted = false;
+                    break;
+                }
+                var sp = q.getSprite();
+                if (sp != null) {
+                    if (firstSprite == null) {
+                        firstSprite = sp;
+                    } else if (firstSprite != sp) {
+                        isSingleLayerUntinted = false;
+                        break;
+                    }
+                }
+            }
+
+            // 1. Live mip-scaled Watertight 2D Item Extraction strictly for flat 2D models (!model.isGui3d()):
+            //    Preserves 3D items (shields, tridents, spyglasses, modded 3D weapons) untouched!
+            if (!model.isGui3d() && isSingleLayerUntinted) {
+                int activeMip = this.activeBakedItemMipLevel;
+                String ktxItemName = resolveItemKtx2Key(model, stack);
+                if (ktxItemName != null) {
+                    Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.tryBuildWatertightItemMesh(ktxItemName, activeMip);
+                    if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
+                        var pbrMgr = VulkanPbrMaterialManager.getInstance();
+                        VulkanPbrMaterialManager.PbrMaterialBinding itemBind = pbrMgr.resolveMaterial("item/" + ktxItemName, 0);
+                        if (!itemBind.has5ChannelArray()) {
+                            itemBind = pbrMgr.resolveMaterial(ktxItemName, 0);
+                        }
+                        if (itemBind.has5ChannelArray()) {
+                            bakedItemPbrBindings.put(model, itemBind);
+                            watertightItemModels.add(model);
+                            return bakeRawGeometryToFp16(
+                                    raw.posX(), raw.posY(), raw.posZ(),
+                                    raw.normX(), raw.normY(), raw.normZ(),
+                                    raw.u(), raw.v(), raw.indices(),
+                                    raw.vertexCount(), raw.indexCount());
+                        }
+                    }
+                }
+
+                // 1b. Non-KTX2 flat 2D items (vanilla variants / modded sprites): extract watertight mesh
+                //     directly from the sprite's NativeImage at activeMip mapped into its atlas sub-rect!
+                try {
+                    var sprite = (firstSprite != null) ? firstSprite : model.getParticleIcon();
+                    if (sprite != null && sprite.contents() != null) {
+                        com.mojang.blaze3d.platform.NativeImage img = sprite.contents().getOriginalImage();
+                        int fw = sprite.contents().width();
+                        int fh = sprite.contents().height();
+                        if (img != null && fw > 0 && fh > 0 && img.getWidth() >= fw && img.getHeight() >= fh) {
+                            int[] pixels = new int[fw * fh];
+                            for (int y = 0; y < fh; y++) {
+                                int row = y * fw;
+                                for (int x = 0; x < fw; x++) {
+                                    pixels[row + x] = img.getPixelRGBA(x, y);
+                                }
+                            }
+                            var mask = Item2DMeshExtractor.buildSpriteMaskAtMip(
+                                    pixels, fw, fh, activeMip, Item2DMeshExtractor.DEFAULT_ALPHA_THRESHOLD);
+                            if (mask != null) {
+                                float su0, sv0, su1, sv1;
+                                if (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc) {
+                                    su0 = acc.jingZero$getRawAtlasU0();
+                                    sv0 = acc.jingZero$getRawAtlasV0();
+                                    su1 = acc.jingZero$getRawAtlasU1();
+                                    sv1 = acc.jingZero$getRawAtlasV1();
+                                } else {
+                                    su0 = sprite.getU0();
+                                    sv0 = sprite.getV0();
+                                    su1 = sprite.getU1();
+                                    sv1 = sprite.getV1();
+                                }
+                                Item2DMeshExtractor.RawItemMesh raw = Item2DMeshExtractor.buildWatertightRawMeshInAtlasRect(
+                                        mask.solid(), mask.width(), mask.height(),
+                                        su0, sv0, su1, sv1);
+                                if (raw != null && raw.vertexCount() > 0 && raw.indexCount() > 0) {
+                                    watertightItemModels.add(model);
+                                    return bakeRawGeometryToFp16(
+                                            raw.posX(), raw.posY(), raw.posZ(),
+                                            raw.normX(), raw.normY(), raw.normZ(),
+                                            raw.u(), raw.v(), raw.indices(),
+                                            raw.vertexCount(), raw.indexCount());
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            if (allQuads.isEmpty()) {
+                return null;
+            }
+
+            int quadCount = allQuads.size();
+            int vertexCount = quadCount * 4;
+            int indexCount = quadCount * 6;
+
+            float[] posX = new float[vertexCount];
+            float[] posY = new float[vertexCount];
+            float[] posZ = new float[vertexCount];
+            float[] normX = new float[vertexCount];
+            float[] normY = new float[vertexCount];
+            float[] normZ = new float[vertexCount];
+            float[] uArr = new float[vertexCount];
+            float[] vArr = new float[vertexCount];
+            int[] indices = new int[indexCount];
+
+            int vCur = 0;
+            int iCur = 0;
+            for (net.minecraft.client.renderer.block.model.BakedQuad quad : allQuads) {
+                int[] verts = quad.getVertices();
+                if (verts == null || verts.length < 32) continue;
+                int stride = verts.length / 4; // Usually 8 ints (32 bytes) per vertex
+                net.minecraft.core.Direction face = quad.getDirection();
+                float fx = face != null ? face.getStepX() : 0.0f;
+                float fy = face != null ? face.getStepY() : 1.0f;
+                float fz = face != null ? face.getStepZ() : 0.0f;
+
+                int baseV = vCur;
+                float qUMid = 0.0f;
+                float qVMid = 0.0f;
+                for (int k = 0; k < 4; k++) {
+                    int b = k * stride;
+                    posX[vCur] = Float.intBitsToFloat(verts[b]);
+                    posY[vCur] = Float.intBitsToFloat(verts[b + 1]);
+                    posZ[vCur] = Float.intBitsToFloat(verts[b + 2]);
+                    float qU = Float.intBitsToFloat(verts[b + 4]);
+                    float qV = Float.intBitsToFloat(verts[b + 5]);
+                    uArr[vCur] = qU;
+                    vArr[vCur] = qV;
+                    qUMid += qU;
+                    qVMid += qV;
+                    int packedN = (stride >= 8) ? verts[b + 7] : 0;
+                    if (packedN != 0) {
+                        float nx = ((byte) (packedN & 0xFF)) / 127.0f;
+                        float ny = ((byte) ((packedN >> 8) & 0xFF)) / 127.0f;
+                        float nz = ((byte) ((packedN >> 16) & 0xFF)) / 127.0f;
+                        float len = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                        if (len > 1e-4f) {
+                            normX[vCur] = nx / len;
+                            normY[vCur] = ny / len;
+                            normZ[vCur] = nz / len;
+                        } else {
+                            normX[vCur] = fx;
+                            normY[vCur] = fy;
+                            normZ[vCur] = fz;
+                        }
+                    } else {
+                        normX[vCur] = fx;
+                        normY[vCur] = fy;
+                        normZ[vCur] = fz;
+                    }
+                    vCur++;
+                }
+                var ktx2Entry = VulkanPbrMaterialManager.getInstance()
+                        .resolveAtlasTriangleMaterial(qUMid * 0.25f, qVMid * 0.25f);
+                if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
+                    bakedItemPbrBindings.putIfAbsent(model, ktx2Entry.binding());
+                    for (int k = 0; k < 4; k++) {
+                        int idxV = baseV + k;
+                        uArr[idxV] = ktx2Entry.normalizeU(uArr[idxV]);
+                        vArr[idxV] = ktx2Entry.normalizeV(vArr[idxV]);
+                    }
+                }
+                indices[iCur++] = baseV;
+                indices[iCur++] = baseV + 1;
+                indices[iCur++] = baseV + 2;
+                indices[iCur++] = baseV;
+                indices[iCur++] = baseV + 2;
+                indices[iCur++] = baseV + 3;
+            }
+            if (vCur == 0 || iCur == 0) return null;
+            return bakeRawGeometryToFp16(posX, posY, posZ, normX, normY, normZ, uArr, vArr, indices, vCur, iCur);
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_ENTITY_ITEM, profT0, "GpuEntityModelCompiler::bakeItemModel");
+        }
     }
 
     /**

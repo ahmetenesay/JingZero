@@ -97,6 +97,12 @@ public final class BoostComboVerificationTest {
         test("D5. Subprocess Real Profiling Flags (-Djz.profile=true + FramePointer + DebugNonSafepoints)", BoostComboVerificationTest::testProfilerSubprocessActive);
         test("D6. Nvtx Windows 5-Col nsys Parser & Advisor Active Result Dir Discovery", BoostComboVerificationTest::testProfilerCliParsers);
 
+        // Workstream E (Review Regression Guards)
+        test("E1. RenderTypeTextureExtractor Live Forge RenderType Reflection (Java 25)", BoostComboVerificationTest::testRenderTypeTextureExtractorLive);
+        test("E2. GpuEntityModelCompiler Wrapped Consumers & Coplanar Overlay Inflation", BoostComboVerificationTest::testEntityWrapperAndOverlayInflation);
+        test("E3. Water Fallback Tint Non-White & Zero Missing Thunder Sound Entries", BoostComboVerificationTest::testWaterFallbackTintAndSoundsJson);
+        test("E4. Vulkan Sampler Constants & Texture ShaderMode Bounds", BoostComboVerificationTest::testVulkanSamplerEnumsAndShaderMode);
+
         System.out.println("================================================================================");
         System.out.printf("  BOOST-COMBO RESULTS: Passed: %d | Failed: %d%n", passed, failed);
         System.out.println("================================================================================");
@@ -921,6 +927,107 @@ public final class BoostComboVerificationTest {
         } finally {
             deleteRecursive(tmpAdv);
         }
+    }
+
+    // =========================================================================
+    // WORKSTREAM E (REVIEW REGRESSION GUARDS)
+    // =========================================================================
+
+    private static void testRenderTypeTextureExtractorLive() {
+        assertTrue(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.isReflectionReady(),
+                "RenderTypeTextureExtractor reflection must succeed on Java 25 / Forge 1.20.1");
+        net.minecraft.resources.ResourceLocation witherLoc =
+                net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/wither/wither.png");
+        net.minecraft.resources.ResourceLocation wardenGlowLoc =
+                net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/warden/warden_bioluminescent_overlay.png");
+        net.minecraft.resources.ResourceLocation armorLoc =
+                net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/wither/wither_armor.png");
+
+        var rtSolid = net.minecraft.client.renderer.RenderType.entitySolid(witherLoc);
+        var rtCutout = net.minecraft.client.renderer.RenderType.entityCutoutNoCull(witherLoc);
+        var rtEyes = net.minecraft.client.renderer.RenderType.eyes(wardenGlowLoc);
+        var rtSwirl = net.minecraft.client.renderer.RenderType.energySwirl(armorLoc, 0.25f, 0.5f);
+
+        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtSolid).orElse(null)),
+                "entitySolid must extract exact wither texture");
+        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtCutout).orElse(null)),
+                "entityCutoutNoCull must extract exact wither texture");
+        assertTrue(wardenGlowLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtEyes).orElse(null)),
+                "eyes RenderType must extract exact warden bioluminescence texture");
+        assertTrue(armorLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtSwirl).orElse(null)),
+                "energySwirl RenderType must extract exact wither_armor texture");
+    }
+
+    private static void testEntityWrapperAndOverlayInflation() {
+        var compiler = net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance();
+        com.mojang.blaze3d.vertex.BufferBuilder glintBuf = new com.mojang.blaze3d.vertex.BufferBuilder(64);
+        com.mojang.blaze3d.vertex.BufferBuilder baseBuf = new com.mojang.blaze3d.vertex.BufferBuilder(64);
+        var fakeBinding = new net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PbrMaterialBinding(
+                "entity/warden_bioluminescent_overlay", 285,
+                net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAGS_FULL_5CH, 0.5f, 0.0f);
+        try {
+            compiler.bindConsumerPbr(baseBuf, fakeBinding);
+            compiler.bindConsumerTexture(baseBuf, 777);
+
+            com.mojang.blaze3d.vertex.VertexConsumer wrappedDouble =
+                    com.mojang.blaze3d.vertex.VertexMultiConsumer.create(glintBuf, baseBuf);
+            com.mojang.blaze3d.vertex.VertexConsumer wrappedMulti =
+                    com.mojang.blaze3d.vertex.VertexMultiConsumer.create(new com.mojang.blaze3d.vertex.VertexConsumer[]{glintBuf, baseBuf});
+
+            assertTrue(fakeBinding.equals(compiler.resolveConsumerPbr(wrappedDouble)),
+                    "VertexMultiConsumer.Double must unwrap to base consumer's 5-channel PBR binding");
+            assertTrue(fakeBinding.equals(compiler.resolveConsumerPbr(wrappedMulti)),
+                    "VertexMultiConsumer.Multiple must unwrap to base consumer's 5-channel PBR binding");
+            assertTrue(compiler.resolveConsumerTexture(wrappedDouble) == 777,
+                    "VertexMultiConsumer.Double must unwrap to base consumer's texture ID");
+
+            // Verify overlay scale inflation strictly scales bone halfExtent without shifting bone world center
+            float[] px = {0f, 1f, 1f, 0f}, py = {0f, 0f, 1f, 1f}, pz = {0f, 0f, 0f, 0f};
+            float[] nx = {0f, 0f, 0f, 0f}, ny = {0f, 0f, 0f, 0f}, nz = {1f, 1f, 1f, 1f};
+            float[] u = {0f, 1f, 1f, 0f}, v = {0f, 0f, 1f, 1f};
+            int[] idx = {0, 1, 2, 0, 2, 3};
+            var baked = compiler.bakeRawGeometryToFp16(px, py, pz, nx, ny, nz, u, v, idx, 4, 6);
+            assertTrue(baked != null, "Synthetic bone bake must succeed");
+            float[] id4 = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 30, 1};
+            float[] baseT = net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.buildBoneTlasTransform3x4(baked, id4);
+            float[] infT = net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.buildBoneTlasTransform3x4Inflated(baked, id4, 1.006f);
+            assertTrue(infT[0] > baseT[0] * 1.005f && infT[5] > baseT[5] * 1.005f && infT[10] > baseT[10] * 1.005f,
+                    "Inflated overlay transform must scale outward uniformly");
+            assertTrue(Math.abs(infT[3] - baseT[3]) < 1e-5f && Math.abs(infT[7] - baseT[7]) < 1e-5f && Math.abs(infT[11] - baseT[11]) < 1e-5f,
+                    "Inflated overlay transform must preserve exact bone center translation");
+        } finally {
+            compiler.clearConsumerPbr(baseBuf);
+            compiler.endFrame();
+        }
+    }
+
+    private static void testWaterFallbackTintAndSoundsJson() throws Exception {
+        int waterAbgr = net.chiretallyn.jing_zero.terrain.FullColumnGreedyMesher.resolveFallbackTintForFlags(true, false);
+        int wr = waterAbgr & 0xFF;
+        int wg = (waterAbgr >>> 8) & 0xFF;
+        int wb = (waterAbgr >>> 16) & 0xFF;
+        assertTrue(wb > wr * 1.5f && wg > wr * 1.2f,
+                "Fallback water tint must be ocean blue so hasWaterTint never turns false (got r=" + wr + ",g=" + wg + ",b=" + wb + ")");
+
+        Path mcSounds = Path.of("src/main/resources/assets/minecraft/sounds.json");
+        assertTrue(Files.isRegularFile(mcSounds), "assets/minecraft/sounds.json must exist");
+        String mcJson = Files.readString(mcSounds);
+        assertFalse(mcJson.contains("thunder_1"), "assets/minecraft/sounds.json must not reference missing .ogg thunder_1..11");
+    }
+
+    private static void testVulkanSamplerEnumsAndShaderMode() {
+        assertTrue(net.chiretallyn.vulkan.Vulkan.VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE() == 4,
+                "VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE must be 4 (not 2 which is OPAQUE_BLACK)");
+        assertTrue(net.chiretallyn.vulkan.Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE() == 2,
+                "VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE must be 2 (not 3 which is CLAMP_TO_BORDER)");
+        assertTrue(net.chiretallyn.vulkan.Vulkan.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER() == 3,
+                "VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER must be 3");
+
+        var tm = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+        assertTrue(tm.resolveShaderMode(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.KTX2_SLICE_TEX_BASE_ID + 1) == 4,
+                "KTX2 slice texture ID must resolve to shaderMode 4");
+        assertTrue(tm.resolveShaderMode(net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_IMAGE_TEX_BASE_ID + 1) == 0,
+                "Skia image texture ID must NOT resolve to KTX2 shaderMode 4");
     }
 
     // =========================================================================

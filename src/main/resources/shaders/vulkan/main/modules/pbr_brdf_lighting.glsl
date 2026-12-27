@@ -446,6 +446,9 @@ float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
 // Traces AT MOST 1 checkerboard fast-opaque shadow ray clamped strictly to the dominant spotlight distance
 // (prevents 6x 96m per-pixel ray explosions when multiple Withers are active!).
 vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo, float roughness, float metalness, float ao, bool castShadowRay) {
+    if (camera.witherSpotPosRange[0].w <= 0.0) {
+        return vec3(0.0);
+    }
     const vec3 kSpotLinearColor = vec3(0.5271, 0.5271, 0.5271);
     const float kCosOuter = 0.9426415;
     vec3 accum = vec3(0.0);

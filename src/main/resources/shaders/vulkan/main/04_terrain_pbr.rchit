@@ -205,7 +205,9 @@ void main() {
             indirect = mix(mat.waterTint * fastSky * 0.65 * skyTerm, skyRefl, clamp(fW * 1.15, 0.08, 0.88));
         }
         vec3 torchL = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(bLight, 2.3) * mat.ao;
-        vec3 witherSpotL = evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, false);
+        vec3 witherSpotL = (gl_HitTEXT < 80.0)
+                ? evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, false)
+                : vec3(0.0);
         vec3 emitL = ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? (mat.albedo * 2.4) : vec3(0.0);
 
         prd.hitKind = 1u;

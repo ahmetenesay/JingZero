@@ -112,6 +112,7 @@ public final class VulkanDrawBridge {
     private final float[] tempMvp = new float[16];
     private final float[] tempColorMod = new float[4];
     private final float[] tempRawMvp = new float[16];
+    private final float[] tempMeshletVp = new float[16];
     private int overflowSkipCount = 0;
     private volatile boolean recordingVertexBuffer = false;
     private volatile boolean skiaOverlayActive = false;
@@ -996,13 +997,17 @@ public final class VulkanDrawBridge {
             float relOffX,
             float relOffY,
             float relOffZ) {
-        if (cached == null || camViewProj == null) {
+        if (cached == null) {
             return 0;
         }
-        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
-        float[] mat = new float[16];
-        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
-        return VulkanGraphicsPipeline.getInstance().queueCachedChunkMeshlets(
+        VulkanGraphicsPipeline pipe = VulkanGraphicsPipeline.getInstance();
+        float[] mat = null;
+        if (camViewProj != null && !pipe.isQueuedMeshletViewProjSet()) {
+            MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
+            GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, tempMeshletVp, 0);
+            mat = tempMeshletVp;
+        }
+        return pipe.queueCachedChunkMeshlets(
                 cached, mat, textureId, relOffX, relOffY, relOffZ);
     }
 
@@ -1013,13 +1018,17 @@ public final class VulkanDrawBridge {
             float relOffX,
             float relOffY,
             float relOffZ) {
-        if (cached == null || camViewProj == null) {
+        if (cached == null) {
             return 0;
         }
-        MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
-        float[] mat = new float[16];
-        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, mat, 0);
-        int added = VulkanGraphicsPipeline.getInstance().queueCachedChunkMeshlets(
+        VulkanGraphicsPipeline pipe = VulkanGraphicsPipeline.getInstance();
+        float[] mat = null;
+        if (camViewProj != null && !pipe.isQueuedMeshletViewProjSet()) {
+            MklMath.extractMatrix4x4ColMajorInto(camViewProj, tempRawMvp);
+            GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, tempMeshletVp, 0);
+            mat = tempMeshletVp;
+        }
+        int added = pipe.queueCachedChunkMeshlets(
                 cached, mat, textureId, relOffX, relOffY, relOffZ);
         if (added > 0 && !meshletMarkerEmittedThisFrame) {
             meshletMarkerEmittedThisFrame = true;
