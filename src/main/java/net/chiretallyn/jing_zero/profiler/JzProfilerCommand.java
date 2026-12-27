@@ -60,7 +60,19 @@ public final class JzProfilerCommand {
                     return 1;
                 }));
 
-        dispatcher.register(Commands.literal("jz").then(profilerNode));
+        profilerNode.executes(ctx -> {
+            Consumer<String> sink = createFeedbackSink(ctx.getSource(), clientSide);
+            sink.accept(JzProfilerManager.getInstance().getStatusSummary());
+            return 1;
+        });
+
+        dispatcher.register(Commands.literal("jz")
+                .executes(ctx -> {
+                    Consumer<String> sink = createFeedbackSink(ctx.getSource(), clientSide);
+                    sink.accept(JzProfilerManager.getInstance().getStatusSummary());
+                    return 1;
+                })
+                .then(profilerNode));
     }
 
     private static LiteralArgumentBuilder<CommandSourceStack> buildToolNode(ProfilerTool tool, boolean clientSide) {
@@ -79,7 +91,13 @@ public final class JzProfilerCommand {
 
     private static Consumer<String> createFeedbackSink(CommandSourceStack source, boolean clientSide) {
         return msg -> {
-            LOGGER.info("{}", msg);
+            String plain = JzProfilerCliFormatter.stripFormatting(msg);
+            for (String line : plain.split("\\R")) {
+                if (!line.isEmpty()) {
+                    LOGGER.info("{}", line);
+                }
+            }
+            String[] coloredLines = (msg != null ? msg : "").split("\\R");
             if (clientSide) {
                 try {
                     Minecraft mc = Minecraft.getInstance();
@@ -87,7 +105,9 @@ public final class JzProfilerCommand {
                         mc.execute(() -> {
                             try {
                                 if (mc.player != null) {
-                                    mc.player.displayClientMessage(Component.literal(msg), false);
+                                    for (String line : coloredLines) {
+                                        mc.player.displayClientMessage(JzProfilerCliFormatter.toComponent(line), false);
+                                    }
                                 }
                             } catch (Throwable ignored) {
                             }
@@ -99,7 +119,10 @@ public final class JzProfilerCommand {
             }
             if (source != null) {
                 try {
-                    source.sendSuccess(() -> Component.literal(msg), false);
+                    for (String line : coloredLines) {
+                        final Component comp = JzProfilerCliFormatter.toComponent(line);
+                        source.sendSuccess(() -> comp, false);
+                    }
                 } catch (Throwable ignored) {
                 }
             }

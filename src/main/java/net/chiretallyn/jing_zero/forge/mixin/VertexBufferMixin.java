@@ -375,9 +375,11 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                     && ((this.jingZero$chunkBlas != null && this.jingZero$chunkBlas.isBuilt()) || macroTerrainOwned);
 
             // Faz 2 Hybrid Meshlet Primary G-Buffer: when HWRT is active AND VK_EXT_mesh_shader G-Buffer is ready,
-            // feed opaque solid terrain chunks to RTX hardware raster units for primary visibility + Hi-Z occlusion!
+            // feed BOTH opaque solid AND alpha-cutout terrain chunks (leaves/grass/flowers/crops) to RTX hardware raster units!
             if (skipChunkInRt
-                    && shader == net.minecraft.client.renderer.GameRenderer.getRendertypeSolidShader()
+                    && (shader == net.minecraft.client.renderer.GameRenderer.getRendertypeSolidShader()
+                    || shader == net.minecraft.client.renderer.GameRenderer.getRendertypeCutoutShader()
+                    || shader == net.minecraft.client.renderer.GameRenderer.getRendertypeCutoutMippedShader())
                     && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridMeshletGbufferPipelineReady()) {
                 float offX = 0f, offY = 0f, offZ = 0f;
                 java.nio.FloatBuffer coBuf = shader.CHUNK_OFFSET.getFloatBuffer();

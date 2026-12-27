@@ -1933,6 +1933,14 @@ public final class VulkanGraphicsPipeline {
         }
     }
 
+    public synchronized void setQueuedMeshletViewProjIfValid(float[] viewProj16) {
+        if (viewProj16 != null && viewProj16.length >= 16
+                && Float.isFinite(viewProj16[0]) && Float.isFinite(viewProj16[5])
+                && Float.isFinite(viewProj16[10]) && Float.isFinite(viewProj16[15])) {
+            System.arraycopy(viewProj16, 0, queuedMeshletViewProj16, 0, 16);
+        }
+    }
+
     public synchronized int queueCachedChunkMeshlets(
             CachedChunkMeshlets cached,
             float[] viewProj16,

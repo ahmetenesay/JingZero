@@ -110,9 +110,21 @@ public final class VulkanTLAS {
         }
 
         void rebuildCachedEntry() {
-            // Bit 0 (0x01) = Static Solid Opaque Terrain (accelerated by Faz 2 Hybrid Meshlet Primary G-Buffer)
-            // Bit 1 (0x02) = Cutout Foliage / Translucent Water & Glass (always primary RT + OMM)
-            int tlasMask = (instanceFlags == INSTANCE_FLAG_SOLID_OPAQUE) ? 0x01 : 0x02;
+            // Bit 0 (0x01) = Static Solid Opaque Terrain (rasterized in Hybrid Meshlet G-Buffer)
+            // Bit 1 (0x02) = Translucent Water/Glass & Entities (foreground HWRT check in RayGen)
+            // Bit 2 (0x04) = Pure Alpha-Cutout Terrain (leaves/grass/flowers/crops; alpha-tested in Meshlet G-Buffer,
+            //                still hit by mask 0xFF shadow/GI/reflection rays!)
+            final int cutoutBit = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+            final int transBit = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT;
+            final int entityBit = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+            int tlasMask;
+            if (instanceFlags == INSTANCE_FLAG_SOLID_OPAQUE) {
+                tlasMask = 0x01;
+            } else if ((pbrFlags & cutoutBit) != 0 && (pbrFlags & transBit) == 0 && (pbrFlags & entityBit) == 0) {
+                tlasMask = 0x04;
+            } else {
+                tlasMask = 0x02;
+            }
             this.cachedEntry = new TlasInstanceEntry(
                     blas, transform3x4, 0, tlasMask, sbtRecordOffset, textureId, instanceFlags, pbrFlags, -1);
         }

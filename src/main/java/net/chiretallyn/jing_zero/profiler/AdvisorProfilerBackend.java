@@ -321,19 +321,22 @@ public final class AdvisorProfilerBackend {
      */
     public synchronized boolean startCapture(Path projectDir, Consumer<String> feedback) {
         if (finalizing.get()) {
-            feedback.accept("[JingZero-Profiler] Intel Advisor is still finalizing the previous capture -> " + activeProjectDir + "; please wait.");
+            feedback.accept(JzProfilerCliFormatter.warning("ADVISOR MEŞGUL",
+                    "\u00a7eÖnceki kayıt hâlâ sonlandırılıyor.",
+                    JzProfilerCliFormatter.kv("Proje", "\u00a7f", JzProfilerCliFormatter.shortenPath(activeProjectDir))));
             return false;
         }
         if (!captureRunning.compareAndSet(false, true)) {
-            feedback.accept("[JingZero-Profiler] Advisor capture is already running -> " + activeProjectDir);
+            feedback.accept(JzProfilerCliFormatter.warning("ADVISOR ZATEN KAYITTA",
+                    JzProfilerCliFormatter.kv("Proje", "\u00a7f", JzProfilerCliFormatter.shortenPath(activeProjectDir))));
             return false;
         }
         Optional<Path> cliOpt = ProfilerTool.resolveAdvisorCli();
         if (cliOpt.isEmpty()) {
             captureRunning.set(false);
-            feedback.accept("[JingZero-Profiler] Intel Advisor CLI (advisor.exe) not found! "
-                    + "Expected under C:\\Program Files (x86)\\Intel\\oneAPI\\advisor\\latest\\bin64\\advisor.exe "
-                    + "or -Djz.profiler.advisor=<path>.");
+            feedback.accept(JzProfilerCliFormatter.error("ADVISOR CLI BULUNAMADI",
+                    "\u00a77Beklenen: \u00a7f...\\oneAPI\\advisor\\latest\\bin64\\advisor.exe",
+                    "\u00a77veya JVM bayrağı: \u00a7b-Djz.profiler.advisor=<yol>"));
             return false;
         }
         Path cli = cliOpt.get();
@@ -362,8 +365,11 @@ public final class AdvisorProfilerBackend {
             this.activeCollectorProcess = proc;
 
             LOGGER.info("[Advisor] Started CLI survey capture: {} (log={})", String.join(" ", cmd), logFile);
-            feedback.accept("[JingZero-Profiler] Intel Advisor Survey STARTED (PID=" + pid + ") -> "
-                    + activeProjectDir + " | Run '/jz profiler advisor stop' when finished.");
+            feedback.accept(JzProfilerCliFormatter.started("Intel Advisor Survey",
+                    JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
+                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7d", "survey (notrace)"),
+                    JzProfilerCliFormatter.kv("Proje", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeProjectDir)),
+                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler advisor stop")));
 
             Thread watcher = new Thread(() -> {
                 try {
@@ -372,8 +378,9 @@ public final class AdvisorProfilerBackend {
                         String tail = readTailSafe(logFile, 400);
                         LOGGER.warn("[Advisor] Collector exited early (code={}): {}", exit, tail);
                         captureRunning.set(false);
-                        feedback.accept("[JingZero-Profiler] Intel Advisor exited unexpectedly (code="
-                                + exit + "). Check log: " + logFile);
+                        feedback.accept(JzProfilerCliFormatter.error("ADVISOR BEKLENMEDEN KAPANDI",
+                                JzProfilerCliFormatter.kv("Çıkış Kodu", "\u00a7c", Integer.toString(exit)),
+                                JzProfilerCliFormatter.kv("Log", "\u00a7e", JzProfilerCliFormatter.shortenPath(logFile))));
                     }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
@@ -386,7 +393,8 @@ public final class AdvisorProfilerBackend {
             captureRunning.set(false);
             this.activeCollectorProcess = null;
             LOGGER.error("[Advisor] Failed starting CLI capture", t);
-            feedback.accept("[JingZero-Profiler] Failed to start Advisor: " + t.getMessage());
+            feedback.accept(JzProfilerCliFormatter.error("ADVISOR BAŞLATMA HATASI",
+                    JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             return false;
         }
     }
@@ -396,7 +404,8 @@ public final class AdvisorProfilerBackend {
      */
     public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
         if (!captureRunning.compareAndSet(true, false)) {
-            feedback.accept("[JingZero-Profiler] No active Advisor capture to stop.");
+            feedback.accept(JzProfilerCliFormatter.warning("AKTİF ADVISOR KAYDI YOK",
+                    "\u00a77Başlatmak için: \u00a7f/jz profiler advisor start"));
             return false;
         }
         finalizing.set(true);
@@ -406,7 +415,8 @@ public final class AdvisorProfilerBackend {
         final Process collector = this.activeCollectorProcess;
         this.activeCollectorProcess = null;
 
-        feedback.accept("[JingZero-Profiler] Stopping Intel Advisor Survey & finalizing project (background)...");
+        feedback.accept(JzProfilerCliFormatter.stopping("Intel Advisor",
+                "\u00a77Survey projesi arka planda sonlandırılıyor..."));
 
         Thread stopper = new Thread(() -> {
             try {
@@ -462,18 +472,21 @@ public final class AdvisorProfilerBackend {
                 boolean hasResult = projFile != null && Files.isRegularFile(projFile);
                 if (cleanExit && hasResult) {
                     LOGGER.info("[Advisor] Survey capture finalized (exit={}) -> {}", collectorExit, projectDir);
-                    feedback.accept("[JingZero-Profiler] Intel Advisor capture SAVED -> " + projectDir
-                            + " (open " + projectDir.getFileName() + ".advixeproj in Intel Advisor GUI or run 'advisor --report=survey --project-dir="
-                            + projectDir + "')");
+                    feedback.accept(JzProfilerCliFormatter.saved("Intel Advisor",
+                            JzProfilerCliFormatter.kv("Proje", "\u00a7e", String.valueOf(projFile.getFileName())),
+                            JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(projectDir)),
+                            JzProfilerCliFormatter.kv("CLI", "\u00a7d", "advisor --report=survey --project-dir=" + projectDir.getFileName())));
                 } else {
                     LOGGER.warn("[Advisor] Survey capture finished with warnings (cleanExit={}, exit={}, hasResult={}) -> {}",
                             cleanExit, collectorExit, hasResult, projectDir);
-                    feedback.accept("[JingZero-Profiler] Intel Advisor capture finished with warnings (cleanExit=" + cleanExit
-                            + ", exit=" + collectorExit + ") -> " + projectDir);
+                    feedback.accept(JzProfilerCliFormatter.warning("ADVISOR UYARILARLA TAMAMLANDI",
+                            JzProfilerCliFormatter.kv("Durum", "\u00a7e", "cleanExit=" + cleanExit + ", exit=" + collectorExit),
+                            JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(projectDir))));
                 }
             } catch (Throwable t) {
                 LOGGER.error("[Advisor] Error stopping capture", t);
-                feedback.accept("[JingZero-Profiler] Advisor stop error: " + t.getMessage());
+                feedback.accept(JzProfilerCliFormatter.error("ADVISOR DURDURMA HATASI",
+                        JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             } finally {
                 finalizing.set(false);
             }

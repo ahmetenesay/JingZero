@@ -53,8 +53,9 @@ void main() {
     bool isDhPalette = ((pbrFlags & 8192u) != 0u);
     bool use5Ch = (scene.dimFlags.x > 0.5) && ((pbrFlags & 1u) != 0u) && (sliceId > 0u) && !isDhPalette;
 
-    // Cutout / translucent blocks stay on exact HWRT primary traversal for OMM + glass/water refraction
-    if (!isDhRaster && (pbrFlags & (1024u | 2048u)) != 0u) {
+    // Translucent water/glass stay on exact HWRT primary traversal for refraction;
+    // solid opaque AND alpha-cutout foliage (leaves/grass/flowers/crops) rasterize on hardware!
+    if (!isDhRaster && (pbrFlags & 2048u) != 0u) {
         discard;
     }
 
@@ -104,8 +105,8 @@ void main() {
         vec3 viewW = scene.camPosTime.xyz - inWorldPos;
         float hitDist = length(viewW);
 
-        // Respect Video Settings pomEnabled/pomQuality cleanly (zero cost when POM is OFF, distant, or DH!)
-        if (!isDhRaster && pomQuality > 0 && (pbrFlags & 256u) != 0u && hitDist < 18.0) {
+        // Respect Video Settings pomEnabled/pomQuality cleanly (tight L2-friendly close-up range)
+        if (!isDhRaster && pomQuality > 0 && (pbrFlags & 256u) != 0u && hitDist < 10.0) {
             int rhgLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
             ivec2 rhgDim = max(textureSize(BlockRHGSBMTextures, 0).xy, ivec2(16));
             vec2 rawDdx = dFdx(inUv) * vec2(rhgDim);
@@ -116,7 +117,7 @@ void main() {
             vec3 Vw = viewW / max(hitDist, 1e-4);
             vec3 viewTS = vec3(dot(Vw, T), dot(Vw, B), dot(Vw, geomN));
             float vz = abs(viewTS.z);
-            float distFade = 1.0 - smoothstep(10.0, 18.0, hitDist);
+            float distFade = 1.0 - smoothstep(5.5, 10.0, hitDist);
             float angleTaper = smoothstep(0.08, 0.28, vz);
             float depthPom = pomHeightDepth * 0.85 * distFade * angleTaper;
             if (depthPom > 1e-4) {
@@ -127,8 +128,8 @@ void main() {
                     dirUV *= (maxShift / shiftLen);
                 }
                 vec2 uvTop = uv - dirUV * 0.5;
-                float maxQSteps = (pomQuality == 1) ? 10.0 : ((pomQuality == 2) ? 14.0 : 20.0);
-                int steps = int(mix(maxQSteps, 6.0, clamp(vz, 0.0, 1.0)));
+                float maxQSteps = (pomQuality == 1) ? 6.0 : ((pomQuality == 2) ? 10.0 : 14.0);
+                int steps = int(mix(maxQSteps, 4.0, clamp(vz, 0.0, 1.0)));
                 float dt = 1.0 / float(steps);
                 float tPrev = 0.0;
                 float tCurr = 0.0;
@@ -150,7 +151,7 @@ void main() {
                     float hi = tCurr;
                     float loDiff = hPrev - (1.0 - tPrev);
                     float hiDiff = hCurr - (1.0 - tCurr);
-                    for (int b = 0; b < 3; ++b) {
+                    for (int b = 0; b < 2; ++b) {
                         float den = hiDiff - loDiff;
                         float sec = (abs(den) > 1e-4) ? clamp(-loDiff / den, 0.15, 0.85) : 0.5;
                         float mid = mix(lo, hi, sec);

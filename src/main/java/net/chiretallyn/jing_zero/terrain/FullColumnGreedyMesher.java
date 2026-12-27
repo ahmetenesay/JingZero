@@ -36,6 +36,10 @@ public final class FullColumnGreedyMesher {
      */
     private static final ThreadLocal<ColumnMesherScratch> SCRATCH_POOL =
             ThreadLocal.withInitial(ColumnMesherScratch::new);
+    private static final Direction[] DIRS_Y = {Direction.UP, Direction.DOWN};
+    private static final Direction[] DIRS_Z = {Direction.NORTH, Direction.SOUTH};
+    private static final Direction[] DIRS_X = {Direction.EAST, Direction.WEST};
+    private static final Direction[] DIRS_HORIZ = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
 
     private FullColumnGreedyMesher() {
     }
@@ -236,7 +240,7 @@ public final class FullColumnGreedyMesher {
         byte[] maskLayer = scratch.maskLayer;
 
         // Axis 0: Y faces (UP=+Y, DOWN=-Y) -> 64-bit vertical binary culling (colMask & ~(colMask >>> 1))
-        for (Direction dir : new Direction[]{Direction.UP, Direction.DOWN}) {
+        for (Direction dir : DIRS_Y) {
             int dy = dir.getStepY();
             float ny = (float) dy;
             boolean isUp = (dir == Direction.UP);
@@ -335,7 +339,7 @@ public final class FullColumnGreedyMesher {
         }
 
         // Axis 1: Z faces (NORTH=-Z, SOUTH=+Z) -> 64-bit binary column culling across vertical slabs!
-        for (Direction dir : new Direction[]{Direction.NORTH, Direction.SOUTH}) {
+        for (Direction dir : DIRS_Z) {
             int dz = dir.getStepZ();
             float nz = (float) dz;
             boolean isSouth = (dir == Direction.SOUTH);
@@ -418,7 +422,7 @@ public final class FullColumnGreedyMesher {
         }
 
         // Axis 2: X faces (EAST=+X, WEST=-X) -> 64-bit binary column culling across vertical slabs!
-        for (Direction dir : new Direction[]{Direction.EAST, Direction.WEST}) {
+        for (Direction dir : DIRS_X) {
             int dx = dir.getStepX();
             float nx = (float) dx;
             boolean isEast = (dir == Direction.EAST);
@@ -656,7 +660,7 @@ public final class FullColumnGreedyMesher {
                     0f, 1f, 0f, tint, light, rUp.faceSlice(), rUp.sharedPhysicsSlice(), rUp.pbrFlags());
             // Emit exposed axial side faces for flowing waterfalls/streams
             BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
-            for (Direction side : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
+            for (Direction side : DIRS_HORIZ) {
                 np.setWithOffset(pos, side);
                 BlockState ns = level.getBlockState(np);
                 if (!ns.getFluidState().isEmpty() || (ns.isCollisionShapeFullBlock(level, np) && ns.canOcclude())) {

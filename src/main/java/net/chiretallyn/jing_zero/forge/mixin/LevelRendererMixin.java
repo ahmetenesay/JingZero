@@ -593,6 +593,13 @@ public abstract class LevelRendererMixin {
                 }
             }
             if (mcCol != null && mcCol.level != null) {
+                // Keep queuedMeshletViewProj16 fresh even when 0 standard solid chunks draw first (prevents DH frustum blinking!)
+                if (projectionMatrix != null && poseStack != null) {
+                    float[] dhVp16 = new float[16];
+                    new Matrix4f(projectionMatrix).mul(poseStack.last().pose()).get(dhVp16);
+                    net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance()
+                            .setQueuedMeshletViewProjIfValid(dhVp16);
+                }
                 int loadedRadBlocks = (mcCol.options != null) ? Math.min(288, mcCol.options.renderDistance().get() * 16) : 192;
                 net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().updateAndRegister(
                         mcCol.level, cx, cz, loadedRadBlocks, tlas, blocksAtlasId, frameSyncId, registeredTlasColumns);

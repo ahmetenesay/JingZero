@@ -269,7 +269,8 @@ public final class JzProfilerManager {
     public synchronized boolean startSession(ProfilerTool tool, Consumer<String> feedback) {
         Consumer<String> safeFeedback = (feedback != null) ? feedback : msg -> LOGGER.info("{}", msg);
         if (tool == null) {
-            safeFeedback.accept("[JingZero-Profiler] Unknown profiler tool. Use: vtune, advisor, or nvtx.");
+            safeFeedback.accept(JzProfilerCliFormatter.error("BİLİNMEYEN PROFILER",
+                    JzProfilerCliFormatter.kv("Kullanım", "\u00a7f", "/jz profiler <vtune|advisor|nvtx> <start|stop>")));
             return false;
         }
         init();
@@ -278,7 +279,9 @@ public final class JzProfilerManager {
         try {
             Files.createDirectories(outDir);
         } catch (Throwable t) {
-            safeFeedback.accept("[JingZero-Profiler] Failed creating output dir " + outDir + ": " + t.getMessage());
+            safeFeedback.accept(JzProfilerCliFormatter.error("ÇIKTI DİZİNİ OLUŞTURULAMADI",
+                    JzProfilerCliFormatter.kv("Dizin", "\u00a7e", String.valueOf(outDir)),
+                    JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             return false;
         }
 
@@ -288,11 +291,15 @@ public final class JzProfilerManager {
 
         // Intel VTune and Intel Advisor both inject TPSS/Pin into the JVM PID and deadlock if attached concurrently.
         if (tool == ProfilerTool.VTUNE && advisor.isCollectorBusy()) {
-            safeFeedback.accept("[JingZero-Profiler] Cannot start VTune while Intel Advisor is still recording or finalizing (Intel Pin/TPSS collectors cannot attach to the same PID simultaneously). Wait for Advisor to finish first.");
+            safeFeedback.accept(JzProfilerCliFormatter.warning("VTUNE BAŞLATILAMADI (ÇAKIŞMA)",
+                    "\u00a7eIntel Advisor hâlâ kayıt/sonlandırma aşamasında.",
+                    "\u00a77Pin/TPSS toplayıcıları aynı PID'e eşzamanlı bağlanamaz; önce Advisor'ın bitmesini bekleyin."));
             return false;
         }
         if (tool == ProfilerTool.ADVISOR && vtune.isCollectorBusy()) {
-            safeFeedback.accept("[JingZero-Profiler] Cannot start Intel Advisor while VTune is still recording or finalizing (Intel Pin/TPSS collectors cannot attach to the same PID simultaneously). Wait for VTune to finish first.");
+            safeFeedback.accept(JzProfilerCliFormatter.warning("ADVISOR BAŞLATILAMADI (ÇAKIŞMA)",
+                    "\u00a7eIntel VTune hâlâ kayıt/sonlandırma aşamasında.",
+                    "\u00a77Pin/TPSS toplayıcıları aynı PID'e eşzamanlı bağlanamaz; önce VTune'un bitmesini bekleyin."));
             return false;
         }
 
@@ -314,7 +321,8 @@ public final class JzProfilerManager {
     public synchronized boolean stopSession(ProfilerTool tool, Consumer<String> feedback) {
         Consumer<String> safeFeedback = (feedback != null) ? feedback : msg -> LOGGER.info("{}", msg);
         if (tool == null) {
-            safeFeedback.accept("[JingZero-Profiler] Unknown profiler tool. Use: vtune, advisor, or nvtx.");
+            safeFeedback.accept(JzProfilerCliFormatter.error("BİLİNMEYEN PROFILER",
+                    JzProfilerCliFormatter.kv("Kullanım", "\u00a7f", "/jz profiler <vtune|advisor|nvtx> stop")));
             return false;
         }
         mark(ProfilerDomain.JZ_CAPTURE, "StopSession:" + tool.cliName());
@@ -352,13 +360,14 @@ public final class JzProfilerManager {
         Optional<Path> vCli = ProfilerTool.resolveVtuneCli();
         Optional<Path> aCli = ProfilerTool.resolveAdvisorCli();
         Optional<Path> nCli = ProfilerTool.resolveNsysCli();
-        return String.format(
-                "[JingZero-Profiler] PID=%d | Out=%s | VTune(native=%s, cli=%s, rec=%s) | Advisor(native=%s, cli=%s, rec=%s) | NVTX(native=%s, nsysCli=%s, rec=%s)",
+        Optional<Path> ncuCli = ProfilerTool.resolveNcuCli();
+        return JzProfilerCliFormatter.formatStatusCard(
                 ProcessHandle.current().pid(),
                 getOutputDirectory(),
-                vtune.isNativeReady() ? "ON" : "off", vCli.isPresent() ? "OK" : "missing", vtune.isCaptureRunning() ? "REC" : "idle",
-                advisor.isNativeReady() ? "ON" : "off", aCli.isPresent() ? "OK" : "missing", advisor.isCaptureRunning() ? "REC" : "idle",
-                nvtx.isNativeReady() ? "ON" : "off", nCli.isPresent() ? "OK" : "missing", nvtx.isCaptureRunning() ? "REC" : "idle"
+                vtune.isNativeReady(), vCli.isPresent(), vtune.isCaptureRunning(), vtune.isCollectorBusy(),
+                advisor.isNativeReady(), aCli.isPresent(), advisor.isCaptureRunning(), advisor.isCollectorBusy(),
+                nvtx.isNativeReady(), nCli.isPresent(), nvtx.isCaptureRunning(),
+                ncuCli.isPresent()
         );
     }
 
@@ -371,10 +380,11 @@ public final class JzProfilerManager {
             Path summaryPath = base.getParent().resolve(base.getFileName() + "_summary.txt");
             TraceTimelineRecorder.FlushResult res = recorder.stopAndFlush(jsonPath, summaryPath);
             refreshTimelineFlag();
-            feedback.accept(String.format(
-                    "[JingZero-Profiler] %s companion timeline SAVED (%d spans, %.1fs) -> %s & %s",
-                    tool.displayName(), res.recordedEvents(), res.durationSeconds(),
-                    res.timelineJsonPath().getFileName(), res.summaryTxtPath().getFileName()));
+            feedback.accept(JzProfilerCliFormatter.saved(tool.displayName() + " TIMELINE",
+                    JzProfilerCliFormatter.kv("Olay / Süre", "\u00a7b",
+                            String.format("%d span \u00a78\u2502 \u00a7f%.1f s", res.recordedEvents(), res.durationSeconds())),
+                    JzProfilerCliFormatter.kv("JSON", "\u00a7e", String.valueOf(res.timelineJsonPath().getFileName())),
+                    JzProfilerCliFormatter.kv("Özet", "\u00a7e", String.valueOf(res.summaryTxtPath().getFileName()))));
         } catch (Throwable t) {
             refreshTimelineFlag();
             LOGGER.warn("[JzProfiler] Failed flushing companion timeline for {}: {}", tool, t.getMessage());

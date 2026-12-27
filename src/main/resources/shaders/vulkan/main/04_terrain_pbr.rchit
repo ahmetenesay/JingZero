@@ -2075,7 +2075,9 @@ void main() {
     } else if (hasCelestial && camera.sunDirection.w > 0.001 && sunElevationFade > 0.001
             && (dot(shadingN, L) > -0.45 || (pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_IS_ENTITY_PART)) != 0u)) {
         uint sSoft = getShadowSoftness();
-        float sunPenumbra = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
+        float sunPenumbraBase = (sSoft == 0u) ? 0.0 : ((sSoft == 2u) ? 0.022 : 0.008);
+        // Distance-tapered penumbra keeps soft contact shadows close up while distant rays stay warp-coherent!
+        float sunPenumbra = sunPenumbraBase * smoothstep(28.0, 6.0, gl_HitTEXT);
         vec2 sunBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 11u);
         vec3 sunShadowDir = (prd.bounceIndex == 0u && sunPenumbra > 0.0)
                 ? jitterConeDirection(L, sunPenumbra, sunBlue.x, sunBlue.y)

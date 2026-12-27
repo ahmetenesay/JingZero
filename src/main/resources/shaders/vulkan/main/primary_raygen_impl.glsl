@@ -125,7 +125,7 @@ vec3 evaluateVolumetricCelestialShafts(
     }
 
     bool isSkyRay = (hitT >= push.rayMaxDist - 1.0);
-    int effectiveSteps = (volSteps <= 1) ? 1 : ((volSteps <= 2) ? 2 : 3);
+    int effectiveSteps = (volSteps <= 1) ? 1 : 2;
     float maxMarchDist = isSkyRay ? (endDim ? 58.0 : 48.0) : min(hitT, endDim ? 58.0 : 48.0);
     float minMarchDist = endDim ? 4.5 : 3.0;
     if (maxMarchDist <= minMarchDist + 0.5) {
@@ -170,7 +170,7 @@ vec3 evaluateVolumetricCelestialShafts(
         float sigmaS = airDens + mistDens + vklDens * 0.0022;
 
         vec3 shadowTint;
-        float geomVis = traceVolumetricVisibility(samplePos, celDir, shadowTint);
+        float geomVis = traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
         float effVis = geomVis * cloudVis;
         occludedAccum += (1.0 - effVis);
         if (effVis > 0.005) {
@@ -284,7 +284,7 @@ vec4 evaluateOpenVklSmokeDustFire(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    int steps = max(8, min(24, stepCount));
+    int steps = max(4, min(24, stepCount));
     float span = tExit - tEnter;
     float dt = span / float(steps);
 
@@ -996,7 +996,7 @@ void main() {
                                     shVis = horizonVis;
                                 } else {
                                     float rtVis = (push.enableShadows != 0u)
-                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 128.0, gDist > 40.0, shTint)
+                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 96.0, gDist > 16.0, shTint)
                                     : 1.0;
                                     shVis = mix(rtVis, horizonVis, rTransition);
                                 }
@@ -1298,7 +1298,7 @@ void main() {
                         float rDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
                         vec4 rVol = evaluateOpenVklSmokeDustFire(
                             hitWorldPos + geomN * 0.02, reflDir, rDist, sunDirNorm,
-                            SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 8);
+                            SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 4);
                         reflRad = reflRad * rVol.a + rVol.rgb;
                     }
                     float rLum = Luminance(reflRad);
@@ -1407,7 +1407,10 @@ void main() {
             vec3 restirCandCol = vec3(0.0);
             bool hasRestirCand = false;
             // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
-            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.65 && rtSpecW > 0.10) {
+            // Full-rate on smooth mirrors (rough <= 0.20); temporal checkerboard on rough-glossy (0.20..0.55)
+            bool doCheckerSpec = (surfPercepRough <= 0.20)
+            || (((uint(pixel.x) ^ uint(pixel.y) ^ (frameIdx + 1u)) & 1u) == 0u);
+            if (rtSpecReflOn && doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.55 && rtSpecW > 0.12) {
                 vec3 savedHitPos = prd.worldPos;
                 vec3 savedAlbedo = surfAlbedo;
                 float savedRough = surfPercepRough;
@@ -1448,7 +1451,7 @@ void main() {
                     vec3 foundEmitCenter = vec3(0.0);
 
                     if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.008) {
-                        float reflMaxDist = mix(min(push.rayMaxDist, 192.0), 32.0, clamp(savedRough, 0.0, 1.0));
+                        float reflMaxDist = mix(min(push.rayMaxDist, 160.0), 24.0, clamp(savedRough, 0.0, 1.0));
                         initHitPayload(prd, savedHitPos + specDir * reflMaxDist, reflMaxDist, savedRough,
                             rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu), 1u, 4u, vec3(0.0));
 
@@ -1462,11 +1465,11 @@ void main() {
                                 sunDirNorm, float(prd.skyLight)
                             );
                         }
-                        if (savedRough < 0.22 && isOpenVklVolumeActive()) {
+                        if (savedRough < 0.14 && isOpenVklVolumeActive()) {
                             float sDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
                             vec4 sVol = evaluateOpenVklSmokeDustFire(
                                 savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
-                                SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 8);
+                                SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 4);
                             specRad = specRad * sVol.a + sVol.rgb;
                         }
                         if (prd.hitKind != 0u) {
@@ -1755,6 +1758,22 @@ void main() {
                     }
                 }
 
+                // Temporal checkerboard 1-bounce diffuse GI: halves bounce+shadow ray count (~2M rays/frame saved!)
+                // while skipped pixels pull continuous 3D Irradiance Brick Cache + fast sky bounce for zero flicker.
+                bool doCheckerGiBounce = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
+                if (bounce == 0u && !doCheckerGiBounce) {
+                    vec3 cachedGi = queryIrradianceBrickCache(savedHitPosGi);
+                    vec3 fallbackSky = sampleFastSkyIrradiance(shadingN, sunDirNorm, isEndDimension())
+                    * max(0.35, camera.skyHorizon.w) * 0.55 * float(prd.skyLight);
+                    vec3 approxGi = sThroughput * diffThroughput * (cachedGi * 0.75 + fallbackSky);
+                    float agLum = Luminance(approxGi);
+                    if (agLum > 5.0) {
+                        approxGi *= (5.0 / agLum);
+                    }
+                    sampleRad += approxGi;
+                    break;
+                }
+
                 nextDir = CosineWeightedHemisphere(shadingN, u1, u2);
                 if (dot(nextDir, geomN) <= 0.001) {
                     nextDir = CosineWeightedHemisphere(geomN, RandomFloat(rngSeed), RandomFloat(rngSeed));
@@ -1784,7 +1803,7 @@ void main() {
     vec3 volShafts = evaluateVolumetricCelestialShafts(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
     vec4 vklSmokeFire = isOpenVklVolumeActive()
-    ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 24)
+    ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 12)
     : vec4(0.0, 0.0, 0.0, 1.0);
     vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, camera.camPos.w);

@@ -282,19 +282,22 @@ public final class VtuneProfilerBackend {
      */
     public synchronized boolean startCapture(Path resultDir, Consumer<String> feedback) {
         if (finalizing.get()) {
-            feedback.accept("[JingZero-Profiler] VTune is still finalizing the previous capture -> " + activeResultDir + "; please wait.");
+            feedback.accept(JzProfilerCliFormatter.warning("VTUNE MEŞGUL",
+                    "\u00a7eÖnceki kayıt hâlâ sonlandırılıyor.",
+                    JzProfilerCliFormatter.kv("Hedef", "\u00a7f", JzProfilerCliFormatter.shortenPath(activeResultDir))));
             return false;
         }
         if (!captureRunning.compareAndSet(false, true)) {
-            feedback.accept("[JingZero-Profiler] VTune capture is already running -> " + activeResultDir);
+            feedback.accept(JzProfilerCliFormatter.warning("VTUNE ZATEN KAYITTA",
+                    JzProfilerCliFormatter.kv("Hedef", "\u00a7f", JzProfilerCliFormatter.shortenPath(activeResultDir))));
             return false;
         }
         Optional<Path> cliOpt = ProfilerTool.resolveVtuneCli();
         if (cliOpt.isEmpty()) {
             captureRunning.set(false);
-            feedback.accept("[JingZero-Profiler] Intel VTune CLI (vtune.exe) not found! "
-                    + "Expected under C:\\Program Files (x86)\\Intel\\oneAPI\\vtune\\latest\\bin64\\vtune.exe "
-                    + "or -Djz.profiler.vtune=<path>.");
+            feedback.accept(JzProfilerCliFormatter.error("VTUNE CLI BULUNAMADI",
+                    "\u00a77Beklenen: \u00a7f...\\oneAPI\\vtune\\latest\\bin64\\vtune.exe",
+                    "\u00a77veya JVM bayrağı: \u00a7b-Djz.profiler.vtune=<yol>"));
             return false;
         }
         Path cli = cliOpt.get();
@@ -325,8 +328,11 @@ public final class VtuneProfilerBackend {
             this.activeCollectorProcess = proc;
 
             LOGGER.info("[VTune] Started CLI capture: {} (log={})", String.join(" ", cmd), logFile);
-            feedback.accept("[JingZero-Profiler] VTune recording STARTED (PID=" + pid + ") -> "
-                    + activeResultDir + " | Run '/jz profiler vtune stop' when finished.");
+            feedback.accept(JzProfilerCliFormatter.started("VTune Hotspots",
+                    JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
+                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7b", "hotspots (sw)"),
+                    JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeResultDir)),
+                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
 
             // Monitor early unexpected crash of vtune.exe asynchronously without blocking game thread
             Thread watcher = new Thread(() -> {
@@ -336,8 +342,9 @@ public final class VtuneProfilerBackend {
                         String tail = readTailSafe(logFile, 400);
                         LOGGER.warn("[VTune] Collector exited early (code={}): {}", exit, tail);
                         captureRunning.set(false);
-                        feedback.accept("[JingZero-Profiler] VTune collector exited unexpectedly (code="
-                                + exit + "). Check log: " + logFile);
+                        feedback.accept(JzProfilerCliFormatter.error("VTUNE BEKLENMEDEN KAPANDI",
+                                JzProfilerCliFormatter.kv("Çıkış Kodu", "\u00a7c", Integer.toString(exit)),
+                                JzProfilerCliFormatter.kv("Log", "\u00a7e", JzProfilerCliFormatter.shortenPath(logFile))));
                     }
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
@@ -350,7 +357,8 @@ public final class VtuneProfilerBackend {
             captureRunning.set(false);
             this.activeCollectorProcess = null;
             LOGGER.error("[VTune] Failed starting CLI capture", t);
-            feedback.accept("[JingZero-Profiler] Failed to start VTune: " + t.getMessage());
+            feedback.accept(JzProfilerCliFormatter.error("VTUNE BAŞLATMA HATASI",
+                    JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             return false;
         }
     }
@@ -360,7 +368,8 @@ public final class VtuneProfilerBackend {
      */
     public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
         if (!captureRunning.compareAndSet(true, false)) {
-            feedback.accept("[JingZero-Profiler] No active VTune capture to stop.");
+            feedback.accept(JzProfilerCliFormatter.warning("AKTİF VTUNE KAYDI YOK",
+                    "\u00a77Başlatmak için: \u00a7f/jz profiler vtune start"));
             return false;
         }
         finalizing.set(true);
@@ -370,7 +379,8 @@ public final class VtuneProfilerBackend {
         final Process collector = this.activeCollectorProcess;
         this.activeCollectorProcess = null;
 
-        feedback.accept("[JingZero-Profiler] Stopping VTune capture & finalizing .vtune archive (background)...");
+        feedback.accept(JzProfilerCliFormatter.stopping("VTune",
+                "\u00a77.vtune arşivi arka planda sonlandırılıyor..."));
 
         Thread stopper = new Thread(() -> {
             try {
@@ -425,17 +435,21 @@ public final class VtuneProfilerBackend {
                 boolean hasResult = vtunePath != null && Files.isRegularFile(vtunePath);
                 if (cleanExit && hasResult) {
                     LOGGER.info("[VTune] Capture finalized (exit={}) -> {}", collectorExit, vtunePath);
-                    feedback.accept("[JingZero-Profiler] VTune capture SAVED -> " + vtunePath
-                            + " (open in Intel VTune GUI or analyze via 'vtune -report hotspots -r " + resultDir + "')");
+                    feedback.accept(JzProfilerCliFormatter.saved("VTune",
+                            JzProfilerCliFormatter.kv("Dosya", "\u00a7e", String.valueOf(vtunePath.getFileName())),
+                            JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(resultDir)),
+                            JzProfilerCliFormatter.kv("CLI", "\u00a7b", "vtune -report hotspots -r " + resultDir.getFileName())));
                 } else {
                     LOGGER.warn("[VTune] Capture finished with warnings (cleanExit={}, exit={}, hasResult={}) -> {}",
                             cleanExit, collectorExit, hasResult, resultDir);
-                    feedback.accept("[JingZero-Profiler] VTune capture finished with warnings (cleanExit=" + cleanExit
-                            + ", exit=" + collectorExit + ") -> " + resultDir);
+                    feedback.accept(JzProfilerCliFormatter.warning("VTUNE UYARILARLA TAMAMLANDI",
+                            JzProfilerCliFormatter.kv("Durum", "\u00a7e", "cleanExit=" + cleanExit + ", exit=" + collectorExit),
+                            JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(resultDir))));
                 }
             } catch (Throwable t) {
                 LOGGER.error("[VTune] Error stopping capture", t);
-                feedback.accept("[JingZero-Profiler] VTune stop error: " + t.getMessage());
+                feedback.accept(JzProfilerCliFormatter.error("VTUNE DURDURMA HATASI",
+                        JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             } finally {
                 finalizing.set(false);
             }

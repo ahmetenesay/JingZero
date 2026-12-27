@@ -309,7 +309,8 @@ public final class NvtxProfilerBackend {
      */
     public synchronized boolean startCapture(Path outputPrefix, Consumer<String> feedback) {
         if (!captureRunning.compareAndSet(false, true)) {
-            feedback.accept("[JingZero-Profiler] NVTX capture is already running -> " + activeOutputPrefix);
+            feedback.accept(JzProfilerCliFormatter.warning("NVTX ZATEN KAYITTA",
+                    JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeOutputPrefix))));
             return false;
         }
         this.activeOutputPrefix = outputPrefix.toAbsolutePath().normalize();
@@ -369,30 +370,35 @@ public final class NvtxProfilerBackend {
                             this.activeNsysSession = sessionName;
                             LOGGER.info("[NVTX] Nsight Systems session '{}' recording -> {}.nsys-rep",
                                     sessionName, activeOutputPrefix);
-                            feedback.accept("[JingZero-Profiler] Nsight Systems (.nsys-rep) recording STARTED (session="
-                                    + sessionName + ") -> " + activeOutputPrefix + ".nsys-rep");
+                            feedback.accept(JzProfilerCliFormatter.started("NVTX / Nsight Systems",
+                                    JzProfilerCliFormatter.kv("Oturum", "\u00a7b", sessionName)
+                                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", "Vulkan + NVTX + GPU Pass"),
+                                    JzProfilerCliFormatter.kv("Çıktı", "\u00a7e", activeOutputPrefix.getFileName() + ".nsys-rep"),
+                                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler nvtx stop")));
                         } else {
                             LOGGER.warn("[NVTX] nsys start exited with code {} (check {})", code, logFile);
-                            feedback.accept("[JingZero-Profiler] nsys start returned code " + code
-                                    + " (check " + logFile + "); NVTX markers + JSON timeline remain active.");
+                            feedback.accept(JzProfilerCliFormatter.warning("NSYS BAŞLATILAMADI (NVTX AKTİF)",
+                                    JzProfilerCliFormatter.kv("Çıkış Kodu", "\u00a7e", Integer.toString(code)),
+                                    JzProfilerCliFormatter.kv("Log", "\u00a77", JzProfilerCliFormatter.shortenPath(logFile)),
+                                    "\u00a77NVTX işaretleyicileri ve JSON timeline kaydı devam ediyor."));
                         }
                     } catch (Throwable t) {
                         LOGGER.warn("[NVTX] Failed invoking nsys start: {}", t.getMessage());
                     }
                 } else {
-                    feedback.accept("[JingZero-Profiler] NVTX live markers + Perfetto JSON timeline STARTED -> "
-                            + activeOutputPrefix + "_timeline.json | Note: No active 'nsys launch' session detected "
-                            + "(use './gradlew runClientNsys' or Nsight Systems GUI with NVTX range '"
-                            + CAPTURE_RANGE_NAME + "@" + ProfilerDomain.JZ_CAPTURE.domainName()
-                            + "' for GPU/Vulkan .nsys-rep).");
+                    feedback.accept(JzProfilerCliFormatter.started("NVTX + Perfetto JSON",
+                            JzProfilerCliFormatter.kv("Çıktı", "\u00a7e", activeOutputPrefix.getFileName() + "_timeline.json"),
+                            "\u00a7eAktif 'nsys launch' oturumu bulunamadı.",
+                            "\u00a77Tam .nsys-rep için: \u00a7f./gradlew runClientNsys"));
                 }
             }, "JZ-Nsys-Starter");
             starter.setDaemon(true);
             this.activeStarterThread = starter;
             starter.start();
         } else {
-            feedback.accept("[JingZero-Profiler] NVTX markers + Perfetto JSON timeline STARTED -> "
-                    + activeOutputPrefix + "_timeline.json (nsys.exe not found on this machine).");
+            feedback.accept(JzProfilerCliFormatter.started("NVTX + Perfetto JSON",
+                    JzProfilerCliFormatter.kv("Çıktı", "\u00a7e", activeOutputPrefix.getFileName() + "_timeline.json"),
+                    "\u00a77nsys.exe bulunamadı; yalnızca JSON + GPU Pass raporu yazılacak."));
         }
         return true;
     }
@@ -402,7 +408,8 @@ public final class NvtxProfilerBackend {
      */
     public synchronized boolean stopCapture(Consumer<String> feedback, Runnable onComplete) {
         if (!captureRunning.compareAndSet(true, false)) {
-            feedback.accept("[JingZero-Profiler] No active NVTX capture to stop.");
+            feedback.accept(JzProfilerCliFormatter.warning("AKTİF NVTX KAYDI YOK",
+                    "\u00a77Başlatmak için: \u00a7f/jz profiler nvtx start"));
             return false;
         }
 
@@ -438,19 +445,23 @@ public final class NvtxProfilerBackend {
                 String sessionName = this.activeNsysSession;
                 this.activeNsysSession = null;
                 if (sessionName != null && nsysCli != null) {
-                    feedback.accept("[JingZero-Profiler] Stopping Nsight Systems session '" + sessionName + "'...");
+                    feedback.accept(JzProfilerCliFormatter.stopping("Nsight Systems",
+                            JzProfilerCliFormatter.kv("Oturum", "\u00a7b", sessionName)));
                     Process p = new ProcessBuilder(
                             nsysCli.toString(),
                             "stop",
                             "--session=" + sessionName
                     ).redirectErrorStream(true).start();
                     p.waitFor(45, TimeUnit.SECONDS);
-                    feedback.accept("[JingZero-Profiler] Nsight Systems capture SAVED -> " + outPrefix + ".nsys-rep");
+                    feedback.accept(JzProfilerCliFormatter.saved("Nsight Systems",
+                            JzProfilerCliFormatter.kv("Rapor", "\u00a7e", outPrefix.getFileName() + ".nsys-rep"),
+                            JzProfilerCliFormatter.kv("Dizin", "\u00a77", JzProfilerCliFormatter.shortenPath(outPrefix.getParent()))));
                 }
                 if (outPrefix != null && outPrefix.getParent() != null) {
                     Path gpuReport = outPrefix.getParent().resolve(outPrefix.getFileName() + "_gpu_passes.txt");
                     if (net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.getInstance().writeReport(gpuReport)) {
-                        feedback.accept("[JingZero-Profiler] Hardware GPU Pass Report SAVED -> " + gpuReport);
+                        feedback.accept(JzProfilerCliFormatter.saved("GPU Pass Raporu",
+                                JzProfilerCliFormatter.kv("Dosya", "\u00a7d", String.valueOf(gpuReport.getFileName()))));
                     }
                 }
                 if (onComplete != null) {
@@ -458,7 +469,8 @@ public final class NvtxProfilerBackend {
                 }
             } catch (Throwable t) {
                 LOGGER.error("[NVTX] Error stopping capture", t);
-                feedback.accept("[JingZero-Profiler] NVTX stop error: " + t.getMessage());
+                feedback.accept(JzProfilerCliFormatter.error("NVTX DURDURMA HATASI",
+                        JzProfilerCliFormatter.kv("Hata", "\u00a7c", String.valueOf(t.getMessage()))));
             }
         }, "JZ-Nsys-Stopper");
         stopper.setDaemon(true);
