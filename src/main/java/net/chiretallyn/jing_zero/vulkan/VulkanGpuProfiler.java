@@ -185,27 +185,31 @@ public final class VulkanGpuProfiler {
     public double readCompletedSlot(long deviceAddr, int slot, Arena arena) {
         if (!queryPoolReady || queryPoolAddr == 0L) return -1.0;
         int s = Math.floorMod(slot, VulkanContext.MAX_FRAMES_IN_FLIGHT);
-        MemorySegment pResults = arena.allocate(ValueLayout.JAVA_LONG, QUERIES_PER_FRAME);
-        int res = VulkanFastCmd.getQueryPoolResults(
-                deviceAddr,
-                queryPoolAddr,
-                s * QUERIES_PER_FRAME,
-                QUERIES_PER_FRAME,
-                (long) QUERIES_PER_FRAME * 8L,
-                pResults.address(),
-                8L,
-                Vulkan.VK_QUERY_RESULT_64_BIT()
-        );
-        if (res != Vulkan.VK_SUCCESS()) {
-            return -1.0;
-        }
+        MemorySegment pPair = arena.allocate(ValueLayout.JAVA_LONG, 2L);
         var prof = JzProfilerManager.getInstance();
         boolean profOn = prof.isAnyNativeReady() || prof.isAnyTimelineRecording();
         double totalGpuNs = -1.0;
+        int baseQuery = s * QUERIES_PER_FRAME;
         for (int i = 0; i < PASS_COUNT; i++) {
             if (!slotPassEnded[s][i]) continue;
-            long t0 = pResults.getAtIndex(ValueLayout.JAVA_LONG, i * 2L);
-            long t1 = pResults.getAtIndex(ValueLayout.JAVA_LONG, i * 2L + 1);
+            // Query each ended pass pair individually so unwritten optional passes
+            // (e.g. TEX_UPLOAD, BLAS_BUILD, UPSCALER, OFFSCREEN_2D) never trigger VK_NOT_READY
+            // and discard the entire frame's hardware timestamps.
+            int res = VulkanFastCmd.getQueryPoolResults(
+                    deviceAddr,
+                    queryPoolAddr,
+                    baseQuery + (i * 2),
+                    2,
+                    16L,
+                    pPair.address(),
+                    8L,
+                    Vulkan.VK_QUERY_RESULT_64_BIT()
+            );
+            if (res != Vulkan.VK_SUCCESS()) {
+                continue;
+            }
+            long t0 = pPair.getAtIndex(ValueLayout.JAVA_LONG, 0L);
+            long t1 = pPair.getAtIndex(ValueLayout.JAVA_LONG, 1L);
             long deltaTicks = (t1 - t0) & timestampValidMask;
             double gpuNs = (double) deltaTicks * (double) timestampPeriodNs;
             if (gpuNs < 0.0 || gpuNs > 2_000_000_000.0) continue;
