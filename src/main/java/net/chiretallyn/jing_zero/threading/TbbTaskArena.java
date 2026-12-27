@@ -290,7 +290,7 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private static TbbTaskArena createRenderArena() {
         int threadsPerCore = 1;
-        int concurrency = CpuArchitecture.getOptimalRenderTileConcurrency();
+        int concurrency = Math.max(2, Math.min(4, CpuArchitecture.getOptimalRenderTileConcurrency()));
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
         // Primary: coreType = -1 + soft Windows CPU Sets (Render P-Core focus, E-core spill on IRQ stalls).
@@ -311,8 +311,7 @@ public final class TbbTaskArena implements AutoCloseable {
      * P-cores or preempting GPU feeding, spilling cleanly onto E-cores under heavy render load.
      */
     private static TbbTaskArena createAudioArena() {
-        int pCount = Math.max(2, CpuArchitecture.getPCoreCount());
-        int concurrency = Math.max(2, Math.min(4, pCount));
+        int concurrency = 2;
         int numaPin = (CpuArchitecture.isDualTileBllc() || CpuArchitecture.isAsymmetricBllc() || CpuArchitecture.isDualCcdX3d())
                 ? 0 : -1;
 
@@ -325,9 +324,10 @@ public final class TbbTaskArena implements AutoCloseable {
     private static TbbTaskArena createComputeArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int threadsPerCore = type.hasSmt() ? 2 : 1;
-        // Reserve 1 core on >= 8 logical core systems so 100% compute bursts never freeze OS/DWM/Audio!
+        // Reserve 2 cores on >= 12 logical core CPUs (1 on >= 8) so RenderThread, ServerThread,
+        // Vulkan driver, Audio, and DWM never spin-contend with TBB workers!
         int baseCompute = CpuArchitecture.getOptimalComputeTileConcurrency();
-        int concurrency = (baseCompute >= 8) ? (baseCompute - 1) : baseCompute;
+        int concurrency = (baseCompute >= 12) ? (baseCompute - 2) : ((baseCompute >= 8) ? (baseCompute - 1) : baseCompute);
 
         // Priority 0 = Normal, spans P + E compute-tile cores with HighQoS (never throttled to E-cores only!)
         return createExWithRole(-1, concurrency, -1, threadsPerCore, 0, 0,
@@ -338,9 +338,7 @@ public final class TbbTaskArena implements AutoCloseable {
         int preferredCore = CpuArchitecture.hasLpeIsland()
                 ? CpuArchitecture.getLpeCoreTypeId()
                 : CpuArchitecture.getECoreTypeId();
-        int concurrency = CpuArchitecture.hasLpeIsland()
-                ? Math.max(2, Math.min(4, CpuArchitecture.getLpeCoreCount()))
-                : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 2));
+        int concurrency = 2;
         // Primary: coreType = -1 + soft OS CPU Sets; Fallback: tbbbind_2_5 LP-E/E-Core constraint
         int coreType = resolveCoreTypeWithTbbBindFallback(preferredCore);
         return createExWithRole(-1, concurrency, coreType, 1, 0, 0,
@@ -349,8 +347,8 @@ public final class TbbTaskArena implements AutoCloseable {
 
     private static TbbTaskArena createBackgroundArena() {
         int concurrency = CpuArchitecture.getECoreCount() > 0
-                ? Math.max(2, Math.min(6, CpuArchitecture.getECoreCount()))
-                : Math.max(2, CpuArchitecture.getLogicalCores() / 2);
+                ? Math.max(2, Math.min(4, CpuArchitecture.getECoreCount()))
+                : Math.max(2, Math.min(4, CpuArchitecture.getLogicalCores() / 3));
         // Primary: coreType = -1 + soft OS CPU Sets; Fallback: tbbbind_2_5 E-Core constraint
         int coreType = resolveCoreTypeWithTbbBindFallback(CpuArchitecture.getECoreTypeId());
         return createExWithRole(-1, concurrency, coreType, 1, 0, 1,
@@ -368,8 +366,8 @@ public final class TbbTaskArena implements AutoCloseable {
                 ? CpuArchitecture.getLpeCoreTypeId()
                 : CpuArchitecture.getECoreTypeId();
         int concurrency = CpuArchitecture.getLpeCoreCount() > 0
-                ? Math.max(1, CpuArchitecture.getLpeCoreCount())
-                : Math.max(1, Math.min(4, CpuArchitecture.getLogicalCores() / 4));
+                ? Math.max(1, Math.min(2, CpuArchitecture.getLpeCoreCount()))
+                : Math.max(1, Math.min(2, CpuArchitecture.getLogicalCores() / 4));
         int coreType = resolveCoreTypeWithTbbBindFallback(preferredCore);
         return createExWithRole(-1, concurrency, coreType, 1, 0, 1,
                 CpuThreadScheduler.ThreadRole.IO_LOW_POWER);

@@ -351,31 +351,119 @@ public final class AdvisorProfilerBackend {
             }
             resumeCollection();
 
-            List<String> cmd = List.of(
-                    cli.toString(),
-                    "--collect=survey",
-                    "--stacks",
-                    "--interval=5",
-                    "--target-pid=" + pid,
-                    "--project-dir=" + activeProjectDir
-            );
-            ProcessBuilder pb = new ProcessBuilder(cmd);
-            pb.redirectErrorStream(true);
-            pb.redirectOutput(logFile.toFile());
-            Process proc = pb.start();
-            this.activeCollectorProcess = proc;
+            final Path targetProjectDir = activeProjectDir;
+            Thread starter = new Thread(() -> {
+                List<List<String>> tiers = List.of(
+                        List.of(
+                                cli.toString(),
+                                "--collect=survey",
+                                "--stacks",
+                                "--interval=5",
+                                "--target-pid=" + pid,
+                                "--project-dir=" + targetProjectDir
+                        ),
+                        List.of(
+                                cli.toString(),
+                                "--collect=survey",
+                                "--interval=10",
+                                "--target-pid=" + pid,
+                                "--project-dir=" + targetProjectDir
+                        )
+                );
+                String[] tierLabels = {
+                        "survey 5ms + stacks + ISA",
+                        "survey 10ms fallback"
+                };
 
-            LOGGER.info("[Advisor] Started high-density CLI survey+stacks capture: {} (log={})", String.join(" ", cmd), logFile);
-            feedback.accept(JzProfilerCliFormatter.started("Intel Advisor Survey (SIMD/ISA/Stacks)",
-                    JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
-                            + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7d", "survey 5ms + stacks + ISA"),
-                    JzProfilerCliFormatter.kv("Proje", "\u00a7e", JzProfilerCliFormatter.shortenPath(activeProjectDir)),
-                    JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler advisor stop")));
-
-            Thread watcher = new Thread(() -> {
                 try {
-                    int exit = proc.waitFor();
-                    if (captureRunning.get() && activeCollectorProcess == proc && exit != 0) {
+                    Files.deleteIfExists(logFile);
+                } catch (Throwable ignored) {
+                }
+
+                Process launched = null;
+                int chosenTier = -1;
+                for (int t = 0; t < tiers.size() && captureRunning.get(); t++) {
+                    if (t > 0 && Files.exists(targetProjectDir)) {
+                        try (var walk = Files.walk(targetProjectDir)) {
+                            walk.sorted(java.util.Comparator.reverseOrder()).forEach(p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Throwable ignored) {
+                                }
+                            });
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    try {
+                        Files.writeString(logFile,
+                                "=== Tier " + (t + 1) + "/" + tiers.size() + ": " + tierLabels[t] + " ===" + System.lineSeparator()
+                                        + "CMD: " + String.join(" ", tiers.get(t)) + System.lineSeparator(),
+                                StandardCharsets.UTF_8,
+                                java.nio.file.StandardOpenOption.CREATE,
+                                java.nio.file.StandardOpenOption.APPEND);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        ProcessBuilder pb = new ProcessBuilder(tiers.get(t));
+                        pb.redirectErrorStream(true);
+                        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
+                        Process proc = pb.start();
+                        this.activeCollectorProcess = proc;
+
+                        long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+                        boolean ipcReady = false;
+                        boolean exitedEarly = false;
+                        while (captureRunning.get() && System.nanoTime() < readyDeadline) {
+                            if (!proc.isAlive()) {
+                                exitedEarly = true;
+                                break;
+                            }
+                            Path resDir = resolveActiveResultDir(targetProjectDir);
+                            if (hasRuntoolIpc(resDir)) {
+                                exitedEarly = proc.waitFor(600, TimeUnit.MILLISECONDS);
+                                ipcReady = !exitedEarly;
+                                break;
+                            }
+                            Thread.sleep(250);
+                        }
+                        if (!exitedEarly && proc.isAlive() && (ipcReady || System.nanoTime() >= readyDeadline)) {
+                            launched = proc;
+                            chosenTier = t;
+                            break;
+                        }
+                        if (!proc.isAlive()) {
+                            int code = proc.exitValue();
+                            LOGGER.warn("[Advisor] Tier {} ({}) exited early (code={}): {}",
+                                    t + 1, tierLabels[t], code, readTailSafe(logFile, 280));
+                        } else {
+                            terminateProcessTree(proc);
+                        }
+                    } catch (Throwable ex) {
+                        LOGGER.warn("[Advisor] Tier {} launch error: {}", t + 1, ex.getMessage());
+                    }
+                }
+
+                if (launched == null || chosenTier < 0) {
+                    if (captureRunning.compareAndSet(true, false)) {
+                        this.activeCollectorProcess = null;
+                        feedback.accept(JzProfilerCliFormatter.error("ADVISOR BAŞLATILAMADI",
+                                JzProfilerCliFormatter.kv("Log", "\u00a7e", JzProfilerCliFormatter.shortenPath(logFile))));
+                    }
+                    return;
+                }
+
+                LOGGER.info("[Advisor] Started CLI capture [{}]: {} (log={})",
+                        tierLabels[chosenTier], String.join(" ", tiers.get(chosenTier)), logFile);
+                feedback.accept(JzProfilerCliFormatter.started("Intel Advisor Survey (SIMD/ISA/Stacks)",
+                        JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
+                                + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7d", tierLabels[chosenTier]),
+                        JzProfilerCliFormatter.kv("Proje", "\u00a7e", JzProfilerCliFormatter.shortenPath(targetProjectDir)),
+                        JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler advisor stop")));
+
+                final Process watched = launched;
+                try {
+                    int exit = watched.waitFor();
+                    if (captureRunning.get() && activeCollectorProcess == watched && exit != 0) {
                         String tail = readTailSafe(logFile, 400);
                         LOGGER.warn("[Advisor] Collector exited early (code={}): {}", exit, tail);
                         captureRunning.set(false);
@@ -386,9 +474,9 @@ public final class AdvisorProfilerBackend {
                 } catch (InterruptedException ignored) {
                     Thread.currentThread().interrupt();
                 }
-            }, "JZ-Advisor-Watcher");
-            watcher.setDaemon(true);
-            watcher.start();
+            }, "JZ-Advisor-Starter");
+            starter.setDaemon(true);
+            starter.start();
             return true;
         } catch (Throwable t) {
             captureRunning.set(false);

@@ -142,6 +142,20 @@ public final class ShadercCompiler {
                 if (java.nio.file.Files.isRegularFile(commonFile)) {
                     glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(commonFile).toMillis());
                 }
+                java.nio.file.Path raygenImpl = root.resolve("shaders/vulkan/main/primary_raygen_impl.glsl");
+                if (java.nio.file.Files.isRegularFile(raygenImpl)) {
+                    glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(raygenImpl).toMillis());
+                }
+                java.nio.file.Path modulesDir = root.resolve("shaders/vulkan/main/modules");
+                if (java.nio.file.Files.isDirectory(modulesDir)) {
+                    try (var stream = java.nio.file.Files.list(modulesDir)) {
+                        for (java.nio.file.Path mod : stream.toList()) {
+                            if (mod.toString().endsWith(".glsl") && java.nio.file.Files.isRegularFile(mod)) {
+                                glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(mod).toMillis());
+                            }
+                        }
+                    }
+                }
                 long spvMtime = java.nio.file.Files.isRegularFile(spvFile)
                         ? java.nio.file.Files.getLastModifiedTime(spvFile).toMillis()
                         : 0L;
@@ -324,10 +338,16 @@ public final class ShadercCompiler {
         String resolved = resolveIncludePath(parent, req);
         String javaInclude = JingZeroShaderSources.getJavaGlslSource(resolved);
         byte[] contentBytes = (javaInclude != null) ? javaInclude.getBytes(StandardCharsets.UTF_8) : readClasspathBytes(resolved);
+        if (contentBytes == null) {
+            contentBytes = readDevWorkspaceFileBytes(resolved);
+        }
         if (contentBytes == null && !req.startsWith("/")) {
             String fallback = "/shaders/vulkan/main/" + req;
             String javaFallback = JingZeroShaderSources.getJavaGlslSource(fallback);
             contentBytes = (javaFallback != null) ? javaFallback.getBytes(StandardCharsets.UTF_8) : readClasspathBytes(fallback);
+            if (contentBytes == null) {
+                contentBytes = readDevWorkspaceFileBytes(fallback);
+            }
             if (contentBytes != null) {
                 resolved = fallback;
             }

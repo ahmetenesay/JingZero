@@ -81,6 +81,23 @@ public abstract class LevelRendererMixin {
     @Shadow(aliases = {"f_109421_", "lastCameraZ"})
     private double lastCameraZ;
 
+    @org.spongepowered.asm.mixin.Unique
+    private static final float[] JZ_VK_Z_REMAP_COL = {
+            1.0f, 0.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f, 0.0f,
+            0.0f, 0.0f, 0.5f, 0.0f,
+            0.0f, 0.0f, 0.5f, 1.0f
+    };
+
+    @org.spongepowered.asm.mixin.Unique
+    private final float[] jz$headRawViewProj16 = new float[16];
+
+    @org.spongepowered.asm.mixin.Unique
+    private final float[] jz$headVkViewProj16 = new float[16];
+
+    @org.spongepowered.asm.mixin.Unique
+    private boolean jz$hasHeadViewProj = false;
+
     @Inject(
             method = {"setLevel", "m_109701_"},
             at = @At("HEAD")
@@ -148,6 +165,16 @@ public abstract class LevelRendererMixin {
                     camPos.x, camPos.y, camPos.z,
                     viewMat, projMat
             );
+            // Capture Vulkan [0,1]-Z remapped camera view-projection at renderLevel HEAD (before any pose mutations)
+            // so Distant Horizons & fallback meshlets NEVER get an un-remapped OpenGL [-1,1] matrix at RETURN!
+            if (projectionMatrix != null && poseStack != null) {
+                new Matrix4f(projectionMatrix).mul(poseStack.last().pose()).get(this.jz$headRawViewProj16);
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.multiplyMat4ColumnMajor(
+                        JZ_VK_Z_REMAP_COL, 0, this.jz$headRawViewProj16, 0, this.jz$headVkViewProj16, 0);
+                this.jz$hasHeadViewProj = true;
+            } else {
+                this.jz$hasHeadViewProj = false;
+            }
             net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().captureWorldCamera(
                     projectionMatrix,
                     com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix()
@@ -594,12 +621,11 @@ public abstract class LevelRendererMixin {
                 }
             }
             if (mcCol != null && mcCol.level != null) {
-                // Keep queuedMeshletViewProj16 fresh even when 0 standard solid chunks draw first (prevents DH frustum blinking!)
-                if (projectionMatrix != null && poseStack != null) {
-                    float[] dhVp16 = new float[16];
-                    new Matrix4f(projectionMatrix).mul(poseStack.last().pose()).get(dhVp16);
+                // Only seed queuedMeshletViewProj16 from HEAD's Vulkan [0,1]-remapped matrix if no standard
+                // chunk set it yet (NEVER overwrite a valid matrix with raw OpenGL [-1,1] projection*pose!).
+                if (this.jz$hasHeadViewProj) {
                     net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance()
-                            .setQueuedMeshletViewProjIfValid(dhVp16);
+                            .setQueuedMeshletViewProjIfUnset(this.jz$headVkViewProj16);
                 }
                 int loadedRadBlocks = (mcCol.options != null) ? Math.min(288, mcCol.options.renderDistance().get() * 16) : 192;
                 net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().updateAndRegister(
@@ -616,6 +642,7 @@ public abstract class LevelRendererMixin {
             net.chiretallyn.jing_zero.physics.ProceduralLightningManager.getInstance()
                     .submitBoltsToTlas(tlas);
             tlas.endStaticSync(frameSyncId, chunkPipelineIdle);
+            GpuEntityModelCompiler.getInstance().setWorldRecording(false);
         } catch (Throwable t) {
             org.slf4j.LoggerFactory.getLogger(LevelRendererMixin.class)
                     .warn("[LevelRendererMixin] 360-degree TLAS chunk registration warning: {}", t.getMessage());

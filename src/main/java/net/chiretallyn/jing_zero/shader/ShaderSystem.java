@@ -3353,6 +3353,10 @@ public final class ShaderSystem {
 
     public boolean isRtReady() { return rtReady; }
     public boolean didRtProduceFrame() { return rtProducedFrameThisFrame; }
+
+    public boolean hasValidRtCompositeForInWorld() {
+        return rtReady && loggedRtDispatchOnce && lastBoundRtCompositeViewAddr != 0L;
+    }
     public void resetFrameFlag() { rtProducedFrameThisFrame = false; }
     public VulkanSBT getActiveSBT() { return activeSBT; }
     public MemorySegment getRtPipeline() { return rtPipeline; }

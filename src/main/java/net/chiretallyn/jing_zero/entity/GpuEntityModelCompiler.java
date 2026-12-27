@@ -203,10 +203,20 @@ public final class GpuEntityModelCompiler {
     }
 
     public void bindConsumerPbr(VertexConsumer consumer, VulkanPbrMaterialManager.PbrMaterialBinding binding) {
-        if (consumer == null || binding == null || !binding.has5ChannelArray()) {
+        if (consumer == null) {
+            return;
+        }
+        if (binding == null || !binding.has5ChannelArray()) {
+            consumerPbrMap.remove(consumer);
             return;
         }
         consumerPbrMap.put(consumer, binding);
+    }
+
+    public void clearConsumerPbr(VertexConsumer consumer) {
+        if (consumer != null) {
+            consumerPbrMap.remove(consumer);
+        }
     }
 
     public VulkanPbrMaterialManager.PbrMaterialBinding resolveConsumerPbr(VertexConsumer consumer) {
@@ -564,6 +574,7 @@ public final class GpuEntityModelCompiler {
         };
 
         // Only register into active World VulkanTLAS when rendering inside world or first-person hand (skip 2D UI dolls)
+        boolean submittedToTlas = false;
         VulkanTLAS tlas = this.activeFrameTlas;
         if (tlas != null && isWorldOrViewmodelActive() && baked.getStaticBoneBlas() != null && baked.getStaticBoneBlas().isBuilt()) {
             float[] worldMat4 = toWorldSpaceMat4(mat4);
@@ -573,20 +584,32 @@ public final class GpuEntityModelCompiler {
             if (pbrOverride != null && pbrOverride.has5ChannelArray()) {
                 int pbrFlags = pbrOverride.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
                 String mKey = pbrOverride.materialKey() != null ? pbrOverride.materialKey() : "";
-                boolean isTransOverlay = mKey.contains("wither_armor")
+                boolean isEmissiveOverlay = mKey.contains("wither_armor")
                         || mKey.contains("creeper_armor")
                         || mKey.contains("bioluminescent")
-                        || mKey.contains("warden_heart");
-                if (isTransOverlay) {
-                    pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE;
+                        || mKey.contains("warden_heart")
+                        || mKey.contains("_eyes");
+                boolean isCutoutOverlay = isEmissiveOverlay
+                        || mKey.contains("crackiness")
+                        || mKey.contains("overlay")
+                        || alpha < 0.99f;
+                // Use ALPHA_CUTOUT + sbtOffset=2 (HitGroup 2 AnyHit) instead of glass-like TRANSLUCENT refraction
+                // so transparent pixels on Warden bioluminescence/heart, Wither/Creeper armor & Iron Golem cracks
+                // pass straight through via ignoreIntersectionEXT with zero black boxes & zero refraction ray explosion!
+                pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+                pbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT;
+                if (isEmissiveOverlay) {
+                    pbrFlags |= VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE;
                 }
                 int instanceIdx = recordGpuDirectionalBlockInstance(
                         baked, worldMat4, idNorm3, pbrOverride, packedLight, packedOverlay, red, green, blue, alpha);
                 if (instanceIdx >= 0) {
                     long flagOff = (long) instanceIdx * INSTANCE_RECORD_BYTES + 52L;
                     int prevFlags = instanceGeometrySsbo.get(ValueLayout.JAVA_INT, flagOff);
-                    int finalFlags = prevFlags | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
-                            | (isTransOverlay ? (VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE) : 0);
+                    int finalFlags = (prevFlags & ~VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT)
+                            | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
+                            | (isEmissiveOverlay ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0);
                     instanceGeometrySsbo.set(ValueLayout.JAVA_INT, flagOff, finalFlags);
                     float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
                     tlas.addInstance(
@@ -594,11 +617,12 @@ public final class GpuEntityModelCompiler {
                             transform3x4,
                             tlas.getInstanceCount(),
                             0xFF,
-                            0,
+                            2,
                             pbrOverride.topSlice(),
-                            isTransOverlay ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                            VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
                             pbrFlags,
                             instanceIdx);
+                    submittedToTlas = true;
                 }
             } else {
                 int bindlessTexId = resolveConsumerTexture(consumer);
@@ -608,8 +632,10 @@ public final class GpuEntityModelCompiler {
                 VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
                 // Guard: never submit a pitch-black or glint-textured bone into VulkanTLAS!
                 if (bindlessTexId > 0 && texMgr.hasTexture(bindlessTexId) && !texMgr.isGlintTexture(bindlessTexId)) {
+                    int entityVanillaFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
+                            | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
                     int instanceIdx = recordGpuBoneInstance(baked, worldMat4, idNorm3, bindlessTexId,
-                            VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
+                            entityVanillaFlags,
                             packedLight, packedOverlay, red, green, blue, alpha);
                     if (instanceIdx >= 0) {
                         float[] transform3x4 = buildBoneTlasTransform3x4(baked, worldMat4);
@@ -618,18 +644,22 @@ public final class GpuEntityModelCompiler {
                                 transform3x4,
                                 tlas.getInstanceCount(),
                                 0xFF,
-                                0,
+                                2,
                                 bindlessTexId,
                                 VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
-                                VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART,
+                                entityVanillaFlags,
                                 instanceIdx);
+                        submittedToTlas = true;
                     }
                 }
             }
         }
 
-        // 3. If running in pure GPU HWRT mode or consumer is null, we are 100% done (0 CPU vertices emitted!)
-        if (gpuDirectExclusiveMode || consumer == null) {
+        // 3. Pure GPU HWRT Exclusive World Submission: once submitted to active HWRT TLAS, NEVER emit
+        //    duplicate unshaded 16x Blaze3D vertices on top (eliminates 16x overwrite & Z-fighting horizontal stripes!).
+        //    Keep CPU emission strictly for 2D GUI entity dolls or non-RT fallback!
+        if (gpuDirectExclusiveMode || consumer == null
+                || (submittedToTlas && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady())) {
             return true;
         }
 

@@ -277,6 +277,40 @@ public final class VtuneProfilerBackend {
         return captureRunning.get() || finalizing.get() || (p != null && p.isAlive());
     }
 
+    private static boolean isSepDriverRunning() {
+        String os = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT);
+        if (!os.contains("win")) {
+            return true;
+        }
+        String[] services = {"sepdrv5", "sepdrv"};
+        for (String svc : services) {
+            try {
+                Process p = new ProcessBuilder("sc", "query", svc).redirectErrorStream(true).start();
+                byte[] outBytes = p.getInputStream().readAllBytes();
+                if (p.waitFor(2, TimeUnit.SECONDS) && p.exitValue() == 0) {
+                    String out = new String(outBytes, StandardCharsets.UTF_8).toUpperCase(java.util.Locale.ROOT);
+                    if (out.contains("RUNNING")) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return false;
+    }
+
+    private static void appendLogLine(Path logFile, String line) {
+        try {
+            Files.writeString(
+                    logFile,
+                    line + System.lineSeparator(),
+                    StandardCharsets.UTF_8,
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void deleteDirQuietly(Path dir) {
         if (dir == null || !Files.exists(dir)) return;
         try (var walk = Files.walk(dir)) {
@@ -333,77 +367,137 @@ public final class VtuneProfilerBackend {
             resumeCollection();
 
             Thread starter = new Thread(() -> {
-                List<List<String>> tiers = List.of(
-                        // Tier 1: Full Hardware PMU µOps Microarchitecture Exploration (0.5ms, all pipeline slots + DRAM BW)
-                        List.of(
-                                cli.toString(),
-                                "-collect", "uarch-exploration",
-                                "-knob", "sampling-interval=0.5",
-                                "-knob", "collect-frontend-bound=true",
-                                "-knob", "collect-bad-speculation=true",
-                                "-knob", "collect-memory-bound=true",
-                                "-knob", "collect-core-bound=true",
-                                "-knob", "collect-retiring=true",
-                                "-knob", "collect-memory-bandwidth=true",
-                                "-knob", "pmu-collection-mode=detailed",
-                                "-no-follow-child",
-                                "-no-summary",
-                                "-target-pid", Long.toString(pid),
-                                "-r", targetDir.toString()
-                        ),
-                        // Tier 2: Hardware PMU Hotspots + Full Call Stacks (0.5ms)
-                        List.of(
-                                cli.toString(),
-                                "-collect", "hotspots",
-                                "-knob", "sampling-mode=hw",
-                                "-knob", "sampling-interval=0.5",
-                                "-knob", "enable-stack-collection=true",
-                                "-no-follow-child",
-                                "-no-summary",
-                                "-target-pid", Long.toString(pid),
-                                "-r", targetDir.toString()
-                        ),
-                        // Tier 3: Software Hotspots fallback (works without Windows Admin / SEP driver)
-                        List.of(
-                                cli.toString(),
-                                "-collect", "hotspots",
-                                "-knob", "sampling-mode=sw",
-                                "-knob", "sampling-interval=1",
-                                "-no-follow-child",
-                                "-no-summary",
-                                "-target-pid", Long.toString(pid),
-                                "-r", targetDir.toString()
-                        )
-                );
-                String[] tierLabels = {
-                        "uarch-exploration (\u00b5Ops PMU 0.5ms)",
-                        "hotspots (HW PMU 0.5ms + stacks)",
-                        "hotspots (SW fallback 1ms)"
-                };
+                boolean sepRunning = isSepDriverRunning();
+                java.util.ArrayList<List<String>> tiers = new java.util.ArrayList<>(4);
+                java.util.ArrayList<String> tierLabels = new java.util.ArrayList<>(4);
+                java.util.ArrayList<Boolean> tierIsSw = new java.util.ArrayList<>(4);
+
+                if (sepRunning) {
+                    // Tier 1: Full Hardware PMU µOps Microarchitecture Exploration + SEP DRAM Bandwidth (0.5ms)
+                    tiers.add(List.of(
+                            cli.toString(),
+                            "-collect", "uarch-exploration",
+                            "-knob", "sampling-interval=0.5",
+                            "-knob", "collect-frontend-bound=true",
+                            "-knob", "collect-bad-speculation=true",
+                            "-knob", "collect-memory-bound=true",
+                            "-knob", "collect-core-bound=true",
+                            "-knob", "collect-retiring=true",
+                            "-knob", "collect-memory-bandwidth=true",
+                            "-knob", "pmu-collection-mode=detailed",
+                            "-no-follow-child",
+                            "-no-summary",
+                            "-target-pid", Long.toString(pid),
+                            "-r", targetDir.toString()
+                    ));
+                    tierLabels.add("uarch-exploration (\u00b5Ops PMU + DRAM BW 0.5ms)");
+                    tierIsSw.add(false);
+                }
+
+                // Tier 2: Hardware PMU µOps Microarchitecture Exploration without SEP memory-bandwidth knob
+                tiers.add(List.of(
+                        cli.toString(),
+                        "-collect", "uarch-exploration",
+                        "-knob", "sampling-interval=0.5",
+                        "-knob", "collect-frontend-bound=true",
+                        "-knob", "collect-bad-speculation=true",
+                        "-knob", "collect-memory-bound=true",
+                        "-knob", "collect-core-bound=true",
+                        "-knob", "collect-retiring=true",
+                        "-knob", "collect-memory-bandwidth=false",
+                        "-knob", "pmu-collection-mode=detailed",
+                        "-no-follow-child",
+                        "-no-summary",
+                        "-target-pid", Long.toString(pid),
+                        "-r", targetDir.toString()
+                ));
+                tierLabels.add("uarch-exploration (\u00b5Ops PMU 0.5ms)");
+                tierIsSw.add(false);
+
+                // Tier 3: Hardware PMU Hotspots + Full Call Stacks (0.5ms)
+                tiers.add(List.of(
+                        cli.toString(),
+                        "-collect", "hotspots",
+                        "-knob", "sampling-mode=hw",
+                        "-knob", "sampling-interval=0.5",
+                        "-knob", "enable-stack-collection=true",
+                        "-no-follow-child",
+                        "-no-summary",
+                        "-target-pid", Long.toString(pid),
+                        "-r", targetDir.toString()
+                ));
+                tierLabels.add("hotspots (HW PMU 0.5ms + stacks)");
+                tierIsSw.add(false);
+
+                // Tier 4: Software Hotspots fallback (works reliably without Windows Admin / SEP driver;
+                // note: VTune 2025.8 forbids -knob sampling-interval with sampling-mode=sw!)
+                tiers.add(List.of(
+                        cli.toString(),
+                        "-collect", "hotspots",
+                        "-knob", "sampling-mode=sw",
+                        "-no-follow-child",
+                        "-no-summary",
+                        "-target-pid", Long.toString(pid),
+                        "-r", targetDir.toString()
+                ));
+                tierLabels.add("hotspots (SW fallback)");
+                tierIsSw.add(true);
+
+                try {
+                    Files.deleteIfExists(logFile);
+                } catch (Throwable ignored) {
+                }
+                appendLogLine(logFile, "[JingZero-VTune] PID=" + pid + " sepDriverRunning=" + sepRunning);
 
                 Process launched = null;
                 int chosenTier = -1;
                 for (int t = 0; t < tiers.size() && captureRunning.get(); t++) {
-                    if (t > 0) {
-                        deleteDirQuietly(targetDir);
-                    }
+                    deleteDirQuietly(targetDir);
+                    appendLogLine(logFile, "=== Tier " + (t + 1) + "/" + tiers.size() + ": " + tierLabels.get(t) + " ===");
+                    appendLogLine(logFile, "CMD: " + String.join(" ", tiers.get(t)));
                     try {
                         ProcessBuilder pb = new ProcessBuilder(tiers.get(t));
                         pb.redirectErrorStream(true);
-                        pb.redirectOutput(logFile.toFile());
+                        pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
                         Process proc = pb.start();
                         this.activeCollectorProcess = proc;
-                        // Give collector 3.5s to verify SEP/PMU privileges; immediate failure triggers next tier!
-                        boolean exitedEarly = proc.waitFor(3500, TimeUnit.MILLISECONDS);
-                        if (!exitedEarly) {
+
+                        // Poll up to 16s for real runtool.<pid>.ipc attach readiness OR early collector failure!
+                        // Eliminates false "STARTED" followed by "VTUNE BEKLENMEDEN KAPANDI" on 9-12s PMU init failures.
+                        long readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(16);
+                        boolean ipcReady = false;
+                        boolean exitedEarly = false;
+                        while (captureRunning.get() && System.nanoTime() < readyDeadline) {
+                            if (!proc.isAlive()) {
+                                exitedEarly = true;
+                                break;
+                            }
+                            if (hasRuntoolIpc(targetDir)) {
+                                // Brief 750ms settle to catch post-IPC permission failures before confirming start
+                                exitedEarly = proc.waitFor(750, TimeUnit.MILLISECONDS);
+                                ipcReady = !exitedEarly;
+                                break;
+                            }
+                            Thread.sleep(250);
+                        }
+                        if (!exitedEarly && proc.isAlive() && (ipcReady || System.nanoTime() >= readyDeadline)) {
                             launched = proc;
                             chosenTier = t;
+                            appendLogLine(logFile, "STATUS: ATTACHED (ipcReady=" + ipcReady + ")");
                             break;
                         }
-                        int code = proc.exitValue();
-                        String tail = readTailSafe(logFile, 280);
-                        LOGGER.warn("[VTune] Tier {} ({}) exited early (code={}): {}", t + 1, tierLabels[t], code, tail);
+                        if (!proc.isAlive()) {
+                            int code = proc.exitValue();
+                            String tail = readTailSafe(logFile, 280);
+                            appendLogLine(logFile, "STATUS: FAILED exitCode=" + code);
+                            LOGGER.warn("[VTune] Tier {} ({}) exited before attach (code={}): {}",
+                                    t + 1, tierLabels.get(t), code, tail);
+                        } else {
+                            terminateProcessTree(proc);
+                            appendLogLine(logFile, "STATUS: ABORTED (capture cancelled)");
+                        }
                     } catch (Throwable ex) {
+                        appendLogLine(logFile, "STATUS: EXCEPTION " + ex.getMessage());
                         LOGGER.warn("[VTune] Tier {} launch error: {}", t + 1, ex.getMessage());
                     }
                 }
@@ -418,18 +512,18 @@ public final class VtuneProfilerBackend {
                 }
 
                 LOGGER.info("[VTune] Started CLI capture [{}]: {} (log={})",
-                        tierLabels[chosenTier], String.join(" ", tiers.get(chosenTier)), logFile);
-                if (chosenTier == 2) {
+                        tierLabels.get(chosenTier), String.join(" ", tiers.get(chosenTier)), logFile);
+                if (Boolean.TRUE.equals(tierIsSw.get(chosenTier))) {
                     feedback.accept(JzProfilerCliFormatter.started("VTune Hotspots (SW)",
                             JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
-                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7e", tierLabels[chosenTier]),
-                            "\u00a7eDonanım \u00b5Ops PMU için IntelliJ/oyunu Yönetici olarak çalıştırın.",
+                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7e", tierLabels.get(chosenTier)),
+                            "\u00a7eDonanım \u00b5Ops PMU için Intel SEP sürücüsü/Yönetici izni gerekir; SW moda geçildi.",
                             JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(targetDir)),
                             JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
                 } else {
                     feedback.accept(JzProfilerCliFormatter.started("VTune Donanım \u00b5Ops",
                             JzProfilerCliFormatter.kv("PID", "\u00a7f", Long.toString(pid))
-                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", tierLabels[chosenTier]),
+                                    + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7a", tierLabels.get(chosenTier)),
                             JzProfilerCliFormatter.kv("Hedef", "\u00a7e", JzProfilerCliFormatter.shortenPath(targetDir)),
                             JzProfilerCliFormatter.kv("Durdur", "\u00a7a", "/jz profiler vtune stop")));
                 }

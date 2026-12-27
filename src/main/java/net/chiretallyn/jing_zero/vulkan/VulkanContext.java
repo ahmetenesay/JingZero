@@ -1461,6 +1461,9 @@ public final class VulkanContext {
         try {
             if (!rayTracingEnabled || !userRayTracingEnabled) return;
             VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
+            if (tlas == null && net.minecraft.client.Minecraft.getInstance().level != null) {
+                tlas = getOrCreateFrameTlas();
+            }
             ShaderSystem shaderSys = ShaderSystem.getInstance();
             if (tlas != null && shaderSys.isRtReady()) {
                 shaderSys.dispatchRayTracingAndDenoiser(cmd, tlas, arena);

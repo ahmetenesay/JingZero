@@ -361,10 +361,12 @@ public final class NvtxProfilerBackend {
                         metricsSet = "gb20x";
                     }
 
+                    boolean isWindowsOs = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
                     java.util.ArrayList<String> tier1 = new java.util.ArrayList<>(List.of(
                             nsysCli.toString(), "start", "--session=" + sessionName,
                             "--gpu-metrics-devices=all", "--gpu-metrics-frequency=10000",
-                            "--sample=process-tree", "--cpuctxsw=process-tree", "--backtrace=lbr",
+                            "--sample=process-tree", "--cpuctxsw=process-tree",
+                            "--backtrace=" + (isWindowsOs ? "auto" : "lbr"),
                             "--force-overwrite=true", "-o", activeOutputPrefix.toString()));
                     java.util.ArrayList<String> tier2 = new java.util.ArrayList<>(List.of(
                             nsysCli.toString(), "start", "--session=" + sessionName,
@@ -377,31 +379,64 @@ public final class NvtxProfilerBackend {
                     }
                     List<String> tier3 = List.of(
                             nsysCli.toString(), "start", "--session=" + sessionName,
+                            "--sample=process-tree", "--cpuctxsw=process-tree", "--backtrace=auto",
+                            "--force-overwrite=true", "-o", activeOutputPrefix.toString());
+                    List<String> tier4 = List.of(
+                            nsysCli.toString(), "start", "--session=" + sessionName,
                             "--sample=none", "--cpuctxsw=none", "--backtrace=none",
                             "--force-overwrite=true", "-o", activeOutputPrefix.toString());
 
-                    List<List<String>> tiers = List.of(tier1, tier2, tier3);
+                    List<List<String>> tiers = List.of(tier1, tier2, tier3, tier4);
                     String[] tierModes = {
                             "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + CPU LBR + Vulkan",
                             "GPU Silikon 10kHz (" + (metricsSet != null ? metricsSet : "auto") + ") + Vulkan + NVTX",
+                            "CPU Process-Tree + Vulkan + NVTX (GPU sayaç yetkisi kapalı)",
                             "Vulkan + NVTX + GPU Pass (Donanım sayaç yetkisi kapalı)"
                     };
+
+                    try {
+                        Files.deleteIfExists(logFile);
+                        Files.writeString(logFile,
+                                "[JingZero-Nsys] session=" + sessionName + " gpu=" + gpuName + " metricsSet=" + metricsSet + System.lineSeparator(),
+                                StandardCharsets.UTF_8,
+                                java.nio.file.StandardOpenOption.CREATE,
+                                java.nio.file.StandardOpenOption.APPEND);
+                    } catch (Throwable ignored) {
+                    }
 
                     int startedTier = -1;
                     int lastCode = -1;
                     for (int t = 0; t < tiers.size() && captureRunning.get(); t++) {
                         try {
+                            Files.writeString(logFile,
+                                    "=== Tier " + (t + 1) + "/" + tiers.size() + ": " + tierModes[t] + " ===" + System.lineSeparator()
+                                            + "CMD: " + String.join(" ", tiers.get(t)) + System.lineSeparator(),
+                                    StandardCharsets.UTF_8,
+                                    java.nio.file.StandardOpenOption.CREATE,
+                                    java.nio.file.StandardOpenOption.APPEND);
+                        } catch (Throwable ignored) {
+                        }
+                        try {
                             Process p = new ProcessBuilder(tiers.get(t))
                                     .redirectErrorStream(true)
-                                    .redirectOutput(logFile.toFile())
+                                    .redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()))
                                     .start();
                             boolean done = p.waitFor(15, TimeUnit.SECONDS);
                             lastCode = done ? p.exitValue() : -1;
+                            try {
+                                Files.writeString(logFile,
+                                        "EXIT=" + lastCode + System.lineSeparator(),
+                                        StandardCharsets.UTF_8,
+                                        java.nio.file.StandardOpenOption.CREATE,
+                                        java.nio.file.StandardOpenOption.APPEND);
+                            } catch (Throwable ignored) {
+                            }
                             if (lastCode == 0) {
                                 startedTier = t;
                                 break;
                             }
-                            LOGGER.warn("[NVTX] nsys start tier {} exited with code {} (check {})", t + 1, lastCode, logFile);
+                            LOGGER.warn("[NVTX] nsys start tier {} ({}) exited with code {} (check {})",
+                                    t + 1, tierModes[t], lastCode, logFile);
                         } catch (Throwable ex) {
                             LOGGER.warn("[NVTX] nsys start tier {} failed: {}", t + 1, ex.getMessage());
                         }
@@ -411,7 +446,7 @@ public final class NvtxProfilerBackend {
                         this.activeNsysSession = sessionName;
                         LOGGER.info("[NVTX] Nsight Systems session '{}' recording [tier={}] -> {}.nsys-rep",
                                 sessionName, tierModes[startedTier], activeOutputPrefix);
-                        if (startedTier == 2) {
+                        if (startedTier >= 2) {
                             feedback.accept(JzProfilerCliFormatter.started("NVTX / Nsight Systems",
                                     JzProfilerCliFormatter.kv("Oturum", "\u00a7b", sessionName)
                                             + " \u00a78\u2502 " + JzProfilerCliFormatter.kv("Mod", "\u00a7e", tierModes[startedTier]),

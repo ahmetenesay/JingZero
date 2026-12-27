@@ -10,6 +10,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -21,6 +22,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * <h1>Full-Column Y-Axis Macro Greedy Mesher (16 x fullWorldHeight x 16)</h1>
@@ -40,6 +42,107 @@ public final class FullColumnGreedyMesher {
     private static final Direction[] DIRS_Z = {Direction.NORTH, Direction.SOUTH};
     private static final Direction[] DIRS_X = {Direction.EAST, Direction.WEST};
     private static final Direction[] DIRS_HORIZ = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
+    private static final float[] FALLBACK_UNIT_UV4 = {0.0f, 0.0f, 1.0f, 1.0f};
+    private static final ConcurrentHashMap<Long, float[]> VANILLA_ATLAS_UV_CACHE = new ConcurrentHashMap<>(512);
+    private static volatile int cachedAtlasTexId = -1;
+    private static volatile float[] cachedWaterUv4 = null;
+    private static volatile float[] cachedLavaUv4 = null;
+
+    private static float[] extractRawSpriteUv4(net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
+        if (sprite == null) return null;
+        float u0, v0, u1, v1;
+        if (sprite instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc) {
+            u0 = acc.jingZero$getRawAtlasU0();
+            u1 = acc.jingZero$getRawAtlasU1();
+            v0 = acc.jingZero$getRawAtlasV0();
+            v1 = acc.jingZero$getRawAtlasV1();
+        } else {
+            u0 = sprite.getU0();
+            u1 = sprite.getU1();
+            v0 = sprite.getV0();
+            v1 = sprite.getV1();
+        }
+        if (!Float.isFinite(u0) || !Float.isFinite(u1) || !Float.isFinite(v0) || !Float.isFinite(v1)
+                || (u1 - u0) <= 1e-6f || (v1 - v0) <= 1e-6f) {
+            return null;
+        }
+        return new float[]{u0, v0, u1, v1};
+    }
+
+    private static float[] resolveVanillaAtlasSpriteUv4(Minecraft mc, BlockState st, Direction dir) {
+        if (mc == null || st == null) return FALLBACK_UNIT_UV4;
+        int curAtlasId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
+        if (curAtlasId != cachedAtlasTexId) {
+            cachedAtlasTexId = curAtlasId;
+            VANILLA_ATLAS_UV_CACHE.clear();
+            cachedWaterUv4 = null;
+            cachedLavaUv4 = null;
+        }
+        if (st.getFluidState().is(net.minecraft.tags.FluidTags.WATER) || st.is(Blocks.WATER)) {
+            float[] w = cachedWaterUv4;
+            if (w != null) return w;
+            try {
+                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(new net.minecraft.resources.ResourceLocation("minecraft", "block/water_still")));
+                if (resolved != null) {
+                    cachedWaterUv4 = resolved;
+                    return resolved;
+                }
+            } catch (Throwable ignored) {
+            }
+            return FALLBACK_UNIT_UV4;
+        }
+        if (st.getFluidState().is(net.minecraft.tags.FluidTags.LAVA) || st.is(Blocks.LAVA)) {
+            float[] l = cachedLavaUv4;
+            if (l != null) return l;
+            try {
+                var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(new net.minecraft.resources.ResourceLocation("minecraft", "block/lava_still")));
+                if (resolved != null) {
+                    cachedLavaUv4 = resolved;
+                    return resolved;
+                }
+            } catch (Throwable ignored) {
+            }
+            return FALLBACK_UNIT_UV4;
+        }
+        long key = (((long) Block.getId(st)) << 3) | (dir.ordinal() & 7L);
+        float[] cached = VANILLA_ATLAS_UV_CACHE.get(key);
+        if (cached != null) return cached;
+        float[] uv4 = FALLBACK_UNIT_UV4;
+        try {
+            var model = mc.getBlockRenderer().getBlockModel(st);
+            if (model != null) {
+                net.minecraft.util.RandomSource rng = net.minecraft.util.RandomSource.create(42L);
+                net.minecraft.client.renderer.texture.TextureAtlasSprite sp = null;
+                var quads = model.getQuads(st, dir, rng);
+                if (quads != null && !quads.isEmpty() && quads.get(0) != null) {
+                    sp = quads.get(0).getSprite();
+                }
+                if (sp == null) {
+                    var genQuads = model.getQuads(st, null, rng);
+                    if (genQuads != null && !genQuads.isEmpty() && genQuads.get(0) != null) {
+                        sp = genQuads.get(0).getSprite();
+                    }
+                }
+                if (sp == null) {
+                    sp = model.getParticleIcon();
+                }
+                float[] extracted = extractRawSpriteUv4(sp);
+                if (extracted != null) {
+                    uv4 = extracted;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        VANILLA_ATLAS_UV_CACHE.putIfAbsent(key, uv4);
+        return uv4;
+    }
+
+    private static boolean has5ChArraySlice(VulkanPbrMaterialManager.ResolvedBlockFace resolved) {
+        return resolved.faceSlice() > 0
+                && (resolved.pbrFlags() & VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY) != 0;
+    }
 
     private FullColumnGreedyMesher() {
     }
@@ -303,6 +406,28 @@ public final class FullColumnGreedyMesher {
                         int tint = resolveTintColor(mc, level, st, mPos, resolved);
                         int light = samplePackedLight(level, nPos);
                         int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                        if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
+                            // Non-KTX2 vanilla block: emit 1x1 face with exact TextureAtlasSprite UVs (never stamp full atlas!)
+                            float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
+                            float yPlaneSingle = (float) (ly + (isUp ? 1 : 0));
+                            LayerBuilder lbSingle = pickLayer((byte) layer, opaque, cutout, translucent);
+                            if (isUp) {
+                                lbSingle.emitQuad(
+                                        lx, yPlaneSingle, lz, suv[0], suv[1],
+                                        lx + 1, yPlaneSingle, lz, suv[2], suv[1],
+                                        lx + 1, yPlaneSingle, lz + 1, suv[2], suv[3],
+                                        lx, yPlaneSingle, lz + 1, suv[0], suv[3],
+                                        0f, ny, 0f, tint, light, 0, 0, resolved.pbrFlags());
+                            } else {
+                                lbSingle.emitQuad(
+                                        lx, yPlaneSingle, lz + 1, suv[0], suv[1],
+                                        lx + 1, yPlaneSingle, lz + 1, suv[2], suv[1],
+                                        lx + 1, yPlaneSingle, lz, suv[2], suv[3],
+                                        lx, yPlaneSingle, lz, suv[0], suv[3],
+                                        0f, ny, 0f, tint, light, 0, 0, resolved.pbrFlags());
+                            }
+                            continue;
+                        }
                         int mIdx = lz * 16 + lx;
                         maskKey[mIdx] = packGreedyKey(resolved.faceSlice(), resolved.sharedPhysicsSlice(), resolved.pbrFlags(), tint, light, layer);
                         maskRgba[mIdx] = tint;
@@ -314,24 +439,30 @@ public final class FullColumnGreedyMesher {
                 }
                 if (!anyFaceInSlice) continue;
                 final float yPlane = (float) (ly + (isUp ? 1 : 0));
+                final float[] waterUv = resolveVanillaAtlasSpriteUv4(mc, Blocks.WATER.defaultBlockState(), dir);
                 greedyMerge2D(maskKey, maskRgba, maskLight, maskFlags, maskLayer, 16, 16,
                         (u0, v0, w, h, key, rgba, light, flags, layer) -> {
                             int slice = (int) (key & 0xFFFFL);
                             int phys = (int) ((key >>> 16) & 0xFFFFL);
+                            boolean is5Ch = slice > 0 && (flags & VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY) != 0;
+                            float qu0 = is5Ch ? 0f : waterUv[0];
+                            float qv0 = is5Ch ? 0f : waterUv[1];
+                            float qu1 = is5Ch ? w : waterUv[2];
+                            float qv1 = is5Ch ? h : waterUv[3];
                             LayerBuilder lb = pickLayer(layer, opaque, cutout, translucent);
                             if (isUp) {
                                 lb.emitQuad(
-                                        u0, yPlane, v0, 0f, 0f,
-                                        u0 + w, yPlane, v0, w, 0f,
-                                        u0 + w, yPlane, v0 + h, w, h,
-                                        u0, yPlane, v0 + h, 0f, h,
+                                        u0, yPlane, v0, qu0, qv0,
+                                        u0 + w, yPlane, v0, qu1, qv0,
+                                        u0 + w, yPlane, v0 + h, qu1, qv1,
+                                        u0, yPlane, v0 + h, qu0, qv1,
                                         0f, ny, 0f, rgba, light, slice, phys, flags);
                             } else {
                                 lb.emitQuad(
-                                        u0, yPlane, v0 + h, 0f, 0f,
-                                        u0 + w, yPlane, v0 + h, w, 0f,
-                                        u0 + w, yPlane, v0, w, h,
-                                        u0, yPlane, v0, 0f, h,
+                                        u0, yPlane, v0 + h, qu0, qv0,
+                                        u0 + w, yPlane, v0 + h, qu1, qv0,
+                                        u0 + w, yPlane, v0, qu1, qv1,
+                                        u0, yPlane, v0, qu0, qv1,
                                         0f, ny, 0f, rgba, light, slice, phys, flags);
                             }
                         });
@@ -383,6 +514,29 @@ public final class FullColumnGreedyMesher {
                             int tint = resolveTintColor(mc, level, st, mPos, resolved);
                             int light = samplePackedLight(level, nPos);
                             int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                            if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
+                                float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
+                                float zPlaneSingle = (float) (lz + (isSouth ? 1 : 0));
+                                float wy0s = (float) ly;
+                                float wy1s = wy0s + 1f;
+                                LayerBuilder lbSingle = pickLayer((byte) layer, opaque, cutout, translucent);
+                                if (isSouth) {
+                                    lbSingle.emitQuad(
+                                            lx, wy1s, zPlaneSingle, suv[0], suv[1],
+                                            lx + 1, wy1s, zPlaneSingle, suv[2], suv[1],
+                                            lx + 1, wy0s, zPlaneSingle, suv[2], suv[3],
+                                            lx, wy0s, zPlaneSingle, suv[0], suv[3],
+                                            0f, 0f, nz, tint, light, 0, 0, resolved.pbrFlags());
+                                } else {
+                                    lbSingle.emitQuad(
+                                            lx + 1, wy1s, zPlaneSingle, suv[0], suv[1],
+                                            lx, wy1s, zPlaneSingle, suv[2], suv[1],
+                                            lx, wy0s, zPlaneSingle, suv[2], suv[3],
+                                            lx + 1, wy0s, zPlaneSingle, suv[0], suv[3],
+                                            0f, 0f, nz, tint, light, 0, 0, resolved.pbrFlags());
+                                }
+                                continue;
+                            }
                             int mIdx = ry * 16 + lx;
                             maskKey[mIdx] = packGreedyKey(resolved.faceSlice(), resolved.sharedPhysicsSlice(), resolved.pbrFlags(), tint, light, layer);
                             maskRgba[mIdx] = tint;
@@ -395,26 +549,32 @@ public final class FullColumnGreedyMesher {
                 }
                 if (!anyFaceInSlice) continue;
                 final float zPlane = (float) (lz + (isSouth ? 1 : 0));
+                final float[] waterUv = resolveVanillaAtlasSpriteUv4(mc, Blocks.WATER.defaultBlockState(), dir);
                 greedyMerge2D(maskKey, maskRgba, maskLight, maskFlags, maskLayer, 16, activeH,
                         (u0, v0, w, h, key, rgba, light, flags, layer) -> {
                             int slice = (int) (key & 0xFFFFL);
                             int phys = (int) ((key >>> 16) & 0xFFFFL);
+                            boolean is5Ch = slice > 0 && (flags & VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY) != 0;
+                            float qu0 = is5Ch ? 0f : waterUv[0];
+                            float qv0 = is5Ch ? 0f : waterUv[1];
+                            float qu1 = is5Ch ? w : waterUv[2];
+                            float qv1 = is5Ch ? h : waterUv[3];
                             float wy0 = (float) (yStart + v0);
                             float wy1 = wy0 + h;
                             LayerBuilder lb = pickLayer(layer, opaque, cutout, translucent);
                             if (isSouth) {
                                 lb.emitQuad(
-                                        u0, wy1, zPlane, 0f, 0f,
-                                        u0 + w, wy1, zPlane, w, 0f,
-                                        u0 + w, wy0, zPlane, w, h,
-                                        u0, wy0, zPlane, 0f, h,
+                                        u0, wy1, zPlane, qu0, qv0,
+                                        u0 + w, wy1, zPlane, qu1, qv0,
+                                        u0 + w, wy0, zPlane, qu1, qv1,
+                                        u0, wy0, zPlane, qu0, qv1,
                                         0f, 0f, nz, rgba, light, slice, phys, flags);
                             } else {
                                 lb.emitQuad(
-                                        u0 + w, wy1, zPlane, 0f, 0f,
-                                        u0, wy1, zPlane, w, 0f,
-                                        u0, wy0, zPlane, w, h,
-                                        u0 + w, wy0, zPlane, 0f, h,
+                                        u0 + w, wy1, zPlane, qu0, qv0,
+                                        u0, wy1, zPlane, qu1, qv0,
+                                        u0, wy0, zPlane, qu1, qv1,
+                                        u0 + w, wy0, zPlane, qu0, qv1,
                                         0f, 0f, nz, rgba, light, slice, phys, flags);
                             }
                         });
@@ -466,6 +626,29 @@ public final class FullColumnGreedyMesher {
                             int tint = resolveTintColor(mc, level, st, mPos, resolved);
                             int light = samplePackedLight(level, nPos);
                             int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                            if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
+                                float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
+                                float xPlaneSingle = (float) (lx + (isEast ? 1 : 0));
+                                float wy0s = (float) ly;
+                                float wy1s = wy0s + 1f;
+                                LayerBuilder lbSingle = pickLayer((byte) layer, opaque, cutout, translucent);
+                                if (isEast) {
+                                    lbSingle.emitQuad(
+                                            xPlaneSingle, wy1s, lz + 1, suv[0], suv[1],
+                                            xPlaneSingle, wy1s, lz, suv[2], suv[1],
+                                            xPlaneSingle, wy0s, lz, suv[2], suv[3],
+                                            xPlaneSingle, wy0s, lz + 1, suv[0], suv[3],
+                                            nx, 0f, 0f, tint, light, 0, 0, resolved.pbrFlags());
+                                } else {
+                                    lbSingle.emitQuad(
+                                            xPlaneSingle, wy1s, lz, suv[0], suv[1],
+                                            xPlaneSingle, wy1s, lz + 1, suv[2], suv[1],
+                                            xPlaneSingle, wy0s, lz + 1, suv[2], suv[3],
+                                            xPlaneSingle, wy0s, lz, suv[0], suv[3],
+                                            nx, 0f, 0f, tint, light, 0, 0, resolved.pbrFlags());
+                                }
+                                continue;
+                            }
                             int mIdx = ry * 16 + lz;
                             maskKey[mIdx] = packGreedyKey(resolved.faceSlice(), resolved.sharedPhysicsSlice(), resolved.pbrFlags(), tint, light, layer);
                             maskRgba[mIdx] = tint;
@@ -478,26 +661,32 @@ public final class FullColumnGreedyMesher {
                 }
                 if (!anyFaceInSlice) continue;
                 final float xPlane = (float) (lx + (isEast ? 1 : 0));
+                final float[] waterUv = resolveVanillaAtlasSpriteUv4(mc, Blocks.WATER.defaultBlockState(), dir);
                 greedyMerge2D(maskKey, maskRgba, maskLight, maskFlags, maskLayer, 16, activeH,
                         (u0, v0, w, h, key, rgba, light, flags, layer) -> {
                             int slice = (int) (key & 0xFFFFL);
                             int phys = (int) ((key >>> 16) & 0xFFFFL);
+                            boolean is5Ch = slice > 0 && (flags & VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY) != 0;
+                            float qu0 = is5Ch ? 0f : waterUv[0];
+                            float qv0 = is5Ch ? 0f : waterUv[1];
+                            float qu1 = is5Ch ? w : waterUv[2];
+                            float qv1 = is5Ch ? h : waterUv[3];
                             float wy0 = (float) (yStart + v0);
                             float wy1 = wy0 + h;
                             LayerBuilder lb = pickLayer(layer, opaque, cutout, translucent);
                             if (isEast) {
                                 lb.emitQuad(
-                                        xPlane, wy1, u0 + w, 0f, 0f,
-                                        xPlane, wy1, u0, w, 0f,
-                                        xPlane, wy0, u0, w, h,
-                                        xPlane, wy0, u0 + w, 0f, h,
+                                        xPlane, wy1, u0 + w, qu0, qv0,
+                                        xPlane, wy1, u0, qu1, qv0,
+                                        xPlane, wy0, u0, qu1, qv1,
+                                        xPlane, wy0, u0 + w, qu0, qv1,
                                         nx, 0f, 0f, rgba, light, slice, phys, flags);
                             } else {
                                 lb.emitQuad(
-                                        xPlane, wy1, u0, 0f, 0f,
-                                        xPlane, wy1, u0 + w, w, 0f,
-                                        xPlane, wy0, u0 + w, w, h,
-                                        xPlane, wy0, u0, 0f, h,
+                                        xPlane, wy1, u0, qu0, qv0,
+                                        xPlane, wy1, u0 + w, qu1, qv0,
+                                        xPlane, wy0, u0 + w, qu1, qv1,
+                                        xPlane, wy0, u0, qu0, qv1,
                                         nx, 0f, 0f, rgba, light, slice, phys, flags);
                             }
                         });
@@ -653,10 +842,12 @@ public final class FullColumnGreedyMesher {
             int tint = resolveTintColor(mc, level, st, pos, rUp);
             int light = samplePackedLight(level, pos);
             LayerBuilder lb = rUp.isTranslucent() ? translucent : opaque;
-            lb.emitQuad(bx, by + h, bz, 0f, 0f,
-                    bx + 1f, by + h, bz, 1f, 0f,
-                    bx + 1f, by + h, bz + 1f, 1f, 1f,
-                    bx, by + h, bz + 1f, 0f, 1f,
+            boolean up5Ch = has5ChArraySlice(rUp);
+            float[] upUv = up5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, Direction.UP);
+            lb.emitQuad(bx, by + h, bz, upUv[0], upUv[1],
+                    bx + 1f, by + h, bz, upUv[2], upUv[1],
+                    bx + 1f, by + h, bz + 1f, upUv[2], upUv[3],
+                    bx, by + h, bz + 1f, upUv[0], upUv[3],
                     0f, 1f, 0f, tint, light, rUp.faceSlice(), rUp.sharedPhysicsSlice(), rUp.pbrFlags());
             // Emit exposed axial side faces for flowing waterfalls/streams
             BlockPos.MutableBlockPos np = new BlockPos.MutableBlockPos();
@@ -667,18 +858,22 @@ public final class FullColumnGreedyMesher {
                     continue;
                 }
                 var rSide = pbrMgr.resolveBlockStateFaceMaterial(st, side);
+                boolean side5Ch = has5ChArraySlice(rSide);
+                float[] suv = side5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, side);
+                float su0 = suv[0], sv0 = suv[1], su1 = suv[2];
+                float sv1 = side5Ch ? h : (suv[1] + (suv[3] - suv[1]) * h);
                 switch (side) {
-                    case SOUTH -> lb.emitQuad(bx, by + h, bz + 1f, 0f, 0f, bx + 1f, by + h, bz + 1f, 1f, 0f,
-                            bx + 1f, by, bz + 1f, 1f, h, bx, by, bz + 1f, 0f, h,
+                    case SOUTH -> lb.emitQuad(bx, by + h, bz + 1f, su0, sv0, bx + 1f, by + h, bz + 1f, su1, sv0,
+                            bx + 1f, by, bz + 1f, su1, sv1, bx, by, bz + 1f, su0, sv1,
                             0f, 0f, 1f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
-                    case NORTH -> lb.emitQuad(bx + 1f, by + h, bz, 0f, 0f, bx, by + h, bz, 1f, 0f,
-                            bx, by, bz, 1f, h, bx + 1f, by, bz, 0f, h,
+                    case NORTH -> lb.emitQuad(bx + 1f, by + h, bz, su0, sv0, bx, by + h, bz, su1, sv0,
+                            bx, by, bz, su1, sv1, bx + 1f, by, bz, su0, sv1,
                             0f, 0f, -1f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
-                    case EAST -> lb.emitQuad(bx + 1f, by + h, bz + 1f, 0f, 0f, bx + 1f, by + h, bz, 1f, 0f,
-                            bx + 1f, by, bz, 1f, h, bx + 1f, by, bz + 1f, 0f, h,
+                    case EAST -> lb.emitQuad(bx + 1f, by + h, bz + 1f, su0, sv0, bx + 1f, by + h, bz, su1, sv0,
+                            bx + 1f, by, bz, su1, sv1, bx + 1f, by, bz + 1f, su0, sv1,
                             1f, 0f, 0f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
-                    case WEST -> lb.emitQuad(bx, by + h, bz, 0f, 0f, bx, by + h, bz + 1f, 1f, 0f,
-                            bx, by, bz + 1f, 1f, h, bx, by, bz, 0f, h,
+                    case WEST -> lb.emitQuad(bx, by + h, bz, su0, sv0, bx, by + h, bz + 1f, su1, sv0,
+                            bx, by, bz + 1f, su1, sv1, bx, by, bz, su0, sv1,
                             -1f, 0f, 0f, tint, light, rSide.faceSlice(), rSide.sharedPhysicsSlice(), rSide.pbrFlags());
                     default -> {
                     }
@@ -704,17 +899,18 @@ public final class FullColumnGreedyMesher {
             var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
             int tint = resolveTintColor(mc, level, st, pos, res);
             int crossFlags = res.pbrFlags() | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+            float[] suv = has5ChArraySlice(res) ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, Direction.NORTH);
             float h = 0.88f;
             float invSqrt2 = 0.70710677f;
-            cutout.emitQuad(bx + 0.15f, by + h, bz + 0.15f, 0f, 0f,
-                    bx + 0.85f, by + h, bz + 0.85f, 1f, 0f,
-                    bx + 0.85f, by, bz + 0.85f, 1f, 1f,
-                    bx + 0.15f, by, bz + 0.15f, 0f, 1f,
+            cutout.emitQuad(bx + 0.15f, by + h, bz + 0.15f, suv[0], suv[1],
+                    bx + 0.85f, by + h, bz + 0.85f, suv[2], suv[1],
+                    bx + 0.85f, by, bz + 0.85f, suv[2], suv[3],
+                    bx + 0.15f, by, bz + 0.15f, suv[0], suv[3],
                     invSqrt2, 0f, -invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
-            cutout.emitQuad(bx + 0.85f, by + h, bz + 0.15f, 0f, 0f,
-                    bx + 0.15f, by + h, bz + 0.85f, 1f, 0f,
-                    bx + 0.15f, by, bz + 0.85f, 1f, 1f,
-                    bx + 0.85f, by, bz + 0.15f, 0f, 1f,
+            cutout.emitQuad(bx + 0.85f, by + h, bz + 0.15f, suv[0], suv[1],
+                    bx + 0.15f, by + h, bz + 0.85f, suv[2], suv[1],
+                    bx + 0.15f, by, bz + 0.85f, suv[2], suv[3],
+                    bx + 0.85f, by, bz + 0.15f, suv[0], suv[3],
                     invSqrt2, 0f, invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
             return;
         }
@@ -735,25 +931,60 @@ public final class FullColumnGreedyMesher {
                 var res = pbrMgr.resolveBlockStateFaceMaterial(st, dir);
                 int tint = resolveTintColor(mc, level, st, pos, res);
                 LayerBuilder lb = res.isTranslucent() ? translucent : (res.isCutout() ? cutout : opaque);
+                boolean is5Ch = has5ChArraySlice(res);
+                float[] suv = is5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, dir);
+                float du = suv[2] - suv[0];
+                float dv = suv[3] - suv[1];
+                float mu0, mv0, mu1, mv1;
                 switch (dir) {
-                    case UP ->
-                            lb.emitQuad(x0, y1, z0, uX0, uZ0, x1, y1, z0, uX1, uZ0, x1, y1, z1, uX1, uZ1, x0, y1, z1, uX0, uZ1,
-                                    0f, 1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
-                    case DOWN ->
-                            lb.emitQuad(x0, y0, z1, uX0, uZ0, x1, y0, z1, uX1, uZ0, x1, y0, z0, uX1, uZ1, x0, y0, z0, uX0, uZ1,
-                                    0f, -1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
-                    case SOUTH ->
-                            lb.emitQuad(x0, y1, z1, uX0, uY0, x1, y1, z1, uX1, uY0, x1, y0, z1, uX1, uY1, x0, y0, z1, uX0, uY1,
-                                    0f, 0f, 1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
-                    case NORTH ->
-                            lb.emitQuad(x1, y1, z0, 1.0f - uX1, uY0, x0, y1, z0, 1.0f - uX0, uY0, x0, y0, z0, 1.0f - uX0, uY1, x1, y0, z0, 1.0f - uX1, uY1,
-                                    0f, 0f, -1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
-                    case EAST ->
-                            lb.emitQuad(x1, y1, z1, 1.0f - uZ1, uY0, x1, y1, z0, 1.0f - uZ0, uY0, x1, y0, z0, 1.0f - uZ0, uY1, x1, y0, z1, 1.0f - uZ1, uY1,
-                                    1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
-                    case WEST ->
-                            lb.emitQuad(x0, y1, z0, uZ0, uY0, x0, y1, z1, uZ1, uY0, x0, y0, z1, uZ1, uY1, x0, y0, z0, uZ0, uY1,
-                                    -1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    case UP -> {
+                        mu0 = suv[0] + du * uX0;
+                        mv0 = suv[1] + dv * uZ0;
+                        mu1 = suv[0] + du * uX1;
+                        mv1 = suv[1] + dv * uZ1;
+                        lb.emitQuad(x0, y1, z0, mu0, mv0, x1, y1, z0, mu1, mv0, x1, y1, z1, mu1, mv1, x0, y1, z1, mu0, mv1,
+                                0f, 1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
+                    case DOWN -> {
+                        mu0 = suv[0] + du * uX0;
+                        mv0 = suv[1] + dv * uZ0;
+                        mu1 = suv[0] + du * uX1;
+                        mv1 = suv[1] + dv * uZ1;
+                        lb.emitQuad(x0, y0, z1, mu0, mv0, x1, y0, z1, mu1, mv0, x1, y0, z0, mu1, mv1, x0, y0, z0, mu0, mv1,
+                                0f, -1f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
+                    case SOUTH -> {
+                        mu0 = suv[0] + du * uX0;
+                        mv0 = suv[1] + dv * uY0;
+                        mu1 = suv[0] + du * uX1;
+                        mv1 = suv[1] + dv * uY1;
+                        lb.emitQuad(x0, y1, z1, mu0, mv0, x1, y1, z1, mu1, mv0, x1, y0, z1, mu1, mv1, x0, y0, z1, mu0, mv1,
+                                0f, 0f, 1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
+                    case NORTH -> {
+                        mu0 = suv[0] + du * (1.0f - uX1);
+                        mv0 = suv[1] + dv * uY0;
+                        mu1 = suv[0] + du * (1.0f - uX0);
+                        mv1 = suv[1] + dv * uY1;
+                        lb.emitQuad(x1, y1, z0, mu0, mv0, x0, y1, z0, mu1, mv0, x0, y0, z0, mu1, mv1, x1, y0, z0, mu0, mv1,
+                                0f, 0f, -1f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
+                    case EAST -> {
+                        mu0 = suv[0] + du * (1.0f - uZ1);
+                        mv0 = suv[1] + dv * uY0;
+                        mu1 = suv[0] + du * (1.0f - uZ0);
+                        mv1 = suv[1] + dv * uY1;
+                        lb.emitQuad(x1, y1, z1, mu0, mv0, x1, y1, z0, mu1, mv0, x1, y0, z0, mu1, mv1, x1, y0, z1, mu0, mv1,
+                                1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
+                    case WEST -> {
+                        mu0 = suv[0] + du * uZ0;
+                        mv0 = suv[1] + dv * uY0;
+                        mu1 = suv[0] + du * uZ1;
+                        mv1 = suv[1] + dv * uY1;
+                        lb.emitQuad(x0, y1, z0, mu0, mv0, x0, y1, z1, mu1, mv0, x0, y0, z1, mu1, mv1, x0, y0, z0, mu0, mv1,
+                                -1f, 0f, 0f, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), res.pbrFlags());
+                    }
                 }
             }
         }
@@ -761,7 +992,10 @@ public final class FullColumnGreedyMesher {
 
     private static int resolveTintColor(Minecraft mc, Level level, BlockState st, BlockPos pos,
                                         VulkanPbrMaterialManager.ResolvedBlockFace res) {
-        if ((res.pbrFlags() & VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) == 0 && !res.isWater()) {
+        boolean allowBiomeTint = (res.pbrFlags() & VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0
+                || res.isWater()
+                || !has5ChArraySlice(res);
+        if (!allowBiomeTint) {
             return 0xFFFFFFFF;
         }
         try {

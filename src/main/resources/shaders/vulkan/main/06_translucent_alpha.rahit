@@ -78,13 +78,11 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
     }
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
     if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-        bool isItemCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
-                         && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
-        if (isItemCutout) {
-            // Extruded 3D watertight side walls & solid front/back mask quads match active baseTextureMip exactly!
-            if (abs(float(geomNormal16.z)) < 0.35) {
-                return vec4(1.0);
-            }
+        bool isEntityCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                           && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isEntityCutout) {
+            // Exact pixel-accurate alpha test across ALL 6 faces of 3D entity bones & overlays
+            // (Warden bioluminescence/heart, Wither/Creeper armor, Iron Golem crackiness) at active baseTextureMip
             int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
             int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
             ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
@@ -112,8 +110,10 @@ void main() {
     }
 
     if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
-        // Leaves, tall grass, ferns, flowers, crops, rails: pass straight through transparent cutout holes
-        if (texSample.a < 0.5) {
+        // Entity overlays (Warden glow/heart, Wither armor, Iron Golem cracks) use lower cutoff (0.12)
+        // so soft semi-transparent glow edges preserve full detail while transparent boxes discard cleanly!
+        float cutoff = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u) ? 0.12 : 0.5;
+        if (texSample.a < cutoff) {
             ignoreIntersectionEXT;
         }
     }

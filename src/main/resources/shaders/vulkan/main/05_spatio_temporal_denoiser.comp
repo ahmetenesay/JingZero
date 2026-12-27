@@ -55,6 +55,8 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     bool centerIsEmissive = (centerRaw.a > 1.25);
     if (any(isnan(center)) || any(isinf(center))) {
         center = vec3(0.0);
+    } else {
+        center = clamp(center, vec3(0.0), vec3(64.0));
     }
 
     vec4 centerND     = imageLoad(inNormalDepth, pixel);
@@ -68,7 +70,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float centerRough    = centerAlbRough.a;
     float reactiveMask   = clamp(imageLoad(inReactiveMask, pixel).r, 0.0, 1.0);
     vec4  specRaw        = imageLoad(inCurrentSpecular, pixel);
-    vec3  currSpec       = (any(isnan(specRaw.rgb)) || any(isinf(specRaw.rgb))) ? vec3(0.0) : max(specRaw.rgb, vec3(0.0));
+    vec3  currSpec = (any(isnan(specRaw.rgb)) || any(isinf(specRaw.rgb))) ? vec3(0.0) : clamp(specRaw.rgb, vec3(0.0), vec3(64.0));
     float centerMetal    = clamp(specRaw.a, 0.0, 1.0);
     // Safe 0.10 demodulation floor prevents additive aerial fog / specular from amplifying on dark blocks while keeping 1K textures razor sharp
     float specDom        = clamp(1.0 - smoothstep(0.06, 0.36, centerRough), 0.0, 0.85);
@@ -107,6 +109,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
                 }
             }
         }
+        outSky = (any(isnan(outSky)) || any(isinf(outSky))) ? vec3(0.0) : clamp(outSky, vec3(0.0), vec3(64.0));
         imageStore(imgHistoryRadiance, pixel, vec4(outSky, 1.0));
         imageStore(imgFastHistoryRadiance, pixel, vec4(outSky, 1.0));
         imageStore(imgHistorySpecular, pixel, vec4(0.0));
@@ -332,6 +335,11 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     imageStore(imgHistorySpecular, pixel, vec4(temporalSpec, 1.0));
 
     vec3  temporalOut = slowIrr * demodCenterAlb + temporalSpec;
+    if (any(isnan(temporalOut)) || any(isinf(temporalOut))) {
+        temporalOut = center;
+    } else {
+        temporalOut = clamp(temporalOut, vec3(0.0), vec3(64.0));
+    }
     float disoccBoost = mix(2.2, 1.0, clamp((localCount - 1.0) / 6.0, 0.0, 1.0));
     float boundedVar  = min(lumVar * disoccBoost, max(0.25, meanLum * meanLum * 0.45));
     imageStore(outDenoisedRadiance, pixel, vec4(temporalOut, boundedVar));
@@ -339,7 +347,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
 
 void runATrousPass(ivec2 pixel, ivec2 size) {
     vec4 centerSample = imageLoad(inRadiance, pixel);
-    vec3 centerColor  = centerSample.rgb;
+    vec3 centerColor = (any(isnan(centerSample.rgb)) || any(isinf(centerSample.rgb)))
+    ? vec3(0.0)
+    : clamp(centerSample.rgb, vec3(0.0), vec3(64.0));
     if (centerSample.a < -0.5) {
         // Sharp HDR emissive light pixel: bypass spatial blur to preserve crisp glowing veins & filaments
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, -1.0));
@@ -481,6 +491,8 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     if (any(isnan(filteredColor)) || any(isinf(filteredColor))) {
         filteredColor = centerColor;
         filteredVar   = 0.0;
+    } else {
+        filteredColor = clamp(filteredColor, vec3(0.0), vec3(64.0));
     }
 
     imageStore(outDenoisedRadiance, pixel, vec4(filteredColor, filteredVar));
@@ -491,7 +503,7 @@ vec3 safePyramidLod(vec2 uv, vec2 uvMin, vec2 uvMax, float lod) {
     if (any(isnan(c)) || any(isinf(c))) {
         return vec3(0.0);
     }
-    return max(c, vec3(0.0));
+    return clamp(c, vec3(0.0), vec3(64.0));
 }
 
 // Extracts saturated HDR optical glare excess above threshold without bleaching light-source hues
@@ -555,9 +567,9 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
         sceneMeteredLum = clamp(mix(logAvg, dominantPeak, 0.22), 0.020, 24.0);
     }
 
-    // 2. Damped Optical Sensor Exposure Gain (eliminates instantaneous frame-to-frame full-screen strobe!)
-    float rawAutoGain = clamp(autoExpKey / max(sceneMeteredLum, 0.065), 0.58, 1.48);
-    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.36), autoExpStrength);
+    // 2. Damped Optical Sensor Exposure Gain (eliminates instantaneous frame-to-frame full-screen grey-white flashes!)
+    float rawAutoGain = clamp(autoExpKey / max(sceneMeteredLum, 0.085), 0.72, 1.32);
+    float adaptedExposure = mix(1.0, pow(rawAutoGain, 0.25), autoExpStrength);
 
     vec3 adaptedBase = baseHdr * adaptedExposure;
     if (bloomScale <= 0.001) {
@@ -619,6 +631,8 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
     vec3 outHdr = adaptedBase + bloom * bloomScale;
     if (any(isnan(outHdr)) || any(isinf(outHdr))) {
         outHdr = adaptedBase;
+    } else {
+        outHdr = clamp(outHdr, vec3(0.0), vec3(64.0));
     }
     imageStore(outDenoisedRadiance, pixel, vec4(outHdr, 0.0));
 }

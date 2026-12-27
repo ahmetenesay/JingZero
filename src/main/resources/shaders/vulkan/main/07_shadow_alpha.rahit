@@ -87,14 +87,9 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
 
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
     if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-        bool isItemCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
-                         && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
-        if (isItemCutout) {
-            if (abs(float(geomNormal16.z)) < 0.35) {
-                texSample = vec4(1.0);
-                isAlreadyLinear = true;
-                return;
-            }
+        bool isEntityCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                           && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isEntityCutout) {
             int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
             int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
             ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
@@ -155,8 +150,9 @@ void main() {
         shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * tintMul);
         ignoreIntersectionEXT;
     } else if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
-        if (texSample.a < 0.5) {
-            // Sunlight streams through gaps between leaves & foliage for dappled shadows
+        float cutoff = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u) ? 0.12 : 0.5;
+        if (texSample.a < cutoff) {
+            // Sunlight streams through gaps between leaves, foliage & transparent entity overlay cutouts
             ignoreIntersectionEXT;
         }
         shadowPrd.visibility = float16_t(0.0);

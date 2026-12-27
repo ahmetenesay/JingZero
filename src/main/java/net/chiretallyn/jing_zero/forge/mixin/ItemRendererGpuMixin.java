@@ -83,7 +83,7 @@ public abstract class ItemRendererGpuMixin {
             return cached;
         }
         List<BakedQuad> quads = model.getQuads(null, null, JZ_GUI_QUAD_RNG);
-        if (quads == null || quads.size() <= 64) {
+        if (quads == null || quads.isEmpty()) {
             JZ_GUI_LAYER_CACHE.put(model, JZ_GUI_SKIP_SENTINEL);
             return JZ_GUI_SKIP_SENTINEL;
         }
@@ -154,10 +154,18 @@ public abstract class ItemRendererGpuMixin {
             int g = (rgb >> 8) & 0xFF;
             int b = rgb & 0xFF;
             TextureAtlasSprite sp = sprites[i];
-            float u0 = sp.getU0();
-            float u1 = sp.getU1();
-            float v0 = sp.getV0();
-            float v1 = sp.getV1();
+            float u0, u1, v0, v1;
+            if (sp instanceof net.chiretallyn.jing_zero.vulkan.texture.JingZeroKtx2SpriteAccess acc) {
+                u0 = acc.jingZero$getRawAtlasU0();
+                u1 = acc.jingZero$getRawAtlasU1();
+                v0 = acc.jingZero$getRawAtlasV0();
+                v1 = acc.jingZero$getRawAtlasV1();
+            } else {
+                u0 = sp.getU0();
+                u1 = sp.getU1();
+                v0 = sp.getV0();
+                v1 = sp.getV1();
+            }
             float z = JZ_GUI_ITEM_FRONT_Z + (i * 0.0005f);
             // Emit 1 full-resolution front-facing quad per layer instead of ~6,104 invisible extruded side/back quads
             buffer.vertex(mat, 0.0f, 1.0f, z).color(r, g, b, 255).uv(u0, v0)

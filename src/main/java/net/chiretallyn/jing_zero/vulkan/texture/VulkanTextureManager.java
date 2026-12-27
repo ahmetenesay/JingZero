@@ -443,7 +443,7 @@ public final class VulkanTextureManager {
     }
 
     public int resolveShaderMode(int textureId) {
-        if (textureId >= KTX2_SLICE_TEX_BASE_ID) {
+        if (textureId >= KTX2_SLICE_TEX_BASE_ID && textureId < SKIA_IMAGE_TEX_BASE_ID) {
             return 4; // 1K KTX2 BC7_SRGB slice (linear -> IEC sRGB transfer for crisp breaking particles & 2D quads)
         }
         if (textureId > 0) {

@@ -190,6 +190,7 @@ public final class TbbServerTickDag {
         // Cooperatively pump ChunkSource queues while TBB workers complete so edge-chunk .join() NEVER deadlocks
         long waitStartNanos = System.nanoTime();
         boolean loggedStallWarning = false;
+        int idleParks = 0;
         while (remaining.get() > 0) {
             boolean didWork = false;
             if (cooperativePump != null) {
@@ -201,12 +202,18 @@ public final class TbbServerTickDag {
                     LOGGER.debug("[TbbServerTickDag] Cooperative pump warning: {}", pumpErr.getMessage());
                 }
             }
-            if (remaining.get() > 0 && !didWork) {
+            if (didWork) {
+                idleParks = 0;
+            } else if (remaining.get() > 0) {
                 if (!loggedStallWarning && (System.nanoTime() - waitStartNanos) > 10_000_000_000L) {
                     loggedStallWarning = true;
                     logWorkerStallDiagnostics(remaining.get(), sliceCount - 1);
                 }
-                LockSupport.parkNanos(AdaptiveTickPriorityGovernor.getInstance().getCooperativeParkNanos());
+                long basePark = AdaptiveTickPriorityGovernor.getInstance().getCooperativeParkNanos();
+                int shift = Math.min(2, idleParks >> 2);
+                long parkNanos = Math.min(250_000L, Math.max(10_000L, basePark) << shift);
+                idleParks++;
+                LockSupport.parkNanos(parkNanos);
             }
         }
 

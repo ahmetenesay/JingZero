@@ -56,13 +56,13 @@ public final class VulkanGraphicsPipeline {
     private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
 
     public static final int PBR_FLAG_DH_RASTER_SHADED = 0x40000000;
-    private static final int MESHLET_MAX_MESHLETS = 32768;
-    private static final int MESHLET_MAX_VERTICES = 786432;
-    private static final int MESHLET_MAX_PRIMITIVES = 1048576;
+    private static final int MESHLET_MAX_MESHLETS = 65536;
+    private static final int MESHLET_MAX_VERTICES = 1572864;
+    private static final int MESHLET_MAX_PRIMITIVES = 2097152;
     // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs
-    private static final int DH_RESERVED_MESHLETS = 8192;
-    private static final int DH_RESERVED_VERTICES = 262144;
-    private static final int DH_RESERVED_PRIMITIVES = 393216;
+    private static final int DH_RESERVED_MESHLETS = 12288;
+    private static final int DH_RESERVED_VERTICES = 393216;
+    private static final int DH_RESERVED_PRIMITIVES = 524288;
     private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
@@ -104,6 +104,11 @@ public final class VulkanGraphicsPipeline {
     private int queuedMeshletVertCount = 0;
     private int queuedMeshletPrimCount = 0;
     private int queuedMeshletTextureId = 0;
+    private final Arena meshletDescStageArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+    private boolean queuedMeshletViewProjSet = false;
+    // L1-cached CPU staging buffer for sequential WC/ReBAR descriptor bursts (eliminates random PCIe WC stalls!)
+    private MemorySegment meshletDescStageBuf = MemorySegment.NULL;
+    private int meshletDescStageCap = 0;
 
     private static MemorySegment[] newNullArray(int n) {
         MemorySegment[] arr = new MemorySegment[n];
@@ -1354,6 +1359,14 @@ public final class VulkanGraphicsPipeline {
         queuedMeshletVertCount = 0;
         queuedMeshletPrimCount = 0;
         queuedMeshletTextureId = 0;
+        queuedMeshletViewProjSet = false;
+    }
+
+    public boolean fitsDhMeshletBudget(CachedChunkMeshlets dhMeshlets) {
+        if (dhMeshlets == null) return false;
+        return dhMeshlets.meshletCount <= DH_RESERVED_MESHLETS
+                && dhMeshlets.vertCount <= DH_RESERVED_VERTICES
+                && dhMeshlets.primCount <= DH_RESERVED_PRIMITIVES;
     }
 
     public float[] getSunShadowOrigin3() {
@@ -1762,6 +1775,13 @@ public final class VulkanGraphicsPipeline {
                 && Float.isFinite(viewProj16[0]) && Float.isFinite(viewProj16[5])
                 && Float.isFinite(viewProj16[10]) && Float.isFinite(viewProj16[15])) {
             System.arraycopy(viewProj16, 0, queuedMeshletViewProj16, 0, 16);
+            queuedMeshletViewProjSet = true;
+        }
+    }
+
+    public synchronized void setQueuedMeshletViewProjIfUnset(float[] viewProj16) {
+        if (!queuedMeshletViewProjSet) {
+            setQueuedMeshletViewProjIfValid(viewProj16);
         }
     }
 
@@ -1803,6 +1823,7 @@ public final class VulkanGraphicsPipeline {
         }
         if (viewProj16 != null && viewProj16.length >= 16) {
             System.arraycopy(viewProj16, 0, queuedMeshletViewProj16, 0, 16);
+            queuedMeshletViewProjSet = true;
         }
         if (textureId > 0) {
             queuedMeshletTextureId = textureId;
@@ -1819,21 +1840,28 @@ public final class VulkanGraphicsPipeline {
             MemorySegment.copy(cached.primSeg, 0L, primMap, (long) pStart * 4L, (long) cached.primCount * 4L);
             MemorySegment.copy(cached.vertSeg, 0L, vertMap, (long) vStart * 64L, (long) cached.vertCount * 64L);
 
-        long baseD = (long) mStart * MESHLET_DESC_STRIDE;
-            MemorySegment.copy(cached.descSeg, 0L, descMap, baseD, (long) cached.meshletCount * MESHLET_DESC_STRIDE);
-        for (int m = 0; m < cached.meshletCount; m++) {
-            long srcD = (long) m * MESHLET_DESC_STRIDE;
-            long dstD = baseD + srcD;
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD, cached.descSeg.get(ValueLayout.JAVA_FLOAT, srcD) + relOffX);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 4L, cached.descSeg.get(ValueLayout.JAVA_FLOAT, srcD + 4L) + relOffY);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 8L, cached.descSeg.get(ValueLayout.JAVA_FLOAT, srcD + 8L) + relOffZ);
-            descMap.set(ValueLayout.JAVA_INT, dstD + 32L, cached.descSeg.get(ValueLayout.JAVA_INT, srcD + 32L) + vStart);
-            descMap.set(ValueLayout.JAVA_INT, dstD + 40L, cached.descSeg.get(ValueLayout.JAVA_INT, srcD + 40L) + pStart);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 48L, relOffX);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 52L, relOffY);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 56L, relOffZ);
-            descMap.set(ValueLayout.JAVA_FLOAT, dstD + 60L, dhFlagW);
-        }
+            int mCnt = cached.meshletCount;
+            if (mCnt > meshletDescStageCap) {
+                meshletDescStageCap = Math.max(mCnt, Math.max(256, meshletDescStageCap * 2));
+                meshletDescStageBuf = meshletDescStageArena.allocate((long) meshletDescStageCap * MESHLET_DESC_STRIDE, 64L);
+            }
+            long descBytes = (long) mCnt * MESHLET_DESC_STRIDE;
+            MemorySegment stage = meshletDescStageBuf;
+            MemorySegment.copy(cached.descSeg, 0L, stage, 0L, descBytes);
+            // Patch all descriptors in L1-cached RAM, then stream ONE contiguous burst into ReBAR/WC VRAM!
+            for (int m = 0; m < mCnt; m++) {
+                long off = (long) m * MESHLET_DESC_STRIDE;
+                stage.set(ValueLayout.JAVA_FLOAT, off, stage.get(ValueLayout.JAVA_FLOAT, off) + relOffX);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 4L, stage.get(ValueLayout.JAVA_FLOAT, off + 4L) + relOffY);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 8L, stage.get(ValueLayout.JAVA_FLOAT, off + 8L) + relOffZ);
+                stage.set(ValueLayout.JAVA_INT, off + 32L, stage.get(ValueLayout.JAVA_INT, off + 32L) + vStart);
+                stage.set(ValueLayout.JAVA_INT, off + 40L, stage.get(ValueLayout.JAVA_INT, off + 40L) + pStart);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 48L, relOffX);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 52L, relOffY);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 56L, relOffZ);
+                stage.set(ValueLayout.JAVA_FLOAT, off + 60L, dhFlagW);
+            }
+            MemorySegment.copy(stage, 0L, descMap, (long) mStart * MESHLET_DESC_STRIDE, descBytes);
 
         queuedMeshletCount += cached.meshletCount;
         queuedMeshletVertCount += cached.vertCount;

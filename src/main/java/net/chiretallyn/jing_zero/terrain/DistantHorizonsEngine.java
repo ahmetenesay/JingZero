@@ -103,12 +103,11 @@ public final class DistantHorizonsEngine {
     private final AtomicReference<PendingGpuPayload> readyGpuPayload = new AtomicReference<>(null);
     private final AtomicReference<DhMeshCpuData> completedMeshUpload = new AtomicReference<>(null);
     private volatile int lodDevice = 1; // 0=CPU, 1=GPU Compute (real-sample-driven)
-    private final ExecutorService dhBuilderExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "JingZero-DH64-Builder");
-        t.setDaemon(true);
-        t.setPriority(Thread.NORM_PRIORITY - 1);
-        return t;
-    });
+    private volatile boolean loggedFirstBuildOnce = false;
+
+    private ExecutorService resolveDhExecutor() {
+        return net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getBackgroundExecutor();
+    }
 
     private volatile boolean enabled = true;
     private volatile int lodTextureMode = 0; // 0=KTX2 Mips (with per-vertex palette fallback), 1=Palette + Noise
@@ -1459,7 +1458,7 @@ public final class DistantHorizonsEngine {
             final int fDimFlags = (wCtx.isNether() ? 1 : 0) | (wCtx.isEnd() ? 2 : 0);
 
             buildInFlight.set(true);
-            dhBuilderExecutor.execute(() -> {
+            resolveDhExecutor().execute(() -> {
                 try {
                     List<QuadLeaf> leaves = buildQuadtreeLeaves(
                             fSnapX, fSnapZ, fDist, fLevels, fThresh, fMaskX, fMaskZ, loadedMaskBits);
@@ -1596,11 +1595,11 @@ public final class DistantHorizonsEngine {
                         data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
                         data.opIdx(), data.opV(), data.opI());
             }
-            // Skip allocating & building the large DH opaque HWRT BLAS when rasterShadingOnly + Mesh Shaders
-            // already rasterize DH directly on the Meshlet G-Buffer pass (saves VRAM & eliminates BVH build spikes).
+            // Skip allocating & building the large DH opaque HWRT BLAS ONLY when rasterShadingOnly + Mesh Shaders
+            // are ready AND the built DH meshlets fit within the dedicated DH meshlet budget (never leave DH invisible!).
             boolean skipOpaqueBlas = this.rasterShadingOnly
-                    && newOpaqueMeshlets != null
-                    && gPipe.isHybridMeshletGbufferPipelineReady();
+                    && gPipe.isHybridMeshletGbufferPipelineReady()
+                    && gPipe.fitsDhMeshletBudget(newOpaqueMeshlets);
             if (!skipOpaqueBlas) {
                 newOpaque = uploadLodBlas(ctx.getDevice(),
                         data.opPos(), data.opNorm(), data.opUv(),
@@ -1622,6 +1621,13 @@ public final class DistantHorizonsEngine {
             this.opaqueLodMeshlets = newOpaqueMeshlets;
             this.builtOriginX = data.originX();
             this.builtOriginZ = data.originZ();
+            if (!loggedFirstBuildOnce) {
+                loggedFirstBuildOnce = true;
+                LOGGER.info("[DistantHorizonsEngine] Horizon ready: opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}.",
+                        data.opV(), data.opI() / 3,
+                        newOpaqueMeshlets != null ? newOpaqueMeshlets.meshletCount : 0,
+                        data.wV(), (int) data.originX(), (int) data.originZ(), this.rasterShadingOnly);
+            }
         } else if (newWater != null) {
             if (this.waterLodBlas != null) {
                 try {

@@ -16,7 +16,7 @@ public abstract class ResourceLocationMixin {
 
     @Inject(method = {"isValidPath", "m_135841_"}, at = @At("HEAD"), cancellable = true)
     private static void jingZero$allowMinesharpKtx2Paths(String path, CallbackInfoReturnable<Boolean> cir) {
-        if (path != null && path.endsWith(".ktx2")) {
+        if (path != null && (path.endsWith(".ktx2") || path.endsWith(".ktx2.mcmeta"))) {
             cir.setReturnValue(true);
         }
     }

@@ -758,7 +758,8 @@ tasks.register('compileShaders') {
                 include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
                 exclude '**/unified/**', '**/compiled/**'
             }
-            def mainIncludeFiles = file('src/main/resources/shaders/vulkan/main').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []
+            def mainIncludeFiles = (file('src/main/resources/shaders/vulkan/main').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []) +
+                    (file('src/main/resources/shaders/vulkan/main/modules').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: [])
             rtAndCompTree.each { File shaderFile ->
                 String ext = shaderFile.name.substring(shaderFile.name.lastIndexOf('.') + 1).toLowerCase()
                 String baseName = shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.'))

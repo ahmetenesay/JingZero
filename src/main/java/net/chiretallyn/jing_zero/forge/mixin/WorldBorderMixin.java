@@ -22,6 +22,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class WorldBorderMixin {
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-FP64");
+    private static final java.util.concurrent.atomic.AtomicBoolean JZ_LOGGED_ONCE =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     @Shadow int absoluteMaxSize;
     @Shadow public abstract void setSize(double size);
@@ -32,11 +34,13 @@ public abstract class WorldBorderMixin {
         try {
             this.absoluteMaxSize = FP64PrecisionEngine.EXTENDED_ABSOLUTE_MAX_BORDER;
             this.setSize(FP64PrecisionEngine.QUADRILLION_WORLD_SIZE);
-            LOGGER.info("[WorldBorderMixin] WorldBorder extended to quadrillion limit: ±{} blocks (Diameter: {} blocks). Far Lands eliminated.",
-                    FP64PrecisionEngine.QUADRILLION_COORD,
-                    FP64PrecisionEngine.QUADRILLION_WORLD_SIZE);
-            NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.MKL,
-                    "WorldBorder expanded to quadrillion horizon (±" + FP64PrecisionEngine.QUADRILLION_COORD + " blocks).");
+            if (JZ_LOGGED_ONCE.compareAndSet(false, true)) {
+                LOGGER.info("[WorldBorderMixin] WorldBorder extended to quadrillion limit: ±{} blocks (Diameter: {} blocks). Far Lands eliminated.",
+                        FP64PrecisionEngine.QUADRILLION_COORD,
+                        FP64PrecisionEngine.QUADRILLION_WORLD_SIZE);
+                NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.MKL,
+                        "WorldBorder expanded to quadrillion horizon (±" + FP64PrecisionEngine.QUADRILLION_COORD + " blocks).");
+            }
         } catch (Throwable t) {
             LOGGER.warn("[WorldBorderMixin] Failed applying extended WorldBorder limits:", t);
         }

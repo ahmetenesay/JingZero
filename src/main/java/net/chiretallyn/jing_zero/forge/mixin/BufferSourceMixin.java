@@ -64,6 +64,11 @@ public abstract class BufferSourceMixin {
         VH_COMP_STATE = vhCompState;
         VH_TEX_STATE = vhTexState;
         VH_OPT_TEX = vhOptTex;
+        if (VH_COMP_STATE == null || VH_TEX_STATE == null || VH_OPT_TEX == null) {
+            org.slf4j.LoggerFactory.getLogger(BufferSourceMixin.class).warn(
+                    "[BufferSourceMixin] RenderType texture reflection incomplete (comp={}, tex={}, opt={}); entity KTX2 lookup may fall back.",
+                    VH_COMP_STATE != null, VH_TEX_STATE != null, VH_OPT_TEX != null);
+        }
     }
 
     @Unique
@@ -112,6 +117,7 @@ public abstract class BufferSourceMixin {
         }
         Optional<ResourceLocation> optLoc = jzExtractRenderTypeTexture(renderType);
         if (optLoc.isEmpty()) {
+            GpuEntityModelCompiler.getInstance().clearConsumerPbr(consumer);
             return;
         }
         ResourceLocation loc = optLoc.get();
@@ -131,12 +137,18 @@ public abstract class BufferSourceMixin {
             }
         }
         try {
-            if (path != null && path.startsWith("textures/entity/")) {
+            boolean boundEntityPbr = false;
+            if (path != null && (path.startsWith("textures/entity/") || path.startsWith("entity/"))) {
                 var pbrBinding = net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager
                         .getInstance().resolveEntityMaterial(loc);
                 if (pbrBinding != null && pbrBinding.has5ChannelArray()) {
                     GpuEntityModelCompiler.getInstance().bindConsumerPbr(consumer, pbrBinding);
+                    boundEntityPbr = true;
                 }
+            }
+            if (!boundEntityPbr) {
+                // Always clear stale KTX2 PBR override when a reused BufferBuilder switches RenderTypes!
+                GpuEntityModelCompiler.getInstance().clearConsumerPbr(consumer);
             }
             AbstractTexture tex = Minecraft.getInstance().getTextureManager().getTexture(loc);
             if (tex != null) {

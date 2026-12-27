@@ -68,19 +68,24 @@ public final class TbbThreadingBridge {
             nativeInitialized = false;
         }
 
-        // 1. Establish global thread bounds reserving 1 core on >=6 core systems so OS/DWM/Audio never lock up
+        // 1. Establish global thread bounds reserving 2 cores on >=12 core systems (1 on >=6) so
+        //    RenderThread, ServerThread, Vulkan driver, Audio, and DWM never spin-contend with TBB!
         int logicalCores = CpuArchitecture.getLogicalCores();
-        int maxParallel = (logicalCores >= 6) ? (logicalCores - 1) : logicalCores;
+        int maxParallel = (logicalCores >= 12) ? (logicalCores - 2) : ((logicalCores >= 6) ? (logicalCores - 1) : logicalCores);
         globalControl = TbbGlobalControl.setMaxParallelism(maxParallel);
 
-        // 2. Install TaskSchedulerObserver to track thread entry/exit
+        // 2. Install TaskSchedulerObserver to name workers once (skip redundant FFM/JNI calls on arena re-entry!)
         try {
             schedulerObserver = new TbbObserver(
                     isWorker -> {
                         if (isWorker) {
-                            String workerName = "JingZero-TbbWorker-" + Thread.currentThread().threadId();
-                            Thread.currentThread().setName(workerName);
-                            net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().nameCurrentThread(workerName);
+                            Thread t = Thread.currentThread();
+                            String curName = t.getName();
+                            if (curName == null || !curName.startsWith("JingZero-TbbWorker-")) {
+                                String workerName = "JingZero-TbbWorker-" + t.threadId();
+                                t.setName(workerName);
+                                net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance().nameCurrentThread(workerName);
+                            }
                         }
                     },
                     null

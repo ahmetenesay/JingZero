@@ -57,6 +57,11 @@ public final class TbbServerTickCoordinator {
     private final Map<ServerLevel, Long> levelSyncedTick = Collections.synchronizedMap(new IdentityHashMap<>());
     // Thread-local batch collected by ServerChunkCache.tickChunks before 4-color flush
     private final ThreadLocal<PendingChunkBatch> pendingChunkBatch = ThreadLocal.withInitial(PendingChunkBatch::new);
+    // Reusable scratch lists on Server Thread to eliminate per-tick ArrayList churn in beginServerTick
+    private final ThreadLocal<ArrayList<ServerLevel>> reusableLevelsScratch =
+            ThreadLocal.withInitial(() -> new ArrayList<>(4));
+    private final ThreadLocal<ArrayList<Entity>> reusableSingleLevelEntities =
+            ThreadLocal.withInitial(() -> new ArrayList<>(256));
     // Live atomic telemetry
     private final AtomicLong tickCounter = new AtomicLong(0L);
     private final AtomicLong totalDagNodesExecuted = new AtomicLong(0L);
@@ -142,7 +147,8 @@ public final class TbbServerTickCoordinator {
         AdaptiveTickPriorityGovernor.getInstance().onServerTickBegin();
         long t0 = System.nanoTime();
 
-        List<ServerLevel> activeLevels = new ArrayList<>(4);
+        ArrayList<ServerLevel> activeLevels = reusableLevelsScratch.get();
+        activeLevels.clear();
         for (ServerLevel level : server.getAllLevels()) {
             if (level != null) {
                 activeLevels.add(level);
@@ -152,8 +158,32 @@ public final class TbbServerTickCoordinator {
             return;
         }
 
-        // Take safe shallow entity snapshots on the Server Thread before fanning out to TBB workers
-        // (avoids any ConcurrentModificationException on Minecraft's EntitySectionStorage)
+        // Fast-path single active dimension: sync Embree directly inline without DAG / CountDownLatch overhead!
+        if (activeLevels.size() == 1) {
+            ServerLevel onlyLevel = activeLevels.get(0);
+            ArrayList<Entity> entitySnapshot = reusableSingleLevelEntities.get();
+            entitySnapshot.clear();
+            try {
+                for (Entity e : onlyLevel.getAllEntities()) {
+                    if (e != null && !e.isRemoved()) {
+                        entitySnapshot.add(e);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            WorldSpatialManager spatialMgr = WorldSpatialManager.getOrCreate(onlyLevel);
+            if (spatialMgr != null && !entitySnapshot.isEmpty()) {
+                spatialMgr.syncEntities(entitySnapshot);
+            }
+            entitySnapshot.clear();
+            levelSyncedTick.put(onlyLevel, tickId);
+            WorldEngineCoordinator.recordTbbWorldDispatches(1);
+            totalDagNodesExecuted.incrementAndGet();
+            lastPreTickNanos = System.nanoTime() - t0;
+            return;
+        }
+
+        // Multi-dimension parallel Embree sync DAG (shallow entity snapshots on Server Thread before fan-out)
         TbbServerTickDag dag = new TbbServerTickDag();
         List<TbbServerTickDag.Node> dimNodes = new ArrayList<>(activeLevels.size());
 
@@ -180,15 +210,10 @@ public final class TbbServerTickCoordinator {
             dimNodes.add(syncNode);
         }
 
-        // Terminal synchronization node inside the DAG (no glue thread — last finishing worker runs it)
-        if (dimNodes.size() > 1) {
-            TbbServerTickDag.Node barrierNode = dag.addNode("phase1-barrier", () ->
-                    WorldEngineCoordinator.recordTbbWorldDispatches(dimNodes.size()));
-            for (TbbServerTickDag.Node dn : dimNodes) {
-                dag.addDependency(dn, barrierNode);
-            }
-        } else {
-            WorldEngineCoordinator.recordTbbWorldDispatches(1);
+        TbbServerTickDag.Node barrierNode = dag.addNode("phase1-barrier", () ->
+                WorldEngineCoordinator.recordTbbWorldDispatches(dimNodes.size()));
+        for (TbbServerTickDag.Node dn : dimNodes) {
+            dag.addDependency(dn, barrierNode);
         }
 
         int executed = dag.executeAndAwait();

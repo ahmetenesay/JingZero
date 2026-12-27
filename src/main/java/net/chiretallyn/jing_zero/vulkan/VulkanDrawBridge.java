@@ -35,6 +35,9 @@ public final class VulkanDrawBridge {
 
     public static final long VERTEX_BUFFER_CAPACITY = 128L * 1024L * 1024L; // Default baseline per frame slot
     public static final long INDEX_BUFFER_CAPACITY = 32L * 1024L * 1024L;  // Default baseline per frame slot
+    // Reserve tail headroom so fullscreen HWRT composite + Skia overlay quads NEVER fail on Blaze3D overflow!
+    private static final long FULLSCREEN_HEADROOM_VERTS = 64L;
+    private static final long FULLSCREEN_HEADROOM_INDICES = 96L;
     private volatile long activeVertexBufferCapacity = VERTEX_BUFFER_CAPACITY;
     private volatile long activeIndexBufferCapacity = INDEX_BUFFER_CAPACITY;
     private static final int FRAME_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT;
@@ -585,9 +588,9 @@ public final class VulkanDrawBridge {
         int indexCount = drawState.indexCount();
         if (vertexCount <= 0) return;
 
-        // Check buffer capacity
-        if ((currentVertexOffset + vertexCount) * 36L > activeVertexBufferCapacity ||
-                (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L)) * 4L > activeIndexBufferCapacity) {
+        // Check buffer capacity (preserving tail headroom for fullscreen RT composite & Skia overlay quads)
+        if ((currentVertexOffset + vertexCount + FULLSCREEN_HEADROOM_VERTS) * 36L > activeVertexBufferCapacity ||
+                (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L) + FULLSCREEN_HEADROOM_INDICES) * 4L > activeIndexBufferCapacity) {
             if ((++overflowSkipCount & 4095) == 1) {
                 LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered (skipped={}), skipping batch.", overflowSkipCount);
             }
@@ -769,8 +772,8 @@ public final class VulkanDrawBridge {
                     float qny = e1z * e2x - e1x * e2z;
                     float qnz = e1x * e2y - e1y * e2x;
                     int slice = ktx2Entry.resolveFaceSlice(qnx, qny, qnz);
-                    int ktx2TexId = pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice);
-                    if (ktx2TexId > 0) {
+                    int ktx2TexId = (slice > 0) ? pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice) : 0;
+                    if (ktx2TexId > 0 && net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().hasTexture(ktx2TexId)) {
                         quadTexId = ktx2TexId;
                         boolean preColoredFoliage = (ktx2Entry.binding().pbrFlags()
                                 & net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0;
@@ -902,8 +905,8 @@ public final class VulkanDrawBridge {
         long vertBytes = (long) vertexCount * 36L;
         long idxBytes = (long) indexCount * 4L;
 
-        if ((currentVertexOffset * 36L + vertBytes) > activeVertexBufferCapacity ||
-                (currentIndexOffset * 4L + idxBytes) > activeIndexBufferCapacity) {
+        if ((currentVertexOffset + FULLSCREEN_HEADROOM_VERTS) * 36L + vertBytes > activeVertexBufferCapacity ||
+                (currentIndexOffset + FULLSCREEN_HEADROOM_INDICES) * 4L + idxBytes > activeIndexBufferCapacity) {
             if ((++overflowSkipCount & 4095) == 1) {
                 LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered for raw mesh (skipped={}), skipping.", overflowSkipCount);
             }
@@ -1210,7 +1213,11 @@ public final class VulkanDrawBridge {
             VkExtent2D.height(VkRect2D.extent(crRect), height);
 
             // 3. Render Coalesced Batches + Terrain Meshlets
-            boolean rtActive = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().didRtProduceFrame();
+            net.chiretallyn.jing_zero.shader.ShaderSystem ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+            boolean rtActive = ss.didRtProduceFrame()
+                    || (ss.hasValidRtCompositeForInWorld()
+                    && net.minecraft.client.Minecraft.getInstance().level != null
+                    && ctx.isRayTracingEnabled());
             boolean skiaActive = this.skiaOverlayActive;
             boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
             int emittedDrawCalls = 0;
