@@ -35,21 +35,26 @@ public final class RenderTypeTextureExtractor {
         VarHandle vhOptTex = null;
         VarHandle vhMultiCutout = null;
         try {
-            Class<?> crtCls = Class.forName("net.minecraft.client.renderer.RenderType$CompositeRenderType");
-            Class<?> csCls = Class.forName("net.minecraft.client.renderer.RenderType$CompositeState");
-            Class<?> tssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$TextureStateShard");
-            Class<?> etssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$EmptyTextureStateShard");
+            // CRITICAL: initialize = false! Never trigger RenderType.<clinit> when BufferSourceMixin
+            // loads early during startup (calling 1-arg Class.forName triggers RenderType.<clinit>
+            // before Minecraft/RenderSystem is ready, throwing ExceptionInInitializerError and
+            // permanently breaking 100% of entity KTX2 PBR texture lookups!).
+            ClassLoader cl = RenderType.class.getClassLoader();
+            Class<?> crtCls = Class.forName("net.minecraft.client.renderer.RenderType$CompositeRenderType", false, cl);
+            Class<?> csCls = Class.forName("net.minecraft.client.renderer.RenderType$CompositeState", false, cl);
+            Class<?> tssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$TextureStateShard", false, cl);
+            Class<?> etssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$EmptyTextureStateShard", false, cl);
 
             vhCompState = resolveVarHandle(crtCls, csCls, "state", "f_110511_");
             vhTexState = resolveVarHandle(csCls, etssCls, "textureState", "f_110576_");
             vhOptTex = resolveVarHandle(tssCls, Optional.class, "texture", "f_110328_");
             try {
-                Class<?> mtssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$MultiTextureStateShard");
+                Class<?> mtssCls = Class.forName("net.minecraft.client.renderer.RenderStateShard$MultiTextureStateShard", false, cl);
                 vhMultiCutout = resolveVarHandle(mtssCls, Optional.class, "cutoutTexture", "f_173121_");
             } catch (Throwable ignored) {
             }
         } catch (Throwable t) {
-            LOGGER.warn("[RenderTypeTextureExtractor] Reflection init error: {}", t.getMessage());
+            LOGGER.warn("[RenderTypeTextureExtractor] Reflection init error: {} (cause={})", t.toString(), t.getCause());
         }
         VH_COMP_STATE = vhCompState;
         VH_TEX_STATE = vhTexState;
@@ -65,6 +70,15 @@ public final class RenderTypeTextureExtractor {
     }
 
     private static VarHandle resolveVarHandle(Class<?> owner, Class<?> fieldType, String... names) {
+        // Use Field.setAccessible(true) + unreflectVarHandle first (never triggers class <clinit> on instance fields!)
+        for (String n : names) {
+            try {
+                Field f = owner.getDeclaredField(n);
+                f.setAccessible(true);
+                return MethodHandles.lookup().unreflectVarHandle(f);
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             MethodHandles.Lookup priv = MethodHandles.privateLookupIn(owner, MethodHandles.lookup());
             for (String n : names) {
@@ -74,14 +88,6 @@ public final class RenderTypeTextureExtractor {
                 }
             }
         } catch (Throwable ignored) {
-        }
-        for (String n : names) {
-            try {
-                Field f = owner.getDeclaredField(n);
-                f.setAccessible(true);
-                return MethodHandles.lookup().unreflectVarHandle(f);
-            } catch (Throwable ignored) {
-            }
         }
         for (Field f : owner.getDeclaredFields()) {
             if (fieldType.isAssignableFrom(f.getType())) {

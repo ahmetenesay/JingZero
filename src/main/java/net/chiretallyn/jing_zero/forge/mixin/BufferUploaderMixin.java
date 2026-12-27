@@ -23,7 +23,7 @@ public abstract class BufferUploaderMixin {
      * @reason Route immediate Blaze3D RenderedBuffer submissions directly to pure Vulkan draw bridge
      */
     @Overwrite(aliases = {"m_231201_", "m_231202_", "drawWithShader", "m_231211_"})
-    public static void _drawWithShader(BufferBuilder.RenderedBuffer renderedBuffer) {
+    private static void _drawWithShader(BufferBuilder.RenderedBuffer renderedBuffer) {
         if (renderedBuffer == null || renderedBuffer.isEmpty()) {
             if (renderedBuffer != null) renderedBuffer.release();
             return;
