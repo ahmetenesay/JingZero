@@ -381,12 +381,13 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     vec2 tileBase = floor(uv);
     vec2 uvTop = uv - dirUV * 0.5;
 
-    // Angle-adaptive linear steps: fewer steps looking straight down (faster!), more at grazing angles (zero slicing!)
-    int maxLinSteps = (pomQual >= 3u) ? 32 : ((pomQual == 2u) ? 24 : 14);
-    int minLinSteps = (pomQual >= 3u) ? 12 : ((pomQual == 2u) ? 10 : 8);
-    int linearSteps = int(mix(float(maxLinSteps), float(minLinSteps), clamp(vz, 0.0, 1.0)));
-    int binarySteps = (pomQual >= 3u) ? 6 : 5;
-    int shadowSteps = (pomQual >= 3u) ? 5 : 3;
+    // Angle- & distance-adaptive linear steps: fewer steps straight-down and near fadeout (fast!), dense up close (crisp!)
+    int maxLinSteps = (pomQual >= 3u) ? 24 : ((pomQual == 2u) ? 18 : 12);
+    int minLinSteps = (pomQual >= 3u) ? 10 : ((pomQual == 2u) ? 8 : 6);
+    float baseLin   = mix(float(maxLinSteps), float(minLinSteps), clamp(vz, 0.0, 1.0));
+    int linearSteps = max(4, int(mix(4.0, baseLin, clamp(distFade, 0.0, 1.0))));
+    int binarySteps = (pomQual >= 3u) ? 4 : 3;
+    int shadowSteps = (pomQual >= 3u) ? 4 : 2;
 
     float dt    = 1.0 / float(linearSteps);
     // Avoid per-frame temporal blue-noise dither when TAA/DLSS/XeSS is active to prevent temporal layer slicing
@@ -459,8 +460,8 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     outPatchNormalTS = normalize(vec3(-(hR - hL) * slopeScale, -(hD - hU) * slopeScale, 1.0));
     outHitSteepWall = (abs(hitH - 0.5) > 0.015) || (length(outPatchNormalTS.xy) > 0.08);
 
-    // Crisp Heightfield Horizon Self-Shadowing toward Sun (lightDirTS): protruding >50% peaks cast real 3D shadows!
-    if (lightDirTS.z > 0.05 && hitH < 0.98) {
+    // Crisp Heightfield Horizon Self-Shadowing toward Sun (lightDirTS): skip past mid-fade where sub-pixel!
+    if (distFade >= 0.35 && lightDirTS.z > 0.05 && hitH < 0.98) {
         vec2 sunUVSpan = (lightDirTS.xy / max(lightDirTS.z, 0.24)) * heightDepth * (1.0 - hitH);
         float shadow = 1.0;
         for (int s = 1; s <= shadowSteps; ++s) {
@@ -659,8 +660,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         bool canPom = !fastDiffuseOnly && (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
-        if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 24.0) {
-            float pomDistFade   = 1.0 - smoothstep(14.0, 24.0, hitDist);
+        if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 16.0) {
+            float pomDistFade   = 1.0 - smoothstep(9.0, 16.0, hitDist);
             vec3 viewDirTS      = vec3(dot(V, T), dot(V, B), dot(V, geomN));
             vec3 sunDirNorm     = normalize(camera.sunDirection.xyz);
             vec3 lightDirTS     = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
@@ -1416,16 +1417,12 @@ vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo,
     return accum;
 }
 
-float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
+float traceVisibilityRayDist(vec3 origin, vec3 dir, float maxShadowDist, bool fastOpaqueTerminate, out vec3 outTint) {
     shadowPrd.visibility      = float16_t(0.0);
     shadowPrd.shadowColorTint = f16vec3(1.0);
-    // Do NOT force Opaque or TerminateOnFirstHit globally:
-    //   - Solid instances carry INSTANCE_FLAG_SOLID_OPAQUE -> hardware fast-blocks with visibility = 0.0
-    //   - Cutout/Translucent instances run 07_shadow_alpha.rahit (HitGroup 3: sbtOffset=1, stride=2)
-    //     for dappled leaf shadows & colored stained-glass caustics!
-    uint shadowFlags = gl_RayFlagsSkipClosestHitShaderEXT;
-    // Secondary GI bounce shadow rays only need local ~96m occlusion (5x faster BVH walk on distant mountains!)
-    float maxShadowDist = (prd.bounceIndex > 0u) ? 96.0 : 512.0;
+    uint shadowFlags = fastOpaqueTerminate
+            ? (gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT)
+            : gl_RayFlagsSkipClosestHitShaderEXT;
     traceRayEXT(
         topLevelAS,
         shadowFlags,
@@ -1448,6 +1445,13 @@ float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
         vklVis = exp(-(d1 + d2) * 1.35);
     }
     return vis * vklVis;
+}
+
+float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
+    // Near primary rays keep dappled leaf/stained-glass .rahit caustics; distant & bounce rays fast-terminate!
+    bool fastOpaque = (prd.bounceIndex > 0u) || (gl_HitTEXT > 40.0);
+    float maxShadowDist = (prd.bounceIndex > 0u) ? 48.0 : 160.0;
+    return traceVisibilityRayDist(origin, dir, maxShadowDist, fastOpaque, outTint);
 }
 
 // ==============================================================================
@@ -1828,7 +1832,7 @@ void main() {
         float sunElevF = smoothstep(-0.06, 0.10, L.y);
         if (!endD && !netherD && camera.sunDirection.w > 0.001 && sunElevF > 0.001 && dot(geomNormal, L) > 0.0) {
             vec3 shT = vec3(1.0);
-            float vis = (push.enableShadows != 0u) ? traceVisibilityRay(worldPos + geomNormal * 0.015, L, shT) : 1.0;
+            float vis = (push.enableShadows != 0u) ? traceVisibilityRayDist(worldPos + geomNormal * 0.015, L, 48.0, true, shT) : 1.0;
             if (vis > 0.01) {
                 float tw = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
                 vec3 sCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(tw * 1.15, 0.0, 1.0))
@@ -2079,7 +2083,17 @@ void main() {
         float shadowVisibility = 0.0;
         vec3  shadowTint       = vec3(1.0);
         bool backLitFoliage = ((pbrFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_FOLIAGE_TINT)) != 0u) && (dot(geomNormal, sunShadowDir) <= 0.0);
-        if (dot(geomNormal, sunShadowDir) > 0.0 || backLitFoliage) {
+        float adaptiveBlend = 0.0;
+        bool useAdaptiveBlend = isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl && !isEntityPart;
+        if (useAdaptiveBlend) {
+            float cutD = getAdaptiveRtCutoffDist();
+            float blendW = getAdaptiveRasterBlendWidth();
+            adaptiveBlend = smoothstep(cutD - blendW, cutD, gl_HitTEXT);
+        }
+        float horizonSh = smoothstep(-0.08, 0.22, dot(geomNormal, L));
+        if (useAdaptiveBlend && adaptiveBlend >= 0.99) {
+            shadowVisibility = horizonSh;
+        } else if (dot(geomNormal, sunShadowDir) > 0.0 || backLitFoliage) {
             if (push.enableShadows != 0u) {
                 vec3 traceOrig = backLitFoliage ? (displacedOrigin - geomNormal * 0.015) : shadowOrigin;
                 shadowVisibility = traceVisibilityRay(traceOrig, sunShadowDir, shadowTint);
@@ -2088,14 +2102,8 @@ void main() {
             }
         }
         savedSunVis = shadowVisibility * (backLitFoliage ? 1.0 : mat.pomShadow);
-        if (isAdaptiveDistRasterEnabled() && prd.bounceIndex == 0u && !incomingSpecRefl && !isEntityPart) {
-            float cutD = getAdaptiveRtCutoffDist();
-            float blendW = getAdaptiveRasterBlendWidth();
-            float rBlend = smoothstep(cutD - blendW, cutD, gl_HitTEXT);
-            if (rBlend > 0.001) {
-                float horizonSh = smoothstep(-0.08, 0.22, dot(geomNormal, L));
-                savedSunVis = mix(savedSunVis, horizonSh, rBlend);
-            }
+        if (useAdaptiveBlend && adaptiveBlend > 0.001 && adaptiveBlend < 0.99) {
+            savedSunVis = mix(savedSunVis, horizonSh, adaptiveBlend);
         }
         if (savedSunVis > 0.01) {
             vec3 noonSun   = vec3(3.35, 3.12, 2.75);
@@ -2120,7 +2128,7 @@ void main() {
         vec3 moonTint = vec3(1.0);
         if (dot(geomNormal, Lmoon) > 0.0) {
             if (push.enableShadows != 0u) {
-                moonVis = traceVisibilityRay(shadowOrigin, Lmoon, moonTint);
+                moonVis = traceVisibilityRayDist(shadowOrigin, Lmoon, 128.0, (prd.bounceIndex > 0u) || (gl_HitTEXT > 40.0), moonTint);
             } else {
                 moonVis = 1.0;
             }
@@ -2191,7 +2199,8 @@ void main() {
             float nDotIbl = dot(shadingN, iblDir);
             if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
                 vec3 skyTint = vec3(1.0);
-                float skyVis = (push.enableShadows != 0u) ? traceVisibilityRay(shadowOrigin, iblDir, skyTint) : 1.0;
+                // Local 28m fast-terminating sky AO ray (eliminates catastrophic 512m divergent hemisphere BVH walks!)
+                float skyVis = (push.enableShadows != 0u) ? traceVisibilityRayDist(shadowOrigin, iblDir, 28.0, true, skyTint) : 1.0;
                 if (skyVis > 0.01) {
                     vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
                     vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);

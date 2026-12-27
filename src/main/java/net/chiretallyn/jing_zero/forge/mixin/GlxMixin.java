@@ -47,7 +47,7 @@ public abstract class GlxMixin {
         if (!PanamaGlfwBridge.glfwInit()) {
             throw new IllegalStateException("Failed to initialize Panama GLFW");
         }
-        return () -> (long) (PanamaGlfwBridge.glfwGetTime() * 1.0E9D);
+        return System::nanoTime;
     }
 
     /**

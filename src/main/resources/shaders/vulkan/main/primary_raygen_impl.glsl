@@ -18,12 +18,15 @@ layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
     JZ_TRACE_RADIANCE_MASK((rFlags), 0xFF, (rOrigin), (rTMin), (rDir), (rTMax))
 
 // Traces a fast hardware visibility ray from a 3D air point toward Sun/Moon (handles leaves & stained-glass shafts!)
-float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
+float traceVolumetricVisibilityDist(vec3 samplePos, vec3 celDir, float maxDist, bool fastOpaqueTerminate, out vec3 outTint) {
     shadowPrd.visibility = float16_t(0.0);
     shadowPrd.shadowColorTint = f16vec3(1.0);
+    uint sFlags = fastOpaqueTerminate
+    ? (gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT)
+    : gl_RayFlagsSkipClosestHitShaderEXT;
     traceRayEXT(
         topLevelAS,
-        gl_RayFlagsSkipClosestHitShaderEXT,
+        sFlags,
         0xFF,
         1,
         2,
@@ -31,11 +34,15 @@ float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
         samplePos,
         0.05,
         celDir,
-        300.0,
+        maxDist,
         1
     );
     outTint = vec3(shadowPrd.shadowColorTint);
     return float(shadowPrd.visibility);
+}
+
+float traceVolumetricVisibility(vec3 samplePos, vec3 celDir, out vec3 outTint) {
+    return traceVolumetricVisibilityDist(samplePos, celDir, 128.0, false, outTint);
 }
 
 // Physically-Based 3D Ray-Marched Volumetric Sun & Moon Crepuscular Light Shafts ("YeryÃ¼zÃ¼ne Ä°nen IÅŸÄ±k Huzmeleri")
@@ -861,7 +868,7 @@ void main() {
 
     bool swComputePt = isSoftwareComputePtMode();
     uint maxB = (push.enableGI != 0u) ? min(max(push.maxBounces, 1u), swComputePt ? 1u : 4u) : 0u;
-    uint maxTrans = swComputePt ? min(getMaxTransBounces(), 2u) : getMaxTransBounces();
+    uint maxTrans = swComputePt ? min(getMaxTransBounces(), 2u) : min(getMaxTransBounces(), 4u);
     uint spp = clamp(push.samplesPerPixel, 1u, 4u);
     uint rgssMode = getRgssMode();
     uint rgssCount = (rgssMode == 2u) ? 4u : ((rgssMode == 1u) ? 2u : 1u);
@@ -913,7 +920,11 @@ void main() {
         uint maxIters = maxB + maxTrans + 2u;
 
         for (uint iter = 0u; iter < maxIters; iter++) {
-            initHitPayload(prd, sOrigin + sDir * push.rayMaxDist, push.rayMaxDist, 1.0,
+            float activeRayMax = (bounce >= 1u) ? min(push.rayMaxDist, 64.0) : push.rayMaxDist;
+            if (iter > 0u && max(sThroughput.r, max(sThroughput.g, sThroughput.b)) < 0.03) {
+                break;
+            }
+            initHitPayload(prd, sOrigin + sDir * activeRayMax, activeRayMax, 1.0,
                 rngSeed ^ (bounce * 0x9E3779B9u) ^ (transDepth * 0x27D4EB2Du) ^ (s * 0x85EBCA6Bu),
                 bounce, 0u, vec3(1.0));
 
@@ -931,8 +942,8 @@ void main() {
                     bool isDhRasterHit = (gPosValid.w > 1.5);
                     if (gDist > push.rayMinDist && gDist < push.rayMaxDist) {
                         // Fast entity/translucent/cutout foreground check (mask 0x02 skips ALL static solid terrain BLASes!)
-                        // Cap foreground cutout check at standard render distance for DH raster hits to avoid 8192m BVH walks!
-                        float fgMaxDist = isDhRasterHit ? min(gDist - 0.04, max(64.0, camera.mipAdaptiveParams.z + 16.0)) : (gDist - 0.04);
+                        // Cap foreground cutout check so distant rasterized hits never trigger huge BVH walks!
+                        float fgMaxDist = isDhRasterHit ? min(gDist - 0.04, 64.0) : min(gDist - 0.04, 128.0);
                         if (fgMaxDist > 0.12) {
                             JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
                         }
@@ -985,7 +996,7 @@ void main() {
                                     shVis = horizonVis;
                                 } else {
                                     float rtVis = (push.enableShadows != 0u)
-                                    ? traceVolumetricVisibility(gWorldPos + gN * 0.02, sunDirNorm, shTint)
+                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 128.0, gDist > 40.0, shTint)
                                     : 1.0;
                                     shVis = mix(rtVis, horizonVis, rTransition);
                                 }
@@ -1031,7 +1042,7 @@ void main() {
                 }
             }
             if (!usedHybridPrimaryHit) {
-                JZ_TRACE_RADIANCE(rayFlags, sOrigin, tMin, sDir, push.rayMaxDist);
+                JZ_TRACE_RADIANCE(rayFlags, sOrigin, tMin, sDir, activeRayMax);
             }
 
             if (prd.hitKind == 0u) {
@@ -1396,7 +1407,7 @@ void main() {
             vec3 restirCandCol = vec3(0.0);
             bool hasRestirCand = false;
             // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
-            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.005) {
+            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.05) {
                 vec3 savedHitPos = prd.worldPos;
                 vec3 savedAlbedo = surfAlbedo;
                 float savedRough = surfPercepRough;
@@ -1437,20 +1448,21 @@ void main() {
                     vec3 foundEmitCenter = vec3(0.0);
 
                     if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.008) {
-                        initHitPayload(prd, savedHitPos + specDir * push.rayMaxDist, push.rayMaxDist, savedRough,
+                        float reflMaxDist = mix(min(push.rayMaxDist, 320.0), 48.0, clamp(savedRough, 0.0, 1.0));
+                        initHitPayload(prd, savedHitPos + specDir * reflMaxDist, reflMaxDist, savedRough,
                             rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu), 1u, 4u, vec3(0.0));
 
                         JZ_TRACE_RADIANCE(gl_RayFlagsNoneEXT,
-                        savedHitPos + geomN * 0.012, 0.008, specDir, push.rayMaxDist);
+                        savedHitPos + geomN * 0.012, 0.008, specDir, reflMaxDist);
 
                         vec3 specRad = vec3(prd.radiance);
                         if (prd.hitKind != 0u) {
                             specRad = applyVolumetricAerialPerspective(
-                                specRad, savedHitPos, specDir, prd.hitT, push.rayMaxDist,
+                                specRad, savedHitPos, specDir, prd.hitT, reflMaxDist,
                                 sunDirNorm, float(prd.skyLight)
                             );
                         }
-                        if (savedRough < 0.45 && isOpenVklVolumeActive()) {
+                        if (savedRough < 0.22 && isOpenVklVolumeActive()) {
                             float sDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
                             vec4 sVol = evaluateOpenVklSmokeDustFire(
                                 savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
@@ -1620,7 +1632,9 @@ void main() {
                     if (resScore > 0.5) {
                         shadowPrd.visibility = float16_t(0.0);
                         shadowPrd.shadowColorTint = f16vec3(1.0);
-                        traceRayEXT(topLevelAS, gl_RayFlagsSkipClosestHitShaderEXT, 0xFF, 1, 2, 1,
+                        traceRayEXT(topLevelAS,
+                            gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+                            0xFF, 1, 2, 1,
                                     prd.worldPos + geomN * 0.015, 0.004, L_res, distL - 0.06, 1);
                         float vis = float(shadowPrd.visibility);
                         if (vis > 0.02) {
@@ -1682,14 +1696,15 @@ void main() {
                 vec3 savedHitPosGi = prd.worldPos;
                 float savedBlockL = surfBlockLight;
 
-                if (antitheticOn && bounce == 0u && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
+                if (antitheticOn && bounce == 0u && sPrimaryHitT < 40.0 && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
                     vec3 probeDir = CosineWeightedHemisphere(shadingN, fract(u1 + 0.5), fract(u2 + 0.5));
                     if (dot(probeDir, geomN) > 0.001) {
-                        initHitPayload(prd, savedHitPosGi + probeDir * push.rayMaxDist, push.rayMaxDist, 1.0,
+                        float probeMaxDist = min(push.rayMaxDist, 32.0);
+                        initHitPayload(prd, savedHitPosGi + probeDir * probeMaxDist, probeMaxDist, 1.0,
                             rngSeed ^ 0x3C6EF372u ^ (s * 0x85EBCA6Bu), 1u, 0u, vec3(1.0));
 
                         traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
-                                    savedHitPosGi + geomN * 0.010, 0.008, probeDir, push.rayMaxDist, 0);
+                            savedHitPosGi + geomN * 0.010, 0.008, probeDir, probeMaxDist, 0);
 
                         vec3 probeRad = vec3(prd.radiance);
                         vec3 probeWater32 = vec3(prd.waterColor);
