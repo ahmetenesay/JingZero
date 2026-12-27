@@ -83,7 +83,7 @@ public final class FullColumnGreedyMesher {
             if (w != null) return w;
             try {
                 var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
-                float[] resolved = extractRawSpriteUv4(atlas.getSprite(new net.minecraft.resources.ResourceLocation("minecraft", "block/water_still")));
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/water_still")));
                 if (resolved != null) {
                     cachedWaterUv4 = resolved;
                     return resolved;
@@ -97,7 +97,7 @@ public final class FullColumnGreedyMesher {
             if (l != null) return l;
             try {
                 var atlas = mc.getModelManager().getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS);
-                float[] resolved = extractRawSpriteUv4(atlas.getSprite(new net.minecraft.resources.ResourceLocation("minecraft", "block/lava_still")));
+                float[] resolved = extractRawSpriteUv4(atlas.getSprite(net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "block/lava_still")));
                 if (resolved != null) {
                     cachedLavaUv4 = resolved;
                     return resolved;
