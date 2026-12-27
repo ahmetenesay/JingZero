@@ -1407,7 +1407,7 @@ void main() {
             vec3 restirCandCol = vec3(0.0);
             bool hasRestirCand = false;
             // Deterministic GGX VNDF reflection ray on glossy dielectrics & conductors (zero double-counting with IBL!)
-            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && rtSpecW > 0.05) {
+            if (rtSpecReflOn && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.65 && rtSpecW > 0.10) {
                 vec3 savedHitPos = prd.worldPos;
                 vec3 savedAlbedo = surfAlbedo;
                 float savedRough = surfPercepRough;
@@ -1448,7 +1448,7 @@ void main() {
                     vec3 foundEmitCenter = vec3(0.0);
 
                     if (max(specWeight.r, max(specWeight.g, specWeight.b)) > 0.008) {
-                        float reflMaxDist = mix(min(push.rayMaxDist, 320.0), 48.0, clamp(savedRough, 0.0, 1.0));
+                        float reflMaxDist = mix(min(push.rayMaxDist, 192.0), 32.0, clamp(savedRough, 0.0, 1.0));
                         initHitPayload(prd, savedHitPos + specDir * reflMaxDist, reflMaxDist, savedRough,
                             rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu), 1u, 4u, vec3(0.0));
 
@@ -1511,8 +1511,8 @@ void main() {
                     float anisoScore = step(0.5, float(anisoMode))
                             * (1.0 - float(foundEmitFace))
                             * smoothstep(0.06, 0.14, savedBlockLight)
-                            * smoothstep(0.28, 0.42, savedSmooth)
-                            * (1.0 - smoothstep(14.0, 20.0, sPrimaryHitT));
+                    * smoothstep(0.55, 0.65, savedSmooth)
+                    * (1.0 - smoothstep(8.0, 12.0, sPrimaryHitT));
                     if (anisoScore > 0.5) {
                         vec3 armAxes[4] = vec3[4](surfT, -surfT, surfB, -surfB);
                         float armTilt = mix(0.30, 0.18, savedRough);
@@ -1696,10 +1696,11 @@ void main() {
                 vec3 savedHitPosGi = prd.worldPos;
                 float savedBlockL = surfBlockLight;
 
-                if (antitheticOn && bounce == 0u && sPrimaryHitT < 40.0 && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
+                bool doCheckerAntithetic = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
+                if (antitheticOn && doCheckerAntithetic && bounce == 0u && sPrimaryHitT < 18.0 && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
                     vec3 probeDir = CosineWeightedHemisphere(shadingN, fract(u1 + 0.5), fract(u2 + 0.5));
                     if (dot(probeDir, geomN) > 0.001) {
-                        float probeMaxDist = min(push.rayMaxDist, 32.0);
+                        float probeMaxDist = min(push.rayMaxDist, 20.0);
                         initHitPayload(prd, savedHitPosGi + probeDir * probeMaxDist, probeMaxDist, 1.0,
                             rngSeed ^ 0x3C6EF372u ^ (s * 0x85EBCA6Bu), 1u, 0u, vec3(1.0));
 

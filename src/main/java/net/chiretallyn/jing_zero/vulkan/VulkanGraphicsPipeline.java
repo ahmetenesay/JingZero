@@ -56,9 +56,13 @@ public final class VulkanGraphicsPipeline {
     private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
 
     public static final int PBR_FLAG_DH_RASTER_SHADED = 0x40000000;
-    private static final int MESHLET_MAX_MESHLETS = 16384;
-    private static final int MESHLET_MAX_VERTICES = 524288;
+    private static final int MESHLET_MAX_MESHLETS = 32768;
+    private static final int MESHLET_MAX_VERTICES = 786432;
     private static final int MESHLET_MAX_PRIMITIVES = 1048576;
+    // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs
+    private static final int DH_RESERVED_MESHLETS = 8192;
+    private static final int DH_RESERVED_VERTICES = 262144;
+    private static final int DH_RESERVED_PRIMITIVES = 393216;
     private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
@@ -1957,9 +1961,12 @@ public final class VulkanGraphicsPipeline {
         if (descMap.equals(MemorySegment.NULL) || vertMap.equals(MemorySegment.NULL) || primMap.equals(MemorySegment.NULL)) {
             return 0;
         }
-        if (queuedMeshletCount + cached.meshletCount > MESHLET_MAX_MESHLETS
-                || queuedMeshletVertCount + cached.vertCount > MESHLET_MAX_VERTICES
-                || queuedMeshletPrimCount + cached.primCount > MESHLET_MAX_PRIMITIVES) {
+        int capMeshlets = isDhHorizon ? MESHLET_MAX_MESHLETS : (MESHLET_MAX_MESHLETS - DH_RESERVED_MESHLETS);
+        int capVerts = isDhHorizon ? MESHLET_MAX_VERTICES : (MESHLET_MAX_VERTICES - DH_RESERVED_VERTICES);
+        int capPrims = isDhHorizon ? MESHLET_MAX_PRIMITIVES : (MESHLET_MAX_PRIMITIVES - DH_RESERVED_PRIMITIVES);
+        if (queuedMeshletCount + cached.meshletCount > capMeshlets
+                || queuedMeshletVertCount + cached.vertCount > capVerts
+                || queuedMeshletPrimCount + cached.primCount > capPrims) {
             return 0;
         }
         if (viewProj16 != null && viewProj16.length >= 16) {

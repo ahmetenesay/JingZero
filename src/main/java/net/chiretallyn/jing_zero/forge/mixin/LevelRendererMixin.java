@@ -449,16 +449,15 @@ public abstract class LevelRendererMixin {
             final long frameSyncId = VulkanContext.getInstance().getSubmittedFrameCounter() + 1L;
             tlas.beginStaticSync(frameSyncId);
 
-            // Full-Column Y-Axis Macro Greedy Meshing (16 x fullWorldHeight x 16) + KTX2 REPEAT tiling:
-            // Feed camera frustum direction into Intel oneTBB priority queue & drain non-blocking uploads.
-            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(3_000_000L, 6);
+            // Tighter Render-Thread chunk-load budgets prevent frame spikes while streaming chunks smoothly.
+            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(1_500_000L, 3);
             net.minecraft.client.Minecraft mcCol = net.minecraft.client.Minecraft.getInstance();
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine terrainEngine =
                     net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();
             org.joml.Vector3f lookVec = camera.getLookVector();
             terrainEngine.updateCameraHint(cx, cy, cz, lookVec.x, lookVec.z);
             if (mcCol != null && mcCol.level != null) {
-                terrainEngine.processMacroColumnsForFrame(mcCol.level, 8);
+                terrainEngine.processMacroColumnsForFrame(mcCol.level, 4);
             }
             java.util.HashSet<Long> macroCoveredColumns = new java.util.HashSet<>();
             java.util.HashSet<Long> registeredTlasColumns = new java.util.HashSet<>();

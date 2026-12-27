@@ -363,9 +363,9 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
 
     int numLevels = max(1, textureQueryLevels(BlockRHGSBMTextures));
     float baseMip = getBaseTextureMip();
-    // Neutralize negative DLSS/XeSS upscale mip bias for heightfield marching so low internal res never jumps sharp mip texels
+    // Neutralize negative DLSS/XeSS upscale mip bias and keep heightfield search march L2-cache resident
     float unbiasLod = lod - min(0.0, getMipLodBias());
-    float sampleMip = clamp(unbiasLod + 0.5, baseMip, float(numLevels - 1));
+    float sampleMip = clamp(max(unbiasLod + 0.5, 1.0), baseMip, float(numLevels - 1));
     float bevelW = clamp(heightDepth * 1.10, 0.032, 0.13);
 
     // Full UV shift across height domain h in [1.0 (peak +0.5*depth) .. 0.0 (valley -0.5*depth)]
@@ -381,13 +381,13 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     vec2 tileBase = floor(uv);
     vec2 uvTop = uv - dirUV * 0.5;
 
-    // Angle- & distance-adaptive linear steps: fewer steps straight-down and near fadeout (fast!), dense up close (crisp!)
-    int maxLinSteps = (pomQual >= 3u) ? 24 : ((pomQual == 2u) ? 18 : 12);
-    int minLinSteps = (pomQual >= 3u) ? 10 : ((pomQual == 2u) ? 8 : 6);
+    // Angle-, distance- & L2-cache-friendly linear steps (final albedo/normal stay crisp full MIP!)
+    int maxLinSteps = (pomQual >= 3u) ? 16 : ((pomQual == 2u) ? 10 : 6);
+    int minLinSteps = (pomQual >= 3u) ? 8 : ((pomQual == 2u) ? 5 : 4);
     float baseLin   = mix(float(maxLinSteps), float(minLinSteps), clamp(vz, 0.0, 1.0));
     int linearSteps = max(4, int(mix(4.0, baseLin, clamp(distFade, 0.0, 1.0))));
-    int binarySteps = (pomQual >= 3u) ? 4 : 3;
-    int shadowSteps = (pomQual >= 3u) ? 4 : 2;
+    int binarySteps = 2;
+    int shadowSteps = (pomQual >= 3u) ? 2 : 1;
 
     float dt    = 1.0 / float(linearSteps);
     // Avoid per-frame temporal blue-noise dither when TAA/DLSS/XeSS is active to prevent temporal layer slicing
@@ -460,8 +460,8 @@ vec2 applyParallaxOcclusionMapping(vec2 uv, float physicsSlice, vec3 viewDirTS, 
     outPatchNormalTS = normalize(vec3(-(hR - hL) * slopeScale, -(hD - hU) * slopeScale, 1.0));
     outHitSteepWall = (abs(hitH - 0.5) > 0.015) || (length(outPatchNormalTS.xy) > 0.08);
 
-    // Crisp Heightfield Horizon Self-Shadowing toward Sun (lightDirTS): skip past mid-fade where sub-pixel!
-    if (distFade >= 0.35 && lightDirTS.z > 0.05 && hitH < 0.98) {
+    // Crisp Heightfield Horizon Self-Shadowing toward Sun (lightDirTS): skip past mid-fade or Low POM
+    if (pomQual >= 2u && distFade >= 0.45 && lightDirTS.z > 0.05 && hitH < 0.98) {
         vec2 sunUVSpan = (lightDirTS.xy / max(lightDirTS.z, 0.24)) * heightDepth * (1.0 - hitH);
         float shadow = 1.0;
         for (int s = 1; s <= shadowSteps; ++s) {
@@ -660,8 +660,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         bool canPom = !fastDiffuseOnly && (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
-        if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 16.0) {
-            float pomDistFade   = 1.0 - smoothstep(9.0, 16.0, hitDist);
+        if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 10.0) {
+            float pomDistFade   = 1.0 - smoothstep(5.5, 10.0, hitDist);
             vec3 viewDirTS      = vec3(dot(V, T), dot(V, B), dot(V, geomN));
             vec3 sunDirNorm     = normalize(camera.sunDirection.xyz);
             vec3 lightDirTS     = vec3(dot(sunDirNorm, T), dot(sunDirNorm, B), dot(sunDirNorm, geomN));
@@ -1449,8 +1449,8 @@ float traceVisibilityRayDist(vec3 origin, vec3 dir, float maxShadowDist, bool fa
 
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
     // Near primary rays keep dappled leaf/stained-glass .rahit caustics; distant & bounce rays fast-terminate!
-    bool fastOpaque = (prd.bounceIndex > 0u) || (gl_HitTEXT > 40.0);
-    float maxShadowDist = (prd.bounceIndex > 0u) ? 48.0 : 160.0;
+    bool fastOpaque = (prd.bounceIndex > 0u) || (gl_HitTEXT > 16.0);
+    float maxShadowDist = (prd.bounceIndex > 0u) ? 48.0 : 96.0;
     return traceVisibilityRayDist(origin, dir, maxShadowDist, fastOpaque, outTint);
 }
 
@@ -2190,29 +2190,34 @@ void main() {
         * envAmbient * iblScale * skyVisTerm;
 
         if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && (endDim || skyLightNorm > 0.02)) {
-            vec3  iblDir;
-            vec3  iblSkyRad;
-            float iblPdf;
-            vec2 iblBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 73u);
-            sampleImportanceSkyboxDirection(shadingN, geomNormal, L, iblBlue.x, iblBlue.y, iblDir, iblSkyRad, iblPdf);
-            vec3 rtSkyIbl = vec3(0.0);
-            float nDotIbl = dot(shadingN, iblDir);
-            if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
-                vec3 skyTint = vec3(1.0);
-                // Local 28m fast-terminating sky AO ray (eliminates catastrophic 512m divergent hemisphere BVH walks!)
-                float skyVis = (push.enableShadows != 0u) ? traceVisibilityRayDist(shadowOrigin, iblDir, 28.0, true, skyTint) : 1.0;
-                if (skyVis > 0.01) {
-                    vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
-                    vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
-                    float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
-                    if (maxS > 6.5) {
-                        rawSample *= (6.5 / maxS);
+            bool doCheckerSkyIbl = (((gl_LaunchIDEXT.x ^ gl_LaunchIDEXT.y ^ camera.screenDim.z) & 1u) == 0u);
+            if (!doCheckerSkyIbl) {
+                iblLight = baseIbl;
+            } else {
+                vec3  iblDir;
+                vec3  iblSkyRad;
+                float iblPdf;
+                vec2 iblBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 73u);
+                sampleImportanceSkyboxDirection(shadingN, geomNormal, L, iblBlue.x, iblBlue.y, iblDir, iblSkyRad, iblPdf);
+                vec3 rtSkyIbl = vec3(0.0);
+                float nDotIbl = dot(shadingN, iblDir);
+                if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
+                    vec3 skyTint = vec3(1.0);
+                    // Temporal checkerboard 18m fast-terminating sky AO ray (2x fewer divergent hemisphere rays!)
+                    float skyVis = (push.enableShadows != 0u) ? traceVisibilityRayDist(shadowOrigin, iblDir, 18.0, true, skyTint) : 1.0;
+                    if (skyVis > 0.01) {
+                        vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
+                        vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
+                        float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
+                        if (maxS > 6.5) {
+                            rawSample *= (6.5 / maxS);
+                        }
+                        float rtEnvFactor = endDim ? skyVisTerm : max(0.45, camera.skyHorizon.w);
+                        rtSkyIbl = rawSample * mat.ao * rtEnvFactor * (endDim ? 0.58 : 0.42);
                     }
-                    float rtEnvFactor = endDim ? skyVisTerm : max(0.45, camera.skyHorizon.w);
-                    rtSkyIbl = rawSample * mat.ao * rtEnvFactor * (endDim ? 0.58 : 0.42);
                 }
+                iblLight = endDim ? (rtSkyIbl * 0.42 + baseIbl * 0.78) : (rtSkyIbl * 0.45 + baseIbl * 0.55);
             }
-            iblLight = endDim ? (rtSkyIbl * 0.42 + baseIbl * 0.78) : (rtSkyIbl * 0.45 + baseIbl * 0.55);
         } else {
             iblLight = baseIbl;
         }

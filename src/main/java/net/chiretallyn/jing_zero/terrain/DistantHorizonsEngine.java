@@ -1539,6 +1539,10 @@ public final class DistantHorizonsEngine {
                     opaqueLodMeshlets, null, blocksAtlasId,
                     builtOriginX - (float) camX, -camY, builtOriginZ - (float) camZ, true);
             dhQueuedOnRaster = (added > 0);
+            if (!dhQueuedOnRaster) {
+                LOGGER.warn("[DistantHorizonsEngine] DH meshlet queue returned 0 (meshlets={}, verts={}, prims={}); falling back to BLAS if available.",
+                        opaqueLodMeshlets.meshletCount, opaqueLodMeshlets.vertCount, opaqueLodMeshlets.primCount);
+            }
         }
         if (!dhQueuedOnRaster && opaqueLodBlas != null && opaqueLodBlas.isBuilt()
                 && !opaqueLodBlas.getHandle().equals(MemorySegment.NULL)) {
@@ -1617,12 +1621,23 @@ public final class DistantHorizonsEngine {
                     data.wRgba(), data.wLight(), data.wSlice(), data.wPhys(), data.wFlags(),
                     data.wIdx(), data.wV(), data.wI());
         }
-        releaseLodBlases();
-        this.opaqueLodBlas = newOpaque;
-        this.waterLodBlas = newWater;
-        this.opaqueLodMeshlets = newOpaqueMeshlets;
-        this.builtOriginX = data.originX();
-        this.builtOriginZ = data.originZ();
+        // Never wipe previously visible DH geometry with an empty intermediate progressive batch
+        if (data.opV() > 0 && data.opI() > 0) {
+            releaseLodBlases();
+            this.opaqueLodBlas = newOpaque;
+            this.waterLodBlas = newWater;
+            this.opaqueLodMeshlets = newOpaqueMeshlets;
+            this.builtOriginX = data.originX();
+            this.builtOriginZ = data.originZ();
+        } else if (newWater != null) {
+            if (this.waterLodBlas != null) {
+                try {
+                    this.waterLodBlas.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            this.waterLodBlas = newWater;
+        }
     }
 
     private boolean ensureGpuPipeline(VulkanContext ctx) {
