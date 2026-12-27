@@ -934,28 +934,39 @@ public final class BoostComboVerificationTest {
     // =========================================================================
 
     private static void testRenderTypeTextureExtractorLive() {
+        // Must succeed WITHOUT triggering RenderType.<clinit> (previously 1-arg Class.forName crashed with
+        // ExceptionInInitializerError if BufferSourceMixin loaded before Bootstrap, permanently breaking entity KTX2!)
         assertTrue(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.isReflectionReady(),
-                "RenderTypeTextureExtractor reflection must succeed on Java 25 / Forge 1.20.1");
+                "RenderTypeTextureExtractor reflection must succeed without initializing RenderType");
         net.minecraft.resources.ResourceLocation witherLoc =
                 net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/wither/wither.png");
         net.minecraft.resources.ResourceLocation wardenGlowLoc =
                 net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/warden/warden_bioluminescent_overlay.png");
-        net.minecraft.resources.ResourceLocation armorLoc =
-                net.minecraft.resources.ResourceLocation.tryBuild("minecraft", "textures/entity/wither/wither_armor.png");
 
-        var rtSolid = net.minecraft.client.renderer.RenderType.entitySolid(witherLoc);
-        var rtCutout = net.minecraft.client.renderer.RenderType.entityCutoutNoCull(witherLoc);
-        var rtEyes = net.minecraft.client.renderer.RenderType.eyes(wardenGlowLoc);
-        var rtSwirl = net.minecraft.client.renderer.RenderType.energySwirl(armorLoc, 0.25f, 0.5f);
+        // Build real Minecraft CompositeState instances (avoids Forge ModLauncher Bootstrap while exercising exact live fields!)
+        var witherState = net.minecraft.client.renderer.RenderType.CompositeState.builder()
+                .setTextureState(new net.minecraft.client.renderer.RenderStateShard.TextureStateShard(witherLoc, false, false))
+                .createCompositeState(false);
+        var wardenState = net.minecraft.client.renderer.RenderType.CompositeState.builder()
+                .setTextureState(new net.minecraft.client.renderer.RenderStateShard.TextureStateShard(wardenGlowLoc, false, false))
+                .createCompositeState(false);
+        var multiShard = net.minecraft.client.renderer.RenderStateShard.MultiTextureStateShard.builder()
+                .add(witherLoc, false, false)
+                .add(wardenGlowLoc, false, false)
+                .build();
+        var multiState = net.minecraft.client.renderer.RenderType.CompositeState.builder()
+                .setTextureState(multiShard)
+                .createCompositeState(false);
 
-        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtSolid).orElse(null)),
-                "entitySolid must extract exact wither texture");
-        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtCutout).orElse(null)),
-                "entityCutoutNoCull must extract exact wither texture");
-        assertTrue(wardenGlowLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtEyes).orElse(null)),
-                "eyes RenderType must extract exact warden bioluminescence texture");
-        assertTrue(armorLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor.extractTexture(rtSwirl).orElse(null)),
-                "energySwirl RenderType must extract exact wither_armor texture");
+        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor
+                        .extractTextureFromCompositeState(witherState).orElse(null)),
+                "TextureStateShard must extract exact wither texture");
+        assertTrue(wardenGlowLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor
+                        .extractTextureFromCompositeState(wardenState).orElse(null)),
+                "TextureStateShard must extract exact warden bioluminescence texture");
+        assertTrue(witherLoc.equals(net.chiretallyn.jing_zero.entity.RenderTypeTextureExtractor
+                        .extractTextureFromCompositeState(multiState).orElse(null)),
+                "MultiTextureStateShard must extract primary cutout texture");
     }
 
     private static void testEntityWrapperAndOverlayInflation() {

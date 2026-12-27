@@ -105,30 +105,39 @@ public final class RenderTypeTextureExtractor {
         return VH_COMP_STATE != null && VH_TEX_STATE != null && VH_OPT_TEX != null;
     }
 
+    public static Optional<ResourceLocation> extractTextureFromCompositeState(Object state) {
+        if (state == null || VH_TEX_STATE == null) {
+            return Optional.empty();
+        }
+        try {
+            Object texShard = VH_TEX_STATE.get(state);
+            if (texShard instanceof RenderStateShard.TextureStateShard && VH_OPT_TEX != null) {
+                Object opt = VH_OPT_TEX.get(texShard);
+                if (opt instanceof Optional<?> o && o.isPresent() && o.get() instanceof ResourceLocation rl) {
+                    return Optional.of(rl);
+                }
+            } else if (texShard != null && VH_MULTI_CUTOUT_TEX != null
+                    && texShard.getClass().getName().endsWith("$MultiTextureStateShard")) {
+                Object opt = VH_MULTI_CUTOUT_TEX.get(texShard);
+                if (opt instanceof Optional<?> o && o.isPresent() && o.get() instanceof ResourceLocation rl) {
+                    return Optional.of(rl);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return Optional.empty();
+    }
+
     public static Optional<ResourceLocation> extractTexture(RenderType rt) {
         if (rt == null || VH_COMP_STATE == null || VH_TEX_STATE == null) {
             return Optional.empty();
         }
         return CACHE.computeIfAbsent(rt, key -> {
             try {
-                Object state = VH_COMP_STATE.get(key);
-                if (state == null) return Optional.empty();
-                Object texShard = VH_TEX_STATE.get(state);
-                if (texShard instanceof RenderStateShard.TextureStateShard && VH_OPT_TEX != null) {
-                    Object opt = VH_OPT_TEX.get(texShard);
-                    if (opt instanceof Optional<?> o && o.isPresent() && o.get() instanceof ResourceLocation rl) {
-                        return Optional.of(rl);
-                    }
-                } else if (texShard != null && VH_MULTI_CUTOUT_TEX != null
-                        && texShard.getClass().getName().endsWith("$MultiTextureStateShard")) {
-                    Object opt = VH_MULTI_CUTOUT_TEX.get(texShard);
-                    if (opt instanceof Optional<?> o && o.isPresent() && o.get() instanceof ResourceLocation rl) {
-                        return Optional.of(rl);
-                    }
-                }
+                return extractTextureFromCompositeState(VH_COMP_STATE.get(key));
             } catch (Throwable ignored) {
+                return Optional.empty();
             }
-            return Optional.empty();
         });
     }
 }
