@@ -1832,7 +1832,12 @@ void main() {
         float sunElevF = smoothstep(-0.06, 0.10, L.y);
         if (!endD && !netherD && camera.sunDirection.w > 0.001 && sunElevF > 0.001 && dot(geomNormal, L) > 0.0) {
             vec3 shT = vec3(1.0);
-            float vis = (push.enableShadows != 0u) ? traceVisibilityRayDist(worldPos + geomNormal * 0.015, L, 48.0, true, shT) : 1.0;
+            float vis = 1.0;
+            if (push.enableShadows != 0u) {
+                bool inSm = false;
+                float smVis = sampleSunShadowMapPcf(worldPos, geomNormal, gl_HitTEXT, vec2(0.25, 0.75), false, inSm);
+                vis = inSm ? smVis : traceVisibilityRayDist(worldPos + geomNormal * 0.015, L, 48.0, true, shT);
+            }
             if (vis > 0.01) {
                 float tw = exp(-jzSqr((L.y - 0.04) * (1.0 / 0.16)));
                 vec3 sCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(tw * 1.15, 0.0, 1.0))
@@ -2097,8 +2102,15 @@ void main() {
             shadowVisibility = horizonSh;
         } else if (dot(geomNormal, sunShadowDir) > 0.0 || backLitFoliage) {
             if (push.enableShadows != 0u) {
-                vec3 traceOrig = backLitFoliage ? (displacedOrigin - geomNormal * 0.015) : shadowOrigin;
-                shadowVisibility = traceVisibilityRay(traceOrig, sunShadowDir, shadowTint);
+                bool inSm = false;
+                vec3 smNormal = backLitFoliage ? -geomNormal : geomNormal;
+                float smVis = sampleSunShadowMapPcf(worldPos, smNormal, gl_HitTEXT, sunBlue, prd.bounceIndex == 0u, inSm);
+                if (inSm) {
+                    shadowVisibility = smVis;
+                } else {
+                    vec3 traceOrig = backLitFoliage ? (displacedOrigin - geomNormal * 0.015) : shadowOrigin;
+                    shadowVisibility = traceVisibilityRay(traceOrig, sunShadowDir, shadowTint);
+                }
             } else {
                 shadowVisibility = 1.0;
             }

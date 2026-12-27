@@ -1,0 +1,88 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_KHR_shader_subgroup_ballot : enable
+#extension GL_KHR_shader_subgroup_arithmetic : enable
+
+// ==============================================================================
+// JingZero Hardware Meshlet Sun Shadow Map Task Shader (2048x2048 D32F Ortho)
+// ==============================================================================
+// Reuses the active resident chunk meshlets directly on RTX hardware rasterizers,
+// offloading primary & bounce sun shadow rays from RT Cores to Raster + ROP + TMU.
+// Deliberately omits camera backface-cone and Hi-Z culling so off-screen casters
+// behind/above the player still project seamless shadows into the camera frustum.
+// ==============================================================================
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+struct MeshletDesc {
+    vec4 boundingSphere; // xyz = camera-relative center, w = radius
+    vec4 normalCone;
+    uint vertexOffset;
+    uint vertexCount;
+    uint primitiveOffset;
+    uint primitiveCount;
+    vec4 chunkOffset;    // xyz = camera-relative chunk offset, w > 0.5 => DH meshlet
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
+    MeshletDesc meshlets[];
+};
+
+layout(std140, set = 0, binding = 3) uniform Tier3SceneUBO {
+    vec4 sunDirIntensity;
+    vec4 skyZenithFog;
+    vec4 skyHorizonAmbient;
+    vec4 camPosTime;
+    ivec4 targetedBlockPos;
+    vec4 mipAdaptiveParams;
+    vec4 dimFlags;          // y < -0.5 => culling disabled in Video Settings
+    mat4 prevViewProj;
+    vec4 prevCamDelta;
+} scene;
+
+layout(push_constant) uniform MeshletPush {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    uint meshletCount;
+} push;
+
+struct MeshletTaskPayload {
+    uint meshletIndices[32];
+};
+
+taskPayloadSharedEXT MeshletTaskPayload payload;
+
+bool isShadowMeshletVisible(MeshletDesc d) {
+    // Distant Horizons macro meshlets live past normal loaded chunks (outside 72m sun shadow box)
+    if (d.chunkOffset.w > 0.5) {
+        return false;
+    }
+    // Respect Video Settings cullingEnabled=false honestly while keeping ortho bounds clean
+    if (scene.dimFlags.y < -0.5) {
+        return true;
+    }
+    vec3 center = d.boundingSphere.xyz;
+    float radius = d.boundingSphere.w;
+    for (int i = 0; i < 6; i++) {
+        if (dot(push.frustumPlanes[i].xyz, center) + push.frustumPlanes[i].w < -radius) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    bool visible = (gid < push.meshletCount) && isShadowMeshletVisible(meshlets[gid]);
+
+    uvec4 ballot = subgroupBallot(visible);
+    uint visibleCount = subgroupBallotBitCount(ballot);
+    if (visible) {
+        uint outSlot = subgroupBallotExclusiveBitCount(ballot);
+        payload.meshletIndices[outSlot] = gid;
+    }
+
+    if (gl_LocalInvocationIndex == 0u) {
+        EmitMeshTasksEXT(visibleCount, 1u, 1u);
+    }
+}

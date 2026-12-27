@@ -738,11 +738,34 @@ public class HardwareMonitor {
         thermalThread.start();
     }
 
+    private static volatile Process activeThermalProc = null;
+    private static volatile boolean thermalShutdownHookRegistered = false;
+
+    private static boolean isTelemetryOverlayActive() {
+        try {
+            return net.chiretallyn.jing_zero.ui.JZTelemetryController.shouldRenderOverlay();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static void runWindowsThermalLoop() {
         long pid = 0L;
         try {
             pid = ProcessHandle.current().pid();
         } catch (Throwable ignored) {
+        }
+        if (!thermalShutdownHookRegistered) {
+            thermalShutdownHookRegistered = true;
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+                Process p = activeThermalProc;
+                if (p != null) {
+                    try {
+                        p.destroyForcibly();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }, "JingZero-ThermalShutdown"));
         }
         String psScript =
                 "$ErrorActionPreference='SilentlyContinue'; " +
@@ -768,16 +791,25 @@ public class HardwareMonitor {
                         "    elseif ($tz -and $tz.Temperature -gt 200) { $t = $tz.Temperature - 273.15; $src = ($tz.Name -replace '^\\\\_TZ\\.','') }; " +
                         "  }; " +
                         "  if ($null -ne $t) { [Console]::WriteLine([string]::Format([System.Globalization.CultureInfo]::InvariantCulture, 'CPUTEMP={0:F1}|{1}', $t, $src)); [Console]::Out.Flush() }; " +
-                        "  Start-Sleep -Milliseconds 2000; " +
+                        "  Start-Sleep -Milliseconds 3000; " +
                         "}";
         while (running) {
+            // Do NOT spawn background PowerShell WMI polling unless the F3 Telemetry overlay is actually open!
+            if (!isTelemetryOverlayActive()) {
+                try {
+                    Thread.sleep(2000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                continue;
+            }
             Process p = null;
             try {
                 p = new ProcessBuilder("powershell", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript)
                         .redirectErrorStream(true)
                         .start();
-                final Process procRef = p;
-                Runtime.getRuntime().addShutdownHook(new Thread(procRef::destroyForcibly, "JingZero-ThermalShutdown"));
+                activeThermalProc = p;
+                long lastVisibleMs = System.currentTimeMillis();
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                     String line;
                     while (running && (line = r.readLine()) != null) {
@@ -789,6 +821,11 @@ public class HardwareMonitor {
                                 cpuTempSource = (parts.length > 1 && !parts[1].isBlank()) ? parts[1].trim() : "ACPI";
                             }
                         }
+                        if (isTelemetryOverlayActive()) {
+                            lastVisibleMs = System.currentTimeMillis();
+                        } else if (System.currentTimeMillis() - lastVisibleMs > 15_000L) {
+                            break; // F3 closed for >15s: shut down PowerShell WMI child to save CPU
+                        }
                     }
                 }
             } catch (Throwable ignored) {
@@ -798,10 +835,13 @@ public class HardwareMonitor {
                         p.destroyForcibly();
                     } catch (Throwable ignored) {
                     }
+                    if (activeThermalProc == p) {
+                        activeThermalProc = null;
+                    }
                 }
             }
             try {
-                Thread.sleep(4000);
+                Thread.sleep(2000);
             } catch (InterruptedException e) {
                 break;
             }
@@ -867,57 +907,81 @@ public class HardwareMonitor {
             osBean = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
         } catch (Throwable ignored) {}
 
+        boolean firstSample = true;
+        long lastProcessCpuPollMs = 0L;
+
         while (running) {
+            boolean f3Active = isTelemetryOverlayActive();
             try {
-                pollCpu(osBean);
-                pollRam(osBean);
-                pollGpu();
-                pollDisk();
-                pollJavaGc();
-
-                try {
-                    cpuThreads = ManagementFactory.getThreadMXBean().getThreadCount();
-                } catch (Throwable ignored) {}
-
-                if (osBean != null) {
-                    double sysLoad = osBean.getCpuLoad();
-                    if (sysLoad >= 0) {
-                        cpuUsagePercent = (float)(sysLoad * 100.0);
+                if (f3Active || firstSample) {
+                    pollCpu(osBean, true);
+                    pollRam(osBean);
+                    pollGpu();
+                    if (f3Active) {
+                        // Only invoke Windows PdhCollectQueryData when F3 telemetry is actually visible!
+                        // Eliminates 32.34s VTune hotspot in pdh.DLL during normal gameplay.
+                        pollDisk();
                     }
-                    double pLoad = osBean.getProcessCpuLoad();
-                    if (pLoad >= 0) {
-                        gameCpuOverhead = (float)(pLoad * 100.0);
+                    pollJavaGc();
+
+                    try {
+                        cpuThreads = ManagementFactory.getThreadMXBean().getThreadCount();
+                    } catch (Throwable ignored) {
                     }
-                }
 
-                pushHistory(cpuHistory, cpuUsagePercent);
-                pushHistory(cpuKernelHistory, cpuKernelUsagePercent);
-                pushHistory(ramHistory, ramUsagePercent);
-                pushHistory(gpuHistory, gpuUsage);
-                pushHistory(ssdHistory, ssdUsage);
-                pushHistory(gpuVramHistory, (isDiscreteGpu && gpuVramTotalGb > 0f) ? Math.min(100f, (gpuVramUsedGb / gpuVramTotalGb) * 100f) : 0f);
-                pushHistory(gpuEngine3dHistory, gpuEngine3dPct);
-                pushHistory(gpuEngineCopyHistory, gpuEngineCopyPct);
-                pushHistory(gpuEngineComputeHistory, gpuEngineComputePct);
-                pushHistory(gpuEngineVideoHistory, gpuEngineVideoPct);
-                pushHistory(diskReadHistory, diskReadSpeedMb);
-                pushHistory(diskWriteHistory, diskWriteSpeedMb);
-                for (int c = 0; c < MAX_LOGICAL_CORES; c++) {
-                    pushHistory(perCoreCpuHistory[c], perCoreCpuPercent[c]);
-                    pushHistory(perCoreCpuKernelHistory[c], perCoreCpuKernelPercent[c]);
-                }
+                    // On Windows, OperatingSystemMXBean.getCpuLoad/getProcessCpuLoad internally invoke PDH!
+                    // GetSystemTimes already updated cpuUsagePercent; throttle getProcessCpuLoad to 1 Hz when F3 is open.
+                    long nowMs = System.currentTimeMillis();
+                    if (osBean != null && f3Active && (nowMs - lastProcessCpuPollMs >= 1000L)) {
+                        lastProcessCpuPollMs = nowMs;
+                        if (!IS_WINDOWS) {
+                            double sysLoad = osBean.getCpuLoad();
+                            if (sysLoad >= 0) {
+                                cpuUsagePercent = (float) (sysLoad * 100.0);
+                            }
+                        }
+                        double pLoad = osBean.getProcessCpuLoad();
+                        if (pLoad >= 0) {
+                            gameCpuOverhead = (float) (pLoad * 100.0);
+                        }
+                    }
 
+                    pushHistory(cpuHistory, cpuUsagePercent);
+                    pushHistory(cpuKernelHistory, cpuKernelUsagePercent);
+                    pushHistory(ramHistory, ramUsagePercent);
+                    pushHistory(gpuHistory, gpuUsage);
+                    pushHistory(ssdHistory, ssdUsage);
+                    pushHistory(gpuVramHistory, (isDiscreteGpu && gpuVramTotalGb > 0f) ? Math.min(100f, (gpuVramUsedGb / gpuVramTotalGb) * 100f) : 0f);
+                    pushHistory(gpuEngine3dHistory, gpuEngine3dPct);
+                    pushHistory(gpuEngineCopyHistory, gpuEngineCopyPct);
+                    pushHistory(gpuEngineComputeHistory, gpuEngineComputePct);
+                    pushHistory(gpuEngineVideoHistory, gpuEngineVideoPct);
+                    pushHistory(diskReadHistory, diskReadSpeedMb);
+                    pushHistory(diskWriteHistory, diskWriteSpeedMb);
+                    for (int c = 0; c < MAX_LOGICAL_CORES; c++) {
+                        pushHistory(perCoreCpuHistory[c], perCoreCpuPercent[c]);
+                        pushHistory(perCoreCpuKernelHistory[c], perCoreCpuKernelPercent[c]);
+                    }
+                    firstSample = false;
+                } else {
+                    // F3 closed: ultra-lightweight 1 Hz heartbeat (single GetSystemTimes + zero-cost Vulkan timestamp GPU check).
+                    // ZERO PDH, ZERO NtQuerySystemInformation, ZERO ThreadMXBean/GC JMX, ZERO osBean PDH!
+                    pollCpu(osBean, false);
+                    pollGpu();
+                    pushHistory(cpuHistory, cpuUsagePercent);
+                    pushHistory(cpuKernelHistory, cpuKernelUsagePercent);
+                }
             } catch (Throwable ignored) {}
 
             try {
-                Thread.sleep(100);
+                Thread.sleep(f3Active ? 250L : 1000L);
             } catch (InterruptedException e) {
                 break;
             }
         }
     }
 
-    private static void pollCpu(com.sun.management.OperatingSystemMXBean osBean) {
+    private static void pollCpu(com.sun.management.OperatingSystemMXBean osBean, boolean detailed) {
         if (IS_WINDOWS && winGetSystemTimesHandle != null) {
             try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment pIdle = arena.allocate(ValueLayout.JAVA_LONG);
@@ -992,7 +1056,7 @@ public class HardwareMonitor {
             }
         }
 
-        if (IS_WINDOWS) {
+        if (IS_WINDOWS && detailed) {
             if (winGetTickCount64Handle != null) {
                 try {
                     systemUptimeSeconds = (long) winGetTickCount64Handle.invoke() / 1000L;
@@ -1066,9 +1130,12 @@ public class HardwareMonitor {
         if (!archSpecsSynced) {
             syncCpuArchitectureTelemetry();
         }
-        try {
-            cpuThreads = ManagementFactory.getThreadMXBean().getThreadCount();
-        } catch (Throwable ignored) {}
+        if (detailed) {
+            try {
+                cpuThreads = ManagementFactory.getThreadMXBean().getThreadCount();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     private static void syncCpuArchitectureTelemetry() {
@@ -1292,7 +1359,7 @@ public class HardwareMonitor {
     private static void pollDisk() {
         if (IS_WINDOWS && pdhReady && winPdhCollectQueryDataHandle != null && winPdhGetFormattedCounterValueHandle != null) {
             long now = System.currentTimeMillis();
-            if (now - lastPdhSampleMs >= 250L) {
+            if (now - lastPdhSampleMs >= 1000L) {
                 lastPdhSampleMs = now;
                 try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                     if ((int) winPdhCollectQueryDataHandle.invoke(pdhQueryHandle) == 0) {

@@ -167,7 +167,10 @@ public final class TbbTaskArena implements AutoCloseable {
                             }
                         },
                         isWorker -> {
-                            if (isWorker) {
+                            // COMPUTE_PARALLEL is already HighQoS + Normal priority + full compute tile;
+                            // skipping reset on exit avoids ping-ponging kernel syscalls when TBB workers
+                            // rapidly re-enter COMPUTE_ARENA across chunk/mesh bursts!
+                            if (isWorker && role != CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {
                                 CpuThreadScheduler.resetCurrentThreadToNeutral();
                             }
                         }

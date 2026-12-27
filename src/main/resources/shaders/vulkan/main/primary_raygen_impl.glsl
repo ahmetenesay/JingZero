@@ -169,8 +169,15 @@ vec3 evaluateVolumetricCelestialShafts(
         float vklDens = sampleOpenVklAtmoDensity(samplePos);
         float sigmaS = airDens + mistDens + vklDens * 0.0022;
 
-        vec3 shadowTint;
-        float geomVis = traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
+        vec3 shadowTint = vec3(1.0);
+        float geomVis;
+        if (useSun && !endDim) {
+            bool inSm = false;
+            float smVis = sampleSunShadowMapPcf(samplePos, vec3(0.0), tSample, vec2(jitter, 0.5), false, inSm);
+            geomVis = inSm ? smVis : traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
+        } else {
+            geomVis = traceVolumetricVisibilityDist(samplePos, celDir, 96.0, true, shadowTint);
+        }
         float effVis = geomVis * cloudVis;
         occludedAccum += (1.0 - effVis);
         if (effVis > 0.005) {
@@ -994,11 +1001,16 @@ void main() {
                                 float shVis;
                                 if (useRasterShadingOnly) {
                                     shVis = horizonVis;
+                                } else if (push.enableShadows != 0u) {
+                                    bool inShadowBox = false;
+                                    vec2 shBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 19u);
+                                    float smVis = sampleSunShadowMapPcf(gWorldPos, gN, gDist, shBlue, true, inShadowBox);
+                                    float baseVis = inShadowBox
+                                    ? smVis
+                                    : traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 64.0, true, shTint);
+                                    shVis = mix(baseVis, horizonVis, rTransition);
                                 } else {
-                                    float rtVis = (push.enableShadows != 0u)
-                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 64.0, gDist > 8.0, shTint)
-                                    : 1.0;
-                                    shVis = mix(rtVis, horizonVis, rTransition);
+                                    shVis = 1.0;
                                 }
                                 prd.sunVisibility = toFp16Unit(shVis);
                                 if (shVis > 0.01) {

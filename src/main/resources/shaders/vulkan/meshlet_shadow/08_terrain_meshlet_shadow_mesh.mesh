@@ -1,0 +1,128 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+// ==============================================================================
+// JingZero Hardware Meshlet Sun Shadow Map Mesh Shader (Depth-Only Fast Path)
+// ==============================================================================
+// Minimal vertex payload (UV + flags only, zero normals/motion/prevViewProj)
+// with identical foliage wind displacement so leaf shadows sway in lockstep!
+// ==============================================================================
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 64, max_primitives = 124) out;
+
+struct MeshletDesc {
+    vec4 boundingSphere;
+    vec4 normalCone;
+    uint vertexOffset;
+    uint vertexCount;
+    uint primitiveOffset;
+    uint primitiveCount;
+    vec4 chunkOffset;
+};
+
+struct MeshletVertex {
+    vec4  posAndUvU;   // xyz = camera-relative local pos, w = u
+    vec4  normAndUvV;  // xyz = geometric normal, w = v
+    vec4  colorTint;   // rgba tint
+    uvec4 meta;        // x = faceSlice[15:0] | sharedPhys[31:16], y = pbrFlags, z = packedLight, w = reserved
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer MeshletDescs {
+    MeshletDesc meshlets[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer MeshletVertices {
+    MeshletVertex vertices[];
+};
+
+layout(std430, set = 0, binding = 2) readonly buffer MeshletPrimitives {
+    uint packedIndices[];
+};
+
+layout(std140, set = 0, binding = 3) uniform Tier3SceneUBO {
+    vec4 sunDirIntensity;
+    vec4 skyZenithFog;
+    vec4 skyHorizonAmbient;
+    vec4 camPosTime;
+    ivec4 targetedBlockPos;
+    vec4 mipAdaptiveParams;
+    vec4 dimFlags;
+    mat4 prevViewProj;
+    vec4 prevCamDelta;
+} scene;
+
+layout(push_constant) uniform MeshletPush {
+    mat4 viewProj;
+    vec4 frustumPlanes[6];
+    uint meshletCount;
+} push;
+
+struct MeshletTaskPayload {
+    uint meshletIndices[32];
+};
+
+taskPayloadSharedEXT MeshletTaskPayload payload;
+
+layout(location = 0) out vec2 outUv[];
+layout(location = 1) flat out uvec2 outSliceAndFlags[];
+
+vec3 jzComputeFoliageWindOffsetShadow(vec3 worldPos, uint pbrFlags) {
+    bool isFoliage = ((pbrFlags & 16u) != 0u) || ((pbrFlags & 1024u) != 0u);
+    if (!isFoliage) {
+        return vec3(0.0);
+    }
+    float timeSec = scene.camPosTime.w;
+    float windStrength = max(0.35, scene.prevCamDelta.w);
+    float heading = 0.52 + 0.35 * sin(timeSec * 0.015) + 0.15 * cos(timeSec * 0.0073);
+    vec2 wDir = vec2(cos(heading), sin(heading));
+    vec2 wPerp = vec2(-wDir.y, wDir.x);
+
+    float proj = dot(worldPos.xz, wDir);
+    float crossP = dot(worldPos.xz, wPerp);
+    float gust1 = 0.65 + 0.35 * sin(timeSec * 1.15 - proj * 0.11 + worldPos.y * 0.04);
+    float gust2 = 0.25 * sin(timeSec * 2.45 - proj * 0.27 + crossP * 0.19);
+    float flutter = 0.22 * sin(timeSec * 4.30 + worldPos.x * 1.7 + worldPos.z * 1.3 + worldPos.y * 0.9);
+    float eddy = 0.30 * sin(timeSec * 1.85 + crossP * 0.31 - proj * 0.08);
+
+    float fracY = fract(worldPos.y);
+    bool isCutoutGround = ((pbrFlags & 1024u) != 0u) && ((pbrFlags & 16u) == 0u);
+    float rootAnchor = isCutoutGround ? smoothstep(0.04, 0.85, fracY) : (0.55 + 0.45 * smoothstep(0.0, 0.9, fracY));
+    float amp = (isCutoutGround ? 0.055 : 0.038) * windStrength * rootAnchor;
+
+    vec2 horiz = wDir * (amp * (gust1 + gust2 + flutter * 0.35)) + wPerp * (amp * eddy * 0.6);
+    float vert = amp * 0.22 * sin(timeSec * 2.1 + proj * 0.22 + worldPos.y * 0.7);
+    return vec3(horiz.x, vert, horiz.y);
+}
+
+void main() {
+    uint meshletIdx = payload.meshletIndices[gl_WorkGroupID.x];
+    MeshletDesc desc = meshlets[meshletIdx];
+
+    uint vCount = min(desc.vertexCount, 64u);
+    uint pCount = min(desc.primitiveCount, 124u);
+    SetMeshOutputsEXT(vCount, pCount);
+
+    for (uint i = gl_LocalInvocationIndex; i < vCount; i += 32u) {
+        MeshletVertex v = vertices[desc.vertexOffset + i];
+        vec3 shiftedPos = v.posAndUvU.xyz + desc.chunkOffset.xyz;
+        vec3 baseWorldPos = shiftedPos + scene.camPosTime.xyz;
+        vec3 windOff = jzComputeFoliageWindOffsetShadow(baseWorldPos, v.meta.y);
+        vec3 localPos = shiftedPos + windOff;
+        // Exact Vulkan [0, 1] linear orthographic sun depth (clamped safely to avoid near-plane shadow clipping)
+        vec4 lightClip = push.viewProj * vec4(localPos, 1.0);
+        lightClip.z = clamp(lightClip.z, 0.0001, 0.9999);
+        gl_MeshVerticesEXT[i].gl_Position = lightClip;
+        outUv[i] = vec2(v.posAndUvU.w, v.normAndUvV.w);
+        outSliceAndFlags[i] = uvec2(v.meta.x, v.meta.y);
+    }
+
+    for (uint p = gl_LocalInvocationIndex; p < pCount; p += 32u) {
+        uint packed = packedIndices[desc.primitiveOffset + p];
+        gl_PrimitiveTriangleIndicesEXT[p] = uvec3(
+            packed & 0xFFu,
+            (packed >> 8u) & 0xFFu,
+            (packed >> 16u) & 0xFFu
+        );
+    }
+}

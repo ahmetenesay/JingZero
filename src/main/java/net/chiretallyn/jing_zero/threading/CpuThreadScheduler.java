@@ -93,6 +93,37 @@ public final class CpuThreadScheduler {
     private static final AtomicBoolean PROCESS_QOS_CONFIGURED = new AtomicBoolean(false);
     private static volatile boolean PREFER_TBBBIND_MODE = false;
 
+    private static final ThreadLocal<WinThreadSchedState> WIN_THREAD_STATE =
+            ThreadLocal.withInitial(WinThreadSchedState::new);
+
+    /**
+     * Disables Windows 11 Process-Level Power Throttling (EcoQoS) so the JVM process is NEVER
+     * automatically downgraded onto E-cores when running in console, Gradle, or unfocused window mode.
+     * Safe &amp; idempotent on all platforms.
+     */
+    public static boolean disableProcessPowerThrottling() {
+        if (PROCESS_QOS_CONFIGURED.get()) {
+            return true;
+        }
+        if (!IS_WINDOWS || MH_GET_CURRENT_PROCESS == null || MH_SET_PROCESS_INFO == null) {
+            return false;
+        }
+        try {
+            long hProc = (long) MH_GET_CURRENT_PROCESS.invokeExact();
+            int ok = (int) MH_SET_PROCESS_INFO.invokeExact(
+                    hProc, PROCESS_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
+            if (PROCESS_QOS_CONFIGURED.compareAndSet(false, true)) {
+                LOGGER.info("[CpuThreadScheduler] Process-level Windows EcoQoS disabled (result={}, Arch={}, P-Mask=0x{}, E-Mask=0x{}).",
+                        ok, CpuArchitecture.getArchitectureType().name(),
+                        Long.toHexString(MASK_RENDER), Long.toHexString(MASK_BACKGROUND));
+            }
+            return ok != 0;
+        } catch (Throwable t) {
+            LOGGER.debug("[CpuThreadScheduler] SetProcessInformation fallback: {}", t.getMessage());
+            return false;
+        }
+    }
+
     public static boolean isPreferTbbBindMode() {
         return PREFER_TBBBIND_MODE;
     }
@@ -338,27 +369,101 @@ public final class CpuThreadScheduler {
         return out;
     }
 
-    /**
-     * Disables Windows 11 Process-Level Power Throttling (EcoQoS) so the JVM process is NEVER
-     * automatically downgraded onto E-cores when running in console, Gradle, or unfocused window mode.
-     * Safe &amp; idempotent on all platforms.
-     */
-    public static boolean disableProcessPowerThrottling() {
-        if (!IS_WINDOWS || MH_GET_CURRENT_PROCESS == null || MH_SET_PROCESS_INFO == null) {
-            return false;
-        }
+    private static boolean applyRoleWindows(ThreadRole role, boolean strictAffinity) {
+        if (MH_GET_CURRENT_THREAD == null) return false;
         try {
-            long hProc = (long) MH_GET_CURRENT_PROCESS.invokeExact();
-            int ok = (int) MH_SET_PROCESS_INFO.invokeExact(
-                    hProc, PROCESS_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
-            if (PROCESS_QOS_CONFIGURED.compareAndSet(false, true)) {
-                LOGGER.info("[CpuThreadScheduler] Process-level Windows EcoQoS disabled (result={}, Arch={}, P-Mask=0x{}, E-Mask=0x{}).",
-                        ok, CpuArchitecture.getArchitectureType().name(),
-                        Long.toHexString(MASK_RENDER), Long.toHexString(MASK_BACKGROUND));
+            WinThreadSchedState st = WIN_THREAD_STATE.get();
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            boolean anyApplied = false;
+
+            // 1. Thread Power Throttling (HighQoS for Render/Audio/Compute, EcoQoS for Background/IO)
+            if (MH_SET_THREAD_INFO != null) {
+                int desiredEco = (role == ThreadRole.BACKGROUND_WORKER || role == ThreadRole.IO_LOW_POWER) ? 1 : 0;
+                if (st.ecoState != desiredEco) {
+                    long qosAddr = (desiredEco == 1) ? ECO_QOS_STATE.address() : HIGH_QOS_STATE.address();
+                    int ok = (int) MH_SET_THREAD_INFO.invokeExact(hThread, THREAD_POWER_THROTTLING, qosAddr, 12);
+                    if (ok != 0) {
+                        st.ecoState = desiredEco;
+                        anyApplied = true;
+                    }
+                } else {
+                    anyApplied = true;
+                }
             }
-            return ok != 0;
+
+            // 2. CPU Set preference (Windows 10/11 Thread Director soft pinning, supports >64 cores)
+            // When user explicitly selects tbbbind_2_5 work strategy and tbbbind_2_5 is active, yield
+            // core placement to tbbbind_2_5 unless strict affinity is explicitly requested.
+            boolean yieldToTbbBind = !strictAffinity && PREFER_TBBBIND_MODE && CpuArchitecture.isTbbBindActive();
+            MemorySegment setsSeg = getCpuSetSegment(role);
+            int setsLen = getCpuSetLength(role);
+            if (!yieldToTbbBind) {
+                if (!strictAffinity && MH_SET_THREAD_SELECTED_CPU_SETS != null
+                        && setsSeg != null && !setsSeg.equals(MemorySegment.NULL) && setsLen > 0) {
+                    long desiredAddr = setsSeg.address();
+                    if (st.cpuSetsAddr != desiredAddr || st.cpuSetsLen != setsLen) {
+                        int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, desiredAddr, setsLen);
+                        if (ok != 0) {
+                            st.cpuSetsAddr = desiredAddr;
+                            st.cpuSetsLen = setsLen;
+                            anyApplied = true;
+                        }
+                    } else {
+                        anyApplied = true;
+                    }
+                } else if (MH_SET_THREAD_AFFINITY_MASK != null) {
+                    long mask = getAffinityMaskForRole(role);
+                    if (mask != 0L) {
+                        if (strictAffinity || st.affMask != mask) {
+                            long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, mask);
+                            if (prev != 0L) {
+                                st.affMask = mask;
+                                anyApplied = true;
+                            }
+                        } else {
+                            anyApplied = true;
+                        }
+                    }
+                }
+            }
+
+            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) so
+            //    audio/Embree ART can use idle P-cores via soft CPU Sets and spill freely to E-cores
+            //    under GPU-feed pressure without EVER preempting Render/Vulkan or starving Windows DWM!
+            if (MH_SET_THREAD_PRIORITY != null) {
+                int prio = switch (role) {
+                    case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
+                    case AUDIO_REALTIME, COMPUTE_PARALLEL -> THREAD_PRIORITY_NORMAL;
+                    case SERVER_TICK_ADAPTIVE -> net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
+                            .getInstance().getCurrentWorkerWindowsPriority();
+                    case BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
+                };
+                if (st.winPrio != prio) {
+                    int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);
+                    if (ok != 0) {
+                        st.winPrio = prio;
+                        anyApplied = true;
+                    }
+                } else {
+                    anyApplied = true;
+                }
+            }
+
+            // 4. Windows MMCSS ("Games" / "Pro Audio") for Render & Audio real-time scheduling (register once/thread)
+            if (role == ThreadRole.RENDER_GRAPHICS && !st.mmcssGames) {
+                boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                        .registerWindowsMmcssThread("Games");
+                if (ok) st.mmcssGames = true;
+                anyApplied |= ok;
+            } else if (role == ThreadRole.AUDIO_REALTIME && !st.mmcssAudio) {
+                boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                        .registerWindowsMmcssThread("Pro Audio");
+                if (ok) st.mmcssAudio = true;
+                anyApplied |= ok;
+            }
+            return anyApplied;
         } catch (Throwable t) {
-            LOGGER.debug("[CpuThreadScheduler] SetProcessInformation fallback: {}", t.getMessage());
+            LOGGER.debug("[CpuThreadScheduler] applyRoleWindows({}) failed: {}", role, t.getMessage());
             return false;
         }
     }
@@ -403,67 +508,48 @@ public final class CpuThreadScheduler {
         return false;
     }
 
-    private static boolean applyRoleWindows(ThreadRole role, boolean strictAffinity) {
-        if (MH_GET_CURRENT_THREAD == null) return false;
+    /**
+     * Restores the calling OS thread to neutral HighQoS / unrestricted CPU sets / Normal priority.
+     * Called on TBB arena exit so worker threads migrating across arenas NEVER carry stale E-core EcoQoS
+     * into P-core Render or Audio arenas!
+     */
+    public static void resetCurrentThreadToNeutral() {
+        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null) return;
         try {
-            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
-            boolean anyApplied = false;
-
-            // 1. Thread Power Throttling (HighQoS for Render/Audio/Compute, EcoQoS for Background/IO)
-            if (MH_SET_THREAD_INFO != null) {
-                boolean eco = (role == ThreadRole.BACKGROUND_WORKER || role == ThreadRole.IO_LOW_POWER);
-                long qosAddr = eco ? ECO_QOS_STATE.address() : HIGH_QOS_STATE.address();
-                int ok = (int) MH_SET_THREAD_INFO.invokeExact(hThread, THREAD_POWER_THROTTLING, qosAddr, 12);
-                anyApplied |= (ok != 0);
+            WinThreadSchedState st = WIN_THREAD_STATE.get();
+            long allMask = CpuArchitecture.getAllCoresAffinityMask();
+            boolean needEcoReset = (MH_SET_THREAD_INFO != null && st.ecoState != 0);
+            boolean needSetsReset = (MH_SET_THREAD_SELECTED_CPU_SETS != null && (st.cpuSetsAddr != 0L || st.cpuSetsLen != 0));
+            boolean needAffReset = ((MH_SET_THREAD_SELECTED_CPU_SETS == null || !CpuArchitecture.isTbbBindActive())
+                    && MH_SET_THREAD_AFFINITY_MASK != null && allMask != 0L && st.affMask != allMask && st.affMask != -1L);
+            boolean needPrioReset = (MH_SET_THREAD_PRIORITY != null && st.winPrio != THREAD_PRIORITY_NORMAL);
+            if (!needEcoReset && !needSetsReset && !needAffReset && !needPrioReset) {
+                return;
             }
-
-            // 2. CPU Set preference (Windows 10/11 Thread Director soft pinning, supports >64 cores)
-            // When user explicitly selects tbbbind_2_5 work strategy and tbbbind_2_5 is active, yield
-            // core placement to tbbbind_2_5 unless strict affinity is explicitly requested.
-            boolean yieldToTbbBind = !strictAffinity && PREFER_TBBBIND_MODE && CpuArchitecture.isTbbBindActive();
-            MemorySegment setsSeg = getCpuSetSegment(role);
-            int setsLen = getCpuSetLength(role);
-            if (!yieldToTbbBind) {
-                if (!strictAffinity && MH_SET_THREAD_SELECTED_CPU_SETS != null
-                        && setsSeg != null && !setsSeg.equals(MemorySegment.NULL) && setsLen > 0) {
-                    int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, setsSeg.address(), setsLen);
-                    anyApplied |= (ok != 0);
-                } else if (MH_SET_THREAD_AFFINITY_MASK != null) {
-                    long mask = getAffinityMaskForRole(role);
-                    if (mask != 0L) {
-                        long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, mask);
-                        anyApplied |= (prev != 0L);
-                    }
+            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
+            if (needEcoReset) {
+                int ok = (int) MH_SET_THREAD_INFO.invokeExact(
+                        hThread, THREAD_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
+                if (ok != 0) st.ecoState = 0;
+            }
+            if (needSetsReset) {
+                int ok = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, 0L, 0);
+                if (ok != 0) {
+                    st.cpuSetsAddr = 0L;
+                    st.cpuSetsLen = 0;
                 }
             }
-
-            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) so
-            //    audio/Embree ART can use idle P-cores via soft CPU Sets and spill freely to E-cores
-            //    under GPU-feed pressure without EVER preempting Render/Vulkan or starving Windows DWM!
-            if (MH_SET_THREAD_PRIORITY != null) {
-                int prio = switch (role) {
-                    case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
-                    case AUDIO_REALTIME, COMPUTE_PARALLEL -> THREAD_PRIORITY_NORMAL;
-                    case SERVER_TICK_ADAPTIVE -> net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
-                            .getInstance().getCurrentWorkerWindowsPriority();
-                    case BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
-                };
-                int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);
-                anyApplied |= (ok != 0);
+            // Only restore legacy single-group affinity mask when CPU Sets or embedded tbbbind_2_5 are NOT active,
+            // so we never fight tbbbind_2_5_embedded's processor-group binding_handler::restore_affinity()!
+            if (needAffReset) {
+                long prev = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(hThread, allMask);
+                if (prev != 0L) st.affMask = allMask;
             }
-
-            // 4. Windows MMCSS ("Games" / "Pro Audio") for Render & Audio real-time scheduling
-            if (role == ThreadRole.RENDER_GRAPHICS) {
-                anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
-                        .registerWindowsMmcssThread("Games");
-            } else if (role == ThreadRole.AUDIO_REALTIME) {
-                anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
-                        .registerWindowsMmcssThread("Pro Audio");
+            if (needPrioReset) {
+                int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, THREAD_PRIORITY_NORMAL);
+                if (ok != 0) st.winPrio = THREAD_PRIORITY_NORMAL;
             }
-            return anyApplied;
-        } catch (Throwable t) {
-            LOGGER.debug("[CpuThreadScheduler] applyRoleWindows({}) failed: {}", role, t.getMessage());
-            return false;
+        } catch (Throwable ignored) {
         }
     }
 
@@ -499,32 +585,28 @@ public final class CpuThreadScheduler {
     }
 
     /**
-     * Restores the calling OS thread to neutral HighQoS / unrestricted CPU sets / Normal priority.
-     * Called on TBB arena exit so worker threads migrating across arenas NEVER carry stale E-core EcoQoS
-     * into P-core Render or Audio arenas!
+     * Dynamically adjusts the calling thread's Windows relative priority safely within
+     * {@code [WIN_PRIO_BELOW_NORMAL (-1) .. WIN_PRIO_HIGHEST (+2)]}.
      */
-    public static void resetCurrentThreadToNeutral() {
-        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null) return;
+    public static boolean applyDynamicWindowsThreadPriority(int winRelativePrio) {
+        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null || MH_SET_THREAD_PRIORITY == null) {
+            return false;
+        }
+        int safePrio = Math.max(WIN_PRIO_BELOW_NORMAL, Math.min(WIN_PRIO_HIGHEST, winRelativePrio));
+        WinThreadSchedState st = WIN_THREAD_STATE.get();
+        if (st.winPrio == safePrio) {
+            return true;
+        }
         try {
             long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
-            if (MH_SET_THREAD_INFO != null) {
-                int ignored = (int) MH_SET_THREAD_INFO.invokeExact(
-                        hThread, THREAD_POWER_THROTTLING, HIGH_QOS_STATE.address(), 12);
+            int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, safePrio);
+            if (ok != 0) {
+                st.winPrio = safePrio;
+                return true;
             }
-            if (MH_SET_THREAD_SELECTED_CPU_SETS != null) {
-                int ignored = (int) MH_SET_THREAD_SELECTED_CPU_SETS.invokeExact(hThread, 0L, 0);
-            }
-            // Only restore legacy single-group affinity mask when CPU Sets or embedded tbbbind_2_5 are NOT active,
-            // so we never fight tbbbind_2_5_embedded's processor-group binding_handler::restore_affinity()!
-            if ((MH_SET_THREAD_SELECTED_CPU_SETS == null || !CpuArchitecture.isTbbBindActive())
-                    && MH_SET_THREAD_AFFINITY_MASK != null && CpuArchitecture.getAllCoresAffinityMask() != 0L) {
-                long ignored = (long) MH_SET_THREAD_AFFINITY_MASK.invokeExact(
-                        hThread, CpuArchitecture.getAllCoresAffinityMask());
-            }
-            if (MH_SET_THREAD_PRIORITY != null) {
-                int ignored = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, THREAD_PRIORITY_NORMAL);
-            }
+            return false;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -581,21 +663,17 @@ public final class CpuThreadScheduler {
     }
 
     /**
-     * Dynamically adjusts the calling thread's Windows relative priority safely within
-     * {@code [WIN_PRIO_BELOW_NORMAL (-1) .. WIN_PRIO_HIGHEST (+2)]}.
+     * Per-OS-thread Win32 scheduler cache: eliminates redundant SetThreadPriority (4.12s VTune hotspot),
+     * SetThreadInformation, and SetThreadSelectedCpuSets kernel syscalls on hot TBB arena re-entries!
      */
-    public static boolean applyDynamicWindowsThreadPriority(int winRelativePrio) {
-        if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null || MH_SET_THREAD_PRIORITY == null) {
-            return false;
-        }
-        int safePrio = Math.max(WIN_PRIO_BELOW_NORMAL, Math.min(WIN_PRIO_HIGHEST, winRelativePrio));
-        try {
-            long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
-            int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, safePrio);
-            return ok != 0;
-        } catch (Throwable ignored) {
-            return false;
-        }
+    private static final class WinThreadSchedState {
+        int ecoState = -1;            // -1=unknown, 0=HighQoS, 1=EcoQoS
+        long cpuSetsAddr = -1L;       // -1=unknown, 0=cleared
+        int cpuSetsLen = -1;
+        long affMask = -1L;           // -1=unknown
+        int winPrio = Integer.MIN_VALUE;
+        boolean mmcssGames = false;
+        boolean mmcssAudio = false;
     }
 
     /**

@@ -326,6 +326,7 @@ public final class VulkanGpuProfiler {
         ASYNC_COMPUTE("3D::AsyncCompute", false, 0.15f, 0.85f, 0.85f),
         BLAS_BUILD("3D::BlasBuild", false, 0.95f, 0.65f, 0.15f),
         MESHLET_GBUF("3D::MeshletGBuffer", false, 0.10f, 0.90f, 0.95f),
+        MESHLET_SHADOW("3D::MeshletShadowMap", false, 0.95f, 0.85f, 0.15f),
         HWRT_UBO_SSBO("3D::UboAndInstanceSSBO", false, 0.75f, 0.55f, 0.25f),
         OPENVKL_ATMO("3D::OpenVKL_Atmo", false, 0.40f, 0.78f, 1.00f),
         FLUID_NS("3D::Fluid_NavierStokes", false, 0.10f, 0.95f, 0.70f),

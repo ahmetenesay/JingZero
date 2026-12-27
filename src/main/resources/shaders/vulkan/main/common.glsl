@@ -247,6 +247,9 @@ struct CameraData {
     vec4 hybridRasterParams;   // x = adaptiveRtCutoffDist (blocks), y = blendWidth (blocks), z = dhRasterShadingOnly (>0.5), w = displayHeightPx
     vec4 witherSpotPosRange[6];// xyz = Wither head world pos, w = range (<= 0 inactive) [bytes 592..687]
     vec4 witherSpotDirCosIn[6];// xyz = normalized head dir, w = cos(innerHalfAngle = 10 deg) [bytes 688..783]
+    mat4 sunShadowViewProj;    // Camera-relative texel-snapped ortho Vulkan [0,1] sun shadow matrix [bytes 784..847]
+    vec4 sunShadowOriginRadius;// xyz = exact camPos origin used by sun shadow pass, w = shadow box radius (72m) [bytes 848..863]
+    vec4 sunShadowParams;      // x = valid (>0.5), y = invMapSize (1/2048), z = shadowSoftness, w = halfDepth (160m) [bytes 864..879]
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -388,6 +391,59 @@ layout (binding = 21, set = 0, std430) buffer IrradianceBrickCacheSSBO {
 };
 // CPU OpenVKL + TBB Low-Frequency 3D Atmospheric/Cloud/Fog Density Volume (Set 0, Binding 22)
 layout (binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
+// Hardware Meshlet 2048x2048 D32F Sun Shadow Map with native Hardware PCF (Set 0, Binding 23)
+layout (binding = 23, set = 0) uniform sampler2DShadow sunShadowMapSampler;
+
+// Evaluates Hardware-Rasterized 2048x2048 Sun Shadow Map via native TMU Hardware PCF (0 RT rays!).
+// Returns sun visibility [0..1] and sets inShadowBounds=true when worldPos lies inside the active 144m shadow box.
+float sampleSunShadowMapPcf(
+    vec3 worldPos,
+    vec3 normalDir,
+    float hitDist,
+    vec2 blueNoise,
+    bool highQualityPcf,
+    out bool inShadowBounds) {
+    inShadowBounds = false;
+    if (camera.sunShadowParams.x < 0.5) {
+        return 1.0;
+    }
+    // Normal-offset + slight slope-safe bias eliminates shadow acne on voxel faces & beveled POM relief
+    float nBias = (highQualityPcf ? 0.085 : 0.14) + clamp(hitDist * 0.0014, 0.0, 0.16);
+    vec3 relPos = (worldPos + normalDir * nBias) - camera.sunShadowOriginRadius.xyz;
+    vec4 sc = camera.sunShadowViewProj * vec4(relPos, 1.0);
+    vec2 suv = sc.xy * 0.5 + 0.5;
+    float edgeDist = min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y));
+    if (edgeDist <= 0.015 || sc.z <= 0.001 || sc.z >= 0.999) {
+        return 1.0;
+    }
+    inShadowBounds = true;
+    float refZ = sc.z - 0.00055;
+    if (!highQualityPcf) {
+        // 1-tap native hardware 2x2 bilinear PCF on TMU (zero RT shadow rays for GI bounces & reflections!)
+        return textureLod(sunShadowMapSampler, vec3(suv, refZ), 0.0);
+    }
+    // 5-tap blue-noise-rotated Vogel disk Hardware PCF (20 hardware depth comparisons -> silky soft penumbras!)
+    float invRes = max(camera.sunShadowParams.y, 1.0 / 4096.0);
+    float sSoft = camera.sunShadowParams.z;
+    float radiusTexels = (sSoft < 0.5) ? 0.85 : ((sSoft > 1.5) ? 2.60 : 1.55);
+    float filterR = invRes * radiusTexels;
+    float rot = blueNoise.x * 6.2831853;
+    float cs = cos(rot);
+    float sn = sin(rot);
+    float acc = textureLod(sunShadowMapSampler, vec3(suv, refZ), 0.0);
+    const vec2 pcfDisk[4] = vec2[4](
+        vec2(0.54, 0.22),
+        vec2(-0.36, 0.66),
+        vec2(-0.74, -0.34),
+        vec2(0.42, -0.82)
+    );
+    for (int i = 0; i < 4; i++) {
+        vec2 o = pcfDisk[i];
+        vec2 ro = vec2(o.x * cs - o.y * sn, o.x * sn + o.y * cs) * filterR;
+        acc += textureLod(sunShadowMapSampler, vec3(suv + ro, refZ), 0.0);
+    }
+    return acc * 0.20;
+}
 
 uint computeIrradianceBrickIndex(vec3 worldPos) {
     // 2x2x2m brick grid toroidally wrapped across 32x16x32 around world coordinates
