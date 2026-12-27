@@ -93,6 +93,8 @@ public final class VulkanTextureManager {
     private final Map<Integer, TextureEntry> textures = new ConcurrentHashMap<>();
     private final Map<Integer, Integer> offscreenTexFormats = new ConcurrentHashMap<>();
     private volatile int currentBoundTexture = 0;
+    private final int[] boundTexturesByUnit = new int[16];
+    private volatile int activeTextureUnit = 0;
 
     // Celestial texture tracking for solar/lunar shader rays & black-key transparency
     private volatile int sunTextureId = -1;
@@ -462,12 +464,31 @@ public final class VulkanTextureManager {
         return this.blockAtlasTextureId;
     }
 
+    public int getActiveTextureUnit() {
+        return this.activeTextureUnit;
+    }
+
+    public void setActiveTextureUnit(int glTextureEnum) {
+        int unit = glTextureEnum - 33984; // GL_TEXTURE0
+        if (unit < 0 || unit >= boundTexturesByUnit.length) {
+            unit = 0;
+        }
+        this.activeTextureUnit = unit;
+    }
+
     public void bindTexture(int textureId) {
+        int unit = this.activeTextureUnit;
+        this.boundTexturesByUnit[unit] = textureId;
         this.currentBoundTexture = textureId;
     }
 
     public int getBoundTexture() {
-        return this.currentBoundTexture;
+        int unitTex = this.boundTexturesByUnit[this.activeTextureUnit];
+        return unitTex > 0 ? unitTex : this.currentBoundTexture;
+    }
+
+    public int getUnit0BoundTexture() {
+        return this.boundTexturesByUnit[0];
     }
 
     public synchronized void prepareOffscreenRenderTargetTexture(int textureId, int width, int height) {
@@ -665,7 +686,7 @@ public final class VulkanTextureManager {
         uploadSubImage(textureId, level, xOffset, yOffset, width, height, 6408 /* GL_RGBA */, pPixels);
     }
 
-    private void resetUnpackState() {
+    public void resetUnpackState() {
         this.unpackRowLength = 0;
         this.unpackSkipPixels = 0;
         this.unpackSkipRows = 0;

@@ -942,8 +942,8 @@ void main() {
                     bool isDhRasterHit = (gPosValid.w > 1.5);
                     if (gDist > push.rayMinDist && gDist < push.rayMaxDist) {
                         // Fast entity/translucent/cutout foreground check (mask 0x02 skips ALL static solid terrain BLASes!)
-                        // Cap foreground cutout check so distant rasterized hits never trigger huge BVH walks!
-                        float fgMaxDist = isDhRasterHit ? min(gDist - 0.04, 64.0) : min(gDist - 0.04, 128.0);
+                        // Cap foreground water/glass/entity check (cutout foliage 0x04 already rasterized in MeshletGBuffer!)
+                        float fgMaxDist = isDhRasterHit ? min(gDist - 0.04, 48.0) : min(gDist - 0.04, 64.0);
                         if (fgMaxDist > 0.12) {
                             JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
                         }
@@ -996,7 +996,7 @@ void main() {
                                     shVis = horizonVis;
                                 } else {
                                     float rtVis = (push.enableShadows != 0u)
-                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 96.0, gDist > 16.0, shTint)
+                                    ? traceVolumetricVisibilityDist(gWorldPos + gN * 0.02, sunDirNorm, 64.0, gDist > 8.0, shTint)
                                     : 1.0;
                                     shVis = mix(rtVis, horizonVis, rTransition);
                                 }
@@ -1628,11 +1628,12 @@ void main() {
                     vec3 toLight = rWinPos - prd.worldPos;
                     float distL = length(toLight);
                     vec3 L_res = toLight / max(distL, 1e-4);
-                    // NPU-style branchless shadow-ray eligibility score (skips distant/negligible ReSTIR lights)
+                    // NPU-style branchless shadow-ray eligibility + temporal checkerboard (ReSTIR reservoir reuses history!)
+                    bool doCheckerRestirSh = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
                     float resScore = step(0.01, dot(geomN, L_res))
                             * step(0.15, distL) * (1.0 - step(16.0, distL))
                             * step(0.05, rEffW);
-                    if (resScore > 0.5) {
+                    if (resScore > 0.5 && doCheckerRestirSh) {
                         shadowPrd.visibility = float16_t(0.0);
                         shadowPrd.shadowColorTint = f16vec3(1.0);
                         traceRayEXT(topLevelAS,

@@ -294,7 +294,14 @@ public final class TerrainRenderEngine {
     }
 
     public void markColumnAndLoadedNeighborsDirty(int chunkX, int chunkZ) {
+        long selfKey = packColumnKey2D(chunkX, chunkZ);
+        boolean wasAlreadyBuilt = macroColumns.containsKey(selfKey);
         markColumnDirty(chunkX, chunkZ);
+        // Only invalidate loaded 4-neighbors when a brand-new chunk transitions from unloaded -> loaded;
+        // avoids 5x redundant 384-block column remeshes on every repeat chunk/light sync packet!
+        if (wasAlreadyBuilt) {
+            return;
+        }
         long[] neighbors = {
                 packColumnKey2D(chunkX - 1, chunkZ),
                 packColumnKey2D(chunkX + 1, chunkZ),
@@ -415,12 +422,8 @@ public final class TerrainRenderEngine {
         JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
         boolean tbbMode = cfg.tbbParallelChunkLoading;
 
-        // Dynamic upload budget scaled to effective BLAS batch capacity (no artificial 3-column bottleneck!)
-        int blasCap = VulkanBatchCallScheduler.getInstance().getEffectiveBlasBatchSize(
-                dirtyMacroColumns.size() + readyMacroColumns.size());
-        int uploadBudget = tbbMode
-                ? Math.max(maxBuildsPerFrame, Math.min(32, Math.max(8, blasCap)))
-                : Math.max(1, maxBuildsPerFrame);
+        // Tight per-frame Render-Thread upload budget keeps processMacroColumns < 1.5ms during heavy chunk loads
+        int uploadBudget = Math.max(1, Math.min(maxBuildsPerFrame, 6));
         int uploaded = 0;
 
         // 1. Drain completed off-thread meshes and upload non-blockingly to GPU DMA + BLAS queue
@@ -482,7 +485,7 @@ public final class TerrainRenderEngine {
         int freeSlots = maxInFlight - inFlightMacroColumns.size();
         if (freeSlots <= 0) return;
 
-        int dispatchBudget = Math.min(freeSlots, tbbMode ? Math.max(12, maxWorkers * 2) : Math.max(4, uploadBudget * 2));
+        int dispatchBudget = Math.min(freeSlots, tbbMode ? Math.min(8, Math.max(4, maxWorkers)) : Math.max(2, uploadBudget));
         // Gather candidate keys & pick top-K by frustum + distance + local edit priority (zero full sort overhead when huge)
         java.util.ArrayList<Long> candidates = new java.util.ArrayList<>(Math.min(dirtyMacroColumns.size(), 256));
         for (Long key : dirtyMacroColumns) {

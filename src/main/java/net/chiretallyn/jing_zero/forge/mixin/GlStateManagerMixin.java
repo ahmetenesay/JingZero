@@ -90,7 +90,7 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static int _getActiveTexture() {
-        return 33984; // GL_TEXTURE0
+        return 33984 + net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getActiveTextureUnit();
     }
 
     /**
@@ -98,14 +98,18 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _activeTexture(int texture) {}
+    public static void _activeTexture(int texture) {
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().setActiveTextureUnit(texture);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void glActiveTexture(int texture) {}
+    public static void glActiveTexture(int texture) {
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().setActiveTextureUnit(texture);
+    }
 
     /**
      * @author
@@ -156,10 +160,15 @@ public abstract class GlStateManagerMixin {
      */
     @Overwrite
     public static void _texSubImage2D(int target, int level, int xOffset, int yOffset, int width, int height, int format, int type, long pixels) {
-        if (level != 0 || pixels == 0 || width <= 0 || height <= 0) return;
-        int texId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
-        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance()
-                .uploadSubImage(texId, level, xOffset, yOffset, width, height, format, pixels);
+        var tm = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+        if (level != 0 || pixels == 0 || width <= 0 || height <= 0) {
+            // CRITICAL: Always clear GL_UNPACK_* state even on skipped mipmap levels (>0) so stale
+            // skipRows/skipPixels/rowLength from animated sprite mips NEVER corrupt level-0 atlas uploads!
+            tm.resetUnpackState();
+            return;
+        }
+        int texId = tm.getBoundTexture();
+        tm.uploadSubImage(texId, level, xOffset, yOffset, width, height, format, pixels);
     }
 
     /**

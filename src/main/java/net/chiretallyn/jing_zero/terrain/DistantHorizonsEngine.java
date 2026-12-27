@@ -338,23 +338,19 @@ public final class DistantHorizonsEngine {
             int cz = ((z0 + z1) >> 1) >> 4;
             return isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits);
         }
-        int cMinX = x0 >> 4;
-        int cMaxX = (x1 - 1) >> 4;
-        int cMinZ = z0 >> 4;
-        int cMaxZ = (z1 - 1) >> 4;
-        if (cMinX < minCx || cMinZ < minCz
-                || cMaxX >= minCx + LOADED_MASK_SIDE_CHUNKS
-                || cMaxZ >= minCz + LOADED_MASK_SIDE_CHUNKS) {
-            return false;
-        }
+        int cMinX = Math.max(minCx, x0 >> 4);
+        int cMaxX = Math.min(minCx + LOADED_MASK_SIDE_CHUNKS - 1, (x1 - 1) >> 4);
+        int cMinZ = Math.max(minCz, z0 >> 4);
+        int cMaxZ = Math.min(minCz + LOADED_MASK_SIDE_CHUNKS - 1, (z1 - 1) >> 4);
         for (int cz = cMinZ; cz <= cMaxZ; cz++) {
             for (int cx = cMinX; cx <= cMaxX; cx++) {
-                if (!isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)) {
-                    return false;
+                if (isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)) {
+                    // Never emit a coarse DH cell if ANY physically loaded 16x16 Minecraft chunk overlaps it!
+                    return true;
                 }
             }
         }
-        return true;
+        return false;
     }
 
     private static ResolvedMat computeMaterial(int stateId, boolean isWater, boolean isLava, int textureMode) {
@@ -1388,13 +1384,27 @@ public final class DistantHorizonsEngine {
         // 5. Incrementally capture a few loaded chunks near camera (1:1 exact Tier A + live modded biome learning!)
         captureLoadedChunksIncremental(level, (int) Math.floor(camX) >> 4, (int) Math.floor(camZ) >> 4, 4);
 
-        // 6. Build exact 80x80 loaded 16x16 chunk occupancy bitmask strictly matching TLAS-resident chunks
-        //    (eliminating void gap rings when render distance > 18 chunks / 288m or during async BLAS build!)
+        // 6. Build exact 80x80 loaded 16x16 chunk occupancy bitmask as the STRICT UNION of:
+        //    (a) EVERY physically loaded Minecraft chunk in ClientChunkCache (level.getChunkSource().hasChunk), AND
+        //    (b) EVERY TLAS-registered chunk column.
+        //    Prevents DH LOD geometry from EVER overlapping real loaded Minecraft chunks during load or movement!
         int camChunkX = ((int) Math.floor(camX)) >> 4;
         int camChunkZ = ((int) Math.floor(camZ)) >> 4;
         int maskMinChunkX = camChunkX - (LOADED_MASK_SIDE_CHUNKS / 2);
         int maskMinChunkZ = camChunkZ - (LOADED_MASK_SIDE_CHUNKS / 2);
         int[] loadedMaskBits = new int[LOADED_MASK_WORDS];
+        var chunkSrc = level.getChunkSource();
+        for (int rz = 0; rz < LOADED_MASK_SIDE_CHUNKS; rz++) {
+            int cz = maskMinChunkZ + rz;
+            int rowBase = rz * LOADED_MASK_SIDE_CHUNKS;
+            for (int rx = 0; rx < LOADED_MASK_SIDE_CHUNKS; rx++) {
+                int cx = maskMinChunkX + rx;
+                if (chunkSrc.hasChunk(cx, cz)) {
+                    int bitIdx = rowBase + rx;
+                    loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
+                }
+            }
+        }
         if (registeredChunkColumns != null) {
             for (Long colKey : registeredChunkColumns) {
                 if (colKey == null) continue;
@@ -1403,23 +1413,6 @@ public final class DistantHorizonsEngine {
                 if (rx >= 0 && rz >= 0 && rx < LOADED_MASK_SIDE_CHUNKS && rz < LOADED_MASK_SIDE_CHUNKS) {
                     int bitIdx = rz * LOADED_MASK_SIDE_CHUNKS + rx;
                     loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
-                }
-            }
-        } else {
-            var chunkSrc = level.getChunkSource();
-            double fallbackRad = Math.min(272.0, Math.max(64.0, loadedRadiusBlocks));
-            double fallbackRadSq = fallbackRad * fallbackRad;
-            for (int rz = 0; rz < LOADED_MASK_SIDE_CHUNKS; rz++) {
-                int cz = maskMinChunkZ + rz;
-                double dz = ((cz << 4) + 8.0) - camZ;
-                int rowBase = rz * LOADED_MASK_SIDE_CHUNKS;
-                for (int rx = 0; rx < LOADED_MASK_SIDE_CHUNKS; rx++) {
-                    int cx = maskMinChunkX + rx;
-                    double dx = ((cx << 4) + 8.0) - camX;
-                    if ((dx * dx + dz * dz) <= fallbackRadSq && chunkSrc.hasChunk(cx, cz)) {
-                        int bitIdx = rowBase + rx;
-                        loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
-                    }
                 }
             }
         }

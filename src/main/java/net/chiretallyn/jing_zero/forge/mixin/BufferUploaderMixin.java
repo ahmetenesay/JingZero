@@ -30,12 +30,34 @@ public abstract class BufferUploaderMixin {
         }
 
         try {
+            // BRUTE-FORCE GUARD: In pure Vulkan 1.4, MainRenderTarget.blitToScreen() and vanilla PostPass
+            // fullscreen blits target Minecraft's dummy GL FBO while leaving RenderSystem.getShaderTexture(0)
+            // pointing at stale block/item/GUI atlases — causing full-screen texture atlas flashes!
+            if (net.chiretallyn.jing_zero.vulkan.VulkanGlBridge.getActiveOffscreenColorTexId() == 0) {
+                net.minecraft.client.renderer.ShaderInstance activeShader = RenderSystem.getShader();
+                if (activeShader != null) {
+                    net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+                    if (mc != null && mc.gameRenderer != null && activeShader == mc.gameRenderer.blitShader) {
+                        return;
+                    }
+                    String sName = activeShader.getName();
+                    if (sName != null) {
+                        String low = sName.toLowerCase(java.util.Locale.ROOT);
+                        if (low.equals("blit_screen") || low.equals("blit") || low.equals("entity_outline")
+                                || low.equals("sobel") || low.equals("blur") || low.equals("phosphor")
+                                || low.equals("bits") || low.equals("color_convolve") || low.equals("transparency")) {
+                            return;
+                        }
+                    }
+                }
+            }
+
             Matrix4f modelView = RenderSystem.getModelViewMatrix();
             Matrix4f projection = RenderSystem.getProjectionMatrix();
             Matrix4f mvp = new Matrix4f(projection).mul(modelView);
             int textureId = RenderSystem.getShaderTexture(0);
             if (textureId <= 0) {
-                textureId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+                textureId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getUnit0BoundTexture();
             }
 
             VulkanDrawBridge.getInstance().recordDraw(renderedBuffer, mvp, textureId);

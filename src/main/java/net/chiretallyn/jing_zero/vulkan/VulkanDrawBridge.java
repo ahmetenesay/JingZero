@@ -688,7 +688,7 @@ public final class VulkanDrawBridge {
                 } catch (Throwable ignored) {}
             }
             if (effectiveTexId <= 0) {
-                effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+                effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getUnit0BoundTexture();
             }
         }
 
@@ -736,8 +736,14 @@ public final class VulkanDrawBridge {
                 float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
                 float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
                 float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
-                if ((maxU - minU) > 0.45f || (maxV - minV) > 0.45f) {
-                    // Skip full-sheet / oversized vanilla block atlas quads (e.g. stale blitToScreen / PostPass sampler)
+                if ((maxU - minU) > 0.40f || (maxV - minV) > 0.40f) {
+                    // Flush active run BEFORE skipping an oversized/full-sheet atlas quad so the next
+                    // matching quad never absorbs the skipped quad's index range and flashes the atlas!
+                    if (runIndexCount > 0) {
+                        recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+                        runIndexCount = 0;
+                        runTexId = -1;
+                    }
                     continue;
                 }
 
@@ -922,7 +928,7 @@ public final class VulkanDrawBridge {
             } catch (Throwable ignored) {}
         }
         if (effectiveTexId <= 0) {
-            effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBoundTexture();
+            effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getUnit0BoundTexture();
         }
         int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
         if (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
@@ -954,7 +960,7 @@ public final class VulkanDrawBridge {
             if (v < minV) minV = v;
             if (v > maxV) maxV = v;
         }
-        return (maxU - minU) > 0.45f || (maxV - minV) > 0.45f;
+        return (maxU - minU) > 0.40f || (maxV - minV) > 0.40f;
     }
 
     public synchronized int submitTerrainMeshlets(
@@ -1291,11 +1297,6 @@ public final class VulkanDrawBridge {
                     }
 
                     int texId = batchTextureId[b];
-                    int blockAtlasIdFlush = texMgr.getBlockAtlasTextureId();
-                    if (sMode == 0 && texId > 0 && texId == blockAtlasIdFlush && batchIndexCount[b] <= 12) {
-                        // Never flash a raw blocks.png-atlas sheet quad directly onto the swapchain in 2D UI/blit mode
-                        continue;
-                    }
                     MemorySegment targetSet = defaultSet;
                     int hasTex = 0;
                     if (sMode == 2 && texMgr.hasMoonCustomDescriptor()) {

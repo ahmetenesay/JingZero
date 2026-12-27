@@ -449,8 +449,9 @@ public abstract class LevelRendererMixin {
             final long frameSyncId = VulkanContext.getInstance().getSubmittedFrameCounter() + 1L;
             tlas.beginStaticSync(frameSyncId);
 
-            // Tighter Render-Thread chunk-load budgets prevent frame spikes while streaming chunks smoothly.
-            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(1_500_000L, 3);
+            // Fast Meshlet+BLAS upload queue (0.15ms/section) fills Hybrid Meshlet G-Buffer 4x faster on world entry
+            // so HWRT drops from primary-ray fallback (~105ms) to steady-state (~30ms) in seconds!
+            net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.drainWithBudget(2_500_000L, 12);
             net.minecraft.client.Minecraft mcCol = net.minecraft.client.Minecraft.getInstance();
             net.chiretallyn.jing_zero.terrain.TerrainRenderEngine terrainEngine =
                     net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();

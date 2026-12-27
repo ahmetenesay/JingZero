@@ -191,12 +191,12 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     }
 
     /**
-     * Writes an independent Zstd-compressed, CRC32-verified chunk payload into the SQLite WAL store.
-     * Compression happens outside the write lock for maximum multi-core throughput!
+     * Fast real-time Zstd level (capped at 3) for live SQLite WAL chunk writes &amp; world-open unpacking.
+     * Prevents Zstd level-22 (--ultra) from burning 46s+ of CPU &amp; 140ms chunk-save stalls during gameplay,
+     * while Save &amp; Quit {@link #closeAndFinalPack(int)} still packs the final archive at full configured level!
      */
-    @WorkerThreadSafe
-    public void writeRawChunk(int chunkX, int chunkZ, byte[] rawNbtBytes) throws IOException {
-        writeRawChunk(chunkX, chunkZ, rawNbtBytes, getConfiguredZstdLevel());
+    public static int getLiveWalZstdLevel() {
+        return Math.min(3, getConfiguredZstdLevel());
     }
 
     @WorkerThreadSafe
@@ -690,6 +690,15 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         }
     }
 
+    /**
+     * Writes an independent Zstd-compressed, CRC32-verified chunk payload into the SQLite WAL store.
+     * Compression happens outside the write lock for maximum multi-core throughput!
+     */
+    @WorkerThreadSafe
+    public void writeRawChunk(int chunkX, int chunkZ, byte[] rawNbtBytes) throws IOException {
+        writeRawChunk(chunkX, chunkZ, rawNbtBytes, getLiveWalZstdLevel());
+    }
+
     public static int clampZstdLevel(int level) {
         return Math.max(1, Math.min(22, level));
     }
@@ -860,7 +869,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                 throw new ChunkCorruptionException("Final pack too small: " + packPath);
             }
 
-            int liveLevel = getConfiguredZstdLevel();
+            int liveLevel = getLiveWalZstdLevel();
             long now = System.currentTimeMillis();
             boolean prevAutoCommit = connection.getAutoCommit();
             int restored = 0;

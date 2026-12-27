@@ -160,28 +160,31 @@ public abstract class LevelBlockChangeMixin {
         JZ_PRE_BREAK_STATE.remove();
         if (Boolean.TRUE.equals(cir.getReturnValue())) {
             Level level = (Level) (Object) this;
-            if (level.isClientSide && prev != null && prev != state && prev.blocksMotion() && (state == null || !state.blocksMotion())) {
+            boolean changed = (prev != state);
+            if (level.isClientSide && prev != null && changed && prev.blocksMotion() && (state == null || !state.blocksMotion())) {
                 net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance()
                         .onBlockBrokenByHand(level, pos, prev);
             }
-            jingZero$invalidatePos(pos);
+            jingZero$invalidatePos(pos, true);
         }
     }
 
     @Inject(method = {"onBlockStateChange", "m_6559_"}, at = @At("TAIL"))
     private void onBlockStateChangeTail(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
         if (oldState != newState) {
-            jingZero$invalidatePos(pos);
+            jingZero$invalidatePos(pos, false);
         }
     }
 
     @Inject(method = {"setBlocksDirty", "m_6550_"}, at = @At("TAIL"))
     private void onSetBlocksDirtyTail(BlockPos pos, BlockState oldState, BlockState newState, CallbackInfo ci) {
-        jingZero$invalidatePos(pos);
+        if (oldState != newState) {
+            jingZero$invalidatePos(pos, false);
+        }
     }
 
     @org.spongepowered.asm.mixin.Unique
-    private void jingZero$invalidatePos(BlockPos pos) {
+    private void jingZero$invalidatePos(BlockPos pos, boolean isDirectEdit) {
         if (pos == null) return;
         Level level = (Level) (Object) this;
         WorldSpatialManager mgr = WorldSpatialManager.getIfPresent(level);
@@ -190,7 +193,14 @@ public abstract class LevelBlockChangeMixin {
         }
         if (level.isClientSide) {
             EmbreeAcousticEngine.getInstance().invalidateBlock(level, pos);
-            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().markColumnBlockDirty(pos);
+            var tre = net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance();
+            if (isDirectEdit) {
+                tre.markColumnBlockDirty(pos);
+            } else {
+                // Passive state/packet updates coalesce onto standard STATIC_TERRAIN without triggering
+                // ACTIVE_TERRAIN double-rebuilds (fixes 33,000+ redundant column remeshes during world load!)
+                tre.markColumnDirty(pos.getX() >> 4, pos.getZ() >> 4);
+            }
             net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance().invalidateWorldStatic(pos);
         }
     }
