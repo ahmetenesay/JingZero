@@ -61,12 +61,12 @@ public final class VulkanTextureManager {
     private MemorySegment stagingBuffer = MemorySegment.NULL;
     private MemorySegment stagingMemory = MemorySegment.NULL;
     private MemorySegment mappedStaging = MemorySegment.NULL;
-    private long stagingCapacity = 16L * 1024L * 1024L; // 16 MB initial capacity (used for one-shot zero-clear)
+    private static final long INITIAL_SLOT_STAGING_BYTES = 16L * 1024L * 1024L;
 
     // Triple-buffered persistent upload staging ring (MAX_FRAMES_IN_FLIGHT + 1) so pre-beginFrame CPU writes
     // never race with in-flight GPU transfer reads
     private static final int UPLOAD_SLOTS = VulkanContext.MAX_FRAMES_IN_FLIGHT + 1;
-    private static final long INITIAL_SLOT_STAGING_BYTES = 32L * 1024L * 1024L;
+    private long stagingCapacity = 8L * 1024L * 1024L; // 8 MB initial capacity (grows dynamically if needed)
     private final MemorySegment[] uploadStagingBuffers = new MemorySegment[UPLOAD_SLOTS];
     private final MemorySegment[] uploadStagingMemories = new MemorySegment[UPLOAD_SLOTS];
     private final MemorySegment[] uploadMappedStaging = new MemorySegment[UPLOAD_SLOTS];

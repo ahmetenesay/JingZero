@@ -753,18 +753,20 @@ public final class VulkanTLAS {
             this.deviceAddress = slotDeviceAddresses[slot];
         }
 
-        if (gpuScratchCarriers[slot] == null || gpuScratchCaps[slot] < scratchSize) {
+        long requiredScratch = scratchSize + 256L;
+        if (gpuScratchCarriers[slot] == null || gpuScratchCaps[slot] < requiredScratch) {
             if (gpuScratchCarriers[slot] != null) {
                 var oldScratch = gpuScratchCarriers[slot];
                 ctx.deferCleanup(oldScratch::close);
             }
-            gpuScratchCaps[slot] = Math.max(scratchSize, 1024L * 1024L);
+            gpuScratchCaps[slot] = Math.max(requiredScratch, 1024L * 1024L);
             gpuScratchCarriers[slot] = ctx.allocateBuffer(gpuScratchCaps[slot], 0x20 | 0x00020000, 1);
         }
 
+        long alignedScratchAddr = (ctx.getBufferDeviceAddress(gpuScratchCarriers[slot].buffer()) + 255L) & ~255L;
         VkAccelerationStructureBuildGeometryInfoKHR.dstAccelerationStructure(buildInfo, accelerationStructures[slot]);
         VkDeviceOrHostAddressKHR.deviceAddress(VkAccelerationStructureBuildGeometryInfoKHR.scratchData(buildInfo),
-                ctx.getBufferDeviceAddress(gpuScratchCarriers[slot].buffer()));
+                alignedScratchAddr);
 
         MemorySegment rangeInfo = VkAccelerationStructureBuildRangeInfoKHR.allocate(arena);
         VkAccelerationStructureBuildRangeInfoKHR.primitiveCount(rangeInfo, instanceCount);

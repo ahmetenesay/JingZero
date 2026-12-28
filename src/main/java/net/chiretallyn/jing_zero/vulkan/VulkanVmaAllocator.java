@@ -209,7 +209,16 @@ public final class VulkanVmaAllocator {
             MemorySegment pAlloc = arena.allocate(Vma.C_POINTER);
             MemorySegment allocInfo = VmaAllocationInfo.allocate(arena);
 
-            int res = Vma.vmaCreateBuffer(allocator, bufInfo, allocCreate, pBuf, pAlloc, allocInfo);
+            // Enforce hardware 256-byte minimum alignment for RT SBT (64B), AS Storage (256B),
+            // AS Scratch (128/256B), AS Build Input, and BDA buffers so VMA sub-allocation NEVER
+            // violates VUID-vkCmdTraceRaysKHR-pRaygenShaderBindingTable-03682 or scratch alignment!
+            boolean needs256Align = (usageFlags & (0x00000400 /* SBT */
+                    | 0x00100000 /* AS_STORAGE */
+                    | 0x00080000 /* AS_BUILD_INPUT */
+                    | 0x00020000 /* SHADER_DEVICE_ADDRESS */)) != 0;
+            int res = needs256Align
+                    ? Vma.vmaCreateBufferWithAlignment(allocator, bufInfo, allocCreate, 256L, pBuf, pAlloc, allocInfo)
+                    : Vma.vmaCreateBuffer(allocator, bufInfo, allocCreate, pBuf, pAlloc, allocInfo);
             if (res != Vulkan.VK_SUCCESS()) {
                 return null;
             }
@@ -220,6 +229,12 @@ public final class VulkanVmaAllocator {
             long memoryOffset = VmaAllocationInfo.offset(allocInfo);
             long mappedAddr = VmaAllocationInfo.pMappedData(allocInfo).address();
             long allocSize = Math.max(sizeBytes, VmaAllocationInfo.size(allocInfo));
+            // Safety guard: never return a HOST_VISIBLE VMA sub-allocation without pMappedData
+            // (fallback vkMapMemory on a shared VMA VkDeviceMemory block would violate VUID-vkMapMemory-memory-00678)
+            if (hostVisible && mappedAddr == 0L) {
+                Vma.vmaDestroyBuffer(allocator, MemorySegment.ofAddress(bufferHandle), MemorySegment.ofAddress(allocHandle));
+                return null;
+            }
             final long vmaHandle = allocator.address();
             final AtomicBoolean freed = new AtomicBoolean(false);
 
@@ -245,6 +260,11 @@ public final class VulkanVmaAllocator {
 
     public VulkanVramCleaner.VulkanImageCarrier allocateImage(
             int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        return allocateImage(width, height, format, usageFlags, propertyFlags, mipLevels, false);
+    }
+
+    public VulkanVramCleaner.VulkanImageCarrier allocateImage(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels, boolean dedicated) {
         if (!isAvailable() || width <= 0 || height <= 0) {
             return null;
         }
@@ -275,6 +295,7 @@ public final class VulkanVmaAllocator {
             MemorySegment allocCreate = VmaAllocationCreateInfo.allocate(arena);
             allocCreate.fill((byte) 0);
             VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE());
+            VmaAllocationCreateInfo.flags(allocCreate, dedicated ? Vma.VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT() : 0);
             VmaAllocationCreateInfo.requiredFlags(allocCreate, propertyFlags);
 
             MemorySegment pImg = arena.allocate(Vma.C_POINTER);

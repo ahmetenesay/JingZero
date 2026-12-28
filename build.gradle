@@ -99,8 +99,9 @@ minecraft {
                     '-XX:+UnlockDiagnosticVMOptions',
 
                     // Core Ultra 5 245K Memory & Heap Architecture (14 Physical Cores, Fast DDR5)
-                    '-Xms4G',
-                    '-Xmx8G',
+                    // Balanced System RAM footprint (keeps VRAM aggressive while avoiding OS commit OOM!)
+                    '-Xms2G',
+                    '-Xmx6G',
                     '-XX:+AlwaysPreTouch',
 
                     // Generational Shenandoah GC: Concurrent pause-less young/old generational collections
@@ -109,14 +110,14 @@ minecraft {
                     '-XX:ShenandoahGCHeuristics=adaptive',
                     '-XX:+ExplicitGCInvokesConcurrent',
 
-                    // Metaspace & Class Data for 4.5M lines / 8.6K classes (Intel oneAPI, Vulkan, Skia)
-                    '-XX:CompressedClassSpaceSize=2G',
-                    '-XX:MetaspaceSize=2G',
-                    '-XX:MaxMetaspaceSize=4G',
+                    // Right-sized Metaspace & Class Data (prevents 6 GB virtual commit bloat on 32 GB hosts)
+                    '-XX:CompressedClassSpaceSize=512M',
+                    '-XX:MetaspaceSize=384M',
+                    '-XX:MaxMetaspaceSize=1G',
 
                     // CodeCache sized for Panama FFM downcalls & MethodHandle C2 compilation
-                    '-XX:InitialCodeCacheSize=256M',
-                    '-XX:ReservedCodeCacheSize=2048M',
+                    '-XX:InitialCodeCacheSize=128M',
+                    '-XX:ReservedCodeCacheSize=512M',
                     '-XX:+SegmentedCodeCache',
 
                     // Arrow Lake (Lion Cove + Skymont) Cache Hierarchy (L1=1.4MB, L2=26MB, L3=24MB)
@@ -1224,16 +1225,15 @@ tasks.register('securityAuditDeps') {
     }
 }
 
-// Fix runClient missing MOD_CLASSES / processResources
+// Fix runClient missing MOD_CLASSES / processResources (ForgeGradle sometimes omits resources/main!)
 tasks.matching { it.name == 'runClient' }.configureEach {
     dependsOn 'processResources', 'classes', 'compileEarlyDisplay', 'compileShaders'
     doFirst {
-        def mcVal = environment.get('MOD_CLASSES')?.toString()
-        if (!mcVal || mcVal.contains('{')) {
-            def mcDirs = [
-                    file("${buildDir}/resources/main"),
-                    file("${buildDir}/classes/java/main")
-            ].findAll { it.exists() }.collect { "${mod_id}%%${it.absolutePath}" }
+        def mcVal = environment.get('MOD_CLASSES')?.toString() ?: ''
+        def resDir = file("${buildDir}/resources/main")
+        def clsDir = file("${buildDir}/classes/java/main")
+        if (!mcVal || mcVal.contains('{') || (resDir.exists() && !mcVal.contains(resDir.absolutePath))) {
+            def mcDirs = [resDir, clsDir].findAll { it.exists() }.collect { "${mod_id}%%${it.absolutePath}" }
             if (!mcDirs.isEmpty()) {
                 environment('MOD_CLASSES', mcDirs.join(File.pathSeparator))
             }

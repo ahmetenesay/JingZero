@@ -961,17 +961,18 @@ public final class ShaderSystem {
         imgRadiance        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgNormalDepth     = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgPrevNormalDepth = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
-        imgMotionVector    = ctx.createImageCarrier(width, height, 83 /* R16G16_SFLOAT */, storageSampled, 1);
+        // Full-screen Streamline/DLSS interop targets use dedicated offset-0 VRAM for optimal NVIDIA DCC & sl::Resource safety
+        imgMotionVector = ctx.createDedicatedImageCarrier(width, height, 83 /* R16G16_SFLOAT */, storageSampled, 1, 1);
         imgAlbedoRoughness = ctx.createImageCarrier(width, height, 37 /* R8G8B8A8_UNORM */, storageSampled, 1);
-        imgDenoised        = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1, denoisedMipLevels);
+        imgDenoised = ctx.createDedicatedImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1, denoisedMipLevels);
         imgHistory         = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgFastHistory     = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
-        imgReactiveMask    = ctx.createImageCarrier(width, height, 9  /* R8_UNORM */, storageSampled, 1);
+        imgReactiveMask = ctx.createDedicatedImageCarrier(width, height, 9  /* R8_UNORM */, storageSampled, 1, 1);
         imgCurrentSpecular = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         imgHistorySpecular = ctx.createImageCarrier(width, height, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
-        imgHwrtDepth = ctx.createImageCarrier(width, height, 100 /* R32_SFLOAT */, storageSampled, 1);
+        imgHwrtDepth = ctx.createDedicatedImageCarrier(width, height, 100 /* R32_SFLOAT */, storageSampled, 1, 1);
         imgXessOutput = (displayWidth > 0 && displayHeight > 0)
-                ? ctx.createImageCarrier(displayWidth, displayHeight, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1)
+                ? ctx.createDedicatedImageCarrier(displayWidth, displayHeight, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1, 1)
                 : null;
         imgRestirReservoirA = ctx.createImageCarrier(width, height, 107 /* R32G32B32A32_UINT */, storageSampled, 1);
         imgRestirReservoirB = ctx.createImageCarrier(width, height, 107 /* R32G32B32A32_UINT */, storageSampled, 1);
@@ -1543,13 +1544,16 @@ public final class ShaderSystem {
         }
 
         int sbtSize = activeSBT.getTotalBufferSize();
-        this.sbtBufferCarrier = ctx.allocateBuffer(sbtSize,
+        long sbtAllocBytes = (long) sbtSize + Math.max(64, baseAlign);
+        this.sbtBufferCarrier = ctx.allocateBuffer(sbtAllocBytes,
                 0x00000400 | 0x00020000 /* SHADER_BINDING_TABLE_BIT_KHR | SHADER_DEVICE_ADDRESS */,
                 2 | 4 /* HOST_VISIBLE | HOST_COHERENT */);
 
-        MemorySegment mappedSbt = sbtBufferCarrier.mapPersistent(device, sbtSize, arena);
-        long sbtAddr = ctx.getBufferDeviceAddress(sbtBufferCarrier.buffer());
-        activeSBT.populate(rawHandles, mappedSbt, sbtAddr);
+        MemorySegment mappedSbt = sbtBufferCarrier.mapPersistent(device, sbtAllocBytes, arena);
+        long rawSbtAddr = ctx.getBufferDeviceAddress(sbtBufferCarrier.buffer());
+        long alignedSbtAddr = VulkanSBT.alignUp(rawSbtAddr, Math.max(64L, baseAlign));
+        long sbtBaseOffset = alignedSbtAddr - rawSbtAddr;
+        activeSBT.populate(rawHandles, mappedSbt.asSlice(sbtBaseOffset, sbtSize), alignedSbtAddr);
         sbtBufferCarrier.unmapIfNeeded(device);
     }
 
@@ -2402,15 +2406,18 @@ public final class ShaderSystem {
                 long tUp = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::Upscaler");
                 gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.UPSCALER);
                 try {
-                    MemorySegment upPreBars = batchSched.borrowImageBarrierArray(3);
-                    net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 0, imgMotionVector.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
-                    net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 1, imgReactiveMask.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
-                    net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 2, imgXessOutput.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
-                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                            Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                            0, 0, 0L, 0, 0L, 3, upPreBars.address());
-                    batchSched.recordBarrierBatch(3);
+                    boolean runSpatialOrAiScaler = (slReady && (cfgDlssEnabled || cfgStreamlineNisEnabled)) || xessReady;
+                    if (runSpatialOrAiScaler) {
+                        MemorySegment upPreBars = batchSched.borrowImageBarrierArray(3);
+                        net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 0, imgMotionVector.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
+                        net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 1, imgReactiveMask.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
+                        net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 2, imgXessOutput.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
+                        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                0, 0, 0L, 0, 0L, 3, upPreBars.address());
+                        batchSched.recordBarrierBatch(3);
+                    }
 
                     if (slReady) {
                         if (cfgDlssEnabled) {
@@ -2429,7 +2436,35 @@ public final class ShaderSystem {
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                         }
                         if (cfgDeepDvcEnabled) {
-                            sl.executeDeepDvc(cmd);
+                            if (dlssRan) {
+                                // Chain DeepDVC on the upscaled GENERAL target with proper resource tagging
+                                transitionImage(cmd, imgXessOutput.image(), 1, 1, shaderRwAccess, shaderRwAccess,
+                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
+                                boolean dvcOk = sl.executeDeepDvc(cmd,
+                                        imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(),
+                                        displayWidth, displayHeight, 97,
+                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
+                                if (frameCounter <= 2) {
+                                    LOGGER.info("[ShaderSystem] DeepDVC (chained) frame={} ok={}", frameCounter, dvcOk);
+                                }
+                            } else if (!xessReady) {
+                                // Standalone DeepDVC when DLSS/NIS/XeSS are OFF: run in-place on imgDenoised mip 0 (GENERAL)
+                                transitionImageSingleMip(cmd, imgDenoised.image(), 5 /* SHADER_READ_ONLY */, 1 /* GENERAL */,
+                                        shaderRAccess, shaderRwAccess,
+                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
+                                boolean dvcOk = sl.executeDeepDvc(cmd,
+                                        imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(),
+                                        width, height, 97,
+                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
+                                if (frameCounter <= 2) {
+                                    LOGGER.info("[ShaderSystem] DeepDVC (standalone) frame={} ok={}", frameCounter, dvcOk);
+                                }
+                                transitionImageSingleMip(cmd, imgDenoised.image(), 1 /* GENERAL */, 5 /* SHADER_READ_ONLY */,
+                                        shaderRwAccess, shaderRAccess,
+                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                        Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+                            }
                         }
                     }
                     if (!dlssRan && xessReady) {

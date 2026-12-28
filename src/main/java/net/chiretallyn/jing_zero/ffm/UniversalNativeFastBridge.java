@@ -218,12 +218,17 @@ public final class UniversalNativeFastBridge {
                 if (raw.length > 0) {
                     MemorySegment.copy(raw, 0, ctx.inScratch, ValueLayout.JAVA_BYTE, 0L, raw.length);
                 }
+                int clampedWLog = (raw.length <= 1_048_576)
+                        ? Math.max(12, Math.min(20, 32 - Integer.numberOfLeadingZeros(Math.max(4096, raw.length - 1))))
+                        : 0;
                 long r1 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_compressionLevel(), lvl);
+                long rW = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                        ctx.cctxAddr, Zstd.ZSTD_c_windowLog(), clampedWLog);
                 long r2 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_checksumFlag(), 1);
                 long written;
-                if (!zstdIsError(r1) && !zstdIsError(r2)) {
+                if (!zstdIsError(r1) && !zstdIsError(rW) && !zstdIsError(r2)) {
                     boolean useCritical = lvl <= 6;
                     MethodHandle mh2 = useCritical ? ZstdHolder.MH_COMPRESS2_CRITICAL : ZstdHolder.MH_COMPRESS2_SAFEPOINT;
                     written = (long) mh2.invokeExact(
@@ -256,11 +261,16 @@ public final class UniversalNativeFastBridge {
             MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
             long written = -1L;
             if (ctx.cctxAddr != 0L && ZstdHolder.MH_CCTX_SET_PARAM != null && ZstdHolder.MH_COMPRESS2_SAFEPOINT != null) {
+                int clampedWLog = (raw.length <= 1_048_576)
+                        ? Math.max(12, Math.min(20, 32 - Integer.numberOfLeadingZeros(Math.max(4096, raw.length - 1))))
+                        : (raw.length <= 16_777_216 ? 24 : 0);
                 long r1 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_compressionLevel(), lvl);
+                long rW = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                        ctx.cctxAddr, Zstd.ZSTD_c_windowLog(), clampedWLog);
                 long r2 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_checksumFlag(), 1);
-                if (!zstdIsError(r1) && !zstdIsError(r2)) {
+                if (!zstdIsError(r1) && !zstdIsError(rW) && !zstdIsError(r2)) {
                     written = (long) ZstdHolder.MH_COMPRESS2_SAFEPOINT.invokeExact(
                             ctx.cctxAddr, dstSeg.address(), dstSeg.byteSize(), srcSeg.address(), (long) raw.length);
                     FfmCallBatchRegistry.getInstance().recordCall(

@@ -2615,6 +2615,20 @@ public final class VulkanContext {
 
     public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
             int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, false);
+    }
+
+    /**
+     * Allocates a full-screen render target or Streamline/DLSS interop {@code VkImage} backed by
+     * dedicated offset-0 {@code VkDeviceMemory} (guarantees NVIDIA DCC &amp; Streamline {@code sl::Resource} safety).
+     */
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createDedicatedImageCarrier(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, true);
+    }
+
+    private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrierInternal(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels, boolean dedicated) {
         if (device.equals(MemorySegment.NULL) || width <= 0 || height <= 0) {
             throw new IllegalStateException("[VulkanContext] Cannot allocate image: device not ready or invalid dimensions");
         }
@@ -2622,7 +2636,7 @@ public final class VulkanContext {
 
         VulkanVmaAllocator vma = VulkanVmaAllocator.getInstance();
         if (vma.isAvailable()) {
-            var vmaImg = vma.allocateImage(width, height, format, usageFlags, propertyFlags, levels);
+            var vmaImg = vma.allocateImage(width, height, format, usageFlags, propertyFlags, levels, dedicated);
             if (vmaImg != null) {
                 return vmaImg;
             }

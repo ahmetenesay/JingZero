@@ -108,21 +108,21 @@ public final class JvmTopologyArgAdvisor {
         int ramGb = Math.max(4, topo.totalRamGb());
         int cacheLine = (topo.cacheLineBytes() == 128) ? 128 : 64;
 
-        // 1. RAM-scaled heap bounds (-Xms / -Xmx)
+        // 1. RAM-scaled heap bounds (-Xms / -Xmx) — leaves ample headroom for OS + native VRAM staging
         int xmsGb;
         int xmxGb;
         if (ramGb >= 60) {
-            xmsGb = 6;
-            xmxGb = 12;
-        } else if (ramGb >= 28) {
             xmsGb = 4;
-            xmxGb = 8;
-        } else if (ramGb >= 15) {
-            xmsGb = 3;
+            xmxGb = 10;
+        } else if (ramGb >= 28) {
+            xmsGb = 2;
             xmxGb = 6;
-        } else {
+        } else if (ramGb >= 15) {
             xmsGb = 2;
             xmxGb = 4;
+        } else {
+            xmsGb = 2;
+            xmxGb = 3;
         }
 
         // 2. Topology-scaled compiler & Generational Shenandoah GC threads
@@ -157,12 +157,12 @@ public final class JvmTopologyArgAdvisor {
         args.add("-XX:ShenandoahGCHeuristics=adaptive");
         args.add("-XX:+ExplicitGCInvokesConcurrent");
 
-        // Metaspace & CodeCache (Panama FFM + oneAPI + Vulkan + Skia)
-        args.add("-XX:CompressedClassSpaceSize=2G");
-        args.add("-XX:MetaspaceSize=2G");
-        args.add("-XX:MaxMetaspaceSize=4G");
-        args.add("-XX:InitialCodeCacheSize=256M");
-        args.add("-XX:ReservedCodeCacheSize=2048M");
+        // Metaspace & CodeCache (right-sized for Panama FFM + oneAPI + Vulkan + Skia without virtual commit bloat)
+        args.add("-XX:CompressedClassSpaceSize=512M");
+        args.add("-XX:MetaspaceSize=384M");
+        args.add("-XX:MaxMetaspaceSize=1G");
+        args.add("-XX:InitialCodeCacheSize=128M");
+        args.add("-XX:ReservedCodeCacheSize=512M");
         args.add("-XX:+SegmentedCodeCache");
 
         // Cache-hierarchy Prefetch & TLAB
@@ -308,7 +308,7 @@ public final class JvmTopologyArgAdvisor {
             missing.add("-XX:+UseCompactObjectHeaders");
         }
         if (!joined.contains("-XX:ReservedCodeCacheSize=")) {
-            missing.add("-XX:ReservedCodeCacheSize=2048M");
+            missing.add("-XX:ReservedCodeCacheSize=512M");
         }
         if (!joined.contains("-XX:+UnlockExperimentalVMOptions")) {
             missing.add("-XX:+UnlockExperimentalVMOptions");

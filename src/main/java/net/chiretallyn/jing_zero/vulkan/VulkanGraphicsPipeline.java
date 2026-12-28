@@ -311,14 +311,15 @@ public final class VulkanGraphicsPipeline {
             }
             if (mCount == 0) return null;
 
-            Arena owner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
-            MemorySegment outDesc = owner.allocate((long) mCount * MESHLET_DESC_STRIDE, 16L);
-            MemorySegment outVert = owner.allocate((long) vTotal * 64L, 16L);
-            MemorySegment outPrim = owner.allocate((long) pTotal * 4L, 16L);
+            Arena descOwner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            Arena geomOwner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            MemorySegment outDesc = descOwner.allocate((long) mCount * MESHLET_DESC_STRIDE, 16L);
+            MemorySegment outVert = geomOwner.allocate((long) vTotal * 64L, 16L);
+            MemorySegment outPrim = geomOwner.allocate((long) pTotal * 4L, 16L);
             MemorySegment.copy(tmpDesc, 0L, outDesc, 0L, (long) mCount * MESHLET_DESC_STRIDE);
             MemorySegment.copy(tmpVert, 0L, outVert, 0L, (long) vTotal * 64L);
             MemorySegment.copy(tmpPrim, 0L, outPrim, 0L, (long) pTotal * 4L);
-            return new CachedChunkMeshlets(owner, outDesc, outVert, outPrim, mCount, vTotal, pTotal, true);
+            return new CachedChunkMeshlets(descOwner, geomOwner, outDesc, outVert, outPrim, mCount, vTotal, pTotal, true);
         } finally {
             try {
                 scratchArena.close();
@@ -1785,14 +1786,15 @@ public final class VulkanGraphicsPipeline {
             if (mCount == 0 || vTotal == 0 || pTotal == 0) {
                 return null;
             }
-            Arena owner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
-            MemorySegment outDesc = owner.allocate((long) mCount * MESHLET_DESC_STRIDE, 16L);
-            MemorySegment outVert = owner.allocate((long) vTotal * 64L, 16L);
-            MemorySegment outPrim = owner.allocate((long) pTotal * 4L, 16L);
+            Arena descOwner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            Arena geomOwner = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            MemorySegment outDesc = descOwner.allocate((long) mCount * MESHLET_DESC_STRIDE, 16L);
+            MemorySegment outVert = geomOwner.allocate((long) vTotal * 64L, 16L);
+            MemorySegment outPrim = geomOwner.allocate((long) pTotal * 4L, 16L);
             MemorySegment.copy(tmpDesc, 0L, outDesc, 0L, (long) mCount * MESHLET_DESC_STRIDE);
             MemorySegment.copy(tmpVert, 0L, outVert, 0L, (long) vTotal * 64L);
             MemorySegment.copy(tmpPrim, 0L, outPrim, 0L, (long) pTotal * 4L);
-            return new CachedChunkMeshlets(owner, outDesc, outVert, outPrim, mCount, vTotal, pTotal, has5ChPbr);
+            return new CachedChunkMeshlets(descOwner, geomOwner, outDesc, outVert, outPrim, mCount, vTotal, pTotal, has5ChPbr);
         } finally {
             try {
                 scratchArena.close();
@@ -1844,6 +1846,9 @@ public final class VulkanGraphicsPipeline {
             int vStart = cached.gpuVertOffset;
             int pStart = cached.gpuPrimOffset;
             if (vStart < 0 || pStart < 0 || cached.gpuArenaGen != meshletArenaGeneration) {
+                if (cached.geomReleased || cached.vertSeg.equals(MemorySegment.NULL) || cached.primSeg.equals(MemorySegment.NULL)) {
+                    return 0;
+                }
                 int newV = persistentVertFreeList.allocate(cached.vertCount);
                 if (newV < 0) {
                     return 0;
@@ -1858,6 +1863,8 @@ public final class VulkanGraphicsPipeline {
                 cached.gpuVertOffset = newV;
                 cached.gpuPrimOffset = newP;
                 cached.gpuArenaGen = meshletArenaGeneration;
+                // Release duplicate CPU off-heap vertex+primitive RAM immediately now that geometry is GPU-resident!
+                cached.releaseCpuGeometryPayload();
                 vStart = newV;
                 pStart = newP;
             }
@@ -3445,20 +3452,23 @@ public final class VulkanGraphicsPipeline {
      */
     public static final class CachedChunkMeshlets implements AutoCloseable {
         public final Arena arena;
+        public MemorySegment vertSeg;
         public final MemorySegment descSeg;
-        public final MemorySegment vertSeg;
-        public final MemorySegment primSeg;
+        public MemorySegment primSeg;
+        volatile boolean geomReleased = false;
         public final int meshletCount;
         public final int vertCount;
         public final int primCount;
         public final boolean builtWith5ChPbr;
+        private Arena geomArena;
         int gpuVertOffset = -1;
         int gpuPrimOffset = -1;
         int gpuArenaGen = -1;
 
-        CachedChunkMeshlets(Arena arena, MemorySegment descSeg, MemorySegment vertSeg, MemorySegment primSeg,
+        CachedChunkMeshlets(Arena descArena, Arena geomArena, MemorySegment descSeg, MemorySegment vertSeg, MemorySegment primSeg,
                             int meshletCount, int vertCount, int primCount, boolean builtWith5ChPbr) {
-            this.arena = arena;
+            this.arena = descArena;
+            this.geomArena = geomArena;
             this.descSeg = descSeg;
             this.vertSeg = vertSeg;
             this.primSeg = primSeg;
@@ -3466,6 +3476,21 @@ public final class VulkanGraphicsPipeline {
             this.vertCount = vertCount;
             this.primCount = primCount;
             this.builtWith5ChPbr = builtWith5ChPbr;
+        }
+
+        void releaseCpuGeometryPayload() {
+            if (geomReleased) return;
+            geomReleased = true;
+            this.vertSeg = MemorySegment.NULL;
+            this.primSeg = MemorySegment.NULL;
+            Arena g = this.geomArena;
+            this.geomArena = null;
+            if (g != null && g != arena) {
+                try {
+                    g.close();
+                } catch (Throwable ignored) {
+                }
+            }
         }
 
         @Override
@@ -3479,6 +3504,7 @@ public final class VulkanGraphicsPipeline {
             if (vOff >= 0 && pOff >= 0) {
                 VulkanGraphicsPipeline.getInstance().deferReleasePersistentMeshletSlots(gen, vOff, vertCount, pOff, primCount);
             }
+            releaseCpuGeometryPayload();
             try {
                 arena.close();
             } catch (Throwable ignored) {

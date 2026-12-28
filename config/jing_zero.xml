@@ -6,6 +6,7 @@
         <shaderCompileType>0</shaderCompileType>
         <rgssMode>0</rgssMode>
         <dlssRayReconstruction>true</dlssRayReconstruction>
+        <gpuSerMode>0</gpuSerMode>
         <dhLodDevice>1</dhLodDevice>
         <endBlackHoleCycleSpeed>1.0</endBlackHoleCycleSpeed>
         <cloudThickness>76.0</cloudThickness>
@@ -107,6 +108,7 @@
         <maxBounces>1</maxBounces>
         <blockOutlineRgbSpeed>1.0</blockOutlineRgbSpeed>
         <postCrtScanline>0.75</postCrtScanline>
+        <gpuOmmMode>0</gpuOmmMode>
         <shaderCategory>0</shaderCategory>
         <denoiserDevice>0</denoiserDevice>
         <upscalingMode>6</upscalingMode>
@@ -120,6 +122,7 @@
         <endBlackHoleSize>1.0</endBlackHoleSize>
         <liquidWaterClarity>1.0</liquidWaterClarity>
         <postCrtCurvature>0.6</postCrtCurvature>
+        <gpuMeshShaderMode>0</gpuMeshShaderMode>
         <cloudDensity>1.0</cloudDensity>
         <shadowsEnabled>true</shadowsEnabled>
         <postColorTemp>0.0</postColorTemp>
@@ -180,4 +183,49 @@
         <haptic.attack.intensity>0.85</haptic.attack.intensity>
         <guiCursorSpeed>620.0</guiCursorSpeed>
     </input>
+    <audio>
+        <maEqLowGainDb>0.0</maEqLowGainDb>
+        <maBuiltInDspEnabled>true</maBuiltInDspEnabled>
+        <artEarlyReflectionsEnabled>true</artEarlyReflectionsEnabled>
+        <maSpatializationEnabled>true</maSpatializationEnabled>
+        <maListenerConeOuterGain>0.68</maListenerConeOuterGain>
+        <maManualReverbRoomSize>0.65</maManualReverbRoomSize>
+        <maDopplerFactor>0.35</maDopplerFactor>
+        <monoExpansionMode>1</monoExpansionMode>
+        <maMaterialEqEnabled>true</maMaterialEqEnabled>
+        <maManualHpfCutoffHz>20.0</maManualHpfCutoffHz>
+        <artReverbEnabled>true</artReverbEnabled>
+        <maMklConvolutionEnabled>true</maMklConvolutionEnabled>
+        <deviceName/>
+        <maLatencyProfile>1</maLatencyProfile>
+        <artRayCount>5</artRayCount>
+        <speakerLayout>3</speakerLayout>
+        <maHrtfEnabled>false</maHrtfEnabled>
+        <artMaterialMode>0</artMaterialMode>
+        <maManualDelayWet>0.0</maManualDelayWet>
+        <maManualLpfCutoffHz>500.0</maManualLpfCutoffHz>
+        <maRolloff>1.0</maRolloff>
+        <artOcclusionEnabled>true</artOcclusionEnabled>
+        <maWasapiExclusive>false</maWasapiExclusive>
+        <maSoundConesEnabled>true</maSoundConesEnabled>
+        <maManualReverbDamping>0.4</maManualReverbDamping>
+        <artEarlyReflectionScale>1.0</artEarlyReflectionScale>
+        <maManualDelayTimeMs>28.0</maManualDelayTimeMs>
+        <maHfsEnabled>true</maHfsEnabled>
+        <maManualReverbWet>0.3</maManualReverbWet>
+        <maEqHighGainDb>0.0</maEqHighGainDb>
+        <artOcclusionStrength>1.0</artOcclusionStrength>
+        <maMasterLimiterEnabled>true</maMasterLimiterEnabled>
+        <embreeArtEnabled>false</embreeArtEnabled>
+        <maLfsEnabled>true</maLfsEnabled>
+        <artMaxRange>40.0</artMaxRange>
+        <artReverbWetScale>1.0</artReverbWetScale>
+        <maAttenuationModel>2</maAttenuationModel>
+        <artRayQuality>1</artRayQuality>
+        <artMaxBounces>2</artMaxBounces>
+        <artAirAndFluidDamping>true</artAirAndFluidDamping>
+        <sampleRateIndex>0</sampleRateIndex>
+        <maEqMidGainDb>0.0</maEqMidGainDb>
+        <maResourceManagerAsync>true</maResourceManagerAsync>
+    </audio>
 </jingZeroConfig>
