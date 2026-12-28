@@ -290,7 +290,10 @@ public final class VulkanDlssUpscaler {
                     pref.fill((byte) 0);
                     initBaseStructure(sl_Preferences.base(pref), 0x1ca10965, 0xbf8e, 0x432b, UUID_PREFERENCES, 1L);
                     sl_Preferences.showConsole(pref, false);
-                    sl_Preferences.logLevel(pref, DLSS.sl_LogLevel_eOff());
+                    sl_Preferences.logLevel(pref,
+                            (Boolean.getBoolean("jz.slVerbose") || "1".equals(System.getenv("JZ_SL_VERBOSE")))
+                                    ? DLSS.sl_LogLevel_eVerbose()
+                                    : DLSS.sl_LogLevel_eDefault());
                     if (pluginDirStr != null) {
                         byte[] utf16Bytes = (pluginDirStr + "\0").getBytes(java.nio.charset.StandardCharsets.UTF_16LE);
                         MemorySegment wDir = arena.allocate(utf16Bytes.length, 2L);
@@ -369,7 +372,8 @@ public final class VulkanDlssUpscaler {
                     vkInfo.set(ValueLayout.JAVA_INT, 64L, 0);
                     vkInfo.set(ValueLayout.JAVA_INT, 68L, queueFamily);
                     vkInfo.set(ValueLayout.JAVA_INT, 72L, 0);
-                    vkInfo.set(ValueLayout.JAVA_INT, 76L, queueFamily);
+                    // No dedicated native optical flow queue passed -> UINT32_MAX per Streamline spec
+                    vkInfo.set(ValueLayout.JAVA_INT, 76L, -1);
                     vkInfo.set(ValueLayout.JAVA_BYTE, 80L, (byte) 0);
 
                     LOGGER.info("[VulkanDlssUpscaler] Calling slSetVulkanInfo (device=0x{}, instance=0x{}, phys=0x{}, qFam={})...",

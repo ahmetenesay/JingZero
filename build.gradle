@@ -293,6 +293,7 @@ dependencies {
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-common-api:15.75.0.244")
     compileOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:15.75.0.244")
     runtimeOnly fg.deobf("mezz.jei:jei-${minecraft_version}-forge:15.75.0.244")
+    runtimeOnly fg.deobf("net.mezzdev.config:mezz_config-${minecraft_version}-forge:0.7.1")
 }
 
 // ==============================================================================

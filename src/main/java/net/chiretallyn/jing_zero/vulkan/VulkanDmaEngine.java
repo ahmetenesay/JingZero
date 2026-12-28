@@ -705,6 +705,32 @@ public final class VulkanDmaEngine {
         return timelineSemaphore;
     }
 
+    public long getSubmittedTimelineValue() {
+        synchronized (dmaLock) {
+            return nextTimelineValue + (pendingDeferredCopies.isEmpty() ? 0L : 1L);
+        }
+    }
+
+    public boolean hasPendingDeferredCopies() {
+        synchronized (dmaLock) {
+            return !pendingDeferredCopies.isEmpty();
+        }
+    }
+
+    public long getCompletedTimelineValue() {
+        if (!initialized || !timelineEnabled || device.equals(MemorySegment.NULL) || timelineSemaphore.equals(MemorySegment.NULL)) {
+            return Long.MAX_VALUE;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+            if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), timelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS()) {
+                return pCounter.get(ValueLayout.JAVA_LONG, 0L);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
     private static boolean rangesOverlap(long s1, long e1, long s2, long e2) {
         return s1 < e2 && s2 < e1;
     }

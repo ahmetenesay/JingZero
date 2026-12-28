@@ -180,7 +180,8 @@ public final class VulkanContext {
     private final long[] slotSubmittedFrame = new long[MAX_FRAMES_IN_FLIGHT];
     private final java.util.concurrent.ConcurrentLinkedQueue<DeferredAction> deferredQueue = new java.util.concurrent.ConcurrentLinkedQueue<>();
 
-    private record DeferredAction(long frameIndex, Runnable action) {}
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger> VALIDATION_MSG_COUNTS =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private VulkanContext() {
         java.util.Arrays.fill(slotSubmittedFrame, -1L);
@@ -370,6 +371,9 @@ public final class VulkanContext {
             throw new RuntimeException("[VulkanContext] Initialization failed", t);
         }
     }
+    private static final java.util.concurrent.atomic.AtomicInteger VALIDATION_TOTAL_LOGS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private MemorySegment validationMessenger = MemorySegment.NULL;
 
     private void createInstance() {
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
@@ -429,9 +433,21 @@ public final class VulkanContext {
                 addInstanceExtIfSupported("VK_KHR_xcb_surface", availableExts, addedExts, extensions, arena);
                 addInstanceExtIfSupported("VK_KHR_wayland_surface", availableExts, addedExts, extensions, arena);
             }
-            boolean wantDebugUtils = Boolean.getBoolean("jz.profile") || Boolean.getBoolean("jz.vk.debug");
+            boolean wantValidation = Boolean.getBoolean("jz.vkValidation") || "1".equals(System.getenv("JZ_VK_VALIDATION"));
+            boolean wantDebugUtils = wantValidation || Boolean.getBoolean("jz.profile") || Boolean.getBoolean("jz.vk.debug");
             boolean debugUtilsRequested = wantDebugUtils && addInstanceExtIfSupported(
                     "VK_EXT_debug_utils", availableExts, addedExts, extensions, arena);
+
+            List<MemorySegment> layers = new ArrayList<>();
+            if (wantValidation) {
+                layers.add(arena.allocateFrom("VK_LAYER_KHRONOS_validation"));
+            }
+            MemorySegment pLayerNames = layers.isEmpty()
+                    ? MemorySegment.NULL
+                    : arena.allocate(MemoryLayout.sequenceLayout(layers.size(), Vulkan.C_POINTER));
+            for (int i = 0; i < layers.size(); i++) {
+                pLayerNames.setAtIndex(Vulkan.C_POINTER, i, layers.get(i));
+            }
 
             MemorySegment pExtNames = arena.allocate(MemoryLayout.sequenceLayout(Math.max(1, extensions.size()), Vulkan.C_POINTER));
             for (int i = 0; i < extensions.size(); i++) {
@@ -443,8 +459,8 @@ public final class VulkanContext {
             VkInstanceCreateInfo.pNext(instInfo, MemorySegment.NULL);
             VkInstanceCreateInfo.flags(instInfo, instanceFlags);
             VkInstanceCreateInfo.pApplicationInfo(instInfo, appInfo);
-            VkInstanceCreateInfo.enabledLayerCount(instInfo, 0);
-            VkInstanceCreateInfo.ppEnabledLayerNames(instInfo, MemorySegment.NULL);
+            VkInstanceCreateInfo.enabledLayerCount(instInfo, layers.size());
+            VkInstanceCreateInfo.ppEnabledLayerNames(instInfo, pLayerNames);
             VkInstanceCreateInfo.enabledExtensionCount(instInfo, extensions.size());
             VkInstanceCreateInfo.ppEnabledExtensionNames(instInfo, pExtNames);
 
@@ -456,8 +472,79 @@ public final class VulkanContext {
 
             this.instance = MemorySegment.ofAddress(pInstance.get(ValueLayout.JAVA_LONG, 0));
             VulkanGpuProfiler.getInstance().initDebugUtils(this.instance, debugUtilsRequested);
-            LOGGER.info("[VulkanContext] VkInstance created: 0x{}", Long.toHexString(this.instance.address()));
+            if (wantValidation && debugUtilsRequested) {
+                installValidationMessenger(arena);
+            }
+            LOGGER.info("[VulkanContext] VkInstance created: 0x{} (validation={})", Long.toHexString(this.instance.address()), wantValidation);
         }
+    }
+
+    private void installValidationMessenger(Arena arena) {
+        try {
+            MemorySegment pfnCreate = Vulkan.vkGetInstanceProcAddr(
+                    this.instance, arena.allocateFrom("vkCreateDebugUtilsMessengerEXT"));
+            if (pfnCreate == null || pfnCreate.equals(MemorySegment.NULL)) {
+                return;
+            }
+            MemorySegment cbStub = PFN_vkDebugUtilsMessengerCallbackEXT.allocate((severity, types, pData, userData) -> {
+                try {
+                    if (VALIDATION_TOTAL_LOGS.get() >= 250 || pData == null || pData.equals(MemorySegment.NULL)) {
+                        return 0;
+                    }
+                    MemorySegment data = pData.reinterpret(VkDebugUtilsMessengerCallbackDataEXT.layout().byteSize());
+                    MemorySegment pId = VkDebugUtilsMessengerCallbackDataEXT.pMessageIdName(data);
+                    MemorySegment pMsg = VkDebugUtilsMessengerCallbackDataEXT.pMessage(data);
+                    String idName = (pId != null && !pId.equals(MemorySegment.NULL)) ? pId.reinterpret(256).getString(0) : "UNKNOWN";
+                    int seen = VALIDATION_MSG_COUNTS.computeIfAbsent(idName, k -> new java.util.concurrent.atomic.AtomicInteger()).incrementAndGet();
+                    if (seen > 3) {
+                        return 0;
+                    }
+                    VALIDATION_TOTAL_LOGS.incrementAndGet();
+                    String msg = (pMsg != null && !pMsg.equals(MemorySegment.NULL)) ? pMsg.reinterpret(4096).getString(0) : "";
+                    if ((severity & 0x1000) != 0) {
+                        LOGGER.error("[VK-VALIDATION][{}] {}", idName, msg);
+                    } else if ((severity & 0x100) != 0) {
+                        LOGGER.warn("[VK-VALIDATION][{}] {}", idName, msg);
+                    }
+                } catch (Throwable ignored) {
+                }
+                return 0;
+            }, NVTX_LABEL_ARENA);
+
+            MemorySegment ci = VkDebugUtilsMessengerCreateInfoEXT.allocate(arena);
+            VkDebugUtilsMessengerCreateInfoEXT.sType(ci, 1000128004 /* VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT */);
+            VkDebugUtilsMessengerCreateInfoEXT.pNext(ci, MemorySegment.NULL);
+            VkDebugUtilsMessengerCreateInfoEXT.flags(ci, 0);
+            VkDebugUtilsMessengerCreateInfoEXT.messageSeverity(ci, 0x00001000 /* ERROR */ | 0x00000100 /* WARNING */);
+            VkDebugUtilsMessengerCreateInfoEXT.messageType(ci, 0x1 /* GENERAL */ | 0x2 /* VALIDATION */ | 0x4 /* PERFORMANCE */);
+            VkDebugUtilsMessengerCreateInfoEXT.pfnUserCallback(ci, cbStub);
+            VkDebugUtilsMessengerCreateInfoEXT.pUserData(ci, MemorySegment.NULL);
+
+            MemorySegment pMessenger = arena.allocate(Vulkan.C_POINTER);
+            int mRes = PFN_vkCreateDebugUtilsMessengerEXT.invoke(pfnCreate, this.instance, ci, MemorySegment.NULL, pMessenger);
+            if (mRes == Vulkan.VK_SUCCESS()) {
+                this.validationMessenger = MemorySegment.ofAddress(pMessenger.get(ValueLayout.JAVA_LONG, 0));
+                LOGGER.info("[VulkanContext] VK_LAYER_KHRONOS_validation debug messenger armed.");
+            } else {
+                LOGGER.warn("[VulkanContext] vkCreateDebugUtilsMessengerEXT failed: {}", mRes);
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanContext] Failed installing validation messenger: {}", t.getMessage());
+        }
+    }
+
+    private long queryTimelineCompleted(MemorySegment sem) {
+        if (!timelineSemaphoreEnabled || device.equals(MemorySegment.NULL) || sem == null || sem.equals(MemorySegment.NULL)) {
+            return Long.MAX_VALUE;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+            if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), sem.address(), pCounter.address()) == Vulkan.VK_SUCCESS()) {
+                return pCounter.get(ValueLayout.JAVA_LONG, 0L);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
     }
 
     private static java.util.Set<String> queryAvailableInstanceExtensions(Arena arena) {
@@ -2102,11 +2189,17 @@ public final class VulkanContext {
     }
 
     private void drainDeferredActionsUpTo(long retiredFrame) {
-        if (retiredFrame < 0L) return;
+        if (retiredFrame < 0L || deferredQueue.isEmpty()) return;
         VarHandle.acquireFence();
+        long dmaDone = dmaEngine.getCompletedTimelineValue();
+        long blasDone = queryTimelineCompleted(blasComputeTimelineSemaphore);
+        long compDone = queryTimelineCompleted(computeTimelineSemaphore);
         DeferredAction da;
         while ((da = deferredQueue.peek()) != null) {
-            if (da.frameIndex <= retiredFrame) {
+            if (da.frameIndex <= retiredFrame
+                    && da.dmaTimelineVal <= dmaDone
+                    && da.blasComputeTimelineVal <= blasDone
+                    && da.computeTimelineVal <= compDone) {
                 DeferredAction polled = deferredQueue.poll();
                 if (polled != null) {
                     try {
@@ -2119,6 +2212,25 @@ public final class VulkanContext {
                 break;
             }
         }
+    }
+
+    public void enqueueDeferredDestruction(Runnable cleanupAction) {
+        if (cleanupAction == null) return;
+        if (!initialized || device.equals(MemorySegment.NULL)) {
+            try {
+                cleanupAction.run();
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanContext] Immediate cleanup error:", t);
+            }
+            return;
+        }
+
+        long frame = currentFrameIndex.get();
+        long dmaReq = dmaEngine.getSubmittedTimelineValue();
+        long blasReq = blasComputeTimelineValue;
+        long compReq = computeTimelineValue;
+        deferredQueue.offer(new DeferredAction(frame, dmaReq, blasReq, compReq, cleanupAction));
+        VarHandle.fullFence();
     }
 
     private void drainAllDeferredActions() {
@@ -2412,20 +2524,16 @@ public final class VulkanContext {
         enqueueDeferredDestruction(cleanupAction);
     }
 
-    public void enqueueDeferredDestruction(Runnable cleanupAction) {
-        if (cleanupAction == null) return;
-        if (!initialized || device.equals(MemorySegment.NULL)) {
-            try {
-                cleanupAction.run();
-            } catch (Throwable t) {
-                LOGGER.warn("[VulkanContext] Immediate cleanup error:", t);
-            }
-            return;
-        }
-
-        long frame = currentFrameIndex.get();
-        deferredQueue.offer(new DeferredAction(frame, cleanupAction));
-        VarHandle.fullFence();
+    public boolean isAsyncComputeBlasActive() {
+        return !Boolean.getBoolean("jz.vkDisableAsyncBlas")
+                && net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().asyncComputeBlasEnabled
+                && physicalDeviceInfo != null
+                && physicalDeviceInfo.dedicatedComputeQueue()
+                && !computeCommandPool.equals(MemorySegment.NULL)
+                && blasComputeCommandBuffers[0] != null
+                && !blasComputeCommandBuffers[0].equals(MemorySegment.NULL)
+                && timelineSemaphoreEnabled
+                && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL);
     }
 
     public int findMemoryType(int typeFilter, int properties) {
@@ -2974,15 +3082,13 @@ public final class VulkanContext {
     }
     public VulkanDeviceSelector.PhysicalDeviceInfo getPhysicalDeviceInfo() { return physicalDeviceInfo; }
 
-    public boolean isAsyncComputeBlasActive() {
-        return net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().asyncComputeBlasEnabled
-                && physicalDeviceInfo != null
-                && physicalDeviceInfo.dedicatedComputeQueue()
-                && !computeCommandPool.equals(MemorySegment.NULL)
-                && blasComputeCommandBuffers[0] != null
-                && !blasComputeCommandBuffers[0].equals(MemorySegment.NULL)
-                && timelineSemaphoreEnabled
-                && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL);
+    private record DeferredAction(
+            long frameIndex,
+            long dmaTimelineVal,
+            long blasComputeTimelineVal,
+            long computeTimelineVal,
+            Runnable action
+    ) {
     }
 
     private void pollCompletedAsyncBlasNonBlocking(Arena arena) {
