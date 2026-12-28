@@ -467,40 +467,41 @@ void main() {
             * envAmbient * 0.55 * skyVisTerm * frameMask;
         }
     } else {
+        float rtSpecBlend = computeRtSpecBlend(mat.roughness, mat.metalness);
+        // Keep brushed/rough metals (rough > 0.18, e.g. Iron Golem, wrought iron) supplied with soft sky IBL
+        // so indirect metallic faces never collapse to pitch black when bounce rays hit shadowed ground.
+        float minRoughMetalIbl = mat.metalness * smoothstep(0.14, 0.50, mat.roughness) * 0.48;
         float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u && isRtSpecReflEnabled())
-        ? (1.0 - computeRtSpecBlend(mat.roughness, mat.metalness))
+        ? max(1.0 - rtSpecBlend, minRoughMetalIbl)
         : 1.0;
         vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
         * envAmbient * iblScale * skyVisTerm;
 
-        if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && (endDim || skyLightNorm > 0.02)) {
-            bool doCheckerSkyIbl = (((gl_LaunchIDEXT.x ^ gl_LaunchIDEXT.y ^ camera.screenDim.z) & 1u) == 0u);
-            if (!doCheckerSkyIbl) {
-                iblLight = baseIbl;
-            } else {
-                vec3  iblDir;
-                vec3  iblSkyRad;
-                float iblPdf;
-                vec2 iblBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 73u);
-                sampleImportanceSkyboxDirection(shadingN, geomNormal, L, iblBlue.x, iblBlue.y, iblDir, iblSkyRad, iblPdf);
-                vec3 rtSkyIbl = vec3(0.0);
-                float nDotIbl = dot(shadingN, iblDir);
-                if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
-                    vec3 skyTint = vec3(1.0);
-                    float skyVis = (push.enableShadows != 0u) ? traceVisibilityRayDist(shadowOrigin, iblDir, 18.0, true, skyTint) : 1.0;
-                    if (skyVis > 0.01) {
-                        vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
-                        vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
-                        float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
-                        if (maxS > 6.5) {
-                            rawSample *= (6.5 / maxS);
-                        }
-                        float rtEnvFactor = endDim ? skyVisTerm : max(0.45, camera.skyHorizon.w);
-                        rtSkyIbl = rawSample * mat.ao * rtEnvFactor * (endDim ? 0.58 : 0.42);
+        if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && gl_HitTEXT < 56.0 && (endDim || skyLightNorm > 0.02)) {
+            // Trace cleanly for all primary pixels within 56m (NO 50%-pixel checkerboard skip!)
+            // eliminating the 100%-vs-55% alternating-pixel checkerboard across shadowed surfaces.
+            vec3  iblDir;
+            vec3  iblSkyRad;
+            float iblPdf;
+            vec2 iblBlue = spatioTemporalBlueNoise2D(uvec2(gl_LaunchIDEXT.xy), camera.screenDim.z, 73u);
+            sampleImportanceSkyboxDirection(shadingN, geomNormal, L, iblBlue.x, iblBlue.y, iblDir, iblSkyRad, iblPdf);
+            vec3 rtSkyIbl = vec3(0.0);
+            float nDotIbl = dot(shadingN, iblDir);
+            if (nDotIbl > 0.01 && dot(geomNormal, iblDir) > 0.01) {
+                vec3 skyTint = vec3(1.0);
+                float skyVis = (push.enableShadows != 0u) ? traceVisibilityRayDist(shadowOrigin, iblDir, 14.0, true, skyTint) : 1.0;
+                if (skyVis > 0.01) {
+                    vec3 kD_ibl = vec3(0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
+                    vec3 rawSample = kD_ibl * (mat.albedo / PI) * iblSkyRad * skyTint * nDotIbl * skyVis / max(iblPdf, 0.06);
+                    float maxS = max(rawSample.r, max(rawSample.g, rawSample.b));
+                    if (maxS > 6.5) {
+                        rawSample *= (6.5 / maxS);
                     }
+                    float rtEnvFactor = endDim ? skyVisTerm : max(0.45, camera.skyHorizon.w);
+                    rtSkyIbl = rawSample * mat.ao * rtEnvFactor * (endDim ? 0.58 : 0.42);
                 }
-                iblLight = endDim ? (rtSkyIbl * 0.42 + baseIbl * 0.78) : (rtSkyIbl * 0.45 + baseIbl * 0.55);
             }
+            iblLight = endDim ? (rtSkyIbl * 0.42 + baseIbl * 0.78) : (rtSkyIbl * 0.45 + baseIbl * 0.55);
         } else {
             iblLight = baseIbl;
         }
@@ -554,6 +555,15 @@ void main() {
         }
         if (endDim) {
             emissive *= vec3(1.15, 1.02, 1.28);
+        }
+        // Modulate entity emissive layers (Warden heartbeat, bioluminescent pulse, pulsating spots)
+        // by per-instance alpha (rec.materialInfo.w bits 24..31) so Warden's heart visibly beats!
+        if (isEntityPart && rec.materialInfo.w != 0u) {
+            float entAlpha = float((rec.materialInfo.w >> 24u) & 0xFFu) * (1.0 / 255.0);
+            emissive *= entAlpha;
+            emissiveMask *= entAlpha;
+            unifiedMeanColor *= entAlpha;
+            unifiedLightNorm *= entAlpha;
         }
     }
     if (isEnchantGlint) {

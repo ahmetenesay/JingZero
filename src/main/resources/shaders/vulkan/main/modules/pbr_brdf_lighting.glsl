@@ -486,7 +486,7 @@ vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo,
         vec3 F0 = mix(vec3(0.04), albedo, metalness);
         vec3 spec = F0 * min(D * 0.08, 2.5);
         vec3 diff = albedo * (1.0 - metalness) * (1.0 / PI);
-        accum += (diff + spec) * kSpotLinearColor * (weight * 18.0 * mix(0.65, 1.0, ao));
+        accum += (diff + spec) * kSpotLinearColor * (weight * 28.0 * mix(0.65, 1.0, ao));
 
         if (weight > bestWeight) {
             bestWeight = weight;
@@ -495,13 +495,10 @@ vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo,
         }
     }
 
-    if (bestWeight > 0.001 && castShadowRay && bestDist > 0.35 && gl_HitTEXT < 48.0) {
-        bool doCheckerSpot = (((gl_LaunchIDEXT.x ^ gl_LaunchIDEXT.y ^ camera.screenDim.z) & 1u) == 0u);
-        if (doCheckerSpot) {
-            vec3 tint = vec3(1.0);
-            float vis = traceVisibilityRayDist(worldPos + shadingN * 0.035, bestLspot, max(0.05, bestDist - 0.25), true, tint);
-            accum *= tint * mix(0.18, 1.0, vis);
-        }
+    if (bestWeight > 0.001 && castShadowRay && bestDist > 0.35 && gl_HitTEXT < 64.0) {
+        vec3 tint = vec3(1.0);
+        float vis = traceVisibilityRayDist(worldPos + shadingN * 0.035, bestLspot, max(0.05, bestDist - 0.25), true, tint);
+        accum *= tint * mix(0.12, 1.0, vis);
     }
     return accum;
 }

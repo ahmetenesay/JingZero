@@ -526,11 +526,17 @@ struct EmissiveSliceConfig {
     vec4 header;      // x = lightLevel/15 (0 = none), y = blindScanWeight, z = darkDamp, w = maxHdrGain
     vec4 band[4];     // x = hueMin/360, y = hueMax/360, z = satMin, w = emission
     vec4 bandValMin;  // valMin for bands 0..3
+    vec4 uvBounds;    // xy = (uScale, vScale) for rectangular 1K-base KTX2 inside square 2D array (default 1.0, 1.0)
 };
 
 layout(binding = 6, set = 1, std430) readonly buffer EmissiveConfigSSBO {
     EmissiveSliceConfig emissiveConfigs[];
 };
+
+vec2 getSliceUvScale(uint sliceId) {
+    vec2 raw = emissiveConfigs[int(sliceId)].uvBounds.xy;
+    return vec2(raw.x > 0.01 ? min(raw.x, 1.0) : 1.0, raw.y > 0.01 ? min(raw.y, 1.0) : 1.0);
+}
 layout (binding = 7, set = 1) uniform sampler2DArray ItemAoEdgeTextures; // Packed BC5_UNORM (.r=AO, .g=Edge)
 
 // Converts perceptual RGB [0,1] to HSV (h in [0,1], s in [0,1], v in [0,1]) for .mcmeta Hue-band emissive matching

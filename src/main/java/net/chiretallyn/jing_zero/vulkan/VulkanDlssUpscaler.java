@@ -617,7 +617,12 @@ public final class VulkanDlssUpscaler {
                 sl_DLSSOptions.exposureScale(opts, 1.0f);
                 sl_DLSSOptions.colorBuffersHDR(opts, DLSS.sl_Boolean_eTrue());
                 sl_DLSSOptions.useAutoExposure(opts, DLSS.sl_Boolean_eTrue());
-                DLSS.slDLSSSetOptions(vp, opts);
+                int dlssOptRes = DLSS.slDLSSSetOptions(vp, opts);
+                if (dlssOptRes != SL_RESULT_OK) {
+                    LOGGER.warn("[VulkanDlssUpscaler] slDLSSSetOptions returned {} (out={}x{}, mode={}); latching native 1.0x fallback.",
+                            dlssOptRes, activeOutW, activeOutH, activeMode);
+                    this.evaluateFailed = true;
+                }
             }
             if (dlssRrSupported) {
                 LOGGER.info("[VulkanDlssUpscaler] -> slDLSSDSetOptions...");
@@ -969,9 +974,10 @@ public final class VulkanDlssUpscaler {
     public synchronized void onResize() {
         this.activeOutW = 0;
         this.activeOutH = 0;
-        this.consecutiveEvalFailures = 0;
-        this.evaluateFailed = false;
-        this.evalErrorLogged = false;
+        // CRITICAL: NEVER reset evaluateFailed here! When slEvaluateFeature fails persistently,
+        // ShaderSystem.onResize() snaps render scale to native 1.0x and calls onResize(); resetting
+        // evaluateFailed here caused an infinite 16x/sec 1.0x <-> 0.58x vkDeviceWaitIdle thrash loop
+        // that wiped temporal history every 3 frames (checkerboard noise) and froze Windows DWM on Alt-Tab!
     }
 
     public boolean hasFailedBind() {

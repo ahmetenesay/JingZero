@@ -184,6 +184,76 @@ vec3 evaluateVolumetricCelestialShafts(
     return shafts * contrastGate;
 }
 
+// 3-Head Wither Volumetric Lighthouse Headlight Cones (#C0C0C0 silver-white, 20 deg inner / 39 deg outer)
+// Ray-marches strictly inside each active spotlight's bounding sphere along the camera ray (zero cost when no Wither!).
+vec3 evaluateWitherVolumetricBeams(vec3 rayOrigin, vec3 rayDir, float primaryHitT, float jitter) {
+    if (camera.witherSpotPosRange[0].w <= 0.0) {
+        return vec3(0.0);
+    }
+    const vec3 kBeamCol = vec3(0.76, 0.80, 0.86); // Crisp silver-white #C0C0C0 headlight haze
+    const float kCosOuter = 0.9426415;            // cos(19.5 deg)
+    float maxT = min(primaryHitT, 112.0);
+    vec3 accum = vec3(0.0);
+
+    for (int i = 0; i < 6; ++i) {
+        vec4 pr = camera.witherSpotPosRange[i];
+        float maxRange = pr.w;
+        if (maxRange <= 0.0) continue;
+
+        vec3 spotPos = pr.xyz;
+        vec4 dc = camera.witherSpotDirCosIn[i];
+        vec3 spotDir = normalize(dc.xyz);
+        float cosIn = dc.w;
+
+        // Bound the cone by a tight sphere centered halfway along its axis (radius = 0.58 * maxRange)
+        vec3 sphereCenter = spotPos + spotDir * (maxRange * 0.5);
+        float sphereRad = maxRange * 0.58;
+        vec3 oc = rayOrigin - sphereCenter;
+        float b = dot(oc, rayDir);
+        float c = dot(oc, oc) - sphereRad * sphereRad;
+        float disc = b * b - c;
+        if (disc <= 0.0) continue;
+
+        float sqrtD = sqrt(disc);
+        float tEnter = max(0.15, -b - sqrtD);
+        float tExit = min(maxT, -b + sqrtD);
+        if (tExit <= tEnter + 0.05) continue;
+
+        const int kSteps = 8;
+        float dt = (tExit - tEnter) / float(kSteps);
+        float phase = evaluateHenyeyGreensteinPhase(dot(rayDir, spotDir), 0.42);
+        vec3 beamSum = vec3(0.0);
+
+        for (int s = 0; s < kSteps; ++s) {
+            float tS = tEnter + (float(s) + jitter) * dt;
+            vec3 p = rayOrigin + rayDir * tS;
+            vec3 fromHead = p - spotPos;
+            float distSq = dot(fromHead, fromHead);
+            if (distSq < 0.04 || distSq > maxRange * maxRange) continue;
+            float dist = sqrt(distSq);
+            vec3 toSample = fromHead / dist;
+            float cosAng = dot(toSample, spotDir);
+            if (cosAng <= kCosOuter) continue;
+
+            float angFade = clamp((cosAng - kCosOuter) / max(1e-4, cosIn - kCosOuter), 0.0, 1.0);
+            angFade = angFade * angFade * (3.0 - 2.0 * angFade);
+            float normD = dist / maxRange;
+            float radFade = max(0.0, 1.0 - normD * normD);
+            radFade = (radFade * radFade) / (0.35 + dist * 0.14);
+
+            // Fast opaque occlusion check from sample back to Wither head so walls/terrain clip the headlight beam cleanly
+            float vis = 1.0;
+            if (push.enableShadows != 0u && (s & 1) == 0 && dist > 0.65) {
+                vec3 shTint = vec3(1.0);
+                vis = traceVolumetricVisibilityDist(p, -toSample, max(0.05, dist - 0.55), true, shTint);
+            }
+            beamSum += kBeamCol * (angFade * radFade * vis * (0.65 + 0.85 * phase) * dt * 0.052);
+        }
+        accum += beamSum;
+    }
+    return min(accum, vec3(2.8));
+}
+
 float vklHash31(vec3 p) {
     p = fract(p * 0.1031);
     p += dot(p, p.yzx + 33.33);

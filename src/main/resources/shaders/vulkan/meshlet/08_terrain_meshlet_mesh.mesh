@@ -117,8 +117,8 @@ void main() {
         // and clean monotonic D32F depth ordering behind standard terrain!
         currClip.z = currClip.w * 1.00000305176 - 0.05000015259;
         if (isDhMeshlet) {
-            // Subtle backward depth bias so real loaded Minecraft chunks ALWAYS win hardware D32F depth over DH
-            currClip.z += currClip.w * 0.000012;
+            // Tiny backward depth bias so real loaded Minecraft chunks ALWAYS win D32F depth without clipping distant DH
+            currClip.z += currClip.w * 0.0000018;
         }
         vec4 prevClip = scene.prevViewProj * vec4(localPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;

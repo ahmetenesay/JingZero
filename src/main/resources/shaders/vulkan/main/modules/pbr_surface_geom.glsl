@@ -633,15 +633,20 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             mat.pomWorldOffset = pomOff;
         }
 
-        // Clamp opaque/cutout item & entity UVs inside half-texel border and un-fringe transparent-border RGB at activeMip
+        // Clamp opaque/cutout item & entity UVs inside half-texel border of the slice's populated rect
+        // (supporting rectangular 1K-base entity KTX2 sheets like 1024x512, 1024x576, 576x1024!)
+        vec2 sliceUvScale = getSliceUvScale(faceSliceId);
+        bool isRectSlice = (sliceUvScale.x < 0.999 || sliceUvScale.y < 0.999);
         bool isEntityCutout = isEntityOrItem && ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u);
-        if (isEntityCutout) {
+        if (isEntityCutout || isRectSlice) {
             vec2 safeEntUv = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? fract(uv) : uv;
             int maxMipC = max(0, textureQueryLevels(BlockTextures) - 1);
             int actMipC = clamp(int(round(getBaseTextureMip())), 0, maxMipC);
             vec2 actDim = max(vec2(textureSize(BlockTextures, actMipC).xy), vec2(1.0));
             vec2 halfTexel = 0.5 / actDim;
-            uv = clamp(safeEntUv, halfTexel, vec2(1.0) - halfTexel);
+            uv = clamp(safeEntUv * sliceUvScale, halfTexel, max(halfTexel, sliceUvScale - halfTexel));
+            dUVdx *= sliceUvScale;
+            dUVdy *= sliceUvScale;
         }
 
         // 1. Diffuse (_diffuseOriginal - sRGB BC7 + Alpha via full hardware Anisotropic textureGrad on all 6 faces)

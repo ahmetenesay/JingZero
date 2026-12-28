@@ -91,29 +91,54 @@ public final class ClothRenderer3D {
             return false;
         }
 
-        // Resolve bindless Vulkan texture ID for banner/cape texture
-        int bindlessTexId = 0;
-        try {
-            Minecraft mc = Minecraft.getInstance();
-            if (mc != null && mc.getTextureManager() != null) {
-                var texObj = mc.getTextureManager().getTexture(texture);
-                if (texObj != null) {
-                    bindlessTexId = texObj.getId();
-                }
+        // Resolve banner/cloth PBR material first: Minecraft's banner_base.png is a stitched atlas sprite
+        // (not a standalone GL texture), so falling back to blocksAtlas sampled black/random atlas pixels!
+        // Use 1K PBR white_wool (tinted by banner dye RGB) so banners render as vivid waving PBR wool.
+        VulkanPbrMaterialManager.PbrMaterialBinding clothPbrBind = null;
+        boolean isBannerTex = (texture != null && texture.getPath() != null && texture.getPath().contains("banner"));
+        if (isBannerTex) {
+            var wool = VulkanPbrMaterialManager.getInstance().resolveMaterial("white_wool", 0);
+            if (wool != null && wool.has5ChannelArray()) {
+                clothPbrBind = wool;
             }
-        } catch (Throwable ignored) {
         }
+
+        // Resolve bindless Vulkan texture ID for non-banner cape textures
+        int bindlessTexId = 0;
         VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
-        if (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId)) {
+        if (clothPbrBind == null) {
             try {
-                bindlessTexId = Minecraft.getInstance().getModelManager()
-                        .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getId();
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.getTextureManager() != null) {
+                    var texObj = mc.getTextureManager().getTexture(texture);
+                    if (texObj != null) {
+                        bindlessTexId = texObj.getId();
+                    }
+                }
             } catch (Throwable ignored) {
             }
+            if (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId)) {
+                var wool = VulkanPbrMaterialManager.getInstance().resolveMaterial("white_wool", 0);
+                if (wool != null && wool.has5ChannelArray()) {
+                    clothPbrBind = wool;
+                }
+            }
+            if (clothPbrBind == null && (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId))) {
+                try {
+                    bindlessTexId = Minecraft.getInstance().getModelManager()
+                            .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getId();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (clothPbrBind == null && (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId))) {
+                return false;
+            }
         }
-        if (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId)) {
-            return false;
-        }
+        // When using 1K PBR wool slice, tile full [0..1] UVs across the banner/cape instead of banner atlas sub-rect
+        float effUMin = (clothPbrBind != null) ? 0.0f : uMin;
+        float effUMax = (clothPbrBind != null) ? 1.0f : uMax;
+        float effVMin = (clothPbrBind != null) ? 0.0f : vMin;
+        float effVMax = (clothPbrBind != null) ? 1.0f : vMax;
 
         int rows = segL + 1;
         int cols = segW + 1;
@@ -136,9 +161,9 @@ public final class ClothRenderer3D {
             int vCur = 0;
             // Front (+halfT) vertices [0 .. faceVerts-1]
             for (int r = 0; r < rows; r++) {
-                float vCoord = vMin + (vMax - vMin) * ((float) r / segL);
+                float vCoord = effVMin + (effVMax - effVMin) * ((float) r / segL);
                 for (int c = 0; c < cols; c++) {
-                    float uCoord = uMin + (uMax - uMin) * ((float) c / segW);
+                    float uCoord = effUMin + (effUMax - effUMin) * ((float) c / segW);
                     int i = r * cols + c;
                     writeClothVert(posFloat32, packed16, vCur++,
                             px[i] + nx[i] * halfT, py[i] + ny[i] * halfT, pz[i] + nz[i] * halfT,
@@ -147,9 +172,9 @@ public final class ClothRenderer3D {
             }
             // Back (-halfT) vertices [faceVerts .. 2*faceVerts-1]
             for (int r = 0; r < rows; r++) {
-                float vCoord = vMin + (vMax - vMin) * ((float) r / segL);
+                float vCoord = effVMin + (effVMax - effVMin) * ((float) r / segL);
                 for (int c = 0; c < cols; c++) {
-                    float uCoord = uMin + (uMax - uMin) * ((float) c / segW);
+                    float uCoord = effUMin + (effUMax - effUMin) * ((float) c / segW);
                     int i = r * cols + c;
                     writeClothVert(posFloat32, packed16, vCur++,
                             px[i] - nx[i] * halfT, py[i] - ny[i] * halfT, pz[i] - nz[i] * halfT,
@@ -159,18 +184,18 @@ public final class ClothRenderer3D {
             // Hem quads (Left, Right, Top, Bottom)
             int hemBaseVert = vCur;
             for (int r = 0; r < segL; r++) {
-                float v0 = vMin + (vMax - vMin) * ((float) r / segL);
-                float v1 = vMin + (vMax - vMin) * ((float) (r + 1) / segL);
+                float v0 = effVMin + (effVMax - effVMin) * ((float) r / segL);
+                float v1 = effVMin + (effVMax - effVMin) * ((float) (r + 1) / segL);
                 int l0 = r * cols, l1 = (r + 1) * cols;
-                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, l0, l1, halfT, uMin, v0, v1, -1f, 0f, 0f);
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, l0, l1, halfT, effUMin, v0, v1, -1f, 0f, 0f);
                 int r0 = r * cols + segW, r1 = (r + 1) * cols + segW;
-                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, r1, r0, halfT, uMax, v1, v0, 1f, 0f, 0f);
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, r1, r0, halfT, effUMax, v1, v0, 1f, 0f, 0f);
             }
             for (int c = 0; c < segW; c++) {
-                float u0 = uMin + (uMax - uMin) * ((float) c / segW);
-                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, c + 1, c, halfT, u0, vMin, vMin, 0f, 1f, 0f);
+                float u0 = effUMin + (effUMax - effUMin) * ((float) c / segW);
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, c + 1, c, halfT, u0, effVMin, effVMin, 0f, 1f, 0f);
                 int b0 = segL * cols + c;
-                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, b0, b0 + 1, halfT, u0, vMax, vMax, 0f, -1f, 0f);
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, b0, b0 + 1, halfT, u0, effVMax, effVMax, 0f, -1f, 0f);
             }
 
             CachedClothBlas cached = HWRT_CLOTH_BLAS_CACHE.computeIfAbsent(clothKey, k -> new CachedClothBlas());
@@ -228,9 +253,12 @@ public final class ClothRenderer3D {
             }
 
             if (cached.blas != null && cached.blas.isBuilt()) {
-                int pbrFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+                int pbrFlags = (clothPbrBind != null)
+                        ? (clothPbrBind.packFlagsAndSharedPhysics() | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART)
+                        : VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+                int sliceOrTex = (clothPbrBind != null) ? clothPbrBind.topSlice() : bindlessTexId;
                 int ssboSlot = compiler.recordRawWorldEntityBlas(
-                        cached.blas, bindlessTexId, pbrFlags, packedLight, tintR, tintG, tintB, 1.0f);
+                        cached.blas, sliceOrTex, pbrFlags, packedLight, tintR, tintG, tintB, 1.0f);
                 if (ssboSlot >= 0) {
                     float[] mat3x4 = new float[]{
                             1.0f, 0.0f, 0.0f, (float) originWorldX,
@@ -243,7 +271,7 @@ public final class ClothRenderer3D {
                             tlas.getInstanceCount(),
                             0xFF,
                             0,
-                            bindlessTexId,
+                            sliceOrTex,
                             VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
                             pbrFlags,
                             ssboSlot);

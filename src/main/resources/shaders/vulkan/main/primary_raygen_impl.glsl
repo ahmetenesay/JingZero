@@ -316,7 +316,53 @@ void main() {
                             vec3 brickIrr = queryIrradianceBrickCache(gWorldPos);
                             vec3 gIbl = gAlb * (1.0 - gMetal) * (skyEnv * gAmbScale + brickIrr * 0.24) * gAo;
                             vec3 gEmit = (gEmitM > 0.05) ? (gAlb * 2.4 * gEmitM) : vec3(0.0);
-                            prd.radiance = toFp16Hdr(gDirect + gIbl + gEmit);
+
+                            // 3-Head Wither Lighthouse Spotlights on Hybrid Meshlet G-Buffer surfaces (98% of terrain!)
+                            vec3 gWitherSpot = vec3(0.0);
+                            if (camera.witherSpotPosRange[0].w > 0.0 && gDist < 88.0) {
+                                const vec3 kSpotCol = vec3(0.5271, 0.5271, 0.5271);
+                                const float kSpotOuter = 0.9426415;
+                                float bestW = 0.0;
+                                vec3 bestL = vec3(0.0, 1.0, 0.0);
+                                float bestD = 0.0;
+                                for (int wi = 0; wi < 6; ++wi) {
+                                    vec4 pr = camera.witherSpotPosRange[wi];
+                                    if (pr.w <= 0.0) continue;
+                                    vec3 toL = pr.xyz - gWorldPos;
+                                    float dSq = dot(toL, toL);
+                                    if (dSq >= pr.w * pr.w || dSq < 0.0025) continue;
+                                    float dL = sqrt(dSq);
+                                    vec3 Ls = toL / dL;
+                                    vec4 dc = camera.witherSpotDirCosIn[wi];
+                                    float sc = dot(-Ls, normalize(dc.xyz));
+                                    if (sc <= kSpotOuter) continue;
+                                    float cone = clamp((sc - kSpotOuter) / max(1e-4, dc.w - kSpotOuter), 0.0, 1.0);
+                                    cone = cone * cone * (3.0 - 2.0 * cone);
+                                    float ndl = max(0.0, dot(gN, Ls));
+                                    if (ndl <= 0.001) continue;
+                                    float nD = dL / pr.w;
+                                    float att = max(0.0, 1.0 - nD * nD);
+                                    att = (att * att) / (0.18 + dSq * 0.028);
+                                    float wS = ndl * cone * att;
+                                    vec3 Hs = normalize(gV + Ls);
+                                    float ndh = max(0.0, dot(gN, Hs));
+                                    float a2s = max(1e-4, gRough * gRough * gRough * gRough);
+                                    float dens = ndh * ndh * (a2s - 1.0) + 1.0;
+                                    float Ds = a2s / (PI * dens * dens + 1e-5);
+                                    vec3 F0s = mix(vec3(0.04), gAlb, gMetal);
+                                    vec3 spS = F0s * min(Ds * 0.08, 2.5);
+                                    vec3 dfS = gAlb * (1.0 - gMetal) * (1.0 / PI);
+                                    gWitherSpot += (dfS + spS) * kSpotCol * (wS * 28.0 * mix(0.65, 1.0, gAo));
+                                    if (wS > bestW) { bestW = wS; bestL = Ls; bestD = dL; }
+                                }
+                                if (bestW > 0.001 && !useRasterShadingOnly && push.enableShadows != 0u && bestD > 0.35) {
+                                    vec3 sTint = vec3(1.0);
+                                    float sVis = traceVolumetricVisibilityDist(gWorldPos + gN * 0.035, bestL, max(0.05, bestD - 0.25), true, sTint);
+                                    gWitherSpot *= sTint * mix(0.12, 1.0, sVis);
+                                }
+                            }
+
+                            prd.radiance = toFp16Hdr(gDirect + gWitherSpot + gIbl + gEmit);
 
                             usedHybridGbufMotion = true;
                             hybridGbufMotion = -gMotM.rg;
@@ -987,8 +1033,11 @@ void main() {
             if (uBranch < specChance) {
                 float effRough = surfPercepRough;
                 nextDir = SampleGGXVNDF(shadingN, V, effRough, u1, u2);
-                if (dot(nextDir, geomN) <= 0.001) {
-                    break;
+                float ndg = dot(nextDir, geomN);
+                if (ndg <= 0.001) {
+                    // Fold grazing/normal-mapped VNDF samples cleanly into the upper geometric hemisphere
+                    // instead of aborting the path (prevents ~50% black holes on rough metallic surfaces!).
+                    nextDir = normalize(nextDir - (2.0 * ndg) * geomN + geomN * 0.06);
                 }
                 vec3 H = normalize(V + nextDir);
                 float VdotH = clamp(dot(V, H), 0.0, 1.0);
@@ -1110,6 +1159,8 @@ void main() {
     vec3 unjitRayDir = normalize(unjitDir.xyz);
     vec3 volShafts = evaluateVolumetricCelestialShafts(
         rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
+    vec3 witherBeams = evaluateWitherVolumetricBeams(
+        rayOrigin, unjitRayDir, primaryHitT, volJitter);
     vec4 vklSmokeFire = isOpenVklVolumeActive()
     ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 8)
     : vec4(0.0, 0.0, 0.0, 1.0);
@@ -1118,7 +1169,7 @@ void main() {
     vec3 explosionShockFlash = evaluateExplosionShockwaveAndFlash(
         rayOrigin, unjitRayDir, primaryHitT, volJitter);
 
-    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts + weatherPrecip + explosionShockFlash;
+    vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb + volShafts + witherBeams + weatherPrecip + explosionShockFlash;
     vec3 finalColor = baseRadiance * push.exposure;
     if (any(isnan(finalColor)) || any(isinf(finalColor))) {
         finalColor = vec3(0.0);

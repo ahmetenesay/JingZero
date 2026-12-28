@@ -1213,7 +1213,7 @@ public final class ShaderSystem {
     }
 
     public synchronized void onResize(int newWidth, int newHeight) {
-        if (!initialized || !rtReady || newWidth <= 0 || newHeight <= 0) return;
+        if (!initialized || !rtReady || newWidth <= 1 || newHeight <= 1) return;
         if (net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isDeviceLost()) return;
         this.displayWidth = Math.max(1, newWidth);
         this.displayHeight = Math.max(1, newHeight);

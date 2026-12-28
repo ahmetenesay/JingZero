@@ -328,7 +328,7 @@ public final class VulkanPbrMaterialManager {
     private final int[] slice2dDiffuseTexIds = new int[MAX_PBR_ARRAY_SLICES];
     private final int[] sliceChannelFlags = new int[MAX_PBR_ARRAY_SLICES];
     private static final int CHANNEL_PRESENCE_MASK = PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM;
-    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 96L; // 6 x vec4 per slice (~60 KB total -> fits directly in ReBAR/BAR1 VRAM!)
+    private static final long EMISSIVE_SLICE_CONFIG_STRIDE = 112L; // 7 x vec4 per slice (header + 4 bands + valMin + uvBounds)
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier emissiveConfigCarrier = null;
     private MemorySegment mappedEmissiveConfig = MemorySegment.NULL;
     private volatile boolean emissiveConfigInVram = false;
@@ -2160,6 +2160,12 @@ public final class VulkanPbrMaterialManager {
             try (Arena arena = TbbArena.ofConfined()) {
                 this.mappedEmissiveConfig = emissiveConfigCarrier.mapPersistent(device, totalBytes, arena);
                 this.mappedEmissiveConfig.fill((byte) 0);
+                // Initialize uvBounds (offset 96..111) to (1.0, 1.0, 0.0, 0.0) for all slices
+                for (int s = 0; s < MAX_PBR_ARRAY_SLICES; s++) {
+                    long uvOff = (long) s * EMISSIVE_SLICE_CONFIG_STRIDE + 96L;
+                    this.mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, uvOff, 1.0f);
+                    this.mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, uvOff + 4L, 1.0f);
+                }
             }
 
             LOGGER.info("[VulkanPbrMaterialManager] EmissiveConfigSSBO ({} KB) mapped directly in {} (ReBAR={}, Zero-RAM-Mirror=true).",
@@ -2352,6 +2358,19 @@ public final class VulkanPbrMaterialManager {
 
                 if (batchCount == 0) {
                     return false;
+                }
+
+                // Record true rectangular aspect-ratio UV bounds (baseW / arrayRes, baseH / arrayRes)
+                // into EmissiveConfigSSBO[slice].uvBounds so non-square 1K-base entity KTX2 textures
+                // (1024x512, 1024x576, 576x1024) sample their exact populated sub-rect with zero stretching!
+                if (role == PbrChannelRole.DIFFUSE && batchDstMips[0] == 0
+                        && mappedEmissiveConfig != null && !mappedEmissiveConfig.equals(MemorySegment.NULL)
+                        && slice > 0 && slice < MAX_PBR_ARRAY_SLICES) {
+                    float uScale = Math.max(0.01f, Math.min(1.0f, (float) batchWidths[0] / (float) DEFAULT_PBR_ARRAY_RES));
+                    float vScale = Math.max(0.01f, Math.min(1.0f, (float) batchHeights[0] / (float) DEFAULT_PBR_ARRAY_RES));
+                    long uvOff = (long) slice * EMISSIVE_SLICE_CONFIG_STRIDE + 96L;
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, uvOff, uScale);
+                    mappedEmissiveConfig.set(ValueLayout.JAVA_FLOAT, uvOff + 4L, vScale);
                 }
 
                 final int regionCount = batchCount;
