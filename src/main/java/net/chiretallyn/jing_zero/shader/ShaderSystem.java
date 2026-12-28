@@ -537,6 +537,7 @@ public final class ShaderSystem {
     private VulkanVramCleaner.VulkanImageCarrier imgAlbedoRoughness;
     private VulkanVramCleaner.VulkanImageCarrier imgDenoised;
     private VulkanVramCleaner.VulkanImageCarrier imgXessOutput;
+    private MemorySegment imgDenoisedMip0View = MemorySegment.NULL;
     private MemorySegment imgDenoisedSampledView = MemorySegment.NULL;
     private int denoisedMipLevels = 1;
     private VulkanVramCleaner.VulkanImageCarrier imgHistory;
@@ -1048,6 +1049,13 @@ public final class ShaderSystem {
             } else {
                 this.imgDenoisedSampledView = imgDenoised.imageView();
             }
+            // Dedicated mip-0-only view for STORAGE_IMAGE / DeepDVC / DLSS / XeSS writes so mips 1..N-1 stay SHADER_READ_ONLY
+            VkImageSubresourceRange.levelCount(range, 1);
+            if (Vulkan.vkCreateImageView(device, viewInfo, TbbVulkanCallbacks.callbacksSegment(), pView) == Vulkan.VK_SUCCESS()) {
+                this.imgDenoisedMip0View = MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0));
+            } else {
+                this.imgDenoisedMip0View = imgDenoised.imageView();
+            }
         }
 
         final boolean zeroBrick = createdBrickCache;
@@ -1201,7 +1209,8 @@ public final class ShaderSystem {
     }
 
     public synchronized void onResize(int newWidth, int newHeight) {
-        if (!initialized || !rtReady) return;
+        if (!initialized || !rtReady || newWidth <= 0 || newHeight <= 0) return;
+        if (net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isDeviceLost()) return;
         this.displayWidth = Math.max(1, newWidth);
         this.displayHeight = Math.max(1, newHeight);
         float scale = this.cfgRtRenderScale;
@@ -1209,15 +1218,29 @@ public final class ShaderSystem {
         int h = computeScaledDimension(this.displayHeight, scale);
         this.appliedRtRenderScale = scale;
         if (w == this.width && h == this.height) return;
+        int idleRes = Vulkan.vkDeviceWaitIdle(device);
+        if (idleRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+            net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance()
+                    .markDeviceLost("vkDeviceWaitIdle in ShaderSystem.onResize returned VK_ERROR_DEVICE_LOST");
+            return;
+        }
+        if (idleRes != Vulkan.VK_SUCCESS()) {
+            LOGGER.warn("[ShaderSystem] vkDeviceWaitIdle returned {} during resize to {}x{}; deferring.", idleRes, w, h);
+            return;
+        }
         this.width = w;
         this.height = h;
-        Vulkan.vkDeviceWaitIdle(device);
         if (imgXessOutput != null) {
             imgXessOutput.close();
             imgXessOutput = null;
         }
         net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().destroy();
         net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().destroy();
+        if (!imgDenoisedMip0View.equals(MemorySegment.NULL)
+                && (imgDenoised == null || !imgDenoisedMip0View.equals(imgDenoised.imageView()))) {
+            Vulkan.vkDestroyImageView(device, imgDenoisedMip0View, TbbVulkanCallbacks.callbacksSegment());
+        }
+        imgDenoisedMip0View = MemorySegment.NULL;
         if (!imgDenoisedSampledView.equals(MemorySegment.NULL)
                 && (imgDenoised == null || !imgDenoisedSampledView.equals(imgDenoised.imageView()))) {
             Vulkan.vkDestroyImageView(device, imgDenoisedSampledView, TbbVulkanCallbacks.callbacksSegment());
@@ -1952,10 +1975,11 @@ public final class ShaderSystem {
             }
         }
 
-        // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised) & [1] (imgDenoised -> imgRadiance) + Bindings 7..11
+        // Denoiser Ping-Pong Sets [0] (inRadiance -> imgDenoised mip0) & [1] (imgDenoised mip0 -> imgRadiance) + Bindings 7..11
+        MemorySegment denoisedWriteView = !imgDenoisedMip0View.equals(MemorySegment.NULL) ? imgDenoisedMip0View : imgDenoised.imageView();
         MemorySegment[][] dViewsPingPong = {
-                {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgDenoised.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()},
-                {imgDenoised.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgRadiance.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()}
+                {imgRadiance.imageView(), imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), denoisedWriteView, imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()},
+                {denoisedWriteView, imgNormalDepth.imageView(), imgMotionVector.imageView(), imgHistory.imageView(), imgRadiance.imageView(), imgPrevNormalDepth.imageView(), imgAlbedoRoughness.imageView()}
         };
         MemorySegment[] extraDenoiseViews = {
                 imgFastHistory.imageView(),
@@ -2420,10 +2444,11 @@ public final class ShaderSystem {
                     }
 
                     if (slReady) {
+                        MemorySegment denoisedMip0 = !imgDenoisedMip0View.equals(MemorySegment.NULL) ? imgDenoisedMip0View : imgDenoised.imageView();
                         if (cfgDlssEnabled) {
                             dlssRan = sl.execute(
                                     cmd,
-                                    imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(), width, height, 97,
+                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97,
                                     imgMotionVector.image(), imgMotionVector.imageView(), imgMotionVector.memoryHandle(), 83,
                                     imgHwrtDepth.image(), imgHwrtDepth.imageView(), imgHwrtDepth.memoryHandle(), 100,
                                     imgReactiveMask.image(), imgReactiveMask.imageView(), imgReactiveMask.memoryHandle(), 9,
@@ -2432,7 +2457,7 @@ public final class ShaderSystem {
                         } else if (cfgStreamlineNisEnabled) {
                             dlssRan = sl.executeNis(
                                     cmd,
-                                    imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(), width, height, 97,
+                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97,
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                         }
                         if (cfgDeepDvcEnabled) {
@@ -2454,7 +2479,7 @@ public final class ShaderSystem {
                                         Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                                         Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
                                 boolean dvcOk = sl.executeDeepDvc(cmd,
-                                        imgDenoised.image(), imgDenoised.imageView(), imgDenoised.memoryHandle(),
+                                        imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(),
                                         width, height, 97,
                                         lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
                                 if (frameCounter <= 2) {
@@ -2468,9 +2493,10 @@ public final class ShaderSystem {
                         }
                     }
                     if (!dlssRan && xessReady) {
+                        MemorySegment denoisedMip0 = !imgDenoisedMip0View.equals(MemorySegment.NULL) ? imgDenoisedMip0View : imgDenoised.imageView();
                         xessRan = xess.execute(
                                 cmd,
-                                imgDenoised.image(), imgDenoised.imageView(), width, height, 97,
+                                imgDenoised.image(), denoisedMip0, width, height, 97,
                                 imgMotionVector.image(), imgMotionVector.imageView(), 83,
                                 imgHwrtDepth.image(), imgHwrtDepth.imageView(), 100,
                                 imgReactiveMask.image(), imgReactiveMask.imageView(), 9 /* R8_UNORM */,
@@ -3442,6 +3468,11 @@ public final class ShaderSystem {
         net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().destroy();
         net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().destroy();
         OidnPhotoDenoiser.getInstance().destroy();
+        if (!imgDenoisedMip0View.equals(MemorySegment.NULL)
+                && (imgDenoised == null || !imgDenoisedMip0View.equals(imgDenoised.imageView()))) {
+            Vulkan.vkDestroyImageView(device, imgDenoisedMip0View, vkAlloc);
+        }
+        imgDenoisedMip0View = MemorySegment.NULL;
         if (!imgDenoisedSampledView.equals(MemorySegment.NULL)
                 && (imgDenoised == null || !imgDenoisedSampledView.equals(imgDenoised.imageView()))) {
             Vulkan.vkDestroyImageView(device, imgDenoisedSampledView, vkAlloc);

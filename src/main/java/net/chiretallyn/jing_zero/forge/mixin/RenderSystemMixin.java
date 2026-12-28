@@ -101,13 +101,17 @@ public abstract class RenderSystemMixin {
         var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
         long tFlip = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.MC_RENDER, "RenderSystem::flipFrame");
         try {
+            VulkanContext ctx = VulkanContext.getInstance();
+            boolean vkReady = ctx.isInitialized();
+            if (vkReady) {
+                // NVIDIA Reflex / VK_NV_low_latency2: sleep BEFORE input sampling so polled input is fresh!
+                ctx.runLowLatencySleepBeforeInput();
+            }
             pollEvents();
             RenderSystem.replayQueue();
             Tesselator.getInstance().getBuilder().clear();
 
             // 1. Acquire Vulkan swapchain image FIRST so Skia overlay buffer is never cleared on skipped frames
-            VulkanContext ctx = VulkanContext.getInstance();
-            boolean vkReady = ctx.isInitialized();
             int acquiredImage = -1;
             if (vkReady) {
                 try {
@@ -120,7 +124,12 @@ public abstract class RenderSystemMixin {
 
             if (vkReady && acquiredImage < 0) {
                 net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().discardPendingFrame();
-                pollEvents();
+                if (ctx.isWindowMinimized()) {
+                    // Sleep up to 16 ms while minimized/occluded, waking instantly on restore/focus/resize events
+                    PanamaGlfwBridge.glfwWaitEventsTimeout(0.016);
+                } else {
+                    pollEvents();
+                }
                 return;
             }
 

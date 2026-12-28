@@ -900,11 +900,15 @@ public final class VulkanGraphicsPipeline {
     }
 
     public synchronized void createFramebuffers(List<MemorySegment> imageViews, int width, int height) {
+        if (width <= 0 || height <= 0 || imageViews == null || imageViews.isEmpty()) {
+            return;
+        }
+        if (VulkanContext.getInstance().isDeviceLost() || device.equals(MemorySegment.NULL)) {
+            return;
+        }
         destroyFramebuffers();
         this.swapchainImageViews.clear();
-        if (imageViews != null) {
-            this.swapchainImageViews.addAll(imageViews);
-        }
+        this.swapchainImageViews.addAll(imageViews);
         this.currentWidth = width;
         this.currentHeight = height;
 

@@ -700,19 +700,30 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
 
     private static void testConfigRevertDefaultsAndAudioUiContract() {
         java.nio.file.Path cfgPath = java.nio.file.Path.of("config", "jing_zero_audio.properties");
+        java.nio.file.Path xmlPath = java.nio.file.Path.of("config", "jing_zero.xml");
         byte[] prevCfgBytes = null;
+        byte[] prevXmlBytes = null;
         boolean hadPrevCfg = java.nio.file.Files.isRegularFile(cfgPath);
+        boolean hadPrevXml = java.nio.file.Files.isRegularFile(xmlPath);
         if (hadPrevCfg) {
             try {
                 prevCfgBytes = java.nio.file.Files.readAllBytes(cfgPath);
             } catch (java.io.IOException ignored) {
             }
         }
+        if (hadPrevXml) {
+            try {
+                prevXmlBytes = java.nio.file.Files.readAllBytes(xmlPath);
+            } catch (java.io.IOException ignored) {
+            }
+        }
 
         JZAudioConfig cfg = JZAudioConfig.getInstance();
         try {
-            // 1. Reverting via load() when config file does not exist must reset unsaved edits back to defaults
+            // 1. Reverting via load() when config files do not exist must reset unsaved edits back to defaults
             java.nio.file.Files.deleteIfExists(cfgPath);
+            java.nio.file.Files.deleteIfExists(xmlPath);
+            net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig.overrideConfigPathForTest(xmlPath.toAbsolutePath().normalize());
             cfg.speakerLayout = 4;
             cfg.embreeArtEnabled = false;
             cfg.maBuiltInDspEnabled = true;
@@ -733,6 +744,7 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                             "artMaxBounces=99\n" +
                             "artRayCount=99\n",
                     java.nio.charset.StandardCharsets.UTF_8);
+            net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig.overrideConfigPathForTest(xmlPath.toAbsolutePath().normalize());
             cfg.load();
             assertTrue("Logitech Z906".equals(cfg.deviceName),
                     "Legacy 'OpenAL Soft on ' prefix must normalize on load() (got '" + cfg.deviceName + "')");
@@ -750,6 +762,8 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
                             "artRayCount=-5\n" +
                             "artMaxBounces=0\n",
                     java.nio.charset.StandardCharsets.UTF_8);
+            java.nio.file.Files.deleteIfExists(xmlPath);
+            net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig.overrideConfigPathForTest(xmlPath.toAbsolutePath().normalize());
             cfg.load();
             assertTrue(Math.abs(cfg.artMaxRange - 10000.0f) < 1e-3f,
                     "Out-of-range artMaxRange clamps to peak max 10000 (got " + cfg.artMaxRange + ")");
@@ -816,11 +830,20 @@ public final class MiniaudioAndEmbreeArtVerificationTest {
         } finally {
             cfg.resetToDefaults();
             try {
+                if (hadPrevXml && prevXmlBytes != null) {
+                    java.nio.file.Files.write(xmlPath, prevXmlBytes);
+                } else {
+                    java.nio.file.Files.deleteIfExists(xmlPath);
+                }
+                net.chiretallyn.jing_zero.config.JZUnifiedXmlConfig.overrideConfigPathForTest(null);
                 if (hadPrevCfg && prevCfgBytes != null) {
                     java.nio.file.Files.write(cfgPath, prevCfgBytes);
                     cfg.load();
                 } else {
                     java.nio.file.Files.deleteIfExists(cfgPath);
+                    if (hadPrevXml) {
+                        cfg.load();
+                    }
                 }
             } catch (java.io.IOException ignored) {
             }

@@ -347,6 +347,13 @@ public final class VulkanDlssUpscaler {
                 }
 
                 if (!vulkanBound) {
+                    // Guard against native crash (0xC0000409 / SetDebugUtilsObjectNameEXT: Invalid device handle)
+                    // when VkDevice was created directly via bundled vulkan-1.dll instead of sl.interposer.dll proxy
+                    // (which previously caused slSetVulkanInfo to return 24=eErrorExceptionHandler & write .dmp files).
+                    if (!Boolean.getBoolean("jz.enableSlVulkanBind") && !"1".equals(System.getenv("JZ_ENABLE_SL_VULKAN_BIND"))) {
+                        LOGGER.warn("[VulkanDlssUpscaler] Bypassing slSetVulkanInfo: VkDevice was not created via sl.interposer.dll proxy (prevents SetDebugUtilsObjectNameEXT Invalid device handle crash in vulkan-1.dll). Falling back cleanly; set -Djz.enableSlVulkanBind=true to force.");
+                        return false;
+                    }
                     var lookup = DlssLoader.getLookup();
                     var optSetVk = (lookup != null) ? lookup.find("slSetVulkanInfo") : java.util.Optional.<MemorySegment>empty();
                     if (optSetVk.isEmpty()) {

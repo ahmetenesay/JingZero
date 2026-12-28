@@ -31,7 +31,7 @@ public final class VulkanGpuProfiler {
     public static final int PASS_COUNT = GpuPass.values().length; // 16
     public static final int QUERIES_PER_FRAME = PASS_COUNT * 2;   // 32
     private static final Logger LOGGER = LogManager.getLogger("JingZero-GpuProfiler");
-    private static final int VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT = 1000128000;
+    private static final int VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT = 1000128002;
     private static final int STAGE_TOP_OF_PIPE = 0x00000001;
     private static final int STAGE_BOTTOM_OF_PIPE = 0x00002000;
     private static final int STAGE_ALL_COMMANDS = 0x00010000;
@@ -207,7 +207,16 @@ public final class VulkanGpuProfiler {
         boolean profOn = prof.isAnyNativeReady() || prof.isAnyTimelineRecording();
         double totalGpuNs = -1.0;
         for (int i = 0; i < PASS_COUNT; i++) {
-            if (!slotPassEnded[s][i]) continue;
+            if (!slotPassEnded[s][i]) {
+                // Decay idle/skipped passes so stale timings (e.g. BlasBuild on main menu) drop cleanly to 0
+                if (emaMs[i] > 0.0) {
+                    emaMs[i] *= 0.85;
+                    if (emaMs[i] < 0.001) {
+                        emaMs[i] = 0.0;
+                    }
+                }
+                continue;
+            }
             long q0Off = (long) (i * 2L) * 16L;
             long q1Off = (long) (i * 2L + 1) * 16L;
             long avail0 = pAll.get(ValueLayout.JAVA_LONG, q0Off + 8L);

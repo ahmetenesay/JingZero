@@ -35,12 +35,63 @@ public final class VulkanLoader {
 
     public static synchronized void load() {
         if (loaded) return;
+        if (tryLoadSystemVulkanLoaderOnWindows()) {
+            loaded = true;
+            return;
+        }
         loadResult = NativeLoader.load(SPEC);
         if (!loadResult.isSuccess()) {
             throw new UnsatisfiedLinkError(loadResult.getDetail());
         }
         configureMacOsMoltenVkIcd();
         loaded = true;
+    }
+
+    /**
+     * Prefers the OS/driver-installed {@code C:\Windows\System32\vulkan-1.dll} (e.g. 1.4.357.0) over the
+     * older bundled Dev Build loader ({@code 1.3.283.0}) so Vulkan 1.4 extensions and NVIDIA Streamline
+     * interop run on a real production ICD loader, while still loading bundled {@code shaderc_shared.dll}
+     * and {@code vma.dll}. Opt out with {@code -Djz.useBundledVulkanLoader=true}.
+     */
+    private static boolean tryLoadSystemVulkanLoaderOnWindows() {
+        if (NativeLoader.getCurrentPlatform().getOs() != NativeLoader.OS.WINDOWS) return false;
+        if (Boolean.getBoolean("jz.useBundledVulkanLoader")) return false;
+        String customProp = System.getProperty("vulkan.library.path");
+        if (customProp != null && !customProp.isBlank()) return false;
+        String sysRoot = System.getenv("SystemRoot");
+        if (sysRoot == null || sysRoot.isBlank()) sysRoot = "C:\\Windows";
+        Path sysVulkan = Path.of(sysRoot, "System32", "vulkan-1.dll");
+        if (!Files.isRegularFile(sysVulkan)) return false;
+        try {
+            // Ensure companion DLLs (shaderc_shared.dll, vma.dll) exist before committing to System32 loader
+            Path devDir = Path.of("src", "main", "resources", "natives", "vulkan", NativeLoader.getCurrentPlatform().getId());
+            Path nativeDir = Files.isDirectory(devDir) ? devDir : NativeLoader.getMinecraftNativesDir();
+            var companions = SPEC.getCompanions(NativeLoader.getCurrentPlatform());
+            for (String comp : companions) {
+                if (!Files.isRegularFile(nativeDir.resolve(comp))
+                        && !Files.isRegularFile(NativeLoader.getMinecraftNativesDir().resolve(comp))) {
+                    return false;
+                }
+            }
+            // Load official Windows Vulkan loader first so companion DLLs & glfw/Streamline resolve to it.
+            System.load(sysVulkan.toAbsolutePath().toString());
+            for (String comp : companions) {
+                Path compPath = nativeDir.resolve(comp);
+                if (!Files.isRegularFile(compPath)) {
+                    compPath = NativeLoader.getMinecraftNativesDir().resolve(comp);
+                }
+                if (Files.isRegularFile(compPath)) {
+                    try {
+                        System.load(compPath.toAbsolutePath().toString());
+                    } catch (Throwable ignored) {}
+                }
+            }
+            loadResult = new NativeLoader.LoadResult(true, sysVulkan, java.lang.foreign.SymbolLookup.loaderLookup(),
+                    "Loaded official Windows Vulkan loader: " + sysVulkan);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void configureMacOsMoltenVkIcd() {

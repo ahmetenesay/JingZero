@@ -653,26 +653,39 @@ public final class VulkanDmaEngine {
 
     private void waitSlotFinished(DmaSlot slot) {
         if (slot.signalValue <= 0L) return;
+        boolean finished = true;
         if (timelineEnabled) {
-            waitTimeline(slot.signalValue);
+            finished = waitTimeline(slot.signalValue);
         } else if (!slot.fallbackFence.equals(MemorySegment.NULL)) {
             try (Arena arena = TbbArena.ofConfined()) {
                 MemorySegment pFence = arena.allocateFrom(ValueLayout.JAVA_LONG, slot.fallbackFence.address());
-                Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 5_000_000_000L);
+                int wRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 2_000_000_000L);
+                if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                    VulkanContext.getInstance().markDeviceLost("VulkanDmaEngine waitSlotFinished vkWaitForFences returned -4");
+                    finished = false;
+                } else if (wRes != Vulkan.VK_SUCCESS()) {
+                    LOGGER.warn("[VulkanDmaEngine] waitSlotFinished fence incomplete (res={}); keeping slot value intact.", wRes);
+                    finished = false;
+                }
             }
         }
-        slot.signalValue = 0L;
-        slot.ringStart = 0L;
-        slot.ringEnd = 0L;
+        if (finished || VulkanContext.getInstance().isDeviceLost()) {
+            slot.signalValue = 0L;
+            slot.ringStart = 0L;
+            slot.ringEnd = 0L;
+        }
     }
 
     /**
      * Blocks the calling thread only until the hardware reaches {@code targetValue} on the timeline semaphore,
      * never draining unrelated graphics or presentation queues.
      */
-    public void waitTimeline(long targetValue) {
+    public boolean waitTimeline(long targetValue) {
         if (targetValue <= 0L) {
-            return;
+            return true;
+        }
+        if (VulkanContext.getInstance().isDeviceLost()) {
+            return false;
         }
         if (!timelineEnabled || timelineSemaphore.equals(MemorySegment.NULL)) {
             synchronized (dmaLock) {
@@ -682,13 +695,13 @@ public final class VulkanDmaEngine {
                     }
                 }
             }
-            return;
+            return true;
         }
         try (Arena arena = TbbArena.ofConfined()) {
             MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
             if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), timelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS()
                     && pCounter.get(ValueLayout.JAVA_LONG, 0) >= targetValue) {
-                return;
+                return true;
             }
             MemorySegment waitInfo = VkSemaphoreWaitInfo.allocate(arena);
             VkSemaphoreWaitInfo.sType(waitInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
@@ -697,7 +710,16 @@ public final class VulkanDmaEngine {
             VkSemaphoreWaitInfo.semaphoreCount(waitInfo, 1);
             VkSemaphoreWaitInfo.pSemaphores(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, timelineSemaphore.address()));
             VkSemaphoreWaitInfo.pValues(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, targetValue));
-            Vulkan.vkWaitSemaphores(device, waitInfo, 5_000_000_000L);
+            int wRes = Vulkan.vkWaitSemaphores(device, waitInfo, 2_000_000_000L);
+            if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                VulkanContext.getInstance().markDeviceLost("VulkanDmaEngine waitTimeline returned -4");
+                return false;
+            }
+            if (wRes != Vulkan.VK_SUCCESS()) {
+                LOGGER.warn("[VulkanDmaEngine] waitTimeline({}) returned {}; GPU may be busy.", targetValue, wRes);
+                return false;
+            }
+            return true;
         }
     }
 

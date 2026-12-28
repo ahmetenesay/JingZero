@@ -38,6 +38,7 @@ public final class VulkanSwapchain {
     private int height;
     private final List<MemorySegment> swapchainImages = new ArrayList<>();
     private final List<MemorySegment> swapchainImageViews = new ArrayList<>();
+    private static final long ACQUIRE_TIMEOUT_NS = 100_000_000L; // 100 ms finite wait (never block DXGI forever)
 
     public VulkanSwapchain(
             MemorySegment device,
@@ -72,14 +73,25 @@ public final class VulkanSwapchain {
         this.win32FullScreenExclusiveEnabled = enabled;
     }
 
-    public synchronized void recreate(int newWidth, int newHeight) {
+    public synchronized boolean recreate(int newWidth, int newHeight) {
         if (newWidth <= 0 || newHeight <= 0) {
             LOGGER.debug("[VulkanSwapchain] Minimized or 0-size window ({}x{}), skipping swapchain recreate.", newWidth, newHeight);
-            return;
+            return false;
+        }
+        if (VulkanContext.getInstance().isDeviceLost() || device.equals(MemorySegment.NULL) || surface.equals(MemorySegment.NULL)) {
+            return false;
         }
 
         // Wait for device to complete any pending work before modifying swapchain
-        Vulkan.vkDeviceWaitIdle(device);
+        int idleRes = Vulkan.vkDeviceWaitIdle(device);
+        if (idleRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+            VulkanContext.getInstance().markDeviceLost("vkDeviceWaitIdle in VulkanSwapchain.recreate returned VK_ERROR_DEVICE_LOST");
+            return false;
+        }
+        if (idleRes != Vulkan.VK_SUCCESS()) {
+            LOGGER.warn("[VulkanSwapchain] vkDeviceWaitIdle returned {} during recreate; deferring.", idleRes);
+            return false;
+        }
 
         MemorySegment oldSwapchain = this.swapchain;
 
@@ -87,21 +99,34 @@ public final class VulkanSwapchain {
             // 1. Query Surface Capabilities
             MemorySegment capabilities = VkSurfaceCapabilitiesKHR.allocate(arena);
             int res = Vulkan.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, capabilities);
+            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                VulkanContext.getInstance().markDeviceLost("vkGetPhysicalDeviceSurfaceCapabilitiesKHR returned VK_ERROR_DEVICE_LOST");
+                return false;
+            }
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanSwapchain] Failed getting surface capabilities: " + res);
+                LOGGER.warn("[VulkanSwapchain] Failed getting surface capabilities (res={}); deferring recreate.", res);
+                return false;
             }
 
-            // 2. Choose Surface Format (Prefer B8G8R8A8_SRGB / UNORM with SRGB_NONLINEAR)
-            chooseSurfaceFormat(arena);
+            // 2. Determine Extent (do NOT mutate live width/height until swapchain creation succeeds)
+            int[] targetExtent = computeExtent(capabilities, newWidth, newHeight);
+            int targetWidth = targetExtent[0];
+            int targetHeight = targetExtent[1];
+            if (targetWidth <= 0 || targetHeight <= 0) {
+                LOGGER.debug("[VulkanSwapchain] Surface extent is {}x{} (minimized/transitioning); deferring recreate.", targetWidth, targetHeight);
+                return false;
+            }
 
-            // 3. Choose Present Mode (Prefer MAILBOX for uncapped low latency, else FIFO)
+            // 3. Choose Surface Format (Prefer B8G8R8A8_UNORM / R8G8B8A8_UNORM with SRGB_NONLINEAR)
+            int[] chosenFormat = chooseSurfaceFormat(arena);
+            int targetFormat = chosenFormat[0];
+            int targetColorSpace = chosenFormat[1];
+
+            // 4. Choose Present Mode (Prefer MAILBOX for uncapped low latency, else FIFO)
             int presentMode = choosePresentMode(arena);
 
-            // 4. Determine Extent
-            determineExtent(capabilities, newWidth, newHeight);
-
             // 5. Image Count (min + 1 for triple buffering, bounded by max)
-            int minImages = VkSurfaceCapabilitiesKHR.minImageCount(capabilities);
+            int minImages = Math.max(1, VkSurfaceCapabilitiesKHR.minImageCount(capabilities));
             int maxImages = VkSurfaceCapabilitiesKHR.maxImageCount(capabilities);
             int imageCount = minImages + 1;
             if (maxImages > 0 && imageCount > maxImages) {
@@ -109,7 +134,7 @@ public final class VulkanSwapchain {
             }
 
             LOGGER.info("[VulkanSwapchain] Creating Swapchain: {}x{} | Images: {} | Format: {} | PresentMode: {}",
-                    this.width, this.height, imageCount, this.imageFormat,
+                    targetWidth, targetHeight, imageCount, targetFormat,
                     (presentMode == Vulkan.VK_PRESENT_MODE_MAILBOX_KHR() ? "MAILBOX (Fastest)" : "FIFO (V-Sync)"));
 
             // 6. Fill Swapchain Create Info (chain OS/Vendor presentation extensions cleanly via pNext)
@@ -138,12 +163,12 @@ public final class VulkanSwapchain {
             VkSwapchainCreateInfoKHR.flags(createInfo, 0);
             VkSwapchainCreateInfoKHR.surface(createInfo, surface);
             VkSwapchainCreateInfoKHR.minImageCount(createInfo, imageCount);
-            VkSwapchainCreateInfoKHR.imageFormat(createInfo, this.imageFormat);
-            VkSwapchainCreateInfoKHR.imageColorSpace(createInfo, this.imageColorSpace);
+            VkSwapchainCreateInfoKHR.imageFormat(createInfo, targetFormat);
+            VkSwapchainCreateInfoKHR.imageColorSpace(createInfo, targetColorSpace);
 
             MemorySegment extent = VkSwapchainCreateInfoKHR.imageExtent(createInfo);
-            VkExtent2D.width(extent, this.width);
-            VkExtent2D.height(extent, this.height);
+            VkExtent2D.width(extent, targetWidth);
+            VkExtent2D.height(extent, targetHeight);
 
             VkSwapchainCreateInfoKHR.imageArrayLayers(createInfo, 1);
             int usage = Vulkan.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT();
@@ -157,7 +182,6 @@ public final class VulkanSwapchain {
             if ((supportedUsage & 4 /* VK_IMAGE_USAGE_SAMPLED_BIT */) != 0) {
                 usage |= 4;
             }
-            this.imageUsageFlags = usage;
             VkSwapchainCreateInfoKHR.imageUsage(createInfo, usage);
 
             if (graphicsQueueFamily != presentQueueFamily) {
@@ -183,25 +207,60 @@ public final class VulkanSwapchain {
             MemorySegment pSwapchain = arena.allocate(Vulkan.C_POINTER);
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             res = Vulkan.vkCreateSwapchainKHR(device, createInfo, vkAlloc, pSwapchain);
+            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                VulkanContext.getInstance().markDeviceLost("vkCreateSwapchainKHR returned VK_ERROR_DEVICE_LOST");
+                return false;
+            }
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanSwapchain] Failed to create VkSwapchainKHR: " + res);
+                LOGGER.warn("[VulkanSwapchain] vkCreateSwapchainKHR failed (res={}) for {}x{}; keeping oldSwapchain for retry.",
+                        res, targetWidth, targetHeight);
+                return false;
             }
 
-            // Destroy previous image views and previous swapchain
+            MemorySegment newSwapchain = MemorySegment.ofAddress(pSwapchain.get(ValueLayout.JAVA_LONG, 0));
+
+            // 8. Retrieve Swapchain Images BEFORE committing / destroying old swapchain
+            MemorySegment pActualCount = arena.allocate(Vulkan.C_INT);
+            int imgRes = Vulkan.vkGetSwapchainImagesKHR(device, newSwapchain, pActualCount, MemorySegment.NULL);
+            int actualCount = (imgRes == Vulkan.VK_SUCCESS()) ? pActualCount.get(ValueLayout.JAVA_INT, 0) : 0;
+            if (imgRes != Vulkan.VK_SUCCESS() || actualCount <= 0) {
+                LOGGER.warn("[VulkanSwapchain] vkGetSwapchainImagesKHR count failed (res={}, count={}).", imgRes, actualCount);
+                Vulkan.vkDestroySwapchainKHR(device, newSwapchain, vkAlloc);
+                if (!oldSwapchain.equals(MemorySegment.NULL)) {
+                    cleanupViews();
+                    Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
+                }
+                this.swapchain = MemorySegment.NULL;
+                swapchainImages.clear();
+                return false;
+            }
+
+            MemorySegment pImages = arena.allocate(MemoryLayout.sequenceLayout(actualCount, Vulkan.C_POINTER));
+            imgRes = Vulkan.vkGetSwapchainImagesKHR(device, newSwapchain, pActualCount, pImages);
+            if (imgRes != Vulkan.VK_SUCCESS()) {
+                LOGGER.warn("[VulkanSwapchain] vkGetSwapchainImagesKHR fetch failed (res={}).", imgRes);
+                Vulkan.vkDestroySwapchainKHR(device, newSwapchain, vkAlloc);
+                if (!oldSwapchain.equals(MemorySegment.NULL)) {
+                    cleanupViews();
+                    Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
+                }
+                this.swapchain = MemorySegment.NULL;
+                swapchainImages.clear();
+                return false;
+            }
+
+            // Destroy previous image views and retired old swapchain now that newSwapchain is live
             cleanupViews();
             if (!oldSwapchain.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
             }
 
-            this.swapchain = MemorySegment.ofAddress(pSwapchain.get(ValueLayout.JAVA_LONG, 0));
-
-            // 8. Retrieve Swapchain Images
-            MemorySegment pActualCount = arena.allocate(Vulkan.C_INT);
-            Vulkan.vkGetSwapchainImagesKHR(device, this.swapchain, pActualCount, MemorySegment.NULL);
-            int actualCount = pActualCount.get(ValueLayout.JAVA_INT, 0);
-
-            MemorySegment pImages = arena.allocate(MemoryLayout.sequenceLayout(actualCount, Vulkan.C_POINTER));
-            Vulkan.vkGetSwapchainImagesKHR(device, this.swapchain, pActualCount, pImages);
+            this.swapchain = newSwapchain;
+            this.width = targetWidth;
+            this.height = targetHeight;
+            this.imageFormat = targetFormat;
+            this.imageColorSpace = targetColorSpace;
+            this.imageUsageFlags = usage;
 
             swapchainImages.clear();
             for (int i = 0; i < actualCount; i++) {
@@ -209,21 +268,39 @@ public final class VulkanSwapchain {
             }
 
             // 9. Create Image Views
-            createImageViews(arena);
+            try {
+                createImageViews(arena);
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanSwapchain] Failed creating swapchain image views: {}", t.getMessage());
+                cleanupViews();
+                if (!this.swapchain.equals(MemorySegment.NULL)) {
+                    Vulkan.vkDestroySwapchainKHR(device, this.swapchain, vkAlloc);
+                    this.swapchain = MemorySegment.NULL;
+                }
+                swapchainImages.clear();
+                return false;
+            }
             LOGGER.info("[VulkanSwapchain] Swapchain ready: {} views created successfully.", swapchainImageViews.size());
+            return true;
         }
     }
 
-    private void chooseSurfaceFormat(Arena arena) {
+    private int[] chooseSurfaceFormat(Arena arena) {
+        int fallbackFormat = 44; // VK_FORMAT_B8G8R8A8_UNORM fallback
+        int fallbackColorSpace = 0; // VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+
         MemorySegment pCount = arena.allocate(Vulkan.C_INT);
-        Vulkan.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, pCount, MemorySegment.NULL);
-        int count = pCount.get(ValueLayout.JAVA_INT, 0);
+        int res = Vulkan.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, pCount, MemorySegment.NULL);
+        int count = (res == Vulkan.VK_SUCCESS()) ? pCount.get(ValueLayout.JAVA_INT, 0) : 0;
+        if (count <= 0) {
+            return new int[]{fallbackFormat, fallbackColorSpace};
+        }
 
         MemorySegment pFormats = VkSurfaceFormatKHR.allocateArray(count, arena);
-        Vulkan.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, pCount, pFormats);
-
-        this.imageFormat = 44; // VK_FORMAT_B8G8R8A8_UNORM fallback
-        this.imageColorSpace = 0; // VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+        res = Vulkan.vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, pCount, pFormats);
+        if (res != Vulkan.VK_SUCCESS()) {
+            return new int[]{fallbackFormat, fallbackColorSpace};
+        }
 
         for (int i = 0; i < count; i++) {
             MemorySegment slice = VkSurfaceFormatKHR.asSlice(pFormats, i);
@@ -233,27 +310,30 @@ public final class VulkanSwapchain {
             // Prefer UNORM (44 = B8G8R8A8_UNORM, 37 = R8G8B8A8_UNORM) so already-sRGB
             // Minecraft textures, glyphs, and UI colors are not double-gamma-washed out.
             if (format == 44 /* VK_FORMAT_B8G8R8A8_UNORM */ && colorSpace == 0) {
-                this.imageFormat = format;
-                this.imageColorSpace = colorSpace;
-                return;
+                return new int[]{format, colorSpace};
             }
             if (format == 37 /* VK_FORMAT_R8G8B8A8_UNORM */ && colorSpace == 0) {
-                this.imageFormat = format;
-                this.imageColorSpace = colorSpace;
-                return;
+                return new int[]{format, colorSpace};
             }
         }
+        return new int[]{fallbackFormat, fallbackColorSpace};
     }
 
     private int choosePresentMode(Arena arena) {
+        int fallback = Vulkan.VK_PRESENT_MODE_FIFO_KHR();
         MemorySegment pCount = arena.allocate(Vulkan.C_INT);
-        Vulkan.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, pCount, MemorySegment.NULL);
-        int count = pCount.get(ValueLayout.JAVA_INT, 0);
+        int res = Vulkan.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, pCount, MemorySegment.NULL);
+        int count = (res == Vulkan.VK_SUCCESS()) ? pCount.get(ValueLayout.JAVA_INT, 0) : 0;
+        if (count <= 0) {
+            return fallback;
+        }
 
         MemorySegment pModes = arena.allocate(MemoryLayout.sequenceLayout(count, Vulkan.C_INT));
-        Vulkan.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, pCount, pModes);
+        res = Vulkan.vkGetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, pCount, pModes);
+        if (res != Vulkan.VK_SUCCESS()) {
+            return fallback;
+        }
 
-        int fallback = Vulkan.VK_PRESENT_MODE_FIFO_KHR();
         for (int i = 0; i < count; i++) {
             int mode = pModes.getAtIndex(ValueLayout.JAVA_INT, i);
             if (mode == Vulkan.VK_PRESENT_MODE_MAILBOX_KHR()) {
@@ -263,26 +343,31 @@ public final class VulkanSwapchain {
         return fallback;
     }
 
-    private void determineExtent(MemorySegment capabilities, int reqWidth, int reqHeight) {
+    private int[] computeExtent(MemorySegment capabilities, int reqWidth, int reqHeight) {
         MemorySegment curExtent = VkSurfaceCapabilitiesKHR.currentExtent(capabilities);
         int curW = VkExtent2D.width(curExtent);
         int curH = VkExtent2D.height(curExtent);
 
-        if (curW != 0xFFFFFFFF && curW > 0) {
-            this.width = curW;
-            this.height = curH;
-        } else {
-            MemorySegment minExtent = VkSurfaceCapabilitiesKHR.minImageExtent(capabilities);
-            MemorySegment maxExtent = VkSurfaceCapabilitiesKHR.maxImageExtent(capabilities);
-
-            int minW = VkExtent2D.width(minExtent);
-            int maxW = VkExtent2D.width(maxExtent);
-            int minH = VkExtent2D.height(minExtent);
-            int maxH = VkExtent2D.height(maxExtent);
-
-            this.width = Math.max(minW, Math.min(maxW, reqWidth));
-            this.height = Math.max(minH, Math.min(maxH, reqHeight));
+        if (curW != 0xFFFFFFFF) {
+            if (curW <= 0 || curH <= 0) {
+                return new int[]{0, 0};
+            }
+            return new int[]{curW, curH};
         }
+        MemorySegment minExtent = VkSurfaceCapabilitiesKHR.minImageExtent(capabilities);
+        MemorySegment maxExtent = VkSurfaceCapabilitiesKHR.maxImageExtent(capabilities);
+
+        int minW = VkExtent2D.width(minExtent);
+        int maxW = VkExtent2D.width(maxExtent);
+        int minH = VkExtent2D.height(minExtent);
+        int maxH = VkExtent2D.height(maxExtent);
+
+        if (maxW <= 0 || maxH <= 0) {
+            return new int[]{0, 0};
+        }
+        int w = Math.max(minW, Math.min(maxW, reqWidth));
+        int h = Math.max(minH, Math.min(maxH, reqHeight));
+        return new int[]{w, h};
     }
 
     private void createImageViews(Arena arena) {
@@ -314,18 +399,30 @@ public final class VulkanSwapchain {
         }
     }
 
-    public int acquireNextImage(MemorySegment semaphore, MemorySegment fence, int[] outIndex) {
+    public synchronized int acquireNextImage(MemorySegment semaphore, MemorySegment fence, int[] outIndex) {
+        if (VulkanContext.getInstance().isDeviceLost()) {
+            return Vulkan.VK_ERROR_DEVICE_LOST();
+        }
+        if (swapchain == null || swapchain.equals(MemorySegment.NULL) || device.equals(MemorySegment.NULL)) {
+            return Vulkan.VK_ERROR_OUT_OF_DATE_KHR();
+        }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment pIndex = arena.allocate(Vulkan.C_INT);
-            int res = Vulkan.vkAcquireNextImageKHR(device, swapchain, -1L /* UINT64_MAX */, semaphore, fence, pIndex);
-            if (res == Vulkan.VK_SUCCESS() || res == 1000001003 /* VK_SUBOPTIMAL_KHR */) {
+            int res = Vulkan.vkAcquireNextImageKHR(device, swapchain, ACQUIRE_TIMEOUT_NS, semaphore, fence, pIndex);
+            if (res == Vulkan.VK_SUCCESS() || res == Vulkan.VK_SUBOPTIMAL_KHR()) {
                 outIndex[0] = pIndex.get(ValueLayout.JAVA_INT, 0);
             }
             return res;
         }
     }
 
-    public int present(MemorySegment queue, MemorySegment waitSemaphore, int imageIndex) {
+    public synchronized int present(MemorySegment queue, MemorySegment waitSemaphore, int imageIndex) {
+        if (VulkanContext.getInstance().isDeviceLost()) {
+            return Vulkan.VK_ERROR_DEVICE_LOST();
+        }
+        if (swapchain == null || swapchain.equals(MemorySegment.NULL) || queue == null || queue.equals(MemorySegment.NULL)) {
+            return Vulkan.VK_ERROR_OUT_OF_DATE_KHR();
+        }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment presentInfo = VkPresentInfoKHR.allocate(arena);
             VkPresentInfoKHR.sType(presentInfo, Vulkan.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR());

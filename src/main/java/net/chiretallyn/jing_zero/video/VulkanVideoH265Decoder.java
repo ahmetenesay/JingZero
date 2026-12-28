@@ -80,9 +80,9 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
     private final int height;
     private final int codedWidth;
     private final int codedHeight;
-    // DPB NV12 images & views
-    private final MemorySegment[] dpbImages = new MemorySegment[DPB_SLOTS];
-    private final MemorySegment[] dpbMemories = new MemorySegment[DPB_SLOTS];
+    // DPB NV12 single layered array image & per-slot views (compatible with GPUs lacking SEPARATE_REFERENCE_IMAGES_BIT_KHR)
+    private MemorySegment dpbArrayImage = MemorySegment.NULL;
+    private MemorySegment dpbArrayMemory = MemorySegment.NULL;
     private final MemorySegment[] dpbFullViews = new MemorySegment[DPB_SLOTS];
     private final MemorySegment[] dpbYViews = new MemorySegment[DPB_SLOTS];
     private final MemorySegment[] dpbUvViews = new MemorySegment[DPB_SLOTS];
@@ -148,6 +148,13 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
     private static void transitionImageLayout(MemorySegment cmd, Arena a, MemorySegment img,
                                               int oldLayout, int newLayout,
                                               int srcAccess, int dstAccess, int srcStage, int dstStage) {
+        transitionImageLayout(cmd, a, img, oldLayout, newLayout, srcAccess, dstAccess, srcStage, dstStage, 0);
+    }
+
+    private static void transitionImageLayout(MemorySegment cmd, Arena a, MemorySegment img,
+                                              int oldLayout, int newLayout,
+                                              int srcAccess, int dstAccess, int srcStage, int dstStage,
+                                              int baseArrayLayer) {
         MemorySegment bar = VkImageMemoryBarrier.allocate(a);
         VkImageMemoryBarrier.sType(bar, Vulkan.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER());
         VkImageMemoryBarrier.pNext(bar, MemorySegment.NULL);
@@ -162,7 +169,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         VkImageSubresourceRange.aspectMask(range, VK_IMAGE_ASPECT_COLOR_BIT);
         VkImageSubresourceRange.baseMipLevel(range, 0);
         VkImageSubresourceRange.levelCount(range, 1);
-        VkImageSubresourceRange.baseArrayLayer(range, 0);
+        VkImageSubresourceRange.baseArrayLayer(range, baseArrayLayer);
         VkImageSubresourceRange.layerCount(range, 1);
         VulkanFastCmd.cmdPipelineBarrier(cmd.address(), srcStage, dstStage, 0, 0, 0L, 0, 0L, 1, bar.address());
     }
@@ -573,41 +580,43 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 | VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR()
                 | 0x00000004 /* VK_IMAGE_USAGE_SAMPLED_BIT */;
 
+        // Single 2D-array NV12 DPB image satisfies VUID-VkVideoBeginCodingInfoKHR-flags-07244
+        // even when VK_VIDEO_CAPABILITY_SEPARATE_REFERENCE_IMAGES_BIT_KHR is not advertised.
+        MemorySegment imgInfo = VkImageCreateInfo.allocate(a);
+        VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
+        VkImageCreateInfo.pNext(imgInfo, profList);
+        VkImageCreateInfo.flags(imgInfo, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
+        VkImageCreateInfo.imageType(imgInfo, 1 /* 2D */);
+        VkImageCreateInfo.format(imgInfo, VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM());
+        MemorySegment ext = VkImageCreateInfo.extent(imgInfo);
+        VkExtent3D.width(ext, codedWidth);
+        VkExtent3D.height(ext, codedHeight);
+        VkExtent3D.depth(ext, 1);
+        VkImageCreateInfo.mipLevels(imgInfo, 1);
+        VkImageCreateInfo.arrayLayers(imgInfo, DPB_SLOTS);
+        VkImageCreateInfo.samples(imgInfo, 1);
+        VkImageCreateInfo.tiling(imgInfo, 0 /* OPTIMAL */);
+        VkImageCreateInfo.usage(imgInfo, usage);
+        VkImageCreateInfo.sharingMode(imgInfo, 0);
+        VkImageCreateInfo.initialLayout(imgInfo, VK_IMAGE_LAYOUT_UNDEFINED);
+
+        MemorySegment pImg = a.allocate(ValueLayout.ADDRESS);
+        if (Vulkan.vkCreateImage(device, imgInfo, MemorySegment.NULL, pImg) != 0) {
+            throw new IllegalStateException("Failed to create NV12 DPB array VkImage");
+        }
+        dpbArrayImage = pImg.get(ValueLayout.ADDRESS, 0);
+
+        MemorySegment mReq = VkMemoryRequirements.allocate(a);
+        Vulkan.vkGetImageMemoryRequirements(device, dpbArrayImage, mReq);
+        int mType = findMemoryType(VkMemoryRequirements.memoryTypeBits(mReq), 1 /* DEVICE_LOCAL */);
+        dpbArrayMemory = allocDeviceMemory(VkMemoryRequirements.size(mReq), mType, a);
+        Vulkan.vkBindImageMemory(device, dpbArrayImage, dpbArrayMemory, 0L);
+
         for (int i = 0; i < DPB_SLOTS; i++) {
-            MemorySegment imgInfo = VkImageCreateInfo.allocate(a);
-            VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
-            VkImageCreateInfo.pNext(imgInfo, profList);
-            VkImageCreateInfo.flags(imgInfo, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT);
-            VkImageCreateInfo.imageType(imgInfo, 1 /* 2D */);
-            VkImageCreateInfo.format(imgInfo, VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM());
-            MemorySegment ext = VkImageCreateInfo.extent(imgInfo);
-            VkExtent3D.width(ext, codedWidth);
-            VkExtent3D.height(ext, codedHeight);
-            VkExtent3D.depth(ext, 1);
-            VkImageCreateInfo.mipLevels(imgInfo, 1);
-            VkImageCreateInfo.arrayLayers(imgInfo, 1);
-            VkImageCreateInfo.samples(imgInfo, 1);
-            VkImageCreateInfo.tiling(imgInfo, 0 /* OPTIMAL */);
-            VkImageCreateInfo.usage(imgInfo, usage);
-            VkImageCreateInfo.sharingMode(imgInfo, 0);
-            VkImageCreateInfo.initialLayout(imgInfo, VK_IMAGE_LAYOUT_UNDEFINED);
-
-            MemorySegment pImg = a.allocate(ValueLayout.ADDRESS);
-            if (Vulkan.vkCreateImage(device, imgInfo, MemorySegment.NULL, pImg) != 0) {
-                throw new IllegalStateException("Failed to create NV12 DPB VkImage");
-            }
-            dpbImages[i] = pImg.get(ValueLayout.ADDRESS, 0);
-
-            MemorySegment mReq = VkMemoryRequirements.allocate(a);
-            Vulkan.vkGetImageMemoryRequirements(device, dpbImages[i], mReq);
-            int mType = findMemoryType(VkMemoryRequirements.memoryTypeBits(mReq), 1 /* DEVICE_LOCAL */);
-            dpbMemories[i] = allocDeviceMemory(VkMemoryRequirements.size(mReq), mType, a);
-            Vulkan.vkBindImageMemory(device, dpbImages[i], dpbMemories[i], 0L);
-
-            dpbFullViews[i] = createImageView(a, device, dpbImages[i], VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM(), VK_IMAGE_ASPECT_COLOR_BIT,
-                    VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR() | VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR());
-            dpbYViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_PLANE_0_BIT, 0x00000004 /* SAMPLED_BIT */);
-            dpbUvViews[i] = createImageView(a, device, dpbImages[i], VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_PLANE_1_BIT, 0x00000004 /* SAMPLED_BIT */);
+            dpbFullViews[i] = createImageView(a, device, dpbArrayImage, VulkanVideo.VK_FORMAT_G8_B8R8_2PLANE_420_UNORM(), VK_IMAGE_ASPECT_COLOR_BIT,
+                    VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DST_BIT_KHR() | VulkanVideo.VK_IMAGE_USAGE_VIDEO_DECODE_DPB_BIT_KHR(), i);
+            dpbYViews[i] = createImageView(a, device, dpbArrayImage, VK_FORMAT_R8_UNORM, VK_IMAGE_ASPECT_PLANE_0_BIT, 0x00000004 /* SAMPLED_BIT */, i);
+            dpbUvViews[i] = createImageView(a, device, dpbArrayImage, VK_FORMAT_R8G8_UNORM, VK_IMAGE_ASPECT_PLANE_1_BIT, 0x00000004 /* SAMPLED_BIT */, i);
             dpbLayouts[i] = VK_IMAGE_LAYOUT_UNDEFINED;
             dpbActivated[i] = false;
         }
@@ -808,16 +817,17 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkCommandBufferBeginInfo.flags(beginInfo, 1);
             VulkanFastCmd.beginCommandBuffer(videoCmdBuf.address(), beginInfo.address());
 
-            // Transition destination DPB slot (and reference slot if needed) to VIDEO_DECODE_DPB_KHR
+            // Transition destination DPB layer (and reference layer if needed) to VIDEO_DECODE_DPB_KHR
             if (dpbLayouts[dstSlot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR) {
-                transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], dpbLayouts[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
-                        0, 0x00010000 /* TRANSFER/DECODE_WRITE */, Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+                transitionImageLayout(videoCmdBuf, a, dpbArrayImage, dpbLayouts[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                        0, 0x00010000 /* VK_ACCESS_MEMORY_WRITE_BIT */,
+                        Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), dstSlot);
                 dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
             }
             if (hasRef && dpbLayouts[prevRefSlot] != VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR) {
-                transitionImageLayout(videoCmdBuf, a, dpbImages[prevRefSlot], dpbLayouts[prevRefSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
-                        Vulkan.VK_ACCESS_SHADER_READ_BIT(), 0x00008000 /* DECODE_READ */,
-                        Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+                transitionImageLayout(videoCmdBuf, a, dpbArrayImage, dpbLayouts[prevRefSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR,
+                        0 /* cross-queue/compute read already retired by decodeFence */, 0x00008000 /* VK_ACCESS_MEMORY_READ_BIT */,
+                        Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), prevRefSlot);
                 dpbLayouts[prevRefSlot] = VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR;
             }
 
@@ -961,9 +971,11 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
             VkVideoEndCodingInfoKHR.sType(endVid, VulkanVideo.VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR());
             PFN_vkCmdEndVideoCodingKHR.invoke(fnCmdEndVideoCoding, videoCmdBuf, endVid);
 
-            // Transition decoded NV12 image to SHADER_READ_ONLY_OPTIMAL for 2D compute conversion
-            transitionImageLayout(videoCmdBuf, a, dpbImages[dstSlot], VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    0x00010000, Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT());
+            // Transition decoded NV12 layer to SHADER_READ_ONLY_OPTIMAL for 2D compute conversion
+            // (Avoid SHADER_READ_BIT on Video Decode queue stage mask per VUID-02820; decodeFence ensures host/gfx visibility.)
+            transitionImageLayout(videoCmdBuf, a, dpbArrayImage, VK_IMAGE_LAYOUT_VIDEO_DECODE_DPB_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    0x00010000 /* VK_ACCESS_MEMORY_WRITE_BIT */, 0,
+                    Vulkan.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT(), Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT(), dstSlot);
             dpbLayouts[dstSlot] = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
             VulkanFastCmd.endCommandBuffer(videoCmdBuf.address());
@@ -1018,7 +1030,8 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
 
         transitionImageLayout(gfxCmd, a, swapchainImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 0, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
-                Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT());
+                Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT());
 
         // 4. Clear letterbox bars to black & blit 4K video preserving 16:9 aspect ratio
         MemorySegment clearCol = VkClearColorValue.allocate(a);
@@ -1028,6 +1041,11 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         VkImageSubresourceRange.levelCount(range, 1);
         VkImageSubresourceRange.layerCount(range, 1);
         Vulkan.vkCmdClearColorImage(gfxCmd, swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clearCol, 1, range);
+
+        // Synchronize clear -> blit writes on swapchainImage (prevents SYNC-HAZARD-WRITE-AFTER-WRITE)
+        transitionImageLayout(gfxCmd, a, swapchainImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(), Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT());
 
         float videoAspect = (float) width / (float) Math.max(1, height);
         float winAspect = (float) winW / (float) Math.max(1, winH);
@@ -1071,6 +1089,10 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
     }
 
     private MemorySegment createImageView(Arena a, MemorySegment device, MemorySegment img, int format, int aspectMask, int viewUsage) {
+        return createImageView(a, device, img, format, aspectMask, viewUsage, 0);
+    }
+
+    private MemorySegment createImageView(Arena a, MemorySegment device, MemorySegment img, int format, int aspectMask, int viewUsage, int baseArrayLayer) {
         MemorySegment ivInfo = VkImageViewCreateInfo.allocate(a);
         VkImageViewCreateInfo.sType(ivInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
         if (viewUsage != 0) {
@@ -1088,6 +1110,7 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
         MemorySegment sub = VkImageViewCreateInfo.subresourceRange(ivInfo);
         VkImageSubresourceRange.aspectMask(sub, aspectMask);
         VkImageSubresourceRange.levelCount(sub, 1);
+        VkImageSubresourceRange.baseArrayLayer(sub, baseArrayLayer);
         VkImageSubresourceRange.layerCount(sub, 1);
         MemorySegment pIv = a.allocate(ValueLayout.ADDRESS);
         Vulkan.vkCreateImageView(device, ivInfo, MemorySegment.NULL, pIv);
@@ -1150,10 +1173,14 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
                 Vulkan.vkDestroyImageView(device, dpbUvViews[i], MemorySegment.NULL);
             if (dpbFullViews[i] != null && !dpbFullViews[i].equals(MemorySegment.NULL))
                 Vulkan.vkDestroyImageView(device, dpbFullViews[i], MemorySegment.NULL);
-            if (dpbImages[i] != null && !dpbImages[i].equals(MemorySegment.NULL))
-                Vulkan.vkDestroyImage(device, dpbImages[i], MemorySegment.NULL);
-            if (dpbMemories[i] != null && !dpbMemories[i].equals(MemorySegment.NULL))
-                Vulkan.vkFreeMemory(device, dpbMemories[i], MemorySegment.NULL);
+        }
+        if (dpbArrayImage != null && !dpbArrayImage.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyImage(device, dpbArrayImage, MemorySegment.NULL);
+            dpbArrayImage = MemorySegment.NULL;
+        }
+        if (dpbArrayMemory != null && !dpbArrayMemory.equals(MemorySegment.NULL)) {
+            Vulkan.vkFreeMemory(device, dpbArrayMemory, MemorySegment.NULL);
+            dpbArrayMemory = MemorySegment.NULL;
         }
         if (!bitstreamMapped.equals(MemorySegment.NULL)) Vulkan.vkUnmapMemory(device, bitstreamMemory);
         if (!bitstreamBuffer.equals(MemorySegment.NULL))

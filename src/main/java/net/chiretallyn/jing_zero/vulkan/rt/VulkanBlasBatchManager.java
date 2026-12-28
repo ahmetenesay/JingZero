@@ -583,15 +583,21 @@ public final class VulkanBlasBatchManager {
             if (currentFrameId - q.submittedFrameId() < retireFrames) {
                 break;
             }
-            compactionQueue.pollFirst();
             int qSlot = q.querySlot();
+            if (q.owner().isDestroyed() || !q.owner().getHandle().equals(q.srcAs())) {
+                compactionQueue.pollFirst();
+                querySlotInUse[qSlot] = false;
+                continue;
+            }
+            int qRes = VulkanFastCmd.getQueryPoolResults(
+                    device.address(), compactionQueryPool.address(), qSlot, 1,
+                    8L, pResult.address(), 8L, Vulkan.VK_QUERY_RESULT_64_BIT());
+            if (qRes == Vulkan.VK_NOT_READY()) {
+                // Keep entry queued and querySlotInUse[qSlot] reserved until GPU completes the query write
+                break;
+            }
+            compactionQueue.pollFirst();
             try {
-                if (q.owner().isDestroyed() || !q.owner().getHandle().equals(q.srcAs())) {
-                    continue;
-                }
-                int qRes = VulkanFastCmd.getQueryPoolResults(
-                        device.address(), compactionQueryPool.address(), qSlot, 1,
-                        8L, pResult.address(), 8L, Vulkan.VK_QUERY_RESULT_64_BIT());
                 if (qRes != Vulkan.VK_SUCCESS()) {
                     continue;
                 }
@@ -783,7 +789,9 @@ public final class VulkanBlasBatchManager {
                 ctx.deferCleanup(old::close);
             }
             long allocSize = Math.max(targetScratch, scratchCaps[scratchSlot] * 2L);
-            scratchCarriers[scratchSlot] = ctx.allocateBuffer(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */);
+            // Queue 2 Async Compute BLAS & Queue 0 inline BLAS both write into scratch pools;
+            // allocate with CONCURRENT sharing across graphics/transfer/compute queue families.
+            scratchCarriers[scratchSlot] = ctx.createBufferCarrier(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */, true);
             scratchCaps[scratchSlot] = allocSize;
             scratchDeviceAddrs[scratchSlot] = ctx.getBufferDeviceAddress(scratchCarriers[scratchSlot].buffer());
         }
