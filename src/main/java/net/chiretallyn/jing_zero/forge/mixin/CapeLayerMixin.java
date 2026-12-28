@@ -57,6 +57,7 @@ public abstract class CapeLayerMixin {
         poseStack.pushPose();
         // Undo player body rotation/scale because BEPU cloth nodes are already in world space relative to player pos
         ClothRenderer3D.renderVolumetricCloth(
+                0x4341504500000000L | (player.getId() & 0xFFFFFFFFL),
                 nodes,
                 cloth.getClothThickness(),
                 px, py, pz,

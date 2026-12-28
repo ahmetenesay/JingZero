@@ -1108,6 +1108,47 @@ public final class VulkanBLAS {
     }
 
     /**
+     * Updates dynamic entity/cloth vertex positions and packed FP16 attributes in-place in VRAM
+     * (zero buffer allocation!) and enqueues a fast {@code MODE_UPDATE_KHR} hardware BLAS refit.
+     */
+    public synchronized boolean updateEntityVerticesInPlace(
+            MemorySegment hostPosFloat32,
+            MemorySegment hostPackedModel16,
+            int vertexCount) {
+        if (!built || destroyed || vertexCount <= 0 || vertexCount != this.builtVertexCount
+                || gpuVertexCarrier == null || gpuPacked16Carrier == null
+                || buildProfile != BuildProfile.DYNAMIC_ENTITY) {
+            return false;
+        }
+        try {
+            var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+            if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+                return false;
+            }
+            long posBytes = (long) vertexCount * 12L;
+            long packedBytes = (long) vertexCount * 16L;
+            MemorySegment hPos = hostPosFloat32.reinterpret(posBytes);
+            MemorySegment hPack = hostPackedModel16.reinterpret(packedBytes);
+            var dma = ctx.getDmaEngine();
+            if (this.reservedRebarBytes == 0L && dma != null && dma.isInitialized()) {
+                long dmaTicket = dma.enqueueDeferredCopies(ctx, java.util.List.of(
+                        new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hPos, gpuVertexCarrier.buffer(), 0L, posBytes),
+                        new net.chiretallyn.jing_zero.vulkan.VulkanDmaEngine.CopySlice(hPack, gpuPacked16Carrier.buffer(), 0L, packedBytes)
+                ));
+                if (dmaTicket > 0L) {
+                    VulkanBlasBatchManager.getInstance().trackPendingDmaTimeline(dmaTicket);
+                }
+            } else {
+                gpuVertexCarrier.copyFrom(hPos, posBytes);
+                gpuPacked16Carrier.copyFrom(hPack, packedBytes);
+            }
+            return enqueueDynamicRefit();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
      * Requests a fast in-place BLAS refit ({@code VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR})
      * for dynamic entity/item meshes whose vertex positions moved while topology remained unchanged.
      */
@@ -1316,6 +1357,10 @@ public final class VulkanBLAS {
 
     public boolean isBuilt() {
         return built;
+    }
+
+    public void markPendingBuildCancelled() {
+        this.pendingGpuBuild = false;
     }
 
     private long reservedRebarBytes = 0L;

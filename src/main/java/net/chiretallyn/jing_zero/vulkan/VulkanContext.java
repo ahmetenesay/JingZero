@@ -383,7 +383,7 @@ public final class VulkanContext {
     }
     private static final java.util.concurrent.atomic.AtomicInteger VALIDATION_TOTAL_LOGS =
             new java.util.concurrent.atomic.AtomicInteger(0);
-    private MemorySegment validationMessenger = MemorySegment.NULL;
+    private final MemorySegment validationMessenger = MemorySegment.NULL;
 
     private void createInstance() {
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
@@ -474,8 +474,13 @@ public final class VulkanContext {
             VkInstanceCreateInfo.enabledExtensionCount(instInfo, extensions.size());
             VkInstanceCreateInfo.ppEnabledExtensionNames(instInfo, pExtNames);
 
+            // Initialize NVIDIA Streamline sl.interposer.dll BEFORE vkCreateInstance so DLSS/Reflex/DeepDVC
+            // receive an interposer-tracked VkInstance & VkDevice on supported Windows NVIDIA GPUs.
+            VulkanDlssUpscaler.getInstance().initEarlyBeforeVulkan();
+
             MemorySegment pInstance = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateInstance(instInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pInstance);
+            int res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateInstance(
+                    instInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pInstance);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanContext] vkCreateInstance failed with code: " + res);
             }
@@ -645,6 +650,14 @@ public final class VulkanContext {
             boolean hasOmmExt = hasRT && supportedExts.contains("VK_EXT_opacity_micromap");
             boolean hasMeshExt = supportedExts.contains("VK_EXT_mesh_shader");
             boolean hasPushDescExt = supportedExts.contains("VK_KHR_push_descriptor");
+            boolean hasNvxBinaryImport = supportedExts.contains("VK_NVX_binary_import");
+            boolean hasNvxImageViewHandle = supportedExts.contains("VK_NVX_image_view_handle");
+            if (hasNvxBinaryImport) {
+                extNames.add(arena.allocateFrom("VK_NVX_binary_import"));
+            }
+            if (hasNvxImageViewHandle) {
+                extNames.add(arena.allocateFrom("VK_NVX_image_view_handle"));
+            }
             boolean hasLowLatency2Ext = supportedExts.contains("VK_NV_low_latency2");
             boolean hasWin32FseExt = net.chiretallyn.jing_zero.hardware.HardwareMonitor.IS_WINDOWS
                     && supportedExts.contains("VK_EXT_full_screen_exclusive");
@@ -1036,7 +1049,8 @@ public final class VulkanContext {
             VkDeviceCreateInfo.pEnabledFeatures(devInfo, deviceFeatures);
 
             MemorySegment pDevice = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateDevice(physicalDeviceInfo.device(), devInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pDevice);
+            int res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateDevice(
+                    physicalDeviceInfo.device(), devInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pDevice);
             if (res != Vulkan.VK_SUCCESS()) {
                 throw new IllegalStateException("[VulkanContext] vkCreateDevice failed with code: " + res);
             }

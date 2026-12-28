@@ -321,6 +321,11 @@ public final class VulkanBlasBatchManager {
         long slotScratchAddr = scratchDeviceAddrs[scratchSlot];
         MemorySegment pfnBuild = ctx.getDeviceProc("vkCmdBuildAccelerationStructuresKHR");
         if (pfnBuild.equals(MemorySegment.NULL) || slotScratchAddr == 0L) {
+            for (PendingBlasBuild job : batch) {
+                if (job != null && job.owner() != null) {
+                    job.owner().markPendingBuildCancelled();
+                }
+            }
             return 0;
         }
 
@@ -763,7 +768,9 @@ public final class VulkanBlasBatchManager {
         MemorySegment dev = ctx.getDevice();
         if (dev == null || dev.equals(MemorySegment.NULL)) return;
         if (!this.device.equals(dev)) {
-            destroy();
+            if (!this.device.equals(MemorySegment.NULL)) {
+                destroyDeviceResourcesOnly();
+            }
             this.device = dev;
             this.minScratchAlignment = queryMinScratchAlignment(ctx, arena);
         }
@@ -808,8 +815,28 @@ public final class VulkanBlasBatchManager {
      * without destroying the reusable shared scratch buffer or query pool.
      */
     public synchronized void clearPendingQueues() {
+        // Cancel pending world-chunk static builds cleanly (marking their pendingGpuBuild=false so
+        // nothing gets stuck in limbo), while PRESERVING DYNAMIC_ENTITY bone BLAS builds whose
+        // ModelPart caches live across world loads/dimension switches!
+        for (PendingBlasBuild b : asyncStaticBuildQueue) {
+            if (b != null && b.owner() != null) {
+                b.owner().markPendingBuildCancelled();
+            }
+        }
         asyncStaticBuildQueue.clear();
+        java.util.ArrayList<PendingBlasBuild> preservedEntityBuilds = new java.util.ArrayList<>();
+        for (PendingBlasBuild b : urgentInlineBuildQueue) {
+            if (b != null && b.owner() != null) {
+                if (b.owner().getBuildProfile() == VulkanBLAS.BuildProfile.DYNAMIC_ENTITY
+                        && !b.owner().isDestroyed()) {
+                    preservedEntityBuilds.add(b);
+                } else {
+                    b.owner().markPendingBuildCancelled();
+                }
+            }
+        }
         urgentInlineBuildQueue.clear();
+        urgentInlineBuildQueue.addAll(preservedEntityBuilds);
         inFlightAsyncBatches.clear();
         compactionQueue.clear();
         java.util.Arrays.fill(querySlotInUse, false);
@@ -819,9 +846,7 @@ public final class VulkanBlasBatchManager {
     public long getTotalCompactionsCompleted() { return totalCompactionsCompleted; }
     public long getTotalCompactionBytesSaved() { return totalCompactionBytesSaved; }
 
-    public synchronized void destroy() {
-        asyncStaticBuildQueue.clear();
-        urgentInlineBuildQueue.clear();
+    private void destroyDeviceResourcesOnly() {
         inFlightAsyncBatches.clear();
         compactionQueue.clear();
         java.util.Arrays.fill(querySlotInUse, false);
@@ -842,6 +867,22 @@ public final class VulkanBlasBatchManager {
             fixedBlasPool = null;
         }
         device = MemorySegment.NULL;
+    }
+
+    public synchronized void destroy() {
+        for (PendingBlasBuild b : asyncStaticBuildQueue) {
+            if (b != null && b.owner() != null) {
+                b.owner().markPendingBuildCancelled();
+            }
+        }
+        asyncStaticBuildQueue.clear();
+        for (PendingBlasBuild b : urgentInlineBuildQueue) {
+            if (b != null && b.owner() != null) {
+                b.owner().markPendingBuildCancelled();
+            }
+        }
+        urgentInlineBuildQueue.clear();
+        destroyDeviceResourcesOnly();
     }
 
     public record AsyncBlasSubmitResult(int recordedBuilds, int recordedCompactions, long requiredDmaTimelineVal) {

@@ -88,6 +88,7 @@ public abstract class BannerRendererMixin {
         float[] rgb = banner.getBaseColor().getTextureDiffuseColors();
         BlockPos pos = banner.getBlockPos();
         ClothRenderer3D.renderVolumetricCloth(
+                pos.asLong(),
                 nodes,
                 cloth.getClothThickness(),
                 pos.getX(), pos.getY(), pos.getZ(),

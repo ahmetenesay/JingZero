@@ -681,7 +681,7 @@ public final class VoronoiShardPrototypePool {
             if (pending != null) {
                 pendingMesh = null;
                 rebuildBlasInternal(ctx, pending);
-            } else if (blas == null && meshData != null) {
+            } else if ((blas == null || blas.isDestroyed() || (!blas.isBuilt() && !blas.isPendingGpuBuild())) && meshData != null) {
                 rebuildBlasInternal(ctx, meshData);
             }
             return blas;

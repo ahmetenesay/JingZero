@@ -2,6 +2,14 @@ package net.chiretallyn.jing_zero.physics;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler;
+import net.chiretallyn.jing_zero.memory.TbbArena;
+import net.chiretallyn.jing_zero.shader.ShaderSystem;
+import net.chiretallyn.jing_zero.vulkan.VulkanContext;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanBLAS;
+import net.chiretallyn.jing_zero.vulkan.rt.VulkanTLAS;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager;
+import net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -10,6 +18,12 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix3f;
 import org.joml.Matrix4f;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * <h1>ClothRenderer3D</h1>
@@ -33,11 +47,261 @@ public final class ClothRenderer3D {
     private static final ThreadLocal<double[]> COLY_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
     private static final ThreadLocal<double[]> COLZ_SCRATCH = ThreadLocal.withInitial(() -> new double[4]);
 
+    private static final Map<Long, CachedClothBlas> HWRT_CLOTH_BLAS_CACHE = new ConcurrentHashMap<>();
+    private static volatile long hwrtClothFrameClock = 0L;
+
+    public static void clearHwrtClothCache() {
+        VulkanContext ctx = VulkanContext.getInstance();
+        for (CachedClothBlas entry : HWRT_CLOTH_BLAS_CACHE.values()) {
+            if (entry != null && entry.blas != null) {
+                VulkanBLAS old = entry.blas;
+                entry.blas = null;
+                if (ctx.isInitialized()) {
+                    ctx.deferCleanup(old::destroy);
+                } else {
+                    old.destroy();
+                }
+            }
+        }
+        HWRT_CLOTH_BLAS_CACHE.clear();
+    }
+
     private ClothRenderer3D() {
     }
 
-    public static double[] getNodeScratch() {
-        return SIM_NODE_SCRATCH.get();
+    private static boolean submitVolumetricClothToHWRT(
+            long clothKey,
+            float[] px, float[] py, float[] pz,
+            float[] nx, float[] ny, float[] nz,
+            int segL, int segW, float thickness,
+            double originWorldX, double originWorldY, double originWorldZ,
+            ResourceLocation texture, int packedLight,
+            float uMin, float uMax, float vMin, float vMax,
+            float tintR, float tintG, float tintB) {
+        if (!ShaderSystem.getInstance().isRtReady()) {
+            return false;
+        }
+        GpuEntityModelCompiler compiler = GpuEntityModelCompiler.getInstance();
+        if (!compiler.isWorldOrViewmodelActive()) {
+            return false;
+        }
+        VulkanTLAS tlas = compiler.getActiveFrameTlas();
+        VulkanContext ctx = VulkanContext.getInstance();
+        if (tlas == null || !ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+            return false;
+        }
+
+        // Resolve bindless Vulkan texture ID for banner/cape texture
+        int bindlessTexId = 0;
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getTextureManager() != null) {
+                var texObj = mc.getTextureManager().getTexture(texture);
+                if (texObj != null) {
+                    bindlessTexId = texObj.getId();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        VulkanTextureManager texMgr = VulkanTextureManager.getInstance();
+        if (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId)) {
+            try {
+                bindlessTexId = Minecraft.getInstance().getModelManager()
+                        .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getId();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (bindlessTexId <= 0 || !texMgr.hasTexture(bindlessTexId)) {
+            return false;
+        }
+
+        int rows = segL + 1;
+        int cols = segW + 1;
+        int faceVerts = rows * cols;
+        // Front sheet + Back sheet + 4 single-layer watertight hem strips (Left, Right, Top, Bottom)
+        int hemQuads = 2 * segL + 2 * segW;
+        int totalVerts = faceVerts * 2 + hemQuads * 4;
+        int totalTris = segL * segW * 4 + hemQuads * 2;
+        if (totalVerts <= 0 || totalTris <= 0) {
+            return false;
+        }
+
+        float halfT = thickness * 0.5f;
+        long nowFrame = ++hwrtClothFrameClock;
+
+        try (Arena tmp = TbbArena.ofConfined()) {
+            MemorySegment posFloat32 = tmp.allocate((long) totalVerts * 12L, 4L);
+            MemorySegment packed16 = tmp.allocate((long) totalVerts * 16L, 16L);
+
+            int vCur = 0;
+            // Front (+halfT) vertices [0 .. faceVerts-1]
+            for (int r = 0; r < rows; r++) {
+                float vCoord = vMin + (vMax - vMin) * ((float) r / segL);
+                for (int c = 0; c < cols; c++) {
+                    float uCoord = uMin + (uMax - uMin) * ((float) c / segW);
+                    int i = r * cols + c;
+                    writeClothVert(posFloat32, packed16, vCur++,
+                            px[i] + nx[i] * halfT, py[i] + ny[i] * halfT, pz[i] + nz[i] * halfT,
+                            nx[i], ny[i], nz[i], uCoord, vCoord);
+                }
+            }
+            // Back (-halfT) vertices [faceVerts .. 2*faceVerts-1]
+            for (int r = 0; r < rows; r++) {
+                float vCoord = vMin + (vMax - vMin) * ((float) r / segL);
+                for (int c = 0; c < cols; c++) {
+                    float uCoord = uMin + (uMax - uMin) * ((float) c / segW);
+                    int i = r * cols + c;
+                    writeClothVert(posFloat32, packed16, vCur++,
+                            px[i] - nx[i] * halfT, py[i] - ny[i] * halfT, pz[i] - nz[i] * halfT,
+                            -nx[i], -ny[i], -nz[i], uCoord, vCoord);
+                }
+            }
+            // Hem quads (Left, Right, Top, Bottom)
+            int hemBaseVert = vCur;
+            for (int r = 0; r < segL; r++) {
+                float v0 = vMin + (vMax - vMin) * ((float) r / segL);
+                float v1 = vMin + (vMax - vMin) * ((float) (r + 1) / segL);
+                int l0 = r * cols, l1 = (r + 1) * cols;
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, l0, l1, halfT, uMin, v0, v1, -1f, 0f, 0f);
+                int r0 = r * cols + segW, r1 = (r + 1) * cols + segW;
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, r1, r0, halfT, uMax, v1, v0, 1f, 0f, 0f);
+            }
+            for (int c = 0; c < segW; c++) {
+                float u0 = uMin + (uMax - uMin) * ((float) c / segW);
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, c + 1, c, halfT, u0, vMin, vMin, 0f, 1f, 0f);
+                int b0 = segL * cols + c;
+                vCur = writeClothHemVerts(posFloat32, packed16, vCur, px, py, pz, nx, ny, nz, b0, b0 + 1, halfT, u0, vMax, vMax, 0f, -1f, 0f);
+            }
+
+            CachedClothBlas cached = HWRT_CLOTH_BLAS_CACHE.computeIfAbsent(clothKey, k -> new CachedClothBlas());
+            cached.lastUsedFrame = nowFrame;
+            boolean needsFullBuild = (cached.blas == null || cached.blas.isDestroyed()
+                    || cached.vertexCount != totalVerts || cached.triangleCount != totalTris
+                    || (!cached.blas.isBuilt() && !cached.blas.isPendingGpuBuild()));
+
+            if (needsFullBuild) {
+                if (cached.blas != null) {
+                    VulkanBLAS old = cached.blas;
+                    ctx.deferCleanup(old::destroy);
+                }
+                MemorySegment idx32 = tmp.allocate((long) totalTris * 12L, 4L);
+                int ic = 0;
+                for (int r = 0; r < segL; r++) {
+                    for (int c = 0; c < segW; c++) {
+                        int a = r * cols + c;
+                        int b = a + 1;
+                        int d = a + cols;
+                        int e = d + 1;
+                        // Front
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, a);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, d);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, e);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, a);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, e);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b);
+                        // Back
+                        int fa = faceVerts + a, fb = faceVerts + b, fd = faceVerts + d, fe = faceVerts + e;
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fb);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fe);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fd);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fb);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fd);
+                        idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, fa);
+                    }
+                }
+                for (int hq = 0; hq < hemQuads; hq++) {
+                    int b = hemBaseVert + hq * 4;
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b);
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b + 1);
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b + 2);
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b);
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b + 2);
+                    idx32.setAtIndex(ValueLayout.JAVA_INT, ic++, b + 3);
+                }
+                VulkanBLAS newBlas = new VulkanBLAS(ctx.getDevice(), VulkanBLAS.BuildProfile.DYNAMIC_ENTITY);
+                newBlas.buildEntityMeshFromHost(posFloat32, packed16, totalVerts, idx32, totalTris);
+                cached.blas = newBlas;
+                cached.vertexCount = totalVerts;
+                cached.triangleCount = totalTris;
+            } else if (cached.blas.isBuilt()) {
+                cached.blas.updateEntityVerticesInPlace(posFloat32, packed16, totalVerts);
+            }
+
+            if (cached.blas != null && cached.blas.isBuilt()) {
+                int pbrFlags = VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART;
+                int ssboSlot = compiler.recordRawWorldEntityBlas(
+                        cached.blas, bindlessTexId, pbrFlags, packedLight, tintR, tintG, tintB, 1.0f);
+                if (ssboSlot >= 0) {
+                    float[] mat3x4 = new float[]{
+                            1.0f, 0.0f, 0.0f, (float) originWorldX,
+                            0.0f, 1.0f, 0.0f, (float) originWorldY,
+                            0.0f, 0.0f, 1.0f, (float) originWorldZ
+                    };
+                    tlas.addInstance(
+                            cached.blas,
+                            mat3x4,
+                            tlas.getInstanceCount(),
+                            0xFF,
+                            0,
+                            bindlessTexId,
+                            VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                            pbrFlags,
+                            ssboSlot);
+                }
+            }
+
+            // Periodically prune stale cloth BLASes (>600 frames unseen)
+            if ((nowFrame & 255L) == 0L && HWRT_CLOTH_BLAS_CACHE.size() > 32) {
+                var it = HWRT_CLOTH_BLAS_CACHE.entrySet().iterator();
+                while (it.hasNext()) {
+                    var e = it.next();
+                    if (nowFrame - e.getValue().lastUsedFrame > 600L) {
+                        if (e.getValue().blas != null) {
+                            VulkanBLAS old = e.getValue().blas;
+                            ctx.deferCleanup(old::destroy);
+                        }
+                        it.remove();
+                    }
+                }
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void writeClothVert(
+            MemorySegment posFloat32, MemorySegment packed16, int idx,
+            float x, float y, float z, float nx, float ny, float nz, float u, float v) {
+        long pOff = (long) idx * 12L;
+        posFloat32.set(ValueLayout.JAVA_FLOAT, pOff, x);
+        posFloat32.set(ValueLayout.JAVA_FLOAT, pOff + 4L, y);
+        posFloat32.set(ValueLayout.JAVA_FLOAT, pOff + 8L, z);
+        long mOff = (long) idx * 16L;
+        packed16.set(ValueLayout.JAVA_SHORT, mOff, Float.floatToFloat16(x));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 2L, Float.floatToFloat16(y));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 4L, Float.floatToFloat16(z));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 6L, Float.floatToFloat16(u));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 8L, Float.floatToFloat16(nx));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 10L, Float.floatToFloat16(ny));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 12L, Float.floatToFloat16(nz));
+        packed16.set(ValueLayout.JAVA_SHORT, mOff + 14L, Float.floatToFloat16(v));
+    }
+
+    private static int writeClothHemVerts(
+            MemorySegment posFloat32, MemorySegment packed16, int vCur,
+            float[] px, float[] py, float[] pz, float[] nx, float[] ny, float[] nz,
+            int i0, int i1, float halfT, float u, float v0, float v1,
+            float enx, float eny, float enz) {
+        writeClothVert(posFloat32, packed16, vCur++,
+                px[i0] - nx[i0] * halfT, py[i0] - ny[i0] * halfT, pz[i0] - nz[i0] * halfT, enx, eny, enz, u, v0);
+        writeClothVert(posFloat32, packed16, vCur++,
+                px[i1] - nx[i1] * halfT, py[i1] - ny[i1] * halfT, pz[i1] - nz[i1] * halfT, enx, eny, enz, u, v1);
+        writeClothVert(posFloat32, packed16, vCur++,
+                px[i1] + nx[i1] * halfT, py[i1] + ny[i1] * halfT, pz[i1] + nz[i1] * halfT, enx, eny, enz, u, v1);
+        writeClothVert(posFloat32, packed16, vCur++,
+                px[i0] + nx[i0] * halfT, py[i0] + ny[i0] * halfT, pz[i0] + nz[i0] * halfT, enx, eny, enz, u, v0);
+        return vCur;
     }
 
     /**
@@ -45,6 +309,29 @@ public final class ClothRenderer3D {
      * thickness walls) transformed into the caller's world-relative {@link PoseStack}.
      */
     public static void renderVolumetricCloth(
+            double[] simNodes,
+            float thickness,
+            double originWorldX, double originWorldY, double originWorldZ,
+            PoseStack poseStack,
+            MultiBufferSource bufferSource,
+            ResourceLocation texture,
+            int packedLight,
+            float uMin, float uMax, float vMin, float vMax,
+            float tintR, float tintG, float tintB) {
+        long fallbackKey = (Double.doubleToLongBits(Math.floor(originWorldX)) * 31L
+                ^ Double.doubleToLongBits(Math.floor(originWorldY)) * 131L
+                ^ Double.doubleToLongBits(Math.floor(originWorldZ)) * 1009L
+                ^ (texture != null ? texture.hashCode() : 0L));
+        renderVolumetricCloth(fallbackKey, simNodes, thickness, originWorldX, originWorldY, originWorldZ,
+                poseStack, bufferSource, texture, packedLight, uMin, uMax, vMin, vMax, tintR, tintG, tintB);
+    }
+
+    public static double[] getNodeScratch() {
+        return SIM_NODE_SCRATCH.get();
+    }
+
+    public static void renderVolumetricCloth(
+            long stableClothKey,
             double[] simNodes,
             float thickness,
             double originWorldX, double originWorldY, double originWorldZ,
@@ -124,6 +411,14 @@ public final class ClothRenderer3D {
             }
         }
 
+            // HWRT Path: submit watertight volumetric BEPU cloth directly to VulkanTLAS with in-place BLAS refit
+            // (VulkanDrawBridge discards legacy world VertexConsumer draws when HWRT is active!)
+            if (submitVolumetricClothToHWRT(stableClothKey, px, py, pz, nx, ny, nz, segL, segW, thickness,
+                    originWorldX, originWorldY, originWorldZ, texture, packedLight,
+                    uMin, uMax, vMin, vMax, tintR, tintG, tintB)) {
+                return;
+            }
+
         VertexConsumer vc = bufferSource.getBuffer(RenderType.entitySolid(texture));
         Matrix4f poseMat = poseStack.last().pose();
         Matrix3f normMat = poseStack.last().normal();
@@ -194,6 +489,13 @@ public final class ClothRenderer3D {
             net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
                     .end(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_CLOTH, _jzProfClothStart);
         }
+    }
+
+    private static final class CachedClothBlas {
+        VulkanBLAS blas;
+        int vertexCount;
+        int triangleCount;
+        long lastUsedFrame;
     }
 
     private static void emitThicknessQuad(

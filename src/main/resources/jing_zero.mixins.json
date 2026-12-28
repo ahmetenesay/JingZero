@@ -20,6 +20,7 @@
         "PlayerHarvestMixin",
         "AnvilMenuMixin",
         "AnvilBlockMixin",
+      "SlotMixin",
         "LivingEntityPhysicsMixin",
       "MobLeashPhysicsMixin",
       "PathfinderMobLeashMixin",

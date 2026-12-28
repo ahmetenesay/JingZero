@@ -56,19 +56,19 @@ public final class VulkanGraphicsPipeline {
     private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
 
     public static final int PBR_FLAG_DH_RASTER_SHADED = 0x40000000;
-    private static final int MESHLET_MAX_MESHLETS = 65536;
-    // Persistent GPU-Resident Meshlet Arena (shared across all frame slots: eliminates 71.7 MiB/frame
-    // static chunk vertex+primitive re-copy AND saves ~292 MB VRAM vs 4x duplicated per-frame buffers!)
-    private static final int MESHLET_ARENA_MAX_VERTICES = 2_097_152;
-    private static final int MESHLET_ARENA_MAX_PRIMITIVES = 3_145_728;
+    private static final int MESHLET_MAX_MESHLETS = 131072;
+    // Persistent GPU-Resident Meshlet Arena (sized for dense forests at RD 8-16 with zero dropped sections:
+    // 8M verts * 64B = 512 MB + 12M prims * 4B = 48 MB out of 12 GB VRAM)
+    private static final int MESHLET_ARENA_MAX_VERTICES = 8_388_608;
+    private static final int MESHLET_ARENA_MAX_PRIMITIVES = 12_582_912;
     private static final int MESHLET_SCRATCH_VERTS_PER_SLOT = 32_768;
     private static final int MESHLET_SCRATCH_PRIMS_PER_SLOT = 65_536;
     private static final int MESHLET_MAX_VERTICES = MESHLET_ARENA_MAX_VERTICES;
     private static final int MESHLET_MAX_PRIMITIVES = MESHLET_ARENA_MAX_PRIMITIVES;
     // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs
-    private static final int DH_RESERVED_MESHLETS = 12288;
-    private static final int DH_RESERVED_VERTICES = 393216;
-    private static final int DH_RESERVED_PRIMITIVES = 524288;
+    private static final int DH_RESERVED_MESHLETS = 16384;
+    private static final int DH_RESERVED_VERTICES = 524288;
+    private static final int DH_RESERVED_PRIMITIVES = 786432;
     private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
@@ -83,6 +83,8 @@ public final class VulkanGraphicsPipeline {
     private final float[] prevMeshletViewProj16 = new float[16];
     private final float[] prevMeshletCamPos = new float[3];
     private boolean hasPrevMeshletCamera = false;
+    private boolean loggedVertArenaOverflow = false;
+    private boolean loggedPrimArenaOverflow = false;
     private MemorySegment meshletDescriptorSetLayout = MemorySegment.NULL;
     private MemorySegment meshletPipelineLayout = MemorySegment.NULL;
     private MemorySegment meshletDescriptorPool = MemorySegment.NULL;
@@ -1570,7 +1572,10 @@ public final class VulkanGraphicsPipeline {
         boolean has5ChPbr = (set1 != null && !set1.equals(MemorySegment.NULL));
 
         int triCount = indexCount / 3;
-        int estMaxMeshlets = Math.max(1, (triCount + 63) / 64 + 8);
+        // Worst-case 3 unique vertices per triangle -> max 21 triangles per 64-vertex meshlet.
+        // Previously (triCount + 63) / 64 + 8 was 3x too small, silently truncating 40-60% of
+        // every chunk section and producing 16-block-periodic stripes & missing tree canopies!
+        int estMaxMeshlets = Math.max(1, (triCount + 20) / 21 + 16);
         int estMaxVerts = Math.min(MESHLET_MAX_VERTICES, triCount * 3);
         int estMaxPrims = Math.min(MESHLET_MAX_PRIMITIVES, triCount);
 
@@ -1855,11 +1860,21 @@ public final class VulkanGraphicsPipeline {
                 }
                 int newV = persistentVertFreeList.allocate(cached.vertCount);
                 if (newV < 0) {
+                    if (!loggedVertArenaOverflow) {
+                        loggedVertArenaOverflow = true;
+                        LOGGER.warn("[VulkanGraphicsPipeline] Persistent meshlet vertex arena exhausted (req={} verts, cap={})",
+                                cached.vertCount, MESHLET_PERSISTENT_VERT_CAP);
+                    }
                     return 0;
                 }
                 int newP = persistentPrimFreeList.allocate(cached.primCount);
                 if (newP < 0) {
                     persistentVertFreeList.free(newV, cached.vertCount);
+                    if (!loggedPrimArenaOverflow) {
+                        loggedPrimArenaOverflow = true;
+                        LOGGER.warn("[VulkanGraphicsPipeline] Persistent meshlet primitive arena exhausted (req={} prims, cap={})",
+                                cached.primCount, MESHLET_PERSISTENT_PRIM_CAP);
+                    }
                     return 0;
                 }
                 MemorySegment.copy(cached.primSeg, 0L, primMap, (long) newP * 4L, (long) cached.primCount * 4L);

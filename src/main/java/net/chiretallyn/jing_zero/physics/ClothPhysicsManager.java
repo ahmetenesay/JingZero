@@ -188,5 +188,6 @@ public final class ClothPhysicsManager {
         bannerCloths.clear();
         for (BepuClothGrid c : capeCloths.values()) c.close();
         capeCloths.clear();
+        ClothRenderer3D.clearHwrtClothCache();
     }
 }

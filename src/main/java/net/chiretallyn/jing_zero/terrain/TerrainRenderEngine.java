@@ -422,9 +422,11 @@ public final class TerrainRenderEngine {
         JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
         boolean tbbMode = cfg.tbbParallelChunkLoading;
 
-        // Tight per-frame Render-Thread upload budget keeps processMacroColumns < 1.5ms during heavy chunk loads
+        // Tight per-frame Render-Thread upload budget (<= 1.5ms & <= 6 columns) keeps frame pacing smooth
         int uploadBudget = Math.max(1, Math.min(maxBuildsPerFrame, 6));
         int uploaded = 0;
+        long uploadStartNs = System.nanoTime();
+        final long maxUploadBudgetNs = 1_500_000L;
 
         // 1. Drain completed off-thread meshes and upload non-blockingly to GPU DMA + BLAS queue
         while (uploaded < uploadBudget) {
@@ -447,6 +449,9 @@ public final class TerrainRenderEngine {
                     pendingImmediateEditColumns.add(done.key());
                 }
                 uploaded++;
+                if ((System.nanoTime() - uploadStartNs) >= maxUploadBudgetNs) {
+                    break;
+                }
             }
         }
 
@@ -478,6 +483,9 @@ public final class TerrainRenderEngine {
         }
 
         if (dirtyMacroColumns.isEmpty()) return;
+
+        // Backpressure: cap readyMacroColumns backlog so off-thread ColumnCpuData arrays never bloat Java heap!
+        if (readyMacroColumns.size() >= 16) return;
 
         // 3. Priority-ordered TBB Compute dispatch (active edits -> in-frustum nearest -> behind-camera nearest)
         int maxWorkers = tbbMode ? cfg.getEffectiveTbbChunkWorkers() : 4;

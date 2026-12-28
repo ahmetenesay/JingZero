@@ -944,9 +944,14 @@ void main() {
             }
 
             // Fresnel specular vs diffuse GI bounce split matching Materialize BRDF1_Unity_PBS
-            // 0.12 probability floor prevents 50x inverse-PDF grazing fireflies on rough dielectrics
+            // 0.12 probability floor prevents 50x inverse-PDF grazing fireflies on rough dielectrics;
+            // high-metalness conductors have near-zero diffuse (1 - surfMetal -> 0), so route up to 100%
+            // of metallic rays into the GGX specular lobe to eliminate blue-noise halftone black holes!
             bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.04) && (surfSmooth > 0.28 || surfMetal > 0.15);
-            float specChance = allowStochasticSpec ? clamp(fresnelMax, 0.12, 0.92) : 0.0;
+            float metalSpecBias = smoothstep(0.45, 0.85, surfMetal);
+            float specChance = allowStochasticSpec
+            ? mix(clamp(fresnelMax, 0.12, 0.92), 1.0, metalSpecBias)
+            : 0.0;
 
             float uBranch;
             float u1;

@@ -174,7 +174,9 @@ public class Statics implements AutoCloseable {
         assert collidable.Shape.Exists() : "Static collidables cannot lack a shape.";
         AwakenBodiesInExistingBounds(collidable.BroadPhaseIndex, filter);
 
-        int removedBroadPhaseIndex = collidable.BroadPhaseIndex;
+        // Re-read after awakening sleeping bodies: removing sleeping bodies from StaticTree
+        // can swap-move this static's leaf index in StaticsBuffer (C# uses ref var, Java uses value copy).
+        int removedBroadPhaseIndex = get(index).BroadPhaseIndex;
         CollidableReference[] movedLeafOut = new CollidableReference[1];
         if (broadPhase.RemoveStaticAt(removedBroadPhaseIndex, movedLeafOut)) {
             CollidableReference movedLeaf = movedLeafOut[0];
@@ -280,10 +282,12 @@ public class Statics implements AutoCloseable {
         int index = HandleToIndex.get(handle.Value);
         Static collidable = get(index);
         AwakenBodiesInExistingBounds(collidable.BroadPhaseIndex, filter);
+        // Re-read after awakening so we never clobber an updated BroadPhaseIndex in StaticsBuffer.
+        collidable = get(index);
         collidable.Shape = newShape;
         StaticsBuffer.set(index, collidable);
         BoundingBox bounds = ComputeNewBoundsAndAwaken(collidable.Pose, newShape, filter);
-        broadPhase.UpdateStaticBounds(collidable.BroadPhaseIndex, bounds.Min, bounds.Max);
+        broadPhase.UpdateStaticBounds(get(index).BroadPhaseIndex, bounds.Min, bounds.Max);
     }
 
     public void SetShape(StaticHandle handle, TypedIndex newShape) {
@@ -297,7 +301,7 @@ public class Statics implements AutoCloseable {
         int broadPhaseIndex = get(index).BroadPhaseIndex;
         AwakenBodiesInExistingBounds(broadPhaseIndex, filter);
         BoundingBox bounds = ApplyDescriptionByIndexWithoutBroadPhaseModification(index, description, filter);
-        broadPhase.UpdateStaticBounds(broadPhaseIndex, bounds.Min, bounds.Max);
+        broadPhase.UpdateStaticBounds(get(index).BroadPhaseIndex, bounds.Min, bounds.Max);
     }
 
     public void ApplyDescription(StaticHandle handle, StaticDescription description) {

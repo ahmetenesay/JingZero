@@ -99,9 +99,9 @@ minecraft {
                     '-XX:+UnlockDiagnosticVMOptions',
 
                     // Core Ultra 5 245K Memory & Heap Architecture (14 Physical Cores, Fast DDR5)
-                    // Balanced System RAM footprint (keeps VRAM aggressive while avoiding OS commit OOM!)
+                    // Balanced System RAM footprint on 32GB host (prevents Shenandoah GC thrashing under Integrated Server + DH)
                     '-Xms2G',
-                    '-Xmx6G',
+                    '-Xmx8G',
                     '-XX:+AlwaysPreTouch',
 
                     // Generational Shenandoah GC: Concurrent pause-less young/old generational collections

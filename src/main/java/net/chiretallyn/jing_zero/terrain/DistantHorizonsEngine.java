@@ -86,9 +86,9 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
-    private static final int MAX_TOTAL_QUADS = 300_000;
-    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 180_000_000L; // 180 ms/pass off-thread
-    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 72;
+    private static final int MAX_TOTAL_QUADS = 360_000;
+    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 240_000_000L; // 240 ms/pass off-thread
+    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 256;
 
     private final DhWorldSampler worldSampler = new DhWorldSampler();
     private final ConcurrentHashMap<Integer, ResolvedMat> matCache = new ConcurrentHashMap<>();
@@ -153,6 +153,15 @@ public final class DistantHorizonsEngine {
     private float builtOriginX = 0f;
     private float builtOriginZ = 0f;
 
+    // Double-buffered staging for newly uploaded DH BLAS strips: kept here until EVERY strip reports
+    // isBuilt() == true, then swapped atomically so DH NEVER flickers or disappears mid-rebuild!
+    private VulkanBLAS[] pendingOpaqueLodBlas = null;
+    private VulkanBLAS[] pendingWaterLodBlas = null;
+    private net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets pendingOpaqueLodMeshlets = null;
+    private float pendingBuiltOriginX = 0f;
+    private float pendingBuiltOriginZ = 0f;
+    private boolean hasPendingDhSwap = false;
+
     private volatile PendingGpuJob pendingGpuJob = null;
     private volatile InFlightGpuReadback inFlightGpuReadback = null;
 
@@ -202,16 +211,16 @@ public final class DistantHorizonsEngine {
         if (nodeSizeBlocks >= 512) {
             n = Math.min(n, 8);
         } else if (nodeSizeBlocks >= 256) {
-            n = Math.min(n, 10);
-        } else if (nodeSizeBlocks >= 128) {
             n = Math.min(n, 12);
+        } else if (nodeSizeBlocks >= 128) {
+            n = Math.min(n, 16);
         }
         if (touchesLoadedBorder && nodeSizeBlocks == DH_MACRO_CHUNK_BLOCKS) {
-            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({4, 8, 16} -> 16m, 8m, or 4m sub-cells)
-            // so zero sub-cells ever straddle a 16x16 Minecraft chunk boundary (eliminating border overlap/gap slivers!).
-            return (n <= 5) ? 4 : ((n <= 11) ? 8 : 16);
+            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16} -> 8m or 4m sub-cells)
+            // so near villages/trees retain sharp silhouettes and zero sub-cells straddle chunk boundaries!
+            return (n <= 8) ? 8 : 16;
         }
-        return Math.max(2, Math.min(16, n));
+        return Math.max(4, Math.min(16, n));
     }
 
     static List<QuadLeaf> buildQuadtreeLeaves(
@@ -254,8 +263,8 @@ public final class DistantHorizonsEngine {
             boolean shouldSplit = partiallyLoaded
                     || (size >= 1024 && distMacro < 92.0)
                     || (size == 512 && distMacro < 46.0)
-                    || (size == 256 && distMacro < 22.0)
-                    || (size == 128 && distMacro < Math.max(10.0, Math.min(18.0, transitionThreshold * 3.0)));
+                    || (size == 256 && distMacro < 26.0)
+                    || (size == 128 && distMacro < Math.max(14.0, Math.min(24.0, transitionThreshold * 4.0)));
             if (shouldSplit) {
                 int half = size >>> 1;
                 subdivideNode(nx, nz, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, outLeaves);
@@ -1439,10 +1448,13 @@ public final class DistantHorizonsEngine {
             Set<Long> registeredChunkColumns,
             VulkanContext ctx) {
 
-        // 1. Upload any completed off-thread DH mesh non-blockingly into GPU BLASes
+        // 1. Promote any staged double-buffered DH BLAS swap once all its BLAS strips finish building,
+        //    then upload any newly completed off-thread DH mesh non-blockingly into staging!
+        tryPromotePendingDhSwap();
         DhMeshCpuData readyMesh = completedMeshUpload.getAndSet(null);
         if (readyMesh != null) {
             applyCompletedMeshUpload(ctx, readyMesh);
+            tryPromotePendingDhSwap();
         }
 
         // 2. Non-blocking poll for completed Queue 2 Async Compute pass
@@ -1484,8 +1496,8 @@ public final class DistantHorizonsEngine {
             lastCenterSnapX = Integer.MIN_VALUE;
         }
 
-        // 5. Incrementally capture a few loaded chunks near camera (1:1 exact Tier A + live modded biome learning!)
-        captureLoadedChunksIncremental(level, (int) Math.floor(camX) >> 4, (int) Math.floor(camZ) >> 4, 4);
+        // 5. Incrementally capture loaded chunks near camera (1:1 exact Tier A + live modded biome learning!)
+        captureLoadedChunksIncremental(level, (int) Math.floor(camX) >> 4, (int) Math.floor(camZ) >> 4, 8);
 
         // 6. Build exact 80x80 loaded 16x16 chunk occupancy bitmask as the STRICT UNION of:
         //    (a) EVERY physically loaded Minecraft chunk in ClientChunkCache (level.getChunkSource().hasChunk), AND
@@ -1604,10 +1616,23 @@ public final class DistantHorizonsEngine {
                                 fMaskX, fMaskZ, loadedMaskBits, realSamples));
                     }
 
-                    DhMeshCpuData built = buildMeshFromTiles(
-                            wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
-                            fMaskX, fMaskZ, loadedMaskBits, readyPairs, tileLookup);
-                    completedMeshUpload.set(built);
+                    // Never overwrite an already-resident full horizon with a partial progressive fragment
+                    // (previously caused DH to collapse into 2 tiny floating strips + giant grey voids!).
+                    boolean residentExists = (this.opaqueLodMeshlets != null);
+                    if (!residentExists) {
+                        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                            if (this.opaqueLodBlas[s] != null) {
+                                residentExists = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!incomplete || !residentExists) {
+                        DhMeshCpuData built = buildMeshFromTiles(
+                                wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
+                                fMaskX, fMaskZ, loadedMaskBits, readyPairs, tileLookup);
+                        completedMeshUpload.set(built);
+                    }
                 } catch (Throwable t) {
                     LOGGER.warn("[DistantHorizonsEngine] Async DH build warning: {}", t.getMessage());
                 } finally {
@@ -1673,7 +1698,7 @@ public final class DistantHorizonsEngine {
     private void captureLoadedChunksIncremental(Level level, int camCx, int camCz, int budget) {
         var chunkSrc = level.getChunkSource();
         int captured = 0;
-        final int ring = 6;
+        final int ring = 10;
         final int side = ring * 2 + 1;
         final int total = side * side;
         for (int tries = 0; tries < total && captured < budget; tries++) {
@@ -1724,18 +1749,15 @@ public final class DistantHorizonsEngine {
                     data.wRgba(), data.wLight(), data.wSlice(), data.wPhys(), data.wFlags(),
                     data.wIdx(), data.wV(), data.wI(), holeHalf);
         }
-        // Never wipe previously visible DH geometry with an empty intermediate progressive batch
+        // Stage into double-buffered pending slots so old DH horizon stays 100% visible until new BLASes finish building!
         if (data.opV() > 0 && data.opI() > 0) {
-            releaseLodBlases();
-            if (newOpaque != null) {
-                System.arraycopy(newOpaque, 0, this.opaqueLodBlas, 0, DH_BVH_STRIP_COUNT);
-            }
-            if (newWater != null) {
-                System.arraycopy(newWater, 0, this.waterLodBlas, 0, DH_BVH_STRIP_COUNT);
-            }
-            this.opaqueLodMeshlets = newOpaqueMeshlets;
-            this.builtOriginX = data.originX();
-            this.builtOriginZ = data.originZ();
+            discardPendingDhSwap();
+            this.pendingOpaqueLodBlas = newOpaque;
+            this.pendingWaterLodBlas = newWater;
+            this.pendingOpaqueLodMeshlets = newOpaqueMeshlets;
+            this.pendingBuiltOriginX = data.originX();
+            this.pendingBuiltOriginZ = data.originZ();
+            this.hasPendingDhSwap = true;
             if (!loggedFirstBuildOnce) {
                 loggedFirstBuildOnce = true;
                 LOGGER.info("[DistantHorizonsEngine] Horizon ready (4 disjoint BVH strips): opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}.",
@@ -1744,16 +1766,92 @@ public final class DistantHorizonsEngine {
                         data.wV(), (int) data.originX(), (int) data.originZ(), this.rasterShadingOnly);
             }
         } else if (newWater != null) {
-            for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
-                if (this.waterLodBlas[s] != null) {
-                    try {
-                        this.waterLodBlas[s].destroy();
-                    } catch (Throwable ignored) {
+            if (!this.hasPendingDhSwap) {
+                for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                    if (this.waterLodBlas[s] != null) {
+                        try {
+                            this.waterLodBlas[s].destroy();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    this.waterLodBlas[s] = newWater[s];
+                }
+            } else {
+                if (this.pendingWaterLodBlas != null) {
+                    for (VulkanBLAS b : this.pendingWaterLodBlas) {
+                        if (b != null) try {
+                            b.destroy();
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
-                this.waterLodBlas[s] = newWater[s];
+                this.pendingWaterLodBlas = newWater;
             }
         }
+    }
+
+    private void discardPendingDhSwap() {
+        if (!hasPendingDhSwap) return;
+        hasPendingDhSwap = false;
+        if (pendingOpaqueLodBlas != null) {
+            for (VulkanBLAS b : pendingOpaqueLodBlas) {
+                if (b != null) try {
+                    b.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            pendingOpaqueLodBlas = null;
+        }
+        if (pendingWaterLodBlas != null) {
+            for (VulkanBLAS b : pendingWaterLodBlas) {
+                if (b != null) try {
+                    b.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            pendingWaterLodBlas = null;
+        }
+        if (pendingOpaqueLodMeshlets != null) {
+            try {
+                pendingOpaqueLodMeshlets.close();
+            } catch (Throwable ignored) {
+            }
+            pendingOpaqueLodMeshlets = null;
+        }
+    }
+
+    private void tryPromotePendingDhSwap() {
+        if (!hasPendingDhSwap) return;
+        if (pendingOpaqueLodBlas != null) {
+            for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                VulkanBLAS b = pendingOpaqueLodBlas[s];
+                if (b != null && !b.isBuilt()) {
+                    return; // Wait until GPU finishes building all opaque strips -> zero DH blink-out!
+                }
+            }
+        }
+        if (pendingWaterLodBlas != null) {
+            for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                VulkanBLAS b = pendingWaterLodBlas[s];
+                if (b != null && !b.isBuilt()) {
+                    return;
+                }
+            }
+        }
+        releaseLodBlases();
+        if (pendingOpaqueLodBlas != null) {
+            System.arraycopy(pendingOpaqueLodBlas, 0, this.opaqueLodBlas, 0, DH_BVH_STRIP_COUNT);
+        }
+        if (pendingWaterLodBlas != null) {
+            System.arraycopy(pendingWaterLodBlas, 0, this.waterLodBlas, 0, DH_BVH_STRIP_COUNT);
+        }
+        this.opaqueLodMeshlets = pendingOpaqueLodMeshlets;
+        this.builtOriginX = pendingBuiltOriginX;
+        this.builtOriginZ = pendingBuiltOriginZ;
+        this.pendingOpaqueLodBlas = null;
+        this.pendingWaterLodBlas = null;
+        this.pendingOpaqueLodMeshlets = null;
+        this.hasPendingDhSwap = false;
     }
 
     private boolean ensureGpuPipeline(VulkanContext ctx) {

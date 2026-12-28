@@ -173,15 +173,26 @@ public final class BlockFractureManager {
             if (face.faceSlice() <= 0) {
                 face = pbr.resolveBlockStateFaceMaterial(state, Direction.UP);
             }
+            int texId = face.faceSlice();
+            int facePbrFlags = face.pbrFlags() & 0xFFFF;
+            if (texId <= 0) {
+                try {
+                    texId = Minecraft.getInstance().getModelManager()
+                            .getAtlas(net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS).getId();
+                } catch (Throwable ignored2) {
+                    texId = 0;
+                }
+                facePbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY;
+            }
             int blockL = profile.emissive ? 240 : Math.min(240, level.getBrightness(LightLayer.BLOCK, pos) * 16);
             int skyL = Math.min(240, level.getBrightness(LightLayer.SKY, pos) * 16);
             int packedLight16 = (blockL & 0xFF) | ((skyL & 0xFF) << 8);
-            int flags = (face.pbrFlags() & 0xFFFF)
+            int flags = facePbrFlags
                     | VulkanPbrMaterialManager.PBR_FLAG_IS_ENTITY_PART
                     | (profile.translucent ? VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT : 0)
                     | (profile.emissive ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0)
                     | ((face.sharedPhysicsSlice() & 0xFFFF) << 16);
-            return new MaterialVisual(face.faceSlice(), flags, -(packedLight16 + 2));
+            return new MaterialVisual(texId, flags, -(packedLight16 + 2));
         } catch (Throwable ignored) {
             return MaterialVisual.DEFAULT;
         }
@@ -1149,7 +1160,7 @@ public final class BlockFractureManager {
                 };
 
                 int sbtOffset = b.translucent ? 2 : 0;
-                int instMask = b.translucent ? 0x02 : 0x01;
+                int instMask = 0xFF;
                 int instFlags = b.translucent
                         ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS
                         : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE;

@@ -60,8 +60,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class DhWorldSampler {
 
     public static final int CHUNK_SIDE = 16;
-    public static final int MAX_CAPTURED_CHUNKS = 8192;
-    public static final int MAX_CACHED_MACRO_TILES = 4096;
+    public static final int MAX_CAPTURED_CHUNKS = 2048;
+    public static final int MAX_CACHED_MACRO_TILES = 1024;
 
     // Column flags stored in ColumnSample / DhTile
     public static final byte FLAG_VALID = 1;
@@ -639,10 +639,12 @@ public final class DhWorldSampler {
                 boolean isWater = false;
 
                 int scanBottom = Math.max(minY, scanTop - 32);
-                for (int y = scanTop; y >= scanBottom; y--) {
+                int y = scanTop;
+                while (y >= scanBottom) {
                     mPos.set(lx, y, lz);
                     BlockState st = chunk.getBlockState(mPos);
                     if (st.isAir()) {
+                        y--;
                         continue;
                     }
                     FluidState fs = st.getFluidState();
@@ -654,6 +656,7 @@ public final class DhWorldSampler {
                             isLava = fs.is(FluidTags.LAVA) || st.is(Blocks.LAVA) || st.getLightEmission() >= 10;
                             isWater = !isLava;
                         }
+                        y--;
                         continue;
                     }
                     // Track forest canopy leaves so distant voxel terrain keeps organic crown height AND real leaf color!
@@ -667,6 +670,7 @@ public final class DhWorldSampler {
                             sState = st;
                             sStateId = Block.getId(st);
                         }
+                        y--;
                         continue;
                     }
                     // Keep thin snow layers (including snow on top of tree leaves!)
@@ -680,12 +684,35 @@ public final class DhWorldSampler {
                             sState = Blocks.SNOW_BLOCK.defaultBlockState();
                             sStateId = Block.getId(sState);
                         }
+                        y--;
                         continue;
                     }
                     // Skip tiny non-occluding decorative foliage/plants (flowers, tall grass, vines, crops, torches)
                     // while preserving translucent solid blocks like ICE and GLASS that have non-empty collision shapes.
                     if (!st.canOcclude() && !isSolidNonOccludingTerrain(chunk, mPos, st)) {
+                        y--;
                         continue;
+                    }
+                    // Guard against isolated floating sky blocks (e.g. sky platforms, single floating dirt/wood blocks)
+                    // that otherwise pull the continuous DH heightfield mesh up into giant cones from the ground!
+                    if (fY == Short.MIN_VALUE && leafTopY == Integer.MIN_VALUE && y - minY >= 8) {
+                        int airBelow = 0;
+                        int checkFloor = Math.max(minY, y - 8);
+                        for (int cy = y - 1; cy >= checkFloor; cy--) {
+                            mPos.set(lx, cy, lz);
+                            BlockState below = chunk.getBlockState(mPos);
+                            if (below.isAir() || (!below.canOcclude() && below.getFluidState().isEmpty())) {
+                                airBelow++;
+                            } else {
+                                break;
+                            }
+                        }
+                        if (airBelow >= 6) {
+                            // Floating sky block detected: skip past the air gap and scan down to real grounded terrain
+                            y -= (airBelow + 1);
+                            scanBottom = minY;
+                            continue;
+                        }
                     }
                     // Found real solid surface (or ground floor under fluid/canopy/snow)
                     if (sY == Short.MIN_VALUE || (fY == Short.MIN_VALUE && (leafTopY != Integer.MIN_VALUE || snowOnTop))) {
@@ -770,6 +797,28 @@ public final class DhWorldSampler {
         }
 
         if (validCount > 0) {
+            // Suppress remaining 1-column sky-block height spikes (>20 blocks above all valid orthogonal neighbors)
+            // so isolated floating structures never create giant cones in the continuous DH heightfield.
+            for (int lz = 1; lz < 15; lz++) {
+                int row = lz << 4;
+                for (int lx = 1; lx < 15; lx++) {
+                    int idx = row | lx;
+                    if ((flags[idx] & FLAG_VALID) == 0 || (flags[idx] & (FLAG_HAS_WATER | FLAG_HAS_LAVA)) != 0) {
+                        continue;
+                    }
+                    int n0 = ((flags[idx - 1] & FLAG_VALID) != 0) ? solidY[idx - 1] : Short.MIN_VALUE;
+                    int n1 = ((flags[idx + 1] & FLAG_VALID) != 0) ? solidY[idx + 1] : Short.MIN_VALUE;
+                    int n2 = ((flags[idx - 16] & FLAG_VALID) != 0) ? solidY[idx - 16] : Short.MIN_VALUE;
+                    int n3 = ((flags[idx + 16] & FLAG_VALID) != 0) ? solidY[idx + 16] : Short.MIN_VALUE;
+                    if (n0 != Short.MIN_VALUE && n1 != Short.MIN_VALUE && n2 != Short.MIN_VALUE && n3 != Short.MIN_VALUE) {
+                        int maxN = Math.max(Math.max(n0, n1), Math.max(n2, n3));
+                        if (solidY[idx] - maxN > 20) {
+                            solidY[idx] = (short) ((n0 + n1 + n2 + n3) >> 2);
+                            canopy[idx] = 0;
+                        }
+                    }
+                }
+            }
             int seq = captureRevision.incrementAndGet();
             capturedChunks.put(key, new ChunkSurfaceTile(
                     cx, cz, seq, solidY, fluidY, solidStateId, fluidStateId, topColorRgba, waterColorRgba, canopy, flags));

@@ -235,6 +235,9 @@ public final class GpuEntityModelCompiler {
     private final AtomicInteger frameInstanceCursor = new AtomicInteger(0);
     private final AtomicLong totalBakedVertices = new AtomicLong(0L);
     private final AtomicLong totalGpuBoneSubmissions = new AtomicLong(0L);
+    private final AtomicLong diagSkippedNoBlas = new AtomicLong(0L);
+    private final AtomicLong diagSkippedNoTex = new AtomicLong(0L);
+    private volatile long diagLastLogMs = 0L;
 
     // Off-heap frame InstanceGeometrySSBO (MAX_FRAME_BONE_INSTANCES * 64 bytes = 1 MB)
     private final MemorySegment instanceGeometrySsbo;
@@ -287,7 +290,9 @@ public final class GpuEntityModelCompiler {
             return false;
         }
         VulkanBLAS blas = existing.getStaticBoneBlas();
-        return blas == null || blas.isDestroyed() || (blas.isBuilt() && blas.getDeviceAddress() == 0L);
+        return blas == null || blas.isDestroyed()
+                || (blas.isBuilt() && blas.getDeviceAddress() == 0L)
+                || (!blas.isBuilt() && !blas.isPendingGpuBuild());
     }
 
     /**
@@ -690,6 +695,60 @@ public final class GpuEntityModelCompiler {
     }
 
     /**
+     * Records a dynamic world-space {@link VulkanBLAS} (e.g. BEPU volumetric cloth banners &amp; capes)
+     * directly into {@code InstanceGeometrySSBO} with identity bone rotation, bindless texture ID,
+     * packed Minecraft lightmap, and RGB dye tint.
+     */
+    public int recordRawWorldEntityBlas(
+            VulkanBLAS blas,
+            int textureSliceOrId,
+            int pbrFlags,
+            int packedLight,
+            float red, float green, float blue, float alpha) {
+        if (blas == null || !blas.isBuilt() || blas.getPackedVertexBufferAddress() == 0L) {
+            return -1;
+        }
+        int slot = frameInstanceCursor.getAndIncrement();
+        if (slot >= MAX_FRAME_BONE_INSTANCES) {
+            slot = slot % MAX_FRAME_BONE_INSTANCES;
+        }
+        long baseOffset = (long) slot * INSTANCE_RECORD_BYTES;
+        short one16 = Float.floatToFloat16(1.0f);
+
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset, blas.getPackedVertexBufferAddress());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 8L, blas.getIndexBufferAddress());
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 16L, 0L);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 24L, 0L);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_LONG, baseOffset + 32L, 0L);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 16L, one16);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 26L, one16);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 36L, one16);
+
+        short sSlice = (short) Math.max(0, textureSliceOrId);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 40L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 42L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 44L, sSlice);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_SHORT, baseOffset + 46L, sSlice);
+
+        int packedTopBottom = (Math.max(0, textureSliceOrId) & 0xFFFF) | ((Math.max(0, textureSliceOrId) & 0xFFFF) << 16);
+        int block8 = Math.min(240, ((packedLight >>> 4) & 0xF) * 16);
+        int sky8 = Math.min(240, ((packedLight >>> 20) & 0xF) * 16);
+        int packedLight16 = (block8 & 0xFF) | ((sky8 & 0xFF) << 8);
+        int r8 = Math.clamp((int) (red * 255.0f + 0.5f), 0, 255);
+        int g8 = Math.clamp((int) (green * 255.0f + 0.5f), 0, 255);
+        int b8 = Math.clamp((int) (blue * 255.0f + 0.5f), 0, 255);
+        int a8 = Math.clamp((int) (alpha * 255.0f + 0.5f), 0, 255);
+        int tintRGBA = r8 | (g8 << 8) | (b8 << 16) | (a8 << 24);
+
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 48L, packedTopBottom);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 52L, pbrFlags);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 56L, packedLight16);
+        instanceGeometrySsbo.set(ValueLayout.JAVA_INT, baseOffset + 60L, tintRGBA);
+        totalGpuBoneSubmissions.incrementAndGet();
+        return slot;
+    }
+
+    /**
      * Submits a pre-baked world-space {@link BakedModelPart16} instance (such as simulated 3D rope/leash segments)
      * directly into the active {@link VulkanTLAS} using a 5-channel KTX2 PBR material.
      */
@@ -1025,9 +1084,21 @@ public final class GpuEntityModelCompiler {
                                 entityVanillaFlags,
                                 instanceIdx);
                         submittedToTlas = true;
+                    } else {
+                        diagSkippedNoTex.incrementAndGet();
                     }
+                } else {
+                    diagSkippedNoTex.incrementAndGet();
                 }
             }
+        } else if (tlas != null && isWorldOrViewmodelActive()) {
+            diagSkippedNoBlas.incrementAndGet();
+        }
+        long nowDiagMs = System.currentTimeMillis();
+        if (nowDiagMs - diagLastLogMs > 5000L && (diagSkippedNoBlas.get() > 0L || diagSkippedNoTex.get() > 0L)) {
+            diagLastLogMs = nowDiagMs;
+            LOGGER.warn("[GpuEntityModelCompiler] Entity TLAS diagnostics (last 5s): submittedTotal={}, skippedNoBlas={}, skippedNoTex={}",
+                    totalGpuBoneSubmissions.get(), diagSkippedNoBlas.getAndSet(0L), diagSkippedNoTex.getAndSet(0L));
         }
 
         // 3. Pure GPU HWRT Exclusive World Submission: once submitted to active HWRT TLAS, NEVER emit

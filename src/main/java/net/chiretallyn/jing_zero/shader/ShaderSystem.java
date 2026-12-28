@@ -466,6 +466,10 @@ public final class ShaderSystem {
     private final float[] scratchCurView = new float[16];
     private final float[] scratchCurProj = new float[16];
     private final float[] scratchCurViewProj = new float[16];
+    private final float[] scratchCurViewProjInv = identityMat4();
+    private final float[] scratchPrevViewProjInv = identityMat4();
+    private final float[] scratchClipToPrevClip = identityMat4();
+    private final float[] scratchPrevClipToClip = identityMat4();
 
     private static float[] identityMat4() {
         return new float[]{
@@ -1214,6 +1218,11 @@ public final class ShaderSystem {
         this.displayWidth = Math.max(1, newWidth);
         this.displayHeight = Math.max(1, newHeight);
         float scale = this.cfgRtRenderScale;
+        // Never leave internal resolution downscaled to blurry 50% mud when hardware DLSS/XeSS failed to bind!
+        if (scale < 0.99f && this.cfgDlssEnabled && !this.cfgXessEnabled
+                && net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().hasFailedBind()) {
+            scale = 1.0f;
+        }
         int w = computeScaledDimension(this.displayWidth, scale);
         int h = computeScaledDimension(this.displayHeight, scale);
         this.appliedRtRenderScale = scale;
@@ -1235,7 +1244,7 @@ public final class ShaderSystem {
             imgXessOutput = null;
         }
         net.chiretallyn.jing_zero.vulkan.VulkanXessUpscaler.getInstance().destroy();
-        net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().destroy();
+        net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().onResize();
         if (!imgDenoisedMip0View.equals(MemorySegment.NULL)
                 && (imgDenoised == null || !imgDenoisedMip0View.equals(imgDenoised.imageView()))) {
             Vulkan.vkDestroyImageView(device, imgDenoisedMip0View, TbbVulkanCallbacks.callbacksSegment());
@@ -2080,7 +2089,12 @@ public final class ShaderSystem {
     public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
         rtProducedFrameThisFrame = false;
         if (!rtReady || tlas == null) return false;
-        if (Math.abs(cfgRtRenderScale - appliedRtRenderScale) > 0.005f) {
+        float desiredScale = cfgRtRenderScale;
+        if (desiredScale < 0.99f && cfgDlssEnabled && !cfgXessEnabled
+                && net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().hasFailedBind()) {
+            desiredScale = 1.0f;
+        }
+        if (Math.abs(desiredScale - appliedRtRenderScale) > 0.005f) {
             onResize(displayWidth, displayHeight);
         }
 
@@ -2446,18 +2460,28 @@ public final class ShaderSystem {
                     if (slReady) {
                         MemorySegment denoisedMip0 = !imgDenoisedMip0View.equals(MemorySegment.NULL) ? imgDenoisedMip0View : imgDenoised.imageView();
                         if (cfgDlssEnabled) {
+                            if (!MklMath.invert4x4(scratchCurViewProj, scratchCurViewProjInv)) {
+                                setIdentityMat4(scratchCurViewProjInv);
+                            }
+                            if (!MklMath.invert4x4(prevViewProj, scratchPrevViewProjInv)) {
+                                setIdentityMat4(scratchPrevViewProjInv);
+                            }
+                            GpuDataVectorAccelerator.multiplyMat4ColumnMajor(prevViewProj, 0, scratchCurViewProjInv, 0, scratchClipToPrevClip, 0);
+                            GpuDataVectorAccelerator.multiplyMat4ColumnMajor(scratchCurViewProj, 0, scratchPrevViewProjInv, 0, scratchPrevClipToClip, 0);
                             dlssRan = sl.execute(
                                     cmd,
-                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97,
+                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97, denoisedMipLevels,
                                     imgMotionVector.image(), imgMotionVector.imageView(), imgMotionVector.memoryHandle(), 83,
                                     imgHwrtDepth.image(), imgHwrtDepth.imageView(), imgHwrtDepth.memoryHandle(), 100,
                                     imgReactiveMask.image(), imgReactiveMask.imageView(), imgReactiveMask.memoryHandle(), 9,
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97,
+                                    scratchCurProj, scratchProjInv,
+                                    scratchClipToPrevClip, scratchPrevClipToClip, scratchViewInv,
                                     lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
                         } else if (cfgStreamlineNisEnabled) {
                             dlssRan = sl.executeNis(
                                     cmd,
-                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97,
+                                    imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97, denoisedMipLevels,
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                         }
                         if (cfgDeepDvcEnabled) {
@@ -3248,6 +3272,10 @@ public final class ShaderSystem {
             }
             dst.set(ValueLayout.JAVA_LONG, off, e.blas().getPackedVertexBufferAddress());
             dst.set(ValueLayout.JAVA_LONG, off + 8L, e.blas().getIndexBufferAddress());
+            // Zero 24-byte FP16 bone rotation + pivot block first so stale entity off-diagonals never leak
+            dst.set(ValueLayout.JAVA_LONG, off + 16L, 0L);
+            dst.set(ValueLayout.JAVA_LONG, off + 24L, 0L);
+            dst.set(ValueLayout.JAVA_LONG, off + 32L, 0L);
             // Identity 3x3 FP16 bone rotation rows
             dst.set(ValueLayout.JAVA_SHORT, off + 16L, one16);
             dst.set(ValueLayout.JAVA_SHORT, off + 26L, one16);

@@ -35,7 +35,8 @@ public final class VulkanLoader {
 
     public static synchronized void load() {
         if (loaded) return;
-        if (tryLoadSystemVulkanLoaderOnWindows()) {
+        if (tryLoadSystemVulkanLoader()) {
+            configureMacOsMoltenVkIcd();
             loaded = true;
             return;
         }
@@ -48,33 +49,41 @@ public final class VulkanLoader {
     }
 
     /**
-     * Prefers the OS/driver-installed {@code C:\Windows\System32\vulkan-1.dll} (e.g. 1.4.357.0) over the
-     * older bundled Dev Build loader ({@code 1.3.283.0}) so Vulkan 1.4 extensions and NVIDIA Streamline
-     * interop run on a real production ICD loader, while still loading bundled {@code shaderc_shared.dll}
-     * and {@code vma.dll}. Opt out with {@code -Djz.useBundledVulkanLoader=true}.
+     * Prefers the OS/driver-installed system Vulkan loader across ALL platforms (Windows
+     * {@code System32\vulkan-1.dll}, Linux {@code libvulkan.so.1}, macOS system {@code libvulkan.1.dylib})
+     * so Vulkan 1.4 ICDs, OS implicit layers, and NVIDIA Streamline run on the host's native driver
+     * loader while still loading bundled companions ({@code shaderc_shared}, {@code vma}, {@code MoltenVK}).
+     * Falls back to bundled loader only when no system loader is present (or with {@code -Djz.useBundledVulkanLoader=true}).
      */
-    private static boolean tryLoadSystemVulkanLoaderOnWindows() {
-        if (NativeLoader.getCurrentPlatform().getOs() != NativeLoader.OS.WINDOWS) return false;
+    private static boolean tryLoadSystemVulkanLoader() {
         if (Boolean.getBoolean("jz.useBundledVulkanLoader")) return false;
         String customProp = System.getProperty("vulkan.library.path");
         if (customProp != null && !customProp.isBlank()) return false;
-        String sysRoot = System.getenv("SystemRoot");
-        if (sysRoot == null || sysRoot.isBlank()) sysRoot = "C:\\Windows";
-        Path sysVulkan = Path.of(sysRoot, "System32", "vulkan-1.dll");
-        if (!Files.isRegularFile(sysVulkan)) return false;
+
+        NativeLoader.Platform platform = NativeLoader.getCurrentPlatform();
+        NativeLoader.OS os = platform.getOs();
+        Path sysVulkan = resolveSystemVulkanPath(os);
+        if (sysVulkan == null && os != NativeLoader.OS.LINUX) {
+            return false;
+        }
         try {
-            // Ensure companion DLLs (shaderc_shared.dll, vma.dll) exist before committing to System32 loader
-            Path devDir = Path.of("src", "main", "resources", "natives", "vulkan", NativeLoader.getCurrentPlatform().getId());
+            // Ensure companion libs (shaderc_shared, vma, MoltenVK) exist before committing to system loader
+            Path devDir = Path.of("src", "main", "resources", "natives", "vulkan", platform.getId());
             Path nativeDir = Files.isDirectory(devDir) ? devDir : NativeLoader.getMinecraftNativesDir();
-            var companions = SPEC.getCompanions(NativeLoader.getCurrentPlatform());
+            var companions = SPEC.getCompanions(platform);
             for (String comp : companions) {
                 if (!Files.isRegularFile(nativeDir.resolve(comp))
                         && !Files.isRegularFile(NativeLoader.getMinecraftNativesDir().resolve(comp))) {
                     return false;
                 }
             }
-            // Load official Windows Vulkan loader first so companion DLLs & glfw/Streamline resolve to it.
-            System.load(sysVulkan.toAbsolutePath().toString());
+
+            if (sysVulkan != null) {
+                System.load(sysVulkan.toAbsolutePath().toString());
+            } else {
+                // Linux fallback: resolve libvulkan.so.1 via dynamic linker search path
+                System.loadLibrary("vulkan");
+            }
             for (String comp : companions) {
                 Path compPath = nativeDir.resolve(comp);
                 if (!Files.isRegularFile(compPath)) {
@@ -87,11 +96,49 @@ public final class VulkanLoader {
                 }
             }
             loadResult = new NativeLoader.LoadResult(true, sysVulkan, java.lang.foreign.SymbolLookup.loaderLookup(),
-                    "Loaded official Windows Vulkan loader: " + sysVulkan);
+                    "Loaded OS system Vulkan loader: " + (sysVulkan != null ? sysVulkan : "libvulkan"));
             return true;
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static Path resolveSystemVulkanPath(NativeLoader.OS os) {
+        if (os == NativeLoader.OS.WINDOWS) {
+            String sysRoot = System.getenv("SystemRoot");
+            if (sysRoot == null || sysRoot.isBlank()) sysRoot = "C:\\Windows";
+            Path p = Path.of(sysRoot, "System32", "vulkan-1.dll");
+            return Files.isRegularFile(p) ? p : null;
+        }
+        if (os == NativeLoader.OS.LINUX) {
+            String[] candidates = {
+                    "/usr/lib/x86_64-linux-gnu/libvulkan.so.1",
+                    "/usr/lib/aarch64-linux-gnu/libvulkan.so.1",
+                    "/usr/lib64/libvulkan.so.1",
+                    "/usr/lib/libvulkan.so.1",
+                    "/lib/x86_64-linux-gnu/libvulkan.so.1",
+                    "/lib/aarch64-linux-gnu/libvulkan.so.1"
+            };
+            for (String c : candidates) {
+                Path p = Path.of(c);
+                if (Files.isRegularFile(p)) return p;
+            }
+            return null;
+        }
+        if (os == NativeLoader.OS.MACOS) {
+            String[] candidates = {
+                    "/usr/local/lib/libvulkan.1.dylib",
+                    "/opt/homebrew/lib/libvulkan.1.dylib",
+                    "/usr/local/lib/libvulkan.dylib",
+                    "/opt/homebrew/lib/libvulkan.dylib"
+            };
+            for (String c : candidates) {
+                Path p = Path.of(c);
+                if (Files.isRegularFile(p)) return p;
+            }
+            return null;
+        }
+        return null;
     }
 
     private static void configureMacOsMoltenVkIcd() {

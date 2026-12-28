@@ -90,6 +90,24 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
     private static final ThreadLocal<Matrix4f> JZ_TEMP_MAT_B = ThreadLocal.withInitial(Matrix4f::new);
 
     @Unique
+    private Arena jingZero$pendingArena = null;
+
+    @Unique
+    private MemorySegment jingZero$pendingVertices = MemorySegment.NULL;
+
+    @Unique
+    private MemorySegment jingZero$pendingIndices = MemorySegment.NULL;
+
+    @Unique
+    private MemorySegment jingZero$pendingLights = MemorySegment.NULL;
+
+    @Unique
+    private int jingZero$pendingVertexCount = 0;
+
+    @Unique
+    private int jingZero$pendingIndexCount = 0;
+
+    @Unique
     private volatile boolean jingZero$gpuUploadPending = false;
 
     @Override
@@ -121,38 +139,98 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         }
         this.jingZero$gpuUploadPending = false;
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized() || this.jingZero$bakedVertexCount <= 0 || this.jingZero$bakedIndexCount < 3
-                || this.jingZero$bakedVertices == null || this.jingZero$bakedVertices.equals(MemorySegment.NULL)
-                || this.jingZero$bakedIndices == null || this.jingZero$bakedIndices.equals(MemorySegment.NULL)) {
+        Arena srcArena = this.jingZero$pendingArena;
+        MemorySegment srcVerts = this.jingZero$pendingVertices;
+        MemorySegment srcIndices = this.jingZero$pendingIndices;
+        MemorySegment srcLights = this.jingZero$pendingLights;
+        int srcVertCount = this.jingZero$pendingVertexCount;
+        int srcIdxCount = this.jingZero$pendingIndexCount;
+
+        if (!ctx.isInitialized() || srcVertCount <= 0 || srcIdxCount < 3
+                || srcVerts == null || srcVerts.equals(MemorySegment.NULL)
+                || srcIndices == null || srcIndices.equals(MemorySegment.NULL)) {
+            jingZero$clearPendingBuffers();
             return false;
         }
+
+        // Build replacement GPU meshlets & BLAS BEFORE touching the currently rendered chunk buffers
+        // so chunk updates swap atomically with ZERO mid-update holes or blinking!
+        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newMeshlets = null;
         try {
-            this.jingZero$cachedMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
-                    this.jingZero$bakedVertices, this.jingZero$bakedVertexCount,
-                    this.jingZero$bakedIndices, this.jingZero$bakedIndexCount);
+            newMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
+                    srcVerts, srcVertCount, srcIndices, srcIdxCount);
         } catch (Throwable ignored) {
-            this.jingZero$cachedMeshlets = null;
+            newMeshlets = null;
         }
+
         // Eliminate duplicate per-section terrain BLAS builds when Intel oneTBB Full-Column Macro Greedy Mesher owns HWRT!
         boolean isTerrainBlockFormat = (this.format == com.mojang.blaze3d.vertex.DefaultVertexFormat.BLOCK);
         boolean macroOwnsTerrainRt = isTerrainBlockFormat
                 && ctx.isRayTracingEnabled()
                 && net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().tbbParallelChunkLoading;
+        VulkanBLAS newBlas = null;
         if (!macroOwnsTerrainRt) {
             try {
-                this.jingZero$chunkBlas = new VulkanBLAS(ctx.getDevice());
-                this.jingZero$chunkBlas.buildFromHostMesh(
-                        this.jingZero$bakedVertices,
-                        this.jingZero$bakedLights,
-                        this.jingZero$bakedVertexCount,
+                newBlas = new VulkanBLAS(ctx.getDevice());
+                newBlas.buildFromHostMesh(
+                        srcVerts,
+                        srcLights,
+                        srcVertCount,
                         36,
-                        this.jingZero$bakedIndices,
-                        this.jingZero$bakedIndexCount / 3
+                        srcIndices,
+                        srcIdxCount / 3
                 );
             } catch (Throwable t) {
                 org.slf4j.LoggerFactory.getLogger(VertexBufferMixin.class)
                         .warn("[VertexBufferMixin] Deferred chunk BLAS build failed: {}", t.getMessage());
-                this.jingZero$chunkBlas = null;
+                if (newBlas != null) {
+                    try {
+                        newBlas.destroy();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                newBlas = null;
+            }
+        }
+
+        // Atomic swap: detach old GPU/CPU buffers and promote newly built buffers in one step
+        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets oldMeshlets = this.jingZero$cachedMeshlets;
+        VulkanBLAS oldBlas = this.jingZero$chunkBlas;
+        Arena oldArena = this.jingZero$arena;
+
+        this.jingZero$cachedMeshlets = newMeshlets;
+        this.jingZero$chunkBlas = newBlas;
+        this.jingZero$arena = srcArena;
+        this.jingZero$bakedVertices = srcVerts;
+        this.jingZero$bakedIndices = srcIndices;
+        this.jingZero$bakedLights = srcLights;
+        this.jingZero$bakedVertexCount = srcVertCount;
+        this.jingZero$bakedIndexCount = srcIdxCount;
+
+        // Clear pending slots without closing srcArena (ownership transferred to active jingZero$arena)
+        this.jingZero$pendingArena = null;
+        this.jingZero$pendingVertices = MemorySegment.NULL;
+        this.jingZero$pendingIndices = MemorySegment.NULL;
+        this.jingZero$pendingLights = MemorySegment.NULL;
+        this.jingZero$pendingVertexCount = 0;
+        this.jingZero$pendingIndexCount = 0;
+
+        if (oldMeshlets != null) {
+            try {
+                oldMeshlets.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (oldBlas != null) {
+            try {
+                oldBlas.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (oldArena != null) {
+            try {
+                oldArena.close();
+            } catch (Throwable ignored) {
             }
         }
         return true;
@@ -195,8 +273,11 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 return;
             }
 
-            jingZero$clearBuffers();
-            this.jingZero$arena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            // Keep the previously rendered chunk meshlets & BLAS live until deferred GPU build finishes!
+            // Only discard any superseded unbuilt pending staging arena.
+            jingZero$clearPendingBuffers();
+            Arena stageArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
+            this.jingZero$pendingArena = stageArena;
 
             VertexFormat fmt = drawState.format();
             this.format = fmt;
@@ -227,9 +308,9 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             int bufCap = srcBuf.capacity();
 
             // 1. Pack 36-byte vertices (pos:12, color:16, uv:8) + 4-byte per-vertex UV2 lightmap via Vector API + TBB
-            this.jingZero$bakedVertexCount = vertexCount;
-            this.jingZero$bakedVertices = this.jingZero$arena.allocate((long) vertexCount * 36L, 16L);
-            this.jingZero$bakedLights = this.jingZero$arena.allocate((long) vertexCount * 4L, 16L);
+            this.jingZero$pendingVertexCount = vertexCount;
+            this.jingZero$pendingVertices = stageArena.allocate((long) vertexCount * 36L, 16L);
+            this.jingZero$pendingLights = stageArena.allocate((long) vertexCount * 4L, 16L);
 
             int safeVertCount = (srcStride > 0) ? Math.min(vertexCount, bufCap / srcStride) : 0;
             if (safeVertCount > 0) {
@@ -237,8 +318,8 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.unpackBlaze3dVertices36(
                         srcSeg, 0L, srcStride, safeVertCount,
                         posOffset, colorOffset, uvOffset, uv2Offset,
-                        this.jingZero$bakedVertices, 0L,
-                        this.jingZero$bakedLights, 0L);
+                        this.jingZero$pendingVertices, 0L,
+                        this.jingZero$pendingLights, 0L);
             }
 
             // 2. Pack 32-bit indices via SIMD Vector API + TBB
@@ -246,63 +327,77 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
             if (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS) {
                 int quadCount = vertexCount / 4;
                 finalIndexCount = quadCount * 6;
-                this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                this.jingZero$pendingIndices = stageArena.allocate((long) finalIndexCount * 4L, 16L);
                 net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateQuadIndices(
-                        this.jingZero$bakedIndices, 0L, quadCount, 0);
+                        this.jingZero$pendingIndices, 0L, quadCount, 0);
             } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN && vertexCount >= 3) {
                 int triCount = vertexCount - 2;
                 finalIndexCount = triCount * 3;
-                this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                this.jingZero$pendingIndices = stageArena.allocate((long) finalIndexCount * 4L, 16L);
                 for (int t = 0; t < triCount; t++) {
                     long idxBase = (long) t * 12L;
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase, 0);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t + 1);
-                    this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
+                    this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase, 0);
+                    this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t + 1);
+                    this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
                 }
             } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_STRIP && vertexCount >= 3) {
                 int triCount = vertexCount - 2;
                 finalIndexCount = triCount * 3;
-                this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                this.jingZero$pendingIndices = stageArena.allocate((long) finalIndexCount * 4L, 16L);
                 for (int t = 0; t < triCount; t++) {
                     long idxBase = (long) t * 12L;
                     if ((t & 1) == 0) {
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase, t);
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t + 1);
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase, t);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t + 1);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
                     } else {
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase, t + 1);
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t);
-                        this.jingZero$bakedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase, t + 1);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, t);
+                        this.jingZero$pendingIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, t + 2);
                     }
                 }
             } else if (idxCount > 0) {
                 ByteBuffer idxBuf = renderedBuffer.indexBuffer();
                 finalIndexCount = idxCount;
-                this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                this.jingZero$pendingIndices = stageArena.allocate((long) finalIndexCount * 4L, 16L);
                 MemorySegment idxSeg = MemorySegment.ofBuffer(idxBuf);
                 if (drawState.indexType() == VertexFormat.IndexType.SHORT) {
                     net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesUint16ToInt32(
-                            idxSeg, 0L, this.jingZero$bakedIndices, 0L, idxCount, 0);
+                            idxSeg, 0L, this.jingZero$pendingIndices, 0L, idxCount, 0);
                 } else {
                     net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesInt32(
-                            idxSeg, 0L, this.jingZero$bakedIndices, 0L, idxCount, 0);
+                            idxSeg, 0L, this.jingZero$pendingIndices, 0L, idxCount, 0);
                 }
             } else {
                 finalIndexCount = vertexCount;
-                this.jingZero$bakedIndices = this.jingZero$arena.allocate((long) finalIndexCount * 4L, 16L);
+                this.jingZero$pendingIndices = stageArena.allocate((long) finalIndexCount * 4L, 16L);
                 net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateSequentialIndices(
-                        this.jingZero$bakedIndices, 0L, vertexCount, 0);
+                        this.jingZero$pendingIndices, 0L, vertexCount, 0);
             }
-            this.jingZero$bakedIndexCount = finalIndexCount;
+            this.jingZero$pendingIndexCount = finalIndexCount;
             this.indexCount = finalIndexCount;
 
-            // 3. Defer heavy Meshlet + hardware BLAS builds to a strict 3ms/frame Render-Thread budget queue
-            // so loading 100+ chunk sections in one tick never stalls the frame (previously 218ms+ spike!).
+            // 3. Defer heavy Meshlet + hardware BLAS builds to a strict time-budgeted Render-Thread queue
+            // while keeping the old mesh visible until atomic swap completes (zero chunk-update holes!).
             VulkanContext ctx = VulkanContext.getInstance();
             if (ctx.isInitialized() && finalIndexCount >= 3) {
                 int gen = ++this.jingZero$uploadGeneration;
                 this.jingZero$gpuUploadPending = true;
                 net.chiretallyn.jing_zero.vulkan.rt.ChunkGpuUploadQueue.enqueue(this, gen);
+            } else if (this.jingZero$arena == null) {
+                // Non-Vulkan or pre-init fallback: promote immediately
+                this.jingZero$arena = this.jingZero$pendingArena;
+                this.jingZero$bakedVertices = this.jingZero$pendingVertices;
+                this.jingZero$bakedIndices = this.jingZero$pendingIndices;
+                this.jingZero$bakedLights = this.jingZero$pendingLights;
+                this.jingZero$bakedVertexCount = this.jingZero$pendingVertexCount;
+                this.jingZero$bakedIndexCount = this.jingZero$pendingIndexCount;
+                this.jingZero$pendingArena = null;
+                this.jingZero$pendingVertices = MemorySegment.NULL;
+                this.jingZero$pendingIndices = MemorySegment.NULL;
+                this.jingZero$pendingLights = MemorySegment.NULL;
+                this.jingZero$pendingVertexCount = 0;
+                this.jingZero$pendingIndexCount = 0;
             }
         } finally {
             renderedBuffer.release();
@@ -310,9 +405,26 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
     }
 
     @Unique
+    private synchronized void jingZero$clearPendingBuffers() {
+        this.jingZero$gpuUploadPending = false;
+        if (jingZero$pendingArena != null) {
+            try {
+                jingZero$pendingArena.close();
+            } catch (Throwable ignored) {
+            }
+            jingZero$pendingArena = null;
+        }
+        jingZero$pendingVertices = MemorySegment.NULL;
+        jingZero$pendingIndices = MemorySegment.NULL;
+        jingZero$pendingLights = MemorySegment.NULL;
+        jingZero$pendingVertexCount = 0;
+        jingZero$pendingIndexCount = 0;
+    }
+
+    @Unique
     private synchronized void jingZero$clearBuffers() {
         this.jingZero$uploadGeneration++;
-        this.jingZero$gpuUploadPending = false;
+        jingZero$clearPendingBuffers();
         if (jingZero$cachedMeshlets != null) {
             try {
                 jingZero$cachedMeshlets.close();

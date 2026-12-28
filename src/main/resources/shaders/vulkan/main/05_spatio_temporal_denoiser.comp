@@ -198,8 +198,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
     // Clean SVGF 2.0 firefly + thermal salt-and-pepper suppressor on demodulated irradiance:
-    // Preserves crisp metallic mirror peaks (rough < 0.16 or high metalness) so sun/sky metallic highlights ignite starburst glare!
-    bool  isMirror          = (centerRough < 0.10) || (centerMetal > 0.55 && centerRough < 0.28);
+    // Only true mirror-smooth surfaces (rough < 0.055) bypass suppression; brushed/matte metals
+    // (rough >= 0.055, e.g. Iron Golem, armor, tools) stay denoised to eliminate 1-SPP halftone speckles!
+    bool  isMirror = (centerRough < 0.055);
     float glossFireflyScale = isMirror ? 16.0 : mix(1.0, 4.5, max(smoothstep(0.32, 0.10, centerRough), centerMetal * 0.85));
     if (nCount >= 1.0) {
         float nMean = nLumSum / nCount;
@@ -378,8 +379,9 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float centerRough = float(centerAlbRough16.a);
     vec4  centerSpecRaw = imageLoad(inCurrentSpecular, pixel);
     float centerMetal = clamp(centerSpecRaw.a, 0.0, 1.0);
-    // Preserve razor-sharp mirror & polished metallic reflections (diamond, gold, copper, iron, water) without A-Trous smearing
-    if (centerRough < 0.10 || (centerMetal > 0.55 && centerRough < 0.22)) {
+    // Preserve razor-sharp true mirror reflections (water, chrome, glass rough < 0.055) without A-Trous smearing;
+    // brushed/rough metals (Iron Golem, iron/gold blocks, tools) MUST pass through A-Trous to eliminate 1-SPP speckle noise!
+    if (centerRough < 0.055) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));
         return;
     }
