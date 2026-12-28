@@ -150,9 +150,9 @@ public final class VulkanGpuProfiler {
             }
         }
         if (queryPoolReady && queryPoolAddr != 0L) {
-            int stage = (pass == GpuPass.TOTAL_FRAME) ? STAGE_TOP_OF_PIPE : STAGE_ALL_COMMANDS;
+            // Always use TOP_OF_PIPE for pass start timestamps (zero artificial ALL_COMMANDS pipeline stalls!)
             int queryIndex = s * QUERIES_PER_FRAME + (idx * 2);
-            VulkanFastCmd.cmdWriteTimestamp(cmd.address(), stage, queryPoolAddr, queryIndex);
+            VulkanFastCmd.cmdWriteTimestamp(cmd.address(), STAGE_TOP_OF_PIPE, queryPoolAddr, queryIndex);
             slotPassStarted[s][idx] = true;
             slotPassEnded[s][idx] = false;
         }
@@ -185,31 +185,36 @@ public final class VulkanGpuProfiler {
     public double readCompletedSlot(long deviceAddr, int slot, Arena arena) {
         if (!queryPoolReady || queryPoolAddr == 0L) return -1.0;
         int s = Math.floorMod(slot, VulkanContext.MAX_FRAMES_IN_FLIGHT);
-        MemorySegment pPair = arena.allocate(ValueLayout.JAVA_LONG, 2L);
+        // Single batched vkGetQueryPoolResults for ALL queries in this slot (1 FFM call instead of 15!)
+        // WITH_AVAILABILITY_BIT ensures unwritten/culled optional passes never fail the batch.
+        long dataBytes = (long) QUERIES_PER_FRAME * 16L; // [uint64 timestamp, uint64 availability] per query
+        MemorySegment pAll = arena.allocate(dataBytes, 8L);
+        int baseQuery = s * QUERIES_PER_FRAME;
+        int res = VulkanFastCmd.getQueryPoolResults(
+                deviceAddr,
+                queryPoolAddr,
+                baseQuery,
+                QUERIES_PER_FRAME,
+                dataBytes,
+                pAll.address(),
+                16L,
+                Vulkan.VK_QUERY_RESULT_64_BIT() | Vulkan.VK_QUERY_RESULT_WITH_AVAILABILITY_BIT()
+        );
+        if (res != Vulkan.VK_SUCCESS() && res != Vulkan.VK_NOT_READY()) {
+            return -1.0;
+        }
         var prof = JzProfilerManager.getInstance();
         boolean profOn = prof.isAnyNativeReady() || prof.isAnyTimelineRecording();
         double totalGpuNs = -1.0;
-        int baseQuery = s * QUERIES_PER_FRAME;
         for (int i = 0; i < PASS_COUNT; i++) {
             if (!slotPassEnded[s][i]) continue;
-            // Query each ended pass pair individually so unwritten optional passes
-            // (e.g. TEX_UPLOAD, BLAS_BUILD, UPSCALER, OFFSCREEN_2D) never trigger VK_NOT_READY
-            // and discard the entire frame's hardware timestamps.
-            int res = VulkanFastCmd.getQueryPoolResults(
-                    deviceAddr,
-                    queryPoolAddr,
-                    baseQuery + (i * 2),
-                    2,
-                    16L,
-                    pPair.address(),
-                    8L,
-                    Vulkan.VK_QUERY_RESULT_64_BIT()
-            );
-            if (res != Vulkan.VK_SUCCESS()) {
-                continue;
-            }
-            long t0 = pPair.getAtIndex(ValueLayout.JAVA_LONG, 0L);
-            long t1 = pPair.getAtIndex(ValueLayout.JAVA_LONG, 1L);
+            long q0Off = (long) (i * 2L) * 16L;
+            long q1Off = (long) (i * 2L + 1) * 16L;
+            long avail0 = pAll.get(ValueLayout.JAVA_LONG, q0Off + 8L);
+            long avail1 = pAll.get(ValueLayout.JAVA_LONG, q1Off + 8L);
+            if (avail0 == 0L || avail1 == 0L) continue;
+            long t0 = pAll.get(ValueLayout.JAVA_LONG, q0Off);
+            long t1 = pAll.get(ValueLayout.JAVA_LONG, q1Off);
             long deltaTicks = (t1 - t0) & timestampValidMask;
             double gpuNs = (double) deltaTicks * (double) timestampPeriodNs;
             if (gpuNs < 0.0 || gpuNs > 2_000_000_000.0) continue;

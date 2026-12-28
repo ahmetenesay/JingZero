@@ -889,5 +889,16 @@
   "jz.video.opt.dh_raster_shading": "Distant Horizon Rasterization Shading",
   "jz.video.opt.dh_raster_shading.desc": "Shades Distant Horizon LOD terrain using fast hardware rasterization instead of Hardware Ray Tracing.\\n• On (Recommended): Excludes distant horizon geometry from heavy RT bounces, reflections, and shadow rays for a major FPS boost.\\n• Off: Renders Distant Horizons through full Hardware Ray Tracing.",
   "jz.video.opt.adaptive_dist_raster": "Resolution-Adaptive Distant RT Cutoff",
-  "jz.video.opt.adaptive_dist_raster.desc": "Automatically switches standard terrain chunks beyond an imperceptible distance (scaled by screen resolution & FOV) from multi-ray RT to fast rasterization shading.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Off: Keeps full Hardware Ray Tracing up to max render distance."
+  "jz.video.opt.adaptive_dist_raster.desc": "Automatically switches standard terrain chunks beyond an imperceptible distance (scaled by screen resolution & FOV) from multi-ray RT to fast rasterization shading.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Off: Keeps full Hardware Ray Tracing up to max render distance.",
+  "jz.video.grp.feature_ladder": "GPU Hardware Feature Ladder",
+  "jz.video.grp.feature_ladder.desc": "Distinguishes native silicon hardware units from slow driver software emulation. Changes apply on next restart.",
+  "jz.video.opt.gpu_omm_mode": "Opacity Micromap (OMM)",
+  "jz.video.opt.gpu_omm_mode.desc": "VK_EXT_opacity_micromap policy. Native silicon on RTX 40/50, RX 9000 & Arc Battlemage; driver-emulated on RTX 30 (Ampere). (Requires restart)",
+  "jz.video.opt.gpu_ser_mode": "Shader Execution Reordering (SER)",
+  "jz.video.opt.gpu_ser_mode.desc": "VK_NV_ray_tracing_invocation_reorder policy. Native hardware reorder on RTX 40/50 & Intel Arc; emulated on RTX 30 (Ampere). (Requires restart)",
+  "jz.video.opt.gpu_mesh_mode": "Hardware Mesh Shaders",
+  "jz.video.opt.gpu_mesh_mode.desc": "VK_EXT_mesh_shader policy. Native Meshlet G-Buffer & Shadow Map pipeline on Turing/RDNA2/Arc and newer GPUs. (Requires restart)",
+  "jz.video.val.feature_ladder.0": "Auto (Hardware Only)",
+  "jz.video.val.feature_ladder.1": "On (Allow Emulation)",
+  "jz.video.val.feature_ladder.2": "Off"
 }

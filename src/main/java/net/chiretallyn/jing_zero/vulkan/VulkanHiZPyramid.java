@@ -26,6 +26,8 @@ public final class VulkanHiZPyramid {
     private static final int MAX_SET_BANKS = VulkanContext.MAX_FRAMES_IN_FLIGHT * 2;
     private final MemorySegment[] mipViews = new MemorySegment[MAX_HIZ_MIPS];
     private final MemorySegment[] mipSets = new MemorySegment[MAX_SET_BANKS * MAX_HIZ_MIPS];
+    private final long[] bankBoundSrcViewAddr = new long[MAX_SET_BANKS];
+    private final int[] bankBoundViewGen = new int[MAX_SET_BANKS];
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment setLayout = MemorySegment.NULL;
     private MemorySegment pipeLayout = MemorySegment.NULL;
@@ -105,44 +107,57 @@ public final class VulkanHiZPyramid {
             int bank = (Math.floorMod(ctx.getCurrentFrame(), VulkanContext.MAX_FRAMES_IN_FLIGHT) * 2) + (sourceKind & 1);
             int bankBase = bank * MAX_HIZ_MIPS;
 
+            // Update static descriptor bank ONLY when srcDepthView or HiZ target generation changed
+            // (eliminates 10 redundant vkUpdateDescriptorSets driver calls every steady-state frame!)
+            long srcViewAddr = srcDepthView.address();
+            if (bankBoundSrcViewAddr[bank] != srcViewAddr || bankBoundViewGen[bank] != viewGeneration) {
+                MemorySegment iiSrcs = VkDescriptorImageInfo.allocateArray(mipCount, arena);
+                MemorySegment iiDsts = VkDescriptorImageInfo.allocateArray(mipCount, arena);
+                MemorySegment writes = VkWriteDescriptorSet.allocateArray(mipCount * 2L, arena);
+                MemorySegment pv = srcDepthView;
+                for (int m = 0; m < mipCount; m++) {
+                    MemorySegment activeSet = mipSets[bankBase + m];
+                    MemorySegment iiSrc = VkDescriptorImageInfo.asSlice(iiSrcs, m);
+                    VkDescriptorImageInfo.sampler(iiSrc, sampler);
+                    VkDescriptorImageInfo.imageView(iiSrc, pv);
+                    VkDescriptorImageInfo.imageLayout(iiSrc, m == 0 ? 5 /* SHADER_READ_ONLY */ : 1 /* GENERAL */);
+
+                    MemorySegment iiDst = VkDescriptorImageInfo.asSlice(iiDsts, m);
+                    VkDescriptorImageInfo.sampler(iiDst, MemorySegment.NULL);
+                    VkDescriptorImageInfo.imageView(iiDst, mipViews[m]);
+                    VkDescriptorImageInfo.imageLayout(iiDst, 1 /* GENERAL */);
+
+                    MemorySegment w0 = VkWriteDescriptorSet.asSlice(writes, m * 2L);
+                    VkWriteDescriptorSet.sType(w0, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                    VkWriteDescriptorSet.pNext(w0, MemorySegment.NULL);
+                    VkWriteDescriptorSet.dstSet(w0, activeSet);
+                    VkWriteDescriptorSet.dstBinding(w0, 0);
+                    VkWriteDescriptorSet.dstArrayElement(w0, 0);
+                    VkWriteDescriptorSet.descriptorCount(w0, 1);
+                    VkWriteDescriptorSet.descriptorType(w0, 1 /* COMBINED_IMAGE_SAMPLER */);
+                    VkWriteDescriptorSet.pImageInfo(w0, iiSrc);
+
+                    MemorySegment w1 = VkWriteDescriptorSet.asSlice(writes, m * 2L + 1);
+                    VkWriteDescriptorSet.sType(w1, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                    VkWriteDescriptorSet.pNext(w1, MemorySegment.NULL);
+                    VkWriteDescriptorSet.dstSet(w1, activeSet);
+                    VkWriteDescriptorSet.dstBinding(w1, 1);
+                    VkWriteDescriptorSet.dstArrayElement(w1, 0);
+                    VkWriteDescriptorSet.descriptorCount(w1, 1);
+                    VkWriteDescriptorSet.descriptorType(w1, 3 /* STORAGE_IMAGE */);
+                    VkWriteDescriptorSet.pImageInfo(w1, iiDst);
+
+                    pv = mipViews[m];
+                }
+                VulkanFastCmd.updateDescriptorSets(device.address(), mipCount * 2, writes.address(), 0, 0L);
+                bankBoundSrcViewAddr[bank] = srcViewAddr;
+                bankBoundViewGen[bank] = viewGeneration;
+            }
+
             for (int m = 0; m < mipCount; m++) {
                 int dstW = Math.max(1, width >> m);
                 int dstH = Math.max(1, height >> m);
                 MemorySegment activeSet = mipSets[bankBase + m];
-
-                // Update isolated (frameSlot, sourceKind, mip) set (binding 0 = prevView, binding 1 = mipViews[m])
-                MemorySegment iiSrc = VkDescriptorImageInfo.allocate(arena);
-                VkDescriptorImageInfo.sampler(iiSrc, sampler);
-                VkDescriptorImageInfo.imageView(iiSrc, prevView);
-                VkDescriptorImageInfo.imageLayout(iiSrc, m == 0 ? 5 /* SHADER_READ_ONLY */ : 1 /* GENERAL */);
-
-                MemorySegment iiDst = VkDescriptorImageInfo.allocate(arena);
-                VkDescriptorImageInfo.sampler(iiDst, MemorySegment.NULL);
-                VkDescriptorImageInfo.imageView(iiDst, mipViews[m]);
-                VkDescriptorImageInfo.imageLayout(iiDst, 1 /* GENERAL */);
-
-                MemorySegment writes = VkWriteDescriptorSet.allocateArray(2, arena);
-                MemorySegment w0 = VkWriteDescriptorSet.asSlice(writes, 0);
-                VkWriteDescriptorSet.sType(w0, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-                VkWriteDescriptorSet.pNext(w0, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(w0, activeSet);
-                VkWriteDescriptorSet.dstBinding(w0, 0);
-                VkWriteDescriptorSet.dstArrayElement(w0, 0);
-                VkWriteDescriptorSet.descriptorCount(w0, 1);
-                VkWriteDescriptorSet.descriptorType(w0, 1 /* COMBINED_IMAGE_SAMPLER */);
-                VkWriteDescriptorSet.pImageInfo(w0, iiSrc);
-
-                MemorySegment w1 = VkWriteDescriptorSet.asSlice(writes, 1);
-                VkWriteDescriptorSet.sType(w1, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-                VkWriteDescriptorSet.pNext(w1, MemorySegment.NULL);
-                VkWriteDescriptorSet.dstSet(w1, activeSet);
-                VkWriteDescriptorSet.dstBinding(w1, 1);
-                VkWriteDescriptorSet.dstArrayElement(w1, 0);
-                VkWriteDescriptorSet.descriptorCount(w1, 1);
-                VkWriteDescriptorSet.descriptorType(w1, 3 /* STORAGE_IMAGE */);
-                VkWriteDescriptorSet.pImageInfo(w1, iiDst);
-
-                VulkanFastCmd.updateDescriptorSets(device.address(), 2, writes.address(), 0, 0L);
 
                 pSet.set(ValueLayout.JAVA_LONG, 0L, activeSet.address());
                 VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, pipeLayout.address(), 0, 1, pSet.address(), 0, 0L);
@@ -155,15 +170,18 @@ public final class VulkanHiZPyramid {
 
                 VulkanFastCmd.cmdDispatch(cmdAddr, (dstW + 7) >> 3, (dstH + 7) >> 3, 1);
 
-                MemorySegment mipBar = sched.borrowImageBarrierArray(1);
-                VulkanBatchCallScheduler.writeImageBarrier(
-                        mipBar, 0, hizImage.image().address(),
-                        1, 1, Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
-                        1, m, 1, 0, 1);
-                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                        0, 0, 0L, 0, 0L, 1, mipBar.address());
+                // Only emit inter-mip barrier when another mip reads this mip; the final mip is covered by finalBar below!
+                if (m + 1 < mipCount) {
+                    MemorySegment mipBar = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(
+                            mipBar, 0, hizImage.image().address(),
+                            1, 1, Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                            1, m, 1, 0, 1);
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                            0, 0, 0L, 0, 0L, 1, mipBar.address());
+                }
 
                 prevW = dstW;
                 prevH = dstH;
@@ -369,6 +387,8 @@ public final class VulkanHiZPyramid {
         }
         populated = false;
         viewGeneration++;
+        java.util.Arrays.fill(bankBoundSrcViewAddr, 0L);
+        java.util.Arrays.fill(bankBoundViewGen, -1);
     }
 
     public MemorySegment getHiZImageView() {

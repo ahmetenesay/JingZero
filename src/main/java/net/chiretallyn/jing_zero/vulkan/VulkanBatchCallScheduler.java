@@ -34,13 +34,13 @@ import java.util.EnumMap;
  */
 public final class VulkanBatchCallScheduler {
 
-    public static final int FIXED_BLAS_BUILDS_PER_FRAME = 12;
+    public static final int FIXED_BLAS_BUILDS_PER_FRAME = 6;
     public static final int FIXED_BLAS_COMPACTIONS_PER_FRAME = 8;
     public static final long DEFAULT_ASYNC_BLAS_SCRATCH_BUDGET_BYTES = 32L * 1024L * 1024L;
     public static final long BURST_ASYNC_BLAS_SCRATCH_BUDGET_BYTES = 48L * 1024L * 1024L;
     private volatile int lastEffectiveBlasBatchSize = FIXED_BLAS_BUILDS_PER_FRAME;
-    public static final int FIXED_TEXTURE_UPLOADS_PER_FRAME = 64;
-    public static final long FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME = 16L * 1024L * 1024L;
+    public static final int FIXED_TEXTURE_UPLOADS_PER_FRAME = 512;
+    public static final long FIXED_TEXTURE_UPLOAD_BYTES_PER_FRAME = 32L * 1024L * 1024L;
     public static final int FIXED_INDIRECT_DRAW_MERGE_THRESHOLD = 4;
     public static final int FIXED_TLAS_MAX_REFITS_BEFORE_REBUILD = 64;
     private static final EnumMap<CallType, CallProfile> FIXED_PROFILES = new EnumMap<>(CallType.class);

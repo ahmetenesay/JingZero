@@ -84,7 +84,128 @@ public final class VulkanTextureManager {
             long byteSize
     ) {}
 
-    private final java.util.List<PendingSubImageCopy> pendingUploads = new java.util.ArrayList<>(64);
+    private final java.util.List<PendingSubImageCopy> pendingUploads = new java.util.ArrayList<>(128);
+    private final java.util.HashMap<PendingRegionKey, Integer> pendingRegionIndex = new java.util.HashMap<>(128);
+
+    public synchronized void uploadSubImage(int textureId, int level, int xOffset, int yOffset, int width, int height, int glFormat, long pPixels) {
+        if (!initialized || textureId <= 0 || pPixels == 0 || width <= 0 || height <= 0 || level > 0) {
+            // Always clear GL_UNPACK_* state even on skipped mipmap levels (>0) so stale skipRows/rowLength
+            // never leak into the next level-0 or Skia overlay upload and cause out-of-bounds reads!
+            resetUnpackState();
+            return;
+        }
+
+        TextureEntry entry = textures.get(textureId);
+        int targetW = Math.max(width, xOffset + width);
+        int targetH = Math.max(height, yOffset + height);
+
+        boolean exactSkia = isExactSizeSkiaTexture(textureId);
+        boolean needsPrepare = exactSkia
+                ? (entry == null || entry.width() != width || entry.height() != height)
+                : (entry == null || entry.width() < targetW || entry.height() < targetH);
+        if (needsPrepare) {
+            int allocW = exactSkia ? targetW : Math.max(targetW, 256);
+            int allocH = exactSkia ? targetH : Math.max(targetH, 256);
+            prepareTexture(textureId, allocW, allocH);
+            entry = textures.get(textureId);
+            if (entry == null) {
+                resetUnpackState();
+                return;
+            }
+        }
+
+        int srcComponents = switch (glFormat) {
+            case 6403 /* GL_RED */, 6409 /* GL_LUMINANCE */, 6406 /* GL_ALPHA */ -> 1;
+            case 33319 /* GL_RG */, 6410 /* GL_LUMINANCE_ALPHA */ -> 2;
+            case 6407 /* GL_RGB */, 32992 /* GL_BGR */ -> 3;
+            default -> 4; // 6408 GL_RGBA, 32993 GL_BGRA
+        };
+
+        int rowPixels = (this.unpackRowLength > 0) ? this.unpackRowLength : width;
+        int skipX = this.unpackSkipPixels;
+        int skipY = this.unpackSkipRows;
+        int align = Math.max(1, this.unpackAlignment);
+
+        long unalignedRowBytes = (long) rowPixels * srcComponents;
+        long srcRowStride = ((unalignedRowBytes + align - 1L) / align) * align;
+
+        long dstBytesPerRow = (long) width * 4L;
+        long requiredBytes = dstBytesPerRow * height;
+        long imgAddr = entry.image().address();
+
+        // Deduplicate identical dirty sub-image regions within the same frame in-place!
+        // Animated Minecraft atlas sprites often submit the same (x,y,w,h) region 3-5x per frame
+        // (75.5% duplicates in Frame 7117); overwriting the staging slot in-place eliminates redundant
+        // staging writes, redundant VkBufferImageCopy regions, and mid-frame fence stalls!
+        PendingRegionKey regionKey = new PendingRegionKey(imgAddr, xOffset, yOffset, width, height);
+        Integer existingIdx = pendingRegionIndex.get(regionKey);
+        if (existingIdx != null) {
+            PendingSubImageCopy prev = pendingUploads.get(existingIdx);
+            if (prev.byteSize() >= requiredBytes) {
+                try {
+                    long maxSrcBytes = (long) (skipY + height) * srcRowStride;
+                    MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(Math.max(maxSrcBytes, 1L));
+                    net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.convertPixelsToRgba8(
+                            srcSeg, srcRowStride, skipX, skipY,
+                            uploadMappedStaging[activeUploadSlot], prev.bufferOffset(),
+                            width, height, srcComponents, glFormat);
+                } finally {
+                    resetUnpackState();
+                }
+                return;
+            }
+        }
+
+        long alignedCursor = (activeStagingCursor + 15L) & ~15L;
+
+        // If the current frame upload slot is full or batch limit reached, drain accumulated copies in ONE transfer pass
+        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
+        boolean exceedsCap = (alignedCursor + requiredBytes > uploadStagingCaps[activeUploadSlot]);
+        boolean exceedsBatchCount = (pendingUploads.size() >= scheduler.getMaxTextureUploadsPerFrame());
+        if ((exceedsCap || exceedsBatchCount) && !pendingUploads.isEmpty()) {
+            flushPendingUploadsOneShot();
+            alignedCursor = 0L;
+        }
+        if (requiredBytes > uploadStagingCaps[activeUploadSlot]) {
+            long newCap = Math.max(requiredBytes, uploadStagingCaps[activeUploadSlot] * 2L);
+            // Defer old staging buffer safely so in-flight GPU frames never see freed memory
+            final MemorySegment oldBuf = uploadStagingBuffers[activeUploadSlot];
+            final MemorySegment oldMem = uploadStagingMemories[activeUploadSlot];
+            final MemorySegment oldMap = uploadMappedStaging[activeUploadSlot];
+            uploadStagingBuffers[activeUploadSlot] = MemorySegment.NULL;
+            uploadStagingMemories[activeUploadSlot] = MemorySegment.NULL;
+            uploadMappedStaging[activeUploadSlot] = MemorySegment.NULL;
+            uploadStagingCaps[activeUploadSlot] = 0L;
+            if (!oldBuf.equals(MemorySegment.NULL)) {
+                final MemorySegment dev = this.device;
+                VulkanContext.getInstance().deferCleanup(() -> {
+                    MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+                    if (!oldMap.equals(MemorySegment.NULL)) VulkanFastCmd.unmapMemory(dev.address(), oldMem.address());
+                    Vulkan.vkDestroyBuffer(dev, oldBuf, vkAlloc);
+                    Vulkan.vkFreeMemory(dev, oldMem, vkAlloc);
+                });
+            }
+            allocateUploadStagingSlot(activeUploadSlot, newCap);
+            alignedCursor = 0L;
+        }
+
+        // Vector API + TBB accelerated pixel format conversion straight into persistent mapped staging ring
+        try {
+            long maxSrcBytes = (long) (skipY + height) * srcRowStride;
+            MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(Math.max(maxSrcBytes, 1L));
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.convertPixelsToRgba8(
+                    srcSeg, srcRowStride, skipX, skipY,
+                    uploadMappedStaging[activeUploadSlot], alignedCursor,
+                    width, height, srcComponents, glFormat);
+        } finally {
+            resetUnpackState();
+        }
+
+        pendingRegionIndex.put(regionKey, pendingUploads.size());
+        pendingUploads.add(new PendingSubImageCopy(
+                imgAddr, alignedCursor, xOffset, yOffset, width, height, requiredBytes));
+        activeStagingCursor = alignedCursor + requiredBytes;
+    }
     private final Arena batchScratchArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
     private MemorySegment regionScratchArray;
     private int regionScratchCap = 128;
@@ -693,98 +814,8 @@ public final class VulkanTextureManager {
         this.unpackAlignment = 4;
     }
 
-    public synchronized void uploadSubImage(int textureId, int level, int xOffset, int yOffset, int width, int height, int glFormat, long pPixels) {
-        if (!initialized || textureId <= 0 || pPixels == 0 || width <= 0 || height <= 0 || level > 0) {
-            // Always clear GL_UNPACK_* state even on skipped mipmap levels (>0) so stale skipRows/rowLength
-            // never leak into the next level-0 or Skia overlay upload and cause out-of-bounds reads!
-            resetUnpackState();
-            return;
-        }
-
-        TextureEntry entry = textures.get(textureId);
-        int targetW = Math.max(width, xOffset + width);
-        int targetH = Math.max(height, yOffset + height);
-
-        boolean exactSkia = isExactSizeSkiaTexture(textureId);
-        boolean needsPrepare = exactSkia
-                ? (entry == null || entry.width() != width || entry.height() != height)
-                : (entry == null || entry.width() < targetW || entry.height() < targetH);
-        if (needsPrepare) {
-            int allocW = exactSkia ? targetW : Math.max(targetW, 256);
-            int allocH = exactSkia ? targetH : Math.max(targetH, 256);
-            prepareTexture(textureId, allocW, allocH);
-            entry = textures.get(textureId);
-            if (entry == null) {
-                resetUnpackState();
-                return;
-            }
-        }
-
-        int srcComponents = switch (glFormat) {
-            case 6403 /* GL_RED */, 6409 /* GL_LUMINANCE */, 6406 /* GL_ALPHA */ -> 1;
-            case 33319 /* GL_RG */, 6410 /* GL_LUMINANCE_ALPHA */ -> 2;
-            case 6407 /* GL_RGB */, 32992 /* GL_BGR */ -> 3;
-            default -> 4; // 6408 GL_RGBA, 32993 GL_BGRA
-        };
-
-        int rowPixels = (this.unpackRowLength > 0) ? this.unpackRowLength : width;
-        int skipX = this.unpackSkipPixels;
-        int skipY = this.unpackSkipRows;
-        int align = Math.max(1, this.unpackAlignment);
-
-        long unalignedRowBytes = (long) rowPixels * srcComponents;
-        long srcRowStride = ((unalignedRowBytes + align - 1L) / align) * align;
-
-        long dstBytesPerRow = (long) width * 4L;
-        long requiredBytes = dstBytesPerRow * height;
-        long alignedCursor = (activeStagingCursor + 15L) & ~15L;
-
-        // If the current frame upload slot is full or batch limit reached, drain accumulated copies in ONE transfer pass
-        VulkanBatchCallScheduler scheduler = VulkanBatchCallScheduler.getInstance();
-        boolean exceedsCap = (alignedCursor + requiredBytes > uploadStagingCaps[activeUploadSlot]);
-        boolean exceedsBatchCount = (pendingUploads.size() >= scheduler.getMaxTextureUploadsPerFrame());
-        if ((exceedsCap || exceedsBatchCount) && !pendingUploads.isEmpty()) {
-            flushPendingUploadsOneShot();
-            alignedCursor = 0L;
-        }
-        if (requiredBytes > uploadStagingCaps[activeUploadSlot]) {
-            long newCap = Math.max(requiredBytes, uploadStagingCaps[activeUploadSlot] * 2L);
-            // Defer old staging buffer safely so in-flight GPU frames never see freed memory
-            final MemorySegment oldBuf = uploadStagingBuffers[activeUploadSlot];
-            final MemorySegment oldMem = uploadStagingMemories[activeUploadSlot];
-            final MemorySegment oldMap = uploadMappedStaging[activeUploadSlot];
-            uploadStagingBuffers[activeUploadSlot] = MemorySegment.NULL;
-            uploadStagingMemories[activeUploadSlot] = MemorySegment.NULL;
-            uploadMappedStaging[activeUploadSlot] = MemorySegment.NULL;
-            uploadStagingCaps[activeUploadSlot] = 0L;
-            if (!oldBuf.equals(MemorySegment.NULL)) {
-                final MemorySegment dev = this.device;
-                VulkanContext.getInstance().deferCleanup(() -> {
-                    MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-                    if (!oldMap.equals(MemorySegment.NULL)) VulkanFastCmd.unmapMemory(dev.address(), oldMem.address());
-                    Vulkan.vkDestroyBuffer(dev, oldBuf, vkAlloc);
-                    Vulkan.vkFreeMemory(dev, oldMem, vkAlloc);
-                });
-            }
-            allocateUploadStagingSlot(activeUploadSlot, newCap);
-            alignedCursor = 0L;
-        }
-
-        // Vector API + TBB accelerated pixel format conversion straight into persistent mapped staging ring
-        try {
-            long maxSrcBytes = (long) (skipY + height) * srcRowStride;
-            MemorySegment srcSeg = MemorySegment.ofAddress(pPixels).reinterpret(Math.max(maxSrcBytes, 1L));
-            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.convertPixelsToRgba8(
-                    srcSeg, srcRowStride, skipX, skipY,
-                    uploadMappedStaging[activeUploadSlot], alignedCursor,
-                    width, height, srcComponents, glFormat);
-        } finally {
-            resetUnpackState();
-        }
-
-        pendingUploads.add(new PendingSubImageCopy(
-                entry.image().address(), alignedCursor, xOffset, yOffset, width, height, requiredBytes));
-        activeStagingCursor = alignedCursor + requiredBytes;
+    public synchronized boolean hasPendingUploads() {
+        return !pendingUploads.isEmpty();
     }
 
     /**
@@ -798,6 +829,7 @@ public final class VulkanTextureManager {
         }
         int count = recordBatchedUploadsInternal(cmd.address(), uploadStagingBuffers[activeUploadSlot].address());
         pendingUploads.clear();
+        pendingRegionIndex.clear();
         activeStagingCursor = 0L;
         activeUploadSlot = (activeUploadSlot + 1) % UPLOAD_SLOTS;
         return count;
@@ -811,7 +843,17 @@ public final class VulkanTextureManager {
         final long stagingAddr = uploadStagingBuffers[activeUploadSlot].address();
         executeSingleTimeCommands(cmd -> recordBatchedUploadsInternal(cmd.address(), stagingAddr));
         pendingUploads.clear();
+        pendingRegionIndex.clear();
         activeStagingCursor = 0L;
+    }
+
+    private record PendingRegionKey(
+            long imageAddr,
+            int xOffset,
+            int yOffset,
+            int width,
+            int height
+    ) {
     }
 
     private int recordBatchedUploadsInternal(long cmdAddr, long stagingBufAddr) {

@@ -359,18 +359,10 @@ public final class DIBSSGpuPipeline {
                 atomicCounterCarriers[s] = ctx.allocateBuffer(16L, 0x20 | 0x40, hostFlags);
 
                 // Persistently map all host-coherent buffers ONCE at init (zero map/unmap per frame)
-                MemorySegment pMapInit = arena.allocate(ValueLayout.ADDRESS);
-                VulkanFastCmd.mapMemory(device.address(), uboCarriers[s].memory().address(), 0L, UBO_BYTES, 0, pMapInit.address());
-                mappedUbo[s] = MemorySegment.ofAddress(pMapInit.get(ValueLayout.JAVA_LONG, 0)).reinterpret(UBO_BYTES);
-
-                VulkanFastCmd.mapMemory(device.address(), nodeMetaCarriers[s].memory().address(), 0L, MAX_CANDIDATE_NODES * NODE_META_BYTES, 0, pMapInit.address());
-                mappedNodeMeta[s] = MemorySegment.ofAddress(pMapInit.get(ValueLayout.JAVA_LONG, 0)).reinterpret(MAX_CANDIDATE_NODES * NODE_META_BYTES);
-
-                VulkanFastCmd.mapMemory(device.address(), visFlagsCarriers[s].memory().address(), 0L, MAX_CANDIDATE_NODES * 4L, 0, pMapInit.address());
-                mappedVisFlags[s] = MemorySegment.ofAddress(pMapInit.get(ValueLayout.JAVA_LONG, 0)).reinterpret(MAX_CANDIDATE_NODES * 4L);
-
-                VulkanFastCmd.mapMemory(device.address(), atomicCounterCarriers[s].memory().address(), 0L, 16L, 0, pMapInit.address());
-                mappedAtomicCounter[s] = MemorySegment.ofAddress(pMapInit.get(ValueLayout.JAVA_LONG, 0)).reinterpret(16L);
+                mappedUbo[s] = uboCarriers[s].mapPersistent(device, UBO_BYTES, arena);
+                mappedNodeMeta[s] = nodeMetaCarriers[s].mapPersistent(device, MAX_CANDIDATE_NODES * NODE_META_BYTES, arena);
+                mappedVisFlags[s] = visFlagsCarriers[s].mapPersistent(device, MAX_CANDIDATE_NODES * 4L, arena);
+                mappedAtomicCounter[s] = atomicCounterCarriers[s].mapPersistent(device, 16L, arena);
 
                 MemorySegment[] bufs = {
                         uboCarriers[s].buffer(),
@@ -668,19 +660,19 @@ public final class DIBSSGpuPipeline {
         }
         for (int s = 0; s < FRAME_SLOTS; s++) {
             if (mappedUbo[s] != null && !mappedUbo[s].equals(MemorySegment.NULL) && uboCarriers[s] != null) {
-                VulkanFastCmd.unmapMemory(device.address(), uboCarriers[s].memory().address());
+                uboCarriers[s].unmapIfNeeded(device);
                 mappedUbo[s] = MemorySegment.NULL;
             }
             if (mappedNodeMeta[s] != null && !mappedNodeMeta[s].equals(MemorySegment.NULL) && nodeMetaCarriers[s] != null) {
-                VulkanFastCmd.unmapMemory(device.address(), nodeMetaCarriers[s].memory().address());
+                nodeMetaCarriers[s].unmapIfNeeded(device);
                 mappedNodeMeta[s] = MemorySegment.NULL;
             }
             if (mappedVisFlags[s] != null && !mappedVisFlags[s].equals(MemorySegment.NULL) && visFlagsCarriers[s] != null) {
-                VulkanFastCmd.unmapMemory(device.address(), visFlagsCarriers[s].memory().address());
+                visFlagsCarriers[s].unmapIfNeeded(device);
                 mappedVisFlags[s] = MemorySegment.NULL;
             }
             if (mappedAtomicCounter[s] != null && !mappedAtomicCounter[s].equals(MemorySegment.NULL) && atomicCounterCarriers[s] != null) {
-                VulkanFastCmd.unmapMemory(device.address(), atomicCounterCarriers[s].memory().address());
+                atomicCounterCarriers[s].unmapIfNeeded(device);
                 mappedAtomicCounter[s] = MemorySegment.NULL;
             }
             if (uboCarriers[s] != null) {

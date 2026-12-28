@@ -66,6 +66,14 @@ public final class VulkanBlasBatchManager {
         return !asyncStaticBuildQueue.isEmpty() || !compactionQueue.isEmpty();
     }
 
+    public synchronized boolean hasUrgentInlineWork() {
+        return !urgentInlineBuildQueue.isEmpty();
+    }
+
+    public synchronized boolean hasAnyWork() {
+        return !urgentInlineBuildQueue.isEmpty() || !asyncStaticBuildQueue.isEmpty() || !compactionQueue.isEmpty();
+    }
+
     /**
      * Non-blocking promotion of Queue 2 Async Compute BLAS builds &amp; compactions whose
      * {@code blasComputeTimelineSemaphore} value has been reached on the GPU.
@@ -316,6 +324,15 @@ public final class VulkanBlasBatchManager {
             return 0;
         }
 
+        // Count OMM micromap builds upfront so we only use ALL_COMMANDS stage if Sync1 micromap build actually executes
+        int mmCount = 0;
+        for (int i = 0; i < batch.size(); i++) {
+            PendingBlasBuild job = batch.get(i);
+            if (!job.ommMicromap().equals(MemorySegment.NULL) && job.ommCutoutCount() > 0) {
+                mmCount++;
+            }
+        }
+
         // Ensure any prior transfer writes to vertex/index/micromap buffers are visible to build stages
         MemorySegment preBar = VkMemoryBarrier.allocate(arena);
         VkMemoryBarrier.sType(preBar, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
@@ -323,11 +340,13 @@ public final class VulkanBlasBatchManager {
         VkMemoryBarrier.srcAccessMask(preBar, Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT());
         VkMemoryBarrier.dstAccessMask(preBar,
                 Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR()
-                        | Vulkan.VK_ACCESS_SHADER_READ_BIT()
-                        | Vulkan.VK_ACCESS_MEMORY_READ_BIT());
+                        | Vulkan.VK_ACCESS_SHADER_READ_BIT());
+        int preDstStage = (mmCount > 0)
+                ? (0x02000000 /* AS_BUILD */ | 0x00010000 /* ALL_COMMANDS for Sync1 OMM */)
+                : (0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */ | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT());
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT(),
-                0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */ | 0x00010000 /* ALL_COMMANDS */,
+                preDstStage,
                 0, 1, preBar.address(), 0, 0L, 0, 0L);
 
         if (fixedBlasPool == null || !fixedBlasPool.isAlive()) {
@@ -342,13 +361,6 @@ public final class VulkanBlasBatchManager {
         int n = batch.size();
 
                 // Bake all pending hardware VkMicromapEXT objects in ONE vkCmdBuildMicromapsEXT call BEFORE BLAS build!
-                int mmCount = 0;
-                for (int i = 0; i < n; i++) {
-                    PendingBlasBuild job = batch.get(i);
-                    if (!job.ommMicromap().equals(MemorySegment.NULL) && job.ommCutoutCount() > 0) {
-                        mmCount++;
-                    }
-                }
                 if (mmCount > 0) {
                     MemorySegment pfnBuildMm = ctx.getDeviceProc("vkCmdBuildMicromapsEXT");
                     if (!pfnBuildMm.equals(MemorySegment.NULL)) {
@@ -454,7 +466,7 @@ public final class VulkanBlasBatchManager {
                     VkAccelerationStructureGeometryKHR.sType(geom, Vulkan.VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR());
                     VkAccelerationStructureGeometryKHR.pNext(geom, MemorySegment.NULL);
                     VkAccelerationStructureGeometryKHR.geometryType(geom, 0 /* TRIANGLES */);
-                    VkAccelerationStructureGeometryKHR.flags(geom, 0);
+                    VkAccelerationStructureGeometryKHR.flags(geom, job.geometryFlags());
                     VkAccelerationStructureGeometryDataKHR.triangles(VkAccelerationStructureGeometryKHR.geometry(geom), tri);
 
                     MemorySegment info = VkAccelerationStructureBuildGeometryInfoKHR.asSlice(buildInfoArray, i);
@@ -861,7 +873,8 @@ public final class VulkanBlasBatchManager {
             long ommDataDeviceAddr,
             long ommTriDeviceAddr,
             long ommMicromapScratchBytes,
-            int ommCutoutCount
+            int ommCutoutCount,
+            int geometryFlags
     ) {
         public PendingBlasBuild(
                 VulkanBLAS owner,
@@ -881,7 +894,7 @@ public final class VulkanBlasBatchManager {
             this(owner, accelerationStructure, vertexDeviceAddr, vertexCount, vertexStride,
                     indexDeviceAddr, triangleCount, buildFlags, buildMode, scratchSizeBytes,
                     originalAsSizeBytes, eligibleForCompaction, totalUploadedBytes, ommIndexBufferAddr,
-                    MemorySegment.NULL, 0L, 0L, 0L, 0);
+                    MemorySegment.NULL, 0L, 0L, 0L, 0, 2 /* NO_DUPLICATE_ANY_HIT_INVOCATION */);
         }
     }
 

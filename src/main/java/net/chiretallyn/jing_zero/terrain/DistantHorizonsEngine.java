@@ -83,8 +83,9 @@ public final class DistantHorizonsEngine {
     private static final int LOADED_MASK_WORDS = (LOADED_MASK_SIDE_CHUNKS * LOADED_MASK_SIDE_CHUNKS) / 32; // 200 uint32s
     private static final long LOADED_MASK_BUFFER_BYTES = 16L + (long) LOADED_MASK_WORDS * 4L; // 816 bytes
 
-    private static final long LOD_STATIC_KEY_OPAQUE = 0x4000000000000001L;
-    private static final long LOD_STATIC_KEY_WATER = 0x4000000000000002L;
+    private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
+    private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
+    private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
     private static final int MAX_TOTAL_QUADS = 300_000;
     private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 180_000_000L; // 180 ms/pass off-thread
     private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 72;
@@ -146,8 +147,8 @@ public final class DistantHorizonsEngine {
         return arr;
     }
 
-    private VulkanBLAS opaqueLodBlas = null;
-    private VulkanBLAS waterLodBlas = null;
+    private final VulkanBLAS[] opaqueLodBlas = new VulkanBLAS[DH_BVH_STRIP_COUNT];
+    private final VulkanBLAS[] waterLodBlas = new VulkanBLAS[DH_BVH_STRIP_COUNT];
     private net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets opaqueLodMeshlets = null;
     private float builtOriginX = 0f;
     private float builtOriginZ = 0f;
@@ -420,6 +421,102 @@ public final class DistantHorizonsEngine {
         return Math.max(baseMinY, selfTopY - fallbackDrop);
     }
 
+    /**
+     * Splits the hollow Distant Horizons horizon ring into 4 disjoint, non-overlapping cardinal
+     * strip BLASes (NORTH, SOUTH, WEST, EAST) around the inner loaded-chunk hole.
+     * <p>
+     * A single monolithic ring BLAS produces one massive 4096x4096m AABB enclosing the player
+     * and overlapping 100% of loaded chunks, forcing every near-field RT ray to descend into
+     * DH BVH nodes. Splitting into 4 disjoint strips keeps the entire inner loaded volume 100%
+     * free of DH TLAS AABB overlap!
+     */
+    private static VulkanBLAS[] uploadLodBlasStrips(
+            MemorySegment dev,
+            float[] pos, float[] norm, float[] uv,
+            int[] rgba, int[] light, int[] slice, int[] phys, int[] flags, int[] idx,
+            int vCount, int iCount, float innerHoleHalf) {
+        VulkanBLAS[] out = new VulkanBLAS[DH_BVH_STRIP_COUNT];
+        if (vCount <= 0 || iCount < 3) {
+            return out;
+        }
+        int triCount = iCount / 3;
+        MeshAccum[] buckets = new MeshAccum[DH_BVH_STRIP_COUNT];
+        int[][] vertRemap = new int[DH_BVH_STRIP_COUNT][];
+        int estVerts = Math.max(256, vCount / 3);
+        int estIdx = Math.max(384, iCount / 3);
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            buckets[s] = new MeshAccum(estVerts, estIdx);
+            vertRemap[s] = new int[vCount];
+            Arrays.fill(vertRemap[s], -1);
+        }
+
+        float hole = Math.max(32.0f, innerHoleHalf);
+        for (int t = 0; t < triCount; t++) {
+            int i0 = idx[t * 3];
+            int i1 = idx[t * 3 + 1];
+            int i2 = idx[t * 3 + 2];
+            if (i0 < 0 || i0 >= vCount || i1 < 0 || i1 >= vCount || i2 < 0 || i2 >= vCount) {
+                continue;
+            }
+            float cx = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3]) * (1.0f / 3.0f);
+            float cz = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) * (1.0f / 3.0f);
+            int strip;
+            if (cz < -hole) {
+                strip = 0; // NORTH
+            } else if (cz >= hole) {
+                strip = 1; // SOUTH
+            } else if (cx < -hole) {
+                strip = 2; // WEST
+            } else if (cx >= hole) {
+                strip = 3; // EAST
+            } else if (Math.abs(cz) >= Math.abs(cx)) {
+                strip = (cz < 0.0f) ? 0 : 1;
+            } else {
+                strip = (cx < 0.0f) ? 2 : 3;
+            }
+
+            MeshAccum acc = buckets[strip];
+            int[] remap = vertRemap[strip];
+            acc.ensureVerts(3, 3);
+            int r0 = remap[i0];
+            if (r0 < 0) {
+                r0 = acc.vCount++;
+                remap[i0] = r0;
+                acc.putVert(r0, pos[i0 * 3], pos[i0 * 3 + 1], pos[i0 * 3 + 2], uv[i0 * 2], uv[i0 * 2 + 1],
+                        norm[i0 * 3], norm[i0 * 3 + 1], norm[i0 * 3 + 2],
+                        rgba[i0], light[i0], slice[i0], phys[i0], flags[i0]);
+            }
+            int r1 = remap[i1];
+            if (r1 < 0) {
+                r1 = acc.vCount++;
+                remap[i1] = r1;
+                acc.putVert(r1, pos[i1 * 3], pos[i1 * 3 + 1], pos[i1 * 3 + 2], uv[i1 * 2], uv[i1 * 2 + 1],
+                        norm[i1 * 3], norm[i1 * 3 + 1], norm[i1 * 3 + 2],
+                        rgba[i1], light[i1], slice[i1], phys[i1], flags[i1]);
+            }
+            int r2 = remap[i2];
+            if (r2 < 0) {
+                r2 = acc.vCount++;
+                remap[i2] = r2;
+                acc.putVert(r2, pos[i2 * 3], pos[i2 * 3 + 1], pos[i2 * 3 + 2], uv[i2 * 2], uv[i2 * 2 + 1],
+                        norm[i2 * 3], norm[i2 * 3 + 1], norm[i2 * 3 + 2],
+                        rgba[i2], light[i2], slice[i2], phys[i2], flags[i2]);
+            }
+            acc.idx[acc.iCount++] = r0;
+            acc.idx[acc.iCount++] = r1;
+            acc.idx[acc.iCount++] = r2;
+        }
+
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            MeshAccum acc = buckets[s];
+            if (acc.vCount > 0 && acc.iCount >= 3) {
+                out[s] = uploadLodBlas(dev, acc.pos, acc.norm, acc.uv, acc.rgba, acc.light,
+                        acc.slice, acc.phys, acc.flags, acc.idx, acc.vCount, acc.iCount);
+            }
+        }
+        return out;
+    }
+
     private static VulkanBLAS uploadLodBlas(
             MemorySegment dev,
             float[] pos, float[] norm, float[] uv,
@@ -522,10 +619,17 @@ public final class DistantHorizonsEngine {
             hasMoreProgressiveTiles = false;
             releaseLodBlases();
             lastCenterSnapX = Integer.MIN_VALUE;
-        } else if (prevRasterOnly && !rasterShadingOnly && opaqueLodBlas == null && opaqueLodMeshlets != null) {
-            // User switched DH back from raster-only to HWRT: trigger rebuild so opaqueLodBlas is constructed
+        } else if (prevRasterOnly && !rasterShadingOnly && !hasAnyOpaqueLodBlas() && opaqueLodMeshlets != null) {
+            // User switched DH back from raster-only to HWRT: trigger rebuild so opaqueLodBlas strips are constructed
             lastCenterSnapX = Integer.MIN_VALUE;
         }
+    }
+
+    private boolean hasAnyOpaqueLodBlas() {
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            if (opaqueLodBlas[s] != null) return true;
+        }
+        return false;
     }
 
     public boolean isRasterShadingOnly() {
@@ -1536,27 +1640,33 @@ public final class DistantHorizonsEngine {
                         opaqueLodMeshlets.meshletCount, opaqueLodMeshlets.vertCount, opaqueLodMeshlets.primCount);
             }
         }
-        if (!dhQueuedOnRaster && opaqueLodBlas != null && opaqueLodBlas.isBuilt()
-                && !opaqueLodBlas.getHandle().equals(MemorySegment.NULL)) {
+        if (!dhQueuedOnRaster) {
             int dhOpFlags = ((lodTextureMode == 1) ? PBR_FLAG_DH_PALETTE_NOISE : 0)
                     | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
-            tlas.touchStaticChunkInstance(
-                    LOD_STATIC_KEY_OPAQUE, opaqueLodBlas,
-                    builtOriginX, 0f, builtOriginZ,
-                    0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
-                    dhOpFlags,
-                    frameSyncId);
+            for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                VulkanBLAS stripBlas = opaqueLodBlas[s];
+                if (stripBlas != null && stripBlas.isBuilt() && !stripBlas.getHandle().equals(MemorySegment.NULL)) {
+                    tlas.touchStaticChunkInstance(
+                            LOD_STATIC_KEY_OPAQUE_BASE | s, stripBlas,
+                            builtOriginX, 0f, builtOriginZ,
+                            0, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                            dhOpFlags,
+                            frameSyncId);
+                }
+            }
         }
-        if (waterLodBlas != null && waterLodBlas.isBuilt()
-                && !waterLodBlas.getHandle().equals(MemorySegment.NULL)) {
-            int dhWaterFlags = VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE
-                    | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
-            tlas.touchStaticChunkInstance(
-                    LOD_STATIC_KEY_WATER, waterLodBlas,
-                    builtOriginX, 0f, builtOriginZ,
-                    2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
-                    dhWaterFlags,
-                    frameSyncId);
+        int dhWaterFlags = VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE
+                | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            VulkanBLAS wStrip = waterLodBlas[s];
+            if (wStrip != null && wStrip.isBuilt() && !wStrip.getHandle().equals(MemorySegment.NULL)) {
+                tlas.touchStaticChunkInstance(
+                        LOD_STATIC_KEY_WATER_BASE | s, wStrip,
+                        builtOriginX, 0f, builtOriginZ,
+                        4, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                        dhWaterFlags,
+                        frameSyncId);
+            }
         }
     }
 
@@ -1584,9 +1694,10 @@ public final class DistantHorizonsEngine {
     }
 
     private void applyCompletedMeshUpload(VulkanContext ctx, DhMeshCpuData data) {
-        VulkanBLAS newOpaque = null;
-        VulkanBLAS newWater = null;
+        VulkanBLAS[] newOpaque = null;
+        VulkanBLAS[] newWater = null;
         net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newOpaqueMeshlets = null;
+        float holeHalf = Math.max(64.0f, (float) this.lodTransitionThreshold * 32.0f);
         if (data.opV() > 0 && data.opI() > 0) {
             var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
             if (gPipe.isMeshletPipelineReady()) {
@@ -1595,47 +1706,53 @@ public final class DistantHorizonsEngine {
                         data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
                         data.opIdx(), data.opV(), data.opI());
             }
-            // Skip allocating & building the large DH opaque HWRT BLAS ONLY when rasterShadingOnly + Mesh Shaders
+            // Skip allocating & building the DH opaque HWRT BLASes ONLY when rasterShadingOnly + Mesh Shaders
             // are ready AND the built DH meshlets fit within the dedicated DH meshlet budget (never leave DH invisible!).
             boolean skipOpaqueBlas = this.rasterShadingOnly
                     && gPipe.isHybridMeshletGbufferPipelineReady()
                     && gPipe.fitsDhMeshletBudget(newOpaqueMeshlets);
             if (!skipOpaqueBlas) {
-                newOpaque = uploadLodBlas(ctx.getDevice(),
+                newOpaque = uploadLodBlasStrips(ctx.getDevice(),
                         data.opPos(), data.opNorm(), data.opUv(),
                         data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
-                        data.opIdx(), data.opV(), data.opI());
+                        data.opIdx(), data.opV(), data.opI(), holeHalf);
             }
         }
         if (data.wV() > 0 && data.wI() > 0) {
-            newWater = uploadLodBlas(ctx.getDevice(),
+            newWater = uploadLodBlasStrips(ctx.getDevice(),
                     data.wPos(), data.wNorm(), data.wUv(),
                     data.wRgba(), data.wLight(), data.wSlice(), data.wPhys(), data.wFlags(),
-                    data.wIdx(), data.wV(), data.wI());
+                    data.wIdx(), data.wV(), data.wI(), holeHalf);
         }
         // Never wipe previously visible DH geometry with an empty intermediate progressive batch
         if (data.opV() > 0 && data.opI() > 0) {
             releaseLodBlases();
-            this.opaqueLodBlas = newOpaque;
-            this.waterLodBlas = newWater;
+            if (newOpaque != null) {
+                System.arraycopy(newOpaque, 0, this.opaqueLodBlas, 0, DH_BVH_STRIP_COUNT);
+            }
+            if (newWater != null) {
+                System.arraycopy(newWater, 0, this.waterLodBlas, 0, DH_BVH_STRIP_COUNT);
+            }
             this.opaqueLodMeshlets = newOpaqueMeshlets;
             this.builtOriginX = data.originX();
             this.builtOriginZ = data.originZ();
             if (!loggedFirstBuildOnce) {
                 loggedFirstBuildOnce = true;
-                LOGGER.info("[DistantHorizonsEngine] Horizon ready: opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}.",
+                LOGGER.info("[DistantHorizonsEngine] Horizon ready (4 disjoint BVH strips): opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}.",
                         data.opV(), data.opI() / 3,
                         newOpaqueMeshlets != null ? newOpaqueMeshlets.meshletCount : 0,
                         data.wV(), (int) data.originX(), (int) data.originZ(), this.rasterShadingOnly);
             }
         } else if (newWater != null) {
-            if (this.waterLodBlas != null) {
-                try {
-                    this.waterLodBlas.destroy();
-                } catch (Throwable ignored) {
+            for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+                if (this.waterLodBlas[s] != null) {
+                    try {
+                        this.waterLodBlas[s].destroy();
+                    } catch (Throwable ignored) {
+                    }
                 }
+                this.waterLodBlas[s] = newWater[s];
             }
-            this.waterLodBlas = newWater;
         }
     }
 
@@ -1657,17 +1774,13 @@ public final class DistantHorizonsEngine {
             long cellBufBytes = (long) GPU_GRID_SIDE * GPU_GRID_SIDE * 16L;
             for (int s = 0; s < GPU_SLOTS; s++) {
                 cellsBuffers[s] = ctx.allocateBuffer(cellBufBytes, 0x20 /* STORAGE_BUFFER */, 2 | 4);
-                MemorySegment pMap = arena.allocate(Vulkan.C_POINTER);
-                VulkanFastCmd.mapMemory(device.address(), cellsBuffers[s].memory().address(), 0L, cellBufBytes, 0, pMap.address());
-                mappedCells[s] = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(cellBufBytes);
+                mappedCells[s] = cellsBuffers[s].mapPersistent(device, cellBufBytes, arena);
 
                 maskBuffers[s] = ctx.allocateBuffer(LOADED_MASK_BUFFER_BYTES, 0x20 /* STORAGE_BUFFER */, 2 | 4);
-                VulkanFastCmd.mapMemory(device.address(), maskBuffers[s].memory().address(), 0L, LOADED_MASK_BUFFER_BYTES, 0, pMap.address());
-                mappedMasks[s] = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(LOADED_MASK_BUFFER_BYTES);
+                mappedMasks[s] = maskBuffers[s].mapPersistent(device, LOADED_MASK_BUFFER_BYTES, arena);
 
                 realSampleBuffers[s] = ctx.allocateBuffer(cellBufBytes, 0x20 /* STORAGE_BUFFER */, 2 | 4);
-                VulkanFastCmd.mapMemory(device.address(), realSampleBuffers[s].memory().address(), 0L, cellBufBytes, 0, pMap.address());
-                mappedRealSamples[s] = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(cellBufBytes);
+                mappedRealSamples[s] = realSampleBuffers[s].mapPersistent(device, cellBufBytes, arena);
             }
 
             MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(3, arena);
@@ -1838,13 +1951,15 @@ public final class DistantHorizonsEngine {
     }
 
     private void releaseLodBlases() {
-        if (opaqueLodBlas != null) {
-            opaqueLodBlas.destroy();
-            opaqueLodBlas = null;
-        }
-        if (waterLodBlas != null) {
-            waterLodBlas.destroy();
-            waterLodBlas = null;
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            if (opaqueLodBlas[s] != null) {
+                opaqueLodBlas[s].destroy();
+                opaqueLodBlas[s] = null;
+            }
+            if (waterLodBlas[s] != null) {
+                waterLodBlas[s].destroy();
+                waterLodBlas[s] = null;
+            }
         }
         if (opaqueLodMeshlets != null) {
             opaqueLodMeshlets.close();
@@ -1880,7 +1995,7 @@ public final class DistantHorizonsEngine {
                 descSets[s] = MemorySegment.NULL;
                 if (cellsBuffers[s] != null) {
                     if (!mappedCells[s].equals(MemorySegment.NULL)) {
-                        VulkanFastCmd.unmapMemory(device.address(), cellsBuffers[s].memory().address());
+                        cellsBuffers[s].unmapIfNeeded(device);
                         mappedCells[s] = MemorySegment.NULL;
                     }
                     cellsBuffers[s].close();
@@ -1888,7 +2003,7 @@ public final class DistantHorizonsEngine {
                 }
                 if (maskBuffers[s] != null) {
                     if (!mappedMasks[s].equals(MemorySegment.NULL)) {
-                        VulkanFastCmd.unmapMemory(device.address(), maskBuffers[s].memory().address());
+                        maskBuffers[s].unmapIfNeeded(device);
                         mappedMasks[s] = MemorySegment.NULL;
                     }
                     maskBuffers[s].close();
@@ -1896,7 +2011,7 @@ public final class DistantHorizonsEngine {
                 }
                 if (realSampleBuffers[s] != null) {
                     if (!mappedRealSamples[s].equals(MemorySegment.NULL)) {
-                        VulkanFastCmd.unmapMemory(device.address(), realSampleBuffers[s].memory().address());
+                        realSampleBuffers[s].unmapIfNeeded(device);
                         mappedRealSamples[s] = MemorySegment.NULL;
                     }
                     realSampleBuffers[s].close();

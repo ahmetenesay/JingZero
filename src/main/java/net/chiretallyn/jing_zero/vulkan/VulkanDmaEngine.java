@@ -79,10 +79,9 @@ public final class VulkanDmaEngine {
     private long ringStagingBytes = RING_STAGING_BYTES;
     private long ringWriteOffset = 0L;
 
-    private long rebarHeapBytes = 0L;
-    private long rebarBudgetBytes = 0L;
-    private final AtomicLong rebarAllocatedBytes = new AtomicLong(0L);
-    private volatile long lastSampledTimelineValue = 0L;
+    private final java.util.ArrayList<DeferredCopy> pendingDeferredCopies = new java.util.ArrayList<>(64);
+    private long pendingDeferredRingStart = -1L;
+    private long pendingDeferredRingEnd = 0L;
 
     /**
      * Initializes the DMA Copy Engine, timeline synchronization, and 64 MB ring staging buffer.
@@ -179,12 +178,10 @@ public final class VulkanDmaEngine {
                     1 /* VK_BUFFER_USAGE_TRANSFER_SRC_BIT */,
                     2 /* HOST_VISIBLE */ | 4 /* HOST_COHERENT */
             );
-            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            res = Vulkan.vkMapMemory(device, ringStagingCarrier.memory(), 0L, ringStagingBytes, 0, pMap);
-            if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanDmaEngine] Failed mapping " + (ringStagingBytes / (1024L * 1024L)) + "MB DMA ring buffer: " + res);
+            this.ringMapped = ringStagingCarrier.mapPersistent(device, ringStagingBytes, arena);
+            if (this.ringMapped.equals(MemorySegment.NULL)) {
+                throw new IllegalStateException("[VulkanDmaEngine] Failed mapping " + (ringStagingBytes / (1024L * 1024L)) + "MB DMA ring buffer");
             }
-            this.ringMapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(ringStagingBytes);
 
             this.initialized = true;
             LOGGER.info("[VulkanDmaEngine] Armed | QueueFamily={} (Dedicated={}) | Ring={}MB | TimelineSemaphore={} | ReBAR Budget={} MB (Aperture={} MB)",
@@ -195,6 +192,85 @@ public final class VulkanDmaEngine {
             destroy();
             throw t;
         }
+    }
+
+    private long rebarHeapBytes = 0L;
+    private long rebarBudgetBytes = 0L;
+    private final AtomicLong rebarAllocatedBytes = new AtomicLong(0L);
+    private volatile long lastSampledTimelineValue = 0L;
+
+    /**
+     * Stages host memory slices into the persistent DMA ring buffer WITHOUT submitting immediately.
+     * All chunks/entities staged during the frame are coalesced into ONE single {@code Queue_7}
+     * {@code vkQueueSubmit} when {@link #flushDeferredCopies(VulkanContext)} is called before BLAS build
+     * (turns 11 per-chunk {@code vkQueueSubmit} calls = 1.416 ms into 1 submit = ~0.15 ms!).
+     *
+     * @return a flushed timeline value if an automatic ring-watermark flush occurred, else {@code 0L}
+     * (caller relies on {@link #flushDeferredCopies(VulkanContext)} before BLAS build).
+     */
+    public long enqueueDeferredCopies(VulkanContext ctx, List<CopySlice> slices) {
+        if (!initialized || slices == null || slices.isEmpty() || (ctx != null && ctx.isDeviceLost())) {
+            return 0L;
+        }
+        long totalAligned = 0L;
+        long[] alignedSizes = new long[slices.size()];
+        for (int i = 0; i < slices.size(); i++) {
+            long aligned = (slices.get(i).sizeBytes() + 15L) & ~15L;
+            alignedSizes[i] = aligned;
+            totalAligned += aligned;
+        }
+        if (totalAligned <= 0L) {
+            return 0L;
+        }
+        // Oversized single batch (> half ring): flush pending deferred batch first, then upload immediately
+        if (totalAligned > (ringStagingBytes >>> 1)) {
+            long flushed = flushDeferredCopies(ctx);
+            long immediate = uploadBuffersBatch(ctx, slices, false);
+            return Math.max(flushed, immediate);
+        }
+
+        long autoFlushedTicket = 0L;
+        synchronized (dmaLock) {
+            // If appending would wrap past end of ring OR exceed half ring in one batch, flush accumulated batch first!
+            long currentBatchBytes = (pendingDeferredRingStart >= 0L)
+                    ? (pendingDeferredRingEnd - pendingDeferredRingStart)
+                    : 0L;
+            if (!pendingDeferredCopies.isEmpty()
+                    && (ringWriteOffset + totalAligned > ringStagingBytes
+                    || currentBatchBytes + totalAligned > (ringStagingBytes >>> 1))) {
+                autoFlushedTicket = flushDeferredCopiesLocked(ctx);
+            }
+
+            long start = ringWriteOffset;
+            if (start + totalAligned > ringStagingBytes) {
+                start = 0L;
+            }
+            long end = start + totalAligned;
+
+            // Ensure no in-flight slot's staging region overlaps [start, end)
+            for (DmaSlot other : slots) {
+                if (other.ringEnd > other.ringStart
+                        && rangesOverlap(start, end, other.ringStart, other.ringEnd)) {
+                    waitSlotFinished(other);
+                }
+            }
+
+            if (pendingDeferredRingStart < 0L) {
+                pendingDeferredRingStart = start;
+            }
+            long cursor = start;
+            for (int i = 0; i < slices.size(); i++) {
+                CopySlice s = slices.get(i);
+                if (s.sizeBytes() > 0L) {
+                    MemorySegment.copy(s.srcHostSegment(), 0L, ringMapped, cursor, s.sizeBytes());
+                    pendingDeferredCopies.add(new DeferredCopy(s.dstBuffer(), cursor, s.dstOffset(), s.sizeBytes()));
+                }
+                cursor += alignedSizes[i];
+            }
+            ringWriteOffset = end;
+            pendingDeferredRingEnd = end;
+        }
+        return autoFlushedTicket;
     }
 
     public boolean isInitialized() {
@@ -262,6 +338,78 @@ public final class VulkanDmaEngine {
     public void releaseRebar(long bytes) {
         if (bytes > 0L) {
             rebarAllocatedBytes.updateAndGet(cur -> Math.max(0L, cur - bytes));
+        }
+    }
+
+    /**
+     * Submits all deferred chunk/entity DMA copies accumulated during the frame in ONE single
+     * coalesced {@code vkQueueSubmit} on the Transfer Queue, returning the signaled timeline value.
+     */
+    public long flushDeferredCopies(VulkanContext ctx) {
+        if (!initialized || (ctx != null && ctx.isDeviceLost())) {
+            return 0L;
+        }
+        synchronized (dmaLock) {
+            return flushDeferredCopiesLocked(ctx);
+        }
+    }
+
+    private long flushDeferredCopiesLocked(VulkanContext ctx) {
+        int count = pendingDeferredCopies.size();
+        if (count == 0) {
+            pendingDeferredRingStart = -1L;
+            pendingDeferredRingEnd = 0L;
+            return 0L;
+        }
+        DmaSlot slot = slots[slotCursor];
+        slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
+        waitSlotFinished(slot);
+
+        long rStart = Math.max(0L, pendingDeferredRingStart);
+        long rEnd = Math.max(rStart, pendingDeferredRingEnd);
+
+        java.util.ArrayList<CopySlice> sliceList = new java.util.ArrayList<>(count);
+        long[] srcOffsets = new long[count];
+        for (int i = 0; i < count; i++) {
+            DeferredCopy dc = pendingDeferredCopies.get(i);
+            sliceList.add(new CopySlice(MemorySegment.NULL, dc.dstBuffer(), dc.dstOffset(), dc.sizeBytes()));
+            srcOffsets[i] = dc.srcOffset();
+        }
+        pendingDeferredCopies.clear();
+        pendingDeferredRingStart = -1L;
+        pendingDeferredRingEnd = 0L;
+
+        try (Arena arena = TbbArena.ofConfined()) {
+            recordAndSubmitCopies(slot, ringStagingCarrier.buffer(), sliceList, srcOffsets, rStart, rEnd, arena);
+        }
+        return slot.signalValue;
+    }
+
+    private long uploadOversizedBatch(VulkanContext ctx, List<CopySlice> slices, long totalAligned, long[] alignedSizes) {
+        try (var transientStaging = ctx.createBufferCarrier(totalAligned, 1 /* TRANSFER_SRC */, 2 | 4);
+             Arena arena = TbbArena.ofConfined()) {
+            MemorySegment mapped = transientStaging.mapPersistent(device, totalAligned, arena);
+
+            long[] srcOffsets = new long[slices.size()];
+            long cursor = 0L;
+            for (int i = 0; i < slices.size(); i++) {
+                CopySlice s = slices.get(i);
+                srcOffsets[i] = cursor;
+                if (s.sizeBytes() > 0L) {
+                    MemorySegment.copy(s.srcHostSegment(), 0L, mapped, cursor, s.sizeBytes());
+                }
+                cursor += alignedSizes[i];
+            }
+            transientStaging.unmapIfNeeded(device);
+
+            synchronized (dmaLock) {
+                DmaSlot slot = slots[slotCursor];
+                slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
+                waitSlotFinished(slot);
+                recordAndSubmitCopies(slot, transientStaging.buffer(), slices, srcOffsets, 0L, 0L, arena);
+                waitSlotFinished(slot);
+                return slot.signalValue;
+            }
         }
     }
 
@@ -345,34 +493,48 @@ public final class VulkanDmaEngine {
         return signalVal;
     }
 
-    private long uploadOversizedBatch(VulkanContext ctx, List<CopySlice> slices, long totalAligned, long[] alignedSizes) {
-        try (var transientStaging = ctx.createBufferCarrier(totalAligned, 1 /* TRANSFER_SRC */, 2 | 4);
-             Arena arena = TbbArena.ofConfined()) {
-            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            Vulkan.vkMapMemory(device, transientStaging.memory(), 0L, totalAligned, 0, pMap);
-            MemorySegment mapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalAligned);
+    public synchronized void destroy() {
+        if (device.equals(MemorySegment.NULL)) return;
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
 
-            long[] srcOffsets = new long[slices.size()];
-            long cursor = 0L;
-            for (int i = 0; i < slices.size(); i++) {
-                CopySlice s = slices.get(i);
-                srcOffsets[i] = cursor;
-                if (s.sizeBytes() > 0L) {
-                    MemorySegment.copy(s.srcHostSegment(), 0L, mapped, cursor, s.sizeBytes());
-                }
-                cursor += alignedSizes[i];
-            }
-            Vulkan.vkUnmapMemory(device, transientStaging.memory());
-
-            synchronized (dmaLock) {
-                DmaSlot slot = slots[slotCursor];
-                slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
-                waitSlotFinished(slot);
-                recordAndSubmitCopies(slot, transientStaging.buffer(), slices, srcOffsets, 0L, 0L, arena);
-                waitSlotFinished(slot);
-                return slot.signalValue;
-            }
+        synchronized (dmaLock) {
+            pendingDeferredCopies.clear();
+            pendingDeferredRingStart = -1L;
+            pendingDeferredRingEnd = 0L;
         }
+        if (initialized && timelineEnabled && nextTimelineValue > 0L) {
+            waitTimeline(nextTimelineValue);
+        }
+
+        if (ringStagingCarrier != null) {
+            if (!ringMapped.equals(MemorySegment.NULL)) {
+                ringStagingCarrier.unmapIfNeeded(device);
+                ringMapped = MemorySegment.NULL;
+            }
+            ringStagingCarrier.close();
+            ringStagingCarrier = null;
+        }
+
+        if (!timelineSemaphore.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySemaphore(device, timelineSemaphore, vkAlloc);
+            timelineSemaphore = MemorySegment.NULL;
+        }
+
+        for (int i = 0; i < DMA_SLOT_COUNT; i++) {
+            if (slots[i] != null && !slots[i].fallbackFence.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyFence(device, slots[i].fallbackFence, vkAlloc);
+            }
+            slots[i] = null;
+        }
+
+        if (!transferCommandPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyCommandPool(device, transferCommandPool, vkAlloc);
+            transferCommandPool = MemorySegment.NULL;
+        }
+
+        rebarAllocatedBytes.set(0L);
+        initialized = false;
+        LOGGER.info("[VulkanDmaEngine] Shutdown complete.");
     }
 
     private void recordAndSubmitCopies(DmaSlot slot,
@@ -547,42 +709,11 @@ public final class VulkanDmaEngine {
         return s1 < e2 && s2 < e1;
     }
 
-    public synchronized void destroy() {
-        if (device.equals(MemorySegment.NULL)) return;
-        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
-
-        if (initialized && timelineEnabled && nextTimelineValue > 0L) {
-            waitTimeline(nextTimelineValue);
-        }
-
-        if (ringStagingCarrier != null) {
-            if (!ringMapped.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, ringStagingCarrier.memory());
-                ringMapped = MemorySegment.NULL;
-            }
-            ringStagingCarrier.close();
-            ringStagingCarrier = null;
-        }
-
-        if (!timelineSemaphore.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySemaphore(device, timelineSemaphore, vkAlloc);
-            timelineSemaphore = MemorySegment.NULL;
-        }
-
-        for (int i = 0; i < DMA_SLOT_COUNT; i++) {
-            if (slots[i] != null && !slots[i].fallbackFence.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyFence(device, slots[i].fallbackFence, vkAlloc);
-            }
-            slots[i] = null;
-        }
-
-        if (!transferCommandPool.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyCommandPool(device, transferCommandPool, vkAlloc);
-            transferCommandPool = MemorySegment.NULL;
-        }
-
-        rebarAllocatedBytes.set(0L);
-        initialized = false;
-        LOGGER.info("[VulkanDmaEngine] Shutdown complete.");
+    private record DeferredCopy(
+            MemorySegment dstBuffer,
+            long srcOffset,
+            long dstOffset,
+            long sizeBytes
+    ) {
     }
 }

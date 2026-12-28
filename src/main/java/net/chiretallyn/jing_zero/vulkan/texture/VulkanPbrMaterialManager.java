@@ -2158,9 +2158,7 @@ public final class VulkanPbrMaterialManager {
             }
 
             try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-                Vulkan.vkMapMemory(device, emissiveConfigCarrier.memory(), 0L, totalBytes, 0, pMap);
-                this.mappedEmissiveConfig = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(totalBytes);
+                this.mappedEmissiveConfig = emissiveConfigCarrier.mapPersistent(device, totalBytes, arena);
                 this.mappedEmissiveConfig.fill((byte) 0);
             }
 
@@ -2647,7 +2645,7 @@ public final class VulkanPbrMaterialManager {
             MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
             if (emissiveConfigCarrier != null) {
                 if (!mappedEmissiveConfig.equals(MemorySegment.NULL)) {
-                    Vulkan.vkUnmapMemory(device, emissiveConfigCarrier.memory());
+                    emissiveConfigCarrier.unmapIfNeeded(device);
                     mappedEmissiveConfig = MemorySegment.NULL;
                 }
                 if (emissiveConfigRebarBytes > 0L) {

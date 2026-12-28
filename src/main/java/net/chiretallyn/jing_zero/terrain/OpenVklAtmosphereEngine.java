@@ -581,6 +581,10 @@ public final class OpenVklAtmosphereEngine {
         }
     }
 
+    public boolean hasPendingUpload() {
+        return gpuVolumeReady && uploadPending;
+    }
+
     public synchronized boolean ensureInitialized(VulkanContext ctx) {
         if (gpuVolumeReady) return true;
         if (ctx == null || !ctx.isInitialized()) return false;
@@ -717,9 +721,7 @@ public final class OpenVklAtmosphereEngine {
             volSampler = MemorySegment.ofAddress(pSamp.get(ValueLayout.JAVA_LONG, 0L));
 
             stagingBuffer = ctx.allocateBuffer(STAGING_BYTES, 1 /* TRANSFER_SRC */, 2 | 4 /* HOST_VISIBLE | COHERENT */);
-            MemorySegment pMap = arena.allocate(Vulkan.C_POINTER);
-            VulkanFastCmd.mapMemory(vkDevice.address(), stagingBuffer.memory().address(), 0L, STAGING_BYTES, 0, pMap.address());
-            mappedStaging = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0L)).reinterpret(STAGING_BYTES);
+            mappedStaging = stagingBuffer.mapPersistent(vkDevice, STAGING_BYTES, arena);
             mappedStaging.fill((byte) 0);
 
             ctx.transitionSwapchainImage(volImage, 0, 5 /* SHADER_READ_ONLY_OPTIMAL */,
@@ -997,7 +999,7 @@ public final class OpenVklAtmosphereEngine {
             }
             if (stagingBuffer != null) {
                 if (!mappedStaging.equals(MemorySegment.NULL)) {
-                    VulkanFastCmd.unmapMemory(vkDevice.address(), stagingBuffer.memory().address());
+                    stagingBuffer.unmapIfNeeded(vkDevice);
                     mappedStaging = MemorySegment.NULL;
                 }
                 stagingBuffer.close();

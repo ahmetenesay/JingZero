@@ -133,6 +133,18 @@ public final class VulkanVmaAllocator {
             boolean concurrentTransferGraphics,
             int graphicsFamily,
             int transferFamily) {
+        return allocateBuffer(sizeBytes, usageFlags, requiredPropertyFlags,
+                concurrentTransferGraphics, graphicsFamily, transferFamily, -1);
+    }
+
+    public VulkanVramCleaner.VulkanBufferCarrier allocateBuffer(
+            long sizeBytes,
+            int usageFlags,
+            int requiredPropertyFlags,
+            boolean concurrentTransferGraphics,
+            int graphicsFamily,
+            int transferFamily,
+            int computeFamily) {
         if (!isAvailable() || sizeBytes <= 0L) {
             return null;
         }
@@ -144,10 +156,22 @@ public final class VulkanVmaAllocator {
             VkBufferCreateInfo.size(bufInfo, sizeBytes);
             VkBufferCreateInfo.usage(bufInfo, usageFlags);
 
+            int[] fams = new int[3];
+            int famCount = 0;
+            fams[famCount++] = graphicsFamily;
             if (concurrentTransferGraphics && transferFamily >= 0 && transferFamily != graphicsFamily) {
-                MemorySegment pFamilies = arena.allocateFrom(ValueLayout.JAVA_INT, graphicsFamily, transferFamily);
+                fams[famCount++] = transferFamily;
+            }
+            if (concurrentTransferGraphics && computeFamily >= 0 && computeFamily != graphicsFamily && computeFamily != transferFamily) {
+                fams[famCount++] = computeFamily;
+            }
+            if (famCount >= 2) {
+                MemorySegment pFamilies = arena.allocate(ValueLayout.JAVA_INT, famCount);
+                for (int fi = 0; fi < famCount; fi++) {
+                    pFamilies.setAtIndex(ValueLayout.JAVA_INT, fi, fams[fi]);
+                }
                 VkBufferCreateInfo.sharingMode(bufInfo, 1 /* VK_SHARING_MODE_CONCURRENT */);
-                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, 2);
+                VkBufferCreateInfo.queueFamilyIndexCount(bufInfo, famCount);
                 VkBufferCreateInfo.pQueueFamilyIndices(bufInfo, pFamilies);
             } else {
                 VkBufferCreateInfo.sharingMode(bufInfo, 0 /* VK_SHARING_MODE_EXCLUSIVE */);
@@ -161,16 +185,17 @@ public final class VulkanVmaAllocator {
             MemorySegment allocCreate = VmaAllocationCreateInfo.allocate(arena);
             allocCreate.fill((byte) 0);
             if (hostVisible && deviceLocal) {
-                // Resizable BAR candidate with offset-0 VkDeviceMemory compatibility
+                // Resizable BAR: VMA sub-allocated & persistently mapped (eliminates 1-to-1 VkDeviceMemory explosion)
                 VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO());
                 VmaAllocationCreateInfo.flags(allocCreate,
-                        Vma.VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT()
+                        Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT()
                                 | Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT());
                 VmaAllocationCreateInfo.requiredFlags(allocCreate, requiredPropertyFlags);
             } else if (hostVisible) {
+                // Host-visible staging/uniform/entity buffers: VMA sub-allocated & persistently mapped
                 VmaAllocationCreateInfo.usage(allocCreate, Vma.VMA_MEMORY_USAGE_AUTO_PREFER_HOST());
                 VmaAllocationCreateInfo.flags(allocCreate,
-                        Vma.VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT()
+                        Vma.VMA_ALLOCATION_CREATE_MAPPED_BIT()
                                 | Vma.VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT());
                 VmaAllocationCreateInfo.requiredFlags(allocCreate, requiredPropertyFlags);
             } else {
@@ -192,6 +217,8 @@ public final class VulkanVmaAllocator {
             long bufferHandle = pBuf.get(ValueLayout.JAVA_LONG, 0);
             long allocHandle = pAlloc.get(ValueLayout.JAVA_LONG, 0);
             long memoryHandle = VmaAllocationInfo.deviceMemory(allocInfo).address();
+            long memoryOffset = VmaAllocationInfo.offset(allocInfo);
+            long mappedAddr = VmaAllocationInfo.pMappedData(allocInfo).address();
             long allocSize = Math.max(sizeBytes, VmaAllocationInfo.size(allocInfo));
             final long vmaHandle = allocator.address();
             final AtomicBoolean freed = new AtomicBoolean(false);
@@ -208,7 +235,8 @@ public final class VulkanVmaAllocator {
                 }
             };
             activeAllocations.put(allocHandle, vmaDestroy);
-            return VulkanVramCleaner.createVmaBufferCarrier(device, bufferHandle, memoryHandle, allocSize, vmaDestroy);
+            return VulkanVramCleaner.createVmaBufferCarrier(
+                    device, bufferHandle, memoryHandle, memoryOffset, mappedAddr, allocSize, vmaDestroy);
         } catch (Throwable t) {
             LOGGER.debug("[VulkanVmaAllocator] vmaCreateBuffer failed ({}), falling back.", t.getMessage());
             return null;

@@ -860,7 +860,10 @@ public final class GpuEntityModelCompiler {
             if (isWatertight2D) {
                 pbrFlags &= ~VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
             }
-            sbtOffset = isAlphaOrTrans ? 2 : 0;
+            boolean isTranslucentOnly = !isWatertight2D && !isFlatSpriteItem
+                    && (pbrFlags & VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT) != 0
+                    && (pbrFlags & VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT) == 0;
+            sbtOffset = isTranslucentOnly ? 4 : (isAlphaOrTrans ? 2 : 0);
             instFlags = isAlphaOrTrans ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE;
             instanceIdx = recordGpuDirectionalBlockInstance(
                     baked, worldMat4, idNorm3, binding, combinedLight, combinedOverlay, 1.0f, 1.0f, 1.0f, 1.0f);

@@ -157,7 +157,10 @@ void main() {
                 rngSeed ^ (bounce * 0x9E3779B9u) ^ (transDepth * 0x27D4EB2Du) ^ (s * 0x85EBCA6Bu),
                 bounce, 0u, vec3(1.0));
 
-            uint rayFlags = gl_RayFlagsNoneEXT;
+            // Hardware RT Core Any-Hit Bypass: ALL secondary diffuse GI bounces (bounce >= 1) run with
+            // gl_RayFlagsOpaqueEXT -> 100% fixed-function RT Core BVH/triangle traversal with ZERO SM context switches
+            // through forest leaves/grass! Primary (bounce == 0) keeps exact pixel-accurate cutout Any-Hit.
+            uint rayFlags = (bounce >= 1u) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoneEXT;
             float tMin = (bounce == 0u && transDepth == 0u) ? push.rayMinDist : 0.006;
 
             // Faz 2 Hybrid Meshlet Primary G-Buffer Fast-Path:
@@ -171,11 +174,12 @@ void main() {
                     bool isDhRasterHit = (gPosValid.w > 1.5);
                     if (gDist > push.rayMinDist && gDist < push.rayMaxDist) {
                         // Foreground water/glass/entity check (mask 0x02 skips ALL static opaque terrain BLASes!):
-                        // MUST trace full depth up to gDist - 0.04 (never cap at 48m/64m!) so distant oceans,
-                        // rivers, and DH water surfaces remain 100% visible over rasterized seafloors!
+                        // Translucent water/glass now binds HitGroup 4 (NULL Any-Hit!) -> 0 SM stalls over oceans!
+                        // Beyond 72m or DH horizon, force gl_RayFlagsOpaqueEXT so distant entities skip Any-Hit too.
                         float fgMaxDist = min(gDist - 0.04, push.rayMaxDist);
                         if (fgMaxDist > 0.12) {
-                            JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
+                            uint fgFlags = (isDhRasterHit || gDist > 72.0) ? gl_RayFlagsOpaqueEXT : rayFlags;
+                            JZ_TRACE_RADIANCE_MASK(fgFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
                         }
                         if (prd.hitKind == 0u) {
                             vec4 gAlbAo = textureLod(gbufAlbedoAoSampler, unjitteredUV, 0.0);
@@ -735,7 +739,8 @@ void main() {
                         initHitPayload(prd, savedHitPos + specDir * reflMaxDist, reflMaxDist, savedRough,
                             rngSeed ^ 0x6C8E9CF5u ^ (s * 0x85EBCA6Bu), 1u, 4u, vec3(0.0));
 
-                        JZ_TRACE_RADIANCE(gl_RayFlagsNoneEXT,
+                        uint specRayFlags = (savedRough >= 0.12) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoneEXT;
+                        JZ_TRACE_RADIANCE(specRayFlags,
                         savedHitPos + geomN * 0.012, 0.008, specDir, reflMaxDist);
 
                         vec3 specRad = vec3(prd.radiance);
@@ -812,7 +817,7 @@ void main() {
                             initHitPayload(prd, savedHitPos + probeDir * 14.0, 14.0, savedRough,
                                 rngSeed ^ (0x2F6E2B1u * uint(k + 1)), 1u, 4u, vec3(0.0));
 
-                            traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                            traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 2, 0,
                                         savedHitPos + geomN * 0.012, 0.01, probeDir, 14.0, 0);
 
                             vec3 armWater32 = vec3(prd.waterColor);
@@ -949,13 +954,28 @@ void main() {
             if (bounce == 0u) {
                 vec2 sobol = OwenScrambledSobol(uvec2(pixel), s, frameIdx);
                 uBranch = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 29u);
+                #ifndef JZ_ENABLE_SER
+                // Non-SER GPUs (Ampere RTX 30, Turing, RDNA 2/3/4): 4x4 tile-coherent hemisphere stratification
+                // keeps 16-32 warp threads traversing the SAME BVH branches & L1/L2 cache lines while rotating
+                // cleanly every frame via Owen-scrambled Sobol + compact per-pixel blue-noise decorrelation!
+                vec2 tileSobol = OwenScrambledSobol(uvec2(pixel) >> 2u, s, frameIdx);
+                u1 = fract(tileSobol.x + (sobol.x - 0.5) * 0.24);
+                u2 = fract(tileSobol.y + (sobol.y - 0.5) * 0.24);
+                #else
                 u1 = sobol.x;
                 u2 = sobol.y;
+                #endif
             } else {
                 vec2 sobolB = OwenScrambledSobol(uvec2(pixel) + uvec2(bounce * 37u, bounce * 71u), s + bounce * 3u, frameIdx);
                 uBranch = SpatiotemporalBlueNoise(uvec2(pixel) + uvec2(bounce * 17u, bounce * 43u), frameIdx + s * 29u + bounce * 11u);
+                #ifndef JZ_ENABLE_SER
+                vec2 tileSobolB = OwenScrambledSobol((uvec2(pixel) >> 2u) + uvec2(bounce * 13u, bounce * 29u), s + bounce * 3u, frameIdx);
+                u1 = fract(tileSobolB.x + (sobolB.x - 0.5) * 0.24);
+                u2 = fract(tileSobolB.y + (sobolB.y - 0.5) * 0.24);
+                #else
                 u1 = sobolB.x;
                 u2 = sobolB.y;
+                #endif
             }
 
             vec3 nextDir;
@@ -990,7 +1010,7 @@ void main() {
                         initHitPayload(prd, savedHitPosGi + probeDir * probeMaxDist, probeMaxDist, 1.0,
                             rngSeed ^ 0x3C6EF372u ^ (s * 0x85EBCA6Bu), 1u, 0u, vec3(1.0));
 
-                        traceRayEXT(topLevelAS, gl_RayFlagsNoneEXT, 0xFF, 0, 2, 0,
+                        traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 2, 0,
                             savedHitPosGi + geomN * 0.010, 0.008, probeDir, probeMaxDist, 0);
 
                         vec3 probeRad = vec3(prd.radiance);

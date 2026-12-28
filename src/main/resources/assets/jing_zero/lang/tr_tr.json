@@ -889,5 +889,16 @@
   "jz.video.opt.dh_raster_shading": "Uzak Ufuk Rasterizasyon Gölgelemesi",
   "jz.video.opt.dh_raster_shading.desc": "Uzak Ufuk (Distant Horizon) yığınlarını Işın İzleme (RT) yerine hızlı donanımsal rasterizasyon ile gölgeler.\\n• Açık (Önerilen): Uzak ufuk geometrisini ağır RT sekmeleri, yansımaları ve gölge ışınlarından çıkararak ciddi FPS artışı sağlar.\\n• Kapalı: Uzak ufku tam Donanımsal Işın İzleme ile işler.",
   "jz.video.opt.adaptive_dist_raster": "Çözünürlüğe Duyarlı Uzak RT Sınırı",
-  "jz.video.opt.adaptive_dist_raster.desc": "Ekran çözünürlüğü ve görüş açısına (FOV) göre gözle fark edilemeyen uzaklıktan sonraki standart yığınlarda RT yerine hızlı rasterizasyon gölgelemesi kullanır.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Kapalı: Tüm standart yığınlarda tam Donanımsal Işın İzleme kullanır."
+  "jz.video.opt.adaptive_dist_raster.desc": "Ekran çözünürlüğü ve görüş açısına (FOV) göre gözle fark edilemeyen uzaklıktan sonraki standart yığınlarda RT yerine hızlı rasterizasyon gölgelemesi kullanır.\\n• 1080p: ~86m | 1440p: ~114m | 4K: ~171m.\\n• Kapalı: Tüm standart yığınlarda tam Donanımsal Işın İzleme kullanır.",
+  "jz.video.grp.feature_ladder": "GPU Donanım Özellik Merdiveni",
+  "jz.video.grp.feature_ladder.desc": "GPU silikonundaki gerçek donanım birimlerini sürücü emülasyonundan ayırır. Değişiklikler bir sonraki başlatmada geçerlidir.",
+  "jz.video.opt.gpu_omm_mode": "Opaklık Mikro-Haritası (OMM)",
+  "jz.video.opt.gpu_omm_mode.desc": "VK_EXT_opacity_micromap politikası. RTX 40/50, RX 9000 ve Arc Battlemage kartlarda doğal donanım hızlandırması vardır; RTX 30 (Ampere) kartlarda sürücü yavaş emülasyon yapar. (Yeniden başlatma gerekir)",
+  "jz.video.opt.gpu_ser_mode": "Işın Yeniden Sıralama (SER)",
+  "jz.video.opt.gpu_ser_mode.desc": "VK_NV_ray_tracing_invocation_reorder politikası. RTX 40/50 ve Intel Arc kartlarda donanımsal ışın sıralama yapar; RTX 30 (Ampere) kartlarda yazılım emülasyonuna düşer. (Yeniden başlatma gerekir)",
+  "jz.video.opt.gpu_mesh_mode": "Donanımsal Mesh Shader",
+  "jz.video.opt.gpu_mesh_mode.desc": "VK_EXT_mesh_shader politikası. Turing/RDNA2/Arc ve üzeri kartlarda donanımsal Meshlet G-Buffer ve Gölge Haritası hattını etkinleştirir. (Yeniden başlatma gerekir)",
+  "jz.video.val.feature_ladder.0": "Otomatik (Sadece Donanım)",
+  "jz.video.val.feature_ladder.1": "Açık (Emülasyon Dahil)",
+  "jz.video.val.feature_ladder.2": "Kapalı"
 }

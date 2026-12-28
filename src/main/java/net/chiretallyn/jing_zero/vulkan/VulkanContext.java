@@ -161,6 +161,10 @@ public final class VulkanContext {
     private int subgroupSupportedOperations = 0;
     private MemorySegment pfnVkCmdTraceRaysKHR = null;
 
+    private final int[] cachedMemTypePropertyFlags = new int[32];
+    // Cached VkPhysicalDeviceMemoryProperties (eliminates 65+ driver queries/frame in findMemoryType)
+    private int cachedMemTypeCount = 0;
+
     // Vulkan GPU Timestamp Profiler (per in-flight frame slot: 16 named passes = 32 timestamps)
     private static final int TIMESTAMPS_PER_FRAME = VulkanGpuProfiler.QUERIES_PER_FRAME;
     private MemorySegment timestampQueryPool = MemorySegment.NULL;
@@ -233,6 +237,12 @@ public final class VulkanContext {
             try (Arena hArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(hArena);
                 Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
+                int mtCount = Math.min(32, Math.max(0, VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps)));
+                MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+                for (int m = 0; m < mtCount; m++) {
+                    cachedMemTypePropertyFlags[m] = VkMemoryType.propertyFlags(VkMemoryType.asSlice(memTypes, m));
+                }
+                this.cachedMemTypeCount = mtCount;
                 heapCount = Math.max(1, VkPhysicalDeviceMemoryProperties.memoryHeapCount(memProps));
                 MemorySegment heaps = VkPhysicalDeviceMemoryProperties.memoryHeaps(memProps);
                 for (int h = 0; h < heapCount; h++) {
@@ -599,13 +609,9 @@ public final class VulkanContext {
                     && supportedExts.contains("VK_KHR_present_wait");
             boolean hasAmdShaderCoreProps = supportedExts.contains("VK_AMD_shader_core_properties2");
 
-            if (hasSerExt) extNames.add(Vulkan.VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME());
-            if (hasOmmExt) {
-                extNames.add(Vulkan.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME());
-            }
-            if (hasMeshExt) {
-                extNames.add(Vulkan.VK_EXT_MESH_SHADER_EXTENSION_NAME());
-            }
+            // Note: VK_NV_ray_tracing_invocation_reorder, VK_EXT_opacity_micromap, and VK_EXT_mesh_shader
+            // are gated below through GpuFeatureLadder AFTER vkGetPhysicalDeviceFeatures2 so driver-emulated
+            // extensions (e.g. OMM/SER on Ampere RTX 30) are never loaded unless explicitly opted into.
             if (hasPushDescExt) {
                 extNames.add(arena.allocateFrom("VK_KHR_push_descriptor"));
             }
@@ -908,8 +914,30 @@ public final class VulkanContext {
                     VkPhysicalDeviceVulkan14Features.indexTypeUint8(vk14Features, Vulkan.VK_TRUE());
                 }
                 enableTail = vk14Features;
-                if (hasSerExt && serQuery != null
-                        && VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.rayTracingInvocationReorder(serQuery) != 0) {
+                boolean driverSerSupported = hasSerExt && serQuery != null
+                        && VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.rayTracingInvocationReorder(serQuery) != 0;
+                boolean driverOmmSupported = hasOmmExt && ommQuery != null
+                        && VkPhysicalDeviceOpacityMicromapFeaturesEXT.micromap(ommQuery) != 0;
+                boolean driverMeshSupported = hasMeshExt && meshQuery != null
+                        && VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader(meshQuery) != 0;
+
+                var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+                GpuFeatureLadder ladder = GpuFeatureLadder.getInstance();
+                ladder.evaluate(
+                        physicalDeviceInfo.vendorId(),
+                        physicalDeviceInfo.deviceId(),
+                        physicalDeviceInfo.name(),
+                        hasRT,
+                        driverMeshSupported,
+                        driverOmmSupported,
+                        driverSerSupported,
+                        vCfg.gpuOmmMode,
+                        vCfg.gpuSerMode,
+                        vCfg.gpuMeshShaderMode
+                );
+
+                if (ladder.isSerActive()) {
+                    extNames.add(Vulkan.VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME());
                     MemorySegment serFeatures = VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.allocate(arena);
                     VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.sType(serFeatures,
                             Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV());
@@ -918,8 +946,8 @@ public final class VulkanContext {
                     this.invocationReorderEnabled = true;
                     enableTail = serFeatures;
                 }
-                if (hasOmmExt && ommQuery != null
-                        && VkPhysicalDeviceOpacityMicromapFeaturesEXT.micromap(ommQuery) != 0) {
+                if (ladder.isOmmActive()) {
+                    extNames.add(Vulkan.VK_EXT_OPACITY_MICROMAP_EXTENSION_NAME());
                     MemorySegment ommFeatures = VkPhysicalDeviceOpacityMicromapFeaturesEXT.allocate(arena);
                     VkPhysicalDeviceOpacityMicromapFeaturesEXT.sType(ommFeatures,
                             Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_EXT());
@@ -928,8 +956,8 @@ public final class VulkanContext {
                     this.opacityMicromapEnabled = true;
                     enableTail = ommFeatures;
                 }
-                if (hasMeshExt && meshQuery != null
-                        && VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader(meshQuery) != 0) {
+                if (ladder.isMeshShaderActive()) {
+                    extNames.add(Vulkan.VK_EXT_MESH_SHADER_EXTENSION_NAME());
                     MemorySegment meshFeatures = VkPhysicalDeviceMeshShaderFeaturesEXT.allocate(arena);
                     VkPhysicalDeviceMeshShaderFeaturesEXT.sType(meshFeatures,
                             Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT());
@@ -940,6 +968,11 @@ public final class VulkanContext {
                     VkPhysicalDeviceMeshShaderFeaturesEXT.meshShader(meshFeatures, Vulkan.VK_TRUE());
                     this.meshShaderEnabled = true;
                     enableTail = meshFeatures;
+                }
+                // Rebuild pExtensions array now that ladder-gated extensions (OMM/SER/MeshShader) are finalized
+                pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
+                for (int i = 0; i < extNames.size(); i++) {
+                    pExtensions.setAtIndex(Vulkan.C_POINTER, i, extNames.get(i));
                 }
                 pNextChain = enableTail;
             }
@@ -1526,14 +1559,18 @@ public final class VulkanContext {
                     gpuProf.resetFrameSlot(cmdAddr, currentFrame);
                     gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
                     // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
-                    gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
-                    try {
-                        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().recordPendingUploads(cmd);
-                    } finally {
-                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                    if (texMgr.hasPendingUploads()) {
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                        try {
+                            texMgr.recordPendingUploads(cmd);
+                        } finally {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                        }
                     }
 
-                    if (net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()) {
+                    boolean playingIntroVideo = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying();
+                    if (playingIntroVideo) {
                         net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().recordPresentFrame(
                                 cmd, arena, swapchain.getImages().get(imageIndex), windowWidth, windowHeight);
                     } else {
@@ -1605,16 +1642,24 @@ public final class VulkanContext {
                     } finally {
                         endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", nvtxComp);
                     }
-                    // 2. Batched ZERO-STALL BLAS builds + async static BLAS compactions:
+                        // 2. Flush all deferred chunk/entity DMA copies in ONE batched Queue 1 submit,
+                        //    then run batched ZERO-STALL BLAS builds + async static BLAS compactions:
                     //    When Async Compute BLAS is enabled on a dedicated Compute Queue (Queue 2), static terrain
                     //    OMM/BLAS/Compactions execute 100% asynchronously on Queue 2 (waits GPU-to-GPU on Queue 1 DMA,
                     //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
                     //    urgent 0-latency dynamic entities / local player block edits!
-                        long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
-                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
-                    try {
                         var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
+                        long flushedDmaTicket = dmaEngine.flushDeferredCopies(this);
+                        if (flushedDmaTicket > 0L) {
+                            blasMgr.trackPendingDmaTimeline(flushedDmaTicket);
+                        }
                         boolean canAsyncBlas = isAsyncComputeBlasActive();
+                        boolean hasQueue0BlasWork = canAsyncBlas ? blasMgr.hasUrgentInlineWork() : blasMgr.hasAnyWork();
+                        long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
+                        if (hasQueue0BlasWork) {
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
+                        }
+                    try {
                         if (canAsyncBlas) {
                             pollCompletedAsyncBlasNonBlocking(arena);
                             if (blasMgr.hasAsyncStaticWork()) {
@@ -1666,12 +1711,16 @@ public final class VulkanContext {
                                 }
                             }
                             // Queue 0 handles ONLY urgent 0-frame-latency local edits & dynamic entities!
-                            blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, true);
-                        } else {
+                            if (hasQueue0BlasWork) {
+                                blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, true);
+                            }
+                        } else if (hasQueue0BlasWork) {
                             blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
                         }
                     } finally {
-                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
+                        if (hasQueue0BlasWork) {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
+                        }
                         endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
                     }
                         // 2.5. Hybrid Meshlet Primary G-Buffer Pass + 2048x2048 Hardware Sun Shadow Map (saturates RTX Raster + ROP + TMU!)
@@ -1748,8 +1797,10 @@ public final class VulkanContext {
             MemorySegment pWaitVals = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_LONG));
             int wi = 0;
             pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, imageAvailableSemaphores[currentFrame].address());
-            pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi,
-                    Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT());
+            int swapWaitStage = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()
+                    ? (Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
+                    : Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+            pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi, swapWaitStage);
             pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, 0L);
             wi++;
             if (waitCompute) {
@@ -2379,21 +2430,22 @@ public final class VulkanContext {
 
     public int findMemoryType(int typeFilter, int properties) {
         if (physicalDeviceInfo == null || physicalDeviceInfo.device() == null) return -1;
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
-            Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
-
-            int typeCount = VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps);
-            MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
-
-            for (int i = 0; i < typeCount; i++) {
-                if ((typeFilter & (1 << i)) != 0) {
-                    MemorySegment typeSlice = VkMemoryType.asSlice(memTypes, i);
-                    int flags = VkMemoryType.propertyFlags(typeSlice);
-                    if ((flags & properties) == properties) {
-                        return i;
-                    }
+        int mtCount = this.cachedMemTypeCount;
+        if (mtCount <= 0) {
+            try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+                Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
+                mtCount = Math.min(32, Math.max(0, VkPhysicalDeviceMemoryProperties.memoryTypeCount(memProps)));
+                MemorySegment memTypes = VkPhysicalDeviceMemoryProperties.memoryTypes(memProps);
+                for (int i = 0; i < mtCount; i++) {
+                    cachedMemTypePropertyFlags[i] = VkMemoryType.propertyFlags(VkMemoryType.asSlice(memTypes, i));
                 }
+                this.cachedMemTypeCount = mtCount;
+            }
+        }
+        for (int i = 0; i < mtCount; i++) {
+            if ((typeFilter & (1 << i)) != 0 && (cachedMemTypePropertyFlags[i] & properties) == properties) {
+                return i;
             }
         }
         return -1;
@@ -2436,15 +2488,16 @@ public final class VulkanContext {
         if (vma.isAvailable()) {
             int gFam = (physicalDeviceInfo != null) ? physicalDeviceInfo.graphicsQueueFamily() : 0;
             int tFam = (physicalDeviceInfo != null) ? physicalDeviceInfo.transferQueueFamily() : -1;
-            boolean conc = concurrentTransferGraphics && dmaEngine.isInitialized() && dmaEngine.isDedicatedTransferQueue();
+            int cFam = (physicalDeviceInfo != null && physicalDeviceInfo.dedicatedComputeQueue()) ? physicalDeviceInfo.computeQueueFamily() : -1;
+            boolean conc = concurrentTransferGraphics && ((dmaEngine.isInitialized() && dmaEngine.isDedicatedTransferQueue()) || cFam >= 0);
             if (tryRebar && dmaEngine.isInitialized() && dmaEngine.hasRebarBudget() && dmaEngine.tryReserveRebar(sizeBytes)) {
-                var rebarCarrier = vma.allocateBuffer(sizeBytes, usageFlags, primaryFlags, conc, gFam, tFam);
+                var rebarCarrier = vma.allocateBuffer(sizeBytes, usageFlags, primaryFlags, conc, gFam, tFam, cFam);
                 if (rebarCarrier != null) {
                     return new StreamingBufferAllocation(rebarCarrier, true, sizeBytes);
                 }
                 dmaEngine.releaseRebar(sizeBytes);
             }
-            var vmaCarrier = vma.allocateBuffer(sizeBytes, usageFlags, fallbackFlags, conc, gFam, tFam);
+            var vmaCarrier = vma.allocateBuffer(sizeBytes, usageFlags, fallbackFlags, conc, gFam, tFam, cFam);
             if (vmaCarrier != null) {
                 return new StreamingBufferAllocation(vmaCarrier, false, 0L);
             }
@@ -2829,12 +2882,11 @@ public final class VulkanContext {
                         0, 0, 0L, 0, 0L, 1, bar.address());
             });
 
-            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            if (Vulkan.vkMapMemory(device, staging.memory(), 0L, byteSize, 0, pMap) != Vulkan.VK_SUCCESS()) {
+            MemorySegment mapped = staging.mapPersistent(device, byteSize, arena);
+            if (mapped.equals(MemorySegment.NULL)) {
                 return null;
             }
             try {
-                MemorySegment mapped = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(byteSize);
                 int pixelCount = w * h;
                 int[] abgr = new int[pixelCount];
                 for (int i = 0; i < pixelCount; i++) {
@@ -2853,7 +2905,7 @@ public final class VulkanContext {
                 }
                 return abgr;
             } finally {
-                Vulkan.vkUnmapMemory(device, staging.memory());
+                staging.unmapIfNeeded(device);
             }
         } catch (Throwable t) {
             LOGGER.warn("[VulkanContext] Screenshot capture failed: {}", t.getMessage());

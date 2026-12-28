@@ -457,7 +457,7 @@ public abstract class LevelRendererMixin {
                     net.minecraft.client.renderer.RenderType.cutout(),
                     net.minecraft.client.renderer.RenderType.translucent()
             };
-            int[] sbtOffsets = {0, 2, 2, 2};
+            int[] sbtOffsets = {0, 2, 2, 4}; // 0=Opaque, 2=Cutout(AnyHit), 4=Translucent(Zero Radiance AnyHit!)
             int[] instFlags = {
                     VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
                     VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
@@ -494,8 +494,8 @@ public abstract class LevelRendererMixin {
             // nearby trees & immediate shadow casters) first, then far horizon chunks (<= 288 blocks).
             double[] maxDistSqRings = {96.0 * 96.0, 288.0 * 288.0};
             double[] minDistSqRings = {0.0, 96.0 * 96.0};
-            // Reserve 2 TLAS instance slots for Distant Horizons opaque + water BLASes so loaded chunks never starve DH.
-            int staticBudgetRemaining = Math.max(0, maxInstances - tlas.getDynamicInstanceCount() - 2);
+            // Reserve 8 TLAS instance slots for Distant Horizons 4-strip disjoint opaque + water BLASes so loaded chunks never starve DH.
+            int staticBudgetRemaining = Math.max(0, maxInstances - tlas.getDynamicInstanceCount() - 8);
 
             for (int ring = 0; ring < 2 && staticBudgetRemaining > 0; ring++) {
                 double minD2 = minDistSqRings[ring];
@@ -560,7 +560,7 @@ public abstract class LevelRendererMixin {
                                     tlas.touchStaticChunkInstance(
                                             colStaticBase | 2L, macroCol.translucentBlas(),
                                             (float) (colX << 4), (float) macroCol.minY(), (float) (colZ << 4),
-                                            2, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
+                                            4, blocksAtlasId, VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS,
                                             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT,
                                             frameSyncId, immediateLocalEdit);
                                     staticBudgetRemaining--;

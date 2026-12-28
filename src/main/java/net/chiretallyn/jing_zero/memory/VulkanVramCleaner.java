@@ -272,72 +272,17 @@ public final class VulkanVramCleaner {
     // =========================================================================
 
     /**
-     * On-heap carrier wrapping native Vulkan VkBuffer and VkDeviceMemory handles.
-     * When collected by Shenandoah GC, handles are freed via the frames-in-flight deferred destruction ring.
+     * Creates a Ghost Carrier backed directly by Vulkan Memory Allocator ({@code vmaCreateBuffer}).
+     * On cleanup, invokes {@code vmaDestroyAction} (which calls {@code vmaDestroyBuffer}) instead of
+     * double-calling {@code vkDestroyBuffer}.
      */
-    public static final class VulkanBufferCarrier implements AutoCloseable {
-        private static final VarHandle VH_CLOSED;
-        static {
-            try {
-                VH_CLOSED = MethodHandles.lookup().findVarHandle(VulkanBufferCarrier.class, "closed", int.class);
-            } catch (ReflectiveOperationException e) {
-                throw new ExceptionInInitializerError(e);
-            }
-        }
-
-        private final MemorySegment device;
-        private final long bufferHandle;
-        private final long memoryHandle;
-        private final long sizeBytes;
-        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_CLOSED VarHandle
-        private volatile int closed = 0;
-        private volatile Cleaner.Cleanable cleanable;
-
-        VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
-            this.device = device;
-            this.bufferHandle = bufferHandle;
-            this.memoryHandle = memoryHandle;
-            this.sizeBytes = sizeBytes;
-        }
-
-        void setCleanable(Cleaner.Cleanable cleanable) {
-            this.cleanable = cleanable;
-        }
-
-        public MemorySegment device() { return device; }
-        public long bufferHandle() { return bufferHandle; }
-        public long memoryHandle() { return memoryHandle; }
-        public MemorySegment buffer() { return MemorySegment.ofAddress(bufferHandle); }
-        public MemorySegment memory() { return MemorySegment.ofAddress(memoryHandle); }
-        public long sizeBytes() { return sizeBytes; }
-
-        public void copyFrom(MemorySegment src, long bytes) {
-            if (isClosed() || device == null || device.equals(MemorySegment.NULL) || memoryHandle == 0L || bytes <= 0L) return;
-            long copyLen = Math.min(bytes, sizeBytes);
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment ppData = arena.allocate(Vulkan.C_POINTER);
-                int res = Vulkan.vkMapMemory(device, MemorySegment.ofAddress(memoryHandle), 0L, copyLen, 0, ppData);
-                if (res == Vulkan.VK_SUCCESS()) {
-                    long mappedAddr = ppData.get(ValueLayout.JAVA_LONG, 0);
-                    MemorySegment mappedSeg = MemorySegment.ofAddress(mappedAddr).reinterpret(copyLen);
-                    MemorySegment.copy(src, 0L, mappedSeg, 0L, copyLen);
-                    Vulkan.vkUnmapMemory(device, MemorySegment.ofAddress(memoryHandle));
-                }
-            }
-        }
-
-        public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
-
-        @Override
-        public void close() {
-            if (VH_CLOSED.compareAndSet(this, 0, 1)) {
-                VarHandle.releaseFence();
-                Cleaner.Cleanable c = this.cleanable;
-                if (c != null) {
-                    c.clean();
-                }
-            }
-        }
+    public static VulkanBufferCarrier createVmaBufferCarrier(
+            MemorySegment device,
+            long bufferHandle,
+            long memoryHandle,
+            long sizeBytes,
+            Runnable vmaDestroyAction) {
+        return createVmaBufferCarrier(device, bufferHandle, memoryHandle, 0L, 0L, sizeBytes, vmaDestroyAction);
     }
 
     /**
@@ -479,21 +424,155 @@ public final class VulkanVramCleaner {
         return carrier;
     }
 
-    /**
-     * Creates a Ghost Carrier backed directly by Vulkan Memory Allocator ({@code vmaCreateBuffer}).
-     * On cleanup, invokes {@code vmaDestroyAction} (which calls {@code vmaDestroyBuffer}) instead of
-     * double-calling {@code vkDestroyBuffer}.
-     */
     public static VulkanBufferCarrier createVmaBufferCarrier(
             MemorySegment device,
             long bufferHandle,
             long memoryHandle,
+            long memoryOffset,
+            long mappedAddress,
             long sizeBytes,
             Runnable vmaDestroyAction) {
-        VulkanBufferCarrier carrier = new VulkanBufferCarrier(device, bufferHandle, memoryHandle, sizeBytes);
+        VulkanBufferCarrier carrier = new VulkanBufferCarrier(
+                device, bufferHandle, memoryHandle, memoryOffset, mappedAddress, mappedAddress != 0L, sizeBytes);
         Cleaner.Cleanable cleanable = registerBuffer(carrier, device, bufferHandle, memoryHandle, sizeBytes, vmaDestroyAction, true);
         carrier.setCleanable(cleanable);
         return carrier;
+    }
+
+    /**
+     * On-heap carrier wrapping native Vulkan VkBuffer and VkDeviceMemory handles.
+     * When collected by Shenandoah GC, handles are freed via the frames-in-flight deferred destruction ring.
+     */
+    public static final class VulkanBufferCarrier implements AutoCloseable {
+        private static final VarHandle VH_CLOSED;
+        static {
+            try {
+                VH_CLOSED = MethodHandles.lookup().findVarHandle(VulkanBufferCarrier.class, "closed", int.class);
+            } catch (ReflectiveOperationException e) {
+                throw new ExceptionInInitializerError(e);
+            }
+        }
+
+        private final MemorySegment device;
+        private final long bufferHandle;
+        private final long memoryHandle;
+        private final long memoryOffset;
+        private final long mappedAddress;
+        private final boolean vmaMapped;
+        private final long sizeBytes;
+        @SuppressWarnings("FieldMayBeFinal") // Mutated atomically via VH_CLOSED VarHandle
+        private volatile int closed = 0;
+        private volatile Cleaner.Cleanable cleanable;
+
+        VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle, long sizeBytes) {
+            this(device, bufferHandle, memoryHandle, 0L, 0L, false, sizeBytes);
+        }
+
+        VulkanBufferCarrier(MemorySegment device, long bufferHandle, long memoryHandle,
+                            long memoryOffset, long mappedAddress, boolean vmaMapped, long sizeBytes) {
+            this.device = device;
+            this.bufferHandle = bufferHandle;
+            this.memoryHandle = memoryHandle;
+            this.memoryOffset = memoryOffset;
+            this.mappedAddress = mappedAddress;
+            this.vmaMapped = vmaMapped;
+            this.sizeBytes = sizeBytes;
+        }
+
+        void setCleanable(Cleaner.Cleanable cleanable) {
+            this.cleanable = cleanable;
+        }
+
+        public MemorySegment device() { return device; }
+        public long bufferHandle() { return bufferHandle; }
+        public long memoryHandle() { return memoryHandle; }
+
+        public long memoryOffset() {
+            return memoryOffset;
+        }
+
+        public long mappedAddress() {
+            return mappedAddress;
+        }
+
+        public boolean isVmaMapped() {
+            return vmaMapped;
+        }
+        public MemorySegment buffer() { return MemorySegment.ofAddress(bufferHandle); }
+        public MemorySegment memory() { return MemorySegment.ofAddress(memoryHandle); }
+        public long sizeBytes() { return sizeBytes; }
+
+        /**
+         * Returns a CPU-writable {@link MemorySegment} for this buffer.
+         * For VMA-suballocated {@code MAPPED_BIT} buffers, returns VMA's persistent {@code pMappedData}
+         * pointer directly (zero {@code vkMapMemory} call and safe for shared VMA memory blocks).
+         * Falls back to {@code vkMapMemory} at {@code memoryOffset} for non-VMA carriers.
+         */
+        public MemorySegment mapPersistent(MemorySegment dev, long bytes, Arena arena) {
+            if (isClosed() || bytes <= 0L) return MemorySegment.NULL;
+            long mapLen = Math.min(bytes, sizeBytes);
+            if (mappedAddress != 0L) {
+                return MemorySegment.ofAddress(mappedAddress).reinterpret(mapLen);
+            }
+            if (dev == null || dev.equals(MemorySegment.NULL) || memoryHandle == 0L) {
+                return MemorySegment.NULL;
+            }
+            MemorySegment pData = arena.allocate(Vulkan.C_POINTER);
+            int res = net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.mapMemory(
+                    dev.address(), memoryHandle, memoryOffset, mapLen, 0, pData.address());
+            if (res != Vulkan.VK_SUCCESS()) {
+                return MemorySegment.NULL;
+            }
+            long addr = pData.get(ValueLayout.JAVA_LONG, 0);
+            return (addr != 0L) ? MemorySegment.ofAddress(addr).reinterpret(mapLen) : MemorySegment.NULL;
+        }
+
+        /**
+         * Unmaps this buffer if and only if it was explicitly mapped via {@code vkMapMemory}
+         * (no-op for VMA persistently-mapped sub-allocations so shared VMA blocks are never unmapped).
+         */
+        public void unmapIfNeeded(MemorySegment dev) {
+            if (vmaMapped || mappedAddress != 0L) {
+                return;
+            }
+            if (dev != null && !dev.equals(MemorySegment.NULL) && memoryHandle != 0L) {
+                net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.unmapMemory(dev.address(), memoryHandle);
+            }
+        }
+
+        public void copyFrom(MemorySegment src, long bytes) {
+            if (isClosed() || src == null || bytes <= 0L) return;
+            long copyLen = Math.min(bytes, sizeBytes);
+            if (mappedAddress != 0L) {
+                MemorySegment mappedSeg = MemorySegment.ofAddress(mappedAddress).reinterpret(copyLen);
+                MemorySegment.copy(src, 0L, mappedSeg, 0L, copyLen);
+                return;
+            }
+            if (device == null || device.equals(MemorySegment.NULL) || memoryHandle == 0L) return;
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment ppData = arena.allocate(Vulkan.C_POINTER);
+                int res = Vulkan.vkMapMemory(device, MemorySegment.ofAddress(memoryHandle), memoryOffset, copyLen, 0, ppData);
+                if (res == Vulkan.VK_SUCCESS()) {
+                    long addr = ppData.get(ValueLayout.JAVA_LONG, 0);
+                    MemorySegment mappedSeg = MemorySegment.ofAddress(addr).reinterpret(copyLen);
+                    MemorySegment.copy(src, 0L, mappedSeg, 0L, copyLen);
+                    Vulkan.vkUnmapMemory(device, MemorySegment.ofAddress(memoryHandle));
+                }
+            }
+        }
+
+        public boolean isClosed() { return ((int) VH_CLOSED.getAcquire(this)) != 0; }
+
+        @Override
+        public void close() {
+            if (VH_CLOSED.compareAndSet(this, 0, 1)) {
+                VarHandle.releaseFence();
+                Cleaner.Cleanable c = this.cleanable;
+                if (c != null) {
+                    c.clean();
+                }
+            }
+        }
     }
 
     /**

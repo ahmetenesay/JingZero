@@ -1119,6 +1119,31 @@ public class JZVideoSettingsScreen extends Screen {
                                 })
                 ));
 
+        var ladder = net.chiretallyn.jing_zero.vulkan.GpuFeatureLadder.getInstance();
+        String archBadge = ladder.isProbed() ? ladder.getArchitecture().displayName : "Vulkan 1.4";
+        String ladderDesc = tr("jz.video.grp.feature_ladder.desc") + "\nGPU: " + archBadge
+                + " | OMM: " + ladder.getOmmTier().labelTr
+                + " | SER: " + ladder.getSerTier().labelTr
+                + " | Mesh: " + ladder.getMeshShaderTier().labelTr;
+        addTreeGroup("cat7_feature_ladder", tr("jz.video.grp.feature_ladder"), true, ladderDesc,
+                cLeft, cW, rowH, curY, List.of(
+                        dropdownOpt(x, w, "gpu_omm_mode", trOptions("jz.video.val.feature_ladder", 3), cfg.gpuOmmMode,
+                                idx -> {
+                                    cfg.gpuOmmMode = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        dropdownOpt(x, w, "gpu_ser_mode", trOptions("jz.video.val.feature_ladder", 3), cfg.gpuSerMode,
+                                idx -> {
+                                    cfg.gpuSerMode = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        dropdownOpt(x, w, "gpu_mesh_mode", trOptions("jz.video.val.feature_ladder", 3), cfg.gpuMeshShaderMode,
+                                idx -> {
+                                    cfg.gpuMeshShaderMode = idx;
+                                    cfg.applyToEngine();
+                                })
+                ));
+
         addTreeGroup("cat7_storage", tr("jz.video.grp.storage"), true, tr("jz.video.grp.storage.desc"),
                 cLeft, cW, rowH, curY, List.of(
                         y -> new CyberSliderWidget(

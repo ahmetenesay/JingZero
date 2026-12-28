@@ -539,12 +539,11 @@ public final class VulkanDrawBridge {
 
     private MemorySegment mapCarrier(net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanBufferCarrier carrier,
                                      long sizeBytes, Arena arena) {
-        MemorySegment pData = arena.allocate(Vulkan.C_POINTER);
-        int res = VulkanFastCmd.mapMemory(device.address(), carrier.memory().address(), 0L, sizeBytes, 0, pData.address());
-        if (res != Vulkan.VK_SUCCESS()) {
-            throw new IllegalStateException("vkMapMemory failed in VulkanDrawBridge: " + res);
+        MemorySegment mapped = carrier.mapPersistent(device, sizeBytes, arena);
+        if (mapped.equals(MemorySegment.NULL)) {
+            throw new IllegalStateException("mapPersistent failed in VulkanDrawBridge");
         }
-        return MemorySegment.ofAddress(pData.get(ValueLayout.JAVA_LONG, 0)).reinterpret(sizeBytes);
+        return mapped;
     }
 
     private void allocateBuffers() {
@@ -1143,15 +1142,27 @@ public final class VulkanDrawBridge {
             float offscreenTimeSec = (float) ((System.nanoTime() - startTimeNanos) * 1e-9);
 
             // Execute offscreen RenderTarget clears, Dynamic Rendering FBO passes, and PostChain FBO->FBO blits
+            // Only emit GPU pass timestamps/labels when actual offscreen work exists this frame!
             if (useDynamicRendering) {
-                var gpuProf = VulkanGpuProfiler.getInstance();
-                int slot = VulkanContext.getInstance().getCurrentFrame();
-                gpuProf.beginPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
-                try {
-                    executeOffscreenRenderTargets(cmd, cmdAddr, pipe, offscreenTexMgr,
-                            offscreenClears, offscreenBlits, offscreenTimeSec);
-                } finally {
-                    gpuProf.endPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
+                boolean hasOffscreenWork = !offscreenClears.isEmpty() || !offscreenBlits.isEmpty();
+                if (!hasOffscreenWork) {
+                    for (int b = 0; b < batchCount; b++) {
+                        if (batchTargetFboTexId[b] > 0) {
+                            hasOffscreenWork = true;
+                            break;
+                        }
+                    }
+                }
+                if (hasOffscreenWork) {
+                    var gpuProf = VulkanGpuProfiler.getInstance();
+                    int slot = VulkanContext.getInstance().getCurrentFrame();
+                    gpuProf.beginPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
+                    try {
+                        executeOffscreenRenderTargets(cmd, cmdAddr, pipe, offscreenTexMgr,
+                                offscreenClears, offscreenBlits, offscreenTimeSec);
+                    } finally {
+                        gpuProf.endPass(cmd, slot, VulkanGpuProfiler.GpuPass.OFFSCREEN_2D);
+                    }
                 }
             }
 
@@ -1773,7 +1784,7 @@ public final class VulkanDrawBridge {
         for (int s = 0; s < FRAME_SLOTS; s++) {
             if (slotMappedVertices[s] != null && !slotMappedVertices[s].equals(MemorySegment.NULL)
                     && vertexCarriers[s] != null && !device.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, vertexCarriers[s].memory());
+                vertexCarriers[s].unmapIfNeeded(device);
             }
             slotMappedVertices[s] = MemorySegment.NULL;
             if (vertexCarriers[s] != null) {
@@ -1783,7 +1794,7 @@ public final class VulkanDrawBridge {
 
             if (slotMappedIndices[s] != null && !slotMappedIndices[s].equals(MemorySegment.NULL)
                     && indexCarriers[s] != null && !device.equals(MemorySegment.NULL)) {
-                Vulkan.vkUnmapMemory(device, indexCarriers[s].memory());
+                indexCarriers[s].unmapIfNeeded(device);
             }
             slotMappedIndices[s] = MemorySegment.NULL;
             if (indexCarriers[s] != null) {

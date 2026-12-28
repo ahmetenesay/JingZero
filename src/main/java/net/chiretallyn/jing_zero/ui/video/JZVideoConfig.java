@@ -113,6 +113,11 @@ public final class JZVideoConfig {
     public boolean dhRasterShadingOnly = true;            // Uzak Ufuk (DH) yığınlarını RT yerine donanımsal rasterizasyon ile gölgele
     public boolean adaptiveDistanceRasterShading = true;  // Ekran çözünürlüğüne göre gözle fark edilemeyen uzaklıktaki standart yığınlarda RT yerine rasterizasyon gölgeleme kullan
 
+    // Kategori 3b: GPU Donanım Özellik Merdiveni (GpuFeatureLadder) — 0=Otomatik (Sadece Donanım), 1=Açık (Emülasyon Dahil), 2=Kapalı
+    public int gpuOmmMode = 0;              // VK_EXT_opacity_micromap (Ada/Blackwell/RDNA4/Battlemage native; Ampere/RDNA3 emülasyon)
+    public int gpuSerMode = 0;              // VK_NV_ray_tracing_invocation_reorder (Ada/Blackwell/Intel Arc native; Ampere emülasyon)
+    public int gpuMeshShaderMode = 0;       // VK_EXT_mesh_shader (Turing+/RDNA2+/Arc native)
+
     // Kategori 4: Kalite, Eşyönsüz Süzme, RGSS & Anti-Aliasing (Tamamı Gerçek GPU/Shader Kodlu)
     public int aaMode = 4;                  // 0=Kapalı, 1=TAA, 2=FXAA, 3=TAA+FXAA, 4=Futuristic Multi-Complex AA (FMCAA: RSSAA+SOSAA+NSSAA+VSTAA+VASAA+FOVAA)
     public int rgssMode = 0;                // 0=Kapalı (1x), 1=RGSS 2x, 2=RGSS 4x
@@ -318,6 +323,9 @@ public final class JZVideoConfig {
             volumetricDevice = clampInt(p.getProperty("volumetricDevice"), 0, 2, volumetricDevice);
             computeMathDevice = clampInt(p.getProperty("computeMathDevice"), 0, 2, computeMathDevice);
             denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
+            gpuOmmMode = clampInt(p.getProperty("gpuOmmMode"), 0, 2, gpuOmmMode);
+            gpuSerMode = clampInt(p.getProperty("gpuSerMode"), 0, 2, gpuSerMode);
+            gpuMeshShaderMode = clampInt(p.getProperty("gpuMeshShaderMode"), 0, 2, gpuMeshShaderMode);
             cullingEnabled = parseBool(p.getProperty("cullingEnabled"), cullingEnabled);
             dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 1, dhLodDevice);
             dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
@@ -767,6 +775,9 @@ public final class JZVideoConfig {
         p.setProperty("dhVolumetricFlowMode", Integer.toString(dhVolumetricFlowMode));
         p.setProperty("dhRasterShadingOnly", Boolean.toString(dhRasterShadingOnly));
         p.setProperty("adaptiveDistanceRasterShading", Boolean.toString(adaptiveDistanceRasterShading));
+        p.setProperty("gpuOmmMode", Integer.toString(gpuOmmMode));
+        p.setProperty("gpuSerMode", Integer.toString(gpuSerMode));
+        p.setProperty("gpuMeshShaderMode", Integer.toString(gpuMeshShaderMode));
 
         p.setProperty("aaMode", Integer.toString(aaMode));
         p.setProperty("rgssMode", Integer.toString(rgssMode));

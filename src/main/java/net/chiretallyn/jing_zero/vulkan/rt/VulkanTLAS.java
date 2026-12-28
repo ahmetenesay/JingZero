@@ -49,9 +49,17 @@ public final class VulkanTLAS {
     public static final int INSTANCE_FLAG_SOLID_OPAQUE   = 0x1 | 0x4; // TRIANGLE_FACING_CULL_DISABLE | FORCE_OPAQUE
     public static final int INSTANCE_FLAG_ALPHA_OR_TRANS = 0x1 | 0x8; // TRIANGLE_FACING_CULL_DISABLE | FORCE_NO_OPAQUE
 
+    // PREFER_FAST_BUILD | ALLOW_UPDATE: TLAS is rebuilt/refitted every frame with dynamic entities;
+    // FAST_BUILD slashes TLAS build time significantly while preserving fast top-level traversal!
     private static final int TLAS_BUILD_FLAGS =
-            Vulkan.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR()
+            Vulkan.VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR()
                     | Vulkan.VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR();
+
+    // Cached build size query watermark per slot (avoids redundant driver vkGetAccelerationStructureBuildSizesKHR every frame)
+    private final int[] slotCachedSizeInstCap = new int[VulkanContext.MAX_FRAMES_IN_FLIGHT];
+    private final long[] slotCachedTlasSize = new long[VulkanContext.MAX_FRAMES_IN_FLIGHT];
+    private final long[] slotCachedBuildScratch = new long[VulkanContext.MAX_FRAMES_IN_FLIGHT];
+    private final long[] slotCachedUpdateScratch = new long[VulkanContext.MAX_FRAMES_IN_FLIGHT];
 
     private static final float[] IDENTITY_3X4 = new float[]{
             1.0f, 0.0f, 0.0f, 0.0f,
@@ -624,9 +632,7 @@ public final class VulkanTLAS {
             gpuInstanceCaps[slot] = newCap;
             gpuInstanceRebarBytes[slot] = alloc.reservedRebarBytes();
 
-            MemorySegment pMap = arena.allocate(ValueLayout.ADDRESS);
-            VulkanFastCmd.mapMemory(device.address(), gpuInstanceCarriers[slot].memory().address(), 0L, newCap, 0, pMap.address());
-            mappedInstanceCarriers[slot] = MemorySegment.ofAddress(pMap.get(ValueLayout.JAVA_LONG, 0)).reinterpret(newCap);
+            mappedInstanceCarriers[slot] = gpuInstanceCarriers[slot].mapPersistent(device, newCap, arena);
         }
 
         // 2. Pack all 64-byte VkAccelerationStructureInstanceKHR structs via Vector API + TBB (zero map/unmap!)
@@ -670,25 +676,38 @@ public final class VulkanTLAS {
         VkAccelerationStructureBuildGeometryInfoKHR.geometryCount(buildInfo, 1);
         VkAccelerationStructureBuildGeometryInfoKHR.pGeometries(buildInfo, geometry);
 
-        MemorySegment pMaxInst = arena.allocateFrom(ValueLayout.JAVA_INT, instanceCount);
-        MemorySegment sizeInfo = VkAccelerationStructureBuildSizesInfoKHR.allocate(arena);
-        VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020);
-        VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
-        VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
-                device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxInst.address(), sizeInfo.address());
+        long tlasSize;
+        long buildScratchSize;
+        long updateScratchSize;
+        if (instanceCount <= slotCachedSizeInstCap[slot] && slotCachedTlasSize[slot] > 0L) {
+            tlasSize = slotCachedTlasSize[slot];
+            buildScratchSize = slotCachedBuildScratch[slot];
+            updateScratchSize = slotCachedUpdateScratch[slot];
+        } else {
+            int queryCap = Math.max(instanceCount, Math.max(512, (instanceCount * 5) / 4));
+            MemorySegment pMaxInst = arena.allocateFrom(ValueLayout.JAVA_INT, queryCap);
+            MemorySegment sizeInfo = VkAccelerationStructureBuildSizesInfoKHR.allocate(arena);
+            VkAccelerationStructureBuildSizesInfoKHR.sType(sizeInfo, 1000150020);
+            VkAccelerationStructureBuildSizesInfoKHR.pNext(sizeInfo, MemorySegment.NULL);
+            VulkanFastCmd.getAccelerationStructureBuildSizesKHR(
+                    device.address(), 1 /* DEVICE */, buildInfo.address(), pMaxInst.address(), sizeInfo.address());
 
-        long tlasSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
-        long rawScratch = canRefit
-                ? VkAccelerationStructureBuildSizesInfoKHR.updateScratchSize(sizeInfo)
-                : VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo);
-        long scratchSize = Math.max(256L, rawScratch);
+            tlasSize = VkAccelerationStructureBuildSizesInfoKHR.accelerationStructureSize(sizeInfo);
+            buildScratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
+            updateScratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.updateScratchSize(sizeInfo));
+            slotCachedSizeInstCap[slot] = queryCap;
+            slotCachedTlasSize[slot] = tlasSize;
+            slotCachedBuildScratch[slot] = buildScratchSize;
+            slotCachedUpdateScratch[slot] = updateScratchSize;
+        }
+        long scratchSize = canRefit ? updateScratchSize : buildScratchSize;
 
         // If TLAS buffer needs creation or growth, force a full BUILD (cannot UPDATE a brand-new AS)
         if (gpuTlasCarriers[slot] == null || gpuTlasCaps[slot] < tlasSize || accelerationStructures[slot].equals(MemorySegment.NULL)) {
             canRefit = false;
             VkAccelerationStructureBuildGeometryInfoKHR.mode(buildInfo, 0 /* BUILD */);
             VkAccelerationStructureBuildGeometryInfoKHR.srcAccelerationStructure(buildInfo, MemorySegment.NULL);
-            scratchSize = Math.max(256L, VkAccelerationStructureBuildSizesInfoKHR.buildScratchSize(sizeInfo));
+            scratchSize = buildScratchSize;
 
             if (!accelerationStructures[slot].equals(MemorySegment.NULL)) {
                 MemorySegment oldAs = accelerationStructures[slot];
@@ -811,7 +830,7 @@ public final class VulkanTLAS {
     private void releaseInstanceSlot(VulkanDmaEngine dma, int slot) {
         if (mappedInstanceCarriers[slot] != null && !mappedInstanceCarriers[slot].equals(MemorySegment.NULL)
                 && gpuInstanceCarriers[slot] != null) {
-            VulkanFastCmd.unmapMemory(device.address(), gpuInstanceCarriers[slot].memory().address());
+            gpuInstanceCarriers[slot].unmapIfNeeded(device);
             mappedInstanceCarriers[slot] = MemorySegment.NULL;
         }
         if (gpuInstanceCarriers[slot] != null) {
