@@ -563,7 +563,7 @@ public final class VulkanFastCmd {
 
     private static MethodHandle resolveIcd(MemorySegment device, String name, FunctionDescriptor desc, java.lang.foreign.Arena arena) {
         try {
-            MemorySegment pfn = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom(name));
+            MemorySegment pfn = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, arena.allocateFrom(name));
             if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
                 return LINKER.downcallHandle(pfn, desc, CRITICAL);
             }

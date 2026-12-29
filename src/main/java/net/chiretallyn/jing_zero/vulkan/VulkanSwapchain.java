@@ -206,14 +206,18 @@ public final class VulkanSwapchain {
             // 7. Create Native Swapchain
             MemorySegment pSwapchain = arena.allocate(Vulkan.C_POINTER);
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-            res = Vulkan.vkCreateSwapchainKHR(device, createInfo, vkAlloc, pSwapchain);
+            res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateSwapchainKHR(device, createInfo, vkAlloc, pSwapchain);
             if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
                 VulkanContext.getInstance().markDeviceLost("vkCreateSwapchainKHR returned VK_ERROR_DEVICE_LOST");
                 return false;
             }
             if (res != Vulkan.VK_SUCCESS()) {
-                LOGGER.warn("[VulkanSwapchain] vkCreateSwapchainKHR failed (res={}) for {}x{}; keeping oldSwapchain for retry.",
-                        res, targetWidth, targetHeight);
+                LOGGER.warn("[VulkanSwapchain] vkCreateSwapchainKHR failed ({} / {}) for {}x{}; keeping oldSwapchain for retry.",
+                        VulkanException.describeVkResult(res), res, targetWidth, targetHeight);
+                if (VulkanException.isFatalVkResult(res) && VulkanContext.isFailFastEnabled()) {
+                    throw VulkanContext.getInstance().failFatalVkCall(res, "vkCreateSwapchainKHR",
+                            "extent=" + targetWidth + "x" + targetHeight);
+                }
                 return false;
             }
 
@@ -225,10 +229,10 @@ public final class VulkanSwapchain {
             int actualCount = (imgRes == Vulkan.VK_SUCCESS()) ? pActualCount.get(ValueLayout.JAVA_INT, 0) : 0;
             if (imgRes != Vulkan.VK_SUCCESS() || actualCount <= 0) {
                 LOGGER.warn("[VulkanSwapchain] vkGetSwapchainImagesKHR count failed (res={}, count={}).", imgRes, actualCount);
-                Vulkan.vkDestroySwapchainKHR(device, newSwapchain, vkAlloc);
+                VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, newSwapchain, vkAlloc);
                 if (!oldSwapchain.equals(MemorySegment.NULL)) {
                     cleanupViews();
-                    Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
+                    VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
                 }
                 this.swapchain = MemorySegment.NULL;
                 swapchainImages.clear();
@@ -239,10 +243,10 @@ public final class VulkanSwapchain {
             imgRes = Vulkan.vkGetSwapchainImagesKHR(device, newSwapchain, pActualCount, pImages);
             if (imgRes != Vulkan.VK_SUCCESS()) {
                 LOGGER.warn("[VulkanSwapchain] vkGetSwapchainImagesKHR fetch failed (res={}).", imgRes);
-                Vulkan.vkDestroySwapchainKHR(device, newSwapchain, vkAlloc);
+                VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, newSwapchain, vkAlloc);
                 if (!oldSwapchain.equals(MemorySegment.NULL)) {
                     cleanupViews();
-                    Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
+                    VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
                 }
                 this.swapchain = MemorySegment.NULL;
                 swapchainImages.clear();
@@ -252,7 +256,7 @@ public final class VulkanSwapchain {
             // Destroy previous image views and retired old swapchain now that newSwapchain is live
             cleanupViews();
             if (!oldSwapchain.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
+                VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, oldSwapchain, vkAlloc);
             }
 
             this.swapchain = newSwapchain;
@@ -274,7 +278,7 @@ public final class VulkanSwapchain {
                 LOGGER.warn("[VulkanSwapchain] Failed creating swapchain image views: {}", t.getMessage());
                 cleanupViews();
                 if (!this.swapchain.equals(MemorySegment.NULL)) {
-                    Vulkan.vkDestroySwapchainKHR(device, this.swapchain, vkAlloc);
+                    VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, this.swapchain, vkAlloc);
                     this.swapchain = MemorySegment.NULL;
                 }
                 swapchainImages.clear();
@@ -392,7 +396,8 @@ public final class VulkanSwapchain {
             MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
             int res = Vulkan.vkCreateImageView(device, viewInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pView);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanSwapchain] Failed to create VkImageView: " + res);
+                throw VulkanContext.getInstance().failFatalVkCall(res, "vkCreateImageView(swapchain)",
+                        "format=" + this.imageFormat);
             }
 
             swapchainImageViews.add(MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0)));
@@ -465,7 +470,7 @@ public final class VulkanSwapchain {
     public synchronized void destroy() {
         cleanupViews();
         if (!swapchain.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySwapchainKHR(device, swapchain, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment());
+            VulkanDlssUpscaler.getInstance().invokeInterposedDestroySwapchainKHR(device, swapchain, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment());
             swapchain = MemorySegment.NULL;
         }
         LOGGER.info("[VulkanSwapchain] Swapchain destroyed successfully.");

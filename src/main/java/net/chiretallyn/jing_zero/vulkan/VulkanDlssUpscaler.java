@@ -100,6 +100,9 @@ public final class VulkanDlssUpscaler {
     private MethodHandle mhInterposerCreateInstance = null;
     private MethodHandle mhInterposerCreateDevice = null;
     private MethodHandle mhInterposerQueuePresent = null;
+    private MethodHandle mhInterposerGetDeviceProcAddr = null;
+    private MethodHandle mhInterposerCreateSwapchain = null;
+    private MethodHandle mhInterposerDestroySwapchain = null;
     private boolean dlssRrFallbackToSr = false;
     private boolean dlssRrFallbackLogged = false;
     private Arena slCallbackArena = null;
@@ -394,6 +397,9 @@ public final class VulkanDlssUpscaler {
             var optCreateInst = lookup.find("vkCreateInstance");
             var optCreateDev = lookup.find("vkCreateDevice");
             var optQueuePresent = lookup.find("vkQueuePresentKHR");
+            var optGetDevProc = lookup.find("vkGetDeviceProcAddr");
+            var optCreateSwap = lookup.find("vkCreateSwapchainKHR");
+            var optDestroySwap = lookup.find("vkDestroySwapchainKHR");
             Linker linker = Linker.nativeLinker();
             if (optCreateInst.isPresent()) {
                 mhInterposerCreateInstance = linker.downcallHandle(
@@ -413,15 +419,73 @@ public final class VulkanDlssUpscaler {
                         FunctionDescriptor.of(ValueLayout.JAVA_INT,
                                 ValueLayout.ADDRESS, ValueLayout.ADDRESS));
             }
+            if (optGetDevProc.isPresent()) {
+                mhInterposerGetDeviceProcAddr = linker.downcallHandle(
+                        optGetDevProc.get(),
+                        FunctionDescriptor.of(ValueLayout.ADDRESS,
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            }
+            if (optCreateSwap.isPresent()) {
+                mhInterposerCreateSwapchain = linker.downcallHandle(
+                        optCreateSwap.get(),
+                        FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            }
+            if (optDestroySwap.isPresent()) {
+                mhInterposerDestroySwapchain = linker.downcallHandle(
+                        optDestroySwap.get(),
+                        FunctionDescriptor.ofVoid(
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            }
             interposerHookActive = (mhInterposerCreateInstance != null && mhInterposerCreateDevice != null);
-            LOGGER.info("[VulkanDlssUpscaler] Early sl.interposer Vulkan proxy armed (interposerActive={}, vkCreateInstance={}, vkCreateDevice={}, vkQueuePresentKHR={}).",
-                    interposerHookActive, mhInterposerCreateInstance != null, mhInterposerCreateDevice != null, mhInterposerQueuePresent != null);
+            LOGGER.info("[VulkanDlssUpscaler] Early sl.interposer Vulkan proxy armed (interposerActive={}, vkCreateInstance={}, vkCreateDevice={}, vkGetDeviceProcAddr={}, vkCreateSwapchainKHR={}, vkQueuePresentKHR={}).",
+                    interposerHookActive, mhInterposerCreateInstance != null, mhInterposerCreateDevice != null,
+                    mhInterposerGetDeviceProcAddr != null, mhInterposerCreateSwapchain != null, mhInterposerQueuePresent != null);
             return interposerHookActive;
         } catch (Throwable t) {
             LOGGER.warn("[VulkanDlssUpscaler] Early sl.interposer init skipped ({}); using direct OS Vulkan loader.", t.getMessage());
             interposerHookActive = false;
             return false;
         }
+    }
+
+    public MemorySegment invokeInterposedGetDeviceProcAddr(MemorySegment device, MemorySegment pName) {
+        if (mhInterposerGetDeviceProcAddr != null && interposerHookActive && slInitialized) {
+            try {
+                MemorySegment pfn = (MemorySegment) mhInterposerGetDeviceProcAddr.invokeExact(device, pName);
+                if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
+                    return pfn;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return net.chiretallyn.vulkan.Vulkan.vkGetDeviceProcAddr(device, pName);
+    }
+
+    public int invokeInterposedCreateSwapchainKHR(MemorySegment device, MemorySegment createInfo,
+                                                  MemorySegment allocator, MemorySegment pSwapchain) {
+        if (mhInterposerCreateSwapchain != null && interposerHookActive && slInitialized) {
+            try {
+                return (int) mhInterposerCreateSwapchain.invokeExact(device, createInfo, allocator, pSwapchain);
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanDlssUpscaler] Interposed vkCreateSwapchainKHR failed ({}); falling back to OS Vulkan loader.", t.getMessage());
+                mhInterposerCreateSwapchain = null;
+            }
+        }
+        return net.chiretallyn.vulkan.Vulkan.vkCreateSwapchainKHR(device, createInfo, allocator, pSwapchain);
+    }
+
+    public void invokeInterposedDestroySwapchainKHR(MemorySegment device, MemorySegment swapchain, MemorySegment allocator) {
+        if (mhInterposerDestroySwapchain != null && interposerHookActive && slInitialized) {
+            try {
+                mhInterposerDestroySwapchain.invokeExact(device, swapchain, allocator);
+                return;
+            } catch (Throwable t) {
+                LOGGER.warn("[VulkanDlssUpscaler] Interposed vkDestroySwapchainKHR failed ({}); falling back to OS Vulkan loader.", t.getMessage());
+                mhInterposerDestroySwapchain = null;
+            }
+        }
+        net.chiretallyn.vulkan.Vulkan.vkDestroySwapchainKHR(device, swapchain, allocator);
     }
 
     /**

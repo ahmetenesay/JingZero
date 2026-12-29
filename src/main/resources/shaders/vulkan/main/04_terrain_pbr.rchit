@@ -205,7 +205,8 @@ void main() {
             vec3 skyRefl = samplePanoramicSky(normalize(vec3(rW.x, max(0.02, rW.y), rW.z)), L, 2.5, unusedT);
             indirect = mix(mat.waterTint * fastSky * 0.65 * skyTerm, skyRefl, clamp(fW * 1.15, 0.08, 0.88));
         }
-        vec3 torchL = mat.albedo * vec3(2.4, 1.38, 0.54) * pow(bLight, 2.3) * mat.ao;
+        vec3 torchL = mat.albedo * vec3(2.85, 1.58, 0.60) * pow(bLight, 2.0) * mat.ao;
+        vec3 heldL = evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao);
         vec3 witherSpotL = (gl_HitTEXT < 80.0)
                 ? evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, false)
                 : vec3(0.0);
@@ -223,7 +224,7 @@ void main() {
         prd.blockLight = toFp16Unit(bLight);
         prd.emissiveMask = float16_t(((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) ? 0.85 : 0.0);
         prd.sunVisibility = toFp16Unit(horizonShadow);
-        prd.radiance = toFp16Hdr(sanitizeHdrRadiance((direct + indirect + torchL + witherSpotL + emitL) * vec3(prd.transmittanceTint)));
+        prd.radiance = toFp16Hdr(sanitizeHdrRadiance((direct + indirect + torchL + heldL + witherSpotL + emitL) * vec3(prd.transmittanceTint)));
         return;
     }
 
@@ -513,8 +514,8 @@ void main() {
     vec3 baseCaveFloor = mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), nvStrength);
     vec3 caveFloor = mat.albedo * kD_local * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
 
-    vec3 torchCol = vec3(2.4, 1.38, 0.54);
-    float torchFalloff = pow(blockLightNorm, 2.3) * surfaceDiffuseScale;
+    vec3 torchCol = vec3(2.85, 1.58, 0.60);
+    float torchFalloff = pow(blockLightNorm, 2.0) * surfaceDiffuseScale;
     vec3 torchDiffuse = mat.albedo * kD_local * torchCol * torchFalloff * mat.ao;
     vec3 torchSpec = vec3(0.0);
     if (blockLightNorm > 0.02 && !isGlass) {
@@ -528,9 +529,9 @@ void main() {
         float tD = tAlpha2 / (PI * tDen * tDen + 1e-5);
         vec3 tF0 = mix(vec3(0.04), mat.albedo, mat.metalness);
         float tF_scale = (1.0 / (tAlpha2 + 1.0)) * clamp((1.0 - tRough) * 0.85 + mat.metalness, 0.04, 1.0);
-        torchSpec = tF0 * (tD * 0.065 * tF_scale) * torchCol * pow(blockLightNorm, 1.9) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
+        torchSpec = tF0 * (tD * 0.070 * tF_scale) * torchCol * pow(blockLightNorm, 1.8) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
     }
-    vec3 torchLight = torchDiffuse + torchSpec;
+    vec3 torchLight = torchDiffuse + torchSpec + evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale;
 
     vec3  emissive         = vec3(0.0);
     float emissiveMask     = 0.0;

@@ -223,6 +223,31 @@ public abstract class ItemRendererGpuMixin {
         }
     }
 
+    @Unique
+    private static boolean jz$isScaledToolOrWeapon(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return false;
+        }
+        net.minecraft.world.item.Item item = stack.getItem();
+        return item instanceof net.minecraft.world.item.TieredItem
+                || item instanceof net.minecraft.world.item.TridentItem
+                || item instanceof net.minecraft.world.item.BowItem
+                || item instanceof net.minecraft.world.item.CrossbowItem
+                || item instanceof net.minecraft.world.item.FishingRodItem
+                || item instanceof net.minecraft.world.item.ShearsItem
+                || item instanceof net.minecraft.world.item.FlintAndSteelItem
+                || item instanceof net.minecraft.world.item.BrushItem
+                || item instanceof net.minecraft.world.item.SpyglassItem;
+    }
+
+    @Unique
+    private static boolean jz$isHandDisplayContext(ItemDisplayContext ctx) {
+        return ctx == ItemDisplayContext.FIRST_PERSON_RIGHT_HAND
+                || ctx == ItemDisplayContext.FIRST_PERSON_LEFT_HAND
+                || ctx == ItemDisplayContext.THIRD_PERSON_RIGHT_HAND
+                || ctx == ItemDisplayContext.THIRD_PERSON_LEFT_HAND;
+    }
+
     @Inject(method = {"renderModelLists", "m_115189_"}, at = @At("HEAD"), cancellable = true)
     private void jingZero$onRenderModelListsHead(
             BakedModel model,
@@ -254,7 +279,24 @@ public abstract class ItemRendererGpuMixin {
         if (!compiler.isWorldOrViewmodelActive()) {
             return;
         }
-        if (!compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay)) {
+        boolean scaleTool = jz$isHandDisplayContext(displayContext) && jz$isScaledToolOrWeapon(itemStack);
+        boolean submitted;
+        if (scaleTool) {
+            // Scale handheld tools/weapons 1.35x around the handle grip pivot (0.26, 0.26, 0.50)
+            // so the wooden handle stays firmly seated inside the player's or mob's fist!
+            poseStack.pushPose();
+            try {
+                poseStack.translate(0.26f, 0.26f, 0.50f);
+                poseStack.scale(1.35f, 1.35f, 1.35f);
+                poseStack.translate(-0.26f, -0.26f, -0.50f);
+                submitted = compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay);
+            } finally {
+                poseStack.popPose();
+            }
+        } else {
+            submitted = compiler.submitBakedItemModelToTlas(model, itemStack, poseStack, combinedLight, combinedOverlay);
+        }
+        if (!submitted) {
             return;
         }
         // Cancel duplicate albedo-only vanilla raster draw (and broken GL_EQUAL 2D glint overlay)

@@ -1144,6 +1144,41 @@ public class JZVideoSettingsScreen extends Screen {
                                 })
                 ));
 
+        var oidn = net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance();
+        String oidnDesc = tr("jz.video.grp.oidn.desc")
+                + "\n" + tr("jz.video.opt.oidn_status") + ": " + oidn.getStatusSummary()
+                + "\n" + tr("jz.video.opt.oidn_detected") + ": " + oidn.getDetectedDevicesSummary();
+        addTreeGroup("cat7_oidn", tr("jz.video.grp.oidn"), true, oidnDesc,
+                cLeft, cW, rowH, curY, List.of(
+                        dropdownOpt(x, w, "oidn_device", trOptions("jz.video.val.oidn_dev", 6), cfg.oidnDeviceType,
+                                idx -> {
+                                    cfg.oidnDeviceType = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        dropdownOpt(x, w, "oidn_quality", trOptions("jz.video.val.oidn_qual", 4), cfg.oidnQualityMode,
+                                idx -> {
+                                    cfg.oidnQualityMode = idx;
+                                    cfg.applyToEngine();
+                                }),
+                        switchOpt(x, w, "oidn_clean_aux", cfg.oidnCleanAux,
+                                val -> {
+                                    cfg.oidnCleanAux = val;
+                                    cfg.applyToEngine();
+                                }),
+                        y -> new CyberSliderWidget(
+                                x, y, w, 20, tr("jz.video.opt.oidn_max_mem"),
+                                cfg.oidnMaxMemoryMb <= 0 ? 0.0 : (cfg.oidnMaxMemoryMb / 4096.0),
+                                v -> {
+                                    int mb = (int) Math.round(v * 16.0) * 256;
+                                    return mb <= 0 ? tr("jz.video.val.oidn_mem_auto") : (mb + " MB");
+                                },
+                                v -> {
+                                    cfg.oidnMaxMemoryMb = (int) Math.round(v * 16.0) * 256;
+                                    cfg.applyToEngine();
+                                },
+                                tr("jz.video.opt.oidn_max_mem.desc"), null)
+                ));
+
         addTreeGroup("cat7_storage", tr("jz.video.grp.storage"), true, tr("jz.video.grp.storage.desc"),
                 cLeft, cW, rowH, curY, List.of(
                         y -> new CyberSliderWidget(

@@ -265,11 +265,13 @@ struct CameraData {
     vec4 explosionShockParams; // x = HDR flash lumen, y = spherical shock alpha, z = power, w = shell thickness (m)
     vec4 explosionCustomColor; // rgb = linear custom blast color (#8000FF etc), w = mode (0=normal, 1=implosion, 2=custom explosion)
     vec4 hybridRasterParams;   // x = adaptiveRtCutoffDist (blocks), y = blendWidth (blocks), z = dhRasterShadingOnly (>0.5), w = displayHeightPx
-    vec4 witherSpotPosRange[6];// xyz = Wither head world pos, w = range (<= 0 inactive) [bytes 592..687]
-    vec4 witherSpotDirCosIn[6];// xyz = normalized head dir, w = cos(innerHalfAngle = 10 deg) [bytes 688..783]
-    mat4 sunShadowViewProj;    // Camera-relative texel-snapped ortho Vulkan [0,1] sun shadow matrix [bytes 784..847]
-    vec4 sunShadowOriginRadius;// xyz = exact camPos origin used by sun shadow pass, w = shadow box radius (72m) [bytes 848..863]
-    vec4 sunShadowParams;      // x = valid (>0.5), y = invMapSize (1/2048), z = shadowSoftness, w = halfDepth (160m) [bytes 864..879]
+    vec4 witherSpotPosRange[12];// xyz = Wither eye world pos, w = range (<= 0 inactive) [bytes 592..783]
+    vec4 witherSpotDirCosIn[12];// xyz = normalized eye dir, w = cos(innerHalfAngle) [bytes 784..975]
+    mat4 sunShadowViewProj;    // Camera-relative texel-snapped ortho Vulkan [0,1] sun shadow matrix [bytes 976..1039]
+    vec4 sunShadowOriginRadius;// xyz = exact camPos origin used by sun shadow pass, w = shadow box radius (72m) [bytes 1040..1055]
+    vec4 sunShadowParams;      // x = valid (>0.5), y = invMapSize (1/2048), z = shadowSoftness, w = halfDepth (160m) [bytes 1056..1071]
+    vec4 heldLightPosRadius;   // xyz = player held light world pos, w = radius in blocks (<= 0 inactive) [bytes 1072..1087]
+    vec4 heldLightColorPower;  // rgb = linear light color, w = intensity power [bytes 1088..1103]
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -554,7 +556,7 @@ layout(binding = 6, set = 1, std430) readonly buffer EmissiveConfigSSBO {
 };
 
 vec2 getSliceUvScale(uint sliceId) {
-    vec2 raw = emissiveConfigs[int(sliceId)].uvBounds.xy;
+    vec2 raw = emissiveConfigs[int(min(sliceId, 1023u))].uvBounds.xy;
     return vec2(raw.x > 0.01 ? min(raw.x, 1.0) : 1.0, raw.y > 0.01 ? min(raw.y, 1.0) : 1.0);
 }
 layout (binding = 7, set = 1) uniform sampler2DArray ItemAoEdgeTextures; // Packed BC5_UNORM (.r=AO, .g=Edge)
@@ -1144,14 +1146,15 @@ vec3 findEndNebulaKeyLight(out vec3 outKeyColor) {
     return bestDir;
 }
 
-// Fast 1-tap pre-convolved sky irradiance for secondary GI bounces & distant raster-shaded chunks.
+// Fast hemisphere-integrated sky irradiance (upper sky dome + sunlit ground bounce).
+// Never samples the black lower half of the equirectangular skybox for vertical walls or overhangs!
 vec3 sampleFastSkyIrradiance(vec3 N, vec3 sunDir, bool endDim) {
     if (isNetherDimension()) {
         return vec3(0.32, 0.11, 0.06);
     }
     float unusedTw;
-    vec3 irr = samplePanoramicSky(N, sunDir, endDim ? 6.0 : 7.0, unusedTw);
     if (endDim) {
+        vec3 irr = samplePanoramicSky(N, sunDir, 6.0, unusedTw);
         vec3 baseEndIrr = irr * 0.54 + vec3(0.018, 0.010, 0.044);
         if (isEndBlackHoleEnabled()) {
             baseEndIrr += evaluateEndBlackHoleDiffuseIrradiance(N);
@@ -1161,30 +1164,35 @@ vec3 sampleFastSkyIrradiance(vec3 N, vec3 sunDir, bool endDim) {
         }
         return baseEndIrr;
     }
-    return irr;
+    // Lift lookup into the upper bright sky dome (N.y == 0 vertical cliffs see 50% upper sky + 50% sunlit ground bounce)
+    vec3 skyDir = normalize(vec3(N.x, max(0.18, N.y * 0.65 + 0.35), N.z));
+    vec3 upperSky = samplePanoramicSky(skyDir, sunDir, 7.0, unusedTw);
+    vec3 zenithSky = samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, 7.0, unusedTw);
+    float skyHemiVis = clamp(0.50 + 0.50 * N.y, 0.16, 1.0);
+    float dayFac = smoothstep(-0.14, 0.20, sunDir.y);
+    vec3 horizonFallback = jzSrgbToLinear(clamp(camera.skyHorizon.rgb, vec3(0.03), vec3(1.0))) * mix(0.12, 0.58, dayFac);
+    vec3 skyLobe = max(upperSky, horizonFallback * 0.45);
+    // Warm sunlit ground bounce illuminating vertical walls and undersides from below
+    vec3 groundBounce = (zenithSky * 0.38 + skyLobe * 0.62) * mix(0.24, 0.48, dayFac) * (1.0 - skyHemiVis);
+    return skyLobe * mix(0.42, 1.0, skyHemiVis) + groundBounce;
 }
 
-// Hardware pre-convolved 3-tap hemisphere panorama irradiance (replaces 12-tap trigonometric Fibonacci loop:
-// 4x fewer 4K BC6H sky fetches & zero per-hit cos/sin/atan/asin ALU stalls across all GPU architectures!)
+// Hardware pre-convolved 3-tap upper-hemisphere panorama irradiance + physical ground bounce.
+// Eliminates pitch-black vertical walls when equirectangular skybox has black ground below horizon!
 vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
     if (isNetherDimension()) {
         return vec3(0.32, 0.11, 0.06);
     }
-    vec3 upAxis = (abs(N.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 T = normalize(cross(upAxis, N));
-    vec3 B = cross(N, T);
     float scanMip = endDim ? 5.5 : 6.8;
     float unusedTw;
-
-    vec3 d0 = N;
-    vec3 d1 = normalize(N * 0.65 + T * 0.76);
-    vec3 d2 = normalize(N * 0.65 - T * 0.38 + B * 0.66);
-    vec3 irr = samplePanoramicSky(d0, sunDir, scanMip, unusedTw) * 0.50
-    + samplePanoramicSky(d1, sunDir, scanMip, unusedTw) * 0.25
-    + samplePanoramicSky(d2, sunDir, scanMip, unusedTw) * 0.25;
-
     if (endDim) {
-        vec3 baseEndIrr = irr * 0.54 + vec3(0.018, 0.010, 0.044);
+        vec3 upAxisE = (abs(N.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 TE = normalize(cross(upAxisE, N));
+        vec3 BE = cross(N, TE);
+        vec3 irrE = samplePanoramicSky(N, sunDir, scanMip, unusedTw) * 0.50
+        + samplePanoramicSky(normalize(N * 0.65 + TE * 0.76), sunDir, scanMip, unusedTw) * 0.25
+        + samplePanoramicSky(normalize(N * 0.65 - TE * 0.38 + BE * 0.66), sunDir, scanMip, unusedTw) * 0.25;
+        vec3 baseEndIrr = irrE * 0.54 + vec3(0.018, 0.010, 0.044);
         if (isEndBlackHoleEnabled()) {
             baseEndIrr += evaluateEndBlackHoleDiffuseIrradiance(N);
         }
@@ -1193,9 +1201,77 @@ vec3 sampleScannedPanoramaIrradiance(vec3 N, vec3 sunDir, bool endDim) {
         }
         return baseEndIrr;
     }
+
+    // Clamp all 3 diffuse hemisphere probes into the bright upper sky dome, then blend with physical ground bounce
+    vec3 skyBiasN = normalize(vec3(N.x, max(0.16, N.y * 0.68 + 0.34), N.z));
+    vec3 upAxis = (abs(skyBiasN.y) < 0.92) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 T = normalize(cross(upAxis, skyBiasN));
+    vec3 B = cross(skyBiasN, T);
+
+    vec3 d0 = skyBiasN;
+    vec3 d1 = normalize(skyBiasN * 0.68 + T * 0.73);
+    vec3 d2 = normalize(skyBiasN * 0.68 - T * 0.36 + B * 0.63);
+    d1.y = max(d1.y, 0.12); d1 = normalize(d1);
+    d2.y = max(d2.y, 0.12); d2 = normalize(d2);
+
+    vec3 irr = samplePanoramicSky(d0, sunDir, scanMip, unusedTw) * 0.50
+    + samplePanoramicSky(d1, sunDir, scanMip, unusedTw) * 0.25
+    + samplePanoramicSky(d2, sunDir, scanMip, unusedTw) * 0.25;
+
     int skyLevels = max(6, textureQueryLevels(skyboxDaySampler));
-    float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw)), 0.04);
-    return applySoftSkyHdrContrast(irr, skyMean);
+    vec3 zenithSky = samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTw);
+    float skyMean = max(computeLuminanceEnergy(zenithSky), 0.04);
+    vec3 skyHdr = applySoftSkyHdrContrast(irr, skyMean);
+
+    float skyHemiVis = clamp(0.50 + 0.50 * N.y, 0.16, 1.0);
+    float dayFac = smoothstep(-0.14, 0.20, sunDir.y);
+    vec3 horizonFallback = jzSrgbToLinear(clamp(camera.skyHorizon.rgb, vec3(0.03), vec3(1.0))) * mix(0.12, 0.58, dayFac);
+    vec3 skyLobe = max(skyHdr, horizonFallback * 0.45);
+    vec3 groundBounce = (zenithSky * 0.38 + skyLobe * 0.62) * mix(0.24, 0.48, dayFac) * (1.0 - skyHemiVis);
+    return skyLobe * mix(0.45, 1.0, skyHemiVis) + groundBounce;
+}
+
+// Dynamic Held-Item Point Light (Torch, Soul Torch, Lantern, Glowstone, Lava Bucket, Redstone Torch, etc.)
+vec3 evaluateHeldItemLight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float roughness, float metalness, float ao) {
+    float radius = camera.heldLightPosRadius.w;
+    if (radius <= 0.05) {
+        return vec3(0.0);
+    }
+    vec3 toLight = camera.heldLightPosRadius.xyz - worldPos;
+    float distSq = dot(toLight, toLight);
+    if (distSq >= radius * radius || distSq < 1e-4) {
+        return vec3(0.0);
+    }
+    float dist = sqrt(distSq);
+    vec3 Lh = toLight / dist;
+    // Soft wrap diffuse keeps walls/floors right beside player smoothly lit while preserving bump/normal relief
+    float rawNdotL = dot(N, Lh);
+    float ndl = max(0.0, (rawNdotL + 0.28) / 1.28);
+    if (ndl <= 0.001) {
+        return vec3(0.0);
+    }
+    float normD = dist / radius;
+    float win = max(0.0, 1.0 - normD * normD);
+    float atten = (win * win) / (0.35 + distSq * 0.22);
+    float flicker = 0.96 + 0.04 * sin(camera.camPos.w * 7.3) * cos(camera.camPos.w * 11.7);
+    vec3 lightCol = camera.heldLightColorPower.rgb * (camera.heldLightColorPower.w * flicker);
+
+    float kD = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
+    vec3 diff = albedo * kD * (1.0 / PI) * ndl;
+
+    vec3 spec = vec3(0.0);
+    if (rawNdotL > 0.0) {
+        vec3 H = normalize(V + Lh);
+        float ndh = max(0.0, dot(N, H));
+        float rEff = clamp(roughness, 0.06, 0.95);
+        float a = rEff * rEff;
+        float a2 = max(1e-4, a * a);
+        float den = ndh * ndh * (a2 - 1.0) + 1.0;
+        float D = a2 / (PI * den * den + 1e-5);
+        vec3 F0 = mix(vec3(0.04), albedo, metalness);
+        spec = F0 * min(D * 0.085, 2.2) * rawNdotL;
+    }
+    return (diff + spec) * lightCol * atten * mix(0.60, 1.0, ao);
 }
 
 // Unified specular RT-vs-IBL partition weight matching Materialize/Unity perceptual smoothness:
@@ -2592,11 +2668,18 @@ void raymarchCloudStratum(
     vec3 origin, vec3 rayDir, vec3 sunDir, float twilight,
     int stratumGenus, float altMin, float altMax, float scaleMult, float densityMult,
     float coverage, float clustering, float scale, float densityScl, float timeSec,
-    bool isPrimaryRay, bool isSpecRefl, float ditherNoise,
+    bool isPrimaryRay, bool isSpecRefl, float ditherNoise, float maxHitT,
 inout vec3 accumLight, inout float trans
 ) {
     float tEnter, tExit;
     if (!intersectCloudShell(origin, rayDir, altMin, altMax, tEnter, tExit)) {
+        return;
+    }
+    if (tEnter >= maxHitT - 0.5) {
+        return;
+    }
+    tExit = min(tExit, maxHitT);
+    if (tExit <= tEnter + 0.5) {
         return;
     }
 
@@ -2651,7 +2734,7 @@ inout vec3 accumLight, inout float trans
     }
 }
 
-vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise, float maxHitT) {
     float baseAlt = getCloudAltitude();
     float baseThick = getCloudThickness();
     float coverage = getCloudCoverage();
@@ -2672,20 +2755,20 @@ vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBas
         float lowMin, lowMax, lowScale, lowDens;
         resolveCloudGenusStratum(0, baseAlt, baseThick, rain, thunder, lowMin, lowMax, lowScale, lowDens);
         raymarchCloudStratum(origin, rayDir, sunDir, twilight, 0, lowMin, lowMax, lowScale, lowDens,
-                             coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, accumLight, trans);
+            coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, maxHitT, accumLight, trans);
 
         //  2) High-Altitude Giant Cirrus Ice Stratum visible above/between lower weather bands!
         if (trans > 0.03 && isPrimaryRay) {
             float hiMin, hiMax, hiScale, hiDens;
             resolveCloudGenusStratum(4, baseAlt, baseThick, rain, thunder, hiMin, hiMax, hiScale, hiDens);
             raymarchCloudStratum(origin, rayDir, sunDir, twilight, 4, hiMin, hiMax, hiScale, hiDens,
-                                 clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec, true, false, ditherNoise, accumLight, trans);
+                clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec, true, false, ditherNoise, maxHitT, accumLight, trans);
         }
     } else {
         float altMin, altMax, sMult, dMult;
         resolveCloudGenusStratum(genus, baseAlt, baseThick, rain, thunder, altMin, altMax, sMult, dMult);
         raymarchCloudStratum(origin, rayDir, sunDir, twilight, genus, altMin, altMax, sMult, dMult,
-                             coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, accumLight, trans);
+            coverage, clustering, scale, densityScl, timeSec, isPrimaryRay, isSpecRefl, ditherNoise, maxHitT, accumLight, trans);
     }
 
     if (trans > 0.998) {
@@ -2694,7 +2777,7 @@ vec3 evaluateVolumetricClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBas
     return accumLight + skyBase * trans;
 }
 
-vec3 evaluateVoxelCloudStratum(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, int stratumGenus, float altMin, float altMax, float scaleMult, float densityMult, float coverage, float clustering, float scale, float densityScl, float timeSec) {
+vec3 evaluateVoxelCloudStratum(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, int stratumGenus, float altMin, float altMax, float scaleMult, float densityMult, float coverage, float clustering, float scale, float densityScl, float timeSec, float maxHitT) {
     float rain = getFluidRainStrength();
     float thunder = getCloudThunderStrength();
     float flash = getCloudLightningFlash();
@@ -2704,7 +2787,10 @@ vec3 evaluateVoxelCloudStratum(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBa
         return skyBase;
     }
     tEnter = max(0.0, tEnter);
-    tExit = min(tExit, tEnter + 2400.0);
+    if (tEnter >= maxHitT - 0.5) {
+        return skyBase;
+    }
+    tExit = min(min(tExit, tEnter + 2400.0), maxHitT);
     if (tExit <= tEnter + 0.5) {
         return skyBase;
     }
@@ -2801,7 +2887,7 @@ vec3 evaluateVoxelCloudStratum(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBa
     return skyBase;
 }
 
-vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight) {
+vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, float maxHitT) {
     float baseAlt = getCloudAltitude();
     float baseThick = getCloudThickness();
     float coverage = getCloudCoverage();
@@ -2818,18 +2904,18 @@ vec3 evaluateVoxelClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, fl
         float hiMin, hiMax, hiScale, hiDens;
         resolveCloudGenusStratum(4, baseAlt, baseThick, rain, thunder, hiMin, hiMax, hiScale, hiDens);
         vec3 res = evaluateVoxelCloudStratum(origin, rayDir, sunDir, skyBase, twilight, 4, hiMin, hiMax, hiScale, hiDens,
-                                             clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec);
+            clamp(coverage * 0.85, 0.15, 0.80), clustering, scale, densityScl, timeSec, maxHitT);
 
         float lowMin, lowMax, lowScale, lowDens;
         resolveCloudGenusStratum(0, baseAlt, baseThick, rain, thunder, lowMin, lowMax, lowScale, lowDens);
         return evaluateVoxelCloudStratum(origin, rayDir, sunDir, res, twilight, 0, lowMin, lowMax, lowScale, lowDens,
-                                         coverage, clustering, scale, densityScl, timeSec);
+            coverage, clustering, scale, densityScl, timeSec, maxHitT);
     }
 
     float altMin, altMax, sMult, dMult;
     resolveCloudGenusStratum(genus, baseAlt, baseThick, rain, thunder, altMin, altMax, sMult, dMult);
     return evaluateVoxelCloudStratum(origin, rayDir, sunDir, skyBase, twilight, genus, altMin, altMax, sMult, dMult,
-                                     coverage, clustering, scale, densityScl, timeSec);
+        coverage, clustering, scale, densityScl, timeSec, maxHitT);
 }
 
 // Evaluates how much a sky ray passes through opaque clouds vs cloud apertures/fringes for crepuscular godrays
@@ -2872,15 +2958,19 @@ float evaluateCloudDeckCrepuscularAtten(vec3 origin, vec3 rayDir, float jitter) 
     return clamp(viewTrans * (1.0 + 0.55 * (1.0 - viewTrans) * viewTrans), 0.04, 1.15);
 }
 
-vec3 evaluateAtmosphereClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+vec3 evaluateAtmosphereCloudsDepth(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise, float maxHitT) {
     int cType = getCloudType();
     if (cType == 2 || isEndDimension() || isNetherDimension()) {
         return skyBase;
     }
     if (cType == 1) {
-        return evaluateVoxelClouds(origin, rayDir, sunDir, skyBase, twilight);
+        return evaluateVoxelClouds(origin, rayDir, sunDir, skyBase, twilight, maxHitT);
     }
-    return evaluateVolumetricClouds(origin, rayDir, sunDir, skyBase, twilight, isPrimaryRay, isSpecRefl, ditherNoise);
+    return evaluateVolumetricClouds(origin, rayDir, sunDir, skyBase, twilight, isPrimaryRay, isSpecRefl, ditherNoise, maxHitT);
+}
+
+vec3 evaluateAtmosphereClouds(vec3 origin, vec3 rayDir, vec3 sunDir, vec3 skyBase, float twilight, bool isPrimaryRay, bool isSpecRefl, float ditherNoise) {
+    return evaluateAtmosphereCloudsDepth(origin, rayDir, sunDir, skyBase, twilight, isPrimaryRay, isSpecRefl, ditherNoise, 1e9);
 }
 
 // Smooth 2D value noise & ridged multifractal plasma evaluator for Storm-Vortex Electric Enchantment Glint

@@ -117,6 +117,180 @@ public final class BlockFractureManager {
     // Active shards ring buffer + O(1) BEPU handle lookup for narrow-phase callbacks
     private final ArrayDeque<ShardRigidBody> activeShards = new ArrayDeque<>(1024);
     private final ConcurrentHashMap<Integer, ShardRigidBody> bodyMapByHandle = new ConcurrentHashMap<>(1024);
+    // Ultra-lightweight ballistic fine-dust / sand / mineral grit specks (1 mm .. 4 cm, zero BEPU O(N^2) solver cost!)
+    private static final int MAX_MICRO_DUST_SPECKS = 768;
+    private final ArrayDeque<MicroDustSpeck> activeMicroDust = new ArrayDeque<>(MAX_MICRO_DUST_SPECKS);
+
+    private void spawnBlockShardsInternal(
+            Level level,
+            double blockCenterX, double blockCenterY, double blockCenterZ,
+            int shardCount,
+            double impulseOriginX, double impulseOriginY, double impulseOriginZ,
+            double biasVx, double biasVy, double biasVz,
+            float blastStrength,
+            float lifetimeSec,
+            MaterialVisual mat,
+            ShardMaterialProfile profile,
+            BlockState sourceState,
+            boolean isExplosion) {
+        if (shardCount <= 0) return;
+
+        VoronoiShardPrototypePool pool = VoronoiShardPrototypePool.getInstance();
+        pool.ensureInitialized();
+        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
+        int cap = Math.max(JZPhysicsConfig.MIN_ACTIVE_SHARDS,
+                Math.min(JZPhysicsConfig.MAX_ACTIVE_SHARDS, cfg.fractureMaxActiveShards));
+
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        MaterialVisual vis = (mat != null) ? mat : MaterialVisual.DEFAULT;
+        ShardMaterialProfile matProfile = (profile != null) ? profile : ShardMaterialProfile.DEFAULT_STONE;
+
+        synchronized (simLock) {
+            ensureSimulationInitialized();
+            if (!originInitialized) {
+                originX = Math.floor(blockCenterX) + 0.5;
+                originY = Math.floor(blockCenterY) + 0.5;
+                originZ = Math.floor(blockCenterZ) + 0.5;
+                originInitialized = true;
+            }
+            if (level == null) {
+                ensureHeadlessFloorStatic();
+            } else {
+                ensureNeighborhoodStaticsAround(level, blockCenterX, blockCenterY, blockCenterZ, 2);
+            }
+
+            // Sub-cell jittered stratified distribution inside the 1x1x1 broken block so shards don't overlap identically
+            int gridN = Math.max(2, (int) Math.ceil(Math.cbrt(shardCount)));
+            double cellStep = 0.78 / gridN;
+
+            for (int i = 0; i < shardCount; i++) {
+                VoronoiShardPrototypePool.ShardSlot slot = pool.pickSlotForMorphologies(matProfile.preferredMorphologies);
+                VoronoiShardPrototypePool.ShardMeshData mesh = slot.meshData;
+                if (mesh == null) continue;
+
+                // Full 5-tier physical size distribution (~3 cm fine crumbs/pebbles -> ~0.85 m large cleaved chunks!)
+                int sizeTier;
+                float roll = rng.nextFloat();
+                if (matProfile.category == ShardMaterialProfile.Category.GRANULAR_SOIL) {
+                    sizeTier = (roll < 0.36f) ? 0 : (roll < 0.68f ? 1 : (roll < 0.88f ? 2 : 3));
+                } else if (matProfile.category == ShardMaterialProfile.Category.FOLIAGE_LIGHT) {
+                    sizeTier = (roll < 0.42f) ? 0 : (roll < 0.80f ? 1 : 2);
+                } else {
+                    sizeTier = (roll < 0.24f) ? 0 : (roll < 0.52f ? 1 : (roll < 0.76f ? 2 : (roll < 0.92f ? 3 : 4)));
+                }
+
+                TypedIndex shapeIdx = getOrBuildBepuHullShape(slot, sizeTier);
+                if (shapeIdx == null || !shapeIdx.Exists()) continue;
+
+                float tierScale = VoronoiShardPrototypePool.SIZE_TIER_SCALES[sizeTier];
+                Vector3 hullCenter = bepuHullCenterOffsets[slot.slotIndex][sizeTier];
+                BodyInertia unitInertia = bepuUnitInertias[slot.slotIndex][sizeTier];
+
+                // Real physical mass from volume * scale^3 * material density (clamped for solver stability)
+                float scaledVol = mesh.signedVolume() * tierScale * tierScale * tierScale;
+                float massKg = Math.max(0.08f, Math.min(45.0f, scaledVol * matProfile.densityKgPerM3 * 0.045f));
+                BodyInertia scaledInertia = scaleInertiaFromUnitMass(unitInertia, massKg);
+
+                // Stratified 3D sub-block spawn point with organic jitter
+                int gx = i % gridN;
+                int gy = (i / gridN) % gridN;
+                int gz = (i / (gridN * gridN)) % gridN;
+                double ox = -0.39 + (gx + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
+                double oy = -0.39 + (gy + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
+                double oz = -0.39 + (gz + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
+                double wx = blockCenterX + ox;
+                double wy = blockCenterY + oy;
+                double wz = blockCenterZ + oz;
+
+                float vx, vy, vz;
+                float avx, avy, avz;
+                if (isExplosion) {
+                    double dx = wx - impulseOriginX;
+                    double dy = wy - impulseOriginY;
+                    double dz = wz - impulseOriginZ;
+                    double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    double invD = (dist > 0.08) ? (1.0 / dist) : 1.0;
+                    double falloff = Math.max(0.28, 1.45 / (1.0 + dist * 0.32));
+                    float invMassBoost = (float) Math.pow(1.0 / Math.max(0.25, massKg), 0.22);
+                    float speed = (float) ((7.0 + blastStrength * 2.8) * falloff * invMassBoost * rng.nextDouble(0.65, 1.50));
+                    speed = Math.min(MAX_SHARD_SPEED, speed);
+                    vx = (float) (dx * invD * speed + rng.nextGaussian() * 2.1);
+                    vy = (float) ((dy * invD * 0.72 + 0.52) * speed + rng.nextDouble(1.0, 4.2));
+                    vz = (float) (dz * invD * speed + rng.nextGaussian() * 2.1);
+                    float spinGain = 9.0f + blastStrength * 2.6f;
+                    avx = (float) (rng.nextGaussian() * spinGain);
+                    avy = (float) (rng.nextGaussian() * spinGain);
+                    avz = (float) (rng.nextGaussian() * spinGain);
+                } else {
+                    float sizeSpeed = (sizeTier == 0) ? 1.35f : (sizeTier == 1 ? 1.0f : 0.75f);
+                    vx = (float) (biasVx + ox * 5.2 * sizeSpeed + rng.nextGaussian() * 1.15 * sizeSpeed);
+                    vy = (float) (biasVy + rng.nextDouble(0.4, 2.4) * sizeSpeed);
+                    vz = (float) (biasVz + oz * 5.2 * sizeSpeed + rng.nextGaussian() * 1.15 * sizeSpeed);
+                    avx = (float) rng.nextDouble(-10.0, 10.0);
+                    avy = (float) rng.nextDouble(-10.0, 10.0);
+                    avz = (float) rng.nextDouble(-10.0, 10.0);
+                }
+
+                // Random unit quaternion orientation
+                double u1 = rng.nextDouble();
+                double u2 = rng.nextDouble(0.0, Math.PI * 2.0);
+                double u3 = rng.nextDouble(0.0, Math.PI * 2.0);
+                double sq1 = Math.sqrt(Math.max(0.0, 1.0 - u1));
+                double sq2 = Math.sqrt(u1);
+                Quaternion initQ = new Quaternion(
+                        (float) (sq1 * Math.sin(u2)),
+                        (float) (sq1 * Math.cos(u2)),
+                        (float) (sq2 * Math.sin(u3)),
+                        (float) (sq2 * Math.cos(u3))
+                );
+
+                // Evict oldest shard cleanly from BEPU Simulation before exceeding ring-buffer cap
+                while (activeShards.size() >= cap) {
+                    ShardRigidBody oldest = activeShards.pollFirst();
+                    removeShardFromBepu(oldest);
+                }
+
+                Vector3 localPos = new Vector3((float) (wx - originX), (float) (wy - originY), (float) (wz - originZ));
+                RigidPose pose = new RigidPose(localPos, initQ);
+                BodyVelocity vel = new BodyVelocity(new Vector3(vx, vy, vz), new Vector3(avx, avy, avz));
+                CollidableDescription collidable = new CollidableDescription(shapeIdx, 0.02f);
+                BodyActivityDescription activity = new BodyActivityDescription(0.18f, (byte) 12);
+
+                BodyHandle handle = simulation.Bodies.Add(
+                        BodyDescription.CreateDynamic(pose, vel, scaledInertia, collidable, activity));
+
+                float maxLifeJitter = Math.max(0.8f, lifetimeSec * rng.nextFloat(0.78f, 1.25f));
+                ShardRigidBody body = new ShardRigidBody(
+                        handle,
+                        slot.slotIndex,
+                        sizeTier,
+                        tierScale,
+                        hullCenter,
+                        vis.textureId(),
+                        vis.pbrFlags(),
+                        vis.encodedLightSlot(),
+                        matProfile.translucent,
+                        massKg,
+                        matProfile,
+                        sourceState,
+                        wx, wy, wz,
+                        initQ.X, initQ.Y, initQ.Z, initQ.W,
+                        maxLifeJitter
+                );
+
+                activeShards.addLast(body);
+                bodyMapByHandle.put(handle.Value, body);
+            }
+        }
+        // Emit realistic fine sand, mineral grit & airborne micro-dust specks (1 mm .. 4 cm!) alongside BEPU macro chunks!
+        spawnMicroDustBurst(
+                blockCenterX, blockCenterY, blockCenterZ,
+                isExplosion ? 18 : 30,
+                impulseOriginX, impulseOriginY, impulseOriginZ,
+                biasVx, biasVy, biasVz,
+                blastStrength, Math.min(3.4f, Math.max(1.4f, lifetimeSec * 0.45f)),
+                vis, matProfile, isExplosion);
+    }
     // Cached world terrain BEPU statics keyed by BlockPos.asLong()
     private final Map<Long, WorldBlockStatic> worldStaticsByBlock = new HashMap<>(2048);
     private final ConcurrentHashMap<Integer, Long> staticBlockPosByHandle = new ConcurrentHashMap<>(2048);
@@ -455,165 +629,201 @@ public final class BlockFractureManager {
         );
     }
 
-    private void spawnBlockShardsInternal(
-            Level level,
-            double blockCenterX, double blockCenterY, double blockCenterZ,
-            int shardCount,
-            double impulseOriginX, double impulseOriginY, double impulseOriginZ,
+    private void spawnMicroDustBurst(
+            double cx, double cy, double cz,
+            int count,
+            double impX, double impY, double impZ,
             double biasVx, double biasVy, double biasVz,
-            float blastStrength,
-            float lifetimeSec,
-            MaterialVisual mat,
-            ShardMaterialProfile profile,
-            BlockState sourceState,
-            boolean isExplosion) {
-        if (shardCount <= 0) return;
-
+            float blastStrength, float lifeSec,
+            MaterialVisual vis, ShardMaterialProfile profile, boolean isExplosion) {
+        if (count <= 0) return;
         VoronoiShardPrototypePool pool = VoronoiShardPrototypePool.getInstance();
-        pool.ensureInitialized();
-        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
-        int cap = Math.max(JZPhysicsConfig.MIN_ACTIVE_SHARDS,
-                Math.min(JZPhysicsConfig.MAX_ACTIVE_SHARDS, cfg.fractureMaxActiveShards));
-
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        MaterialVisual vis = (mat != null) ? mat : MaterialVisual.DEFAULT;
-        ShardMaterialProfile matProfile = (profile != null) ? profile : ShardMaterialProfile.DEFAULT_STONE;
-
         synchronized (simLock) {
-            ensureSimulationInitialized();
-            if (!originInitialized) {
-                originX = Math.floor(blockCenterX) + 0.5;
-                originY = Math.floor(blockCenterY) + 0.5;
-                originZ = Math.floor(blockCenterZ) + 0.5;
-                originInitialized = true;
+            for (int i = 0; i < count; i++) {
+                while (activeMicroDust.size() >= MAX_MICRO_DUST_SPECKS) {
+                    activeMicroDust.pollFirst();
+                }
+                MicroDustSpeck d = new MicroDustSpeck();
+                double ox = rng.nextDouble(-0.46, 0.46);
+                double oy = rng.nextDouble(-0.46, 0.46);
+                double oz = rng.nextDouble(-0.46, 0.46);
+                d.x = d.prevX = cx + ox;
+                d.y = d.prevY = cy + oy;
+                d.z = d.prevZ = cz + oz;
+
+                // Log-uniform scale across ~1 mm (0.0045) -> ~4 cm (0.088): dust powder, sand grains & micro mineral chips!
+                float uScale = rng.nextFloat();
+                d.scale = (float) (0.0045 * Math.pow(19.5, uScale));
+                // Lighter dust specks experience strong Stokes air drag and float/swirl longer; heavier sand falls faster
+                d.drag = (d.scale < 0.018f) ? (3.2f + rng.nextFloat() * 2.4f) : (0.9f + rng.nextFloat() * 1.1f);
+
+                double dx = d.x - impX, dy = d.y - impY, dz = d.z - impZ;
+                double dLen = Math.max(0.12, Math.sqrt(dx * dx + dy * dy + dz * dz));
+                float radialSpd = isExplosion
+                        ? (2.5f + blastStrength * 0.45f + rng.nextFloat() * 3.8f)
+                        : (0.85f + rng.nextFloat() * 2.4f);
+                d.vx = (float) ((dx / dLen) * radialSpd + biasVx * 0.65 + rng.nextGaussian() * 0.85);
+                d.vy = (float) ((dy / dLen) * radialSpd * 0.65 + biasVy * 0.55 + 0.65 + rng.nextFloat() * 1.8);
+                d.vz = (float) ((dz / dLen) * radialSpd + biasVz * 0.65 + rng.nextGaussian() * 0.85);
+                d.rotX = rng.nextFloat() * 6.283185f;
+                d.rotY = rng.nextFloat() * 6.283185f;
+                d.rotZ = rng.nextFloat() * 6.283185f;
+                d.avx = (float) rng.nextGaussian() * 7.5f;
+                d.avy = (float) rng.nextGaussian() * 7.5f;
+                d.avz = (float) rng.nextGaussian() * 7.5f;
+                d.ageSec = 0.0f;
+                d.maxLifeSec = lifeSec * (0.65f + rng.nextFloat() * 0.70f);
+                VoronoiShardPrototypePool.ShardSlot slot = pool.pickSlotForMorphologies(profile.preferredMorphologies);
+                d.prototypeSlot = slot.slotIndex;
+                d.textureId = vis.textureId();
+                d.pbrFlags = vis.pbrFlags();
+                d.encodedLightSlot = vis.encodedLightSlot();
+                d.translucent = profile.translucent;
+                activeMicroDust.addLast(d);
             }
-            if (level == null) {
-                ensureHeadlessFloorStatic();
+        }
+    }
+
+    private void stepMicroDustSpecks(Level level, float dt) {
+        if (activeMicroDust.isEmpty()) return;
+        float wX = cachedWindX;
+        float wZ = cachedWindZ;
+        var it = activeMicroDust.iterator();
+        while (it.hasNext()) {
+            MicroDustSpeck d = it.next();
+            d.ageSec += dt;
+            if (d.ageSec >= d.maxLifeSec) {
+                it.remove();
+                continue;
+            }
+            d.prevX = d.x;
+            d.prevY = d.y;
+            d.prevZ = d.z;
+            float effGrav = (d.scale < 0.015f) ? (GRAVITY_MPS2 * 0.18f) : ((d.scale < 0.032f) ? (GRAVITY_MPS2 * 0.55f) : GRAVITY_MPS2);
+            float damp = Math.max(0.0f, 1.0f - d.drag * dt);
+            d.vx = d.vx * damp + (wX * 0.65f) * (1.0f - damp);
+            d.vz = d.vz * damp + (wZ * 0.65f) * (1.0f - damp);
+            d.vy = (d.vy + effGrav * dt) * Math.max(0.0f, 1.0f - d.drag * 0.45f * dt);
+
+            double nx = d.x + d.vx * dt;
+            double ny = d.y + d.vy * dt;
+            double nz = d.z + d.vz * dt;
+            if (level != null) {
+                BlockPos bp = BlockPos.containing(nx, ny - d.scale * 0.5, nz);
+                if (level.getBlockState(bp).blocksMotion()) {
+                    ny = Math.floor(ny) + d.scale * 0.45;
+                    d.vy = Math.abs(d.vy) > 1.2f ? (-d.vy * 0.22f) : 0.0f;
+                    d.vx *= 0.45f;
+                    d.vz *= 0.45f;
+                    d.avx *= 0.35f;
+                    d.avy *= 0.35f;
+                    d.avz *= 0.35f;
+                }
+            }
+            d.x = nx;
+            d.y = ny;
+            d.z = nz;
+            d.rotX += d.avx * dt;
+            d.rotY += d.avy * dt;
+            d.rotZ += d.avz * dt;
+        }
+    }
+
+    private void stepFixedBepu(Level level, float dt) {
+        synchronized (simLock) {
+            stepMicroDustSpecks(level, dt);
+            if (activeShards.isEmpty() || simulation == null) {
+                return;
+            }
+            simStepCounter++;
+            maybeShiftOrigin(level);
+
+            // 1. Age shards, snapshot previous poses, count awake bodies, and sync nearby terrain statics
+            int staticSyncBudget = MAX_STATIC_SYNCS_PER_STEP;
+            int awakeCount = 0;
+            var it = activeShards.iterator();
+            while (it.hasNext()) {
+                ShardRigidBody b = it.next();
+                b.ageSec += dt;
+                if (b.ageSec >= b.maxLifetimeSec || !simulation.Bodies.BodyExists(b.bodyHandle)) {
+                    it.remove();
+                    removeShardFromBepu(b);
+                    continue;
+                }
+                b.prevX = b.posX;
+                b.prevY = b.posY;
+                b.prevZ = b.posZ;
+                b.prevQx = b.qx;
+                b.prevQy = b.qy;
+                b.prevQz = b.qz;
+                b.prevQw = b.qw;
+
+                BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
+                if (ref.Awake()) {
+                    awakeCount++;
+                    if (level != null && staticSyncBudget > 0) {
+                        int nbx = (int) Math.floor(b.posX);
+                        int nby = (int) Math.floor(b.posY);
+                        int nbz = (int) Math.floor(b.posZ);
+                        if (nbx != b.lastSyncBx || nby != b.lastSyncBy || nbz != b.lastSyncBz) {
+                            b.lastSyncBx = nbx;
+                            b.lastSyncBy = nby;
+                            b.lastSyncBz = nbz;
+                            ensureNeighborhoodStaticsAround(level, b.posX, b.posY, b.posZ, 1);
+                            staticSyncBudget--;
+                        }
+                    }
+                }
+            }
+
+            if (activeShards.isEmpty() || awakeCount == 0) {
+                return;
+            }
+
+            if (level != null) {
+                syncKinematicEntities(level);
+                if ((simStepCounter & 31L) == 0L) {
+                    pruneStaleWorldStatics();
+                }
             } else {
-                ensureNeighborhoodStaticsAround(level, blockCenterX, blockCenterY, blockCenterZ, 2);
+                ensureHeadlessFloorStatic();
             }
 
-            // Sub-cell jittered stratified distribution inside the 1x1x1 broken block so shards don't overlap identically
-            int gridN = Math.max(2, (int) Math.ceil(Math.cbrt(shardCount)));
-            double cellStep = 0.78 / gridN;
+            // 2. Step REAL BEPUphysics v2 Simulation:
+            //    For <= 128 awake shards (normal mining & small blasts), run single-threaded (~0.15ms) with NULL dispatcher
+            //    so the Main Render Thread NEVER stalls waiting for TBB worker threads busy with Distant Horizons!
+            //    For huge explosions (> 128 awake shards), fan out across Intel oneTBB!
+            long frStepStart = System.nanoTime();
+            net.chiretallyn.bepu.utilities.IThreadDispatcher bepuDisp = (awakeCount > 128)
+                    ? net.chiretallyn.bepu.utilities.TbbThreadDispatcher.getDefault()
+                    : null;
+            simulation.Timestep(dt, bepuDisp);
+            long frStepNs = System.nanoTime() - frStepStart;
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FRACTURE, frStepStart);
+            if (frStepNs > 25_000_000L) {
+                org.apache.logging.log4j.LogManager.getLogger("JingZero-Fracture").warn(
+                        "[BlockFractureManager] Slow BEPU step: {} ms (active={}, awake={}, statics={})",
+                        String.format(java.util.Locale.ROOT, "%.1f", frStepNs * 1e-6),
+                        activeShards.size(), awakeCount, worldStaticsByBlock.size());
+            }
 
-            for (int i = 0; i < shardCount; i++) {
-                VoronoiShardPrototypePool.ShardSlot slot = pool.pickSlotForMorphologies(matProfile.preferredMorphologies);
-                VoronoiShardPrototypePool.ShardMeshData mesh = slot.meshData;
-                if (mesh == null) continue;
-
-                // Bimodal/trimodal extreme size diversity: ~22% Large structural chunks, ~40% Medium, ~38% Fine rubble chips
-                int sizeTier;
-                float roll = rng.nextFloat();
-                if (matProfile.category == ShardMaterialProfile.Category.GRANULAR_SOIL) {
-                    sizeTier = (roll < 0.58f) ? 0 : (roll < 0.90f ? 1 : 2);
-                } else if (matProfile.category == ShardMaterialProfile.Category.FOLIAGE_LIGHT) {
-                    sizeTier = (roll < 0.50f) ? 0 : 1;
-                } else {
-                    sizeTier = (roll < 0.36f) ? 0 : (roll < 0.76f ? 1 : 2);
+            // 3. Read updated BEPU rigid-body poses back into world FP64 state
+            for (ShardRigidBody b : activeShards) {
+                if (!simulation.Bodies.BodyExists(b.bodyHandle)) continue;
+                BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
+                RigidPose pose = ref.Pose();
+                if (!Float.isFinite(pose.Position.X) || !Float.isFinite(pose.Position.Y) || !Float.isFinite(pose.Position.Z)) {
+                    continue;
                 }
-
-                TypedIndex shapeIdx = getOrBuildBepuHullShape(slot, sizeTier);
-                if (shapeIdx == null || !shapeIdx.Exists()) continue;
-
-                float tierScale = VoronoiShardPrototypePool.SIZE_TIER_SCALES[sizeTier];
-                Vector3 hullCenter = bepuHullCenterOffsets[slot.slotIndex][sizeTier];
-                BodyInertia unitInertia = bepuUnitInertias[slot.slotIndex][sizeTier];
-
-                // Real physical mass from volume * scale^3 * material density (clamped for solver stability)
-                float scaledVol = mesh.signedVolume() * tierScale * tierScale * tierScale;
-                float massKg = Math.max(0.08f, Math.min(45.0f, scaledVol * matProfile.densityKgPerM3 * 0.045f));
-                BodyInertia scaledInertia = scaleInertiaFromUnitMass(unitInertia, massKg);
-
-                // Stratified 3D sub-block spawn point with organic jitter
-                int gx = i % gridN;
-                int gy = (i / gridN) % gridN;
-                int gz = (i / (gridN * gridN)) % gridN;
-                double ox = -0.39 + (gx + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
-                double oy = -0.39 + (gy + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
-                double oz = -0.39 + (gz + 0.5) * cellStep + rng.nextDouble(-cellStep * 0.35, cellStep * 0.35);
-                double wx = blockCenterX + ox;
-                double wy = blockCenterY + oy;
-                double wz = blockCenterZ + oz;
-
-                float vx, vy, vz;
-                float avx, avy, avz;
-                if (isExplosion) {
-                    double dx = wx - impulseOriginX;
-                    double dy = wy - impulseOriginY;
-                    double dz = wz - impulseOriginZ;
-                    double dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                    double invD = (dist > 0.08) ? (1.0 / dist) : 1.0;
-                    double falloff = Math.max(0.28, 1.45 / (1.0 + dist * 0.32));
-                    float invMassBoost = (float) Math.pow(1.0 / Math.max(0.25, massKg), 0.22);
-                    float speed = (float) ((7.0 + blastStrength * 2.8) * falloff * invMassBoost * rng.nextDouble(0.65, 1.50));
-                    speed = Math.min(MAX_SHARD_SPEED, speed);
-                    vx = (float) (dx * invD * speed + rng.nextGaussian() * 2.1);
-                    vy = (float) ((dy * invD * 0.72 + 0.52) * speed + rng.nextDouble(1.0, 4.2));
-                    vz = (float) (dz * invD * speed + rng.nextGaussian() * 2.1);
-                    float spinGain = 9.0f + blastStrength * 2.6f;
-                    avx = (float) (rng.nextGaussian() * spinGain);
-                    avy = (float) (rng.nextGaussian() * spinGain);
-                    avz = (float) (rng.nextGaussian() * spinGain);
-                } else {
-                    float sizeSpeed = (sizeTier == 0) ? 1.35f : (sizeTier == 1 ? 1.0f : 0.75f);
-                    vx = (float) (biasVx + ox * 5.2 * sizeSpeed + rng.nextGaussian() * 1.15 * sizeSpeed);
-                    vy = (float) (biasVy + rng.nextDouble(0.4, 2.4) * sizeSpeed);
-                    vz = (float) (biasVz + oz * 5.2 * sizeSpeed + rng.nextGaussian() * 1.15 * sizeSpeed);
-                    avx = (float) rng.nextDouble(-10.0, 10.0);
-                    avy = (float) rng.nextDouble(-10.0, 10.0);
-                    avz = (float) rng.nextDouble(-10.0, 10.0);
-                }
-
-                // Random unit quaternion orientation
-                double u1 = rng.nextDouble();
-                double u2 = rng.nextDouble(0.0, Math.PI * 2.0);
-                double u3 = rng.nextDouble(0.0, Math.PI * 2.0);
-                double sq1 = Math.sqrt(Math.max(0.0, 1.0 - u1));
-                double sq2 = Math.sqrt(u1);
-                Quaternion initQ = new Quaternion(
-                        (float) (sq1 * Math.sin(u2)),
-                        (float) (sq1 * Math.cos(u2)),
-                        (float) (sq2 * Math.sin(u3)),
-                        (float) (sq2 * Math.cos(u3))
-                );
-
-                // Evict oldest shard cleanly from BEPU Simulation before exceeding ring-buffer cap
-                while (activeShards.size() >= cap) {
-                    ShardRigidBody oldest = activeShards.pollFirst();
-                    removeShardFromBepu(oldest);
-                }
-
-                Vector3 localPos = new Vector3((float) (wx - originX), (float) (wy - originY), (float) (wz - originZ));
-                RigidPose pose = new RigidPose(localPos, initQ);
-                BodyVelocity vel = new BodyVelocity(new Vector3(vx, vy, vz), new Vector3(avx, avy, avz));
-                CollidableDescription collidable = new CollidableDescription(shapeIdx, 0.02f);
-                BodyActivityDescription activity = new BodyActivityDescription(0.18f, (byte) 12);
-
-                BodyHandle handle = simulation.Bodies.Add(
-                        BodyDescription.CreateDynamic(pose, vel, scaledInertia, collidable, activity));
-
-                float maxLifeJitter = Math.max(0.8f, lifetimeSec * rng.nextFloat(0.78f, 1.25f));
-                ShardRigidBody body = new ShardRigidBody(
-                        handle,
-                        slot.slotIndex,
-                        sizeTier,
-                        tierScale,
-                        hullCenter,
-                        vis.textureId(),
-                        vis.pbrFlags(),
-                        vis.encodedLightSlot(),
-                        matProfile.translucent,
-                        massKg,
-                        matProfile,
-                        sourceState,
-                        wx, wy, wz,
-                        initQ.X, initQ.Y, initQ.Z, initQ.W,
-                        maxLifeJitter
-                );
-
-                activeShards.addLast(body);
-                bodyMapByHandle.put(handle.Value, body);
+                b.posX = originX + pose.Position.X;
+                b.posY = originY + pose.Position.Y;
+                b.posZ = originZ + pose.Position.Z;
+                b.qx = pose.Orientation.X;
+                b.qy = pose.Orientation.Y;
+                b.qz = pose.Orientation.Z;
+                b.qw = pose.Orientation.W;
             }
         }
     }
@@ -930,184 +1140,6 @@ public final class BlockFractureManager {
         }
     }
 
-    private void stepFixedBepu(Level level, float dt) {
-        synchronized (simLock) {
-            if (activeShards.isEmpty() || simulation == null) {
-                return;
-            }
-            simStepCounter++;
-            maybeShiftOrigin(level);
-
-            // 1. Age shards, snapshot previous poses, and sync nearby terrain statics ONLY when a shard enters a new block
-            int staticSyncBudget = MAX_STATIC_SYNCS_PER_STEP;
-            var it = activeShards.iterator();
-            while (it.hasNext()) {
-                ShardRigidBody b = it.next();
-                b.ageSec += dt;
-                if (b.ageSec >= b.maxLifetimeSec || !simulation.Bodies.BodyExists(b.bodyHandle)) {
-                    it.remove();
-                    removeShardFromBepu(b);
-                    continue;
-                }
-                b.prevX = b.posX;
-                b.prevY = b.posY;
-                b.prevZ = b.posZ;
-                b.prevQx = b.qx;
-                b.prevQy = b.qy;
-                b.prevQz = b.qz;
-                b.prevQw = b.qw;
-
-                if (level != null && staticSyncBudget > 0) {
-                    BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
-                    if (ref.Awake()) {
-                        int nbx = (int) Math.floor(b.posX);
-                        int nby = (int) Math.floor(b.posY);
-                        int nbz = (int) Math.floor(b.posZ);
-                        if (nbx != b.lastSyncBx || nby != b.lastSyncBy || nbz != b.lastSyncBz) {
-                            b.lastSyncBx = nbx;
-                            b.lastSyncBy = nby;
-                            b.lastSyncBz = nbz;
-                            ensureNeighborhoodStaticsAround(level, b.posX, b.posY, b.posZ, 1);
-                            staticSyncBudget--;
-                        }
-                    }
-                }
-            }
-
-            if (activeShards.isEmpty()) {
-                return;
-            }
-
-            if (level != null) {
-                syncKinematicEntities(level);
-                if ((simStepCounter & 31L) == 0L) {
-                    pruneStaleWorldStatics();
-                }
-            } else {
-                ensureHeadlessFloorStatic();
-            }
-
-            // 2. Step REAL BEPUphysics v2 Simulation (GJK/EPA ConvexHull manifolds + IslandSleeper + Intel oneTBB Solver!)
-            long frStepStart = System.nanoTime();
-            simulation.Timestep(dt, net.chiretallyn.bepu.utilities.TbbThreadDispatcher.getDefault());
-            long frStepNs = System.nanoTime() - frStepStart;
-            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
-                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FRACTURE, frStepStart);
-            if (frStepNs > 25_000_000L) {
-                int awakeCount = 0;
-                for (ShardRigidBody sb : activeShards) {
-                    if (simulation.Bodies.BodyExists(sb.bodyHandle)
-                            && simulation.Bodies.GetBodyReference(sb.bodyHandle).Awake()) {
-                        awakeCount++;
-                    }
-                }
-                org.apache.logging.log4j.LogManager.getLogger("JingZero-Fracture").warn(
-                        "[BlockFractureManager] Slow BEPU step: {} ms (active={}, awake={}, statics={})",
-                        String.format(java.util.Locale.ROOT, "%.1f", frStepNs * 1e-6),
-                        activeShards.size(), awakeCount, worldStaticsByBlock.size());
-            }
-
-            // 3. Read updated BEPU rigid-body poses back into world FP64 state
-            for (ShardRigidBody b : activeShards) {
-                if (!simulation.Bodies.BodyExists(b.bodyHandle)) continue;
-                BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
-                RigidPose pose = ref.Pose();
-                if (!Float.isFinite(pose.Position.X) || !Float.isFinite(pose.Position.Y) || !Float.isFinite(pose.Position.Z)) {
-                    continue;
-                }
-                b.posX = originX + pose.Position.X;
-                b.posY = originY + pose.Position.Y;
-                b.posZ = originZ + pose.Position.Z;
-                b.qx = pose.Orientation.X;
-                b.qy = pose.Orientation.Y;
-                b.qz = pose.Orientation.Z;
-                b.qw = pose.Orientation.W;
-            }
-        }
-    }
-
-    public void tick(Level level) {
-        long nowNs = System.nanoTime();
-        float frameDt;
-        if (lastTickNanos == 0L) {
-            frameDt = FIXED_DT;
-        } else {
-            frameDt = (float) ((nowNs - lastTickNanos) * 1e-9);
-            frameDt = Math.max(0.0f, Math.min(0.08f, frameDt));
-        }
-        lastTickNanos = nowNs;
-        stepSimulation(level, frameDt);
-    }
-
-    private void drainContactSideEffects(Level level) {
-        int soundsPlayed = 0;
-        int secondaryBreaks = 0;
-        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
-        long nowNs = System.nanoTime();
-        Set<Long> brokenThisTick = null;
-
-        ImpactEvent ev;
-        while ((ev = pendingImpactEvents.poll()) != null) {
-            // 1. Throttled authentic block impact sound
-            if (cfg.fractureImpactAudioEnabled && soundsPlayed < MAX_SOUNDS_PER_TICK && ev.impactSpeed() > 2.4f) {
-                try {
-                    BlockState st = ev.shardBlockState();
-                    SoundType stype = (st != null) ? st.getSoundType() : SoundType.STONE;
-                    SoundEvent snd = (ev.impactSpeed() > 8.5f) ? stype.getBreakSound() : stype.getStepSound();
-                    float vol = Math.max(0.06f, Math.min(0.45f, ev.impactSpeed() * 0.032f));
-                    float pitch = 0.85f + ThreadLocalRandom.current().nextFloat() * 0.40f;
-                    level.playLocalSound(ev.worldX(), ev.worldY(), ev.worldZ(), snd, SoundSource.BLOCKS, vol, pitch, false);
-                    soundsPlayed++;
-                } catch (Throwable ignored) {
-                }
-            }
-
-            // 2. Physical push when high-momentum flying debris slams into a living entity / player
-            if (ev.hitEntityId() >= 0 && ev.momentum() > 2.5f) {
-                try {
-                    Entity target = level.getEntity(ev.hitEntityId());
-                    if (target instanceof LivingEntity && target.isAlive()) {
-                        double push = Math.min(0.28, ev.momentum() * 0.012);
-                        target.push(ev.impulseDirX() * push, Math.min(0.14, Math.abs(ev.impulseDirY()) * push + 0.03), ev.impulseDirZ() * push);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
-            // 3. Momentum-based secondary block breaking on fragile targets (glass, ice, lanterns, leaves, glowstone)
-            if (cfg.fractureSecondaryBreakEnabled
-                    && secondaryBreaks < MAX_SECONDARY_BREAKS_PER_TICK
-                    && ev.hitBlockPosLong() != Long.MIN_VALUE
-                    && ev.momentum() > 2.0f) {
-                long bKey = ev.hitBlockPosLong();
-                Long prevNs = recentSecondaryBreakNs.get(bKey);
-                if (prevNs != null && (nowNs - prevNs) < 1_000_000_000L) {
-                    continue;
-                }
-                if (brokenThisTick == null) brokenThisTick = new HashSet<>();
-                if (!brokenThisTick.add(bKey)) continue;
-
-                BlockPos hitPos = BlockPos.of(bKey);
-                BlockState hitState = level.getBlockState(hitPos);
-                if (ShardMaterialProfile.isFragileToMomentumImpact(hitState)) {
-                    ShardMaterialProfile hitProfile = ShardMaterialProfile.classify(level, hitPos, hitState);
-                    if (ev.momentum() >= hitProfile.secondaryBreakMomentumThreshold) {
-                        recentSecondaryBreakNs.put(bKey, nowNs);
-                        secondaryBreaks++;
-                        // Visually shatter the fragile block on client & trigger secondary cascade!
-                        try {
-                            SoundType st = hitState.getSoundType();
-                            level.playLocalSound(hitPos.getX() + 0.5, hitPos.getY() + 0.5, hitPos.getZ() + 0.5,
-                                    st.getBreakSound(), SoundSource.BLOCKS, 0.75f, 1.0f, false);
-                            level.setBlock(hitPos, Blocks.AIR.defaultBlockState(), 3);
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /**
      * Submits all live BEPU fracture shards directly to {@link VulkanTLAS} Tier 2 (zero Minecraft Entities!).
      */
@@ -1125,7 +1157,38 @@ public final class BlockFractureManager {
         float pt = Math.max(0.0f, Math.min(1.0f, partialTick));
         long frSubStart = System.nanoTime();
         synchronized (simLock) {
-            if (activeShards.isEmpty()) return;
+            if (activeShards.isEmpty() && activeMicroDust.isEmpty()) return;
+
+            for (MicroDustSpeck d : activeMicroDust) {
+                float rem = d.maxLifeSec - d.ageSec;
+                float fade = (rem < 0.35f) ? Math.max(0.0f, rem / 0.35f) : 1.0f;
+                float s = d.scale * fade;
+                if (s <= 0.001f) continue;
+
+                VoronoiShardPrototypePool.ShardSlot slot = pool.getSlot(d.prototypeSlot);
+                VulkanBLAS blas = (ctx.isInitialized() && ctx.isRayTracingEnabled())
+                        ? slot.getOrBuildBlasOnRenderThread(ctx)
+                        : slot.blas;
+                if (blas == null || !blas.isBuilt() || blas.isDestroyed()) {
+                    continue;
+                }
+                double ix = d.prevX + (d.x - d.prevX) * pt;
+                double iy = d.prevY + (d.y - d.prevY) * pt;
+                double iz = d.prevZ + (d.z - d.prevZ) * pt;
+                float cx = (float) Math.cos(d.rotX), sx = (float) Math.sin(d.rotX);
+                float cy = (float) Math.cos(d.rotY), sy = (float) Math.sin(d.rotY);
+                float[] mat3x4 = new float[]{
+                        cy * s, 0.0f, sy * s, (float) ix,
+                        sx * sy * s, cx * s, -sx * cy * s, (float) iy,
+                        -cx * sy * s, sx * s, cx * cy * s, (float) iz
+                };
+                tlas.addInstance(
+                        blas, mat3x4, tlas.getInstanceCount(), 0xFF,
+                        d.translucent ? 2 : 0, d.textureId,
+                        d.translucent ? VulkanTLAS.INSTANCE_FLAG_ALPHA_OR_TRANS : VulkanTLAS.INSTANCE_FLAG_SOLID_OPAQUE,
+                        d.pbrFlags, d.encodedLightSlot
+                );
+            }
 
             for (ShardRigidBody b : activeShards) {
                 float fade = b.computeRenderScaleMultiplier();
@@ -1218,6 +1281,123 @@ public final class BlockFractureManager {
                 net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FRACTURE, frSubStart);
     }
 
+    public void tick(Level level) {
+        long nowNs = System.nanoTime();
+        float frameDt;
+        if (lastTickNanos == 0L) {
+            frameDt = FIXED_DT;
+        } else {
+            frameDt = (float) ((nowNs - lastTickNanos) * 1e-9);
+            frameDt = Math.max(0.0f, Math.min(0.08f, frameDt));
+        }
+        lastTickNanos = nowNs;
+        stepSimulation(level, frameDt);
+    }
+
+    private void drainContactSideEffects(Level level) {
+        int soundsPlayed = 0;
+        int secondaryBreaks = 0;
+        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
+        long nowNs = System.nanoTime();
+        Set<Long> brokenThisTick = null;
+
+        ImpactEvent ev;
+        while ((ev = pendingImpactEvents.poll()) != null) {
+            // 1. Throttled authentic block impact sound
+            if (cfg.fractureImpactAudioEnabled && soundsPlayed < MAX_SOUNDS_PER_TICK && ev.impactSpeed() > 2.4f) {
+                try {
+                    BlockState st = ev.shardBlockState();
+                    SoundType stype = (st != null) ? st.getSoundType() : SoundType.STONE;
+                    SoundEvent snd = (ev.impactSpeed() > 8.5f) ? stype.getBreakSound() : stype.getStepSound();
+                    float vol = Math.max(0.06f, Math.min(0.45f, ev.impactSpeed() * 0.032f));
+                    float pitch = 0.85f + ThreadLocalRandom.current().nextFloat() * 0.40f;
+                    level.playLocalSound(ev.worldX(), ev.worldY(), ev.worldZ(), snd, SoundSource.BLOCKS, vol, pitch, false);
+                    soundsPlayed++;
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // 2. Physical push when high-momentum flying debris slams into a living entity / player
+            if (ev.hitEntityId() >= 0 && ev.momentum() > 2.5f) {
+                try {
+                    Entity target = level.getEntity(ev.hitEntityId());
+                    if (target instanceof LivingEntity && target.isAlive()) {
+                        double push = Math.min(0.28, ev.momentum() * 0.012);
+                        target.push(ev.impulseDirX() * push, Math.min(0.14, Math.abs(ev.impulseDirY()) * push + 0.03), ev.impulseDirZ() * push);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
+            // 3. Momentum-based secondary block breaking on fragile targets (glass, ice, lanterns, leaves, glowstone)
+            if (cfg.fractureSecondaryBreakEnabled
+                    && secondaryBreaks < MAX_SECONDARY_BREAKS_PER_TICK
+                    && ev.hitBlockPosLong() != Long.MIN_VALUE
+                    && ev.momentum() > 2.0f) {
+                long bKey = ev.hitBlockPosLong();
+                Long prevNs = recentSecondaryBreakNs.get(bKey);
+                if (prevNs != null && (nowNs - prevNs) < 1_000_000_000L) {
+                    continue;
+                }
+                if (brokenThisTick == null) brokenThisTick = new HashSet<>();
+                if (!brokenThisTick.add(bKey)) continue;
+
+                BlockPos hitPos = BlockPos.of(bKey);
+                BlockState hitState = level.getBlockState(hitPos);
+                if (ShardMaterialProfile.isFragileToMomentumImpact(hitState)) {
+                    ShardMaterialProfile hitProfile = ShardMaterialProfile.classify(level, hitPos, hitState);
+                    if (ev.momentum() >= hitProfile.secondaryBreakMomentumThreshold) {
+                        recentSecondaryBreakNs.put(bKey, nowNs);
+                        secondaryBreaks++;
+                        // Visually shatter the fragile block on client & trigger secondary cascade!
+                        try {
+                            SoundType st = hitState.getSoundType();
+                            level.playLocalSound(hitPos.getX() + 0.5, hitPos.getY() + 0.5, hitPos.getZ() + 0.5,
+                                    st.getBreakSound(), SoundSource.BLOCKS, 0.75f, 1.0f, false);
+                            level.setBlock(hitPos, Blocks.AIR.defaultBlockState(), 3);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public void clearAll() {
+        synchronized (simLock) {
+            for (ShardRigidBody b : activeShards) {
+                removeShardFromBepu(b);
+            }
+            activeShards.clear();
+            bodyMapByHandle.clear();
+            clearWorldStaticsInternal();
+            for (KinematicEntityProxy p : entityProxiesById.values()) {
+                if (simulation != null && simulation.Bodies.BodyExists(p.handle)) {
+                    simulation.Bodies.Remove(p.handle);
+                }
+                if (simulation != null && p.shapeIndex != null && p.shapeIndex.Exists()) {
+                    try {
+                        simulation.Shapes.RemoveAndDispose(p.shapeIndex, bepuPool);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            entityProxiesById.clear();
+            entityIdByKinematicHandle.clear();
+            if (simulation != null && headlessFloorHandle != null && simulation.Statics.StaticExists(headlessFloorHandle)) {
+                simulation.Statics.Remove(headlessFloorHandle);
+                headlessFloorHandle = null;
+            }
+            activeMicroDust.clear();
+            pendingImpactEvents.clear();
+            recentExplosionBlockNs.clear();
+            recentSecondaryBreakNs.clear();
+            originInitialized = false;
+            stepAccumulatorSec = 0.0f;
+            lastTickNanos = 0L;
+        }
+    }
+
     public int getActiveShardCount() {
         synchronized (simLock) {
             return activeShards.size();
@@ -1280,38 +1460,21 @@ public final class BlockFractureManager {
         }
     }
 
-    public void clearAll() {
-        synchronized (simLock) {
-            for (ShardRigidBody b : activeShards) {
-                removeShardFromBepu(b);
-            }
-            activeShards.clear();
-            bodyMapByHandle.clear();
-            clearWorldStaticsInternal();
-            for (KinematicEntityProxy p : entityProxiesById.values()) {
-                if (simulation != null && simulation.Bodies.BodyExists(p.handle)) {
-                    simulation.Bodies.Remove(p.handle);
-                }
-                if (simulation != null && p.shapeIndex != null && p.shapeIndex.Exists()) {
-                    try {
-                        simulation.Shapes.RemoveAndDispose(p.shapeIndex, bepuPool);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            }
-            entityProxiesById.clear();
-            entityIdByKinematicHandle.clear();
-            if (simulation != null && headlessFloorHandle != null && simulation.Statics.StaticExists(headlessFloorHandle)) {
-                simulation.Statics.Remove(headlessFloorHandle);
-                headlessFloorHandle = null;
-            }
-            pendingImpactEvents.clear();
-            recentExplosionBlockNs.clear();
-            recentSecondaryBreakNs.clear();
-            originInitialized = false;
-            stepAccumulatorSec = 0.0f;
-            lastTickNanos = 0L;
-        }
+    private static final class MicroDustSpeck {
+        double x, y, z;
+        double prevX, prevY, prevZ;
+        float vx, vy, vz;
+        float rotX, rotY, rotZ;
+        float avx, avy, avz;
+        float scale; // 0.0045 .. 0.088 (~1 mm .. 4 cm physical sand/dust grain!)
+        float drag;
+        float ageSec;
+        float maxLifeSec;
+        int prototypeSlot;
+        int textureId;
+        int pbrFlags;
+        int encodedLightSlot;
+        boolean translucent;
     }
 
     public void shutdown() {

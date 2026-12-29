@@ -134,6 +134,7 @@ public final class VulkanContext {
     private boolean opticalFlowEnabled = false;
     private boolean calibratedTimestampsEnabled = false;
     private boolean robustness2Enabled = false;
+    private boolean descriptorUpdateAfterBindEnabled = false;
     private boolean deviceFaultEnabled = false;
     private MemorySegment pfnGetDeviceFaultInfoExt = MemorySegment.NULL;
     private boolean videoDecodeH265Enabled = false;
@@ -195,6 +196,379 @@ public final class VulkanContext {
     private VulkanContext() {
         java.util.Arrays.fill(slotSubmittedFrame, -1L);
         java.util.Arrays.fill(slotFenceSubmitted, true); // fences start VK_FENCE_CREATE_SIGNALED_BIT
+    }
+    private volatile VulkanDeviceLostException fatalDeviceLostException = null;
+    private static final java.util.concurrent.atomic.AtomicInteger VALIDATION_TOTAL_LOGS =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private final MemorySegment validationMessenger = MemorySegment.NULL;
+
+    public static boolean isFailFastEnabled() {
+        return Boolean.getBoolean("jz.vkFailFast") || "1".equals(System.getenv("JZ_VK_FAIL_FAST"));
+    }
+
+    private long queryTimelineCompleted(MemorySegment sem) {
+        if (!timelineSemaphoreEnabled || device.equals(MemorySegment.NULL) || sem == null || sem.equals(MemorySegment.NULL)) {
+            return Long.MAX_VALUE;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+            if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), sem.address(), pCounter.address()) == Vulkan.VK_SUCCESS()) {
+                return pCounter.get(ValueLayout.JAVA_LONG, 0L);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0L;
+    }
+
+    private static java.util.Set<String> queryAvailableInstanceExtensions(Arena arena) {
+        java.util.Set<String> result = new java.util.HashSet<>();
+        try {
+            MemorySegment pCount = arena.allocate(Vulkan.C_INT);
+            if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
+                int count = pCount.get(ValueLayout.JAVA_INT, 0);
+                if (count > 0) {
+                    MemorySegment props = VkExtensionProperties.allocateArray(count, arena);
+                    if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, props) == Vulkan.VK_SUCCESS()) {
+                        for (int i = 0; i < count; i++) {
+                            MemorySegment slice = VkExtensionProperties.asSlice(props, i);
+                            result.add(VkExtensionProperties.extensionName(slice).getString(0));
+                        }
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanContext] Instance extension enumeration notice: {}", t.getMessage());
+        }
+        return result;
+    }
+
+    private static boolean addInstanceExtIfSupported(
+            String extName,
+            java.util.Set<String> available,
+            java.util.Set<String> added,
+            List<MemorySegment> outList,
+            Arena arena) {
+        if (extName == null || extName.isEmpty() || added.contains(extName)) {
+            return false;
+        }
+        if (!available.isEmpty() && !available.contains(extName)) {
+            return false;
+        }
+        added.add(extName);
+        outList.add(arena.allocateFrom(extName));
+        return true;
+    }
+
+    public static boolean isHardCrashEnabled() {
+        return Boolean.getBoolean("jz.vkHardCrash") || "1".equals(System.getenv("JZ_VK_HARD_CRASH"));
+    }
+
+    private void createCommandPoolAndBuffers() {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment poolInfo = VkCommandPoolCreateInfo.allocate(arena);
+            VkCommandPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO());
+            VkCommandPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
+            VkCommandPoolCreateInfo.flags(poolInfo, 2 /* VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT */);
+            VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, physicalDeviceInfo.graphicsQueueFamily());
+
+            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+            int res = Vulkan.vkCreateCommandPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pPool);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanContext] Failed to create command pool: " + res);
+            }
+
+            this.commandPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+
+            // Allocate Command Buffers
+            MemorySegment allocInfo = VkCommandBufferAllocateInfo.allocate(arena);
+            VkCommandBufferAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO());
+            VkCommandBufferAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
+            VkCommandBufferAllocateInfo.commandPool(allocInfo, this.commandPool);
+            VkCommandBufferAllocateInfo.level(allocInfo, 0 /* VK_COMMAND_BUFFER_LEVEL_PRIMARY */);
+            VkCommandBufferAllocateInfo.commandBufferCount(allocInfo, MAX_FRAMES_IN_FLIGHT);
+
+            MemorySegment pBuffers = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
+            res = Vulkan.vkAllocateCommandBuffers(device, allocInfo, pBuffers);
+            if (res != Vulkan.VK_SUCCESS()) {
+                throw new IllegalStateException("[VulkanContext] Failed to allocate command buffers: " + res);
+            }
+
+            for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+                commandBuffers[i] = pBuffers.getAtIndex(Vulkan.C_POINTER, i);
+            }
+
+            // Dedicated Async Compute Command Pool & Buffers (when dedicated Compute queue family exists)
+            if (physicalDeviceInfo.dedicatedComputeQueue()
+                    && physicalDeviceInfo.computeQueueFamily() != physicalDeviceInfo.graphicsQueueFamily()) {
+                VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, physicalDeviceInfo.computeQueueFamily());
+                MemorySegment pCompPool = arena.allocate(Vulkan.C_POINTER);
+                if (Vulkan.vkCreateCommandPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pCompPool) == Vulkan.VK_SUCCESS()) {
+                    this.computeCommandPool = MemorySegment.ofAddress(pCompPool.get(ValueLayout.JAVA_LONG, 0));
+                    VkCommandBufferAllocateInfo.commandPool(allocInfo, this.computeCommandPool);
+                    MemorySegment pCompBufs = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
+                    if (Vulkan.vkAllocateCommandBuffers(device, allocInfo, pCompBufs) == Vulkan.VK_SUCCESS()) {
+                        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+                            computeCommandBuffers[i] = pCompBufs.getAtIndex(Vulkan.C_POINTER, i);
+                        }
+                    }
+                    MemorySegment pBlasCompBufs = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
+                    if (Vulkan.vkAllocateCommandBuffers(device, allocInfo, pBlasCompBufs) == Vulkan.VK_SUCCESS()) {
+                        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+                            blasComputeCommandBuffers[i] = pBlasCompBufs.getAtIndex(Vulkan.C_POINTER, i);
+                        }
+                    }
+                }
+            }
+
+            LOGGER.info("[VulkanContext] Command Pool and {} Primary Command Buffers allocated (AsyncComputePool={}).",
+                    MAX_FRAMES_IN_FLIGHT, !computeCommandPool.equals(MemorySegment.NULL));
+        }
+    }
+
+    private void createSyncObjects() {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
+            VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
+            VkSemaphoreCreateInfo.pNext(semInfo, MemorySegment.NULL);
+            VkSemaphoreCreateInfo.flags(semInfo, 0);
+
+            MemorySegment fenceInfo = VkFenceCreateInfo.allocate(arena);
+            VkFenceCreateInfo.sType(fenceInfo, Vulkan.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO());
+            VkFenceCreateInfo.pNext(fenceInfo, MemorySegment.NULL);
+            VkFenceCreateInfo.flags(fenceInfo, Vulkan.VK_FENCE_CREATE_SIGNALED_BIT()); // Start signaled
+
+            MemorySegment pHandle = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+
+            for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+                Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
+                imageAvailableSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+
+                Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pHandle);
+                inFlightFences[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+            }
+            recreateRenderFinishedSemaphoresLocked(arena, semInfo, pHandle, vkAlloc);
+
+            // Dedicated unsignaled fence for one-shot synchronous command execution (avoids vkQueueWaitIdle)
+            VkFenceCreateInfo.flags(fenceInfo, 0);
+            if (Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
+                this.oneShotFence = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+            }
+
+            // Timeline Semaphore for Async Compute -> Graphics Queue synchronization
+            if (timelineSemaphoreEnabled) {
+                MemorySegment tCreate = VkSemaphoreTypeCreateInfo.allocate(arena);
+                VkSemaphoreTypeCreateInfo.sType(tCreate, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO());
+                VkSemaphoreTypeCreateInfo.pNext(tCreate, MemorySegment.NULL);
+                VkSemaphoreTypeCreateInfo.semaphoreType(tCreate, Vulkan.VK_SEMAPHORE_TYPE_TIMELINE());
+                VkSemaphoreTypeCreateInfo.initialValue(tCreate, 0L);
+
+                MemorySegment tSemInfo = VkSemaphoreCreateInfo.allocate(arena);
+                VkSemaphoreCreateInfo.sType(tSemInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
+                VkSemaphoreCreateInfo.pNext(tSemInfo, tCreate);
+                VkSemaphoreCreateInfo.flags(tSemInfo, 0);
+                if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
+                    this.computeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+                }
+                if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
+                    this.blasComputeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+                }
+            }
+
+            LOGGER.info("[VulkanContext] In-Flight Synchronization Semaphores and Fences primed (ComputeTimeline={}).",
+                    !computeTimelineSemaphore.equals(MemorySegment.NULL));
+        }
+    }
+
+    private boolean recreateRenderFinishedSemaphoresLocked() {
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
+            VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
+            VkSemaphoreCreateInfo.pNext(semInfo, MemorySegment.NULL);
+            VkSemaphoreCreateInfo.flags(semInfo, 0);
+            MemorySegment pHandle = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+            return recreateRenderFinishedSemaphoresLocked(arena, semInfo, pHandle, vkAlloc);
+        }
+    }
+
+    private boolean recreateRenderFinishedSemaphoresLocked(
+            Arena arena, MemorySegment semInfo, MemorySegment pHandle, MemorySegment vkAlloc) {
+        if (device.equals(MemorySegment.NULL) || deviceLost) return false;
+        for (MemorySegment sem : renderFinishedSemaphores) {
+            if (sem != null && !sem.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroySemaphore(device, sem, vkAlloc);
+            }
+        }
+        int imgCount = (swapchain != null && !swapchain.getImages().isEmpty())
+                ? swapchain.getImages().size()
+                : MAX_FRAMES_IN_FLIGHT;
+        renderFinishedSemaphores = new MemorySegment[imgCount];
+        for (int i = 0; i < imgCount; i++) {
+            int sRes = Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
+            if (sRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                markDeviceLost("vkCreateSemaphore(renderFinished) returned VK_ERROR_DEVICE_LOST");
+                renderFinishedSemaphores[i] = MemorySegment.NULL;
+                return false;
+            }
+            if (sRes != Vulkan.VK_SUCCESS()) {
+                LOGGER.error("[VulkanContext] vkCreateSemaphore(renderFinished[{}]) failed: {}", i, sRes);
+                renderFinishedSemaphores[i] = MemorySegment.NULL;
+                return false;
+            }
+            renderFinishedSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
+        }
+        return true;
+    }
+
+    private void initTimestampProfiler() {
+        this.timestampsSupported = false;
+        this.timestampQueryPool = MemorySegment.NULL;
+        java.util.Arrays.fill(slotHasPendingTimestamps, false);
+        java.util.Arrays.fill(slotFrameIntervalNs, 16_666_667L);
+        if (physicalDeviceInfo == null || physicalDeviceInfo.device().equals(MemorySegment.NULL)) return;
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment devProps = VkPhysicalDeviceProperties.allocate(arena);
+            Vulkan.vkGetPhysicalDeviceProperties(physicalDeviceInfo.device(), devProps);
+            float periodNs = VkPhysicalDeviceLimits.timestampPeriod(VkPhysicalDeviceProperties.limits(devProps));
+
+            // Publish exact Vulkan physical device identity (dGPU vs iGPU, VRAM heap size, API version)
+            try {
+                String vkDevName = VkPhysicalDeviceProperties.deviceName(devProps).getString(0);
+                int devType = VkPhysicalDeviceProperties.deviceType(devProps);
+                int vkApiVer = VkPhysicalDeviceProperties.apiVersion(devProps);
+                boolean isDiscrete = (devType == 2 /* VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU */);
+                MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
+                Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
+                int heapCount = VkPhysicalDeviceMemoryProperties.memoryHeapCount(memProps);
+                long localBytes = 0L;
+                long sysBytes = 0L;
+                MemorySegment heaps = VkPhysicalDeviceMemoryProperties.memoryHeaps(memProps);
+                for (int h = 0; h < heapCount; h++) {
+                    MemorySegment heap = VkMemoryHeap.asSlice(heaps, h);
+                    long sz = VkMemoryHeap.size(heap);
+                    int fl = VkMemoryHeap.flags(heap);
+                    if ((fl & 1 /* VK_MEMORY_HEAP_DEVICE_LOCAL_BIT */) != 0) {
+                        localBytes += sz;
+                    } else {
+                        sysBytes += sz;
+                    }
+                }
+                String pciLoc = "PCIe x" + net.chiretallyn.jing_zero.hardware.HardwareMonitor.gpuPcieWidth
+                        + " Gen" + net.chiretallyn.jing_zero.hardware.HardwareMonitor.gpuPcieGen;
+                net.chiretallyn.jing_zero.hardware.HardwareMonitor.setVulkanGpuIdentity(
+                        vkDevName, isDiscrete, vkApiVer, pciLoc, localBytes, sysBytes);
+            } catch (Throwable ignored) {
+            }
+
+            int gFam = physicalDeviceInfo.graphicsQueueFamily();
+            int validBits = 0;
+            MemorySegment pQCount = arena.allocate(Vulkan.C_INT);
+            Vulkan.vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceInfo.device(), pQCount, MemorySegment.NULL);
+            int qCount = pQCount.get(ValueLayout.JAVA_INT, 0);
+            if (gFam >= 0 && gFam < qCount) {
+                MemorySegment qProps = VkQueueFamilyProperties.allocateArray(qCount, arena);
+                Vulkan.vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceInfo.device(), pQCount, qProps);
+                validBits = VkQueueFamilyProperties.timestampValidBits(VkQueueFamilyProperties.asSlice(qProps, gFam));
+            }
+
+            if (periodNs > 0.0f && validBits > 0) {
+                this.timestampPeriodNs = periodNs;
+                this.timestampValidMask = (validBits >= 64) ? -1L : ((1L << validBits) - 1L);
+
+                MemorySegment poolInfo = VkQueryPoolCreateInfo.allocate(arena);
+                VkQueryPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO());
+                VkQueryPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
+                VkQueryPoolCreateInfo.flags(poolInfo, 0);
+                VkQueryPoolCreateInfo.queryType(poolInfo, Vulkan.VK_QUERY_TYPE_TIMESTAMP());
+                VkQueryPoolCreateInfo.queryCount(poolInfo, MAX_FRAMES_IN_FLIGHT * TIMESTAMPS_PER_FRAME);
+                VkQueryPoolCreateInfo.pipelineStatistics(poolInfo, 0);
+
+                MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
+                int res = Vulkan.vkCreateQueryPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pPool);
+                if (res == Vulkan.VK_SUCCESS()) {
+                    this.timestampQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
+                    this.timestampsSupported = true;
+                    VulkanGpuProfiler.getInstance().bindQueryPool(this.timestampQueryPool, periodNs, this.timestampValidMask);
+                    LOGGER.info("[VulkanContext] GPU Timestamp Query Pool armed ({} passes / {} queries/frame, period={}ns, validBits={}).",
+                            VulkanGpuProfiler.PASS_COUNT, TIMESTAMPS_PER_FRAME, periodNs, validBits);
+                }
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanContext] Timestamp query pool initialization skipped: {}", t.getMessage());
+        }
+    }
+
+    private void readFrameTimestamps(int slot, Arena arena) {
+        if (!timestampsSupported || timestampQueryPool.equals(MemorySegment.NULL) || !slotHasPendingTimestamps[slot]) {
+            return;
+        }
+        slotHasPendingTimestamps[slot] = false;
+        double gpuNs = VulkanGpuProfiler.getInstance().readCompletedSlot(device.address(), slot, arena);
+        if (gpuNs >= 0.0 && gpuNs < 1_000_000_000.0) {
+            float gpuMs = (float) (gpuNs * 1e-6);
+            long wallNs = Math.max(500_000L, Math.min(250_000_000L, slotFrameIntervalNs[slot]));
+            float rawPct = (float) Math.max(0.0, Math.min(100.0, (gpuNs / (double) wallNs) * 100.0));
+            this.lastGpuFrameTimeMs = (this.lastGpuFrameTimeMs == 0.0f) ? gpuMs : (this.lastGpuFrameTimeMs * 0.85f + gpuMs * 0.15f);
+            this.engineGpuOverheadPercent = (this.engineGpuOverheadPercent == 0.0f) ? rawPct : (this.engineGpuOverheadPercent * 0.85f + rawPct * 0.15f);
+
+            net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanGpuFrameTimeMs = this.lastGpuFrameTimeMs;
+            net.chiretallyn.jing_zero.hardware.HardwareMonitor.gameGpuOverhead = this.engineGpuOverheadPercent;
+            net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanTimestampActive = true;
+            net.chiretallyn.jing_zero.terrain.HybridWorkloadScheduler.getInstance().sampleGpuTelemetry();
+
+            long vramUsedB = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalVramBytes();
+            long sharedUsedB = Math.max(0L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalOffHeapBytes() / 4L);
+            try {
+                var summary = VulkanVmaAllocator.getInstance().queryHeapBudgets();
+                if (summary != null && summary.totalUsageBytes() > 0L) {
+                    vramUsedB = summary.totalUsageBytes();
+                }
+            } catch (Throwable ignored) {
+            }
+
+            float e3d = this.engineGpuOverheadPercent;
+            float eCompute = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().hasQueuedComputeDispatch()
+                    ? Math.min(100.0f, e3d * 0.42f)
+                    : Math.min(100.0f, e3d * 0.18f);
+            float eCopy = this.dmaEngine.getActiveDmaUtilizationPct();
+            float eVideo = Math.min(100.0f, Math.max(0.5f, e3d * 0.12f));
+            net.chiretallyn.jing_zero.hardware.HardwareMonitor.recordVulkanGpuMetrics(
+                    e3d, eCopy, eCompute, eVideo, vramUsedB, sharedUsedB);
+        }
+    }
+
+    public boolean isWindowMinimized() {
+        return windowMinimized;
+    }
+
+    /**
+     * Resizes the swapchain to match new window dimensions.
+     */
+    public synchronized void resize(int newWidth, int newHeight) {
+        if (!initialized || swapchain == null) return;
+        if (newWidth <= 0 || newHeight <= 0) {
+            if (!this.windowMinimized) {
+                LOGGER.info("[VulkanContext] Window minimized/0-size ({}x{}); pausing swapchain presentation.", newWidth, newHeight);
+            }
+            this.windowMinimized = true;
+            this.framebufferResized = true;
+            return;
+        }
+        this.windowMinimized = false;
+        this.windowWidth = newWidth;
+        this.windowHeight = newHeight;
+        this.framebufferResized = true;
+        LOGGER.info("[VulkanContext] Window resized to {}x{}. Queueing swapchain recreate.", newWidth, newHeight);
+    }
+
+    private static String extractStageFromReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return "unknown";
+        }
+        int sp = reason.indexOf(' ');
+        return (sp > 0 && sp < 64) ? reason.substring(0, sp) : reason.substring(0, Math.min(64, reason.length()));
     }
 
     /**
@@ -377,15 +751,199 @@ public final class VulkanContext {
             LOGGER.info("[VulkanContext] Vulkan 1.4 Bare-Metal Engine successfully active and rendering ready!");
             LOGGER.info("[VulkanContext] ========================================================");
 
+        } catch (VulkanException ve) {
+            LOGGER.error("[VulkanContext] Fatal Vulkan exception during initialization:\n{}", ve.getMessage(), ve);
+            destroy();
+            throw ve;
         } catch (Throwable t) {
             LOGGER.error("[VulkanContext] Fatal error during Vulkan initialization:", t);
             destroy();
             throw new RuntimeException("[VulkanContext] Initialization failed", t);
         }
     }
-    private static final java.util.concurrent.atomic.AtomicInteger VALIDATION_TOTAL_LOGS =
-            new java.util.concurrent.atomic.AtomicInteger(0);
-    private final MemorySegment validationMessenger = MemorySegment.NULL;
+
+    private int beginFrameInternal() {
+        // 0a. Live minimize / 0x0 / size-drift guard BEFORE touching any fence or swapchain!
+        if (windowHandle != 0L) {
+            int iconified = PanamaGlfwBridge.glfwGetWindowAttrib(windowHandle, net.chiretallyn.glfw.GLFW.GLFW_ICONIFIED());
+            fbWidthScratch[0] = 0;
+            fbHeightScratch[0] = 0;
+            PanamaGlfwBridge.glfwGetFramebufferSize(windowHandle, fbWidthScratch, fbHeightScratch);
+            int fbW = fbWidthScratch[0];
+            int fbH = fbHeightScratch[0];
+            if (iconified != 0 || fbW <= 0 || fbH <= 0) {
+                if (!windowMinimized) {
+                    LOGGER.debug("[VulkanContext] Window iconified/0x0 ({}x{}, iconified={}); skipping frame.", fbW, fbH, iconified);
+                }
+                windowMinimized = true;
+                framebufferResized = true;
+                return -1;
+            }
+            if (windowMinimized) {
+                LOGGER.info("[VulkanContext] Window restored to {}x{}; scheduling swapchain recreate.", fbW, fbH);
+                windowMinimized = false;
+                windowWidth = fbW;
+                windowHeight = fbH;
+                framebufferResized = true;
+            } else if (swapchain.getSwapchain().equals(MemorySegment.NULL)
+                    || fbW != lastRequestedFbWidth || fbH != lastRequestedFbHeight) {
+                windowWidth = fbW;
+                windowHeight = fbH;
+                framebufferResized = true;
+            }
+        }
+        if (windowMinimized || windowWidth <= 0 || windowHeight <= 0) {
+            return -1;
+        }
+        // 0b. Handle pending resize/recreate BEFORE waiting or calling acquireNextImage
+        if (framebufferResized) {
+            recreateSwapchainAndTargetsLocked();
+            return -1;
+        }
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            // 0c. Optional VK_NV_low_latency2 frame pacing sleep (if not already executed before glfwPollEvents!)
+            long nextFrameId = currentFrameIndex.get() + 1L;
+            if (lowLatency2Enabled) {
+                if (!sleptBeforeInputThisFrame) {
+                    runLowLatency2Sleep(arena);
+                    setLowLatency2Marker(arena, nextFrameId, Vulkan.VK_LATENCY_MARKER_SIMULATION_START_NV());
+                }
+            }
+            sleptBeforeInputThisFrame = false;
+
+            MemorySegment pFence = arena.allocate(Vulkan.C_POINTER);
+            pFence.set(ValueLayout.JAVA_LONG, 0, inFlightFences[currentFrame].address());
+
+            // 1. Wait for previous frame using this slot with a bounded 500 ms wait (below Windows' 5s AppHang watchdog!)
+            if (slotFenceSubmitted[currentFrame]) {
+                long fwStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT);
+                int waitRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 500_000_000L /* 500 ms */);
+                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT, fwStart);
+                if (waitRes != Vulkan.VK_SUCCESS()) {
+                    if (waitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                        markDeviceLost("vkWaitForFences returned VK_ERROR_DEVICE_LOST on slot " + currentFrame);
+                    } else {
+                        long nowNs = System.nanoTime();
+                        if (nowNs - lastFenceTimeoutWarnNs > 2_000_000_000L) {
+                            lastFenceTimeoutWarnNs = nowNs;
+                            LOGGER.warn("[VulkanContext] vkWaitForFences incomplete (code={}) for slot {}, skipping frame safely without resetting fence.", waitRes, currentFrame);
+                        }
+                    }
+                    return -1;
+                }
+            }
+
+            // 1.05 Ensure Queue 2 async compute command buffer for this frame slot has finished before reset!
+            long prevComputeVal = computeSlotTimelineValue[currentFrame];
+            if (prevComputeVal > 0L && timelineSemaphoreEnabled && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
+                MemorySegment waitInfo = VkSemaphoreWaitInfo.allocate(arena);
+                VkSemaphoreWaitInfo.sType(waitInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
+                VkSemaphoreWaitInfo.pNext(waitInfo, MemorySegment.NULL);
+                VkSemaphoreWaitInfo.flags(waitInfo, 0);
+                VkSemaphoreWaitInfo.semaphoreCount(waitInfo, 1);
+                VkSemaphoreWaitInfo.pSemaphores(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
+                VkSemaphoreWaitInfo.pValues(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, prevComputeVal));
+                int cWaitRes = Vulkan.vkWaitSemaphores(device, waitInfo, 500_000_000L);
+                if (cWaitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                    markDeviceLost("vkWaitSemaphores(computeTimelineSemaphore) returned VK_ERROR_DEVICE_LOST");
+                    return -1;
+                }
+                if (cWaitRes != Vulkan.VK_SUCCESS()) {
+                    LOGGER.warn("[VulkanContext] vkWaitSemaphores(computeTimelineSemaphore) returned {} on slot {}; skipping frame safely.", cWaitRes, currentFrame);
+                    return -1;
+                }
+                computeSlotTimelineValue[currentFrame] = 0L;
+            }
+            // 1.06 Ensure previous 2-frames-ago Queue 2 Async BLAS slot retired & promote all completed GPU BLASes!
+            if (timelineSemaphoreEnabled && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL)) {
+                long prevBlasVal = blasComputeSlotTimelineValue[currentFrame];
+                if (prevBlasVal > 0L) {
+                    MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
+                    long curCompleted = (VulkanFastCmd.getSemaphoreCounterValue(
+                            device.address(), blasComputeTimelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS())
+                            ? pCounter.get(ValueLayout.JAVA_LONG, 0L)
+                            : 0L;
+                    if (curCompleted < prevBlasVal) {
+                        MemorySegment bWait = VkSemaphoreWaitInfo.allocate(arena);
+                        VkSemaphoreWaitInfo.sType(bWait, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
+                        VkSemaphoreWaitInfo.pNext(bWait, MemorySegment.NULL);
+                        VkSemaphoreWaitInfo.flags(bWait, 0);
+                        VkSemaphoreWaitInfo.semaphoreCount(bWait, 1);
+                        VkSemaphoreWaitInfo.pSemaphores(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
+                        VkSemaphoreWaitInfo.pValues(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, prevBlasVal));
+                        int bWaitRes = Vulkan.vkWaitSemaphores(device, bWait, 500_000_000L);
+                        if (bWaitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                            markDeviceLost("vkWaitSemaphores(blasComputeTimelineSemaphore) returned VK_ERROR_DEVICE_LOST");
+                            return -1;
+                        }
+                        if (bWaitRes != Vulkan.VK_SUCCESS()) {
+                            LOGGER.warn("[VulkanContext] vkWaitSemaphores(blasComputeTimelineSemaphore) returned {} on slot {}; skipping frame safely.", bWaitRes, currentFrame);
+                            return -1;
+                        }
+                        curCompleted = prevBlasVal;
+                    }
+                    blasComputeSlotTimelineValue[currentFrame] = 0L;
+                    net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance()
+                            .pollCompletedAsyncBuilds(curCompleted, this);
+                } else {
+                    pollCompletedAsyncBlasNonBlocking(arena);
+                }
+            }
+
+            // 1.1 Drain deferred destruction actions for this frame slot (fence retired)
+            long retiredFrame = slotSubmittedFrame[currentFrame];
+            drainDeferredActionsUpTo(retiredFrame);
+
+            // 1.2 Collect previous GPU timestamp delta for this retired frame slot (non-blocking)
+            readFrameTimestamps(currentFrame, arena);
+
+            // 2. Acquire Next Image (finite 100 ms timeout; check SIGNED negative VkResult codes!)
+            int[] imageIndex = new int[]{-1};
+            long acqStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG);
+            int res = swapchain.acquireNextImage(imageAvailableSemaphores[currentFrame], MemorySegment.NULL, imageIndex);
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG, acqStart);
+
+            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                markDeviceLost("vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST");
+                return -1;
+            }
+            if (res == Vulkan.VK_ERROR_OUT_OF_DATE_KHR()
+                    || res == Vulkan.VK_ERROR_SURFACE_LOST_KHR()
+                    || res == Vulkan.VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT()) {
+                LOGGER.info("[VulkanContext] vkAcquireNextImageKHR returned {}; recreating swapchain.", res);
+                framebufferResized = true;
+                recreateSwapchainAndTargetsLocked();
+                return -1;
+            }
+            if (res == Vulkan.VK_SUBOPTIMAL_KHR()) {
+                // Image IS acquired & semaphore IS signaled; present this frame then recreate in endFrame()
+                framebufferResized = true;
+            } else if (res != Vulkan.VK_SUCCESS()) {
+                // VK_TIMEOUT (2), VK_NOT_READY (1), or any other error: NEVER reset fence!
+                if (res != Vulkan.VK_TIMEOUT() && res != Vulkan.VK_NOT_READY()) {
+                    LOGGER.warn("[VulkanContext] vkAcquireNextImageKHR returned {} (skipping frame safely).", res);
+                }
+                return -1;
+            }
+            if (imageIndex[0] < 0 || imageIndex[0] >= swapchain.getImages().size()) {
+                LOGGER.warn("[VulkanContext] Invalid acquired image index {} (count={}); skipping frame safely.",
+                        imageIndex[0], swapchain.getImages().size());
+                return -1;
+            }
+
+            // 3. Reset fence ONLY if image acquisition succeeded and slot fence was previously submitted
+            if (slotFenceSubmitted[currentFrame]) {
+                VulkanFastCmd.resetFences(device.address(), 1, pFence.address());
+                slotFenceSubmitted[currentFrame] = false;
+            }
+            return imageIndex[0];
+        }
+    }
 
     private void createInstance() {
         // Initialize NVIDIA Streamline sl.interposer.dll BEFORE ANY Vulkan API call (even vkEnumerateInstanceVersion)
@@ -489,7 +1047,7 @@ public final class VulkanContext {
             int res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateInstance(
                     instInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pInstance);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] vkCreateInstance failed with code: " + res);
+                throw failFatalVkCall(res, "vkCreateInstance", "Failed creating bare-metal VkInstance");
             }
 
             this.instance = MemorySegment.ofAddress(pInstance.get(ValueLayout.JAVA_LONG, 0));
@@ -501,57 +1059,13 @@ public final class VulkanContext {
         }
     }
 
-    private long queryTimelineCompleted(MemorySegment sem) {
-        if (!timelineSemaphoreEnabled || device.equals(MemorySegment.NULL) || sem == null || sem.equals(MemorySegment.NULL)) {
-            return Long.MAX_VALUE;
-        }
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
-            if (VulkanFastCmd.getSemaphoreCounterValue(device.address(), sem.address(), pCounter.address()) == Vulkan.VK_SUCCESS()) {
-                return pCounter.get(ValueLayout.JAVA_LONG, 0L);
-            }
-        } catch (Throwable ignored) {
-        }
-        return 0L;
-    }
+    private VulkanTLAS frameTlas = null;
 
-    private static java.util.Set<String> queryAvailableInstanceExtensions(Arena arena) {
-        java.util.Set<String> result = new java.util.HashSet<>();
-        try {
-            MemorySegment pCount = arena.allocate(Vulkan.C_INT);
-            if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, MemorySegment.NULL) == Vulkan.VK_SUCCESS()) {
-                int count = pCount.get(ValueLayout.JAVA_INT, 0);
-                if (count > 0) {
-                    MemorySegment props = VkExtensionProperties.allocateArray(count, arena);
-                    if (Vulkan.vkEnumerateInstanceExtensionProperties(MemorySegment.NULL, pCount, props) == Vulkan.VK_SUCCESS()) {
-                        for (int i = 0; i < count; i++) {
-                            MemorySegment slice = VkExtensionProperties.asSlice(props, i);
-                            result.add(VkExtensionProperties.extensionName(slice).getString(0));
-                        }
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            LOGGER.debug("[VulkanContext] Instance extension enumeration notice: {}", t.getMessage());
+    public synchronized VulkanTLAS getOrCreateFrameTlas() {
+        if (frameTlas == null && device != null && !device.equals(MemorySegment.NULL)) {
+            frameTlas = new VulkanTLAS(device);
         }
-        return result;
-    }
-
-    private static boolean addInstanceExtIfSupported(
-            String extName,
-            java.util.Set<String> available,
-            java.util.Set<String> added,
-            List<MemorySegment> outList,
-            Arena arena) {
-        if (extName == null || extName.isEmpty() || added.contains(extName)) {
-            return false;
-        }
-        if (!available.isEmpty() && !available.contains(extName)) {
-            return false;
-        }
-        added.add(extName);
-        outList.add(arena.allocateFrom(extName));
-        return true;
+        return frameTlas;
     }
 
     private void createLogicalDevice() {
@@ -889,6 +1403,14 @@ public final class VulkanContext {
                     queryTail = faultQuery;
                 }
 
+                MemorySegment robust2Query = MemorySegment.NULL;
+                if (hasRobust2Ext) {
+                    robust2Query = VkPhysicalDeviceRobustness2FeaturesEXT.allocate(arena);
+                    VkPhysicalDeviceRobustness2FeaturesEXT.sType(robust2Query, 1000286000 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR */);
+                    VkPhysicalDeviceRobustness2FeaturesEXT.pNext(robust2Query, queryTail);
+                    queryTail = robust2Query;
+                }
+
                 MemorySegment features2Query = VkPhysicalDeviceFeatures2.allocate(arena);
                 VkPhysicalDeviceFeatures2.sType(features2Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR());
                 VkPhysicalDeviceFeatures2.pNext(features2Query, queryTail);
@@ -956,6 +1478,13 @@ public final class VulkanContext {
                     if (VkPhysicalDeviceVulkan12Features.descriptorBindingPartiallyBound(vk12Query) != 0) {
                         VkPhysicalDeviceVulkan12Features.descriptorBindingPartiallyBound(vk12Features, Vulkan.VK_TRUE());
                     }
+                    if (VkPhysicalDeviceVulkan12Features.descriptorBindingSampledImageUpdateAfterBind(vk12Query) != 0) {
+                        VkPhysicalDeviceVulkan12Features.descriptorBindingSampledImageUpdateAfterBind(vk12Features, Vulkan.VK_TRUE());
+                        if (VkPhysicalDeviceVulkan12Features.descriptorBindingUpdateUnusedWhilePending(vk12Query) != 0) {
+                            VkPhysicalDeviceVulkan12Features.descriptorBindingUpdateUnusedWhilePending(vk12Features, Vulkan.VK_TRUE());
+                            this.descriptorUpdateAfterBindEnabled = true;
+                        }
+                    }
                     if (VkPhysicalDeviceVulkan12Features.shaderFloat16(vk12Query) != 0) {
                         VkPhysicalDeviceVulkan12Features.shaderFloat16(vk12Features, Vulkan.VK_TRUE());
                     }
@@ -1015,6 +1544,29 @@ public final class VulkanContext {
                     VkPhysicalDeviceFaultFeaturesEXT.deviceFault(faultFeatures, Vulkan.VK_TRUE());
                     enableTail = faultFeatures;
                     this.deviceFaultEnabled = true;
+                }
+                this.robustness2Enabled = false;
+                if (hasRobust2Ext && !robust2Query.equals(MemorySegment.NULL)) {
+                    boolean coreRb = VkPhysicalDeviceFeatures.robustBufferAccess(supportedCore) != 0;
+                    boolean rb2 = coreRb && (VkPhysicalDeviceRobustness2FeaturesEXT.robustBufferAccess2(robust2Query) != 0);
+                    boolean ri2 = VkPhysicalDeviceRobustness2FeaturesEXT.robustImageAccess2(robust2Query) != 0;
+                    boolean nd = VkPhysicalDeviceRobustness2FeaturesEXT.nullDescriptor(robust2Query) != 0;
+                    if (rb2 || ri2 || nd) {
+                        if (rb2) {
+                            // VUID-VkPhysicalDeviceRobustness2FeaturesKHR-robustBufferAccess2-04000:
+                            // robustBufferAccess2 requires core VkPhysicalDeviceFeatures::robustBufferAccess = VK_TRUE.
+                            VkPhysicalDeviceFeatures.robustBufferAccess(deviceFeatures, Vulkan.VK_TRUE());
+                        }
+                        MemorySegment r2Features = VkPhysicalDeviceRobustness2FeaturesEXT.allocate(arena);
+                        VkPhysicalDeviceRobustness2FeaturesEXT.sType(r2Features, 1000286000 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR */);
+                        VkPhysicalDeviceRobustness2FeaturesEXT.pNext(r2Features, enableTail);
+                        VkPhysicalDeviceRobustness2FeaturesEXT.robustBufferAccess2(r2Features, rb2 ? Vulkan.VK_TRUE() : Vulkan.VK_FALSE());
+                        VkPhysicalDeviceRobustness2FeaturesEXT.robustImageAccess2(r2Features, ri2 ? Vulkan.VK_TRUE() : Vulkan.VK_FALSE());
+                        VkPhysicalDeviceRobustness2FeaturesEXT.nullDescriptor(r2Features, nd ? Vulkan.VK_TRUE() : Vulkan.VK_FALSE());
+                        enableTail = r2Features;
+                        this.robustness2Enabled = true;
+                        LOGGER.info("[VulkanContext] VK_EXT_robustness2 chained (robustBufferAccess={}, robustBufferAccess2={}, robustImageAccess2={}, nullDescriptor={}).", rb2, rb2, ri2, nd);
+                    }
                 }
                 boolean driverSerSupported = hasSerExt && serQuery != null
                         && VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.rayTracingInvocationReorder(serQuery) != 0;
@@ -1095,7 +1647,7 @@ public final class VulkanContext {
             int res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateDevice(
                     physicalDeviceInfo.device(), devInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pDevice);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] vkCreateDevice failed with code: " + res);
+                throw failFatalVkCall(res, "vkCreateDevice", "Failed creating logical VkDevice");
             }
 
             this.device = MemorySegment.ofAddress(pDevice.get(ValueLayout.JAVA_LONG, 0));
@@ -1163,306 +1715,6 @@ public final class VulkanContext {
         }
     }
 
-    private void createCommandPoolAndBuffers() {
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment poolInfo = VkCommandPoolCreateInfo.allocate(arena);
-            VkCommandPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO());
-            VkCommandPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
-            VkCommandPoolCreateInfo.flags(poolInfo, 2 /* VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT */);
-            VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, physicalDeviceInfo.graphicsQueueFamily());
-
-            MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
-            int res = Vulkan.vkCreateCommandPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pPool);
-            if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] Failed to create command pool: " + res);
-            }
-
-            this.commandPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
-
-            // Allocate Command Buffers
-            MemorySegment allocInfo = VkCommandBufferAllocateInfo.allocate(arena);
-            VkCommandBufferAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO());
-            VkCommandBufferAllocateInfo.pNext(allocInfo, MemorySegment.NULL);
-            VkCommandBufferAllocateInfo.commandPool(allocInfo, this.commandPool);
-            VkCommandBufferAllocateInfo.level(allocInfo, 0 /* VK_COMMAND_BUFFER_LEVEL_PRIMARY */);
-            VkCommandBufferAllocateInfo.commandBufferCount(allocInfo, MAX_FRAMES_IN_FLIGHT);
-
-            MemorySegment pBuffers = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
-            res = Vulkan.vkAllocateCommandBuffers(device, allocInfo, pBuffers);
-            if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] Failed to allocate command buffers: " + res);
-            }
-
-            for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-                commandBuffers[i] = pBuffers.getAtIndex(Vulkan.C_POINTER, i);
-            }
-
-            // Dedicated Async Compute Command Pool & Buffers (when dedicated Compute queue family exists)
-            if (physicalDeviceInfo.dedicatedComputeQueue()
-                    && physicalDeviceInfo.computeQueueFamily() != physicalDeviceInfo.graphicsQueueFamily()) {
-                VkCommandPoolCreateInfo.queueFamilyIndex(poolInfo, physicalDeviceInfo.computeQueueFamily());
-                MemorySegment pCompPool = arena.allocate(Vulkan.C_POINTER);
-                if (Vulkan.vkCreateCommandPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pCompPool) == Vulkan.VK_SUCCESS()) {
-                    this.computeCommandPool = MemorySegment.ofAddress(pCompPool.get(ValueLayout.JAVA_LONG, 0));
-                    VkCommandBufferAllocateInfo.commandPool(allocInfo, this.computeCommandPool);
-                    MemorySegment pCompBufs = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
-                    if (Vulkan.vkAllocateCommandBuffers(device, allocInfo, pCompBufs) == Vulkan.VK_SUCCESS()) {
-                        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-                            computeCommandBuffers[i] = pCompBufs.getAtIndex(Vulkan.C_POINTER, i);
-                        }
-                    }
-                    MemorySegment pBlasCompBufs = arena.allocate(MemoryLayout.sequenceLayout(MAX_FRAMES_IN_FLIGHT, Vulkan.C_POINTER));
-                    if (Vulkan.vkAllocateCommandBuffers(device, allocInfo, pBlasCompBufs) == Vulkan.VK_SUCCESS()) {
-                        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-                            blasComputeCommandBuffers[i] = pBlasCompBufs.getAtIndex(Vulkan.C_POINTER, i);
-                        }
-                    }
-                }
-            }
-
-            LOGGER.info("[VulkanContext] Command Pool and {} Primary Command Buffers allocated (AsyncComputePool={}).",
-                    MAX_FRAMES_IN_FLIGHT, !computeCommandPool.equals(MemorySegment.NULL));
-        }
-    }
-
-    private void createSyncObjects() {
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
-            VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
-            VkSemaphoreCreateInfo.pNext(semInfo, MemorySegment.NULL);
-            VkSemaphoreCreateInfo.flags(semInfo, 0);
-
-            MemorySegment fenceInfo = VkFenceCreateInfo.allocate(arena);
-            VkFenceCreateInfo.sType(fenceInfo, Vulkan.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO());
-            VkFenceCreateInfo.pNext(fenceInfo, MemorySegment.NULL);
-            VkFenceCreateInfo.flags(fenceInfo, Vulkan.VK_FENCE_CREATE_SIGNALED_BIT()); // Start signaled
-
-            MemorySegment pHandle = arena.allocate(Vulkan.C_POINTER);
-            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-
-            for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-                Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
-                imageAvailableSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-
-                Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pHandle);
-                inFlightFences[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-            }
-            recreateRenderFinishedSemaphoresLocked(arena, semInfo, pHandle, vkAlloc);
-
-            // Dedicated unsignaled fence for one-shot synchronous command execution (avoids vkQueueWaitIdle)
-            VkFenceCreateInfo.flags(fenceInfo, 0);
-            if (Vulkan.vkCreateFence(device, fenceInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
-                this.oneShotFence = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-            }
-
-            // Timeline Semaphore for Async Compute -> Graphics Queue synchronization
-            if (timelineSemaphoreEnabled) {
-                MemorySegment tCreate = VkSemaphoreTypeCreateInfo.allocate(arena);
-                VkSemaphoreTypeCreateInfo.sType(tCreate, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO());
-                VkSemaphoreTypeCreateInfo.pNext(tCreate, MemorySegment.NULL);
-                VkSemaphoreTypeCreateInfo.semaphoreType(tCreate, Vulkan.VK_SEMAPHORE_TYPE_TIMELINE());
-                VkSemaphoreTypeCreateInfo.initialValue(tCreate, 0L);
-
-                MemorySegment tSemInfo = VkSemaphoreCreateInfo.allocate(arena);
-                VkSemaphoreCreateInfo.sType(tSemInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
-                VkSemaphoreCreateInfo.pNext(tSemInfo, tCreate);
-                VkSemaphoreCreateInfo.flags(tSemInfo, 0);
-                if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
-                    this.computeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-                }
-                if (Vulkan.vkCreateSemaphore(device, tSemInfo, vkAlloc, pHandle) == Vulkan.VK_SUCCESS()) {
-                    this.blasComputeTimelineSemaphore = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-                }
-            }
-
-            LOGGER.info("[VulkanContext] In-Flight Synchronization Semaphores and Fences primed (ComputeTimeline={}).",
-                    !computeTimelineSemaphore.equals(MemorySegment.NULL));
-        }
-    }
-
-    private boolean recreateRenderFinishedSemaphoresLocked() {
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
-            VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
-            VkSemaphoreCreateInfo.pNext(semInfo, MemorySegment.NULL);
-            VkSemaphoreCreateInfo.flags(semInfo, 0);
-            MemorySegment pHandle = arena.allocate(Vulkan.C_POINTER);
-            MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-            return recreateRenderFinishedSemaphoresLocked(arena, semInfo, pHandle, vkAlloc);
-        }
-    }
-
-    private boolean recreateRenderFinishedSemaphoresLocked(
-            Arena arena, MemorySegment semInfo, MemorySegment pHandle, MemorySegment vkAlloc) {
-        if (device.equals(MemorySegment.NULL) || deviceLost) return false;
-        for (MemorySegment sem : renderFinishedSemaphores) {
-            if (sem != null && !sem.equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySemaphore(device, sem, vkAlloc);
-            }
-        }
-        int imgCount = (swapchain != null && !swapchain.getImages().isEmpty())
-                ? swapchain.getImages().size()
-                : MAX_FRAMES_IN_FLIGHT;
-        renderFinishedSemaphores = new MemorySegment[imgCount];
-        for (int i = 0; i < imgCount; i++) {
-            int sRes = Vulkan.vkCreateSemaphore(device, semInfo, vkAlloc, pHandle);
-            if (sRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                markDeviceLost("vkCreateSemaphore(renderFinished) returned VK_ERROR_DEVICE_LOST");
-                renderFinishedSemaphores[i] = MemorySegment.NULL;
-                return false;
-            }
-            if (sRes != Vulkan.VK_SUCCESS()) {
-                LOGGER.error("[VulkanContext] vkCreateSemaphore(renderFinished[{}]) failed: {}", i, sRes);
-                renderFinishedSemaphores[i] = MemorySegment.NULL;
-                return false;
-            }
-            renderFinishedSemaphores[i] = MemorySegment.ofAddress(pHandle.get(ValueLayout.JAVA_LONG, 0));
-        }
-        return true;
-    }
-
-    private void initTimestampProfiler() {
-        this.timestampsSupported = false;
-        this.timestampQueryPool = MemorySegment.NULL;
-        java.util.Arrays.fill(slotHasPendingTimestamps, false);
-        java.util.Arrays.fill(slotFrameIntervalNs, 16_666_667L);
-        if (physicalDeviceInfo == null || physicalDeviceInfo.device().equals(MemorySegment.NULL)) return;
-
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            MemorySegment devProps = VkPhysicalDeviceProperties.allocate(arena);
-            Vulkan.vkGetPhysicalDeviceProperties(physicalDeviceInfo.device(), devProps);
-            float periodNs = VkPhysicalDeviceLimits.timestampPeriod(VkPhysicalDeviceProperties.limits(devProps));
-
-            // Publish exact Vulkan physical device identity (dGPU vs iGPU, VRAM heap size, API version)
-            try {
-                String vkDevName = VkPhysicalDeviceProperties.deviceName(devProps).getString(0);
-                int devType = VkPhysicalDeviceProperties.deviceType(devProps);
-                int vkApiVer = VkPhysicalDeviceProperties.apiVersion(devProps);
-                boolean isDiscrete = (devType == 2 /* VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU */);
-                MemorySegment memProps = VkPhysicalDeviceMemoryProperties.allocate(arena);
-                Vulkan.vkGetPhysicalDeviceMemoryProperties(physicalDeviceInfo.device(), memProps);
-                int heapCount = VkPhysicalDeviceMemoryProperties.memoryHeapCount(memProps);
-                long localBytes = 0L;
-                long sysBytes = 0L;
-                MemorySegment heaps = VkPhysicalDeviceMemoryProperties.memoryHeaps(memProps);
-                for (int h = 0; h < heapCount; h++) {
-                    MemorySegment heap = VkMemoryHeap.asSlice(heaps, h);
-                    long sz = VkMemoryHeap.size(heap);
-                    int fl = VkMemoryHeap.flags(heap);
-                    if ((fl & 1 /* VK_MEMORY_HEAP_DEVICE_LOCAL_BIT */) != 0) {
-                        localBytes += sz;
-                    } else {
-                        sysBytes += sz;
-                    }
-                }
-                String pciLoc = "PCIe x" + net.chiretallyn.jing_zero.hardware.HardwareMonitor.gpuPcieWidth
-                        + " Gen" + net.chiretallyn.jing_zero.hardware.HardwareMonitor.gpuPcieGen;
-                net.chiretallyn.jing_zero.hardware.HardwareMonitor.setVulkanGpuIdentity(
-                        vkDevName, isDiscrete, vkApiVer, pciLoc, localBytes, sysBytes);
-            } catch (Throwable ignored) {
-            }
-
-            int gFam = physicalDeviceInfo.graphicsQueueFamily();
-            int validBits = 0;
-            MemorySegment pQCount = arena.allocate(Vulkan.C_INT);
-            Vulkan.vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceInfo.device(), pQCount, MemorySegment.NULL);
-            int qCount = pQCount.get(ValueLayout.JAVA_INT, 0);
-            if (gFam >= 0 && gFam < qCount) {
-                MemorySegment qProps = VkQueueFamilyProperties.allocateArray(qCount, arena);
-                Vulkan.vkGetPhysicalDeviceQueueFamilyProperties(physicalDeviceInfo.device(), pQCount, qProps);
-                validBits = VkQueueFamilyProperties.timestampValidBits(VkQueueFamilyProperties.asSlice(qProps, gFam));
-            }
-
-            if (periodNs > 0.0f && validBits > 0) {
-                this.timestampPeriodNs = periodNs;
-                this.timestampValidMask = (validBits >= 64) ? -1L : ((1L << validBits) - 1L);
-
-                MemorySegment poolInfo = VkQueryPoolCreateInfo.allocate(arena);
-                VkQueryPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO());
-                VkQueryPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
-                VkQueryPoolCreateInfo.flags(poolInfo, 0);
-                VkQueryPoolCreateInfo.queryType(poolInfo, Vulkan.VK_QUERY_TYPE_TIMESTAMP());
-                VkQueryPoolCreateInfo.queryCount(poolInfo, MAX_FRAMES_IN_FLIGHT * TIMESTAMPS_PER_FRAME);
-                VkQueryPoolCreateInfo.pipelineStatistics(poolInfo, 0);
-
-                MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
-                int res = Vulkan.vkCreateQueryPool(device, poolInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pPool);
-                if (res == Vulkan.VK_SUCCESS()) {
-                    this.timestampQueryPool = MemorySegment.ofAddress(pPool.get(ValueLayout.JAVA_LONG, 0));
-                    this.timestampsSupported = true;
-                    VulkanGpuProfiler.getInstance().bindQueryPool(this.timestampQueryPool, periodNs, this.timestampValidMask);
-                    LOGGER.info("[VulkanContext] GPU Timestamp Query Pool armed ({} passes / {} queries/frame, period={}ns, validBits={}).",
-                            VulkanGpuProfiler.PASS_COUNT, TIMESTAMPS_PER_FRAME, periodNs, validBits);
-                }
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[VulkanContext] Timestamp query pool initialization skipped: {}", t.getMessage());
-        }
-    }
-
-    private void readFrameTimestamps(int slot, Arena arena) {
-        if (!timestampsSupported || timestampQueryPool.equals(MemorySegment.NULL) || !slotHasPendingTimestamps[slot]) {
-            return;
-        }
-        slotHasPendingTimestamps[slot] = false;
-        double gpuNs = VulkanGpuProfiler.getInstance().readCompletedSlot(device.address(), slot, arena);
-        if (gpuNs >= 0.0 && gpuNs < 1_000_000_000.0) {
-            float gpuMs = (float) (gpuNs * 1e-6);
-            long wallNs = Math.max(500_000L, Math.min(250_000_000L, slotFrameIntervalNs[slot]));
-            float rawPct = (float) Math.max(0.0, Math.min(100.0, (gpuNs / (double) wallNs) * 100.0));
-            this.lastGpuFrameTimeMs = (this.lastGpuFrameTimeMs == 0.0f) ? gpuMs : (this.lastGpuFrameTimeMs * 0.85f + gpuMs * 0.15f);
-            this.engineGpuOverheadPercent = (this.engineGpuOverheadPercent == 0.0f) ? rawPct : (this.engineGpuOverheadPercent * 0.85f + rawPct * 0.15f);
-
-            net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanGpuFrameTimeMs = this.lastGpuFrameTimeMs;
-            net.chiretallyn.jing_zero.hardware.HardwareMonitor.gameGpuOverhead = this.engineGpuOverheadPercent;
-            net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanTimestampActive = true;
-            net.chiretallyn.jing_zero.terrain.HybridWorkloadScheduler.getInstance().sampleGpuTelemetry();
-
-            long vramUsedB = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalVramBytes();
-            long sharedUsedB = Math.max(0L, net.chiretallyn.jing_zero.memory.VulkanVramCleaner.getTotalOffHeapBytes() / 4L);
-            try {
-                var summary = VulkanVmaAllocator.getInstance().queryHeapBudgets();
-                if (summary != null && summary.totalUsageBytes() > 0L) {
-                    vramUsedB = summary.totalUsageBytes();
-                }
-            } catch (Throwable ignored) {
-            }
-
-            float e3d = this.engineGpuOverheadPercent;
-            float eCompute = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().hasQueuedComputeDispatch()
-                    ? Math.min(100.0f, e3d * 0.42f)
-                    : Math.min(100.0f, e3d * 0.18f);
-            float eCopy = this.dmaEngine.getActiveDmaUtilizationPct();
-            float eVideo = Math.min(100.0f, Math.max(0.5f, e3d * 0.12f));
-            net.chiretallyn.jing_zero.hardware.HardwareMonitor.recordVulkanGpuMetrics(
-                    e3d, eCopy, eCompute, eVideo, vramUsedB, sharedUsedB);
-        }
-    }
-
-    public boolean isWindowMinimized() {
-        return windowMinimized;
-    }
-
-    /**
-     * Resizes the swapchain to match new window dimensions.
-     */
-    public synchronized void resize(int newWidth, int newHeight) {
-        if (!initialized || swapchain == null) return;
-        if (newWidth <= 0 || newHeight <= 0) {
-            if (!this.windowMinimized) {
-                LOGGER.info("[VulkanContext] Window minimized/0-size ({}x{}); pausing swapchain presentation.", newWidth, newHeight);
-            }
-            this.windowMinimized = true;
-            this.framebufferResized = true;
-            return;
-        }
-        this.windowMinimized = false;
-        this.windowWidth = newWidth;
-        this.windowHeight = newHeight;
-        this.framebufferResized = true;
-        LOGGER.info("[VulkanContext] Window resized to {}x{}. Queueing swapchain recreate.", newWidth, newHeight);
-    }
-
     private boolean recreateSwapchainAndTargetsLocked() {
         if (!initialized || swapchain == null || deviceLost) {
             return false;
@@ -1525,689 +1777,12 @@ public final class VulkanContext {
                 configureLowLatency2SleepMode();
             }
             return true;
+        } catch (VulkanException ve) {
+            throw ve;
         } catch (Throwable t) {
             LOGGER.error("[VulkanContext] Swapchain/target recreate failed (will retry next frame): {}", t.getMessage(), t);
             this.framebufferResized = true;
             return false;
-        }
-    }
-
-    /**
-     * Acquires the next swapchain image for rendering.
-     *
-     * @return Swapchain image index, or -1 if recreation is needed
-     */
-    public synchronized int beginFrame() {
-        if (!initialized || swapchain == null || deviceLost) return -1;
-        var pm = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
-        pm.beginFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
-        long profBeginT = pm.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "VulkanContext::beginFrame");
-        try {
-            return beginFrameInternal();
-        } finally {
-            pm.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, profBeginT, "VulkanContext::beginFrame");
-        }
-    }
-
-    private int beginFrameInternal() {
-        // 0a. Live minimize / 0x0 / size-drift guard BEFORE touching any fence or swapchain!
-        if (windowHandle != 0L) {
-            int iconified = PanamaGlfwBridge.glfwGetWindowAttrib(windowHandle, net.chiretallyn.glfw.GLFW.GLFW_ICONIFIED());
-            fbWidthScratch[0] = 0;
-            fbHeightScratch[0] = 0;
-            PanamaGlfwBridge.glfwGetFramebufferSize(windowHandle, fbWidthScratch, fbHeightScratch);
-            int fbW = fbWidthScratch[0];
-            int fbH = fbHeightScratch[0];
-            if (iconified != 0 || fbW <= 0 || fbH <= 0) {
-                if (!windowMinimized) {
-                    LOGGER.debug("[VulkanContext] Window iconified/0x0 ({}x{}, iconified={}); skipping frame.", fbW, fbH, iconified);
-                }
-                windowMinimized = true;
-                framebufferResized = true;
-                return -1;
-            }
-            if (windowMinimized) {
-                LOGGER.info("[VulkanContext] Window restored to {}x{}; scheduling swapchain recreate.", fbW, fbH);
-                windowMinimized = false;
-                windowWidth = fbW;
-                windowHeight = fbH;
-                framebufferResized = true;
-            } else if (swapchain.getSwapchain().equals(MemorySegment.NULL)
-                    || fbW != lastRequestedFbWidth || fbH != lastRequestedFbHeight) {
-                windowWidth = fbW;
-                windowHeight = fbH;
-                framebufferResized = true;
-            }
-        }
-        if (windowMinimized || windowWidth <= 0 || windowHeight <= 0) {
-            return -1;
-        }
-        // 0b. Handle pending resize/recreate BEFORE waiting or calling acquireNextImage
-        if (framebufferResized) {
-            recreateSwapchainAndTargetsLocked();
-            return -1;
-        }
-
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            // 0c. Optional VK_NV_low_latency2 frame pacing sleep (if not already executed before glfwPollEvents!)
-            long nextFrameId = currentFrameIndex.get() + 1L;
-            if (lowLatency2Enabled) {
-                if (!sleptBeforeInputThisFrame) {
-                    runLowLatency2Sleep(arena);
-                    setLowLatency2Marker(arena, nextFrameId, Vulkan.VK_LATENCY_MARKER_SIMULATION_START_NV());
-                }
-            }
-            sleptBeforeInputThisFrame = false;
-
-            MemorySegment pFence = arena.allocate(Vulkan.C_POINTER);
-            pFence.set(ValueLayout.JAVA_LONG, 0, inFlightFences[currentFrame].address());
-
-            // 1. Wait for previous frame using this slot with a bounded 500 ms wait (below Windows' 5s AppHang watchdog!)
-            if (slotFenceSubmitted[currentFrame]) {
-                long fwStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
-                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT);
-                int waitRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 500_000_000L /* 500 ms */);
-                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
-                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT, fwStart);
-                if (waitRes != Vulkan.VK_SUCCESS()) {
-                    if (waitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                        markDeviceLost("vkWaitForFences returned VK_ERROR_DEVICE_LOST on slot " + currentFrame);
-                    } else {
-                        long nowNs = System.nanoTime();
-                        if (nowNs - lastFenceTimeoutWarnNs > 2_000_000_000L) {
-                            lastFenceTimeoutWarnNs = nowNs;
-                            LOGGER.warn("[VulkanContext] vkWaitForFences incomplete (code={}) for slot {}, skipping frame safely without resetting fence.", waitRes, currentFrame);
-                        }
-                    }
-                    return -1;
-                }
-            }
-
-            // 1.05 Ensure Queue 2 async compute command buffer for this frame slot has finished before reset!
-            long prevComputeVal = computeSlotTimelineValue[currentFrame];
-            if (prevComputeVal > 0L && timelineSemaphoreEnabled && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
-                MemorySegment waitInfo = VkSemaphoreWaitInfo.allocate(arena);
-                VkSemaphoreWaitInfo.sType(waitInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
-                VkSemaphoreWaitInfo.pNext(waitInfo, MemorySegment.NULL);
-                VkSemaphoreWaitInfo.flags(waitInfo, 0);
-                VkSemaphoreWaitInfo.semaphoreCount(waitInfo, 1);
-                VkSemaphoreWaitInfo.pSemaphores(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
-                VkSemaphoreWaitInfo.pValues(waitInfo, arena.allocateFrom(ValueLayout.JAVA_LONG, prevComputeVal));
-                int cWaitRes = Vulkan.vkWaitSemaphores(device, waitInfo, 500_000_000L);
-                if (cWaitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                    markDeviceLost("vkWaitSemaphores(computeTimelineSemaphore) returned VK_ERROR_DEVICE_LOST");
-                    return -1;
-                }
-                if (cWaitRes != Vulkan.VK_SUCCESS()) {
-                    LOGGER.warn("[VulkanContext] vkWaitSemaphores(computeTimelineSemaphore) returned {} on slot {}; skipping frame safely.", cWaitRes, currentFrame);
-                    return -1;
-                }
-                computeSlotTimelineValue[currentFrame] = 0L;
-            }
-            // 1.06 Ensure previous 2-frames-ago Queue 2 Async BLAS slot retired & promote all completed GPU BLASes!
-            if (timelineSemaphoreEnabled && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL)) {
-                long prevBlasVal = blasComputeSlotTimelineValue[currentFrame];
-                if (prevBlasVal > 0L) {
-                    MemorySegment pCounter = arena.allocate(ValueLayout.JAVA_LONG);
-                    long curCompleted = (VulkanFastCmd.getSemaphoreCounterValue(
-                            device.address(), blasComputeTimelineSemaphore.address(), pCounter.address()) == Vulkan.VK_SUCCESS())
-                            ? pCounter.get(ValueLayout.JAVA_LONG, 0L)
-                            : 0L;
-                    if (curCompleted < prevBlasVal) {
-                        MemorySegment bWait = VkSemaphoreWaitInfo.allocate(arena);
-                        VkSemaphoreWaitInfo.sType(bWait, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO());
-                        VkSemaphoreWaitInfo.pNext(bWait, MemorySegment.NULL);
-                        VkSemaphoreWaitInfo.flags(bWait, 0);
-                        VkSemaphoreWaitInfo.semaphoreCount(bWait, 1);
-                        VkSemaphoreWaitInfo.pSemaphores(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
-                        VkSemaphoreWaitInfo.pValues(bWait, arena.allocateFrom(ValueLayout.JAVA_LONG, prevBlasVal));
-                        int bWaitRes = Vulkan.vkWaitSemaphores(device, bWait, 500_000_000L);
-                        if (bWaitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                            markDeviceLost("vkWaitSemaphores(blasComputeTimelineSemaphore) returned VK_ERROR_DEVICE_LOST");
-                            return -1;
-                        }
-                        if (bWaitRes != Vulkan.VK_SUCCESS()) {
-                            LOGGER.warn("[VulkanContext] vkWaitSemaphores(blasComputeTimelineSemaphore) returned {} on slot {}; skipping frame safely.", bWaitRes, currentFrame);
-                            return -1;
-                        }
-                        curCompleted = prevBlasVal;
-                    }
-                    blasComputeSlotTimelineValue[currentFrame] = 0L;
-                    net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance()
-                            .pollCompletedAsyncBuilds(curCompleted, this);
-                } else {
-                    pollCompletedAsyncBlasNonBlocking(arena);
-                }
-            }
-
-            // 1.1 Drain deferred destruction actions for this frame slot (fence retired)
-            long retiredFrame = slotSubmittedFrame[currentFrame];
-            drainDeferredActionsUpTo(retiredFrame);
-
-            // 1.2 Collect previous GPU timestamp delta for this retired frame slot (non-blocking)
-            readFrameTimestamps(currentFrame, arena);
-
-            // 2. Acquire Next Image (finite 100 ms timeout; check SIGNED negative VkResult codes!)
-            int[] imageIndex = new int[]{-1};
-            long acqStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
-                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG);
-            int res = swapchain.acquireNextImage(imageAvailableSemaphores[currentFrame], MemorySegment.NULL, imageIndex);
-            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
-                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG, acqStart);
-
-            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                markDeviceLost("vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST");
-                return -1;
-            }
-            if (res == Vulkan.VK_ERROR_OUT_OF_DATE_KHR()
-                    || res == Vulkan.VK_ERROR_SURFACE_LOST_KHR()
-                    || res == Vulkan.VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT()) {
-                LOGGER.info("[VulkanContext] vkAcquireNextImageKHR returned {}; recreating swapchain.", res);
-                framebufferResized = true;
-                recreateSwapchainAndTargetsLocked();
-                return -1;
-            }
-            if (res == Vulkan.VK_SUBOPTIMAL_KHR()) {
-                // Image IS acquired & semaphore IS signaled; present this frame then recreate in endFrame()
-                framebufferResized = true;
-            } else if (res != Vulkan.VK_SUCCESS()) {
-                // VK_TIMEOUT (2), VK_NOT_READY (1), or any other error: NEVER reset fence!
-                if (res != Vulkan.VK_TIMEOUT() && res != Vulkan.VK_NOT_READY()) {
-                    LOGGER.warn("[VulkanContext] vkAcquireNextImageKHR returned {} (skipping frame safely).", res);
-                }
-                return -1;
-            }
-            if (imageIndex[0] < 0 || imageIndex[0] >= swapchain.getImages().size()) {
-                LOGGER.warn("[VulkanContext] Invalid acquired image index {} (count={}); skipping frame safely.",
-                        imageIndex[0], swapchain.getImages().size());
-                return -1;
-            }
-
-            // 3. Reset fence ONLY if image acquisition succeeded and slot fence was previously submitted
-            if (slotFenceSubmitted[currentFrame]) {
-                VulkanFastCmd.resetFences(device.address(), 1, pFence.address());
-                slotFenceSubmitted[currentFrame] = false;
-            }
-            return imageIndex[0];
-        }
-    }
-
-    private MemorySegment getOrQueryTraceRaysPfn(Arena arena) {
-        if (pfnVkCmdTraceRaysKHR != null) return pfnVkCmdTraceRaysKHR;
-        try {
-            MemorySegment pName = arena.allocateFrom("vkCmdTraceRaysKHR");
-            MemorySegment pfn = Vulkan.vkGetDeviceProcAddr(device, pName);
-            if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
-                pfnVkCmdTraceRaysKHR = pfn;
-            }
-        } catch (Throwable ignored) {}
-        return pfnVkCmdTraceRaysKHR;
-    }
-
-    private VulkanTLAS frameTlas = null;
-
-    public synchronized VulkanTLAS getOrCreateFrameTlas() {
-        if (frameTlas == null && device != null && !device.equals(MemorySegment.NULL)) {
-            frameTlas = new VulkanTLAS(device);
-        }
-        return frameTlas;
-    }
-
-    private void dispatchRayTracingAndDenoiser(MemorySegment cmd, int imageIndex, Arena arena) {
-        try {
-            if (!rayTracingEnabled || !userRayTracingEnabled) return;
-            VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
-            if (tlas == null && net.minecraft.client.Minecraft.getInstance().level != null) {
-                tlas = getOrCreateFrameTlas();
-            }
-            ShaderSystem shaderSys = ShaderSystem.getInstance();
-            if (tlas != null && shaderSys.isRtReady()) {
-                shaderSys.dispatchRayTracingAndDenoiser(cmd, tlas, arena);
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[VulkanContext] Ray tracing dispatch skipped: {}", t.getMessage());
-        }
-    }
-
-    /**
-     * Submits rendering commands and presents the rendered frame to the swapchain.
-     */
-    public synchronized void endFrame(int imageIndex) {
-        if (!initialized || swapchain == null || imageIndex < 0 || deviceLost) return;
-
-        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-            long presentId = currentFrameIndex.get() + 1L;
-            if (lowLatency2Enabled) {
-                setLowLatency2Marker(arena, presentId, 1 /* SIMULATION_END */);
-                setLowLatency2Marker(arena, presentId, 2 /* RENDERSUBMIT_START */);
-            }
-
-            // 0. Zero-Stall Pipelined Skia Ganesh Offscreen Overlay Submit (BEFORE main cmd submit on Queue 0!)
-            //    Submits Ganesh asynchronously (syncCpu=0) into double-buffered offscreen VkImage[currentFrame];
-            //    VulkanDrawBridge.flush barriers & composites it inline inside the main render pass!
-            net.chiretallyn.skia.SkiaSurface skiaOverlay = net.chiretallyn.skia.SkiaVulkanContext.consumePendingSwapchainOverlay();
-            if (skiaOverlay != null && net.chiretallyn.skia.SkiaVulkanContext.isAvailable()) {
-                int ganeshTexId = prepareAndSubmitSkiaGaneshOffscreen(currentFrame, windowWidth, windowHeight, skiaOverlay);
-                if (ganeshTexId > 0 && skiaGaneshTargets[currentFrame] != null) {
-                    VulkanDrawBridge.getInstance().setSkiaGaneshOverlay(
-                            ganeshTexId, skiaGaneshTargets[currentFrame].image().address());
-                }
-            }
-
-            MemorySegment cmd = commandBuffers[currentFrame];
-            long cmdAddr = cmd.address();
-            VulkanFastCmd.resetCommandBuffer(cmdAddr, 0);
-
-            MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
-            VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
-            VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
-            VkCommandBufferBeginInfo.flags(beginInfo, 1 /* VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT */);
-            VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
-            VulkanFastCmd.beginCommandBuffer(cmdAddr, beginInfo.address());
-
-            VulkanBatchCallScheduler.getInstance().beginFrame();
-            long pendingAsyncComputeSignalVal = 0L;
-            boolean recordedTimestamps = false;
-            VulkanGpuProfiler gpuProf = VulkanGpuProfiler.getInstance();
-            if (imageIndex < swapchain.getImages().size()) {
-                try {
-                    gpuProf.resetFrameSlot(cmdAddr, currentFrame);
-                    gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
-                    // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
-                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
-                    if (texMgr.hasPendingUploads()) {
-                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
-                        try {
-                            texMgr.recordPendingUploads(cmd);
-                        } finally {
-                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
-                        }
-                    }
-
-                    boolean playingIntroVideo = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying();
-                    if (playingIntroVideo) {
-                        net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().recordPresentFrame(
-                                cmd, arena, swapchain.getImages().get(imageIndex), windowWidth, windowHeight);
-                    } else {
-                    // 1.5. Async Compute Queue Pass (DIBSS Culling + Distant Horizons 64x64 SVO LOD):
-                    //      Dispatches on dedicated Compute Queue (Queue 2) + VkTimelineSemaphore when available!
-                    var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
-                    var dhEngine = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
-                    boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhEngine.hasPendingGpuDispatch();
-                        long nvtxComp = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", NVTX_LBL_ASYNC_COMPUTE);
-                    try {
-                        if (hasAsyncComputeWork
-                                && physicalDeviceInfo.dedicatedComputeQueue()
-                                && !computeCommandPool.equals(MemorySegment.NULL)
-                                && computeCommandBuffers[currentFrame] != null
-                                && !computeCommandBuffers[currentFrame].equals(MemorySegment.NULL)
-                                && timelineSemaphoreEnabled
-                                && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
-                            MemorySegment cCmd = computeCommandBuffers[currentFrame];
-                            long cCmdAddr = cCmd.address();
-                            VulkanFastCmd.resetCommandBuffer(cCmdAddr, 0);
-                            VulkanFastCmd.beginCommandBuffer(cCmdAddr, beginInfo.address());
-                            boolean dispatchedDibss = dibssGpu.hasQueuedComputeDispatch() && dibssGpu.flushQueuedComputePass(cCmd);
-                            boolean dispatchedDh = dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cCmd, arena, currentFrame);
-                            VulkanFastCmd.endCommandBuffer(cCmdAddr);
-                            if (dispatchedDibss || dispatchedDh) {
-                                long targetVal = ++computeTimelineValue;
-                                MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, targetVal);
-                                MemorySegment compTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
-                                VkTimelineSemaphoreSubmitInfo.sType(compTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
-                                VkTimelineSemaphoreSubmitInfo.pNext(compTimeline, MemorySegment.NULL);
-                                VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(compTimeline, 0);
-                                VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(compTimeline, MemorySegment.NULL);
-                                VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(compTimeline, 1);
-                                VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(compTimeline, pSigVals);
-
-                                MemorySegment compSubmit = VkSubmitInfo.allocate(arena);
-                                VkSubmitInfo.sType(compSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
-                                VkSubmitInfo.pNext(compSubmit, compTimeline);
-                                VkSubmitInfo.waitSemaphoreCount(compSubmit, 0);
-                                VkSubmitInfo.pWaitSemaphores(compSubmit, MemorySegment.NULL);
-                                VkSubmitInfo.pWaitDstStageMask(compSubmit, MemorySegment.NULL);
-                                VkSubmitInfo.commandBufferCount(compSubmit, 1);
-                                VkSubmitInfo.pCommandBuffers(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, cCmdAddr));
-                                VkSubmitInfo.signalSemaphoreCount(compSubmit, 1);
-                                VkSubmitInfo.pSignalSemaphores(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
-                                synchronized (computeQueueLock) {
-                                    int cRes = Vulkan.vkQueueSubmit(computeQueue, 1, compSubmit, MemorySegment.NULL);
-                                    if (cRes == Vulkan.VK_SUCCESS()) {
-                                        pendingAsyncComputeSignalVal = targetVal;
-                                        computeSlotTimelineValue[currentFrame] = targetVal;
-                                        if (dispatchedDh) {
-                                            dhEngine.markGpuComputeSubmitted(currentFrame, targetVal, true);
-                                        }
-                                    } else if (cRes == -4 /* VK_ERROR_DEVICE_LOST */) {
-                                        markDeviceLost("Async compute queue vkQueueSubmit (DIBSS/DH) returned VK_ERROR_DEVICE_LOST");
-                                    } else {
-                                        LOGGER.error("[VulkanContext] Async compute queue vkQueueSubmit (DIBSS/DH) failed: {}", cRes);
-                                    }
-                                }
-                            }
-                        } else if (hasAsyncComputeWork) {
-                            gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
-                            try {
-                                if (dibssGpu.hasQueuedComputeDispatch()) {
-                                    dibssGpu.flushQueuedComputePass(cmd);
-                                }
-                                if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
-                                    dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
-                                }
-                            } finally {
-                                gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
-                            }
-                        }
-                    } finally {
-                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", nvtxComp);
-                    }
-                        // 2. Flush all deferred chunk/entity DMA copies in ONE batched Queue 1 submit,
-                        //    then run batched ZERO-STALL BLAS builds + async static BLAS compactions:
-                    //    When Async Compute BLAS is enabled on a dedicated Compute Queue (Queue 2), static terrain
-                    //    OMM/BLAS/Compactions execute 100% asynchronously on Queue 2 (waits GPU-to-GPU on Queue 1 DMA,
-                    //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
-                    //    urgent 0-latency dynamic entities / local player block edits!
-                        var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
-                        long flushedDmaTicket = dmaEngine.flushDeferredCopies(this);
-                        if (flushedDmaTicket > 0L) {
-                            blasMgr.trackPendingDmaTimeline(flushedDmaTicket);
-                        }
-                        boolean canAsyncBlas = isAsyncComputeBlasActive();
-                        boolean hasQueue0BlasWork = canAsyncBlas ? blasMgr.hasUrgentInlineWork() : blasMgr.hasAnyWork();
-                        long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
-                        if (hasQueue0BlasWork) {
-                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
-                        }
-                    try {
-                        if (canAsyncBlas) {
-                            pollCompletedAsyncBlasNonBlocking(arena);
-                            if (blasMgr.hasAsyncStaticWork()) {
-                                MemorySegment bCmd = blasComputeCommandBuffers[currentFrame];
-                                long bCmdAddr = bCmd.address();
-                                VulkanFastCmd.resetCommandBuffer(bCmdAddr, 0);
-                                VulkanFastCmd.beginCommandBuffer(bCmdAddr, beginInfo.address());
-                                long targetBlasVal = blasComputeTimelineValue + 1L;
-                                var asyncRes = blasMgr.recordAsyncComputeStaticBatch(bCmd, arena, currentFrame, targetBlasVal);
-                                VulkanFastCmd.endCommandBuffer(bCmdAddr);
-                                if (asyncRes.hasWork()) {
-                                    long reqDmaVal = asyncRes.requiredDmaTimelineVal();
-                                    MemorySegment dmaSem = (reqDmaVal > 0L && dmaEngine.isInitialized())
-                                            ? dmaEngine.getTimelineSemaphore() : MemorySegment.NULL;
-                                    boolean waitDmaOnQ2 = (reqDmaVal > 0L && dmaSem != null && !dmaSem.equals(MemorySegment.NULL));
-
-                                    MemorySegment bTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
-                                    VkTimelineSemaphoreSubmitInfo.sType(bTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
-                                    VkTimelineSemaphoreSubmitInfo.pNext(bTimeline, MemorySegment.NULL);
-                                    VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(bTimeline, waitDmaOnQ2 ? 1 : 0);
-                                    VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(bTimeline,
-                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, reqDmaVal) : MemorySegment.NULL);
-                                    VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(bTimeline, 1);
-                                    VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(bTimeline,
-                                            arena.allocateFrom(ValueLayout.JAVA_LONG, targetBlasVal));
-
-                                    MemorySegment bSubmit = VkSubmitInfo.allocate(arena);
-                                    VkSubmitInfo.sType(bSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
-                                    VkSubmitInfo.pNext(bSubmit, bTimeline);
-                                    VkSubmitInfo.waitSemaphoreCount(bSubmit, waitDmaOnQ2 ? 1 : 0);
-                                    VkSubmitInfo.pWaitSemaphores(bSubmit,
-                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, dmaSem.address()) : MemorySegment.NULL);
-                                    VkSubmitInfo.pWaitDstStageMask(bSubmit,
-                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_INT,
-                                                    0x02000000 /* AS_BUILD */ | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
-                                                    : MemorySegment.NULL);
-                                    VkSubmitInfo.commandBufferCount(bSubmit, 1);
-                                    VkSubmitInfo.pCommandBuffers(bSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, bCmdAddr));
-                                    VkSubmitInfo.signalSemaphoreCount(bSubmit, 1);
-                                    VkSubmitInfo.pSignalSemaphores(bSubmit,
-                                            arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
-
-                                    synchronized (computeQueueLock) {
-                                        int bRes = Vulkan.vkQueueSubmit(computeQueue, 1, bSubmit, MemorySegment.NULL);
-                                        if (bRes == Vulkan.VK_SUCCESS()) {
-                                            blasComputeTimelineValue = targetBlasVal;
-                                            blasComputeSlotTimelineValue[currentFrame] = targetBlasVal;
-                                        } else if (bRes == -4 /* VK_ERROR_DEVICE_LOST */) {
-                                            markDeviceLost("Async compute BLAS queue vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
-                                        } else {
-                                            LOGGER.error("[VulkanContext] Async compute BLAS queue vkQueueSubmit failed: {}", bRes);
-                                        }
-                                    }
-                                }
-                            }
-                            // Queue 0 handles ONLY urgent 0-frame-latency local edits & dynamic entities!
-                            if (hasQueue0BlasWork) {
-                                blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, true);
-                            }
-                        } else if (hasQueue0BlasWork) {
-                            blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
-                        }
-                    } finally {
-                        if (hasQueue0BlasWork) {
-                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
-                        }
-                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
-                    }
-                        // 2.5. Hybrid Meshlet Primary G-Buffer Pass + 2048x2048 Hardware Sun Shadow Map (saturates RTX Raster + ROP + TMU!)
-                    if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
-                        var gPipe = VulkanGraphicsPipeline.getInstance();
-                        long nvtxGbuf = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", NVTX_LBL_HYBRID_GBUF);
-                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
-                        boolean gbufDrew = false;
-                        try {
-                            gbufDrew = gPipe.recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight, true);
-                        } finally {
-                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
-                            endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", nvtxGbuf);
-                        }
-                        if (gbufDrew) {
-                            gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
-                            try {
-                                gPipe.recordMeshletSunShadowPass(cmd);
-                            } finally {
-                                gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
-                            }
-                        }
-                        gPipe.clearQueuedMeshlets();
-                    }
-                    // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare + Upscaler
-                        long nvtxRt = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", NVTX_LBL_HWRT);
-                    try {
-                        dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
-                    } finally {
-                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", nvtxRt);
-                    }
-                    // 4. Coalesced Graphics DrawBridge + Zero-Stall Skia 2D Composite + PRESENT_SRC_KHR transition
-                        long nvtxDraw = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", NVTX_LBL_DRAW_BRIDGE);
-                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
-                    try {
-                        VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
-                    } finally {
-                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
-                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", nvtxDraw);
-                    }
-                    }
-                    gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
-                    if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
-                        recordedTimestamps = true;
-                    }
-                } catch (Throwable t) {
-                    LOGGER.error("[VulkanContext] Error flushing frame in frame {}: ", currentFrame, t);
-                }
-            }
-            VulkanBatchCallScheduler.getInstance().endFrame();
-
-            VulkanFastCmd.endCommandBuffer(cmdAddr);
-
-            MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
-            VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
-
-            // 3-Queue GPU-to-GPU Synchronization:
-            //   - Binary wait: imageAvailableSemaphores[currentFrame]
-            //   - Optional Queue 2 Async Compute Timeline Semaphore (DIBSS / Hi-Z / DH SVO)
-            //   - Optional Queue 1 Transfer DMA Timeline Semaphore (VulkanDmaEngine BLAS vertex/index uploads)
-            MemorySegment dmaSem = pendingDmaWaitSemaphore;
-            long dmaVal = pendingDmaWaitValue;
-            int dmaStage = pendingDmaWaitStageMask;
-            pendingDmaWaitSemaphore = MemorySegment.NULL;
-            pendingDmaWaitValue = 0L;
-            pendingDmaWaitStageMask = 0;
-
-            boolean waitCompute = (pendingAsyncComputeSignalVal > 0L && !computeTimelineSemaphore.equals(MemorySegment.NULL));
-            boolean waitDma = (dmaVal > 0L && dmaSem != null && !dmaSem.equals(MemorySegment.NULL));
-            int waitCount = 1 + (waitCompute ? 1 : 0) + (waitDma ? 1 : 0);
-
-            MemorySegment pWaitSems = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_LONG));
-            MemorySegment pWaitStages = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_INT));
-            MemorySegment pWaitVals = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_LONG));
-            int wi = 0;
-            pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, imageAvailableSemaphores[currentFrame].address());
-            int swapWaitStage = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()
-                    ? (Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
-                    : Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
-            pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi, swapWaitStage);
-            pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, 0L);
-            wi++;
-            if (waitCompute) {
-                pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, computeTimelineSemaphore.address());
-                pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi,
-                        Vulkan.VK_PIPELINE_STAGE_VERTEX_INPUT_BIT()
-                                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
-                                | Vulkan.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT());
-                pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, pendingAsyncComputeSignalVal);
-                wi++;
-            }
-            if (waitDma) {
-                pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, dmaSem.address());
-                pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi,
-                        dmaStage != 0 ? dmaStage : (0x02000000 | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT()));
-                pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, dmaVal);
-                wi++;
-            }
-
-            MemorySegment submitPNext = MemorySegment.NULL;
-            if (lowLatency2Enabled) {
-                MemorySegment latSub = VkLatencySubmissionPresentIdNV.allocate(arena);
-                VkLatencySubmissionPresentIdNV.sType(latSub, Vulkan.VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV());
-                VkLatencySubmissionPresentIdNV.pNext(latSub, submitPNext);
-                VkLatencySubmissionPresentIdNV.presentID(latSub, presentId);
-                submitPNext = latSub;
-            }
-            if (waitCompute || waitDma) {
-                MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, 0L);
-                MemorySegment timelineWait = VkTimelineSemaphoreSubmitInfo.allocate(arena);
-                VkTimelineSemaphoreSubmitInfo.sType(timelineWait, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
-                VkTimelineSemaphoreSubmitInfo.pNext(timelineWait, submitPNext);
-                VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(timelineWait, waitCount);
-                VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(timelineWait, pWaitVals);
-                VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(timelineWait, 1);
-                VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(timelineWait, pSigVals);
-                submitPNext = timelineWait;
-            }
-            VkSubmitInfo.pNext(submitInfo, submitPNext);
-            VkSubmitInfo.waitSemaphoreCount(submitInfo, waitCount);
-            VkSubmitInfo.pWaitSemaphores(submitInfo, pWaitSems);
-            VkSubmitInfo.pWaitDstStageMask(submitInfo, pWaitStages);
-
-            // Command buffer
-            VkSubmitInfo.commandBufferCount(submitInfo, 1);
-            MemorySegment pCmd = arena.allocate(Vulkan.C_POINTER);
-            pCmd.set(ValueLayout.JAVA_LONG, 0, cmd.address());
-            VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
-
-            // Signal Render Finished
-            MemorySegment presentSem = (renderFinishedSemaphores.length > 0)
-                    ? ((imageIndex >= 0 && imageIndex < renderFinishedSemaphores.length)
-                        ? renderFinishedSemaphores[imageIndex]
-                        : renderFinishedSemaphores[currentFrame % renderFinishedSemaphores.length])
-                    : MemorySegment.NULL;
-            if (presentSem == null || presentSem.equals(MemorySegment.NULL)) {
-                LOGGER.warn("[VulkanContext] Missing renderFinished semaphore for image {}; queueing swapchain recreate.", imageIndex);
-                framebufferResized = true;
-                return;
-            }
-            VkSubmitInfo.signalSemaphoreCount(submitInfo, 1);
-            MemorySegment pSignal = arena.allocate(Vulkan.C_POINTER);
-            pSignal.set(ValueLayout.JAVA_LONG, 0, presentSem.address());
-            VkSubmitInfo.pSignalSemaphores(submitInfo, pSignal);
-
-            int res;
-            long sbStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
-                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT);
-            synchronized (QUEUE_LOCK) {
-                res = Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, inFlightFences[currentFrame]);
-            }
-            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
-                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT, sbStart);
-            if (lowLatency2Enabled) {
-                setLowLatency2Marker(arena, presentId, 3 /* RENDERSUBMIT_END */);
-            }
-            if (res != Vulkan.VK_SUCCESS()) {
-                if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                    markDeviceLost("vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
-                } else {
-                    LOGGER.error("[VulkanContext] Failed submitting graphics queue: {} (skipping present to avoid unsignaled semaphore wait).", res);
-                }
-                return;
-            }
-            slotFenceSubmitted[currentFrame] = true;
-            long submitNowNs = System.nanoTime();
-            if (recordedTimestamps) {
-                slotFrameIntervalNs[currentFrame] = (prevSubmitWallNs > 0L) ? (submitNowNs - prevSubmitWallNs) : 16_666_667L;
-                slotHasPendingTimestamps[currentFrame] = true;
-            }
-            prevSubmitWallNs = submitNowNs;
-            // Swapchain image is ALWAYS already transitioned to PRESENT_SRC_KHR inside cmd;
-            // ZERO post-submit vkWaitForFences stalls! Full CPU-GPU pipelining preserved!
-            VulkanDrawBridge.getInstance().consumeLeftSwapchainInColorAttachment();
-
-            // Present frame
-            if (lowLatency2Enabled) {
-                setLowLatency2Marker(arena, presentId, 4 /* PRESENT_START */);
-            }
-            long nvtxPres = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", NVTX_LBL_PRESENT);
-            long prStart = System.nanoTime();
-            try {
-                synchronized (QUEUE_LOCK) {
-                    res = swapchain.present(presentQueue, presentSem, imageIndex);
-                    if (res == Vulkan.VK_SUCCESS() || res == Vulkan.VK_SUBOPTIMAL_KHR()) {
-                        this.lastPresentedImageIndex = imageIndex;
-                    }
-                }
-            } finally {
-                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
-                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_PRESENT, prStart);
-                endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", nvtxPres);
-            }
-            if (lowLatency2Enabled) {
-                setLowLatency2Marker(arena, presentId, 5 /* PRESENT_END */);
-            }
-            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
-                markDeviceLost("vkQueuePresentKHR returned VK_ERROR_DEVICE_LOST");
-                return;
-            }
-            if (res == Vulkan.VK_ERROR_OUT_OF_DATE_KHR()
-                    || res == Vulkan.VK_SUBOPTIMAL_KHR()
-                    || res == Vulkan.VK_ERROR_SURFACE_LOST_KHR()
-                    || res == Vulkan.VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT()
-                    || framebufferResized) {
-                framebufferResized = true;
-                recreateSwapchainAndTargetsLocked();
-            }
-
-            long totalFrames = currentFrameIndex.getAndIncrement();
-            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().markFramePresent();
-            var pmEnd = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
-            pmEnd.setCounter(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "GpuFrameTimeMs", lastGpuFrameTimeMs);
-            pmEnd.endFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
-            slotSubmittedFrame[currentFrame] = totalFrames;
-            if (totalFrames > 0 && totalFrames % 300 == 0) {
-                LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%) | {}.",
-                        totalFrames, windowWidth, windowHeight,
-                        String.format("%.3f", lastGpuFrameTimeMs), String.format("%.1f", engineGpuOverheadPercent),
-                        net.chiretallyn.jing_zero.memory.LwjglZeroGuard.summary());
-            }
-            currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
         }
     }
 
@@ -2232,136 +1807,21 @@ public final class VulkanContext {
     }
 
     /**
-     * Cleans up all Vulkan resources in reverse dependency order.
+     * Acquires the next swapchain image for rendering.
+     *
+     * @return Swapchain image index, or -1 if recreation is needed
      */
-    public synchronized void destroy() {
-        if (!initialized) return;
-
-        LOGGER.info("[VulkanContext] Shutting down Bare-Metal Vulkan subsystem...");
-        if (!device.equals(MemorySegment.NULL)) {
-            Vulkan.vkDeviceWaitIdle(device);
-        }
-
-        // Drain all deferred actions after vkDeviceWaitIdle
-        drainAllDeferredActions();
-        net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().destroy();
-        if (frameTlas != null) {
-            frameTlas.destroy();
-            frameTlas = null;
-        }
-
-        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
-
-        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            if (inFlightFences[i] != null && !inFlightFences[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroyFence(device, inFlightFences[i], vkAlloc);
-            }
-            if (imageAvailableSemaphores[i] != null && !imageAvailableSemaphores[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySemaphore(device, imageAvailableSemaphores[i], vkAlloc);
-            }
-        }
-        for (int i = 0; i < renderFinishedSemaphores.length; i++) {
-            if (renderFinishedSemaphores[i] != null && !renderFinishedSemaphores[i].equals(MemorySegment.NULL)) {
-                Vulkan.vkDestroySemaphore(device, renderFinishedSemaphores[i], vkAlloc);
-            }
-        }
-        renderFinishedSemaphores = new MemorySegment[0];
-        if (oneShotFence != null && !oneShotFence.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyFence(device, oneShotFence, vkAlloc);
-            oneShotFence = MemorySegment.NULL;
-        }
-        if (computeTimelineSemaphore != null && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySemaphore(device, computeTimelineSemaphore, vkAlloc);
-            computeTimelineSemaphore = MemorySegment.NULL;
-        }
-        if (latencySleepSemaphore != null && !latencySleepSemaphore.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySemaphore(device, latencySleepSemaphore, vkAlloc);
-            latencySleepSemaphore = MemorySegment.NULL;
-        }
-        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            if (skiaGaneshTargets[i] != null) {
-                try { skiaGaneshTargets[i].close(); } catch (Throwable ignored) {}
-                skiaGaneshTargets[i] = null;
-                skiaGaneshTargetW[i] = 0;
-                skiaGaneshTargetH[i] = 0;
-                skiaGaneshTargetTexId[i] = 0;
-            }
-        }
-        VulkanGpuProfiler.getInstance().shutdown();
-        if (timestampQueryPool != null && !timestampQueryPool.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyQueryPool(device, timestampQueryPool, vkAlloc);
-            timestampQueryPool = MemorySegment.NULL;
-        }
-        timestampsSupported = false;
-        net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanTimestampActive = false;
-        net.chiretallyn.jing_zero.hardware.HardwareMonitor.gameGpuOverhead = 0f;
-        net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanGpuFrameTimeMs = 0f;
-
-        if (computeCommandPool != null && !computeCommandPool.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyCommandPool(device, computeCommandPool, vkAlloc);
-            computeCommandPool = MemorySegment.NULL;
-        }
-        if (commandPool != null && !commandPool.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyCommandPool(device, commandPool, vkAlloc);
-            commandPool = MemorySegment.NULL;
-        }
-
-        net.chiretallyn.skia.SkiaVulkanContext.destroy();
-
-        if (swapchain != null) {
-            swapchain.destroy();
-            swapchain = null;
-        }
-
+    public synchronized int beginFrame() {
+        throwIfDeviceLostFailFast();
+        if (!initialized || swapchain == null || deviceLost) return -1;
+        var pm = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+        pm.beginFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
+        long profBeginT = pm.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "VulkanContext::beginFrame");
         try {
-            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().clearAllMeshes();
-        } catch (Throwable ignored) {}
-        try {
-            net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().clearPendingQueues();
-        } catch (Throwable ignored) {}
-        if (frameTlas != null) {
-            try { frameTlas.destroy(); } catch (Throwable ignored) {}
-            frameTlas = null;
+            return beginFrameInternal();
+        } finally {
+            pm.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, profBeginT, "VulkanContext::beginFrame");
         }
-        VulkanDrawBridge.getInstance().destroyBuffers();
-        net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().destroy();
-        net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().destroy();
-        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().destroy();
-        ShaderSystem.getInstance().destroy(device);
-        net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance().destroy();
-        VulkanDlssUpscaler.getInstance().destroy();
-        net.chiretallyn.jing_zero.shader.ShadercCompiler.shutdown();
-        VulkanGraphicsPipeline.getInstance().destroy();
-        VulkanHiZPyramid.getInstance().destroy();
-        VulkanPipelineCacheManager.getInstance().saveAndDestroy(device);
-        net.chiretallyn.jing_zero.ui.SkiaImagePipeline.getInstance().clearCaches();
-        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
-        Vulkan2DRenderer.getInstance().destroyBuffer();
-        dmaEngine.destroy();
-        // Drain all deferred GPU cleanup actions BEFORE VMA/Slab teardown so VMA sees 0 leaked allocations!
-        drainAllDeferredActions();
-        VulkanSlabAllocator.getInstance().destroyAll();
-        VulkanVmaAllocator.getInstance().destroy();
-        VulkanFastCmd.resetDeviceProcs();
-        net.chiretallyn.jing_zero.memory.VulkanVramCleaner.setActiveVulkanDevice(0L);
-
-        if (!device.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyDevice(device, vkAlloc);
-            device = MemorySegment.NULL;
-        }
-
-        if (!surface.equals(MemorySegment.NULL) && !instance.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroySurfaceKHR(instance, surface, vkAlloc);
-            surface = MemorySegment.NULL;
-        }
-
-        if (!instance.equals(MemorySegment.NULL)) {
-            Vulkan.vkDestroyInstance(instance, vkAlloc);
-            instance = MemorySegment.NULL;
-        }
-
-        this.initialized = false;
-        LOGGER.info("[VulkanContext] Bare-Metal Vulkan pipeline cleanly shut down.");
     }
 
     private void drainDeferredActionsUpTo(long retiredFrame) {
@@ -2487,6 +1947,18 @@ public final class VulkanContext {
         return robustness2Enabled;
     }
 
+    private MemorySegment getOrQueryTraceRaysPfn(Arena arena) {
+        if (pfnVkCmdTraceRaysKHR != null) return pfnVkCmdTraceRaysKHR;
+        try {
+            MemorySegment pName = arena.allocateFrom("vkCmdTraceRaysKHR");
+            MemorySegment pfn = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, pName);
+            if (pfn != null && !pfn.equals(MemorySegment.NULL) && pfn.address() != 0L) {
+                pfnVkCmdTraceRaysKHR = pfn;
+            }
+        } catch (Throwable ignored) {}
+        return pfnVkCmdTraceRaysKHR;
+    }
+
     public int getMaxMaintenanceExtLevel() {
         return maxMaintenanceExtLevel;
     }
@@ -2558,48 +2030,21 @@ public final class VulkanContext {
         return submitted ? skiaGaneshTargetTexId[idx] : 0;
     }
 
-    private void initLowLatency2Procs(Arena arena) {
+    private void dispatchRayTracingAndDenoiser(MemorySegment cmd, int imageIndex, Arena arena) {
         try {
-            var linker = java.lang.foreign.Linker.nativeLinker();
-            MemorySegment pMode = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkSetLatencySleepModeNV"));
-            MemorySegment pSleep = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkLatencySleepNV"));
-            MemorySegment pMarker = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkSetLatencyMarkerNV"));
-            if (pMode != null && !pMode.equals(MemorySegment.NULL)
-                    && pSleep != null && !pSleep.equals(MemorySegment.NULL)
-                    && pMarker != null && !pMarker.equals(MemorySegment.NULL)) {
-                mhSetLatencySleepModeNV = linker.downcallHandle(pMode,
-                        java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-                mhLatencySleepNV = linker.downcallHandle(pSleep,
-                        java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-                mhSetLatencyMarkerNV = linker.downcallHandle(pMarker,
-                        java.lang.foreign.FunctionDescriptor.ofVoid(
-                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-                // Create timeline semaphore required by vkLatencySleepNV
-                if (timelineSemaphoreEnabled) {
-                    MemorySegment typeInfo = VkSemaphoreTypeCreateInfo.allocate(arena);
-                    VkSemaphoreTypeCreateInfo.sType(typeInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO());
-                    VkSemaphoreTypeCreateInfo.pNext(typeInfo, MemorySegment.NULL);
-                    VkSemaphoreTypeCreateInfo.semaphoreType(typeInfo, 1 /* VK_SEMAPHORE_TYPE_TIMELINE */);
-                    VkSemaphoreTypeCreateInfo.initialValue(typeInfo, 0L);
-
-                    MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
-                    VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
-                    VkSemaphoreCreateInfo.pNext(semInfo, typeInfo);
-                    VkSemaphoreCreateInfo.flags(semInfo, 0);
-
-                    MemorySegment pSem = arena.allocate(Vulkan.C_POINTER);
-                    if (Vulkan.vkCreateSemaphore(device, semInfo,
-                            net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pSem) == Vulkan.VK_SUCCESS()) {
-                        this.latencySleepSemaphore = MemorySegment.ofAddress(pSem.get(ValueLayout.JAVA_LONG, 0));
-                    }
-                }
-            } else {
-                this.lowLatency2Enabled = false;
+            if (!rayTracingEnabled || !userRayTracingEnabled) return;
+            VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
+            if (tlas == null && net.minecraft.client.Minecraft.getInstance().level != null) {
+                tlas = getOrCreateFrameTlas();
             }
+            ShaderSystem shaderSys = ShaderSystem.getInstance();
+            if (tlas != null && shaderSys.isRtReady()) {
+                shaderSys.dispatchRayTracingAndDenoiser(cmd, tlas, arena);
+            }
+        } catch (VulkanException ve) {
+            throw ve;
         } catch (Throwable t) {
-            this.lowLatency2Enabled = false;
+            LOGGER.warn("[VulkanContext] Ray tracing dispatch skipped: {}", t.getMessage());
         }
     }
 
@@ -2787,6 +2232,725 @@ public final class VulkanContext {
         return createBufferCarrierInternal(sizeBytes, usageFlags, 1 | 2 | 4, 2 | 4, true, false);
     }
 
+    /**
+     * Submits rendering commands and presents the rendered frame to the swapchain.
+     */
+    public synchronized void endFrame(int imageIndex) {
+        throwIfDeviceLostFailFast();
+        if (!initialized || swapchain == null || imageIndex < 0 || deviceLost) return;
+
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            long presentId = currentFrameIndex.get() + 1L;
+            if (lowLatency2Enabled) {
+                setLowLatency2Marker(arena, presentId, 1 /* SIMULATION_END */);
+                setLowLatency2Marker(arena, presentId, 2 /* RENDERSUBMIT_START */);
+            }
+
+            // 0. Zero-Stall Pipelined Skia Ganesh Offscreen Overlay Submit (BEFORE main cmd submit on Queue 0!)
+            //    Submits Ganesh asynchronously (syncCpu=0) into double-buffered offscreen VkImage[currentFrame];
+            //    VulkanDrawBridge.flush barriers & composites it inline inside the main render pass!
+            net.chiretallyn.skia.SkiaSurface skiaOverlay = net.chiretallyn.skia.SkiaVulkanContext.consumePendingSwapchainOverlay();
+            if (skiaOverlay != null && net.chiretallyn.skia.SkiaVulkanContext.isAvailable()) {
+                int ganeshTexId = prepareAndSubmitSkiaGaneshOffscreen(currentFrame, windowWidth, windowHeight, skiaOverlay);
+                if (ganeshTexId > 0 && skiaGaneshTargets[currentFrame] != null) {
+                    VulkanDrawBridge.getInstance().setSkiaGaneshOverlay(
+                            ganeshTexId, skiaGaneshTargets[currentFrame].image().address());
+                }
+            }
+
+            MemorySegment cmd = commandBuffers[currentFrame];
+            long cmdAddr = cmd.address();
+            VulkanFastCmd.resetCommandBuffer(cmdAddr, 0);
+
+            MemorySegment beginInfo = VkCommandBufferBeginInfo.allocate(arena);
+            VkCommandBufferBeginInfo.sType(beginInfo, Vulkan.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO());
+            VkCommandBufferBeginInfo.pNext(beginInfo, MemorySegment.NULL);
+            VkCommandBufferBeginInfo.flags(beginInfo, 1 /* VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT */);
+            VkCommandBufferBeginInfo.pInheritanceInfo(beginInfo, MemorySegment.NULL);
+            VulkanFastCmd.beginCommandBuffer(cmdAddr, beginInfo.address());
+
+            VulkanBatchCallScheduler.getInstance().beginFrame();
+            long pendingAsyncComputeSignalVal = 0L;
+            boolean recordedTimestamps = false;
+            VulkanGpuProfiler gpuProf = VulkanGpuProfiler.getInstance();
+            if (imageIndex < swapchain.getImages().size()) {
+                try {
+                    gpuProf.resetFrameSlot(cmdAddr, currentFrame);
+                    gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
+                    // 1. Batched ZERO-STALL deferred texture uploads (1 pre-barrier + N copies + 1 post-barrier)
+                    var texMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
+                    if (texMgr.hasPendingUploads()) {
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                        try {
+                            texMgr.recordPendingUploads(cmd);
+                        } finally {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TEX_UPLOAD);
+                        }
+                    }
+
+                    boolean playingIntroVideo = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying();
+                    if (playingIntroVideo) {
+                        net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().recordPresentFrame(
+                                cmd, arena, swapchain.getImages().get(imageIndex), windowWidth, windowHeight);
+                    } else {
+                    // 1.5. Async Compute Queue Pass (DIBSS Culling + Distant Horizons 64x64 SVO LOD):
+                    //      Dispatches on dedicated Compute Queue (Queue 2) + VkTimelineSemaphore when available!
+                    var dibssGpu = net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance();
+                    var dhEngine = net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance();
+                    boolean hasAsyncComputeWork = dibssGpu.hasQueuedComputeDispatch() || dhEngine.hasPendingGpuDispatch();
+                        long nvtxComp = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", NVTX_LBL_ASYNC_COMPUTE);
+                    try {
+                        if (hasAsyncComputeWork
+                                && physicalDeviceInfo.dedicatedComputeQueue()
+                                && !computeCommandPool.equals(MemorySegment.NULL)
+                                && computeCommandBuffers[currentFrame] != null
+                                && !computeCommandBuffers[currentFrame].equals(MemorySegment.NULL)
+                                && timelineSemaphoreEnabled
+                                && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
+                            MemorySegment cCmd = computeCommandBuffers[currentFrame];
+                            long cCmdAddr = cCmd.address();
+                            VulkanFastCmd.resetCommandBuffer(cCmdAddr, 0);
+                            VulkanFastCmd.beginCommandBuffer(cCmdAddr, beginInfo.address());
+                            boolean dispatchedDibss = dibssGpu.hasQueuedComputeDispatch() && dibssGpu.flushQueuedComputePass(cCmd);
+                            boolean dispatchedDh = dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cCmd, arena, currentFrame);
+                            VulkanFastCmd.endCommandBuffer(cCmdAddr);
+                            if (dispatchedDibss || dispatchedDh) {
+                                long targetVal = ++computeTimelineValue;
+                                MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, targetVal);
+                                MemorySegment compTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+                                VkTimelineSemaphoreSubmitInfo.sType(compTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+                                VkTimelineSemaphoreSubmitInfo.pNext(compTimeline, MemorySegment.NULL);
+                                VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(compTimeline, 0);
+                                VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(compTimeline, MemorySegment.NULL);
+                                VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(compTimeline, 1);
+                                VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(compTimeline, pSigVals);
+
+                                MemorySegment compSubmit = VkSubmitInfo.allocate(arena);
+                                VkSubmitInfo.sType(compSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+                                VkSubmitInfo.pNext(compSubmit, compTimeline);
+                                VkSubmitInfo.waitSemaphoreCount(compSubmit, 0);
+                                VkSubmitInfo.pWaitSemaphores(compSubmit, MemorySegment.NULL);
+                                VkSubmitInfo.pWaitDstStageMask(compSubmit, MemorySegment.NULL);
+                                VkSubmitInfo.commandBufferCount(compSubmit, 1);
+                                VkSubmitInfo.pCommandBuffers(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, cCmdAddr));
+                                VkSubmitInfo.signalSemaphoreCount(compSubmit, 1);
+                                VkSubmitInfo.pSignalSemaphores(compSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, computeTimelineSemaphore.address()));
+                                synchronized (computeQueueLock) {
+                                    int cRes = Vulkan.vkQueueSubmit(computeQueue, 1, compSubmit, MemorySegment.NULL);
+                                    if (cRes == Vulkan.VK_SUCCESS()) {
+                                        pendingAsyncComputeSignalVal = targetVal;
+                                        computeSlotTimelineValue[currentFrame] = targetVal;
+                                        if (dispatchedDh) {
+                                            dhEngine.markGpuComputeSubmitted(currentFrame, targetVal, true);
+                                        }
+                                    } else if (cRes == -4 /* VK_ERROR_DEVICE_LOST */) {
+                                        markDeviceLost("Async compute queue vkQueueSubmit (DIBSS/DH) returned VK_ERROR_DEVICE_LOST");
+                                    } else {
+                                        LOGGER.error("[VulkanContext] Async compute queue vkQueueSubmit (DIBSS/DH) failed: {} ({})",
+                                                VulkanException.describeVkResult(cRes), cRes);
+                                        if (VulkanException.isFatalVkResult(cRes) && isFailFastEnabled()) {
+                                            throw failFatalVkCall(cRes, "vkQueueSubmit(AsyncCompute:DIBSS/DH)", "Async compute queue submit failed");
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (hasAsyncComputeWork) {
+                            gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
+                            try {
+                                if (dibssGpu.hasQueuedComputeDispatch()) {
+                                    dibssGpu.flushQueuedComputePass(cmd);
+                                }
+                                if (dhEngine.hasPendingGpuDispatch() && dhEngine.recordPendingGpuCompute(cmd, arena, currentFrame)) {
+                                    dhEngine.markGpuComputeSubmitted(currentFrame, currentFrameIndex.get() + 1L, false);
+                                }
+                            } finally {
+                                gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.ASYNC_COMPUTE);
+                            }
+                        }
+                    } finally {
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "JZ::AsyncCompute", nvtxComp);
+                    }
+                        // 2. Flush all deferred chunk/entity DMA copies in ONE batched Queue 1 submit,
+                        //    then run batched ZERO-STALL BLAS builds + async static BLAS compactions:
+                    //    When Async Compute BLAS is enabled on a dedicated Compute Queue (Queue 2), static terrain
+                    //    OMM/BLAS/Compactions execute 100% asynchronously on Queue 2 (waits GPU-to-GPU on Queue 1 DMA,
+                    //    signals blasComputeTimelineSemaphore -> 0.00ms stall on Queue 0!), while Queue 0 runs ONLY
+                    //    urgent 0-latency dynamic entities / local player block edits!
+                        var blasMgr = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
+                        long flushedDmaTicket = dmaEngine.flushDeferredCopies(this);
+                        if (flushedDmaTicket > 0L) {
+                            blasMgr.trackPendingDmaTimeline(flushedDmaTicket);
+                        }
+                        boolean canAsyncBlas = isAsyncComputeBlasActive();
+                        boolean hasQueue0BlasWork = canAsyncBlas ? blasMgr.hasUrgentInlineWork() : blasMgr.hasAnyWork();
+                        long nvtxBlas = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", NVTX_LBL_BLAS_BUILD);
+                        if (hasQueue0BlasWork) {
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
+                        }
+                    try {
+                        if (canAsyncBlas) {
+                            pollCompletedAsyncBlasNonBlocking(arena);
+                            if (blasMgr.hasAsyncStaticWork()) {
+                                MemorySegment bCmd = blasComputeCommandBuffers[currentFrame];
+                                long bCmdAddr = bCmd.address();
+                                VulkanFastCmd.resetCommandBuffer(bCmdAddr, 0);
+                                VulkanFastCmd.beginCommandBuffer(bCmdAddr, beginInfo.address());
+                                long targetBlasVal = blasComputeTimelineValue + 1L;
+                                var asyncRes = blasMgr.recordAsyncComputeStaticBatch(bCmd, arena, currentFrame, targetBlasVal);
+                                VulkanFastCmd.endCommandBuffer(bCmdAddr);
+                                if (asyncRes.hasWork()) {
+                                    long reqDmaVal = asyncRes.requiredDmaTimelineVal();
+                                    MemorySegment dmaSem = (reqDmaVal > 0L && dmaEngine.isInitialized())
+                                            ? dmaEngine.getTimelineSemaphore() : MemorySegment.NULL;
+                                    boolean waitDmaOnQ2 = (reqDmaVal > 0L && dmaSem != null && !dmaSem.equals(MemorySegment.NULL));
+
+                                    MemorySegment bTimeline = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+                                    VkTimelineSemaphoreSubmitInfo.sType(bTimeline, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+                                    VkTimelineSemaphoreSubmitInfo.pNext(bTimeline, MemorySegment.NULL);
+                                    VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(bTimeline, waitDmaOnQ2 ? 1 : 0);
+                                    VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(bTimeline,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, reqDmaVal) : MemorySegment.NULL);
+                                    VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(bTimeline, 1);
+                                    VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(bTimeline,
+                                            arena.allocateFrom(ValueLayout.JAVA_LONG, targetBlasVal));
+
+                                    MemorySegment bSubmit = VkSubmitInfo.allocate(arena);
+                                    VkSubmitInfo.sType(bSubmit, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+                                    VkSubmitInfo.pNext(bSubmit, bTimeline);
+                                    VkSubmitInfo.waitSemaphoreCount(bSubmit, waitDmaOnQ2 ? 1 : 0);
+                                    VkSubmitInfo.pWaitSemaphores(bSubmit,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_LONG, dmaSem.address()) : MemorySegment.NULL);
+                                    VkSubmitInfo.pWaitDstStageMask(bSubmit,
+                                            waitDmaOnQ2 ? arena.allocateFrom(ValueLayout.JAVA_INT,
+                                                    0x02000000 /* AS_BUILD */ | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
+                                                    : MemorySegment.NULL);
+                                    VkSubmitInfo.commandBufferCount(bSubmit, 1);
+                                    VkSubmitInfo.pCommandBuffers(bSubmit, arena.allocateFrom(ValueLayout.JAVA_LONG, bCmdAddr));
+                                    VkSubmitInfo.signalSemaphoreCount(bSubmit, 1);
+                                    VkSubmitInfo.pSignalSemaphores(bSubmit,
+                                            arena.allocateFrom(ValueLayout.JAVA_LONG, blasComputeTimelineSemaphore.address()));
+
+                                    synchronized (computeQueueLock) {
+                                        int bRes = Vulkan.vkQueueSubmit(computeQueue, 1, bSubmit, MemorySegment.NULL);
+                                        if (bRes == Vulkan.VK_SUCCESS()) {
+                                            blasComputeTimelineValue = targetBlasVal;
+                                            blasComputeSlotTimelineValue[currentFrame] = targetBlasVal;
+                                        } else if (bRes == -4 /* VK_ERROR_DEVICE_LOST */) {
+                                            markDeviceLost("Async compute BLAS queue vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
+                                        } else {
+                                            LOGGER.error("[VulkanContext] Async compute BLAS queue vkQueueSubmit failed: {} ({})",
+                                                    VulkanException.describeVkResult(bRes), bRes);
+                                            if (VulkanException.isFatalVkResult(bRes) && isFailFastEnabled()) {
+                                                throw failFatalVkCall(bRes, "vkQueueSubmit(AsyncCompute:BLAS)", "Async compute BLAS queue submit failed");
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // Queue 0 handles ONLY urgent 0-frame-latency local edits & dynamic entities!
+                            if (hasQueue0BlasWork) {
+                                blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, true);
+                            }
+                        } else if (hasQueue0BlasWork) {
+                            blasMgr.recordBatchedBuildsAndCompactions(cmd, arena, false);
+                        }
+                    } finally {
+                        if (hasQueue0BlasWork) {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.BLAS_BUILD);
+                        }
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
+                    }
+                        // 2.5. Hybrid Meshlet Primary G-Buffer Pass + 2048x2048 Hardware Sun Shadow Map (saturates RTX Raster + ROP + TMU!)
+                    if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
+                        var gPipe = VulkanGraphicsPipeline.getInstance();
+                        long nvtxGbuf = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", NVTX_LBL_HYBRID_GBUF);
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
+                        boolean gbufDrew = false;
+                        try {
+                            gbufDrew = gPipe.recordHybridMeshletGbufferPass(cmd, windowWidth, windowHeight, true);
+                        } finally {
+                            gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
+                            endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", nvtxGbuf);
+                        }
+                        if (gbufDrew) {
+                            gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
+                            try {
+                                gPipe.recordMeshletSunShadowPass(cmd);
+                            } finally {
+                                gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
+                            }
+                        }
+                        gPipe.clearQueuedMeshlets();
+                    }
+                    // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare + Upscaler
+                        long nvtxRt = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", NVTX_LBL_HWRT);
+                    try {
+                        dispatchRayTracingAndDenoiser(cmd, imageIndex, arena);
+                    } finally {
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", nvtxRt);
+                    }
+                    // 4. Coalesced Graphics DrawBridge + Zero-Stall Skia 2D Composite + PRESENT_SRC_KHR transition
+                        long nvtxDraw = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", NVTX_LBL_DRAW_BRIDGE);
+                        gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
+                    try {
+                        VulkanDrawBridge.getInstance().flush(cmd, imageIndex, windowWidth, windowHeight);
+                    } finally {
+                        gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.DRAWBRIDGE_2D);
+                        endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_UI_SKIA, "JZ::DrawBridge_Flush", nvtxDraw);
+                    }
+                    }
+                    gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.TOTAL_FRAME);
+                    if (timestampsSupported && !timestampQueryPool.equals(MemorySegment.NULL)) {
+                        recordedTimestamps = true;
+                    }
+                } catch (VulkanException ve) {
+                    throw ve;
+                } catch (Throwable t) {
+                    LOGGER.error("[VulkanContext] Error flushing frame in frame {}: ", currentFrame, t);
+                }
+            }
+            VulkanBatchCallScheduler.getInstance().endFrame();
+
+            VulkanFastCmd.endCommandBuffer(cmdAddr);
+
+            MemorySegment submitInfo = VkSubmitInfo.allocate(arena);
+            VkSubmitInfo.sType(submitInfo, Vulkan.VK_STRUCTURE_TYPE_SUBMIT_INFO());
+
+            // 3-Queue GPU-to-GPU Synchronization:
+            //   - Binary wait: imageAvailableSemaphores[currentFrame]
+            //   - Optional Queue 2 Async Compute Timeline Semaphore (DIBSS / Hi-Z / DH SVO)
+            //   - Optional Queue 1 Transfer DMA Timeline Semaphore (VulkanDmaEngine BLAS vertex/index uploads)
+            MemorySegment dmaSem = pendingDmaWaitSemaphore;
+            long dmaVal = pendingDmaWaitValue;
+            int dmaStage = pendingDmaWaitStageMask;
+            pendingDmaWaitSemaphore = MemorySegment.NULL;
+            pendingDmaWaitValue = 0L;
+            pendingDmaWaitStageMask = 0;
+
+            boolean waitCompute = (pendingAsyncComputeSignalVal > 0L && !computeTimelineSemaphore.equals(MemorySegment.NULL));
+            boolean waitDma = (dmaVal > 0L && dmaSem != null && !dmaSem.equals(MemorySegment.NULL));
+            int waitCount = 1 + (waitCompute ? 1 : 0) + (waitDma ? 1 : 0);
+
+            MemorySegment pWaitSems = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_LONG));
+            MemorySegment pWaitStages = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_INT));
+            MemorySegment pWaitVals = arena.allocate(MemoryLayout.sequenceLayout(waitCount, ValueLayout.JAVA_LONG));
+            int wi = 0;
+            pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, imageAvailableSemaphores[currentFrame].address());
+            int swapWaitStage = net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().isPlaying()
+                    ? (Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT())
+                    : Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+            pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi, swapWaitStage);
+            pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, 0L);
+            wi++;
+            if (waitCompute) {
+                pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, computeTimelineSemaphore.address());
+                pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi,
+                        Vulkan.VK_PIPELINE_STAGE_VERTEX_INPUT_BIT()
+                                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                                | Vulkan.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT());
+                pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, pendingAsyncComputeSignalVal);
+                wi++;
+            }
+            if (waitDma) {
+                pWaitSems.setAtIndex(ValueLayout.JAVA_LONG, wi, dmaSem.address());
+                pWaitStages.setAtIndex(ValueLayout.JAVA_INT, wi,
+                        dmaStage != 0 ? dmaStage : (0x02000000 | Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT()));
+                pWaitVals.setAtIndex(ValueLayout.JAVA_LONG, wi, dmaVal);
+                wi++;
+            }
+
+            MemorySegment submitPNext = MemorySegment.NULL;
+            if (lowLatency2Enabled) {
+                MemorySegment latSub = VkLatencySubmissionPresentIdNV.allocate(arena);
+                VkLatencySubmissionPresentIdNV.sType(latSub, Vulkan.VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV());
+                VkLatencySubmissionPresentIdNV.pNext(latSub, submitPNext);
+                VkLatencySubmissionPresentIdNV.presentID(latSub, presentId);
+                submitPNext = latSub;
+            }
+            if (waitCompute || waitDma) {
+                MemorySegment pSigVals = arena.allocateFrom(ValueLayout.JAVA_LONG, 0L);
+                MemorySegment timelineWait = VkTimelineSemaphoreSubmitInfo.allocate(arena);
+                VkTimelineSemaphoreSubmitInfo.sType(timelineWait, Vulkan.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO());
+                VkTimelineSemaphoreSubmitInfo.pNext(timelineWait, submitPNext);
+                VkTimelineSemaphoreSubmitInfo.waitSemaphoreValueCount(timelineWait, waitCount);
+                VkTimelineSemaphoreSubmitInfo.pWaitSemaphoreValues(timelineWait, pWaitVals);
+                VkTimelineSemaphoreSubmitInfo.signalSemaphoreValueCount(timelineWait, 1);
+                VkTimelineSemaphoreSubmitInfo.pSignalSemaphoreValues(timelineWait, pSigVals);
+                submitPNext = timelineWait;
+            }
+            VkSubmitInfo.pNext(submitInfo, submitPNext);
+            VkSubmitInfo.waitSemaphoreCount(submitInfo, waitCount);
+            VkSubmitInfo.pWaitSemaphores(submitInfo, pWaitSems);
+            VkSubmitInfo.pWaitDstStageMask(submitInfo, pWaitStages);
+
+            // Command buffer
+            VkSubmitInfo.commandBufferCount(submitInfo, 1);
+            MemorySegment pCmd = arena.allocate(Vulkan.C_POINTER);
+            pCmd.set(ValueLayout.JAVA_LONG, 0, cmd.address());
+            VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
+
+            // Signal Render Finished
+            MemorySegment presentSem = (renderFinishedSemaphores.length > 0)
+                    ? ((imageIndex >= 0 && imageIndex < renderFinishedSemaphores.length)
+                        ? renderFinishedSemaphores[imageIndex]
+                        : renderFinishedSemaphores[currentFrame % renderFinishedSemaphores.length])
+                    : MemorySegment.NULL;
+            if (presentSem == null || presentSem.equals(MemorySegment.NULL)) {
+                LOGGER.warn("[VulkanContext] Missing renderFinished semaphore for image {}; queueing swapchain recreate.", imageIndex);
+                framebufferResized = true;
+                return;
+            }
+            VkSubmitInfo.signalSemaphoreCount(submitInfo, 1);
+            MemorySegment pSignal = arena.allocate(Vulkan.C_POINTER);
+            pSignal.set(ValueLayout.JAVA_LONG, 0, presentSem.address());
+            VkSubmitInfo.pSignalSemaphores(submitInfo, pSignal);
+
+            int res;
+            long sbStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT);
+            synchronized (QUEUE_LOCK) {
+                res = Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, inFlightFences[currentFrame]);
+            }
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT, sbStart);
+            if (lowLatency2Enabled) {
+                setLowLatency2Marker(arena, presentId, 3 /* RENDERSUBMIT_END */);
+            }
+            if (res != Vulkan.VK_SUCCESS()) {
+                if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                    markDeviceLost("vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
+                } else {
+                    LOGGER.error("[VulkanContext] Failed submitting graphics queue: {} ({}) (skipping present to avoid unsignaled semaphore wait).",
+                            VulkanException.describeVkResult(res), res);
+                    if (VulkanException.isFatalVkResult(res) && isFailFastEnabled()) {
+                        throw failFatalVkCall(res, "vkQueueSubmit(Graphics)", "Graphics queue submission failed");
+                    }
+                }
+                return;
+            }
+            slotFenceSubmitted[currentFrame] = true;
+            long submitNowNs = System.nanoTime();
+            if (recordedTimestamps) {
+                slotFrameIntervalNs[currentFrame] = (prevSubmitWallNs > 0L) ? (submitNowNs - prevSubmitWallNs) : 16_666_667L;
+                slotHasPendingTimestamps[currentFrame] = true;
+            }
+            prevSubmitWallNs = submitNowNs;
+            // Swapchain image is ALWAYS already transitioned to PRESENT_SRC_KHR inside cmd;
+            // ZERO post-submit vkWaitForFences stalls! Full CPU-GPU pipelining preserved!
+            VulkanDrawBridge.getInstance().consumeLeftSwapchainInColorAttachment();
+
+            // Present frame
+            if (lowLatency2Enabled) {
+                setLowLatency2Marker(arena, presentId, 4 /* PRESENT_START */);
+            }
+            long nvtxPres = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", NVTX_LBL_PRESENT);
+            long prStart = System.nanoTime();
+            try {
+                synchronized (QUEUE_LOCK) {
+                    res = swapchain.present(presentQueue, presentSem, imageIndex);
+                    if (res == Vulkan.VK_SUCCESS() || res == Vulkan.VK_SUBOPTIMAL_KHR()) {
+                        this.lastPresentedImageIndex = imageIndex;
+                    }
+                }
+            } finally {
+                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_PRESENT, prStart);
+                endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", nvtxPres);
+            }
+            if (lowLatency2Enabled) {
+                setLowLatency2Marker(arena, presentId, 5 /* PRESENT_END */);
+            }
+            if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                markDeviceLost("vkQueuePresentKHR returned VK_ERROR_DEVICE_LOST");
+                return;
+            }
+            if (res == Vulkan.VK_ERROR_OUT_OF_DATE_KHR()
+                    || res == Vulkan.VK_SUBOPTIMAL_KHR()
+                    || res == Vulkan.VK_ERROR_SURFACE_LOST_KHR()
+                    || res == Vulkan.VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT()
+                    || framebufferResized) {
+                framebufferResized = true;
+                recreateSwapchainAndTargetsLocked();
+            }
+
+            long totalFrames = currentFrameIndex.getAndIncrement();
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().markFramePresent();
+            var pmEnd = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
+            pmEnd.setCounter(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "GpuFrameTimeMs", lastGpuFrameTimeMs);
+            pmEnd.endFrame(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN);
+            slotSubmittedFrame[currentFrame] = totalFrames;
+            if (totalFrames > 0 && totalFrames % 300 == 0) {
+                LOGGER.info("[VulkanContext] In-Flight Frame #{} presented cleanly to swapchain (Window: {}x{}, GpuTime: {} ms, GpuOverhead: {}%) | {}.",
+                        totalFrames, windowWidth, windowHeight,
+                        String.format("%.3f", lastGpuFrameTimeMs), String.format("%.1f", engineGpuOverheadPercent),
+                        net.chiretallyn.jing_zero.memory.LwjglZeroGuard.summary());
+            }
+            currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+        }
+    }
+
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
+            int width, int height, int format, int usageFlags, int propertyFlags) {
+        return createImageCarrier(width, height, format, usageFlags, propertyFlags, 1);
+    }
+
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, false);
+    }
+
+    /**
+     * Allocates a full-screen render target or Streamline/DLSS interop {@code VkImage} backed by
+     * dedicated offset-0 {@code VkDeviceMemory} (guarantees NVIDIA DCC &amp; Streamline {@code sl::Resource} safety).
+     */
+    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createDedicatedImageCarrier(
+            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
+        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, true);
+    }
+
+    /**
+     * Cleans up all Vulkan resources in reverse dependency order.
+     */
+    public synchronized void destroy() {
+        if (!initialized) return;
+
+        LOGGER.info("[VulkanContext] Shutting down Bare-Metal Vulkan subsystem...");
+        if (!device.equals(MemorySegment.NULL)) {
+            Vulkan.vkDeviceWaitIdle(device);
+        }
+
+        // Drain all deferred actions after vkDeviceWaitIdle
+        drainAllDeferredActions();
+        net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().destroy();
+        if (frameTlas != null) {
+            frameTlas.destroy();
+            frameTlas = null;
+        }
+
+        MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
+
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            if (inFlightFences[i] != null && !inFlightFences[i].equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyFence(device, inFlightFences[i], vkAlloc);
+            }
+            if (imageAvailableSemaphores[i] != null && !imageAvailableSemaphores[i].equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroySemaphore(device, imageAvailableSemaphores[i], vkAlloc);
+            }
+        }
+        for (int i = 0; i < renderFinishedSemaphores.length; i++) {
+            if (renderFinishedSemaphores[i] != null && !renderFinishedSemaphores[i].equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroySemaphore(device, renderFinishedSemaphores[i], vkAlloc);
+            }
+        }
+        renderFinishedSemaphores = new MemorySegment[0];
+        if (oneShotFence != null && !oneShotFence.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyFence(device, oneShotFence, vkAlloc);
+            oneShotFence = MemorySegment.NULL;
+        }
+        if (computeTimelineSemaphore != null && !computeTimelineSemaphore.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySemaphore(device, computeTimelineSemaphore, vkAlloc);
+            computeTimelineSemaphore = MemorySegment.NULL;
+        }
+        if (blasComputeTimelineSemaphore != null && !blasComputeTimelineSemaphore.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySemaphore(device, blasComputeTimelineSemaphore, vkAlloc);
+            blasComputeTimelineSemaphore = MemorySegment.NULL;
+        }
+        if (latencySleepSemaphore != null && !latencySleepSemaphore.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySemaphore(device, latencySleepSemaphore, vkAlloc);
+            latencySleepSemaphore = MemorySegment.NULL;
+        }
+        try {
+            net.chiretallyn.jing_zero.video.VulkanIntroVideoPlayer.getInstance().stopAndRelease();
+        } catch (Throwable ignored) {
+        }
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            if (skiaGaneshTargets[i] != null) {
+                try { skiaGaneshTargets[i].close(); } catch (Throwable ignored) {}
+                skiaGaneshTargets[i] = null;
+                skiaGaneshTargetW[i] = 0;
+                skiaGaneshTargetH[i] = 0;
+                skiaGaneshTargetTexId[i] = 0;
+            }
+        }
+        VulkanGpuProfiler.getInstance().shutdown();
+        if (timestampQueryPool != null && !timestampQueryPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyQueryPool(device, timestampQueryPool, vkAlloc);
+            timestampQueryPool = MemorySegment.NULL;
+        }
+        timestampsSupported = false;
+        net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanTimestampActive = false;
+        net.chiretallyn.jing_zero.hardware.HardwareMonitor.gameGpuOverhead = 0f;
+        net.chiretallyn.jing_zero.hardware.HardwareMonitor.vulkanGpuFrameTimeMs = 0f;
+
+        if (computeCommandPool != null && !computeCommandPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyCommandPool(device, computeCommandPool, vkAlloc);
+            computeCommandPool = MemorySegment.NULL;
+        }
+        if (commandPool != null && !commandPool.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyCommandPool(device, commandPool, vkAlloc);
+            commandPool = MemorySegment.NULL;
+        }
+
+        net.chiretallyn.skia.SkiaVulkanContext.destroy();
+
+        if (swapchain != null) {
+            swapchain.destroy();
+            swapchain = null;
+        }
+
+        try {
+            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().clearAllMeshes();
+            net.chiretallyn.jing_zero.terrain.TerrainRenderEngine.getInstance().clearMacroColumns();
+        } catch (Throwable ignored) {
+        }
+        try {
+            net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().destroy();
+        } catch (Throwable ignored) {
+        }
+        try {
+            net.chiretallyn.jing_zero.physics.fracture.BlockFractureManager.getInstance().shutdown();
+        } catch (Throwable ignored) {}
+        try {
+            net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance().clearPendingQueues();
+        } catch (Throwable ignored) {}
+        if (frameTlas != null) {
+            try { frameTlas.destroy(); } catch (Throwable ignored) {}
+            frameTlas = null;
+        }
+        VulkanDrawBridge.getInstance().destroyBuffers();
+        net.chiretallyn.jing_zero.terrain.DIBSSGpuPipeline.getInstance().destroy();
+        net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance().destroy();
+        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().destroy();
+        ShaderSystem.getInstance().destroy(device);
+        net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance().destroy();
+        VulkanDlssUpscaler.getInstance().destroy();
+        net.chiretallyn.jing_zero.shader.ShadercCompiler.shutdown();
+        VulkanGraphicsPipeline.getInstance().destroy();
+        VulkanHiZPyramid.getInstance().destroy();
+        VulkanPipelineCacheManager.getInstance().saveAndDestroy(device);
+        net.chiretallyn.jing_zero.ui.SkiaImagePipeline.getInstance().clearCaches();
+        try {
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance().destroy();
+        } catch (Throwable ignored) {
+        }
+        net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().destroy();
+        Vulkan2DRenderer.getInstance().destroyBuffer();
+        dmaEngine.destroy();
+        // Drain all deferred GPU cleanup actions BEFORE VMA/Slab teardown so VMA sees ~0 leaked allocations!
+        drainAllDeferredActions();
+        // Disarm GC Cleaner BEFORE vmaDestroyAllocator so no background Shenandoah GC thread races with VMA teardown (0xC0000409)!
+        net.chiretallyn.jing_zero.memory.VulkanVramCleaner.setActiveVulkanDevice(0L);
+        VulkanSlabAllocator.getInstance().destroyAll();
+        VulkanVmaAllocator.getInstance().destroy();
+        VulkanFastCmd.resetDeviceProcs();
+
+        if (!device.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyDevice(device, vkAlloc);
+            device = MemorySegment.NULL;
+        }
+
+        if (!surface.equals(MemorySegment.NULL) && !instance.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroySurfaceKHR(instance, surface, vkAlloc);
+            surface = MemorySegment.NULL;
+        }
+
+        if (!instance.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyInstance(instance, vkAlloc);
+            instance = MemorySegment.NULL;
+        }
+
+        this.initialized = false;
+        LOGGER.info("[VulkanContext] Bare-Metal Vulkan pipeline cleanly shut down.");
+    }
+
+    public boolean isInitialized() { return initialized; }
+    public boolean isRayTracingEnabled() { return rayTracingEnabled && userRayTracingEnabled; }
+    public boolean isHardwareRayTracingSupported() { return rayTracingEnabled; }
+    public void setUserRayTracingEnabled(boolean enabled) { this.userRayTracingEnabled = enabled; }
+    public boolean isUserRayTracingEnabled() { return userRayTracingEnabled; }
+    public long getWindowHandle() { return windowHandle; }
+    public int getWindowWidth() { return windowWidth; }
+    public int getWindowHeight() { return windowHeight; }
+    public MemorySegment getVkInstance() { return instance; }
+
+    public MemorySegment getPhysicalDevice() {
+        return physicalDeviceInfo != null ? physicalDeviceInfo.device() : MemorySegment.NULL;
+    }
+    public MemorySegment getDevice() { return device; }
+
+    public boolean isVideoDecodeH265Enabled() {
+        return videoDecodeH265Enabled;
+    }
+
+    public MemorySegment getVideoDecodeQueue() {
+        return videoDecodeQueue;
+    }
+
+    public int getVideoDecodeQueueFamily() {
+        return videoDecodeQueueFamily;
+    }
+    public MemorySegment getGraphicsQueue() { return graphicsQueue; }
+    public MemorySegment getTransferQueue() { return transferQueue; }
+
+    public MemorySegment getComputeQueue() {
+        return computeQueue;
+    }
+
+    public MemorySegment getComputeTimelineSemaphore() {
+        return computeTimelineSemaphore;
+    }
+    public VulkanDmaEngine getDmaEngine() { return dmaEngine; }
+    public int getCurrentFrame() { return currentFrame; }
+
+    public boolean isDescriptorUpdateAfterBindEnabled() {
+        return descriptorUpdateAfterBindEnabled;
+    }
+
+    private void initLowLatency2Procs(Arena arena) {
+        try {
+            var linker = java.lang.foreign.Linker.nativeLinker();
+            MemorySegment pMode = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, arena.allocateFrom("vkSetLatencySleepModeNV"));
+            MemorySegment pSleep = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, arena.allocateFrom("vkLatencySleepNV"));
+            MemorySegment pMarker = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, arena.allocateFrom("vkSetLatencyMarkerNV"));
+            if (pMode != null && !pMode.equals(MemorySegment.NULL)
+                    && pSleep != null && !pSleep.equals(MemorySegment.NULL)
+                    && pMarker != null && !pMarker.equals(MemorySegment.NULL)) {
+                mhSetLatencySleepModeNV = linker.downcallHandle(pMode,
+                        java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+                mhLatencySleepNV = linker.downcallHandle(pSleep,
+                        java.lang.foreign.FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+                mhSetLatencyMarkerNV = linker.downcallHandle(pMarker,
+                        java.lang.foreign.FunctionDescriptor.ofVoid(
+                                ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+                // Create timeline semaphore required by vkLatencySleepNV
+                if (timelineSemaphoreEnabled) {
+                    MemorySegment typeInfo = VkSemaphoreTypeCreateInfo.allocate(arena);
+                    VkSemaphoreTypeCreateInfo.sType(typeInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO());
+                    VkSemaphoreTypeCreateInfo.pNext(typeInfo, MemorySegment.NULL);
+                    VkSemaphoreTypeCreateInfo.semaphoreType(typeInfo, 1 /* VK_SEMAPHORE_TYPE_TIMELINE */);
+                    VkSemaphoreTypeCreateInfo.initialValue(typeInfo, 0L);
+
+                    MemorySegment semInfo = VkSemaphoreCreateInfo.allocate(arena);
+                    VkSemaphoreCreateInfo.sType(semInfo, Vulkan.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO());
+                    VkSemaphoreCreateInfo.pNext(semInfo, typeInfo);
+                    VkSemaphoreCreateInfo.flags(semInfo, 0);
+
+                    MemorySegment pSem = arena.allocate(Vulkan.C_POINTER);
+                    if (Vulkan.vkCreateSemaphore(device, semInfo,
+                            net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pSem) == Vulkan.VK_SUCCESS()) {
+                        this.latencySleepSemaphore = MemorySegment.ofAddress(pSem.get(ValueLayout.JAVA_LONG, 0));
+                    }
+                }
+            } else {
+                this.lowLatency2Enabled = false;
+            }
+        } catch (Throwable t) {
+            this.lowLatency2Enabled = false;
+        }
+    }
+
     private StreamingBufferAllocation createBufferCarrierInternal(
             long sizeBytes, int usageFlags, int primaryFlags, int fallbackFlags,
             boolean tryRebar, boolean concurrentTransferGraphics) {
@@ -2853,7 +3017,7 @@ public final class VulkanContext {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             int res = Vulkan.vkCreateBuffer(device, bufInfo, vkAlloc, pBuf);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] Failed to create VkBuffer: " + res);
+                throw failFatalVkCall(res, "vkCreateBuffer", "sizeBytes=" + sizeBytes + ", usage=0x" + Integer.toHexString(usageFlags));
             }
             long bufferHandle = pBuf.get(ValueLayout.JAVA_LONG, 0);
 
@@ -2907,7 +3071,7 @@ public final class VulkanContext {
                 res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
                 if (res != Vulkan.VK_SUCCESS()) {
                     Vulkan.vkDestroyBuffer(device, MemorySegment.ofAddress(bufferHandle), vkAlloc);
-                    throw new IllegalStateException("[VulkanContext] Failed to allocate device memory: " + res);
+                    throw failFatalVkCall(res, "vkAllocateMemory(buffer)", "reqSize=" + reqSize + ", memType=" + memTypeIndex);
                 }
                 memoryHandle = pMem.get(ValueLayout.JAVA_LONG, 0);
             }
@@ -2917,25 +3081,6 @@ public final class VulkanContext {
             var carrier = net.chiretallyn.jing_zero.memory.VulkanVramCleaner.createBufferCarrier(device, bufferHandle, memoryHandle, reqSize);
             return new StreamingBufferAllocation(carrier, usedRebar, reservedRebarBytes);
         }
-    }
-
-    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
-            int width, int height, int format, int usageFlags, int propertyFlags) {
-        return createImageCarrier(width, height, format, usageFlags, propertyFlags, 1);
-    }
-
-    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrier(
-            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
-        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, false);
-    }
-
-    /**
-     * Allocates a full-screen render target or Streamline/DLSS interop {@code VkImage} backed by
-     * dedicated offset-0 {@code VkDeviceMemory} (guarantees NVIDIA DCC &amp; Streamline {@code sl::Resource} safety).
-     */
-    public net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createDedicatedImageCarrier(
-            int width, int height, int format, int usageFlags, int propertyFlags, int mipLevels) {
-        return createImageCarrierInternal(width, height, format, usageFlags, propertyFlags, mipLevels, true);
     }
 
     private net.chiretallyn.jing_zero.memory.VulkanVramCleaner.VulkanImageCarrier createImageCarrierInternal(
@@ -2980,7 +3125,7 @@ public final class VulkanContext {
             MemorySegment vkAlloc = net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment();
             int res = Vulkan.vkCreateImage(device, imgInfo, vkAlloc, pImg);
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanContext] Failed to create VkImage: " + res);
+                throw failFatalVkCall(res, "vkCreateImage", width + "x" + height + ", fmt=" + format + ", mips=" + levels);
             }
             long imageHandle = pImg.get(ValueLayout.JAVA_LONG, 0);
 
@@ -3002,10 +3147,10 @@ public final class VulkanContext {
             VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memTypeIndex);
 
             MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
-            res = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
-            if (res != Vulkan.VK_SUCCESS()) {
+            int res2 = Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem);
+            if (res2 != Vulkan.VK_SUCCESS()) {
                 Vulkan.vkDestroyImage(device, MemorySegment.ofAddress(imageHandle), vkAlloc);
-                throw new IllegalStateException("[VulkanContext] Failed to allocate device memory for image: " + res);
+                throw failFatalVkCall(res2, "vkAllocateMemory(image)", width + "x" + height + ", reqSize=" + reqSize + ", memType=" + memTypeIndex);
             }
             long memoryHandle = pMem.get(ValueLayout.JAVA_LONG, 0);
 
@@ -3039,54 +3184,91 @@ public final class VulkanContext {
         }
     }
 
-    public boolean isInitialized() { return initialized; }
-    public boolean isRayTracingEnabled() { return rayTracingEnabled && userRayTracingEnabled; }
-    public boolean isHardwareRayTracingSupported() { return rayTracingEnabled; }
-    public void setUserRayTracingEnabled(boolean enabled) { this.userRayTracingEnabled = enabled; }
-    public boolean isUserRayTracingEnabled() { return userRayTracingEnabled; }
-    public long getWindowHandle() { return windowHandle; }
-    public int getWindowWidth() { return windowWidth; }
-    public int getWindowHeight() { return windowHeight; }
-    public MemorySegment getVkInstance() { return instance; }
-
-    public MemorySegment getPhysicalDevice() {
-        return physicalDeviceInfo != null ? physicalDeviceInfo.device() : MemorySegment.NULL;
-    }
-    public MemorySegment getDevice() { return device; }
-
-    public boolean isVideoDecodeH265Enabled() {
-        return videoDecodeH265Enabled;
+    public VulkanDeviceLostException getFatalDeviceLostException() {
+        return fatalDeviceLostException;
     }
 
-    public MemorySegment getVideoDecodeQueue() {
-        return videoDecodeQueue;
+    public void throwIfDeviceLostFailFast() {
+        VulkanDeviceLostException ex = this.fatalDeviceLostException;
+        if (ex != null && isFailFastEnabled()) {
+            throw ex;
+        }
     }
-
-    public int getVideoDecodeQueueFamily() {
-        return videoDecodeQueueFamily;
-    }
-    public MemorySegment getGraphicsQueue() { return graphicsQueue; }
-    public MemorySegment getTransferQueue() { return transferQueue; }
-
-    public MemorySegment getComputeQueue() {
-        return computeQueue;
-    }
-
-    public MemorySegment getComputeTimelineSemaphore() {
-        return computeTimelineSemaphore;
-    }
-    public VulkanDmaEngine getDmaEngine() { return dmaEngine; }
-    public int getCurrentFrame() { return currentFrame; }
 
     public boolean isDeviceLost() {
         return deviceLost;
     }
 
+    public VulkanException failFatalVkCall(int vkResult, String stage, String detail) {
+        if (vkResult == Vulkan.VK_ERROR_DEVICE_LOST()) {
+            markDeviceLost(stage + " returned VK_ERROR_DEVICE_LOST (-4): " + detail);
+            VulkanDeviceLostException ex = this.fatalDeviceLostException;
+            if (ex != null) {
+                return ex;
+            }
+            return new VulkanDeviceLostException(stage, currentFrameIndex.get(), currentFrame,
+                    detail, "", List.of(), List.of(), "", null);
+        }
+        long frame = currentFrameIndex.get();
+        int slot = currentFrame;
+        Thread t = Thread.currentThread();
+        java.nio.file.Path reportPath = VulkanCrashReporter.writeFatalVulkanReport(
+                vkResult, stage, detail, frame, slot, physicalDeviceInfo, t, t.getStackTrace());
+        String fullDetail = (reportPath != null)
+                ? (detail + " | CrashReport: " + reportPath.toAbsolutePath())
+                : detail;
+        VulkanException ex = new VulkanException(vkResult, stage, frame, slot, fullDetail);
+        LOGGER.error("[VulkanContext] Fatal Vulkan error: {}", ex.getMessage());
+        if (isHardCrashEnabled()) {
+            System.err.println(ex.getMessage());
+            ex.printStackTrace(System.err);
+            System.err.flush();
+            System.out.flush();
+            Runtime.getRuntime().halt(Math.abs(vkResult) > 0 && Math.abs(vkResult) < 126 ? Math.abs(vkResult) : 5);
+        }
+        return ex;
+    }
+
     public void markDeviceLost(String reason) {
-        if (!deviceLost) {
-            deviceLost = true;
-            LOGGER.error("[VulkanContext] GPU Device Lost ({}); halting all Vulkan queues & allocations.", reason);
-            dumpDeviceFaultInfoIfAvailable();
+        boolean firstLoss = false;
+        VulkanDeviceLostException ex;
+        synchronized (this) {
+            if (!deviceLost) {
+                deviceLost = true;
+                firstLoss = true;
+                LOGGER.error("[VulkanContext] GPU Device Lost ({}); halting all Vulkan queues & allocations.", reason);
+                DeviceFaultReport report = dumpDeviceFaultInfoIfAvailable();
+                long frame = currentFrameIndex.get();
+                int slot = currentFrame;
+                Thread t = Thread.currentThread();
+                java.nio.file.Path reportPath = VulkanCrashReporter.writeDeviceLostReport(
+                        reason, frame, slot, physicalDeviceInfo,
+                        report.description(), report.addressFaults(), report.vendorFaults(), report.forensicsSummary(),
+                        t, t.getStackTrace());
+                ex = new VulkanDeviceLostException(
+                        extractStageFromReason(reason),
+                        frame,
+                        slot,
+                        reason,
+                        report.description(),
+                        report.addressFaults(),
+                        report.vendorFaults(),
+                        report.forensicsSummary(),
+                        reportPath);
+                this.fatalDeviceLostException = ex;
+            } else {
+                ex = this.fatalDeviceLostException;
+            }
+        }
+        if (firstLoss && isHardCrashEnabled() && ex != null) {
+            System.err.println("[JingZero-FailFast] " + ex.getMessage());
+            ex.printStackTrace(System.err);
+            System.err.flush();
+            System.out.flush();
+            Runtime.getRuntime().halt(4);
+        }
+        if (isFailFastEnabled() && ex != null) {
+            throw ex;
         }
     }
 
@@ -3149,24 +3331,25 @@ public final class VulkanContext {
         }
     }
 
-    private void dumpDeviceFaultInfoIfAvailable() {
+    private DeviceFaultReport dumpDeviceFaultInfoIfAvailable() {
         if (!deviceFaultEnabled || device == null || device.equals(MemorySegment.NULL)) {
-            return;
+            return DeviceFaultReport.EMPTY;
         }
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             if (pfnGetDeviceFaultInfoExt.equals(MemorySegment.NULL)) {
                 pfnGetDeviceFaultInfoExt = getDeviceProc("vkGetDeviceFaultInfoEXT");
             }
             if (pfnGetDeviceFaultInfoExt == null || pfnGetDeviceFaultInfoExt.equals(MemorySegment.NULL)) {
-                return;
+                return DeviceFaultReport.EMPTY;
             }
             MemorySegment counts = VkDeviceFaultCountsEXT.allocate(arena);
             counts.fill((byte) 0);
             VkDeviceFaultCountsEXT.sType(counts, Vulkan.VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT());
             int res1 = PFN_vkGetDeviceFaultInfoEXT.invoke(pfnGetDeviceFaultInfoExt, device, counts, MemorySegment.NULL);
             if (res1 != Vulkan.VK_SUCCESS() && res1 != Vulkan.VK_INCOMPLETE()) {
-                LOGGER.error("[VK_EXT_device_fault] vkGetDeviceFaultInfoEXT count query returned {}.", res1);
-                return;
+                LOGGER.error("[VK_EXT_device_fault] vkGetDeviceFaultInfoEXT count query returned {} ({}).",
+                        VulkanException.describeVkResult(res1), res1);
+                return DeviceFaultReport.EMPTY;
             }
             int addrCount = VkDeviceFaultCountsEXT.addressInfoCount(counts);
             int vendorCount = VkDeviceFaultCountsEXT.vendorInfoCount(counts);
@@ -3181,18 +3364,18 @@ public final class VulkanContext {
             VkDeviceFaultCountsEXT.vendorBinarySize(counts, 0L);
             int res2 = PFN_vkGetDeviceFaultInfoEXT.invoke(pfnGetDeviceFaultInfoExt, device, counts, info);
             String desc = VkDeviceFaultInfoEXT.description(info).getString(0L);
-            LOGGER.error("[VK_EXT_device_fault] res={} | description='{}' | addrFaults={} | vendorFaults={}",
-                    res2, desc, addrCount, vendorCount);
+            LOGGER.error("[VK_EXT_device_fault] res={} ({}) | description='{}' | addrFaults={} | vendorFaults={}",
+                    VulkanException.describeVkResult(res2), res2, desc, addrCount, vendorCount);
+            List<String> addrFaultLines = new ArrayList<>(addrCount);
             for (int i = 0; i < addrCount; i++) {
                 MemorySegment a = VkDeviceFaultAddressInfoKHR.asSlice(addrArr, i);
                 long repAddr = VkDeviceFaultAddressInfoKHR.reportedAddress(a);
                 int addrType = VkDeviceFaultAddressInfoKHR.addressType(a);
-                LOGGER.error("[VK_EXT_device_fault] AddressFault[{}]: type={} reportedAddr=0x{} precision=0x{} -> {}",
-                        i,
-                        addrType,
-                        Long.toHexString(repAddr),
-                        Long.toHexString(VkDeviceFaultAddressInfoKHR.addressPrecision(a)),
-                        describeBdaAddress(repAddr));
+                long precision = VkDeviceFaultAddressInfoKHR.addressPrecision(a);
+                String line = String.format("AddressFault[%d]: type=%d reportedAddr=0x%x precision=0x%x -> %s",
+                        i, addrType, repAddr, precision, describeBdaAddress(repAddr));
+                addrFaultLines.add(line);
+                LOGGER.error("[VK_EXT_device_fault] {}", line);
                 if (addrType == 1 || addrType == 2 || addrType == 3) {
                     ShaderSystem.getInstance().dumpLastFaultInstanceDiagnostics(repAddr);
                 }
@@ -3203,7 +3386,8 @@ public final class VulkanContext {
                 if (e.end() > liveMax) liveMax = e.end();
             }
             var blasMgrF = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
-            LOGGER.error("[FaultForensics] frame={} slot={} liveBdas={} range=[0x{}..0x{}] static={} dyn={} pendingBlas={} asyncInFlight={} deferredQ={} dmaDone={}/{}",
+            String forensics = String.format(
+                    "[FaultForensics] frame=%d slot=%d liveBdas=%d range=[0x%s..0x%s] static=%d dyn=%d pendingBlas=%d asyncInFlight=%d deferredQ=%d dmaDone=%d/%d",
                     currentFrameIndex.get(), currentFrame, LIVE_BDAS.size(),
                     liveMin == Long.MAX_VALUE ? "0" : Long.toHexString(liveMin),
                     liveMax == Long.MIN_VALUE ? "0" : Long.toHexString(liveMax),
@@ -3211,17 +3395,33 @@ public final class VulkanContext {
                     frameTlas != null ? frameTlas.getDynamicInstanceCount() : -1,
                     blasMgrF.getPendingBuildCount(), blasMgrF.getInFlightAsyncBatchCount(), deferredQueue.size(),
                     dmaEngine.getCompletedTimelineValue(), dmaEngine.getSubmittedTimelineValue());
+            LOGGER.error("{}", forensics);
+            List<String> vendorFaultLines = new ArrayList<>(vendorCount);
             for (int i = 0; i < vendorCount; i++) {
                 MemorySegment v = VkDeviceFaultVendorInfoKHR.asSlice(vendorArr, i);
-                LOGGER.error("[VK_EXT_device_fault] VendorFault[{}]: code=0x{} data=0x{} desc='{}'",
+                String vLine = String.format("VendorFault[%d]: code=0x%x data=0x%x desc='%s'",
                         i,
-                        Long.toHexString(VkDeviceFaultVendorInfoKHR.vendorFaultCode(v)),
-                        Long.toHexString(VkDeviceFaultVendorInfoKHR.vendorFaultData(v)),
+                        VkDeviceFaultVendorInfoKHR.vendorFaultCode(v),
+                        VkDeviceFaultVendorInfoKHR.vendorFaultData(v),
                         VkDeviceFaultVendorInfoKHR.description(v).getString(0L));
+                vendorFaultLines.add(vLine);
+                LOGGER.error("[VK_EXT_device_fault] {}", vLine);
             }
+            return new DeviceFaultReport(desc, addrFaultLines, vendorFaultLines, forensics);
         } catch (Throwable t) {
             LOGGER.error("[VK_EXT_device_fault] Failed querying device fault info: {}", t.toString());
+            return DeviceFaultReport.EMPTY;
         }
+    }
+
+    public MemorySegment getDeviceProc(String name) {
+        if (device.equals(MemorySegment.NULL)) return MemorySegment.NULL;
+        return deviceProcCache.computeIfAbsent(name, n -> {
+            try (Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                MemorySegment pfn = VulkanDlssUpscaler.getInstance().invokeInterposedGetDeviceProcAddr(device, a.allocateFrom(n));
+                return (pfn != null) ? pfn : MemorySegment.NULL;
+            }
+        });
     }
 
     private record BdaEntry(long start, long end, String label, long frame) {
@@ -3545,14 +3745,13 @@ public final class VulkanContext {
 
     private final java.util.concurrent.ConcurrentHashMap<String, MemorySegment> deviceProcCache = new java.util.concurrent.ConcurrentHashMap<>();
 
-    public MemorySegment getDeviceProc(String name) {
-        if (device.equals(MemorySegment.NULL)) return MemorySegment.NULL;
-        return deviceProcCache.computeIfAbsent(name, n -> {
-            try (Arena a = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
-                MemorySegment pfn = Vulkan.vkGetDeviceProcAddr(device, a.allocateFrom(n));
-                return (pfn != null) ? pfn : MemorySegment.NULL;
-            }
-        });
+    private record DeviceFaultReport(
+            String description,
+            List<String> addressFaults,
+            List<String> vendorFaults,
+            String forensicsSummary
+    ) {
+        static final DeviceFaultReport EMPTY = new DeviceFaultReport("", List.of(), List.of(), "");
     }
 
     /**

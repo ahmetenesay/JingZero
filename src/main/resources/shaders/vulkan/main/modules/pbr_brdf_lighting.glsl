@@ -326,14 +326,15 @@ void evaluateScannedEmissive(
         texMean = mix(sumE / max(cnt, 1.0), globalE, 0.5);
         meanColor = globalAvg;
     } else {
-        ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(mat.emissiveSliceId)], 0), ivec2(16));
+        uint safeEmTexId = min(mat.emissiveSliceId, 4095u);
+        ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(safeEmTexId)], 0), ivec2(16));
         vec2 stepUV = 3.5 / vec2(texDim);
         vec2 taps[5] = vec2[5](vec2(0.0), vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
         float sumE = 0.0;
         vec3  sumCol = vec3(0.0);
         for (int ti = 0; ti < 5; ++ti) {
             vec2 tapUV = clamp(mat.emissiveUv + taps[ti] * stepUV, vec2(0.0), vec2(1.0));
-            vec3 srgb = textureLod(globalTextures[nonuniformEXT(mat.emissiveSliceId)], tapUV, 0.0).rgb;
+            vec3 srgb = textureLod(globalTextures[nonuniformEXT(safeEmTexId)], tapUV, 0.0).rgb;
             vec3 lin = jzSrgbToLinear(srgb);
             float e = computeLuminanceEnergy(lin);
             texMin = min(texMin, e);
@@ -460,7 +461,7 @@ vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo,
     vec3 bestLspot = vec3(0.0, 1.0, 0.0);
     float bestDist = 0.0;
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 12; ++i) {
         vec4 pr = camera.witherSpotPosRange[i];
         if (pr.w <= 0.0) continue;
         vec3 toLight = pr.xyz - worldPos;
@@ -490,7 +491,7 @@ vec3 evaluateWitherSpotlights(vec3 worldPos, vec3 shadingN, vec3 V, vec3 albedo,
         vec3 F0 = mix(vec3(0.04), albedo, metalness);
         vec3 spec = F0 * min(D * 0.08, 2.5);
         vec3 diff = albedo * (1.0 - metalness) * (1.0 / PI);
-        accum += (diff + spec) * kSpotLinearColor * (weight * 28.0 * mix(0.65, 1.0, ao));
+        accum += (diff + spec) * kSpotLinearColor * (weight * 18.0 * mix(0.65, 1.0, ao));
 
         if (weight > bestWeight) {
             bestWeight = weight;

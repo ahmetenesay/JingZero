@@ -362,8 +362,8 @@ public final class OpenVklAtmosphereEngine {
         }
         float lum = Math.max(0.14f, Math.min(0.94f, 0.299f * r + 0.587f * g + 0.114f * b));
         float warmth = Math.max(-1.0f, Math.min(1.0f, (r - b) * 2.2f));
-        float density = Math.max(0.25f, Math.min(2.2f, 0.92f * opacityScale * cfg.explosionSmokeDensityScale));
-        float lifeSec = 1.85f + ThreadLocalRandom.current().nextFloat() * 0.85f;
+        float density = Math.max(0.45f, Math.min(2.8f, 1.48f * opacityScale * cfg.explosionSmokeDensityScale));
+        float lifeSec = 2.45f + ThreadLocalRandom.current().nextFloat() * 1.15f;
         float fire = emissive ? 0.85f : 0.0f;
         float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
         synchronized (smokeLock) {

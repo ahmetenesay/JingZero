@@ -756,6 +756,11 @@ public final class VulkanTextureManager {
 
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             if (existing != null) {
+                if (defaultWhiteTexture != null && !defaultWhiteTexture.imageView().equals(MemorySegment.NULL)
+                        && !defaultSampler.equals(MemorySegment.NULL)) {
+                    VulkanPbrMaterialManager.getInstance().updateBindlessTexture(
+                            textureId, defaultWhiteTexture.imageView(), defaultSampler);
+                }
                 // Defer destruction safely so GPU in-flight frames don't crash with DEVICE_LOST
                 final TextureEntry toDelete = existing;
                 VulkanContext.getInstance().deferCleanup(() -> destroyTextureEntry(toDelete));
@@ -1090,6 +1095,13 @@ public final class VulkanTextureManager {
         TextureEntry entry = textures.remove(textureId);
         offscreenTexFormats.remove(textureId);
         if (entry != null) {
+            // Rebind globalTextures[textureId] to default white fallback immediately so no shader
+            // samples a dangling destroyed VkImageView while deferred destruction waits for fences!
+            if (defaultWhiteTexture != null && !defaultWhiteTexture.imageView().equals(MemorySegment.NULL)
+                    && !defaultSampler.equals(MemorySegment.NULL)) {
+                VulkanPbrMaterialManager.getInstance().updateBindlessTexture(
+                        textureId, defaultWhiteTexture.imageView(), defaultSampler);
+            }
             final TextureEntry toDelete = entry;
             VulkanContext.getInstance().deferCleanup(() -> destroyTextureEntry(toDelete));
         }

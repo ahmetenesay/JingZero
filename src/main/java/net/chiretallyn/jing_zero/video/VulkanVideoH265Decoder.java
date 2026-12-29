@@ -782,6 +782,15 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
 
     public boolean decodeUpToSample(int targetSampleIdx) {
         int clampedTarget = Math.max(0, Math.min(demuxer.videoSamples.size() - 1, targetSampleIdx));
+        if (lastDecodedSampleIdx < clampedTarget && lastDecodedSlot >= 0) {
+            // Cross-queue SyncVal barrier (SYNC-HAZARD-WRITE-RACING-READ): retire any in-flight
+            // Graphics Queue NV12->RGBA compute read of dpbArrayImage before Video Decode Queue
+            // transitions DPB layers back to VIDEO_DECODE_DPB_KHR.
+            MemorySegment gfxQ = ctx.getGraphicsQueue();
+            if (gfxQ != null && !gfxQ.equals(MemorySegment.NULL)) {
+                Vulkan.vkQueueWaitIdle(gfxQ);
+            }
+        }
         while (lastDecodedSampleIdx < clampedTarget) {
             int nextIdx = lastDecodedSampleIdx + 1;
             if (!decodeSingleSample(nextIdx)) {

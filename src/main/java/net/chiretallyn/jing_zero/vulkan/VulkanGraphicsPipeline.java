@@ -65,10 +65,10 @@ public final class VulkanGraphicsPipeline {
     private static final int MESHLET_SCRATCH_PRIMS_PER_SLOT = 65_536;
     private static final int MESHLET_MAX_VERTICES = MESHLET_ARENA_MAX_VERTICES;
     private static final int MESHLET_MAX_PRIMITIVES = MESHLET_ARENA_MAX_PRIMITIVES;
-    // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs
-    private static final int DH_RESERVED_MESHLETS = 16384;
-    private static final int DH_RESERVED_VERTICES = 524288;
-    private static final int DH_RESERVED_PRIMITIVES = 786432;
+    // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs (sized for 10048m radius!)
+    private static final int DH_RESERVED_MESHLETS = 32768;
+    private static final int DH_RESERVED_VERTICES = 1_048_576;
+    private static final int DH_RESERVED_PRIMITIVES = 1_572_864;
     private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
@@ -1564,6 +1564,15 @@ public final class VulkanGraphicsPipeline {
             int vertexCount,
             MemorySegment srcIndices32,
             int indexCount) {
+        return buildCachedChunkMeshlets(srcVertices36B, MemorySegment.NULL, vertexCount, srcIndices32, indexCount);
+    }
+
+    public static CachedChunkMeshlets buildCachedChunkMeshlets(
+            MemorySegment srcVertices36B,
+            MemorySegment srcLights32,
+            int vertexCount,
+            MemorySegment srcIndices32,
+            int indexCount) {
         if (srcVertices36B == null || srcIndices32 == null || vertexCount <= 0 || indexCount < 3) {
             return null;
         }
@@ -1723,9 +1732,14 @@ public final class VulkanGraphicsPipeline {
                             tmpVert.set(ValueLayout.JAVA_FLOAT, dstOff + 36L, g);
                             tmpVert.set(ValueLayout.JAVA_FLOAT, dstOff + 40L, b);
                             tmpVert.set(ValueLayout.JAVA_FLOAT, dstOff + 44L, a);
+                            int packedLight = 0x00F00000;
+                            if (srcLights32 != null && !srcLights32.equals(MemorySegment.NULL)
+                                    && ((long) gIdx * 4L + 4L) <= srcLights32.byteSize()) {
+                                packedLight = srcLights32.get(ValueLayout.JAVA_INT_UNALIGNED, (long) gIdx * 4L);
+                            }
                             tmpVert.set(ValueLayout.JAVA_INT, dstOff + 48L, (triSlice & 0xFFFF) | ((triPhys & 0xFFFF) << 16));
                             tmpVert.set(ValueLayout.JAVA_INT, dstOff + 52L, triFlags);
-                            tmpVert.set(ValueLayout.JAVA_INT, dstOff + 56L, 0);
+                            tmpVert.set(ValueLayout.JAVA_INT, dstOff + 56L, packedLight);
                             tmpVert.set(ValueLayout.JAVA_INT, dstOff + 60L, 0);
                         }
                         localOut[t] = found;
@@ -3157,9 +3171,15 @@ public final class VulkanGraphicsPipeline {
         bb.putFloat(camX).putFloat(camY).putFloat(camZ)
                 .putFloat(net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance().getShaderTimeSec());
         bb.putInt(tbX).putInt(tbY).putInt(tbZ).putInt(tbW);
-        bb.putFloat((float) Math.max(1, gbufWidth > 0 ? gbufWidth : currentWidth))
-                .putFloat((float) Math.max(1, gbufHeight > 0 ? gbufHeight : currentHeight))
-                .putFloat(renderDist).putFloat(mipBias);
+        int effGbufW = Math.max(1, gbufWidth > 0 ? gbufWidth : currentWidth);
+        int effGbufH = Math.max(1, gbufHeight > 0 ? gbufHeight : currentHeight);
+        int effDispH = Math.max(effGbufH, currentHeight);
+        // VkSampler ALREADY applies minLod(baseTexMip) & mipLodBias; pass ONLY log2(renderH / displayH)
+        // so upscaling sharpens mip selection to display-pixel footprint instead of double-blurring!
+        float renderToDisplayLog2 = (float) (Math.log((double) effGbufH / (double) effDispH) / Math.log(2.0));
+        bb.putFloat((float) effGbufW)
+                .putFloat((float) effGbufH)
+                .putFloat(renderDist).putFloat(renderToDisplayLog2);
         bb.putFloat(has5Ch ? 1.0f : 0.0f).putFloat(dimHizFlag).putFloat(hizMaxMip).putFloat(prevValid);
         float[] prevVp = hasPrevMeshletCamera ? prevMeshletViewProj16 : queuedMeshletViewProj16;
         for (int i = 0; i < 16; i++) {

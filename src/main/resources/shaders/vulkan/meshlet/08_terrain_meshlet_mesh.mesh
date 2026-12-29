@@ -64,6 +64,7 @@ layout(location = 3) out vec3 outWorldPos[];
 layout(location = 4) flat out uvec2 outSliceAndFlags[];
 layout(location = 5) out vec4 outCurrClipPos[];
 layout(location = 6) out vec4 outPrevClipPos[];
+layout(location = 7) out vec2 outBlockSkyLight[];
 
 // Synchronized analytical wind displacement matching CPU WindFieldSystem.sampleWindVelocity()
 vec3 jzComputeFoliageWindOffset(vec3 worldPos, uint pbrFlags) {
@@ -129,6 +130,14 @@ void main() {
         outSliceAndFlags[i] = uvec2(v.meta.x, v.meta.y);
         outCurrClipPos[i] = currClip;
         outPrevClipPos[i] = prevClip;
+        if (isDhMeshlet) {
+            outBlockSkyLight[i] = vec2(0.0, 1.0);
+        } else {
+            uint pl = v.meta.z;
+            float bL = clamp(float(pl & 0xFFu) * (1.0 / 240.0), 0.0, 1.0);
+            float sL = (pl == 0u) ? 1.0 : clamp(float((pl >> 16u) & 0xFFu) * (1.0 / 240.0), 0.0, 1.0);
+            outBlockSkyLight[i] = vec2(bL, sL);
+        }
     }
 
     for (uint p = gl_LocalInvocationIndex; p < pCount; p += 32u) {

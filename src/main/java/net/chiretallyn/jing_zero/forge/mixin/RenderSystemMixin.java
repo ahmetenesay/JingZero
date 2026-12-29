@@ -116,6 +116,8 @@ public abstract class RenderSystemMixin {
             if (vkReady) {
                 try {
                     acquiredImage = ctx.beginFrame();
+                } catch (net.chiretallyn.jing_zero.vulkan.VulkanException ve) {
+                    throw ve;
                 } catch (Throwable t) {
                     org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan beginFrame: ", t);
                     acquiredImage = -1;
@@ -148,6 +150,8 @@ public abstract class RenderSystemMixin {
                 if (vkReady && acquiredImage >= 0) {
                     ctx.endFrame(acquiredImage);
                 }
+            } catch (net.chiretallyn.jing_zero.vulkan.VulkanException ve) {
+                throw ve;
             } catch (Throwable t) {
                 org.slf4j.LoggerFactory.getLogger(RenderSystemMixin.class).error("[RenderSystemMixin] Error during Vulkan frame presentation: ", t);
             } finally {

@@ -63,8 +63,17 @@ public final class TerrainRenderEngine {
     private final java.util.Set<Long> pendingImmediateEditColumns = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicInteger> columnGenerations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, Integer> inFlightMacroColumns = new ConcurrentHashMap<>();
-    private final java.util.concurrent.ConcurrentLinkedQueue<CompletedMacroColumn> readyMacroColumns =
-            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.ConcurrentLinkedDeque<CompletedMacroColumn> readyMacroColumns =
+            new java.util.concurrent.ConcurrentLinkedDeque<>();
+    // Dedicated 2-thread fast-lane executor strictly for player block break/place edits (sleeps at 0% CPU when idle,
+    // NEVER blocked behind Distant Horizons or background chunk streaming!)
+    private final java.util.concurrent.ExecutorService activeEditExecutor =
+            java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
+                Thread t = new Thread(r, "JZ-ActiveBlockEdit-Worker");
+                t.setDaemon(true);
+                t.setPriority(Math.min(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 1));
+                return t;
+            });
     private final AtomicLong macroFrameTick = new AtomicLong(0L);
     private final AtomicLong totalTbbColumnsMeshed = new AtomicLong(0L);
     private volatile long lastThroughputSampleMs = System.currentTimeMillis();
@@ -422,15 +431,27 @@ public final class TerrainRenderEngine {
         JZWorkStrategyConfig cfg = JZWorkStrategyConfig.getInstance();
         boolean tbbMode = cfg.tbbParallelChunkLoading;
 
-        // Tight per-frame Render-Thread upload budget (<= 1.5ms & <= 6 columns) keeps frame pacing smooth
+        // Tight per-frame Render-Thread upload budget (<= 1.5ms & <= 6 background columns), while giving player
+        // local block break/place edits a fast-lane boost (up to 4.5ms & front-of-deque priority -> 1-2 frame response!)
         int uploadBudget = Math.max(1, Math.min(maxBuildsPerFrame, 6));
         int uploaded = 0;
         long uploadStartNs = System.nanoTime();
-        final long maxUploadBudgetNs = 1_500_000L;
+        final long maxBgUploadBudgetNs = 1_500_000L;
+        final long maxUrgentUploadBudgetNs = 4_500_000L;
 
         // 1. Drain completed off-thread meshes and upload non-blockingly to GPU DMA + BLAS queue
-        while (uploaded < uploadBudget) {
-            CompletedMacroColumn done = readyMacroColumns.poll();
+        while (uploaded < uploadBudget + 4) {
+            CompletedMacroColumn peek = readyMacroColumns.peekFirst();
+            if (peek == null) break;
+            boolean urgent = peek.immediateLocalEdit();
+            long elapsedNs = System.nanoTime() - uploadStartNs;
+            if (!urgent && (uploaded >= uploadBudget || elapsedNs >= maxBgUploadBudgetNs)) {
+                break;
+            }
+            if (urgent && elapsedNs >= maxUrgentUploadBudgetNs && uploaded > 0) {
+                break;
+            }
+            CompletedMacroColumn done = readyMacroColumns.pollFirst();
             if (done == null) break;
             if (done.level() != level) continue;
             var genRef = columnGenerations.get(done.key());
@@ -449,9 +470,6 @@ public final class TerrainRenderEngine {
                     pendingImmediateEditColumns.add(done.key());
                 }
                 uploaded++;
-                if ((System.nanoTime() - uploadStartNs) >= maxUploadBudgetNs) {
-                    break;
-                }
             }
         }
 
@@ -559,7 +577,9 @@ public final class TerrainRenderEngine {
 
             inFlightMacroColumns.put(key, gen);
             dispatched++;
-            computeExec.execute(() -> {
+            // Route local player block edits to dedicated fast-lane executor so DH NEVER delays breaking/placing blocks!
+            java.util.concurrent.Executor targetExec = isActiveEdit ? activeEditExecutor : computeExec;
+            targetExec.execute(() -> {
                 var wProf = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
                 long wT0 = wProf.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_TERRAIN_DH, "TbbMesher::buildColumn");
                 try {
@@ -568,7 +588,12 @@ public final class TerrainRenderEngine {
                             FullColumnGreedyMesher.buildColumnCpuData(level, snapshot);
                     if (cpu != null && activeClientLevel == level) {
                         totalTbbColumnsMeshed.incrementAndGet();
-                        readyMacroColumns.offer(new CompletedMacroColumn(key, gen, level, cpu, profile, isActiveEdit));
+                        CompletedMacroColumn item = new CompletedMacroColumn(key, gen, level, cpu, profile, isActiveEdit);
+                        if (isActiveEdit) {
+                            readyMacroColumns.offerFirst(item);
+                        } else {
+                            readyMacroColumns.offerLast(item);
+                        }
                     }
                 } catch (Throwable t) {
                     if (activeClientLevel == level) {

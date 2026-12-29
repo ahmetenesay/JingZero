@@ -7,6 +7,7 @@ layout (location = 3) in vec3 inWorldPos;
 layout (location = 4) flat in uvec2 inSliceAndFlags;
 layout (location = 5) in vec4 inCurrClipPos;
 layout (location = 6) in vec4 inPrevClipPos;
+layout (location = 7) in vec2 inBlockSkyLight;
 
 layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 sunDirIntensity;
@@ -47,11 +48,7 @@ void main() {
     uint pbrFlags = inSliceAndFlags.y;
     bool use5Ch = (scene.dimFlags.x > 0.5) && ((pbrFlags & 1u) != 0u) && (sliceId > 0u);
 
-    // Screen-Space Resolution-Adaptive Mip Gradients (FHD/QHD/UHD + render-distance scaled)
-    float screenW = max(1.0, scene.mipAdaptiveParams.x);
-    float screenH = max(1.0, scene.mipAdaptiveParams.y);
-    float resNorm = sqrt(screenW * screenH) / sqrt(1920.0 * 1080.0);
-    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -1.5, 1.5)) / clamp(sqrt(resNorm), 0.70, 1.40);
+    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -2.0, 0.5)) * 0.7071;
     vec2 dUdx = dFdx(inUv) * gradScale;
     vec2 dUdy = dFdy(inUv) * gradScale;
 
@@ -69,11 +66,12 @@ void main() {
         vec4 diff = textureGrad(BlockTextures, vec3(inUv, diffSlice), dUdx, dUdy);
         albedo = diff.rgb;
         alpha = diff.a;
-        if ((pbrFlags & 16u) == 0u) {
-            albedo *= jzSrgbToLinear(inColor.rgb);
+        float maxC = max(inColor.r, max(inColor.g, inColor.b));
+        float minC = min(inColor.r, min(inColor.g, inColor.b));
+        if ((pbrFlags & 16u) == 0u && (maxC - minC) > 0.06) {
+            albedo *= jzSrgbToLinear(clamp(inColor.rgb / max(maxC, 0.01), vec3(0.0), vec3(1.0))) * mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {
-            float lumaShade = max(inColor.r, max(inColor.g, inColor.b));
-            albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
+            albedo *= mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         }
 
         if ((pbrFlags & 32u) != 0u) {
@@ -128,9 +126,11 @@ void main() {
     vec3 skyAmb = mix(scene.skyHorizonAmbient.rgb * 0.45, scene.skyZenithFog.rgb, clamp(shadingN.y * 0.5 + 0.5, 0.0, 1.0));
     float ambFloor = max(0.18, scene.skyHorizonAmbient.w);
 
+    float bL = clamp(inBlockSkyLight.x, 0.0, 1.0);
+    float sL = clamp(inBlockSkyLight.y, 0.0, 1.0);
     vec3 kD = (1.0 - F) * (1.0 - metalness);
-    vec3 direct = (kD * albedo / PI + spec) * sunCol * shadowTerm;
-    vec3 indirect = albedo * (skyAmb * ambFloor * ao + vec3(0.04));
+    vec3 direct = (kD * albedo / PI + spec) * sunCol * shadowTerm * (sL * sL);
+    vec3 indirect = albedo * (skyAmb * ambFloor * ao * (sL * sL) + vec3(0.015) + vec3(2.6, 1.48, 0.56) * pow(bL, 2.0) * ao);
     vec3 emissive = ((pbrFlags & 8u) != 0u) ? (albedo * 1.65) : vec3(0.0);
 
     vec3 color = direct + indirect + emissive;

@@ -13,6 +13,7 @@ struct DecodedSurface16 {
     f16vec3 bitangent16;
     f16vec2 uv16;
     vec2    uv32;
+    vec2    uvPerMeter; // Exact world-space UV density (dU/m, dV/m): 1.0 for blocks, ~0.125 for 1K entity sheets!
     vec3    vertexColor;
     float   blockLightNorm;
     float   skyLightNorm;
@@ -75,6 +76,7 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
     }
 
     surf.vertexColor = vec3(1.0);
+    surf.uvPerMeter = vec2(1.0);
     surf.blockLightNorm = 0.0;
     surf.skyLightNorm = 1.0;
     surf.ktx2FaceSlice = 0u;
@@ -115,21 +117,29 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             surf.uv16 = f16vec2(surf.uv32);
 
             // Compute exact world-space tangent basis directly from triangle positions & UVs (handles all faces & rotations)
+            // Skip FP16 dp1/dp2 derivation for Distant Horizons (>2km FP16 quantization can collapse dp1 -> NaN/flipped normals!)
+            bool isDhChunkVert = ((rec.materialInfo.y & (PBR_FLAG_DH_PALETTE_NOISE | PBR_FLAG_DH_RASTER_SHADED)) != 0u);
             vec3 dp1 = vec3(v1.posAndUvU16.xyz) - vec3(v0.posAndUvU16.xyz);
             vec3 dp2 = vec3(v2.posAndUvU16.xyz) - vec3(v0.posAndUvU16.xyz);
             vec2 duv1 = v1.uv32 - v0.uv32;
             vec2 duv2 = v2.uv32 - v0.uv32;
             float uvDet = duv1.x * duv2.y - duv2.x * duv1.y;
-            if (abs(uvDet) > 1e-7) {
+            if (!isDhChunkVert && abs(uvDet) > 1e-7) {
                 float invDet = 1.0 / uvDet;
                 vec3 objT = (dp1 * duv2.y - dp2 * duv1.y) * invDet;
                 vec3 objB = (dp2 * duv1.x - dp1 * duv2.x) * invDet;
                 if (dot(objT, objT) > 1e-6 && dot(objB, objB) > 1e-6) {
+                    mat3 boneRot32 = mat3(boneRot16);
+                    vec3 wT_raw = (gl_ObjectToWorldEXT * vec4(boneRot32 * objT, 0.0)).xyz;
+                    vec3 wB_raw = (gl_ObjectToWorldEXT * vec4(boneRot32 * objB, 0.0)).xyz;
+                    float lenT = length(wT_raw);
+                    float lenB = length(wB_raw);
+                    if (lenT > 1e-4 && lenB > 1e-4) {
+                        surf.uvPerMeter = clamp(vec2(1.0 / lenT, 1.0 / lenB), vec2(0.002), vec2(16.0));
+                    }
                     vec3 wN = vec3(surf.geomNormal16);
-                    vec3 wT = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objT))), 0.0)).xyz;
-                    vec3 wB = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objB))), 0.0)).xyz;
-                    wT -= wN * dot(wT, wN);
-                    wB -= wN * dot(wB, wN);
+                    vec3 wT = wT_raw - wN * dot(wT_raw, wN);
+                    vec3 wB = wB_raw - wN * dot(wB_raw, wN);
                     if (dot(wT, wT) > 1e-5 && dot(wB, wB) > 1e-5) {
                         surf.tangent16 = f16RenormalizeUnit(f16vec3(normalize(wT)));
                         surf.bitangent16 = f16RenormalizeUnit(f16vec3(normalize(wB)));
@@ -192,11 +202,17 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
                 vec3 objT = (dp1 * duv2.y - dp2 * duv1.y) * invDet;
                 vec3 objB = (dp2 * duv1.x - dp1 * duv2.x) * invDet;
                 if (dot(objT, objT) > 1e-6 && dot(objB, objB) > 1e-6) {
+                    mat3 boneRot32 = mat3(boneRot16);
+                    vec3 wT_raw = (gl_ObjectToWorldEXT * vec4(boneRot32 * objT, 0.0)).xyz;
+                    vec3 wB_raw = (gl_ObjectToWorldEXT * vec4(boneRot32 * objB, 0.0)).xyz;
+                    float lenT = length(wT_raw);
+                    float lenB = length(wB_raw);
+                    if (lenT > 1e-4 && lenB > 1e-4) {
+                        surf.uvPerMeter = clamp(vec2(1.0 / lenT, 1.0 / lenB), vec2(0.002), vec2(16.0));
+                    }
                     vec3 wN = vec3(surf.geomNormal16);
-                    vec3 wT = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objT))), 0.0)).xyz;
-                    vec3 wB = (gl_ObjectToWorldEXT * vec4(vec3(boneRot16 * f16vec3(normalize(objB))), 0.0)).xyz;
-                    wT -= wN * dot(wT, wN);
-                    wB -= wN * dot(wB, wN);
+                    vec3 wT = wT_raw - wN * dot(wT_raw, wN);
+                    vec3 wB = wB_raw - wN * dot(wB_raw, wN);
                     if (dot(wT, wT) > 1e-5 && dot(wB, wB) > 1e-5) {
                         surf.tangent16 = f16RenormalizeUnit(f16vec3(normalize(wT)));
                         surf.bitangent16 = f16RenormalizeUnit(f16vec3(normalize(wB)));
@@ -255,49 +271,50 @@ struct PbrMaterialSample {
     vec2  emissiveUv;
 };
 
-// Screen-Space Resolution-Adaptive Ray Cone LOD (Ray Tracing Gems Ch. 20 + FHD/QHD/UHD pixel footprint)
-float computeRayConeLod(float hitDist, float NdotV, float texelsPerBlock, float maxMipLod, uint bounceIndex) {
+// True Display-Resolution Perceptual Ray Cone LOD:
+// Drops a mip ONLY when the projected display-pixel footprint genuinely exceeds texel resolution (imperceptible to human eye!).
+float computeRayConeLod(float hitDist, float NdotV, float texelsPerUv, vec2 uvPerMeter, float maxMipLod, uint bounceIndex) {
     float baseResMip = getBaseTextureMip();
-    float screenW = max(1.0, camera.mipAdaptiveParams.x > 1.0 ? camera.mipAdaptiveParams.x : float(camera.screenDim.x));
-    float screenH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
-    float renderDist = max(32.0, camera.mipAdaptiveParams.z);
+    float renderH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
+    float dispH = max(renderH, camera.hybridRasterParams.w);
     float tanHalfFovY = clamp(camera.mipAdaptiveParams.w > 0.05 ? camera.mipAdaptiveParams.w : abs(camera.projInverse[1][1]), 0.25, 2.5);
-    float aspect = clamp(screenW / screenH, 0.5, 4.0);
-    float pixelPitchRad = (2.0 * tanHalfFovY) / sqrt(screenH * (screenW / aspect));
-    float coneFootprintWorld = (hitDist * pixelPitchRad) / max(0.18, NdotV);
-    float effTexels = max(16.0, texelsPerBlock * exp2(-baseResMip));
+    float pixelPitchRad = (2.0 * tanHalfFovY) / dispH;
+    // Use gentle sqrt(NdotV) for isotropic LOD so glancing floor tiles rely on AF instead of dropping 3 extra mips
+    float coneFootprintWorld = (hitDist * pixelPitchRad * 0.70) / max(0.32, sqrt(max(0.04, NdotV)));
+    float uvScale = max(uvPerMeter.x, uvPerMeter.y);
+    float effTexels = max(1.0, texelsPerUv * uvScale * exp2(-baseResMip));
     float projectedLod = log2(max(1.0, coneFootprintWorld * effTexels));
-    float distPyramidRamp = clamp(hitDist / renderDist, 0.0, 1.0) * 1.25;
     float bounceBias = float(bounceIndex) * 1.5;
-    return clamp(baseResMip + projectedLod + distPyramidRamp + bounceBias + getMipLodBias(), baseResMip, max(baseResMip, maxMipLod));
+    return clamp(baseResMip + projectedLod + bounceBias + getMipLodBias(), baseResMip, max(baseResMip, maxMipLod));
 }
 
-// True Resolution-Adaptive Ray-Cone tangent-space differentials for hardware VkSampler Anisotropic Filtering
-void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, uint bounceIndex,
+// True Display-Resolution Ray-Cone tangent-space differentials for hardware 16x Anisotropic Filtering.
+// Multiplies by exact surf.uvPerMeter so 1K entity sheets (Iron Golem, Villager, Warden, Tools) sample true Mip 0!
+// NOTE: VkSampler on BlockTextures ALREADY applies minLod(baseMip) and mipLodBias, so we NEVER double-apply them here!
+void computeRayConeGradients(float hitDist, vec3 V, vec3 geomN, vec3 T, vec3 B, vec2 uvPerMeter, uint bounceIndex,
     out vec2 dUVdx, out vec2 dUVdy) {
     #if JZ_ENABLE_AF == 0
     dUVdx = vec2(0.0);
     dUVdy = vec2(0.0);
     return;
     #endif
-    float screenW = max(1.0, camera.mipAdaptiveParams.x > 1.0 ? camera.mipAdaptiveParams.x : float(camera.screenDim.x));
-    float screenH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
+    float renderH = max(1.0, camera.mipAdaptiveParams.y > 1.0 ? camera.mipAdaptiveParams.y : float(camera.screenDim.y));
+    float dispH = max(renderH, camera.hybridRasterParams.w);
     float tanHalfFovY = clamp(camera.mipAdaptiveParams.w > 0.05 ? camera.mipAdaptiveParams.w : abs(camera.projInverse[1][1]), 0.25, 2.5);
-    float resNorm = sqrt(max(1.0, screenW * screenH)) / sqrt(1920.0 * 1080.0);
-    float coneRadius = hitDist * ((2.0 * tanHalfFovY) / screenH) * clamp(1.0 / max(0.5, sqrt(resNorm)), 0.65, 1.35);
+    // Display-pixel pitch * 0.68 (-0.55 mip perceptual threshold): keeps 1K textures razor-sharp until mip transition is imperceptible
+    float pixelWorld = hitDist * ((2.0 * tanHalfFovY) / dispH) * 0.68;
     vec3 upRef = (abs(V.y) < 0.99) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 rx = normalize(cross(upRef, V));
     vec3 ry = normalize(cross(V, rx));
-    float denom = max(0.12, abs(dot(V, geomN)));
-    vec3 pX = (rx - V * (dot(rx, geomN) / denom)) * coneRadius;
-    vec3 pY = (ry - V * (dot(ry, geomN) / denom)) * coneRadius;
-    float distRampScale = 1.0 + clamp(hitDist / max(32.0, camera.mipAdaptiveParams.z), 0.0, 1.0) * 0.65;
-    float biasScale = exp2(clamp(getMipLodBias(), -1.5, 1.5) + float(bounceIndex) * 1.25) * distRampScale;
+    float denom = max(0.14, abs(dot(V, geomN)));
+    vec3 pX = (rx - V * (dot(rx, geomN) / denom)) * pixelWorld;
+    vec3 pY = (ry - V * (dot(ry, geomN) / denom)) * pixelWorld;
+    float bounceScale = exp2(float(bounceIndex) * 1.25);
     if (getTexFilterMode() == 0u) {
-        biasScale *= 0.20;
+        bounceScale *= 0.20;
     }
-    dUVdx = vec2(dot(pX, T), dot(pX, B)) * biasScale;
-    dUVdy = vec2(dot(pY, T), dot(pY, B)) * biasScale;
+    dUVdx = vec2(dot(pX, T), dot(pX, B)) * uvPerMeter * bounceScale;
+    dUVdy = vec2(dot(pY, T), dot(pY, B)) * uvPerMeter * bounceScale;
 }
 
 vec2 clampUvToExposedCorners(vec2 sampleUV, vec2 tileBase, uint cornerEdgeMask) {
@@ -461,17 +478,19 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
     out vec3 outAlbedo, out float outAlpha, out vec3 outTangentNormal,
     out float outAo, out float outEdge,
     out float outHeight, out float outRoughness, out float outMetalness) {
-    ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(texId)], 0), ivec2(16));
+    uint safeTexId = min(texId, 4095u);
+    ivec2 texDim = max(textureSize(globalTextures[nonuniformEXT(safeTexId)], 0), ivec2(16));
     vec2 pixelSize = 1.0 / vec2(texDim);
 
     #if JZ_ENABLE_AF != 0
-    bool isSingleMipAtlas = (textureQueryLevels(globalTextures[nonuniformEXT(texId)]) <= 1);
-    vec2 maxGradAtlas = isSingleMipAtlas ? (1.25 / vec2(texDim)) : vec2(0.015);
-    vec2 dUVdxAtlas = clamp(dUVdx * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
-    vec2 dUVdyAtlas = clamp(dUVdy * (16.0 / vec2(texDim)), -maxGradAtlas, maxGradAtlas);
-    vec4 baseSample = textureGrad(globalTextures[nonuniformEXT(texId)], uv, dUVdxAtlas, dUVdyAtlas);
+    bool isSingleMipAtlas = (textureQueryLevels(globalTextures[nonuniformEXT(safeTexId)]) <= 1);
+    vec2 maxGradAtlas = isSingleMipAtlas ? (1.25 / vec2(texDim)) : vec2(0.06);
+    // dUVdx / dUVdy are ALREADY scaled by exact surf.uvPerMeter in texture UV space!
+    vec2 dUVdxAtlas = clamp(dUVdx, -maxGradAtlas, maxGradAtlas);
+    vec2 dUVdyAtlas = clamp(dUVdy, -maxGradAtlas, maxGradAtlas);
+    vec4 baseSample = textureGrad(globalTextures[nonuniformEXT(safeTexId)], uv, dUVdxAtlas, dUVdyAtlas);
     #else
-    vec4 baseSample = textureLod(globalTextures[nonuniformEXT(texId)], uv, lod);
+    vec4 baseSample = textureLod(globalTextures[nonuniformEXT(safeTexId)], uv, lod);
     #endif
     outAlbedo = jzSrgbToLinear(baseSample.rgb);
     outAlpha = baseSample.a;
@@ -486,14 +505,14 @@ void rehabGenerateMapsFromBindless(uint texId, vec2 uv, float lod, vec2 dUVdx, v
         return;
     }
 
-    float l00 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(-1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l10 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(0.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l20 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l01 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(-1.0, 0.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l21 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(1.0, 0.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l02 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(-1.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l12 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(0.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
-    float l22 = dot(textureLod(globalTextures[nonuniformEXT(texId)], uv + vec2(1.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l00 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(-1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l10 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(0.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l20 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(1.0, -1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l01 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(-1.0, 0.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l21 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(1.0, 0.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l02 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(-1.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l12 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(0.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
+    float l22 = dot(textureLod(globalTextures[nonuniformEXT(safeTexId)], uv + vec2(1.0, 1.0) * pixelSize, lod).rgb, LUMA_WEIGHTS);
 
     float dX = clamp((l20 + 2.0 * l21 + l22) - (l00 + 2.0 * l01 + l02), -1.2, 1.2);
     float dY = clamp((l02 + 2.0 * l12 + l22) - (l00 + 2.0 * l10 + l20), -1.2, 1.2);
@@ -559,7 +578,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
 
     vec2 dUVdx;
     vec2 dUVdy;
-    computeRayConeGradients(hitDist, V, geomN, T, B, prd.bounceIndex, dUVdx, dUVdy);
+    computeRayConeGradients(hitDist, V, geomN, T, B, surf.uvPerMeter, prd.bounceIndex, dUVdx, dUVdy);
 
     vec3 tangentNormal;
 
@@ -609,7 +628,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     } else if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
         ivec3 pbrDim = textureSize(BlockTextures, 0);
         float maxMip = float(max(1, textureQueryLevels(BlockTextures)) - 1);
-        float lod = computeRayConeLod(hitDist, NdotV, float(max(pbrDim.x, pbrDim.y)), maxMip, prd.bounceIndex);
+        float lod = computeRayConeLod(hitDist, NdotV, float(max(pbrDim.x, pbrDim.y)), surf.uvPerMeter, maxMip, prd.bounceIndex);
 
         float diffuseSlice = float(faceSliceId);
         float physicsSlice = ((pbrFlags & PBR_FLAG_SHARED_PHYSICS) != 0u && sharedPhys != 0u)
@@ -760,8 +779,10 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             }
         }
     } else {
-        float atlasMaxMip = float(max(1, textureQueryLevels(globalTextures[nonuniformEXT(faceSliceId)])) - 1);
-        float lod = computeRayConeLod(hitDist, NdotV, 16.0, min(atlasMaxMip, 4.0), prd.bounceIndex);
+        uint safeFaceTexId = min(faceSliceId, 4095u);
+        ivec2 bindDim = max(textureSize(globalTextures[nonuniformEXT(safeFaceTexId)], 0), ivec2(16));
+        float atlasMaxMip = float(max(1, textureQueryLevels(globalTextures[nonuniformEXT(safeFaceTexId)])) - 1);
+        float lod = computeRayConeLod(hitDist, NdotV, float(max(bindDim.x, bindDim.y)), surf.uvPerMeter, min(atlasMaxMip, 5.0), prd.bounceIndex);
         bool isEnt = ((pbrFlags & PBR_FLAG_IS_ENTITY_PART) != 0u);
         rehabGenerateMapsFromBindless(faceSliceId, uv, lod, dUVdx, dUVdy, isEnt,
             mat.albedo, mat.alpha, tangentNormal,

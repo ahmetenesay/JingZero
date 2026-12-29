@@ -50,10 +50,11 @@ public final class VoronoiShardPrototypePool {
     private static final int RETIRE_GRACE_FRAMES = 6;
 
     /**
-     * Three discrete physical-visual size tiers (fine chip, medium fragment, large structural chunk)
-     * so every BEPU ConvexHull shape matches its rendered VulkanBLAS scale 1:1 (zero floating gap!).
+     * Five discrete physical-visual BEPU size tiers spanning ~3 cm crumbs/pebbles up to ~0.85 m cleaved slabs
+     * (paired with 1 mm .. 4 cm micro-dust/sand specks in BlockFractureManager), keeping every BEPU ConvexHull
+     * collider 1:1 aligned with its VulkanBLAS triangles (zero floating gap!).
      */
-    public static final float[] SIZE_TIER_SCALES = {0.42f, 0.78f, 1.18f};
+    public static final float[] SIZE_TIER_SCALES = {0.14f, 0.30f, 0.56f, 0.92f, 1.48f};
     public static final int SIZE_TIER_COUNT = SIZE_TIER_SCALES.length;
 
     private final ShardSlot[] slots = new ShardSlot[MAX_SLOTS];

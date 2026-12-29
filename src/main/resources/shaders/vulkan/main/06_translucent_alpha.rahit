@@ -97,7 +97,7 @@ vec4 sampleHitAlphaAndColor(GeometryInstanceRecord rec, inout uint effFlags) {
         float alphaLod = (gl_HitTEXT < 3.0 && prd.bounceIndex == 0u) ? baseMip : clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip + bounceBias, baseMip, 6.0);
         return textureLod(BlockTextures, vec3(uv * getSliceUvScale(sliceId), float(sliceId)), alphaLod);
     }
-    return textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);
+    return textureLod(globalTextures[nonuniformEXT(min(sliceId, 4095u))], uv, 0.0);
 }
 
 void main() {

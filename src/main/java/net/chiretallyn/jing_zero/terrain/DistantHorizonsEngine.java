@@ -86,9 +86,10 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
-    private static final int MAX_TOTAL_QUADS = 520_000;
-    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 600_000_000L; // 600 ms/pass off-thread on COMPUTE_ARENA
-    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 256;
+    private static final int MAX_TOTAL_QUADS = 900_000; // Covers full 10048-block radius without outer ring truncation!
+    // Continuous small streaming slices prevent 14-core 100%<->15% CPU sawtooth waves & keep frame pacing silky flat!
+    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 36_000_000L; // 36 ms/slice continuous pipelining
+    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 48;
 
     private final DhWorldSampler worldSampler = new DhWorldSampler();
     private final ConcurrentHashMap<Integer, ResolvedMat> matCache = new ConcurrentHashMap<>();
@@ -211,12 +212,14 @@ public final class DistantHorizonsEngine {
      */
     public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
         int n = (int) Math.round(Math.sqrt(Math.max(2.0, ringPolysPerMacroChunk * 0.5)));
-        if (nodeSizeBlocks >= 512) {
-            n = Math.min(n, 12);
+        if (nodeSizeBlocks >= 1024) {
+            n = Math.min(n, 8);
+        } else if (nodeSizeBlocks >= 512) {
+            n = Math.min(n, 10);
         } else if (nodeSizeBlocks >= 256) {
-            n = Math.min(n, 16);
+            n = Math.min(n, 14);
         } else if (nodeSizeBlocks >= 128) {
-            n = Math.min(n, 24);
+            n = Math.min(n, 20);
         }
         if (touchesLoadedBorder && nodeSizeBlocks == DH_MACRO_CHUNK_BLOCKS) {
             // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16, 32} -> 8m, 4m, or 2m sub-cells)
@@ -349,19 +352,28 @@ public final class DistantHorizonsEngine {
             int cz = ((z0 + z1) >> 1) >> 4;
             return isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits);
         }
+        // Only skip a coarse DH cell if its center is loaded OR >=75% of its footprint is already rendered
+        // on GPU (eliminates the giant void moat around the chunk frontier while D32F depth bias hides minor overlap!)
+        int centerCx = ((x0 + x1) >> 1) >> 4;
+        int centerCz = ((z0 + z1) >> 1) >> 4;
+        if (isChunkLoadedCpu(centerCx, centerCz, minCx, minCz, maskBits)) {
+            return true;
+        }
         int cMinX = Math.max(minCx, x0 >> 4);
         int cMaxX = Math.min(minCx + LOADED_MASK_SIDE_CHUNKS - 1, (x1 - 1) >> 4);
         int cMinZ = Math.max(minCz, z0 >> 4);
         int cMaxZ = Math.min(minCz + LOADED_MASK_SIDE_CHUNKS - 1, (z1 - 1) >> 4);
+        int total = 0;
+        int loaded = 0;
         for (int cz = cMinZ; cz <= cMaxZ; cz++) {
             for (int cx = cMinX; cx <= cMaxX; cx++) {
+                total++;
                 if (isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)) {
-                    // Never emit a coarse DH cell if ANY physically loaded 16x16 Minecraft chunk overlaps it!
-                    return true;
+                    loaded++;
                 }
             }
         }
-        return false;
+        return total > 0 && (loaded * 4 >= total * 3);
     }
 
     private static ResolvedMat computeMaterial(int stateId, boolean isWater, boolean isLava, int textureMode) {
@@ -374,11 +386,12 @@ public final class DistantHorizonsEngine {
             return new ResolvedMat(0, 0, pbrPalette | VulkanPbrMaterialManager.PBR_FLAG_LAVA | VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE,
                     false, true, false);
         }
+        // NEVER set PBR_FLAG_EMISSIVE on non-lava DH terrain cells: a single sampled torch/lichen/ore at cell center
+        // otherwise lights an entire 16-64m DH quad neon bright at night!
         if (textureMode == 1) {
             BlockState st = DhWorldSampler.stateFromId(stateId);
-            int emissive = (!st.isAir() && st.getLightEmission() >= 6) ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0;
             boolean isLeaves = !st.isAir() && (st.getBlock() instanceof LeavesBlock);
-            return new ResolvedMat(0, 0, pbrPalette | emissive, false, false, isLeaves);
+            return new ResolvedMat(0, 0, pbrPalette, false, false, isLeaves);
         }
 
         // textureMode == 0: Real KTX2 Mips when available, seamless per-vertex palette fallback when missing (snow, mycelium, ice, modded blocks!)
@@ -392,16 +405,14 @@ public final class DistantHorizonsEngine {
             boolean has5ch = resolved.faceSlice() > 0
                     && (resolved.pbrFlags() & VulkanPbrMaterialManager.PBR_FLAG_HAS_5CH_ARRAY) != 0;
             boolean isLeaves = (st.getBlock() instanceof LeavesBlock);
-            int emissive = (st.getLightEmission() >= 6) ? VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE : 0;
             if (has5ch) {
-                int fl = (resolved.pbrFlags() & ~PBR_FLAG_DH_PALETTE_NOISE) | emissive;
-                // Keep opaque leaves solid in DH so distant forests don't trigger expensive alpha-cutout ray loops
-                if (isLeaves) {
-                    fl &= ~VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
-                }
+                int fl = resolved.pbrFlags()
+                        & ~PBR_FLAG_DH_PALETTE_NOISE
+                        & ~VulkanPbrMaterialManager.PBR_FLAG_EMISSIVE
+                        & ~VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
                 return new ResolvedMat(resolved.faceSlice(), resolved.sharedPhysicsSlice(), fl, false, false, isLeaves);
             }
-            return new ResolvedMat(0, 0, pbrPalette | emissive, false, false, isLeaves);
+            return new ResolvedMat(0, 0, pbrPalette, false, false, isLeaves);
         } catch (Throwable ignored) {
             return new ResolvedMat(0, 0, pbrPalette, false, false, false);
         }
@@ -737,6 +748,54 @@ public final class DistantHorizonsEngine {
         return created;
     }
 
+    private static void appendSmoothTreeSilhouette(
+            MeshAccum op, float cx, float groundY, float cz, float trunkTop,
+            float radius, float totalH, int leafCol, int trunkCol,
+            int light, int slice, int phys, int flags) {
+        final int sides = 6;
+        float apexY = groundY + totalH;
+        float trunkR = Math.max(0.28f, radius * 0.14f);
+        // Tapered smooth hexagonal trunk
+        for (int i = 0; i < sides; i++) {
+            double a0 = (i * Math.PI * 2.0) / sides;
+            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
+            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
+            op.appendQuad(
+                    cx + c0 * trunkR, trunkTop, cz + s0 * trunkR, 0f, 0f,
+                    cx + c1 * trunkR, trunkTop, cz + s1 * trunkR, 1f, 0f,
+                    cx + c1 * trunkR * 1.15f, groundY - 0.5f, cz + s1 * trunkR * 1.15f, 1f, 1f,
+                    cx + c0 * trunkR * 1.15f, groundY - 0.5f, cz + s0 * trunkR * 1.15f, 0f, 1f,
+                    nx, 0.0f, nz, trunkCol, light, slice, phys, flags);
+        }
+        // Smooth tapered conical foliage canopy (6 clean non-degenerate triangular facets meeting at apex)
+        float baseY = trunkTop - 0.35f;
+        for (int i = 0; i < sides; i++) {
+            double a0 = (i * Math.PI * 2.0) / sides;
+            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
+            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
+            float nLen = (float) Math.sqrt(nx * nx + 0.36f + nz * nz);
+            op.appendTri(
+                    cx, apexY, cz, 0.5f, 0f,
+                    cx + c1 * radius, baseY, cz + s1 * radius, 1f, 1f,
+                    cx + c0 * radius, baseY, cz + s0 * radius, 0f, 1f,
+                    nx / nLen, 0.6f / nLen, nz / nLen, leafCol, light, slice, phys, flags);
+        }
+    }
+
+    private DhMeshCpuData buildMeshFromTiles(
+            DhWorldSampler.WorldGenContext ctx,
+            int originX, int originZ,
+            int textureMode, int geometryMode,
+            int maskMinCx, int maskMinCz, int[] loadedMaskBits,
+            List<LeafTilePair> leafTiles) {
+        return buildMeshFromTiles(ctx, originX, originZ, textureMode, geometryMode,
+                maskMinCx, maskMinCz, loadedMaskBits, leafTiles, TileSpatialLookup.build(leafTiles));
+    }
+
     private DhMeshCpuData buildMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
             int originX, int originZ,
@@ -751,15 +810,62 @@ public final class DistantHorizonsEngine {
         int cliffRgba = resolveCliffRgba(cliffStateId);
         ResolvedMat cliffMat = resolveMaterial(cliffStateId, false, false, textureMode);
 
+        // Parallelize DH mesh construction across TBB shards (eliminates 1-3s single-core valleys in CPU graph!)
+        int nTiles = leafTiles.size();
+        if (nTiles >= 24) {
+            int numSlices = Math.min(8, Math.max(2, nTiles / 16));
+            MeshAccum[] opParts = new MeshAccum[numSlices];
+            MeshAccum[] watParts = new MeshAccum[numSlices];
+            int sliceBudgetQuads = Math.max(4096, MAX_TOTAL_QUADS / numSlices);
+            net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, numSlices, sIdx -> {
+                int s = (int) sIdx;
+                int from = (s * nTiles) / numSlices;
+                int to = ((s + 1) * nTiles) / numSlices;
+                List<LeafTilePair> sub = leafTiles.subList(from, to);
+                MeshAccum lo = new MeshAccum(4096, 6144);
+                MeshAccum lw = new MeshAccum(1024, 1536);
+                if (geometryMode == 0) {
+                    buildVoxelMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
+                            sub, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, lo, lw, sliceBudgetQuads);
+                } else {
+                    buildSmoothMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
+                            sub, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, lo, lw, sliceBudgetQuads);
+                }
+                opParts[s] = lo;
+                watParts[s] = lw;
+            });
+            int totOpV = 0, totOpI = 0, totWatV = 0, totWatI = 0;
+            for (int s = 0; s < numSlices; s++) {
+                if (opParts[s] != null) {
+                    totOpV += opParts[s].vCount;
+                    totOpI += opParts[s].iCount;
+                }
+                if (watParts[s] != null) {
+                    totWatV += watParts[s].vCount;
+                    totWatI += watParts[s].iCount;
+                }
+            }
+            MeshAccum op = new MeshAccum(Math.max(1024, totOpV), Math.max(1536, totOpI));
+            MeshAccum wat = new MeshAccum(Math.max(256, totWatV), Math.max(384, totWatI));
+            for (int s = 0; s < numSlices; s++) {
+                if (opParts[s] != null) op.appendFrom(opParts[s]);
+                if (watParts[s] != null) wat.appendFrom(watParts[s]);
+            }
+            return new DhMeshCpuData(
+                    (float) originX, (float) originZ,
+                    op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount,
+                    wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount);
+        }
+
         MeshAccum op = new MeshAccum(16384, 24576);
         MeshAccum wat = new MeshAccum(4096, 6144);
 
         if (geometryMode == 0) {
             buildVoxelMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
-                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat);
+                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, MAX_TOTAL_QUADS);
         } else {
             buildSmoothMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
-                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat);
+                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, MAX_TOTAL_QUADS);
         }
 
         return new DhMeshCpuData(
@@ -768,15 +874,9 @@ public final class DistantHorizonsEngine {
                 wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount);
     }
 
-    private DhMeshCpuData buildMeshFromTiles(
-            DhWorldSampler.WorldGenContext ctx,
-            int originX, int originZ,
-            int textureMode, int geometryMode,
-            int maskMinCx, int maskMinCz, int[] loadedMaskBits,
-            List<LeafTilePair> leafTiles) {
-        return buildMeshFromTiles(ctx, originX, originZ, textureMode, geometryMode,
-                maskMinCx, maskMinCz, loadedMaskBits, leafTiles, TileSpatialLookup.build(leafTiles));
-    }
+    // -------------------------------------------------------------------------
+    // Real-Sample GPU Async Compute Integration (lod_svo_gen.comp)
+    // -------------------------------------------------------------------------
 
     private void buildVoxelMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
@@ -786,7 +886,7 @@ public final class DistantHorizonsEngine {
             TileSpatialLookup tileLookup,
             int cliffStateId, int cliffRgba, ResolvedMat cliffMat,
             int fullDayLight, int fullLavaLight,
-            MeshAccum op, MeshAccum wat) {
+            MeshAccum op, MeshAccum wat, int maxQuadsBudget) {
         int[] greedySlice = new int[16 * 16];
         int[] greedyPhys = new int[16 * 16];
         int[] greedyFlags = new int[16 * 16];
@@ -800,7 +900,7 @@ public final class DistantHorizonsEngine {
         boolean[] cellActive = new boolean[16 * 16];
 
         for (LeafTilePair pair : leafTiles) {
-            if ((op.iCount + wat.iCount) / 6 >= MAX_TOTAL_QUADS) {
+            if ((op.iCount + wat.iCount) / 6 >= maxQuadsBudget) {
                 break;
             }
             QuadLeaf leaf = pair.leaf();
@@ -1054,49 +1154,6 @@ public final class DistantHorizonsEngine {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Real-Sample GPU Async Compute Integration (lod_svo_gen.comp)
-    // -------------------------------------------------------------------------
-
-    private static void appendSmoothTreeSilhouette(
-            MeshAccum op, float cx, float groundY, float cz, float trunkTop,
-            float radius, float totalH, int leafCol, int trunkCol,
-            int light, int slice, int phys, int flags) {
-        final int sides = 6;
-        float apexY = groundY + totalH;
-        float trunkR = Math.max(0.28f, radius * 0.14f);
-        // Tapered smooth hexagonal trunk
-        for (int i = 0; i < sides; i++) {
-            double a0 = (i * Math.PI * 2.0) / sides;
-            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
-            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
-            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
-            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
-            op.appendQuad(
-                    cx + c0 * trunkR, trunkTop, cz + s0 * trunkR, 0f, 0f,
-                    cx + c1 * trunkR, trunkTop, cz + s1 * trunkR, 1f, 0f,
-                    cx + c1 * trunkR * 1.15f, groundY - 0.5f, cz + s1 * trunkR * 1.15f, 1f, 1f,
-                    cx + c0 * trunkR * 1.15f, groundY - 0.5f, cz + s0 * trunkR * 1.15f, 0f, 1f,
-                    nx, 0.0f, nz, trunkCol, light, slice, phys, flags);
-        }
-        // Smooth tapered conical foliage canopy (6 smooth-shaded triangular facets meeting at apex)
-        float baseY = trunkTop - 0.35f;
-        for (int i = 0; i < sides; i++) {
-            double a0 = (i * Math.PI * 2.0) / sides;
-            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
-            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
-            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
-            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
-            float nLen = (float) Math.sqrt(nx * nx + 0.36f + nz * nz);
-            op.appendQuad(
-                    cx, apexY, cz, 0.5f, 0f,
-                    cx + c1 * radius, baseY, cz + s1 * radius, 1f, 1f,
-                    cx + c0 * radius, baseY, cz + s0 * radius, 0f, 1f,
-                    cx, apexY, cz, 0.5f, 0f,
-                    nx / nLen, 0.6f / nLen, nz / nLen, leafCol, light, slice, phys, flags);
-        }
-    }
-
     private static void appendSmoothGabledHouse(
             MeshAccum op, float cx, float groundY, float cz, float hw, float wallH, float roofH,
             int wallCol, int roofCol, int light, int slice, int phys, int flags) {
@@ -1124,11 +1181,11 @@ public final class DistantHorizonsEngine {
             TileSpatialLookup tileLookup,
             int cliffStateId, int cliffRgba, ResolvedMat cliffMat,
             int fullDayLight, int fullLavaLight,
-            MeshAccum op, MeshAccum wat) {
+            MeshAccum op, MeshAccum wat, int maxQuadsBudget) {
         float baseMinY = ctx.minY();
 
         for (LeafTilePair pair : leafTiles) {
-            if ((op.iCount + wat.iCount) / 6 >= MAX_TOTAL_QUADS) {
+            if ((op.iCount + wat.iCount) / 6 >= maxQuadsBudget) {
                 break;
             }
             QuadLeaf leaf = pair.leaf();
@@ -1219,11 +1276,8 @@ public final class DistantHorizonsEngine {
                             || shouldSkipSubCellForLoadedChunks(wx0, wz0, wx1, wz1, maskMinCx, maskMinCz, loadedMaskBits)) {
                         continue;
                     }
-                    int c00 = gz * stride + gx;
-                    if (tile.cornerValid()[c00] != 0 && tile.cornerValid()[c00 + 1] != 0
-                            && tile.cornerValid()[c00 + stride] != 0 && tile.cornerValid()[c00 + stride + 1] != 0) {
-                        smoothDrawn[idx] = true;
-                    }
+                    // Always draw valid cells (fallback missing corners to cellTopY below -> ZERO triangle holes!)
+                    smoothDrawn[idx] = true;
                 }
             }
             for (int gz = 0; gz < subN; gz++) {
@@ -1272,10 +1326,11 @@ public final class DistantHorizonsEngine {
                         continue;
                     }
 
-                    float y00 = tile.cornerY()[c00];
-                    float y10 = tile.cornerY()[c10];
-                    float y01 = tile.cornerY()[c01];
-                    float y11 = tile.cornerY()[c11];
+                    float cellFallbackY = tile.cellTopY()[idx];
+                    float y00 = (tile.cornerValid()[c00] != 0) ? tile.cornerY()[c00] : cellFallbackY;
+                    float y10 = (tile.cornerValid()[c10] != 0) ? tile.cornerY()[c10] : cellFallbackY;
+                    float y01 = (tile.cornerValid()[c01] != 0) ? tile.cornerY()[c01] : cellFallbackY;
+                    float y11 = (tile.cornerValid()[c11] != 0) ? tile.cornerY()[c11] : cellFallbackY;
                     float avgNy = 0.25f * (vNy[c00] + vNy[c10] + vNy[c01] + vNy[c11]);
                     boolean isSnowy = (cf & DhWorldSampler.FLAG_SNOWY) != 0;
                     boolean steepImmune = (cf & DhWorldSampler.FLAG_STEEP_IMMUNE) != 0;
@@ -1303,7 +1358,7 @@ public final class DistantHorizonsEngine {
                     op.vCount += 4;
 
                     // Non-voxel smooth-shaded organic trees & pitched-roof structure silhouettes on real terrain!
-                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && (op.iCount / 6) < (MAX_TOTAL_QUADS - 64)) {
+                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && (op.iCount / 6) < (maxQuadsBudget - 64)) {
                         int canopyH = tile.cellCanopy()[idx] & 0xFF;
                         if (canopyH >= 3 && nodeSize <= 256) {
                             float groundY = 0.25f * (y00 + y10 + y01 + y11);
@@ -1314,7 +1369,8 @@ public final class DistantHorizonsEngine {
                             float crownRadius = Math.max(1.8f, Math.min(step * 0.72f, 2.2f + (canopyH * 0.28f)));
                             float crownHeight = Math.max(3.0f, canopyH * 1.15f);
                             float trunkTop = groundY + Math.max(1.4f, crownHeight * 0.32f);
-                            int leafTint = DhWorldSampler.argbToPackedRgba8(0xFF2E5C26 ^ ((cellHash & 0x1F) << 8));
+                            int gShift = Math.max(0x42, Math.min(0x6E, 0x56 + ((cellHash & 0x1F) - 16)));
+                            int leafTint = DhWorldSampler.argbToPackedRgba8(0xFF2E0024 | (gShift << 8));
                             int trunkTint = DhWorldSampler.argbToPackedRgba8(0xFF5A3E28);
                             appendSmoothTreeSilhouette(op, cxTree, groundY, czTree, trunkTop, crownRadius, crownHeight,
                                     leafTint, trunkTint, fullDayLight, m.slice(), m.phys(), m.flags());
@@ -1594,28 +1650,17 @@ public final class DistantHorizonsEngine {
         // 5. Incrementally capture loaded chunks near camera (1:1 exact Tier A + live modded biome learning!)
         captureLoadedChunksIncremental(level, (int) Math.floor(camX) >> 4, (int) Math.floor(camZ) >> 4, 8);
 
-        // 6. Build exact 80x80 loaded 16x16 chunk occupancy bitmask as the STRICT UNION of:
-        //    (a) EVERY physically loaded Minecraft chunk in ClientChunkCache (level.getChunkSource().hasChunk), AND
-        //    (b) EVERY TLAS-registered chunk column.
-        //    Prevents DH LOD geometry from EVER overlapping real loaded Minecraft chunks during load or movement!
+        // 6. Build exact 80x80 rendered-chunk occupancy bitmask from ACTUALLY GPU-RESIDENT chunk columns!
+        //    Previously unioning level.getChunkSource().hasChunk() cut giant void holes around unmeshed chunks
+        //    that the client had received over the network but had NOT yet uploaded to the GPU!
+        //    Fallback to hasChunk() ONLY before the first chunk column finishes GPU upload.
         int camChunkX = ((int) Math.floor(camX)) >> 4;
         int camChunkZ = ((int) Math.floor(camZ)) >> 4;
         int maskMinChunkX = camChunkX - (LOADED_MASK_SIDE_CHUNKS / 2);
         int maskMinChunkZ = camChunkZ - (LOADED_MASK_SIDE_CHUNKS / 2);
         int[] loadedMaskBits = new int[LOADED_MASK_WORDS];
-        var chunkSrc = level.getChunkSource();
-        for (int rz = 0; rz < LOADED_MASK_SIDE_CHUNKS; rz++) {
-            int cz = maskMinChunkZ + rz;
-            int rowBase = rz * LOADED_MASK_SIDE_CHUNKS;
-            for (int rx = 0; rx < LOADED_MASK_SIDE_CHUNKS; rx++) {
-                int cx = maskMinChunkX + rx;
-                if (chunkSrc.hasChunk(cx, cz)) {
-                    int bitIdx = rowBase + rx;
-                    loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
-                }
-            }
-        }
-        if (registeredChunkColumns != null) {
+        int registeredInMask = 0;
+        if (registeredChunkColumns != null && !registeredChunkColumns.isEmpty()) {
             for (Long colKey : registeredChunkColumns) {
                 if (colKey == null) continue;
                 int rx = ((int) (colKey >>> 32)) - maskMinChunkX;
@@ -1623,6 +1668,21 @@ public final class DistantHorizonsEngine {
                 if (rx >= 0 && rz >= 0 && rx < LOADED_MASK_SIDE_CHUNKS && rz < LOADED_MASK_SIDE_CHUNKS) {
                     int bitIdx = rz * LOADED_MASK_SIDE_CHUNKS + rx;
                     loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
+                    registeredInMask++;
+                }
+            }
+        }
+        if (registeredInMask == 0) {
+            var chunkSrc = level.getChunkSource();
+            for (int rz = 0; rz < LOADED_MASK_SIDE_CHUNKS; rz++) {
+                int cz = maskMinChunkZ + rz;
+                int rowBase = rz * LOADED_MASK_SIDE_CHUNKS;
+                for (int rx = 0; rx < LOADED_MASK_SIDE_CHUNKS; rx++) {
+                    int cx = maskMinChunkX + rx;
+                    if (chunkSrc.hasChunk(cx, cz)) {
+                        int bitIdx = rowBase + rx;
+                        loadedMaskBits[bitIdx >>> 5] |= (1 << (bitIdx & 31));
+                    }
                 }
             }
         }
@@ -1658,7 +1718,7 @@ public final class DistantHorizonsEngine {
             lastTransitionThreshold = lodTransitionThreshold;
             lastTextureMode = lodTextureMode;
             lastGeometryMode = lodGeometryMode;
-            progressiveTickCooldown = 2; // Stream outer rings out promptly up to full 8192m distance!
+            progressiveTickCooldown = 0; // Continuous smooth streaming (no idle sawtooth valleys!)
 
             final int fSnapX = centerSnapX, fSnapZ = centerSnapZ;
             final int fDist = effDistBlocks, fLevels = lodLevels, fThresh = lodTransitionThreshold;
@@ -1692,15 +1752,15 @@ public final class DistantHorizonsEngine {
                     }
 
                     if (!uncachedLeaves.isEmpty()) {
-                        // Sample up to 192 uncached leaves in parallel across TBB worker cores (10-14x faster!)
-                        int batchCap = wCtx.isFlat() ? uncachedLeaves.size() : Math.min(uncachedLeaves.size(), 192);
+                        // Continuous small TBB streaming batch (48 leaves / ~36ms) keeps CPU load smooth & flat!
+                        int batchCap = wCtx.isFlat() ? uncachedLeaves.size() : Math.min(uncachedLeaves.size(), PROGRESSIVE_MAX_NEW_TILES_PER_PASS);
                         if (batchCap < uncachedLeaves.size()) {
                             incomplete = true;
                         }
                         DhWorldSampler.DhTile[] sampledBatch = new DhWorldSampler.DhTile[batchCap];
                         net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, batchCap, idx -> {
                             int i = (int) idx;
-                            if (!wCtx.isFlat() && i >= 48 && System.nanoTime() > deadline) {
+                            if (!wCtx.isFlat() && i >= 12 && System.nanoTime() > deadline) {
                                 return;
                             }
                             QuadLeaf leaf = uncachedLeaves.get(i);
@@ -1744,7 +1804,7 @@ public final class DistantHorizonsEngine {
                     }
                     int tileCountNow = readyPairs.size();
                     boolean meaningfulGrowth = (!residentExists && tileCountNow > 0)
-                            || (tileCountNow >= this.lastUploadedTileCount + 128);
+                            || (tileCountNow >= this.lastUploadedTileCount + 96);
                     if ((!incomplete || meaningfulGrowth) && tileCountNow > 0) {
                         DhMeshCpuData built = buildMeshFromTiles(
                                 wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
@@ -2346,6 +2406,43 @@ public final class DistantHorizonsEngine {
             idx[iCount++] = base + 2;
             idx[iCount++] = base + 1;
             vCount += 4;
+        }
+
+        void appendTri(
+                float x0, float y0, float z0, float u0, float v0,
+                float x1, float y1, float z1, float u1, float v1,
+                float x2, float y2, float z2, float u2, float v2,
+                float nx, float ny, float nz,
+                int col, int lgt, int slc, int phy, int flg) {
+            ensureVerts(3, 3);
+            int base = vCount;
+            putVert(base, x0, y0, z0, u0, v0, nx, ny, nz, col, lgt, slc, phy, flg);
+            putVert(base + 1, x1, y1, z1, u1, v1, nx, ny, nz, col, lgt, slc, phy, flg);
+            putVert(base + 2, x2, y2, z2, u2, v2, nx, ny, nz, col, lgt, slc, phy, flg);
+            idx[iCount++] = base;
+            idx[iCount++] = base + 2;
+            idx[iCount++] = base + 1;
+            vCount += 3;
+        }
+
+        void appendFrom(MeshAccum src) {
+            if (src == null || src.vCount <= 0 || src.iCount <= 0) return;
+            ensureVerts(src.vCount, src.iCount);
+            int baseV = this.vCount;
+            System.arraycopy(src.pos, 0, this.pos, baseV * 3, src.vCount * 3);
+            System.arraycopy(src.norm, 0, this.norm, baseV * 3, src.vCount * 3);
+            System.arraycopy(src.uv, 0, this.uv, baseV * 2, src.vCount * 2);
+            System.arraycopy(src.rgba, 0, this.rgba, baseV, src.vCount);
+            System.arraycopy(src.light, 0, this.light, baseV, src.vCount);
+            System.arraycopy(src.slice, 0, this.slice, baseV, src.vCount);
+            System.arraycopy(src.phys, 0, this.phys, baseV, src.vCount);
+            System.arraycopy(src.flags, 0, this.flags, baseV, src.vCount);
+            int baseI = this.iCount;
+            for (int k = 0; k < src.iCount; k++) {
+                this.idx[baseI + k] = src.idx[k] + baseV;
+            }
+            this.vCount += src.vCount;
+            this.iCount += src.iCount;
         }
     }
 

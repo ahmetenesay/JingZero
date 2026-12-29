@@ -177,7 +177,8 @@ public abstract class LevelRendererMixin {
             }
             net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().captureWorldCamera(
                     projectionMatrix,
-                    com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix()
+                    poseStack != null ? poseStack.last().pose() : com.mojang.blaze3d.systems.RenderSystem.getInverseViewRotationMatrix(),
+                    poseStack != null
             );
 
             net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();

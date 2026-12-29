@@ -158,7 +158,7 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
         net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newMeshlets = null;
         try {
             newMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedChunkMeshlets(
-                    srcVerts, srcVertCount, srcIndices, srcIdxCount);
+                    srcVerts, srcLights, srcVertCount, srcIndices, srcIdxCount);
         } catch (Throwable ignored) {
             newMeshlets = null;
         }

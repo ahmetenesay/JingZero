@@ -100,6 +100,10 @@ public final class JZVideoConfig {
     public int volumetricDevice = 0;        // 0=GPU (Vulkan Hacimsel), 1=Hibrit (GPU + Open VKL), 2=CPU (Open VKL + TBB)
     public int computeMathDevice = 0;       // 0=Otomatik Hibrit (oneMKL + Vulkan), 1=Ağırlıklı CPU (oneMKL + TBB), 2=Ağırlıklı GPU (Vulkan Compute)
     public int denoiserDevice = 0;          // 0=GPU (SVGF 2.0 Dual-History Compute), 1=Kalite / Fotoğraf Modu (Intel OIDN RT)
+    public int oidnDeviceType = 0;          // 0=Otomatik (En Hızlı), 1=CPU, 2=SYCL (Intel GPU), 3=CUDA (NVIDIA GPU), 4=HIP (AMD GPU), 5=Metal (Apple GPU)
+    public int oidnQualityMode = 3;         // 0=Otomatik, 1=Hızlı, 2=Dengeli, 3=Yüksek
+    public boolean oidnCleanAux = true;     // Yardımcı albedo/normal kanallarını temiz varsay / ön-filtrele
+    public int oidnMaxMemoryMb = 1024;      // 0=Sınırsız, 256..4096 MB (GPU backend bellek limiti)
     public boolean cullingEnabled = true;   // DIBSS + Frustum + Hi-Z Görünürlük Eleme (Culling)
     public int dhLodDevice = 1;             // 0=Embree/CPU, 1=Shader (Vulkan Async Compute 64x64 SVO LOD)
     public boolean dhLodEnabled = true;
@@ -323,6 +327,11 @@ public final class JZVideoConfig {
             volumetricDevice = clampInt(p.getProperty("volumetricDevice"), 0, 2, volumetricDevice);
             computeMathDevice = clampInt(p.getProperty("computeMathDevice"), 0, 2, computeMathDevice);
             denoiserDevice = clampInt(p.getProperty("denoiserDevice"), 0, 1, denoiserDevice);
+            oidnDeviceType = clampInt(p.getProperty("oidnDeviceType"), 0, 5, oidnDeviceType);
+            oidnQualityMode = clampInt(p.getProperty("oidnQualityMode"), 0, 3, oidnQualityMode);
+            oidnCleanAux = parseBool(p.getProperty("oidnCleanAux"), oidnCleanAux);
+            oidnMaxMemoryMb = clampInt(p.getProperty("oidnMaxMemoryMb"), 0, 4096, oidnMaxMemoryMb);
+            if (oidnMaxMemoryMb > 0 && oidnMaxMemoryMb < 256) oidnMaxMemoryMb = 256;
             gpuOmmMode = clampInt(p.getProperty("gpuOmmMode"), 0, 2, gpuOmmMode);
             gpuSerMode = clampInt(p.getProperty("gpuSerMode"), 0, 2, gpuSerMode);
             gpuMeshShaderMode = clampInt(p.getProperty("gpuMeshShaderMode"), 0, 2, gpuMeshShaderMode);
@@ -431,7 +440,9 @@ public final class JZVideoConfig {
 
         boolean effectiveGi = giEnabled && rtActiveByChoice;
         boolean gpuDenoiser = true; // Live gameplay always uses zero-copy GPU SVGF 2.0; denoiserDevice==1 enables Intel OIDN Photo Mode
-        net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance().setPhotoModeEnabled(denoiserDevice == 1);
+        var oidn = net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance();
+        oidn.configure(oidnDeviceType, oidnQualityMode, oidnCleanAux, oidnMaxMemoryMb);
+        oidn.setPhotoModeEnabled(denoiserDevice == 1);
         net.chiretallyn.jing_zero.terrain.HybridWorkloadScheduler.getInstance().setComputeMathMode(computeMathDevice);
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().setVolumetricDeviceMode(volumetricDevice);
 
@@ -763,6 +774,10 @@ public final class JZVideoConfig {
         p.setProperty("volumetricDevice", Integer.toString(volumetricDevice));
         p.setProperty("computeMathDevice", Integer.toString(computeMathDevice));
         p.setProperty("denoiserDevice", Integer.toString(denoiserDevice));
+        p.setProperty("oidnDeviceType", Integer.toString(oidnDeviceType));
+        p.setProperty("oidnQualityMode", Integer.toString(oidnQualityMode));
+        p.setProperty("oidnCleanAux", Boolean.toString(oidnCleanAux));
+        p.setProperty("oidnMaxMemoryMb", Integer.toString(oidnMaxMemoryMb));
         p.setProperty("cullingEnabled", Boolean.toString(cullingEnabled));
         p.setProperty("dhLodDevice", Integer.toString(dhLodDevice));
         p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));

@@ -104,7 +104,7 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
         texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), sLod);
         isAlreadyLinear = true;
     } else {
-        texSample = textureLod(globalTextures[nonuniformEXT(sliceId)], uv, 0.0);
+        texSample = textureLod(globalTextures[nonuniformEXT(min(sliceId, 4095u))], uv, 0.0);
         isAlreadyLinear = false;
     }
 }

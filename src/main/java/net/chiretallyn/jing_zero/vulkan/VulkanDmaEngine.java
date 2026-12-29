@@ -657,14 +657,15 @@ public final class VulkanDmaEngine {
         synchronized (queueSubmitLock) {
             int res = Vulkan.vkQueueSubmit(transferQueue, 1, submitInfo, submitFence);
             if (res == -4 /* VK_ERROR_DEVICE_LOST */) {
-                VulkanContext.getInstance().markDeviceLost("VulkanDmaEngine transfer queue vkQueueSubmit returned -4");
                 slot.signalValue = 0L;
                 slot.ringStart = 0L;
                 slot.ringEnd = 0L;
+                VulkanContext.getInstance().markDeviceLost("VulkanDmaEngine transfer queue vkQueueSubmit returned VK_ERROR_DEVICE_LOST (-4)");
                 return;
             }
             if (res != Vulkan.VK_SUCCESS()) {
-                throw new IllegalStateException("[VulkanDmaEngine] vkQueueSubmit on transfer queue failed: " + res);
+                throw VulkanContext.getInstance().failFatalVkCall(
+                        res, "vkQueueSubmit(TransferDMA)", "Transfer DMA queue submission failed");
             }
         }
     }

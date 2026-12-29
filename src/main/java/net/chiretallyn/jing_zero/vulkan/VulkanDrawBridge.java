@@ -574,268 +574,7 @@ public final class VulkanDrawBridge {
         recordDraw(renderedBuffer, mvp, 0);
     }
 
-    /**
-     * Intercepts and records a Blaze3D RenderedBuffer batch with associated texture into Vulkan mapped memory.
-     */
-    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Object mvp, int textureId) {
-        if (renderedBuffer == null || renderedBuffer.isEmpty()) return;
-        if (device.equals(MemorySegment.NULL) || mappedVertices == null || mappedVertices.equals(MemorySegment.NULL)) {
-            VulkanContext ctx = VulkanContext.getInstance();
-            if (ctx.isInitialized()) {
-                init(ctx.getDevice(), ctx.getPhysicalDeviceInfo().device());
-            } else {
-                return;
-            }
-        }
-
-        BufferBuilder.DrawState drawState = renderedBuffer.drawState();
-        int vertexCount = drawState.vertexCount();
-        int indexCount = drawState.indexCount();
-        if (vertexCount <= 0) return;
-
-        // Check buffer capacity (preserving tail headroom for fullscreen RT composite & Skia overlay quads)
-        if ((currentVertexOffset + vertexCount + FULLSCREEN_HEADROOM_VERTS) * 36L > activeVertexBufferCapacity ||
-                (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L) + FULLSCREEN_HEADROOM_INDICES) * 4L > activeIndexBufferCapacity) {
-            if ((++overflowSkipCount & 4095) == 1) {
-                LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered (skipped={}), skipping batch.", overflowSkipCount);
-            }
-            return;
-        }
-
-        VertexFormat format = drawState.format();
-        int posOffset = -1;
-        int colorOffset = -1;
-        int uvOffset = -1;
-
-        List<VertexFormatElement> elements = format.getElements();
-        for (int i = 0; i < elements.size(); i++) {
-            VertexFormatElement elem = elements.get(i);
-            if (elem.getUsage() == VertexFormatElement.Usage.POSITION) {
-                posOffset = format.getOffset(i);
-            } else if (elem.getUsage() == VertexFormatElement.Usage.COLOR) {
-                colorOffset = format.getOffset(i);
-            } else if (elem.getUsage() == VertexFormatElement.Usage.UV && elem.getIndex() == 0) {
-                uvOffset = format.getOffset(i);
-            }
-        }
-
-        int srcStride = format.getVertexSize();
-        ByteBuffer srcBuf = renderedBuffer.vertexBuffer();
-        int baseVertIndex = (int) currentVertexOffset;
-
-        int bufCap = srcBuf.capacity();
-
-        // 1. Unpack & write 36-byte vertices via Vector API + TBB (zero division LUT)
-        int safeVertCount = (srcStride > 0) ? Math.min(vertexCount, bufCap / srcStride) : 0;
-        if (safeVertCount > 0) {
-            MemorySegment srcSeg = MemorySegment.ofBuffer(srcBuf);
-            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.unpackBlaze3dVertices36(
-                    srcSeg, 0L, srcStride, safeVertCount,
-                    posOffset, colorOffset, uvOffset, -1,
-                    mappedVertices, currentVertexOffset * 36L,
-                    null, 0L);
-        }
-
-        // 2. Unpack & write 32-bit indices via Vector API SIMD + TBB
-        int batchFirstIndex = (int) currentIndexOffset;
-        int finalIndexCount = 0;
-
-        if (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS) {
-            int quadCount = vertexCount / 4;
-            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateQuadIndices(
-                    mappedIndices, currentIndexOffset * 4L, quadCount, baseVertIndex);
-            finalIndexCount = quadCount * 6;
-        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN && vertexCount >= 3) {
-            int triCount = vertexCount - 2;
-            for (int t = 0; t < triCount; t++) {
-                long idxBase = (currentIndexOffset + t * 3L) * 4L;
-                mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex);
-                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
-                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
-            }
-            finalIndexCount = triCount * 3;
-        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_STRIP && vertexCount >= 3) {
-            int triCount = vertexCount - 2;
-            for (int t = 0; t < triCount; t++) {
-                long idxBase = (currentIndexOffset + t * 3L) * 4L;
-                if ((t & 1) == 0) {
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t);
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
-                } else {
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t + 1);
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t);
-                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
-                }
-            }
-            finalIndexCount = triCount * 3;
-        } else if (indexCount > 0) {
-            ByteBuffer idxBuf = renderedBuffer.indexBuffer();
-            finalIndexCount = indexCount;
-            MemorySegment idxSeg = MemorySegment.ofBuffer(idxBuf);
-            if (drawState.indexType() == VertexFormat.IndexType.SHORT) {
-                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesUint16ToInt32(
-                        idxSeg, 0L, mappedIndices, currentIndexOffset * 4L, indexCount, baseVertIndex);
-            } else {
-                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesInt32(
-                        idxSeg, 0L, mappedIndices, currentIndexOffset * 4L, indexCount, baseVertIndex);
-            }
-        } else {
-            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateSequentialIndices(
-                    mappedIndices, currentIndexOffset * 4L, vertexCount, baseVertIndex);
-            finalIndexCount = vertexCount;
-        }
-
-        // 3. Record Batch (with automatic 1K KTX2 slice routing for block-atlas quads like TerrainParticle breaking chips!)
-        int effectiveTexId = 0;
-        if (uvOffset >= 0) {
-            effectiveTexId = textureId;
-            if (effectiveTexId <= 0) {
-                try {
-                    effectiveTexId = com.mojang.blaze3d.systems.RenderSystem.getShaderTexture(0);
-                } catch (Throwable ignored) {}
-            }
-            if (effectiveTexId <= 0) {
-                effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getUnit0BoundTexture();
-            }
-        }
-
-        int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
-        boolean isGlintDraw = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().isGlintTexture(effectiveTexId);
-        if (!isGlintDraw) {
-            try {
-                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
-                if (activeShader != null && activeShader.getName() != null
-                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
-                    isGlintDraw = true;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        if (isGlintDraw && safeVertCount > 0) {
-            // Remap glint UVs directly from local geometry bounds so the Storm-Vortex cyclone wraps
-            // cleanly across the full item/mesh regardless of texture resolution (16x .. 1024x) or atlas sub-rect!
-            remapGlintVerticesToItemSpace(currentVertexOffset, safeVertCount);
-        }
-        boolean isBlockAtlasQuads = (!isGlintDraw && effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
-                && uvOffset >= 0 && (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS)
-                && vertexCount >= 4 && (vertexCount % 4) == 0);
-
-        if (isBlockAtlasQuads) {
-            // HARD GUARD: During HWRT world / first-person viewmodel rendering (outside GUI hotbar/inventory),
-            // never route stray vanilla block/held-item quads through 2D KTX2 slices on top of RT_COMPOSITE_TEX_ID!
-            if (!guiItemPbrActive
-                    && (worldRenderPhase || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())
-                    && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
-                return;
-            }
-            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager pbrMgr =
-                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
-            int quadCount = vertexCount / 4;
-            int runTexId = -1;
-            int runFirstIndex = batchFirstIndex;
-            int runIndexCount = 0;
-
-            for (int q = 0; q < quadCount; q++) {
-                long qVertBase = (currentVertexOffset + (long) q * 4L) * 36L;
-                float u0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 28L);
-                float v0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 32L);
-                float u1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 28L);
-                float v1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 32L);
-                float u2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 28L);
-                float v2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 32L);
-                float u3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 28L);
-                float v3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 32L);
-
-                float minU = Math.min(Math.min(u0, u1), Math.min(u2, u3));
-                float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
-                float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
-                float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
-                if ((maxU - minU) > 0.40f || (maxV - minV) > 0.40f) {
-                    // Flush active run BEFORE skipping an oversized/full-sheet atlas quad so the next
-                    // matching quad never absorbs the skipped quad's index range and flashes the atlas!
-                    if (runIndexCount > 0) {
-                        recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
-                        runIndexCount = 0;
-                        runTexId = -1;
-                    }
-                    continue;
-                }
-
-                float uMid = 0.25f * (u0 + u1 + u2 + u3);
-                float vMid = 0.25f * (v0 + v1 + v2 + v3);
-
-                int quadTexId = effectiveTexId;
-                var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
-                if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
-                    // Compute actual quad geometric normal so 3D GUI items & particles resolve exact top/bottom/side faces
-                    float px0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase);
-                    float py0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 4L);
-                    float pz0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 8L);
-                    float px1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L);
-                    float py1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 40L);
-                    float pz1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 44L);
-                    float px2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L);
-                    float py2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 76L);
-                    float pz2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 80L);
-                    float e1x = px1 - px0, e1y = py1 - py0, e1z = pz1 - pz0;
-                    float e2x = px2 - px0, e2y = py2 - py0, e2z = pz2 - pz0;
-                    float qnx = e1y * e2z - e1z * e2y;
-                    float qny = e1z * e2x - e1x * e2z;
-                    float qnz = e1x * e2y - e1y * e2x;
-                    int slice = ktx2Entry.resolveFaceSlice(qnx, qny, qnz);
-                    int ktx2TexId = (slice > 0) ? pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice) : 0;
-                    if (ktx2TexId > 0 && net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().hasTexture(ktx2TexId)) {
-                        quadTexId = ktx2TexId;
-                        boolean preColoredFoliage = (ktx2Entry.binding().pbrFlags()
-                                & net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0;
-                        for (int k = 0; k < 4; k++) {
-                            long vOff = qVertBase + (long) k * 36L;
-                            float origU = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 28L);
-                            float origV = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 32L);
-                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, ktx2Entry.normalizeU(origU));
-                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, ktx2Entry.normalizeV(origV));
-                            if (preColoredFoliage) {
-                                // Minesharp KTX2 grass/leaves carry authored color; keep light brightness without double-green tint
-                                float cr = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 12L);
-                                float cg = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 16L);
-                                float cb = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 20L);
-                                float shade = Math.max(cr, Math.max(cg, cb));
-                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 12L, shade);
-                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 16L, shade);
-                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 20L, shade);
-                            }
-                        }
-                    }
-                }
-
-                if (runTexId == -1) {
-                    runTexId = quadTexId;
-                    runFirstIndex = batchFirstIndex + q * 6;
-                    runIndexCount = 6;
-                } else if (quadTexId == runTexId) {
-                    runIndexCount += 6;
-                } else {
-                    recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
-                    runTexId = quadTexId;
-                    runFirstIndex = batchFirstIndex + q * 6;
-                    runIndexCount = 6;
-                }
-            }
-            if (runIndexCount > 0) {
-                recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
-            }
-        } else {
-            if (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId && uvOffset >= 0
-                    && isFullSheetBlockAtlasSpan(currentVertexOffset, safeVertCount)) {
-                return;
-            }
-            recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
-        }
-
-        currentVertexOffset += vertexCount;
-        currentIndexOffset += finalIndexCount;
-    }
+    private static final Logger GLITCH_DIAG_LOGGER = LogManager.getLogger("JingZero-GlitchDiag");
 
     private void remapGlintVerticesToItemSpace(long startVert, int count) {
         float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
@@ -1114,6 +853,335 @@ public final class VulkanDrawBridge {
         }
         return added;
     }
+    private long lastGlitchDiagLogNanos = 0L;
+    private int glitchDiagSuppressedCount = 0;
+
+    /**
+     * Intercepts and records a Blaze3D RenderedBuffer batch with associated texture into Vulkan mapped memory.
+     */
+    public synchronized void recordDraw(BufferBuilder.RenderedBuffer renderedBuffer, Object mvp, int textureId) {
+        if (renderedBuffer == null || renderedBuffer.isEmpty()) return;
+        if (device.equals(MemorySegment.NULL) || mappedVertices == null || mappedVertices.equals(MemorySegment.NULL)) {
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isInitialized()) {
+                init(ctx.getDevice(), ctx.getPhysicalDeviceInfo().device());
+            } else {
+                return;
+            }
+        }
+
+        BufferBuilder.DrawState drawState = renderedBuffer.drawState();
+        int vertexCount = drawState.vertexCount();
+        int indexCount = drawState.indexCount();
+        if (vertexCount <= 0) return;
+
+        // Check buffer capacity (preserving tail headroom for fullscreen RT composite & Skia overlay quads)
+        if ((currentVertexOffset + vertexCount + FULLSCREEN_HEADROOM_VERTS) * 36L > activeVertexBufferCapacity ||
+                (currentIndexOffset + Math.max(indexCount, vertexCount * 6L / 4L) + FULLSCREEN_HEADROOM_INDICES) * 4L > activeIndexBufferCapacity) {
+            if ((++overflowSkipCount & 4095) == 1) {
+                LOGGER.warn("[VulkanDrawBridge] Buffer overflow protection triggered (skipped={}), skipping batch.", overflowSkipCount);
+            }
+            return;
+        }
+
+        VertexFormat format = drawState.format();
+        int posOffset = -1;
+        int colorOffset = -1;
+        int uvOffset = -1;
+
+        List<VertexFormatElement> elements = format.getElements();
+        for (int i = 0; i < elements.size(); i++) {
+            VertexFormatElement elem = elements.get(i);
+            if (elem.getUsage() == VertexFormatElement.Usage.POSITION) {
+                posOffset = format.getOffset(i);
+            } else if (elem.getUsage() == VertexFormatElement.Usage.COLOR) {
+                colorOffset = format.getOffset(i);
+            } else if (elem.getUsage() == VertexFormatElement.Usage.UV && elem.getIndex() == 0) {
+                uvOffset = format.getOffset(i);
+            }
+        }
+
+        int srcStride = format.getVertexSize();
+        ByteBuffer srcBuf = renderedBuffer.vertexBuffer();
+        int baseVertIndex = (int) currentVertexOffset;
+
+        int bufCap = srcBuf.capacity();
+
+        // 1. Unpack & write 36-byte vertices via Vector API + TBB (zero division LUT)
+        int safeVertCount = (srcStride > 0) ? Math.min(vertexCount, bufCap / srcStride) : 0;
+        if (safeVertCount > 0) {
+            MemorySegment srcSeg = MemorySegment.ofBuffer(srcBuf);
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.unpackBlaze3dVertices36(
+                    srcSeg, 0L, srcStride, safeVertCount,
+                    posOffset, colorOffset, uvOffset, -1,
+                    mappedVertices, currentVertexOffset * 36L,
+                    null, 0L);
+        }
+
+        // 2. Unpack & write 32-bit indices via Vector API SIMD + TBB
+        int batchFirstIndex = (int) currentIndexOffset;
+        int finalIndexCount = 0;
+
+        if (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS) {
+            int quadCount = vertexCount / 4;
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateQuadIndices(
+                    mappedIndices, currentIndexOffset * 4L, quadCount, baseVertIndex);
+            finalIndexCount = quadCount * 6;
+        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_FAN && vertexCount >= 3) {
+            int triCount = vertexCount - 2;
+            for (int t = 0; t < triCount; t++) {
+                long idxBase = (currentIndexOffset + t * 3L) * 4L;
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex);
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
+                mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+            }
+            finalIndexCount = triCount * 3;
+        } else if (drawState.mode() == VertexFormat.Mode.TRIANGLE_STRIP && vertexCount >= 3) {
+            int triCount = vertexCount - 2;
+            for (int t = 0; t < triCount; t++) {
+                long idxBase = (currentIndexOffset + t * 3L) * 4L;
+                if ((t & 1) == 0) {
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t + 1);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+                } else {
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase, baseVertIndex + t + 1);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 4L, baseVertIndex + t);
+                    mappedIndices.set(ValueLayout.JAVA_INT, idxBase + 8L, baseVertIndex + t + 2);
+                }
+            }
+            finalIndexCount = triCount * 3;
+        } else if (indexCount > 0) {
+            ByteBuffer idxBuf = renderedBuffer.indexBuffer();
+            finalIndexCount = indexCount;
+            MemorySegment idxSeg = MemorySegment.ofBuffer(idxBuf);
+            if (drawState.indexType() == VertexFormat.IndexType.SHORT) {
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesUint16ToInt32(
+                        idxSeg, 0L, mappedIndices, currentIndexOffset * 4L, indexCount, baseVertIndex);
+            } else {
+                net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.rebaseIndicesInt32(
+                        idxSeg, 0L, mappedIndices, currentIndexOffset * 4L, indexCount, baseVertIndex);
+            }
+        } else {
+            net.chiretallyn.jing_zero.math.GpuDataVectorAccelerator.generateSequentialIndices(
+                    mappedIndices, currentIndexOffset * 4L, vertexCount, baseVertIndex);
+            finalIndexCount = vertexCount;
+        }
+
+        // 3. Record Batch (with automatic 1K KTX2 slice routing for block-atlas quads like TerrainParticle breaking chips!)
+        int effectiveTexId = 0;
+        if (uvOffset >= 0) {
+            effectiveTexId = textureId;
+            if (effectiveTexId <= 0) {
+                try {
+                    effectiveTexId = com.mojang.blaze3d.systems.RenderSystem.getShaderTexture(0);
+                } catch (Throwable ignored) {}
+            }
+            if (effectiveTexId <= 0) {
+                effectiveTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getUnit0BoundTexture();
+            }
+        }
+
+        int blockAtlasTexId = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().getBlockAtlasTextureId();
+        boolean isGlintDraw = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().isGlintTexture(effectiveTexId);
+        if (!isGlintDraw) {
+            try {
+                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
+                if (activeShader != null && activeShader.getName() != null
+                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
+                    isGlintDraw = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (isGlintDraw && safeVertCount > 0) {
+            // Remap glint UVs directly from local geometry bounds so the Storm-Vortex cyclone wraps
+            // cleanly across the full item/mesh regardless of texture resolution (16x .. 1024x) or atlas sub-rect!
+            remapGlintVerticesToItemSpace(currentVertexOffset, safeVertCount);
+        }
+        boolean isBlockAtlasQuads = (!isGlintDraw && effectiveTexId > 0 && effectiveTexId == blockAtlasTexId
+                && uvOffset >= 0 && (drawState.sequentialIndex() || drawState.mode() == VertexFormat.Mode.QUADS)
+                && vertexCount >= 4 && (vertexCount % 4) == 0);
+
+        if (isBlockAtlasQuads) {
+            // HARD GUARD: During HWRT world / first-person viewmodel rendering (outside GUI hotbar/inventory),
+            // never route stray vanilla block/held-item quads through 2D KTX2 slices on top of RT_COMPOSITE_TEX_ID!
+            if (!guiItemPbrActive
+                    && (worldRenderPhase || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())
+                    && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+                return;
+            }
+            net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager pbrMgr =
+                    net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.getInstance();
+            int quadCount = vertexCount / 4;
+            int runTexId = -1;
+            int runFirstIndex = batchFirstIndex;
+            int runIndexCount = 0;
+
+            for (int q = 0; q < quadCount; q++) {
+                long qVertBase = (currentVertexOffset + (long) q * 4L) * 36L;
+                float u0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 28L);
+                float v0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 32L);
+                float u1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 28L);
+                float v1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L + 32L);
+                float u2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 28L);
+                float v2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L + 32L);
+                float u3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 28L);
+                float v3 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 108L + 32L);
+
+                float minU = Math.min(Math.min(u0, u1), Math.min(u2, u3));
+                float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
+                float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
+                float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
+                if ((maxU - minU) > 0.40f || (maxV - minV) > 0.40f) {
+                    if (canLogGlitchDiag()) {
+                        String shName = "?";
+                        try {
+                            var sh = com.mojang.blaze3d.systems.RenderSystem.getShader();
+                            if (sh != null && sh.getName() != null) shName = sh.getName();
+                        } catch (Throwable ignored) {
+                        }
+                        GLITCH_DIAG_LOGGER.warn("[GlitchDiag] Suppressed oversized block-atlas quad: shader={} texId={} uvSpan=({}x{}) worldPhase={} guiItemPbr={}",
+                                shName, effectiveTexId, String.format("%.2f", maxU - minU), String.format("%.2f", maxV - minV),
+                                worldRenderPhase, guiItemPbrActive);
+                    }
+                    // Flush active run BEFORE skipping an oversized/full-sheet atlas quad so the next
+                    // matching quad never absorbs the skipped quad's index range and flashes the atlas!
+                    if (runIndexCount > 0) {
+                        recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+                        runIndexCount = 0;
+                        runTexId = -1;
+                    }
+                    continue;
+                }
+
+                float uMid = 0.25f * (u0 + u1 + u2 + u3);
+                float vMid = 0.25f * (v0 + v1 + v2 + v3);
+
+                int quadTexId = effectiveTexId;
+                var ktx2Entry = pbrMgr.resolveAtlasTriangleMaterial(uMid, vMid);
+                if (ktx2Entry != null && ktx2Entry.binding() != null && ktx2Entry.binding().has5ChannelArray()) {
+                    // Compute actual quad geometric normal so 3D GUI items & particles resolve exact top/bottom/side faces
+                    float px0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase);
+                    float py0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 4L);
+                    float pz0 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 8L);
+                    float px1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 36L);
+                    float py1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 40L);
+                    float pz1 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 44L);
+                    float px2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 72L);
+                    float py2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 76L);
+                    float pz2 = mappedVertices.get(ValueLayout.JAVA_FLOAT, qVertBase + 80L);
+                    float e1x = px1 - px0, e1y = py1 - py0, e1z = pz1 - pz0;
+                    float e2x = px2 - px0, e2y = py2 - py0, e2z = pz2 - pz0;
+                    float qnx = e1y * e2z - e1z * e2y;
+                    float qny = e1z * e2x - e1x * e2z;
+                    float qnz = e1x * e2y - e1y * e2x;
+                    int slice = ktx2Entry.resolveFaceSlice(qnx, qny, qnz);
+                    int ktx2TexId = (slice > 0) ? pbrMgr.getOrCreate2dDiffuseSliceTextureId(slice) : 0;
+                    if (ktx2TexId > 0 && net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance().hasTexture(ktx2TexId)) {
+                        quadTexId = ktx2TexId;
+                        boolean preColoredFoliage = (ktx2Entry.binding().pbrFlags()
+                                & net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager.PBR_FLAG_FOLIAGE_TINT) != 0;
+                        for (int k = 0; k < 4; k++) {
+                            long vOff = qVertBase + (long) k * 36L;
+                            float origU = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 28L);
+                            float origV = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 32L);
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 28L, ktx2Entry.normalizeU(origU));
+                            mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 32L, ktx2Entry.normalizeV(origV));
+                            if (preColoredFoliage) {
+                                // Minesharp KTX2 grass/leaves carry authored color; keep light brightness without double-green tint
+                                float cr = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 12L);
+                                float cg = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 16L);
+                                float cb = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 20L);
+                                float shade = Math.max(cr, Math.max(cg, cb));
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 12L, shade);
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 16L, shade);
+                                mappedVertices.set(ValueLayout.JAVA_FLOAT, vOff + 20L, shade);
+                            }
+                        }
+                    }
+                }
+
+                if (runTexId == -1) {
+                    runTexId = quadTexId;
+                    runFirstIndex = batchFirstIndex + q * 6;
+                    runIndexCount = 6;
+                } else if (quadTexId == runTexId) {
+                    runIndexCount += 6;
+                } else {
+                    recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+                    runTexId = quadTexId;
+                    runFirstIndex = batchFirstIndex + q * 6;
+                    runIndexCount = 6;
+                }
+            }
+            if (runIndexCount > 0) {
+                recordBatchInternal(runFirstIndex, runIndexCount, mvp, runTexId);
+            }
+        } else {
+            if (effectiveTexId > 0 && effectiveTexId == blockAtlasTexId && uvOffset >= 0
+                    && isFullSheetBlockAtlasSpan(currentVertexOffset, safeVertCount)) {
+                return;
+            }
+            recordBatchInternal(batchFirstIndex, finalIndexCount, mvp, effectiveTexId);
+        }
+
+        currentVertexOffset += vertexCount;
+        currentIndexOffset += finalIndexCount;
+    }
+
+    private boolean canLogGlitchDiag() {
+        long now = System.nanoTime();
+        if (now - lastGlitchDiagLogNanos >= 500_000_000L) {
+            lastGlitchDiagLogNanos = now;
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Estimates screen-space NDC bounding span [spanX, spanY] (2.0 = full viewport width/height)
+     * for a recorded draw batch using its MVP matrix and up to 16 sampled vertices.
+     */
+    private float estimateBatchNdcCoverage(int batchIdx) {
+        int idxCount = batchIndexCount[batchIdx];
+        if (idxCount < 3 || mappedVertices == null || mappedIndices == null) return 0f;
+        int firstIdx = batchFirstIndex[batchIdx];
+        int baseVert = batchVertexOffset[batchIdx];
+        int mBase = batchIdx * 16;
+        float m00 = batchMvp16[mBase], m01 = batchMvp16[mBase + 4], m02 = batchMvp16[mBase + 8], m03 = batchMvp16[mBase + 12];
+        float m10 = batchMvp16[mBase + 1], m11 = batchMvp16[mBase + 5], m12 = batchMvp16[mBase + 9], m13 = batchMvp16[mBase + 13];
+        float m30 = batchMvp16[mBase + 3], m31 = batchMvp16[mBase + 7], m32 = batchMvp16[mBase + 11], m33 = batchMvp16[mBase + 15];
+        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+        int step = Math.max(1, idxCount / 16);
+        int valid = 0;
+        long maxVerts = activeVertexBufferCapacity / 36L;
+        long maxIdxs = activeIndexBufferCapacity / 4L;
+        for (int k = 0; k < idxCount; k += step) {
+            long iPos = (long) firstIdx + k;
+            if (iPos < 0 || iPos >= maxIdxs) break;
+            long vi = (long) mappedIndices.get(ValueLayout.JAVA_INT, iPos * 4L) + baseVert;
+            if (vi < 0 || vi >= maxVerts) continue;
+            long vOff = vi * 36L;
+            float x = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff);
+            float y = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 4L);
+            float z = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 8L);
+            float cw = m30 * x + m31 * y + m32 * z + m33;
+            if (Math.abs(cw) < 1e-5f) continue;
+            float nx = Math.max(-1.2f, Math.min(1.2f, (m00 * x + m01 * y + m02 * z + m03) / cw));
+            float ny = Math.max(-1.2f, Math.min(1.2f, (m10 * x + m11 * y + m12 * z + m13) / cw));
+            if (nx < minX) minX = nx;
+            if (nx > maxX) maxX = nx;
+            if (ny < minY) minY = ny;
+            if (ny > maxY) maxY = ny;
+            valid++;
+        }
+        if (valid < 3 || maxX <= minX || maxY <= minY) return 0f;
+        float fx = Math.min(1.0f, (maxX - minX) * 0.5f);
+        float fy = Math.min(1.0f, (maxY - minY) * 0.5f);
+        return fx * fy;
+    }
 
     /**
      * Flushes all recorded draw batches using Vulkan 1.4 Dynamic Rendering (or legacy VkRenderPass fallback)
@@ -1249,12 +1317,18 @@ public final class VulkanDrawBridge {
 
             // 3. Render Coalesced Batches + Terrain Meshlets
             net.chiretallyn.jing_zero.shader.ShaderSystem ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+            boolean inWorldNow = (net.minecraft.client.Minecraft.getInstance().level != null);
             boolean rtActive = ss.didRtProduceFrame()
                     || (ss.hasValidRtCompositeForInWorld()
-                    && net.minecraft.client.Minecraft.getInstance().level != null
+                    && inWorldNow
                     && ctx.isRayTracingEnabled());
             boolean skiaActive = this.skiaOverlayActive;
             boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
+            if (inWorldNow && ctx.isRayTracingEnabled() && !rtActive && canLogGlitchDiag()) {
+                GLITCH_DIAG_LOGGER.warn("[GlitchDiag] RT_INACTIVE_IN_WORLD didRt={} hasValidComp={} rtReady={} batches={} meshletActive={} offscreenBlits={}",
+                        ss.didRtProduceFrame(), ss.hasValidRtCompositeForInWorld(), ss.isRtReady(),
+                        batchCount, meshletActive, offscreenBlits.size());
+            }
             int emittedDrawCalls = 0;
 
             if (batchCount > 0 || rtActive || skiaActive || hasGaneshOverlay || (!rtActive && meshletActive)) {
@@ -1302,6 +1376,8 @@ public final class VulkanDrawBridge {
 
                 int lastPushIdx = -1;
                 int lastHasTex = -1;
+                int diagBlockAtlasId = texMgr.getBlockAtlasTextureId();
+                boolean inGuiScreen = (net.minecraft.client.Minecraft.getInstance().screen != null);
                 for (int b = 0; b < batchCount; b++) {
                     if (batchTargetFboTexId[b] > 0) {
                         continue;
@@ -1336,6 +1412,48 @@ public final class VulkanDrawBridge {
                         continue;
                     }
 
+                    int texId = batchTextureId[b];
+                    // Guard against fullscreen white/gray/block-atlas flash batches over live 3D HWRT gameplay!
+                    if (rtActive && inWorldNow) {
+                        if (texId > 0
+                                && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID
+                                && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.MOON_CUSTOM_TEX_ID
+                                && !texMgr.hasTexture(texId)) {
+                            glitchDiagSuppressedCount++;
+                            if (canLogGlitchDiag()) {
+                                GLITCH_DIAG_LOGGER.warn("[GlitchDiag] MISSING_TEX_WHITE_FLASH_BLOCKED texId={} idxCount={} flags=0x{} sMode={} totalBlocked={}",
+                                        texId, batchIndexCount[b], Integer.toHexString(bFlags & 0xFF), sMode, glitchDiagSuppressedCount);
+                            }
+                            continue;
+                        }
+                        if (texId > 0 && texId == diagBlockAtlasId) {
+                            float cov = estimateBatchNdcCoverage(b);
+                            if (cov > 0.20f) {
+                                glitchDiagSuppressedCount++;
+                                if (canLogGlitchDiag()) {
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] BLOCK_ATLAS_FLASH_BLOCKED texId={} cov={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",
+                                            texId, String.format("%.2f", cov), batchIndexCount[b],
+                                            Integer.toHexString(bFlags & 0xFF), sMode, inGuiScreen, glitchDiagSuppressedCount);
+                                }
+                                continue;
+                            }
+                        }
+                        if (!inGuiScreen && texId == 0 && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchIndexCount[b] >= 6) {
+                            float cov = estimateBatchNdcCoverage(b);
+                            if (cov > 0.25f) {
+                                glitchDiagSuppressedCount++;
+                                if (canLogGlitchDiag()) {
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] GRAY_WORLD_QUAD_FLASH_BLOCKED cov={} idxCount={} flags=0x{} color=({},{},{},{}) totalBlocked={}",
+                                            String.format("%.2f", cov), batchIndexCount[b], Integer.toHexString(bFlags & 0xFF),
+                                            String.format("%.2f", batchColorMod4[b * 4]), String.format("%.2f", batchColorMod4[b * 4 + 1]),
+                                            String.format("%.2f", batchColorMod4[b * 4 + 2]), String.format("%.2f", batchColorMod4[b * 4 + 3]),
+                                            glitchDiagSuppressedCount);
+                                }
+                                continue;
+                            }
+                        }
+                    }
+
                     MemorySegment targetPipe = pipe.getOrCreatePipeline(batchPipelineKey[b]);
                     long targetPipeAddr = (targetPipe != null) ? targetPipe.address() : 0L;
                     if (targetPipeAddr != 0L && targetPipeAddr != currentPipelineAddr) {
@@ -1343,7 +1461,6 @@ public final class VulkanDrawBridge {
                         currentPipelineAddr = targetPipeAddr;
                     }
 
-                    int texId = batchTextureId[b];
                     MemorySegment targetSet = defaultSet;
                     int hasTex = 0;
                     if (sMode == 2 && texMgr.hasMoonCustomDescriptor()) {
@@ -1356,8 +1473,12 @@ public final class VulkanDrawBridge {
                             targetSet = texMgr.getDescriptorSet(texId);
                             hasTex = 1;
                         } else {
-                            targetSet = defaultSet;
-                            hasTex = 1;
+                            // Never paint solid white defaultSet for an unregistered texture ID!
+                            if (canLogGlitchDiag()) {
+                                GLITCH_DIAG_LOGGER.warn("[GlitchDiag] MISSING_TEX_SKIPPED_UI texId={} idxCount={} flags=0x{}",
+                                        texId, batchIndexCount[b], Integer.toHexString(bFlags & 0xFF));
+                            }
+                            continue;
                         }
                     }
 

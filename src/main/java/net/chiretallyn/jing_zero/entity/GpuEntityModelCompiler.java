@@ -1694,4 +1694,39 @@ public final class GpuEntityModelCompiler {
     public long getTotalGpuBoneSubmissions() {
         return totalGpuBoneSubmissions.get();
     }
+
+    /**
+     * Releases all cached entity ModelPart &amp; BakedModel VulkanBLAS GPU resources cleanly before VMA teardown.
+     */
+    public synchronized void destroy() {
+        this.activeFrameTlas = null;
+        this.worldRecordingActive = false;
+        this.viewmodelRecordingActive = false;
+        synchronized (bakedPartsCache) {
+            for (BakedModelPart16 baked : bakedPartsCache.values()) {
+                if (baked != null && baked.getStaticBoneBlas() != null) {
+                    try {
+                        baked.getStaticBoneBlas().destroy();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            bakedPartsCache.clear();
+        }
+        synchronized (bakedItemModelsCache) {
+            for (BakedModelPart16 baked : bakedItemModelsCache.values()) {
+                if (baked != null && baked.getStaticBoneBlas() != null) {
+                    try {
+                        baked.getStaticBoneBlas().destroy();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            bakedItemModelsCache.clear();
+        }
+        bakedItemPbrBindings.clear();
+        watertightItemModels.clear();
+        consumerTextureMap.clear();
+        consumerPbrMap.clear();
+    }
 }

@@ -16,6 +16,7 @@ layout (location = 3) in vec3 inWorldPos;
 layout (location = 4) flat in uvec2 inSliceAndFlags;
 layout (location = 5) in vec4 inCurrClipPos;
 layout (location = 6) in vec4 inPrevClipPos;
+layout (location = 7) in vec2 inBlockSkyLight;
 
 layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 sunDirIntensity;
@@ -63,10 +64,10 @@ void main() {
     int baseTexMip = (scene.targetedBlockPos.w >> 4) & 15;
     float pomHeightDepth = clamp(float((scene.targetedBlockPos.w >> 8) & 255) * 0.001, 0.005, 0.18);
 
-    float screenW = max(1.0, scene.mipAdaptiveParams.x);
-    float screenH = max(1.0, scene.mipAdaptiveParams.y);
-    float resNorm = sqrt(screenW * screenH) / sqrt(1920.0 * 1080.0);
-    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -1.5, 1.5) + float(baseTexMip)) / clamp(sqrt(resNorm), 0.70, 1.40);
+    // True display-resolution perceptual mip footprint: VkSampler ALREADY applies minLod(baseTexMip) & mipLodBias!
+    // scene.mipAdaptiveParams.w passes log2(renderHeight / displayHeight) (0 at native, -1 at 0.5x DLSS),
+    // and 0.707 (-0.5 mip) keeps textures razor-sharp until the mip drop is genuinely imperceptible on screen!
+    float gradScale = exp2(clamp(scene.mipAdaptiveParams.w, -2.0, 0.5)) * 0.7071;
     vec2 dUdx = dFdx(inUv) * gradScale;
     vec2 dUdy = dFdy(inUv) * gradScale;
 
@@ -176,11 +177,20 @@ void main() {
         vec4 diff = textureGrad(BlockTextures, vec3(uv, diffSlice), dUdx, dUdy);
         albedo = diff.rgb;
         alpha = diff.a;
-        if ((pbrFlags & 16u) == 0u) {
-            albedo *= jzSrgbToLinear(inColor.rgb);
+        // Preserve authentic biome tinting & soft corner AO, but do NOT double-darken vertical cliffs
+        // with Minecraft's fake 0.5/0.6 directional shading (0.6^2.2 = 0.32 crushed sunlit/shadowed stone!).
+        float maxC = max(inColor.r, max(inColor.g, inColor.b));
+        float minC = min(inColor.r, min(inColor.g, inColor.b));
+        if ((pbrFlags & 16u) != 0u) {
+            // 5ch foliage diffuse already contains base color; retain only gentle vertex AO
+            albedo *= mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
+        } else if ((maxC - minC) > 0.06) {
+            // Colored vertex tint (e.g. dyed/biome overlay): apply chromatic ratio + gentle AO
+            vec3 chroma = jzSrgbToLinear(clamp(inColor.rgb / max(maxC, 0.01), vec3(0.0), vec3(1.0)));
+            albedo *= chroma * mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {
-            float lumaShade = max(inColor.r, max(inColor.g, inColor.b));
-            albedo *= jzSrgbToLinear(clamp(lumaShade, 0.25, 1.0));
+            // Neutral grayscale MC directional/AO shading: keep gentle AO only, let PBR/RT handle lighting!
+            albedo *= mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         }
 
         if (!isDhRaster && hitDist < 48.0) {
@@ -224,11 +234,18 @@ void main() {
         motionUv = all(equal(mv, mv)) ? clamp(mv, vec2(-1.0), vec2(1.0)) : vec2(0.0);
     }
 
-    float emissiveHint = ((pbrFlags & 8u) != 0u) ? 1.0 : 0.0;
+    // Lossless FP16 exact integer packing (0..511 are 100% exact in IEEE-754 half precision!):
+    //   bit 8      = emissiveHint (0 or 1)
+    //   bits 7..4  = Minecraft blockLight (0..15)
+    //   bits 3..0  = Minecraft skyLight   (0..15)
+    uint eBit = ((pbrFlags & 8u) != 0u && !isDhRaster) ? 1u : 0u;
+    uint b4 = isDhRaster ? 0u : uint(clamp(round(inBlockSkyLight.x * 15.0), 0.0, 15.0));
+    uint s4 = isDhRaster ? 15u : uint(clamp(round(inBlockSkyLight.y * 15.0), 0.0, 15.0));
+    float packedLightEmit = float(eBit * 256u + b4 * 16u + s4);
 
     outGbufAlbedoAo = vec4(max(albedo, vec3(0.0)), ao);
     outGbufNormalRough = vec4(normalize(shadingN), roughness);
-    outGbufMotionMetal = vec4(motionUv, metalness, emissiveHint);
+    outGbufMotionMetal = vec4(motionUv, metalness, packedLightEmit);
     // w = 1.0 for standard terrain hit, w = 2.0 for Distant Horizons hardware-rasterized hit!
     outGbufWorldPosValid = vec4(inWorldPos, isDhRaster ? 2.0 : 1.0);
 }

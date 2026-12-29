@@ -765,10 +765,29 @@ public final class VulkanPbrMaterialManager {
                     VkDescriptorSetLayoutBinding.pImmutableSamplers(bindingSlice, MemorySegment.NULL);
                 }
 
+                boolean updateAfterBind = VulkanContext.getInstance().isDescriptorUpdateAfterBindEnabled();
+                MemorySegment bindingFlagsArr = arena.allocate(ValueLayout.JAVA_INT, 8);
+                bindingFlagsArr.fill((byte) 0);
+                // Binding 5 (globalTextures[4096]): PARTIALLY_BOUND + UPDATE_AFTER_BIND + UPDATE_UNUSED_WHILE_PENDING
+                // prevents illegal live descriptor mutations & uninitialized slot crashes during HWRT dispatch!
+                int bindlessFlags = 0x00000004 /* VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT */;
+                if (updateAfterBind) {
+                    bindlessFlags |= 0x00000001 /* VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT */
+                            | 0x00000002 /* VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT */;
+                }
+                bindingFlagsArr.setAtIndex(ValueLayout.JAVA_INT, 5, bindlessFlags);
+
+                MemorySegment flagsCreateInfo = VkDescriptorSetLayoutBindingFlagsCreateInfo.allocate(arena);
+                VkDescriptorSetLayoutBindingFlagsCreateInfo.sType(flagsCreateInfo, 1000161000 /* VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO */);
+                VkDescriptorSetLayoutBindingFlagsCreateInfo.pNext(flagsCreateInfo, MemorySegment.NULL);
+                VkDescriptorSetLayoutBindingFlagsCreateInfo.bindingCount(flagsCreateInfo, 8);
+                VkDescriptorSetLayoutBindingFlagsCreateInfo.pBindingFlags(flagsCreateInfo, bindingFlagsArr);
+
                 MemorySegment layoutInfo = VkDescriptorSetLayoutCreateInfo.allocate(arena);
                 VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
-                VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
-                VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
+                VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, flagsCreateInfo);
+                VkDescriptorSetLayoutCreateInfo.flags(layoutInfo,
+                        updateAfterBind ? 0x00000002 /* VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT */ : 0);
                 VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, 8);
                 VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
 
@@ -1561,7 +1580,11 @@ public final class VulkanPbrMaterialManager {
             MemorySegment poolInfo = VkDescriptorPoolCreateInfo.allocate(arena);
             VkDescriptorPoolCreateInfo.sType(poolInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO());
             VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
-            VkDescriptorPoolCreateInfo.flags(poolInfo, 1 /* VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT */);
+            int poolFlags = 1 /* VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT */;
+            if (VulkanContext.getInstance().isDescriptorUpdateAfterBindEnabled()) {
+                poolFlags |= 0x00000002 /* VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT */;
+            }
+            VkDescriptorPoolCreateInfo.flags(poolInfo, poolFlags);
             VkDescriptorPoolCreateInfo.maxSets(poolInfo, 2);
             VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 2);
             VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);

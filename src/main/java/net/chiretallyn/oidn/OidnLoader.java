@@ -26,19 +26,24 @@ public final class OidnLoader {
                     "OpenImageDenoise_device_sycl.dll", "sycl9.dll", "ur_loader.dll",
                     "ur_adapter_level_zero.dll", "ur_adapter_level_zero_v2.dll", "ur_win_proxy_loader.dll")
             .primary("linux-x64", "libOpenImageDenoise.so",
-                    "libOpenImageDenoise.so.2", "libOpenImageDenoise_core.so.2.5.1",
+                    "libOpenImageDenoise.so.2", "libOpenImageDenoise.so.2.5.1",
+                    "libOpenImageDenoise_core.so.2.5.1",
                     "libOpenImageDenoise_device_cpu.so.2.5.1", "libOpenImageDenoise_device_cuda.so.2.5.1",
                     "libOpenImageDenoise_device_hip.so.2.5.1", "libOpenImageDenoise_device_sycl.so.2.5.1",
-                    "libsycl.so.9", "libur_loader.so", "libur_adapter_level_zero.so", "libumf.so")
+                    "libsycl.so.9", "libur_loader.so", "libur_adapter_level_zero.so",
+                    "libur_adapter_level_zero_v2.so", "libumf.so")
             .primary("linux-arm64", "libOpenImageDenoise.so",
                     "libOpenImageDenoise.so.2", "libOpenImageDenoise.so.2.5.1",
                     "libOpenImageDenoise_core.so.2.5.1", "libOpenImageDenoise_device_cpu.so.2.5.1")
             .primary("macos-x64", "libOpenImageDenoise.dylib",
-                    "libOpenImageDenoise.2.dylib", "libOpenImageDenoise_core.2.5.1.dylib",
+                    "libOpenImageDenoise.2.dylib", "libOpenImageDenoise.2.5.1.dylib",
+                    "libOpenImageDenoise_core.2.5.1.dylib",
                     "libOpenImageDenoise_device_cpu.2.5.1.dylib")
             .primary("macos-arm64", "libOpenImageDenoise.dylib",
-                    "libOpenImageDenoise.2.dylib", "libOpenImageDenoise_core.2.5.1.dylib",
-                    "libOpenImageDenoise_device_cpu.2.5.1.dylib")
+                    "libOpenImageDenoise.2.dylib", "libOpenImageDenoise.2.5.1.dylib",
+                    "libOpenImageDenoise_core.2.5.1.dylib",
+                    "libOpenImageDenoise_device_cpu.2.5.1.dylib",
+                    "libOpenImageDenoise_device_metal.2.5.1.dylib")
             .systemFallbacks("OpenImageDenoise", "libOpenImageDenoise");
 
     private static volatile boolean loaded = false;

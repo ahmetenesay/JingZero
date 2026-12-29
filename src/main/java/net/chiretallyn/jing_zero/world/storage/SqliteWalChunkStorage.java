@@ -954,6 +954,9 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                 ZstdBitstreamCarver.quarantineSnapshot(folder, "corrupt_jzpack", 0, 0, fileBytes, packCorrupt.getMessage());
                 List<ZstdBitstreamCarver.SalvagedPackRecord> salvaged = ZstdBitstreamCarver.salvageDamagedJzpackRecords(fileBytes);
                 if (salvaged.isEmpty()) {
+                    if (packCorrupt instanceof ChunkCorruptionException cce) {
+                        throw cce;
+                    }
                     throw new IOException("Unrecoverable corrupt .jzpack archive: " + packCorrupt.getMessage(), packCorrupt);
                 }
                 connection.setAutoCommit(false);

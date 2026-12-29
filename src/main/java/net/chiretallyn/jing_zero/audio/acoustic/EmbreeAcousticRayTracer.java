@@ -466,27 +466,32 @@ public final class EmbreeAcousticRayTracer {
             eqHighDb = Math.min(eqHighDb, -8.0f);
         }
 
-        // Map to 5-Tap Early Reflection Delay Bank (14..420 ms, capturing small rooms to 10,000-block canyons!)
+        // Map to 5-Tap Early Reflection Delay Bank (4..420 ms) with physical Haas-fusion small-cavity suppression:
+        // Inside tiny 2x2x2 holes (meanPrimaryDist ~ 1.0-1.5m), reflections fuse inside ~6 ms and must NEVER sound like a cavern!
         float meanPrimaryDist = (primaryHits > 0) ? (float) (primaryHitDistSum / primaryHits) : 12.0f;
         float earlyDist = (primaryReflWeightSum > 1e-5)
                 ? (float) (weightedEarlyDistSum / primaryReflWeightSum)
                 : meanPrimaryDist;
-        float earlyDelayMs = clamp((2.0f * earlyDist / SPEED_OF_SOUND_MPS) * 1000.0f, 14.0f, MAX_EARLY_DELAY_MS);
+        float roomSpaceScale = clamp((meanPrimaryDist - 1.75f) / 3.25f, 0.0f, 1.0f);
+        if (!underwater && !underLava) {
+            effectiveRt60 *= (0.16f + 0.84f * roomSpaceScale);
+        }
+        float earlyDelayMs = clamp((2.0f * earlyDist / SPEED_OF_SOUND_MPS) * 1000.0f, 4.0f, MAX_EARLY_DELAY_MS);
         float earlyEnergy = (primaryHits > 0) ? (float) (primaryReflWeightSum / N) : 0.0f;
-        float earlyWet = clamp(earlyEnergy * 0.42f * (0.25f + 0.75f * enclosedWeight), 0.0f, 0.40f);
-        float earlyDecay = clamp(meanRefl * 0.34f * enclosedWeight, 0.04f, 0.42f);
+        float earlyWet = clamp(earlyEnergy * 0.42f * (0.25f + 0.75f * enclosedWeight) * (0.08f + 0.92f * roomSpaceScale), 0.0f, 0.40f);
+        float earlyDecay = clamp(meanRefl * 0.34f * enclosedWeight * (0.15f + 0.85f * roomSpaceScale), 0.04f, 0.42f);
 
         // Map to Miniaudio verblib roomSize, damping, width, wet
-        float roomSize = clamp((0.16f + effectiveRt60 * 0.22f) * (0.35f + 0.65f * enclosedWeight), 0.08f, 0.95f);
+        float roomSize = clamp((0.12f + effectiveRt60 * 0.22f) * (0.30f + 0.70f * enclosedWeight) * (0.22f + 0.78f * roomSpaceScale), 0.05f, 0.95f);
         float damping = meanHfDamp;
         if (underwater) damping = Math.max(damping, 0.78f);
         if (underLava) damping = Math.max(damping, 0.88f);
 
         float reverbWidth = clamp(0.45f + 0.55f * enclosedWeight, 0.35f, 1.0f);
-        float reverbWet = clamp(enclosedWeight * enclosedWeight * meanRefl * (0.22f + 0.14f * Math.min(2.8f, effectiveRt60)), 0.02f, 0.66f);
-        if (underwater || underLava) {
-            reverbWet = Math.max(reverbWet, 0.22f);
-        }
+        float rawReverbWet = clamp(enclosedWeight * enclosedWeight * meanRefl * (0.22f + 0.14f * Math.min(2.8f, effectiveRt60)), 0.01f, 0.66f);
+        float reverbWet = (underwater || underLava)
+                ? Math.max(rawReverbWet, 0.22f)
+                : (rawReverbWet * (0.05f + 0.95f * roomSpaceScale * roomSpaceScale));
 
         return new EnvironmentMetrics(
                 enclosure,
@@ -762,6 +767,51 @@ public final class EmbreeAcousticRayTracer {
         float diffractionFactor = (centerBlocked && probeCount > 1 && clearOuterProbes > 0)
                 ? (float) clearOuterProbes / (float) (probeCount - 1)
                 : 0.0f;
+
+        // 2-Segment Over-Rim / Around-Corner Open-Air Kirchhoff-Fresnel Diffraction:
+        // Fixes overly muffled mobs inside open-top pits (e.g. 2x2x3 Iron Golem pit) or behind low walls/doorways
+        // where straight-line rays clip the stone rim even though open air sits 1-3m above!
+        if (centerBlocked && accumGain < 0.75 && distance < 22.0f) {
+            float midX = 0.5f * (lx + sx);
+            float midY = 0.5f * (ly + sy);
+            float midZ = 0.5f * (lz + sz);
+            float rimY = Math.max(ly, sy);
+            float[][] apexCandidates = new float[][]{
+                    {midX, rimY + 1.65f, midZ},            // Over-rim open top (low walls & 2x2x2 pits)
+                    {sx, rimY + 2.85f, sz},              // Straight up out of deep 2x2x3 open pit!
+                    {midX + tx * 1.55f, midY + 0.35f, midZ + tz * 1.55f}, // Lateral left doorway/corner
+                    {midX - tx * 1.55f, midY + 0.35f, midZ - tz * 1.55f}  // Lateral right doorway/corner
+            };
+            double bestDiffGain = 0.0;
+            double bestDiffCutoff = 0.0;
+            for (float[] apex : apexCandidates) {
+                float ax1 = apex[0] - lx, ay1 = apex[1] - ly, az1 = apex[2] - lz;
+                float d1 = (float) Math.sqrt(ax1 * ax1 + ay1 * ay1 + az1 * az1);
+                float ax2 = sx - apex[0], ay2 = sy - apex[1], az2 = sz - apex[2];
+                float d2 = (float) Math.sqrt(ax2 * ax2 + ay2 * ay2 + az2 * az2);
+                if (d1 < 0.15f || d2 < 0.15f) continue;
+
+                scene.rayScene.intersectRay(lx, ly, lz, ax1 / d1, ay1 / d1, az1 / d1, 0.03f, Math.max(0.05f, d1 - 0.10f), hit);
+                if (hit.hit) continue;
+                scene.rayScene.intersectRay(apex[0], apex[1], apex[2], ax2 / d2, ay2 / d2, az2 / d2, 0.03f, Math.max(0.05f, d2 - 0.28f), hit);
+                if (hit.hit) continue;
+
+                // Both segments are completely open air! Apply Kirchhoff-Fresnel path-detour attenuation
+                float deltaD = Math.max(0.0f, (d1 + d2) - distance);
+                double candGain = 1.0 / (1.0 + 0.32 * deltaD);
+                double candCutoff = maxOpenCutoff * Math.exp(-0.16 * deltaD);
+                if (candGain > bestDiffGain) {
+                    bestDiffGain = candGain;
+                    bestDiffCutoff = candCutoff;
+                }
+            }
+            if (bestDiffGain > accumGain) {
+                accumGain = bestDiffGain;
+                accumCutoff = Math.max(accumCutoff, bestDiffCutoff);
+                accumOcc = Math.min(accumOcc, 1.0 - bestDiffGain);
+                diffractionFactor = Math.max(diffractionFactor, clamp((float) bestDiffGain, 0.25f, 1.0f));
+            }
+        }
 
         float finalGain = clamp((float) accumGain, 0.08f, 1.0f);
         if (airAndFluidDamping) {

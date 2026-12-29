@@ -216,7 +216,11 @@ void main() {
                             float gAo = clamp(gAlbAo.a, 0.2, 1.0);
                             float gRough = clamp(gNormR.a, 0.045, 1.0);
                             float gMetal = clamp(gMotM.b, 0.0, 1.0);
-                            float gEmitM = clamp(gMotM.a, 0.0, 1.0);
+                            // Unpack exact FP16-encoded (emissiveBit<<8 | blockLight4<<4 | skyLight4) from gMotM.a
+                            uint gPackedLM = uint(max(0.0, floor(gMotM.a + 0.5)));
+                            float gEmitM = ((gPackedLM & 256u) != 0u) ? 1.0 : 0.0;
+                            float gBlockLight = float((gPackedLM >> 4u) & 15u) * (1.0 / 15.0);
+                            float gSkyLight = isDhRasterHit ? 1.0 : (float(gPackedLM & 15u) * (1.0 / 15.0));
 
                             prd.hitKind = 1u;
                             prd.hitT = gDist;
@@ -228,8 +232,8 @@ void main() {
                             prd.roughness = toFp16Unit(gRough);
                             prd.metallic = toFp16Unit(gMetal);
                             prd.emissiveMask = toFp16Unit(gEmitM);
-                            prd.skyLight = float16_t(1.0);
-                            prd.blockLight = toFp16Unit(gEmitM);
+                            prd.skyLight = toFp16Unit(gSkyLight);
+                            prd.blockLight = toFp16Unit(max(gBlockLight, gEmitM));
                             prd.transKind = useRasterShadingOnly ? 11u : 0u;
 
                             // Direct Sun/Moon PBR:
@@ -327,13 +331,45 @@ void main() {
                                     }
                                 }
                             }
-                            vec3 skyEnv = sampleFastSkyIrradiance(gN, sunDirNorm, isEndDimension());
-                            float gAmbScale = (push.enableGI != 0u) ? mix(0.34, 0.85, rTransition) : 0.85;
+                            bool gEndDim = isEndDimension();
+                            bool gNetherDim = isNetherDimension();
+                            float gNightDim = mix(0.14, 1.0, smoothstep(-0.20, 0.22, sunDirNorm.y));
+                            float gSkyVisTerm = gEndDim ? 0.85 : (gNetherDim ? 0.42 : (gSkyLight * gSkyLight * gNightDim));
+                            float gEnvAmb = gEndDim ? 1.0 : (gNetherDim ? 0.65 : max(0.55, camera.skyHorizon.w));
+                            vec3 skyEnv = sampleFastSkyIrradiance(gN, sunDirNorm, gEndDim);
+                            float gAmbScale = (push.enableGI != 0u) ? mix(0.52, 0.92, rTransition) : 0.92;
                             vec3 brickIrr = queryIrradianceBrickCache(gWorldPos);
-                            vec3 gIbl = gAlb * (1.0 - gMetal) * (skyEnv * gAmbScale + brickIrr * 0.24) * gAo;
+                            float gKd = max(0.04, 0.96 * (1.0 - gMetal));
+                            vec3 gIbl = gAlb * gKd * (skyEnv * gEnvAmb * gAmbScale * gSkyVisTerm + brickIrr * 0.26) * gAo;
+
+                            // Cave floor + Night Vision
+                            float gNv = getNightVisionStrength();
+                            vec3 gCaveFloor = gAlb * gKd * mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), gNv) * mix(gAo, 1.0, gNv * 0.25);
+
+                            // Real Placed Torch / Block Light (diffuse + GGX specular) on Hybrid Meshlet G-Buffer!
+                            vec3 gTorchCol = vec3(2.85, 1.58, 0.60);
+                            vec3 gTorchDiff = gAlb * gKd * gTorchCol * pow(gBlockLight, 2.0) * gAo;
+                            vec3 gTorchSpec = vec3(0.0);
+                            if (gBlockLight > 0.02) {
+                                vec3 tL = normalize(gV + gN * 0.55);
+                                vec3 tH = normalize(gV + tL);
+                                float tNdH = max(0.0, dot(gN, tH));
+                                float tA = gRough * gRough;
+                                float tA2 = max(1e-4, tA * tA);
+                                float tDen = tNdH * tNdH * (tA2 - 1.0) + 1.0;
+                                float tD = tA2 / (PI * tDen * tDen + 1e-5);
+                                vec3 tF0 = mix(vec3(0.04), gAlb, gMetal);
+                                float tFs = (1.0 / (tA2 + 1.0)) * clamp((1.0 - gRough) * 0.85 + gMetal, 0.04, 1.0);
+                                gTorchSpec = tF0 * (tD * 0.070 * tFs) * gTorchCol * pow(gBlockLight, 1.8) * mix(0.55, 1.0, gAo);
+                            }
+                            vec3 gTorchLight = gTorchDiff + gTorchSpec;
+
+                            // Dynamic Held-Item Light (Main-Hand & Off-Hand Torch/Lantern/Glowstone/Lava Bucket!)
+                            vec3 gHeldLight = evaluateHeldItemLight(gWorldPos, gN, gV, gAlb, gRough, gMetal, gAo);
+
                             vec3 gEmit = (gEmitM > 0.05) ? (gAlb * 2.4 * gEmitM) : vec3(0.0);
 
-                            // 3-Head Wither Lighthouse Spotlights on Hybrid Meshlet G-Buffer surfaces (98% of terrain!)
+                            // Dual-Eye 3-Head Wither Lighthouse Spotlights (up to 12 eyes / 2 Withers!)
                             vec3 gWitherSpot = vec3(0.0);
                             if (camera.witherSpotPosRange[0].w > 0.0 && gDist < 88.0) {
                                 const vec3 kSpotCol = vec3(0.5271, 0.5271, 0.5271);
@@ -341,7 +377,7 @@ void main() {
                                 float bestW = 0.0;
                                 vec3 bestL = vec3(0.0, 1.0, 0.0);
                                 float bestD = 0.0;
-                                for (int wi = 0; wi < 6; ++wi) {
+                                for (int wi = 0; wi < 12; ++wi) {
                                     vec4 pr = camera.witherSpotPosRange[wi];
                                     if (pr.w <= 0.0) continue;
                                     vec3 toL = pr.xyz - gWorldPos;
@@ -368,7 +404,7 @@ void main() {
                                     vec3 F0s = mix(vec3(0.04), gAlb, gMetal);
                                     vec3 spS = F0s * min(Ds * 0.08, 2.5);
                                     vec3 dfS = gAlb * (1.0 - gMetal) * (1.0 / PI);
-                                    gWitherSpot += (dfS + spS) * kSpotCol * (wS * 28.0 * mix(0.65, 1.0, gAo));
+                                    gWitherSpot += (dfS + spS) * kSpotCol * (wS * 18.0 * mix(0.65, 1.0, gAo));
                                     if (wS > bestW) { bestW = wS; bestL = Ls; bestD = dL; }
                                 }
                                 if (bestW > 0.001 && !useRasterShadingOnly && push.enableShadows != 0u && bestD > 0.35) {
@@ -378,7 +414,7 @@ void main() {
                                 }
                             }
 
-                            prd.radiance = toFp16Hdr(gDirect + gWitherSpot + gIbl + gEmit);
+                            prd.radiance = toFp16Hdr(gDirect + gWitherSpot + gIbl + gCaveFloor + gTorchLight + gHeldLight + gEmit);
 
                             usedHybridGbufMotion = true;
                             hybridGbufMotion = -gMotM.rg;
@@ -753,9 +789,22 @@ void main() {
             vec3 restirCandPos = vec3(0.0);
             vec3 restirCandCol = vec3(0.0);
             bool hasRestirCand = false;
-            // Deterministic GGX VNDF reflection ray on mirror/glossy surfaces (rough < 0.35; rougher surfaces use IBL + SVGF!)
-            bool doCheckerSpec = (surfPercepRough <= 0.14)
+// Deterministic GGX VNDF reflection ray on mirror/glossy surfaces (rough < 0.35):
+// NEVER checkerboard-skip close-up entities/metals (<18m)! Beyond 18m, fill skipped parity pixels
+// with matched analytical Skybox Specular IBL so rough metals (Iron Golem!) NEVER form a 1x1 checkerboard!
+bool doCheckerSpec = (surfPercepRough <= 0.14) || (sPrimaryHitT < 18.0) || (surfMetal > 0.25)
             || (((uint(pixel.x) ^ uint(pixel.y) ^ (frameIdx + 1u)) & 1u) == 0u);
+if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.35 && rtSpecW > 0.15) {
+    float spNight = mix(0.14, 1.0, smoothstep(-0.20, 0.22, sunDirNorm.y));
+    float spSkyVis = isEndDimension() ? 0.85 : (isNetherDimension() ? 0.40 : (float(prd.skyLight) * float(prd.skyLight) * spNight));
+    vec3 matchedSpecIbl = evaluateSkyboxIBL(shadingN, V, sunDirNorm, surfAlbedo, surfPercepRough, surfMetal, rtSpecW, surfAo)
+    * max(0.45, camera.skyHorizon.w) * spSkyVis;
+    sampleRad += sThroughput * matchedSpecIbl;
+    if (s == 0u) {
+        primarySpecularAccum += sThroughput * matchedSpecIbl;
+    }
+    tracedPrimaryDeterministicSpec = true;
+}
             if (rtSpecReflOn && doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfPercepRough < 0.35 && rtSpecW > 0.15) {
                 vec3 savedHitPos = prd.worldPos;
                 vec3 savedAlbedo = surfAlbedo;
@@ -1145,13 +1194,16 @@ void main() {
                     }
                 }
 
-                // Temporal checkerboard 1-bounce diffuse GI: halves bounce+shadow ray count (~2M rays/frame saved!)
-                // while skipped pixels pull continuous 3D Irradiance Brick Cache + fast sky bounce for zero flicker.
-                bool doCheckerGiBounce = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
+                // Temporal checkerboard 1-bounce diffuse GI beyond 16m (never skip close-up entities/mobs/tools
+                // where high-frequency normals & motion defeat spatial blurring and expose 1x1 checkerboards!).
+                bool doCheckerGiBounce = (sPrimaryHitT < 16.0) || (surfMetal > 0.20)
+                || (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
                 if (bounce == 0u && !doCheckerGiBounce) {
                     vec3 cachedGi = queryIrradianceBrickCache(savedHitPosGi);
+                    float giNight = mix(0.14, 1.0, smoothstep(-0.20, 0.22, sunDirNorm.y));
+                    float giSkyTerm = isEndDimension() ? 0.85 : (isNetherDimension() ? 0.40 : (float(prd.skyLight) * float(prd.skyLight) * giNight));
                     vec3 fallbackSky = sampleFastSkyIrradiance(shadingN, sunDirNorm, isEndDimension())
-                    * max(0.35, camera.skyHorizon.w) * 0.55 * float(prd.skyLight);
+                    * max(0.50, camera.skyHorizon.w) * 0.72 * giSkyTerm;
                     vec3 approxGi = sThroughput * diffThroughput * (cachedGi * 0.75 + fallbackSky);
                     float agLum = Luminance(approxGi);
                     if (agLum > 5.0) {
@@ -1179,6 +1231,14 @@ void main() {
                 sampleRad, rayOrigin, sPrimaryDir, sPrimaryHitT, push.rayMaxDist,
                 sunDirNorm, sPrimarySkyLight
             );
+            // Depth-occluded 3D cloud compositing in front of distant terrain & Distant Horizons alpine peaks!
+            // Fast-exits in ~10 ALU ops when hit is closer than cloud deck tEnter (zero noise cost on nearby ground).
+            if (sPrimaryHitT > 28.0 && getCloudType() != 2 && !isEndDimension() && !isNetherDimension()) {
+                float cTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
+                float cDither = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 17u + 3u);
+                sampleRad = evaluateAtmosphereCloudsDepth(
+                    rayOrigin, sPrimaryDir, sunDirNorm, sampleRad, cTw, true, false, cDither, sPrimaryHitT);
+            }
         }
 
         radianceAccum += sampleRad;

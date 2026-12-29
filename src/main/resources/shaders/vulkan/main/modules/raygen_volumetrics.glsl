@@ -199,7 +199,7 @@ vec3 evaluateWitherVolumetricBeams(vec3 rayOrigin, vec3 rayDir, float primaryHit
     float maxT = min(primaryHitT, 112.0);
     vec3 accum = vec3(0.0);
 
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 12; ++i) {
         vec4 pr = camera.witherSpotPosRange[i];
         float maxRange = pr.w;
         if (maxRange <= 0.0) continue;
@@ -245,13 +245,13 @@ vec3 evaluateWitherVolumetricBeams(vec3 rayOrigin, vec3 rayDir, float primaryHit
             float radFade = max(0.0, 1.0 - normD * normD);
             radFade = (radFade * radFade) / (0.35 + dist * 0.14);
 
-            // Fast opaque occlusion check from sample back to Wither head so walls/terrain clip the headlight beam cleanly
+            // Fast opaque occlusion check from sample back to Wither eye so walls/terrain clip the headlight beam cleanly
             float vis = 1.0;
             if (push.enableShadows != 0u && (s & 1) == 0 && dist > 0.65) {
                 vec3 shTint = vec3(1.0);
                 vis = traceVolumetricVisibilityDist(p, -toSample, max(0.05, dist - 0.55), true, shTint);
             }
-            beamSum += kBeamCol * (angFade * radFade * vis * (0.65 + 0.85 * phase) * dt * 0.052);
+            beamSum += kBeamCol * (angFade * radFade * vis * (0.65 + 0.85 * phase) * dt * 0.036);
         }
         accum += beamSum;
     }

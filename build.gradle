@@ -99,10 +99,10 @@ minecraft {
                     '-XX:+UnlockDiagnosticVMOptions',
 
                     // Core Ultra 5 245K Memory & Heap Architecture (14 Physical Cores, Fast DDR5)
-                    // Balanced System RAM footprint on 32GB host (prevents Shenandoah GC thrashing under Integrated Server + DH)
+                    // Balanced System RAM footprint on 32GB host (prevents Shenandoah GC thrashing under Integrated Server + DH;
+                    // -XX:+AlwaysPreTouch intentionally omitted due to JDK 25 Generational Shenandoah os::pretouch_memory fault)
                     '-Xms2G',
                     '-Xmx8G',
-                    '-XX:+AlwaysPreTouch',
 
                     // Generational Shenandoah GC: Concurrent pause-less young/old generational collections
                     '-XX:+UseShenandoahGC',
@@ -142,8 +142,9 @@ minecraft {
                     '-XX:+UseCompactObjectHeaders',
                     '-XX:+UseStringDeduplication',
 
-                    // Profiling Suite Instrumentation (Intel VTune ITT + Intel Advisor + NVIDIA NVTX v3 + JIT Symbols)
+                    // Profiling Suite Instrumentation & Vulkan Fail-Fast Crash Reporting
                     '-Djz.profile=true',
+                    '-Djz.vkFailFast=true',
                     '-XX:+PreserveFramePointer',
                     '-XX:+DebugNonSafepoints',
                     '-XX:-PerfDisableSharedMem',

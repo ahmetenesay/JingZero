@@ -207,7 +207,7 @@ public final class AlphaRobustnessSanityTest {
             assertEquals(6, cfg.upscalingMode, "XeAA/DLAA upscalingMode=6 must survive save/load round-trip");
             assertEquals(16, cfg.dhLodLevels, "dhLodLevels must clamp to 16");
             assertEquals(1, cfg.dhLodTransitionThreshold, "dhLodTransitionThreshold must clamp to 1");
-            assertEquals(8192, cfg.dhLodDistanceBlocks, "dhLodDistanceBlocks must clamp to 8192");
+            assertEquals(10048, cfg.dhLodDistanceBlocks, "dhLodDistanceBlocks must clamp to 10048");
             assertEquals(1, cfg.dhLodTextureMode, "dhLodTextureMode=1 must persist");
             assertEquals(0, cfg.dhLodGeometryMode, "dhLodGeometryMode=0 must persist");
             assertEquals(2, cfg.lowLatencyProvider, "lowLatencyProvider=2 (XeLL) must persist");
@@ -421,7 +421,7 @@ public final class AlphaRobustnessSanityTest {
         DistantHorizonsEngine dh = DistantHorizonsEngine.getInstance();
         dh.configure(true, 1, 4096, 12, 4, 0, 1);
         assertEquals(64, DistantHorizonsEngine.DH_MACRO_CHUNK_BLOCKS, "DH unit must remain 64x64 blocks");
-        assertEquals(8192, DistantHorizonsEngine.MAX_DH_DISTANCE_BLOCKS, "DH max distance must be 8192 blocks");
+        assertEquals(10048, DistantHorizonsEngine.MAX_DH_DISTANCE_BLOCKS, "DH max distance must be 10048 blocks");
     }
 
     private static void testHybridWorkloadSchedulerHysteresis() {

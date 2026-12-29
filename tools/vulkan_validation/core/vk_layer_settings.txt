@@ -1,0 +1,9 @@
+khronos_validation.validate_core = true
+khronos_validation.validate_sync = false
+khronos_validation.gpuav_enable = false
+khronos_validation.printf_enable = false
+khronos_validation.debug_action = VK_DBG_LAYER_ACTION_LOG_MSG
+khronos_validation.log_filename = C:/Users/aziml/my_projects/JingZero/run/logs/vk_val_core.log
+khronos_validation.report_flags = error,warn
+khronos_validation.enable_message_limit = true
+khronos_validation.duplicate_message_limit = 10

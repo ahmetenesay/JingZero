@@ -424,6 +424,69 @@ public final class Ktx2TextureLoader {
     }
 
     /**
+     * Decodes a KTX2 texture at {@code targetMipLevel} into tightly packed RGBA8 bytes on CPU
+     * (used by emissive-region scanners such as Wither dual-eye spotlight localization).
+     */
+    public static RgbaImage decodeRgbaAtMip(byte[] ktx2Bytes, int targetMipLevel) {
+        if (ktx2Bytes == null || ktx2Bytes.length < 64) {
+            return null;
+        }
+        try {
+            KtxLoader.ensureLoaded();
+        } catch (Throwable t) {
+            return null;
+        }
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeBytes = arena.allocate(ktx2Bytes.length);
+            MemorySegment.copy(ktx2Bytes, 0, nativeBytes, ValueLayout.JAVA_BYTE, 0, ktx2Bytes.length);
+            MemorySegment pTex = arena.allocate(ValueLayout.ADDRESS);
+            if (KTX.ktxTexture2_CreateFromMemory(nativeBytes, nativeBytes.byteSize(), 1, pTex) != 0) {
+                return null;
+            }
+            MemorySegment ktxTex = ktxTexture2.reinterpret(pTex.get(ValueLayout.ADDRESS, 0), arena, null);
+            try {
+                if (KTX.ktxTexture2_NeedsTranscoding(ktxTex)) {
+                    if (KTX.ktxTexture2_TranscodeBasis(ktxTex, KTX.KTX_TTF_RGBA32(), 0) != 0) {
+                        return null;
+                    }
+                }
+                int vkFmt = ktxTexture2.vkFormat(ktxTex);
+                if (vkFmt != 0 && vkFmt != 37 && vkFmt != 43) {
+                    return null;
+                }
+                int baseW = ktxTexture2.baseWidth(ktxTex);
+                int baseH = ktxTexture2.baseHeight(ktxTex);
+                int levels = Math.max(1, ktxTexture2.numLevels(ktxTex));
+                if (baseW <= 0 || baseH <= 0) return null;
+                int chosenMip = Math.max(0, Math.min(levels - 1, targetMipLevel));
+                int mipW = Math.max(1, baseW >> chosenMip);
+                int mipH = Math.max(1, baseH >> chosenMip);
+                long totalDataSize = ktxTexture2.dataSize(ktxTex);
+                MemorySegment dataPtr = ktxTexture2.pData(ktxTex).reinterpret(totalDataSize);
+                MemorySegment pOffset = arena.allocate(ValueLayout.JAVA_LONG);
+                if (KTX.ktxTexture2_GetImageOffset(ktxTex, chosenMip, 0, 0, pOffset) != 0) {
+                    return null;
+                }
+                long offset = pOffset.get(ValueLayout.JAVA_LONG, 0);
+                long needed = (long) mipW * mipH * 4L;
+                if (offset < 0L || offset + needed > totalDataSize) {
+                    return null;
+                }
+                byte[] rgba = new byte[(int) needed];
+                MemorySegment.copy(dataPtr, ValueLayout.JAVA_BYTE, offset, rgba, 0, (int) needed);
+                return new RgbaImage(mipW, mipH, rgba);
+            } finally {
+                KTX.ktxTexture2_Destroy(ktxTex);
+            }
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    public record RgbaImage(int width, int height, byte[] rgba) {
+    }
+
+    /**
      * Decodes a KTX2 diffuse texture's alpha channel into a downsampled binary solid mask
      * (at most {@code maxGrid x maxGrid}) for CPU-side 3D item extrusion matching the 1K KTX2 silhouette.
      */
