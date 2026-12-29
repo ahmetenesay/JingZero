@@ -39,6 +39,9 @@ public final class JZPhysicsConfig {
     public static final float MAX_EXPLOSION_FORCE_SCALE = 3.0f;
     public static final float MIN_SMOKE_DENSITY_SCALE = 0.25f;
     public static final float MAX_SMOKE_DENSITY_SCALE = 3.0f;
+    public static final int RNG_MODE_VORONOI_POOL = 0;
+    public static final int RNG_MODE_TRUE_RANDOM = 1;
+
     public static final float MIN_FRACTURE_RENDER_DIST = 16.0f;
     public static final float MAX_FRACTURE_RENDER_DIST = 128.0f;
 
@@ -52,6 +55,12 @@ public final class JZPhysicsConfig {
      * Enables real-time BEPUphysics v2 Simulation 3D convex block fracture shards.
      */
     public boolean blockFractureEnabled = true;
+
+    /**
+     * Shard geometry RNG mode:
+     * 0 = Rotating Voronoi Pool (PRNG), 1 = True Randomness (OS Kernel TRNG/HRNG via Panama FFM).
+     */
+    public int fractureRngMode = RNG_MODE_VORONOI_POOL;
 
     /**
      * Base non-deterministic shards spawned per broken block (6..48, default 18).
@@ -174,6 +183,7 @@ public final class JZPhysicsConfig {
         this.leashSnapDistance = other.leashSnapDistance;
         this.leashMaxLongitudinalSegments = other.leashMaxLongitudinalSegments;
         this.blockFractureEnabled = other.blockFractureEnabled;
+        this.fractureRngMode = other.fractureRngMode;
         this.fractureShardsPerBlock = other.fractureShardsPerBlock;
         this.fractureMaxActiveShards = other.fractureMaxActiveShards;
         this.fractureShardMaxTriangles = other.fractureShardMaxTriangles;
@@ -193,6 +203,7 @@ public final class JZPhysicsConfig {
         this.leashSnapDistance = 12.0f;
         this.leashMaxLongitudinalSegments = MAX_LONGITUDINAL_SEGMENTS;
         this.blockFractureEnabled = true;
+        this.fractureRngMode = RNG_MODE_VORONOI_POOL;
         this.fractureShardsPerBlock = 18;
         this.fractureMaxActiveShards = 1024;
         this.fractureShardMaxTriangles = 96;
@@ -224,6 +235,8 @@ public final class JZPhysicsConfig {
             leashMaxLongitudinalSegments = parseInt(p.getProperty("leashMaxLongitudinalSegments"),
                     MAX_LONGITUDINAL_SEGMENTS, MIN_LONGITUDINAL_SEGMENTS, MAX_LONGITUDINAL_SEGMENTS);
             blockFractureEnabled = parseBool(p.getProperty("blockFractureEnabled"), true);
+            fractureRngMode = parseInt(p.getProperty("fractureRngMode"), RNG_MODE_VORONOI_POOL,
+                    RNG_MODE_VORONOI_POOL, RNG_MODE_TRUE_RANDOM);
             fractureShardsPerBlock = parseInt(p.getProperty("fractureShardsPerBlock"), 18,
                     MIN_SHARDS_PER_BLOCK, MAX_SHARDS_PER_BLOCK);
             fractureMaxActiveShards = parseInt(p.getProperty("fractureMaxActiveShards"), 1024,
@@ -255,6 +268,7 @@ public final class JZPhysicsConfig {
         leashMaxLongitudinalSegments = Math.max(MIN_LONGITUDINAL_SEGMENTS,
                 Math.min(MAX_LONGITUDINAL_SEGMENTS, leashMaxLongitudinalSegments));
         fractureShardsPerBlock = Math.max(MIN_SHARDS_PER_BLOCK, Math.min(MAX_SHARDS_PER_BLOCK, fractureShardsPerBlock));
+        fractureRngMode = (fractureRngMode == RNG_MODE_TRUE_RANDOM) ? RNG_MODE_TRUE_RANDOM : RNG_MODE_VORONOI_POOL;
         fractureMaxActiveShards = Math.max(MIN_ACTIVE_SHARDS, Math.min(MAX_ACTIVE_SHARDS, fractureMaxActiveShards));
         fractureShardMaxTriangles = Math.max(MIN_SHARD_TRIANGLES, Math.min(MAX_SHARD_TRIANGLES, fractureShardMaxTriangles));
         fracturePrototypeCount = Math.max(MIN_PROTOTYPE_COUNT, Math.min(MAX_PROTOTYPE_COUNT, fracturePrototypeCount));
@@ -271,6 +285,7 @@ public final class JZPhysicsConfig {
             p.setProperty("leashSnapDistance", Float.toString(leashSnapDistance));
             p.setProperty("leashMaxLongitudinalSegments", Integer.toString(leashMaxLongitudinalSegments));
             p.setProperty("blockFractureEnabled", Boolean.toString(blockFractureEnabled));
+            p.setProperty("fractureRngMode", Integer.toString(fractureRngMode));
             p.setProperty("fractureShardsPerBlock", Integer.toString(fractureShardsPerBlock));
             p.setProperty("fractureMaxActiveShards", Integer.toString(fractureMaxActiveShards));
             p.setProperty("fractureShardMaxTriangles", Integer.toString(fractureShardMaxTriangles));

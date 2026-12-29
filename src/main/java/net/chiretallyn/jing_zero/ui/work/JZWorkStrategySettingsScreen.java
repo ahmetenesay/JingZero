@@ -205,8 +205,33 @@ public class JZWorkStrategySettingsScreen extends Screen {
                     null
             );
             registerRightWidget(boostSwitch);
+            rowY += rowStep;
+
+            final int maxLog = JZWorkStrategyConfig.getMaxLogicalThreadBudget();
+            CyberSliderWidget globalMaxSlider = new CyberSliderWidget(
+                    contentLeft, rowY, contentWidth, 20,
+                    tr("jz.work.opt.global_max_threads"),
+                    cfg.tbbGlobalMaxParallelism / (double) maxLog,
+                    v -> {
+                        int n = (int) Math.round(v * maxLog);
+                        if (n <= 0) {
+                            return tr("jz.work.val.auto") + " (" + maxLog + "/" + maxLog + ")";
+                        }
+                        return n + "/" + maxLog;
+                    },
+                    v -> {
+                        int n = (int) Math.round(v * maxLog);
+                        cfg.tbbGlobalMaxParallelism = (n <= 0) ? 0 : Math.max(1, Math.min(maxLog, n));
+                        cfg.applyToEngine();
+                        this.actionToast = null;
+                    },
+                    tr("jz.work.desc.global_max_threads"),
+                    null
+            );
+            registerRightWidget(globalMaxSlider);
         } else {
             // Tab 1: Chunk & RT Streaming (Intel oneTBB + 3-Queue Async Vulkan BLAS/TLAS)
+            final int maxLog = JZWorkStrategyConfig.getMaxLogicalThreadBudget();
             CyberSwitchWidget tbbChunkSwitch = new CyberSwitchWidget(
                     contentLeft, rowY, contentWidth, 20,
                     Component.literal(tr("jz.work.opt.tbb_chunks")),
@@ -221,27 +246,34 @@ public class JZWorkStrategySettingsScreen extends Screen {
             registerRightWidget(tbbChunkSwitch);
             rowY += rowStep;
 
-            double workerNorm = cfg.tbbChunkWorkerBudget / 16.0;
-            CyberSliderWidget workerSlider = new CyberSliderWidget(
-                    contentLeft, rowY, contentWidth, 20,
-                    tr("jz.work.opt.tbb_chunk_workers"),
-                    workerNorm,
-                    v -> {
-                        int n = (int) Math.round(v * 16.0);
-                        if (n <= 1) {
-                            return tr("jz.work.val.auto") + " (" + cfg.getEffectiveTbbChunkWorkers() + ")";
-                        }
-                        return Integer.toString(n);
-                    },
-                    v -> {
-                        int n = (int) Math.round(v * 16.0);
-                        cfg.tbbChunkWorkerBudget = (n <= 1) ? 0 : Math.max(2, Math.min(16, n));
-                        this.actionToast = null;
-                    },
-                    tr("jz.work.desc.tbb_chunk_workers"),
-                    null
-            );
-            registerRightWidget(workerSlider);
+            registerRightWidget(makeLogicalWorkerSlider(
+                    contentLeft, rowY, contentWidth, maxLog,
+                    "jz.work.opt.tbb_chunk_workers", "jz.work.desc.tbb_chunk_workers",
+                    cfg.tbbChunkWorkerBudget, v -> cfg.tbbChunkWorkerBudget = v));
+            rowY += rowStep;
+
+            registerRightWidget(makeLogicalWorkerSlider(
+                    contentLeft, rowY, contentWidth, maxLog,
+                    "jz.work.opt.tbb_worldgen_workers", "jz.work.desc.tbb_worldgen_workers",
+                    cfg.tbbWorldGenWorkerBudget, v -> cfg.tbbWorldGenWorkerBudget = v));
+            rowY += rowStep;
+
+            registerRightWidget(makeLogicalWorkerSlider(
+                    contentLeft, rowY, contentWidth, maxLog,
+                    "jz.work.opt.tbb_dh_workers", "jz.work.desc.tbb_dh_workers",
+                    cfg.tbbDhWorkerBudget, v -> cfg.tbbDhWorkerBudget = v));
+            rowY += rowStep;
+
+            registerRightWidget(makeLogicalWorkerSlider(
+                    contentLeft, rowY, contentWidth, maxLog,
+                    "jz.work.opt.tbb_physics_workers", "jz.work.desc.tbb_physics_workers",
+                    cfg.tbbPhysicsWorkerBudget, v -> cfg.tbbPhysicsWorkerBudget = v));
+            rowY += rowStep;
+
+            registerRightWidget(makeLogicalWorkerSlider(
+                    contentLeft, rowY, contentWidth, maxLog,
+                    "jz.work.opt.tbb_io_workers", "jz.work.desc.tbb_io_workers",
+                    cfg.tbbIoStorageWorkerBudget, v -> cfg.tbbIoStorageWorkerBudget = v));
             rowY += rowStep;
 
             CyberSwitchWidget asyncBlasSwitch = new CyberSwitchWidget(
@@ -357,6 +389,31 @@ public class JZWorkStrategySettingsScreen extends Screen {
         recalculateScrollBounds();
     }
 
+    private CyberSliderWidget makeLogicalWorkerSlider(
+            int x, int y, int width, int maxLog,
+            String labelKey, String descKey,
+            int currentValue, java.util.function.IntConsumer setter) {
+        return new CyberSliderWidget(
+                x, y, width, 20,
+                tr(labelKey),
+                Math.max(0.0, Math.min(1.0, currentValue / (double) maxLog)),
+                v -> {
+                    int n = (int) Math.round(v * maxLog);
+                    if (n <= 0) {
+                        return tr("jz.work.val.auto") + " (" + maxLog + "/" + maxLog + ")";
+                    }
+                    return n + "/" + maxLog;
+                },
+                v -> {
+                    int n = (int) Math.round(v * maxLog);
+                    setter.accept((n <= 0) ? 0 : Math.max(1, Math.min(maxLog, n)));
+                    this.actionToast = null;
+                },
+                tr(descKey),
+                null
+        );
+    }
+
     private void registerRightWidget(AbstractWidget widget) {
         addRenderableWidget(widget);
         rightWidgets.add(widget);
@@ -432,6 +489,8 @@ public class JZWorkStrategySettingsScreen extends Screen {
             statusSummary = CpuArchitecture.getArchitectureType().name()
                     + " P=" + CpuArchitecture.getPCoreCount()
                     + " E=" + CpuArchitecture.getECoreCount()
+                    + " L=" + CpuArchitecture.getLogicalCores()
+                    + (CpuArchitecture.getArchitectureType().hasSmt() ? " (SMT)" : " (non-SMT)")
                     + " · " + cfg.getEffectiveActiveModeLabel();
         } else {
             boolean q2Active = VulkanContext.getInstance().isAsyncComputeBlasActive();

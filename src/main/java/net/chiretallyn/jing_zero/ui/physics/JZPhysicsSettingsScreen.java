@@ -44,6 +44,7 @@ public class JZPhysicsSettingsScreen extends Screen {
     private final Map<String, Boolean> groupExpandedState = new HashMap<>();
     private final List<AbstractWidget> rightWidgets = new ArrayList<>();
     private final List<Integer> rightWidgetBaseY = new ArrayList<>();
+    private final List<net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget> openDropdowns = new ArrayList<>();
     private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
     private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
 
@@ -128,6 +129,7 @@ public class JZPhysicsSettingsScreen extends Screen {
         clearWidgets();
         rightWidgets.clear();
         rightWidgetBaseY.clear();
+        openDropdowns.clear();
         activeTreeGroups.clear();
         hoverTracker.clear();
 
@@ -228,6 +230,29 @@ public class JZPhysicsSettingsScreen extends Screen {
                 List.of(
                         switchOpt(x, w, "block_fracture", cfg.blockFractureEnabled,
                                 val -> cfg.blockFractureEnabled = val),
+                        y -> {
+                            net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget drop =
+                                    new net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget(
+                                            x, y, w, 20,
+                                            tr("jz.physics.opt.shard_rng_mode"),
+                                            List.of(
+                                                    tr("jz.physics.rng.voronoi_pool"),
+                                                    tr("jz.physics.rng.true_random")
+                                            ),
+                                            cfg.fractureRngMode,
+                                            idx -> {
+                                                cfg.fractureRngMode = (idx == JZPhysicsConfig.RNG_MODE_TRUE_RANDOM)
+                                                        ? JZPhysicsConfig.RNG_MODE_TRUE_RANDOM
+                                                        : JZPhysicsConfig.RNG_MODE_VORONOI_POOL;
+                                                this.actionToast = null;
+                                            },
+                                            tr("jz.physics.desc.shard_rng_mode")
+                                                    + "\n• Backend: "
+                                                    + net.chiretallyn.jing_zero.hardware.HardwareTrng.getBackendName(),
+                                            null
+                                    );
+                            return drop;
+                        },
                         sliderOpt(x, w, "shards_per_block",
                                 norm(cfg.fractureShardsPerBlock, JZPhysicsConfig.MIN_SHARDS_PER_BLOCK, JZPhysicsConfig.MAX_SHARDS_PER_BLOCK),
                                 val -> String.valueOf(denormInt(val, JZPhysicsConfig.MIN_SHARDS_PER_BLOCK, JZPhysicsConfig.MAX_SHARDS_PER_BLOCK)),
@@ -367,6 +392,9 @@ public class JZPhysicsSettingsScreen extends Screen {
         addRenderableWidget(widget);
         rightWidgets.add(widget);
         rightWidgetBaseY.add(widget.getY());
+        if (widget instanceof net.chiretallyn.jing_zero.ui.video.CyberDropdownWidget cdw) {
+            openDropdowns.add(cdw);
+        }
     }
 
     private void recalculateScrollBounds() {
@@ -460,7 +488,7 @@ public class JZPhysicsSettingsScreen extends Screen {
                 : String.format(Locale.ROOT, "%s  ·  %d shards / %d cap", categories[1], cfg.fractureShardsPerBlock, cfg.fractureMaxActiveShards));
 
         JZRichTooltipRenderer.updateHoverFromWidgets(
-                hoverTracker, rightWidgets, List.of(),
+                hoverTracker, rightWidgets, openDropdowns,
                 JZRichTooltipRenderer::defaultWidgetDescription, mouseX, mouseY);
 
         Skia2DRenderer skia = Skia2DRenderer.getInstance();
@@ -472,6 +500,9 @@ public class JZPhysicsSettingsScreen extends Screen {
             renderTreeConnectorsSkia(skia);
             super.render(guiGraphics, mouseX, mouseY, partialTick);
             JZMenuChrome.renderScrollbarSkia(skia, this.width, this.height, Math.round(visualScrollOffset), maxScroll);
+            for (var drop : openDropdowns) {
+                drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
+            }
             JZRichTooltipRenderer.renderOverlayIfReady(
                     skia, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
             return;
@@ -482,12 +513,31 @@ public class JZPhysicsSettingsScreen extends Screen {
                 tr("jz.physics.title"), tr("jz.menu.workspace"), rightDetail,
                 categories, activeCategory, overview, actions);
         super.render(guiGraphics, mouseX, mouseY, partialTick);
+        for (var drop : openDropdowns) {
+            drop.renderDropdownOverlay(guiGraphics, mouseX, mouseY);
+        }
         JZRichTooltipRenderer.renderOverlayIfReady(
                 null, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        for (var drop : openDropdowns) {
+            if (drop.isOpen()) {
+                drop.mouseClicked(mouseX, mouseY, button);
+                return true;
+            }
+        }
+        return super.mouseClicked(mouseX, mouseY, button);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        for (var drop : openDropdowns) {
+            if (drop.isOpen() && drop.mouseScrolled(mouseX, mouseY, delta)) {
+                return true;
+            }
+        }
         if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
             int next = (int) Math.round(scrollOffset - delta * 24.0);
             scrollOffset = Math.max(0, Math.min(maxScroll, next));

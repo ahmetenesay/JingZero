@@ -87,7 +87,7 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
     private static final int MAX_TOTAL_QUADS = 360_000;
-    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 240_000_000L; // 240 ms/pass off-thread
+    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 600_000_000L; // 600 ms/pass off-thread on COMPUTE_ARENA
     private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 256;
 
     private final DhWorldSampler worldSampler = new DhWorldSampler();
@@ -107,7 +107,9 @@ public final class DistantHorizonsEngine {
     private volatile boolean loggedFirstBuildOnce = false;
 
     private ExecutorService resolveDhExecutor() {
-        return net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getBackgroundExecutor();
+        // Run Distant Horizons sampling/meshing on COMPUTE_ARENA so it uses the full logical-core budget
+        // instead of stalling on 2-4 EcoQoS E-cores in BACKGROUND_ARENA!
+        return net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getComputeExecutor();
     }
 
     private volatile boolean enabled = true;
@@ -1546,7 +1548,7 @@ public final class DistantHorizonsEngine {
         int effectiveDeviceMode = offloadToCpu ? 0 : 1;
 
         boolean configChanged = (centerSnapX != lastCenterSnapX || centerSnapZ != lastCenterSnapZ
-                || maskHash != lastMaskHash
+                || (!hasMoreProgressiveTiles && maskHash != lastMaskHash)
                 || effectiveDeviceMode != lastDeviceMode
                 || effDistBlocks != lastDistanceBlocks
                 || lodLevels != lastLodLevels
@@ -1565,7 +1567,7 @@ public final class DistantHorizonsEngine {
             lastTransitionThreshold = lodTransitionThreshold;
             lastTextureMode = lodTextureMode;
             lastGeometryMode = lodGeometryMode;
-            progressiveTickCooldown = 4; // Slight breathing room between progressive outer-ring batches
+            progressiveTickCooldown = 2; // Stream outer rings out promptly up to full 8192m distance!
 
             final int fSnapX = centerSnapX, fSnapZ = centerSnapZ;
             final int fDist = effDistBlocks, fLevels = lodLevels, fThresh = lodTransitionThreshold;
@@ -1599,15 +1601,15 @@ public final class DistantHorizonsEngine {
                     }
 
                     if (!uncachedLeaves.isEmpty()) {
-                        // Sample up to 64 uncached leaves in parallel across TBB worker cores (10-14x faster than 1 thread!)
-                        int batchCap = wCtx.isFlat() ? uncachedLeaves.size() : Math.min(uncachedLeaves.size(), 64);
+                        // Sample up to 192 uncached leaves in parallel across TBB worker cores (10-14x faster!)
+                        int batchCap = wCtx.isFlat() ? uncachedLeaves.size() : Math.min(uncachedLeaves.size(), 192);
                         if (batchCap < uncachedLeaves.size()) {
                             incomplete = true;
                         }
                         DhWorldSampler.DhTile[] sampledBatch = new DhWorldSampler.DhTile[batchCap];
                         net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, batchCap, idx -> {
                             int i = (int) idx;
-                            if (!wCtx.isFlat() && i >= 16 && System.nanoTime() > deadline) {
+                            if (!wCtx.isFlat() && i >= 48 && System.nanoTime() > deadline) {
                                 return;
                             }
                             QuadLeaf leaf = uncachedLeaves.get(i);
@@ -1651,7 +1653,7 @@ public final class DistantHorizonsEngine {
                     }
                     int tileCountNow = readyPairs.size();
                     boolean meaningfulGrowth = (!residentExists && tileCountNow > 0)
-                            || (tileCountNow >= this.lastUploadedTileCount + 24);
+                            || (tileCountNow >= this.lastUploadedTileCount + 128);
                     if ((!incomplete || meaningfulGrowth) && tileCountNow > 0) {
                         DhMeshCpuData built = buildMeshFromTiles(
                                 wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
@@ -1786,12 +1788,14 @@ public final class DistantHorizonsEngine {
             this.pendingBuiltOriginX = data.originX();
             this.pendingBuiltOriginZ = data.originZ();
             this.hasPendingDhSwap = true;
-            if (!loggedFirstBuildOnce) {
-                loggedFirstBuildOnce = true;
-                LOGGER.info("[DistantHorizonsEngine] Horizon ready (4 disjoint BVH strips): opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}.",
-                        data.opV(), data.opI() / 3,
+            if (!loggedFirstBuildOnce || data.opI() / 3 >= 24_000) {
+                if (!loggedFirstBuildOnce) {
+                    loggedFirstBuildOnce = true;
+                }
+                LOGGER.info("[DistantHorizonsEngine] Horizon ready/expanded (4 disjoint BVH strips, dist={}m): opVerts={}, opTris={}, dhMeshlets={}, waterVerts={}, origin=({},{}), rasterOnly={}, morePending={}.",
+                        this.distanceBlocks, data.opV(), data.opI() / 3,
                         newOpaqueMeshlets != null ? newOpaqueMeshlets.meshletCount : 0,
-                        data.wV(), (int) data.originX(), (int) data.originZ(), this.rasterShadingOnly);
+                        data.wV(), (int) data.originX(), (int) data.originZ(), this.rasterShadingOnly, hasMoreProgressiveTiles);
             }
         } else if (newWater != null) {
             if (!this.hasPendingDhSwap) {

@@ -386,6 +386,10 @@ public final class VulkanContext {
     private final MemorySegment validationMessenger = MemorySegment.NULL;
 
     private void createInstance() {
+        // Initialize NVIDIA Streamline sl.interposer.dll BEFORE ANY Vulkan API call (even vkEnumerateInstanceVersion)
+        // so Streamline hooks cleanly and never logs "DX/VK APIs were invoked before slInit()".
+        VulkanDlssUpscaler.getInstance().initEarlyBeforeVulkan();
+
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             MemorySegment appInfo = VkApplicationInfo.allocate(arena);
             VkApplicationInfo.sType(appInfo, Vulkan.VK_STRUCTURE_TYPE_APPLICATION_INFO());
@@ -422,6 +426,10 @@ public final class VulkanContext {
             java.util.Set<String> addedExts = new java.util.HashSet<>();
 
             addInstanceExtIfSupported("VK_KHR_surface", availableExts, addedExts, extensions, arena);
+            // Mandatory NVIDIA Streamline 2.x Vulkan instance extensions (slGetFeatureRequirements(DLSS))
+            addInstanceExtIfSupported("VK_KHR_get_physical_device_properties2", availableExts, addedExts, extensions, arena);
+            addInstanceExtIfSupported("VK_KHR_external_memory_capabilities", availableExts, addedExts, extensions, arena);
+            addInstanceExtIfSupported("VK_KHR_external_semaphore_capabilities", availableExts, addedExts, extensions, arena);
             for (String glfwExt : VulkanWindowBridge.getRequiredGlfwInstanceExtensions()) {
                 addInstanceExtIfSupported(glfwExt, availableExts, addedExts, extensions, arena);
             }
@@ -474,10 +482,7 @@ public final class VulkanContext {
             VkInstanceCreateInfo.enabledExtensionCount(instInfo, extensions.size());
             VkInstanceCreateInfo.ppEnabledExtensionNames(instInfo, pExtNames);
 
-            // Initialize NVIDIA Streamline sl.interposer.dll BEFORE vkCreateInstance so DLSS/Reflex/DeepDVC
-            // receive an interposer-tracked VkInstance & VkDevice on supported Windows NVIDIA GPUs.
-            VulkanDlssUpscaler.getInstance().initEarlyBeforeVulkan();
-
+            // Initialize NVIDIA Streamline sl.interposer.dll already ran at top of createInstance().
             MemorySegment pInstance = arena.allocate(Vulkan.C_POINTER);
             int res = VulkanDlssUpscaler.getInstance().invokeInterposedCreateInstance(
                     instInfo, net.chiretallyn.jing_zero.memory.TbbVulkanCallbacks.callbacksSegment(), pInstance);
@@ -659,6 +664,8 @@ public final class VulkanContext {
                 extNames.add(arena.allocateFrom("VK_NVX_image_view_handle"));
             }
             boolean hasLowLatency2Ext = supportedExts.contains("VK_NV_low_latency2");
+            boolean hasLowLatency1Ext = supportedExts.contains("VK_NV_low_latency");
+            boolean hasExtBda = supportedExts.contains("VK_EXT_buffer_device_address");
             boolean hasWin32FseExt = net.chiretallyn.jing_zero.hardware.HardwareMonitor.IS_WINDOWS
                     && supportedExts.contains("VK_EXT_full_screen_exclusive");
             boolean hasPresentWaitExt = supportedExts.contains("VK_KHR_present_id")
@@ -671,8 +678,17 @@ public final class VulkanContext {
             if (hasPushDescExt) {
                 extNames.add(arena.allocateFrom("VK_KHR_push_descriptor"));
             }
+            // Streamline 2.x DLSS explicitly requests VK_EXT_buffer_device_address (safe alongside Vk12 BDA feature
+            // as long as VK_KHR_buffer_device_address extension name is not enabled simultaneously).
+            if (hasExtBda && !supportedExts.isEmpty()) {
+                extNames.add(arena.allocateFrom("VK_EXT_buffer_device_address"));
+            }
             if (hasLowLatency2Ext) {
                 extNames.add(arena.allocateFrom("VK_NV_low_latency2"));
+            }
+            // Streamline 2.x Reflex (sl.reflex.dll) lists both VK_NV_low_latency2 and VK_NV_low_latency
+            if (hasLowLatency1Ext) {
+                extNames.add(arena.allocateFrom("VK_NV_low_latency"));
             }
             if (hasWin32FseExt) {
                 extNames.add(Vulkan.VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME());
@@ -1561,7 +1577,11 @@ public final class VulkanContext {
 
             // 1. Wait for previous frame using this slot with a bounded 500 ms wait (below Windows' 5s AppHang watchdog!)
             if (slotFenceSubmitted[currentFrame]) {
+                long fwStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT);
                 int waitRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 500_000_000L /* 500 ms */);
+                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FENCE_WAIT, fwStart);
                 if (waitRes != Vulkan.VK_SUCCESS()) {
                     if (waitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
                         markDeviceLost("vkWaitForFences returned VK_ERROR_DEVICE_LOST on slot " + currentFrame);
@@ -1642,7 +1662,11 @@ public final class VulkanContext {
 
             // 2. Acquire Next Image (finite 100 ms timeout; check SIGNED negative VkResult codes!)
             int[] imageIndex = new int[]{-1};
+            long acqStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG);
             int res = swapchain.acquireNextImage(imageAvailableSemaphores[currentFrame], MemorySegment.NULL, imageIndex);
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_ACQUIRE_IMG, acqStart);
 
             if (res == Vulkan.VK_ERROR_DEVICE_LOST()) {
                 markDeviceLost("vkAcquireNextImageKHR returned VK_ERROR_DEVICE_LOST");
@@ -2081,9 +2105,13 @@ public final class VulkanContext {
             VkSubmitInfo.pSignalSemaphores(submitInfo, pSignal);
 
             int res;
+            long sbStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().begin(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT);
             synchronized (QUEUE_LOCK) {
                 res = Vulkan.vkQueueSubmit(graphicsQueue, 1, submitInfo, inFlightFences[currentFrame]);
             }
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_QUEUE_SUBMIT, sbStart);
             if (lowLatency2Enabled) {
                 setLowLatency2Marker(arena, presentId, 3 /* RENDERSUBMIT_END */);
             }
@@ -2111,6 +2139,7 @@ public final class VulkanContext {
                 setLowLatency2Marker(arena, presentId, 4 /* PRESENT_START */);
             }
             long nvtxPres = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", NVTX_LBL_PRESENT);
+            long prStart = System.nanoTime();
             try {
                 synchronized (QUEUE_LOCK) {
                     res = swapchain.present(presentQueue, presentSem, imageIndex);
@@ -2119,6 +2148,8 @@ public final class VulkanContext {
                     }
                 }
             } finally {
+                net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                        net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_PRESENT, prStart);
                 endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "JZ::QueuePresent", nvtxPres);
             }
             if (lowLatency2Enabled) {

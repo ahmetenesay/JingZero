@@ -68,10 +68,10 @@ public final class TbbThreadingBridge {
             nativeInitialized = false;
         }
 
-        // 1. Establish global thread bounds reserving 2 cores on >=12 core systems (1 on >=6) so
-        //    RenderThread, ServerThread, Vulkan driver, Audio, and DWM never spin-contend with TBB!
+        // 1. Establish global thread bounds dynamically from ALL logical cores (respecting HT/SMT vs non-HT
+        //    topology automatically; users can lower per-task or global ceilings live in Work Strategy UI).
         int logicalCores = CpuArchitecture.getLogicalCores();
-        int maxParallel = (logicalCores >= 12) ? (logicalCores - 2) : ((logicalCores >= 6) ? (logicalCores - 1) : logicalCores);
+        int maxParallel = Math.max(1, logicalCores);
         globalControl = TbbGlobalControl.setMaxParallelism(maxParallel);
 
         // 2. Install TaskSchedulerObserver to name workers once (skip redundant FFM/JNI calls on arena re-entry!)
@@ -137,6 +137,28 @@ public final class TbbThreadingBridge {
 
     public static boolean isInitialized() {
         return initialized;
+    }
+
+    /**
+     * Dynamically updates the JVM-wide Intel oneTBB {@code max_allowed_parallelism} ceiling
+     * (clamped to {@code 1..CpuArchitecture.getLogicalCores()}). Safe to call live from Work Strategy UI.
+     */
+    public static synchronized void applyGlobalMaxParallelism(int requestedThreads) {
+        int logical = Math.max(1, CpuArchitecture.getLogicalCores());
+        int clamped = (requestedThreads <= 0) ? logical : Math.max(1, Math.min(logical, requestedThreads));
+        if (!initialized) {
+            return;
+        }
+        try {
+            TbbGlobalControl prev = globalControl;
+            globalControl = TbbGlobalControl.setMaxParallelism(clamped);
+            if (prev != null) {
+                prev.close();
+            }
+            LOGGER.info("[TbbThreadingBridge] Updated global TBB max parallelism to {}/{} logical cores.", clamped, logical);
+        } catch (Throwable t) {
+            LOGGER.warn("[TbbThreadingBridge] Failed updating global TBB parallelism: {}", t.getMessage());
+        }
     }
 
     /**

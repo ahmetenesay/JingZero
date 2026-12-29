@@ -380,31 +380,10 @@ public final class VoronoiShardPrototypePool {
         }
     }
 
-    public synchronized void tickRenderThread(VulkanContext ctx) {
-        if (!retiredBlasQueue.isEmpty()) {
-            for (int i = retiredBlasQueue.size() - 1; i >= 0; i--) {
-                RetiredBlas entry = retiredBlasQueue.get(i);
-                if (entry.remainingGraceFrames() <= 1) {
-                    try {
-                        entry.blas().destroy();
-                    } catch (Throwable ignored) {
-                    }
-                    retiredBlasQueue.remove(i);
-                } else {
-                    retiredBlasQueue.set(i, new RetiredBlas(entry.blas(), entry.remainingGraceFrames() - 1));
-                }
-            }
-        }
-        int rebuilt = 0;
-        if (ctx != null && ctx.isInitialized() && ctx.isRayTracingEnabled()) {
-            for (int i = 0; i < MAX_SLOTS && rebuilt < 4; i++) {
-                ShardSlot slot = slots[i];
-                if (slot != null && (slot.pendingMesh != null || (slot.blas == null && slot.meshData != null))) {
-                    slot.getOrBuildBlasOnRenderThread(ctx);
-                    rebuilt++;
-                }
-            }
-        }
+    private static float randF(boolean useTrng, ThreadLocalRandom rng, float min, float max) {
+        return useTrng
+                ? net.chiretallyn.jing_zero.hardware.HardwareTrng.nextFloat(min, max)
+                : rng.nextFloat(min, max);
     }
 
     private synchronized void deferDestroyBlas(VulkanBLAS blas) {
@@ -413,32 +392,10 @@ public final class VoronoiShardPrototypePool {
         }
     }
 
-    private void maybeScheduleRollingRefresh(int activeCount) {
-        long now = System.nanoTime();
-        if (now - lastRefreshNanos < 450_000_000L) {
-            return;
-        }
-        if (!bgSynthQueued.compareAndSet(false, true)) {
-            return;
-        }
-        lastRefreshNanos = now;
-        final int targetIdx = Math.floorMod(rotatingCursor++, activeCount);
-        final int triCap = cachedTriangleCap;
-        try {
-            TbbThreadingBridge.enqueueCompute(() -> {
-                try {
-                    ShardSlot target = slots[targetIdx];
-                    if (target != null) {
-                        target.pendingMesh = generateNonDeterministicConvexShard(target.morphology, triCap);
-                    }
-                } catch (Throwable ignored) {
-                } finally {
-                    bgSynthQueued.set(false);
-                }
-            });
-        } catch (Throwable ignored) {
-            bgSynthQueued.set(false);
-        }
+    private static double randD(boolean useTrng, ThreadLocalRandom rng, double min, double max) {
+        return useTrng
+                ? net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble(min, max)
+                : rng.nextDouble(min, max);
     }
 
     public long getTotalShapesGenerated() {
@@ -466,158 +423,31 @@ public final class VoronoiShardPrototypePool {
         return generateNonDeterministicConvexShard(all[ThreadLocalRandom.current().nextInt(all.length)], maxTriangles);
     }
 
-    /**
-     * Generates a fresh, non-deterministic watertight convex shard tailored to {@code morphology},
-     * centered at its exact geometric/BEPU center of mass so resting contacts sit completely flush.
-     */
-    public ShardMeshData generateNonDeterministicConvexShard(ShardMorphology morphology, int maxTriangles) {
-        int clampedMaxTris = Math.max(16, Math.min(128, maxTriangles));
-        ThreadLocalRandom rng = ThreadLocalRandom.current();
-        long seed = rng.nextLong() ^ System.nanoTime() ^ (totalShapesGenerated.incrementAndGet() * 0x9E3779B97F4A7C15L);
-
-        for (int attempt = 0; attempt < 6; attempt++) {
-            float hx, hy, hz;
-            int minCuts, maxCuts;
-            float cutMinFrac, cutMaxFrac;
-            boolean biasRimCuts = false;
-
-            switch (morphology) {
-                case BLOCK_CHUNK -> {
-                    // Recognizable cleaved block chunks with crisp flat exterior faces + chipped corners
-                    hx = rng.nextFloat(0.18f, 0.36f);
-                    hy = rng.nextFloat(0.15f, 0.34f);
-                    hz = rng.nextFloat(0.18f, 0.36f);
-                    minCuts = 3;
-                    maxCuts = 7;
-                    cutMinFrac = 0.68f;
-                    cutMaxFrac = 0.90f;
-                }
-                case LONG_SPLINTER -> {
-                    // Long fibrous wood splinters / snapped beams (strong aspect ratio!)
-                    hx = rng.nextFloat(0.32f, 0.56f);
-                    hy = rng.nextFloat(0.045f, 0.095f);
-                    hz = rng.nextFloat(0.055f, 0.125f);
-                    minCuts = 4;
-                    maxCuts = 9;
-                    cutMinFrac = 0.65f;
-                    cutMaxFrac = 0.90f;
-                }
-                case SHARP_GLASS_SHARD -> {
-                    // Razor-thin polygonal glass / ice blades with acute silhouette cuts
-                    hx = rng.nextFloat(0.16f, 0.34f);
-                    hy = rng.nextFloat(0.016f, 0.032f);
-                    hz = rng.nextFloat(0.14f, 0.32f);
-                    minCuts = 5;
-                    maxCuts = 10;
-                    cutMinFrac = 0.58f;
-                    cutMaxFrac = 0.86f;
-                    biasRimCuts = true;
-                }
-                case FLAT_SLAB -> {
-                    // Broad layered rock/slate/brick plates that slap flat onto the floor
-                    hx = rng.nextFloat(0.20f, 0.38f);
-                    hy = rng.nextFloat(0.045f, 0.095f);
-                    hz = rng.nextFloat(0.18f, 0.36f);
-                    minCuts = 5;
-                    maxCuts = 11;
-                    cutMinFrac = 0.64f;
-                    cutMaxFrac = 0.88f;
-                    biasRimCuts = true;
-                }
-                case GRANULAR_CLUMP -> {
-                    // Compact irregular soil/sand/gravel/snow aggregate clods
-                    hx = rng.nextFloat(0.09f, 0.18f);
-                    hy = rng.nextFloat(0.08f, 0.16f);
-                    hz = rng.nextFloat(0.09f, 0.18f);
-                    minCuts = 8;
-                    maxCuts = 15;
-                    cutMinFrac = 0.60f;
-                    cutMaxFrac = 0.86f;
-                }
-                case LEAF_CHIP -> {
-                    // Delicate lightweight fluttering leaf/petal wafers
-                    hx = rng.nextFloat(0.10f, 0.22f);
-                    hy = rng.nextFloat(0.010f, 0.018f);
-                    hz = rng.nextFloat(0.08f, 0.18f);
-                    minCuts = 4;
-                    maxCuts = 8;
-                    cutMinFrac = 0.62f;
-                    cutMaxFrac = 0.88f;
-                    biasRimCuts = true;
-                }
-                default -> { // JAGGED_ROCK
-                    // Rich multi-faceted Voronoi rock polyhedra (high face complexity, NOT simple tetrahedra!)
-                    hx = rng.nextFloat(0.16f, 0.34f);
-                    hy = rng.nextFloat(0.14f, 0.30f);
-                    hz = rng.nextFloat(0.16f, 0.34f);
-                    minCuts = (clampedMaxTris >= 96) ? 10 : 7;
-                    maxCuts = (clampedMaxTris >= 96) ? 18 : 13;
-                    cutMinFrac = 0.62f;
-                    cutMaxFrac = 0.88f;
-                }
-            }
-
-            List<PolyFace> poly = createInitialBoxPolyhedron(hx, hy, hz);
-            int targetCuts = rng.nextInt(minCuts, maxCuts + 1);
-
-            for (int cut = 0; cut < targetCuts; cut++) {
-                float nx, ny, nz;
-                if (biasRimCuts && cut < targetCuts - 1) {
-                    // Mostly lateral rim cuts preserving the flat top & bottom faces of glass/slabs/leaves!
-                    double phi = rng.nextDouble(0.0, Math.PI * 2.0);
-                    ny = rng.nextFloat(-0.28f, 0.28f);
-                    float rxy = (float) Math.sqrt(Math.max(0.01f, 1.0f - ny * ny));
-                    nx = (float) (rxy * Math.cos(phi));
-                    nz = (float) (rxy * Math.sin(phi));
-                } else {
-                    double u = rng.nextDouble(-1.0, 1.0);
-                    double phi = rng.nextDouble(0.0, Math.PI * 2.0);
-                    double rxy = Math.sqrt(Math.max(0.0, 1.0 - u * u));
-                    nx = (float) (rxy * Math.cos(phi));
-                    ny = (float) u;
-                    nz = (float) (rxy * Math.sin(phi));
-                }
-
-                float minProj = Float.POSITIVE_INFINITY;
-                float maxProj = Float.NEGATIVE_INFINITY;
-                for (PolyFace f : poly) {
-                    for (float[] v : f.verts) {
-                        float p = v[0] * nx + v[1] * ny + v[2] * nz;
-                        if (p < minProj) minProj = p;
-                        if (p > maxProj) maxProj = p;
+    public synchronized void tickRenderThread(VulkanContext ctx) {
+        if (!retiredBlasQueue.isEmpty()) {
+            for (int i = retiredBlasQueue.size() - 1; i >= 0; i--) {
+                RetiredBlas entry = retiredBlasQueue.get(i);
+                if (entry.remainingGraceFrames() <= 1) {
+                    try {
+                        entry.blas().destroy();
+                    } catch (Throwable ignored) {
                     }
+                    retiredBlasQueue.remove(i);
+                } else {
+                    retiredBlasQueue.set(i, new RetiredBlas(entry.blas(), entry.remainingGraceFrames() - 1));
                 }
-                float span = maxProj - minProj;
-                if (span < 0.03f) {
-                    continue;
-                }
-                float d = minProj + span * rng.nextFloat(cutMinFrac, cutMaxFrac);
-
-                List<PolyFace> candidate = clipPolyhedronHalfSpace(poly, nx, ny, nz, d);
-                if (candidate == null || candidate.size() < 5) {
-                    continue;
-                }
-                int estTris = estimateTriangleCount(candidate);
-                if (estTris > clampedMaxTris) {
-                    break;
-                }
-                poly = candidate;
-            }
-
-            ShardMeshData baked = bakePolyhedronToMeshData(seed, morphology, poly, clampedMaxTris);
-            if (baked != null) {
-                return baked;
             }
         }
-
-        List<PolyFace> fallbackBox = createInitialBoxPolyhedron(0.24f, 0.16f, 0.22f);
-        List<PolyFace> sliced = clipPolyhedronHalfSpace(fallbackBox, 0.57735f, 0.57735f, 0.57735f, 0.22f);
-        ShardMeshData baked = bakePolyhedronToMeshData(
-                seed, morphology, (sliced != null && sliced.size() >= 5) ? sliced : fallbackBox, clampedMaxTris);
-        if (baked != null) {
-            return baked;
+        int rebuilt = 0;
+        if (ctx != null && ctx.isInitialized() && ctx.isRayTracingEnabled()) {
+            for (int i = 0; i < MAX_SLOTS && rebuilt < 2; i++) {
+                ShardSlot slot = slots[i];
+                if (slot != null && (slot.pendingMesh != null || (slot.blas == null && slot.meshData != null))) {
+                    slot.getOrBuildBlasOnRenderThread(ctx);
+                    rebuilt++;
+                }
+            }
         }
-        throw new IllegalStateException("Failed to synthesize valid convex shard mesh");
     }
 
     // =========================================================================
@@ -931,6 +761,199 @@ public final class VoronoiShardPrototypePool {
             }
         }
         return tris;
+    }
+
+    private void maybeScheduleRollingRefresh(int activeCount) {
+        boolean useTrng = JZPhysicsConfig.getInstance().fractureRngMode == JZPhysicsConfig.RNG_MODE_TRUE_RANDOM;
+        long intervalNs = useTrng ? 90_000_000L : 450_000_000L;
+        long now = System.nanoTime();
+        if (now - lastRefreshNanos < intervalNs) {
+            return;
+        }
+        if (!bgSynthQueued.compareAndSet(false, true)) {
+            return;
+        }
+        lastRefreshNanos = now;
+        final int targetIdx = useTrng
+                ? Math.floorMod(net.chiretallyn.jing_zero.hardware.HardwareTrng.nextInt(activeCount), activeCount)
+                : Math.floorMod(rotatingCursor++, activeCount);
+        final int triCap = cachedTriangleCap;
+        try {
+            TbbThreadingBridge.enqueueCompute(() -> {
+                try {
+                    ShardSlot target = slots[targetIdx];
+                    if (target != null) {
+                        target.pendingMesh = generateNonDeterministicConvexShard(target.morphology, triCap);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    bgSynthQueued.set(false);
+                }
+            });
+        } catch (Throwable ignored) {
+            bgSynthQueued.set(false);
+        }
+    }
+
+    /**
+     * Generates a fresh, non-deterministic watertight convex shard tailored to {@code morphology},
+     * centered at its exact geometric/BEPU center of mass so resting contacts sit completely flush.
+     */
+    public ShardMeshData generateNonDeterministicConvexShard(ShardMorphology morphology, int maxTriangles) {
+        int clampedMaxTris = Math.max(16, Math.min(128, maxTriangles));
+        boolean useTrng = JZPhysicsConfig.getInstance().fractureRngMode == JZPhysicsConfig.RNG_MODE_TRUE_RANDOM;
+        ThreadLocalRandom rng = ThreadLocalRandom.current();
+        long seed = (useTrng
+                ? net.chiretallyn.jing_zero.hardware.HardwareTrng.nextLong()
+                : rng.nextLong())
+                ^ System.nanoTime()
+                ^ (totalShapesGenerated.incrementAndGet() * 0x9E3779B97F4A7C15L);
+
+        for (int attempt = 0; attempt < 6; attempt++) {
+            float hx, hy, hz;
+            int minCuts, maxCuts;
+            float cutMinFrac, cutMaxFrac;
+            boolean biasRimCuts = false;
+
+            switch (morphology) {
+                case BLOCK_CHUNK -> {
+                    // Recognizable cleaved block chunks with crisp flat exterior faces + chipped corners
+                    hx = randF(useTrng, rng, 0.11f, 0.24f);
+                    hy = randF(useTrng, rng, 0.09f, 0.22f);
+                    hz = randF(useTrng, rng, 0.11f, 0.24f);
+                    minCuts = 3;
+                    maxCuts = 7;
+                    cutMinFrac = 0.68f;
+                    cutMaxFrac = 0.90f;
+                }
+                case LONG_SPLINTER -> {
+                    // Long fibrous wood splinters / snapped beams (strong aspect ratio!)
+                    hx = randF(useTrng, rng, 0.20f, 0.38f);
+                    hy = randF(useTrng, rng, 0.032f, 0.068f);
+                    hz = randF(useTrng, rng, 0.040f, 0.088f);
+                    minCuts = 4;
+                    maxCuts = 9;
+                    cutMinFrac = 0.65f;
+                    cutMaxFrac = 0.90f;
+                }
+                case SHARP_GLASS_SHARD -> {
+                    // Razor-thin polygonal glass / ice blades with acute silhouette cuts
+                    hx = randF(useTrng, rng, 0.10f, 0.24f);
+                    hy = randF(useTrng, rng, 0.012f, 0.024f);
+                    hz = randF(useTrng, rng, 0.09f, 0.22f);
+                    minCuts = 5;
+                    maxCuts = 10;
+                    cutMinFrac = 0.58f;
+                    cutMaxFrac = 0.86f;
+                    biasRimCuts = true;
+                }
+                case FLAT_SLAB -> {
+                    // Broad layered rock/slate/brick plates that slap flat onto the floor
+                    hx = randF(useTrng, rng, 0.13f, 0.26f);
+                    hy = randF(useTrng, rng, 0.030f, 0.068f);
+                    hz = randF(useTrng, rng, 0.12f, 0.24f);
+                    minCuts = 5;
+                    maxCuts = 11;
+                    cutMinFrac = 0.64f;
+                    cutMaxFrac = 0.88f;
+                    biasRimCuts = true;
+                }
+                case GRANULAR_CLUMP -> {
+                    // Compact irregular soil/sand/gravel/snow aggregate clods
+                    hx = randF(useTrng, rng, 0.06f, 0.13f);
+                    hy = randF(useTrng, rng, 0.05f, 0.11f);
+                    hz = randF(useTrng, rng, 0.06f, 0.13f);
+                    minCuts = 8;
+                    maxCuts = 15;
+                    cutMinFrac = 0.60f;
+                    cutMaxFrac = 0.86f;
+                }
+                case LEAF_CHIP -> {
+                    // Delicate lightweight fluttering leaf/petal wafers
+                    hx = randF(useTrng, rng, 0.07f, 0.15f);
+                    hy = randF(useTrng, rng, 0.008f, 0.015f);
+                    hz = randF(useTrng, rng, 0.06f, 0.13f);
+                    minCuts = 4;
+                    maxCuts = 8;
+                    cutMinFrac = 0.62f;
+                    cutMaxFrac = 0.88f;
+                    biasRimCuts = true;
+                }
+                default -> { // JAGGED_ROCK
+                    // Rich multi-faceted Voronoi rock polyhedra (high face complexity, NOT simple tetrahedra!)
+                    hx = randF(useTrng, rng, 0.10f, 0.24f);
+                    hy = randF(useTrng, rng, 0.09f, 0.21f);
+                    hz = randF(useTrng, rng, 0.10f, 0.24f);
+                    minCuts = (clampedMaxTris >= 96) ? 10 : 7;
+                    maxCuts = (clampedMaxTris >= 96) ? 18 : 13;
+                    cutMinFrac = 0.62f;
+                    cutMaxFrac = 0.88f;
+                }
+            }
+
+            List<PolyFace> poly = createInitialBoxPolyhedron(hx, hy, hz);
+            int targetCuts = useTrng
+                    ? net.chiretallyn.jing_zero.hardware.HardwareTrng.nextInt(minCuts, maxCuts + 1)
+                    : rng.nextInt(minCuts, maxCuts + 1);
+
+            for (int cut = 0; cut < targetCuts; cut++) {
+                float nx, ny, nz;
+                if (biasRimCuts && cut < targetCuts - 1) {
+                    // Mostly lateral rim cuts preserving the flat top & bottom faces of glass/slabs/leaves!
+                    double phi = randD(useTrng, rng, 0.0, Math.PI * 2.0);
+                    ny = randF(useTrng, rng, -0.28f, 0.28f);
+                    float rxy = (float) Math.sqrt(Math.max(0.01f, 1.0f - ny * ny));
+                    nx = (float) (rxy * Math.cos(phi));
+                    nz = (float) (rxy * Math.sin(phi));
+                } else {
+                    double u = randD(useTrng, rng, -1.0, 1.0);
+                    double phi = randD(useTrng, rng, 0.0, Math.PI * 2.0);
+                    double rxy = Math.sqrt(Math.max(0.0, 1.0 - u * u));
+                    nx = (float) (rxy * Math.cos(phi));
+                    ny = (float) u;
+                    nz = (float) (rxy * Math.sin(phi));
+                }
+
+                float minProj = Float.POSITIVE_INFINITY;
+                float maxProj = Float.NEGATIVE_INFINITY;
+                for (PolyFace f : poly) {
+                    for (float[] v : f.verts) {
+                        float p = v[0] * nx + v[1] * ny + v[2] * nz;
+                        if (p < minProj) minProj = p;
+                        if (p > maxProj) maxProj = p;
+                    }
+                }
+                float span = maxProj - minProj;
+                if (span < 0.03f) {
+                    continue;
+                }
+                float d = minProj + span * randF(useTrng, rng, cutMinFrac, cutMaxFrac);
+
+                List<PolyFace> candidate = clipPolyhedronHalfSpace(poly, nx, ny, nz, d);
+                if (candidate == null || candidate.size() < 5) {
+                    continue;
+                }
+                int estTris = estimateTriangleCount(candidate);
+                if (estTris > clampedMaxTris) {
+                    break;
+                }
+                poly = candidate;
+            }
+
+            ShardMeshData baked = bakePolyhedronToMeshData(seed, morphology, poly, clampedMaxTris);
+            if (baked != null) {
+                return baked;
+            }
+        }
+
+        List<PolyFace> fallbackBox = createInitialBoxPolyhedron(0.24f, 0.16f, 0.22f);
+        List<PolyFace> sliced = clipPolyhedronHalfSpace(fallbackBox, 0.57735f, 0.57735f, 0.57735f, 0.22f);
+        ShardMeshData baked = bakePolyhedronToMeshData(
+                seed, morphology, (sliced != null && sliced.size() >= 5) ? sliced : fallbackBox, clampedMaxTris);
+        if (baked != null) {
+            return baked;
+        }
+        throw new IllegalStateException("Failed to synthesize valid convex shard mesh");
     }
 
     private record PolyFace(float nx, float ny, float nz, List<float[]> verts) {

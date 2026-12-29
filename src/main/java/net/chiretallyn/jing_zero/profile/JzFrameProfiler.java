@@ -28,7 +28,13 @@ public final class JzFrameProfiler {
     public static final int SLOT_MESHLET_QUEUE = 2;
     public static final int SLOT_CLOTH = 3;
     public static final int SLOT_LEASH = 4;
-    public static final int SLOT_COUNT = 5;
+    public static final int SLOT_FENCE_WAIT = 5;
+    public static final int SLOT_ACQUIRE_IMG = 6;
+    public static final int SLOT_QUEUE_SUBMIT = 7;
+    public static final int SLOT_PRESENT = 8;
+    public static final int SLOT_FRACTURE = 9;
+    public static final int SLOT_STREAMLINE = 10;
+    public static final int SLOT_COUNT = 11;
     private static final Logger LOGGER = LogManager.getLogger("JingZero-Profiler");
     private static final JzFrameProfiler INSTANCE = new JzFrameProfiler();
     private static final String[] SLOT_LABELS = {
@@ -36,7 +42,13 @@ public final class JzFrameProfiler {
             "JZ::ChunkBlasBuild",
             "JZ::ChunkMeshletQueue",
             "JZ::ClothSimRender",
-            "JZ::LeashSimRender"
+            "JZ::LeashSimRender",
+            "JZ::FenceWait",
+            "JZ::AcquireImg",
+            "JZ::QueueSubmit",
+            "JZ::QueuePresent",
+            "JZ::FractureBEPU",
+            "JZ::Streamline"
     };
 
     // Persistent off-heap ASCII C-strings for zero-allocation NVTX pushes
@@ -77,7 +89,13 @@ public final class JzFrameProfiler {
             ProfilerDomain.JZ_RAYTRACING,
             ProfilerDomain.JZ_MESHLET,
             ProfilerDomain.JZ_PHYSICS,
-            ProfilerDomain.JZ_PHYSICS
+            ProfilerDomain.JZ_PHYSICS,
+            ProfilerDomain.JZ_VULKAN,
+            ProfilerDomain.JZ_VULKAN,
+            ProfilerDomain.JZ_VULKAN,
+            ProfilerDomain.JZ_VULKAN,
+            ProfilerDomain.JZ_PHYSICS,
+            ProfilerDomain.JZ_VULKAN
     };
 
     /**
@@ -86,7 +104,7 @@ public final class JzFrameProfiler {
      * @return start timestamp in nanoseconds from {@link System#nanoTime()}
      */
     public long begin(int slot) {
-        if (slot >= 0 && slot < SLOT_COUNT && slot != SLOT_MESHLET_QUEUE) {
+        if (slot >= 0 && slot < SLOT_COUNT && slot != SLOT_MESHLET_QUEUE && slot < SLOT_FENCE_WAIT) {
             JzProfilerManager pm = JzProfilerManager.getInstance();
             if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
                 pm.begin(SLOT_DOMAINS[slot], SLOT_LABELS[slot]);
@@ -105,7 +123,7 @@ public final class JzFrameProfiler {
         if (slot >= 0 && slot < SLOT_COUNT) {
             accNanos[slot].addAndGet(Math.max(0L, elapsed));
             accCalls[slot].incrementAndGet();
-            if (slot != SLOT_MESHLET_QUEUE) {
+            if (slot != SLOT_MESHLET_QUEUE && slot < SLOT_FENCE_WAIT) {
                 JzProfilerManager pm = JzProfilerManager.getInstance();
                 if (pm.isAnyNativeReady() || pm.isAnyTimelineRecording()) {
                     pm.end(SLOT_DOMAINS[slot], startNanos, SLOT_LABELS[slot]);
@@ -113,6 +131,17 @@ public final class JzFrameProfiler {
                     UniversalNativeFastBridge.nvtxPop();
                 }
             }
+        }
+    }
+
+    /**
+     * Zero-overhead wall-clock sample for high-frequency Vulkan sync/present spans.
+     */
+    public void recordSpan(int slot, long startNanos) {
+        long elapsed = System.nanoTime() - startNanos;
+        if (slot >= 0 && slot < SLOT_COUNT) {
+            accNanos[slot].addAndGet(Math.max(0L, elapsed));
+            accCalls[slot].incrementAndGet();
         }
     }
 
@@ -172,6 +201,12 @@ public final class JzFrameProfiler {
         double mqMs = ns[SLOT_MESHLET_QUEUE] * 1e-6;
         double clMs = ns[SLOT_CLOTH] * 1e-6;
         double lsMs = ns[SLOT_LEASH] * 1e-6;
+        double fwMs = ns[SLOT_FENCE_WAIT] * 1e-6;
+        double aqMs = ns[SLOT_ACQUIRE_IMG] * 1e-6;
+        double sbMs = ns[SLOT_QUEUE_SUBMIT] * 1e-6;
+        double prMs = ns[SLOT_PRESENT] * 1e-6;
+        double frMs = ns[SLOT_FRACTURE] * 1e-6;
+        double slMs = ns[SLOT_STREAMLINE] * 1e-6;
 
         boolean nvtxOn = UniversalNativeFastBridge.isNvtxFastAvailable();
         boolean vtuneOn = false;
@@ -181,13 +216,14 @@ public final class JzFrameProfiler {
         }
 
         LOGGER.info(String.format(
-                "[JzProfiler:%s] fps=%.1f | peak=%.1fms | meshBuild=%.1fms(%d) | blasBuild=%.1fms(%d) | meshQueue=%.1fms(%d) | cloth=%.1fms(%d) | leash=%.1fms(%d) | nvtx=%s vtune=%s",
+                "[JzProfiler:%s] fps=%.1f | peak=%.1fms | meshBuild=%.1fms(%d) | blasBuild=%.1fms(%d) | meshQueue=%.1fms(%d) | cloth=%.1fms(%d) | leash=%.1fms(%d) | fence=%.1fms | acq=%.1fms | submit=%.1fms | present=%.1fms | frac=%.1fms | sl=%.1fms | nvtx=%s vtune=%s",
                 tag, fps, peakMs,
                 mbMs, calls[SLOT_MESHLET_BUILD],
                 bbMs, calls[SLOT_BLAS_BUILD],
                 mqMs, calls[SLOT_MESHLET_QUEUE],
                 clMs, calls[SLOT_CLOTH],
                 lsMs, calls[SLOT_LEASH],
+                fwMs, aqMs, sbMs, prMs, frMs, slMs,
                 nvtxOn ? "ON" : "off",
                 vtuneOn ? "ON" : "off"
         ));

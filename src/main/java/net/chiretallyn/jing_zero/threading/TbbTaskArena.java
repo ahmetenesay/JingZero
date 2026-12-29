@@ -324,10 +324,9 @@ public final class TbbTaskArena implements AutoCloseable {
     private static TbbTaskArena createComputeArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int threadsPerCore = type.hasSmt() ? 2 : 1;
-        // Reserve 2 cores on >= 12 logical core CPUs (1 on >= 8) so RenderThread, ServerThread,
-        // Vulkan driver, Audio, and DWM never spin-contend with TBB workers!
-        int baseCompute = CpuArchitecture.getOptimalComputeTileConcurrency();
-        int concurrency = (baseCompute >= 12) ? (baseCompute - 2) : ((baseCompute >= 8) ? (baseCompute - 1) : baseCompute);
+        // Scale dynamically to ALL logical cores (respecting HT/SMT vs non-HT topology automatically;
+        // individual subsystem ceilings are controlled live via JZWorkStrategyConfig sliders).
+        int concurrency = Math.max(1, CpuArchitecture.getLogicalCores());
 
         // Priority 0 = Normal, spans P + E compute-tile cores with HighQoS (never throttled to E-cores only!)
         return createExWithRole(-1, concurrency, -1, threadsPerCore, 0, 0,

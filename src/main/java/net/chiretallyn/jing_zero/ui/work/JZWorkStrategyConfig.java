@@ -3,6 +3,7 @@ package net.chiretallyn.jing_zero.ui.work;
 import net.chiretallyn.jing_zero.threading.CpuArchitecture;
 import net.chiretallyn.jing_zero.threading.CpuThreadScheduler;
 import net.chiretallyn.jing_zero.threading.TbbTaskArena;
+import net.chiretallyn.jing_zero.threading.TbbThreadingBridge;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -68,9 +69,35 @@ public final class JZWorkStrategyConfig {
     public boolean tbbParallelChunkLoading = true;
 
     /**
-     * TBB concurrent chunk meshing worker cap: 0 = Auto (scales to physical cores), or explicit 2..16.
+     * Global TBB max_allowed_parallelism cap: 0 = Auto (ALL logical cores, HT/SMT topology-aware),
+     * or explicit 1..logicalCores.
+     */
+    public int tbbGlobalMaxParallelism = 0;
+
+    /**
+     * TBB concurrent chunk meshing worker cap: 0 = Auto (ALL logical cores), or explicit 1..logicalCores.
      */
     public int tbbChunkWorkerBudget = 0;
+
+    /**
+     * TBB concurrent worldgen &amp; region prefetch worker cap: 0 = Auto (ALL logical cores), or explicit 1..logicalCores.
+     */
+    public int tbbWorldGenWorkerBudget = 0;
+
+    /**
+     * TBB concurrent Distant Horizons LOD worker cap: 0 = Auto (ALL logical cores), or explicit 1..logicalCores.
+     */
+    public int tbbDhWorkerBudget = 0;
+
+    /**
+     * TBB concurrent physics / BEPU simulation worker cap: 0 = Auto (ALL logical cores), or explicit 1..logicalCores.
+     */
+    public int tbbPhysicsWorkerBudget = 0;
+
+    /**
+     * TBB concurrent Zstd / SQLite WAL storage worker cap: 0 = Auto (ALL logical cores), or explicit 1..logicalCores.
+     */
+    public int tbbIoStorageWorkerBudget = 0;
 
     /**
      * Offloads batched OMM + BLAS builds and static BLAS compactions onto dedicated Vulkan Async Compute Queue 2
@@ -159,13 +186,37 @@ public final class JZWorkStrategyConfig {
                 : (CpuArchitecture.isTbbBindActive() ? "tbbbind_2_5 (Auto Fallback)" : "Unconstrained TBB");
     }
 
+    public static int getMaxLogicalThreadBudget() {
+        return Math.max(1, CpuArchitecture.getLogicalCores());
+    }
+
+    private static int resolveBudget(int raw) {
+        int max = getMaxLogicalThreadBudget();
+        return (raw <= 0) ? max : Math.max(1, Math.min(max, raw));
+    }
+
+    public int getEffectiveGlobalParallelism() {
+        return resolveBudget(tbbGlobalMaxParallelism);
+    }
+
     public int getEffectiveTbbChunkWorkers() {
-        if (tbbChunkWorkerBudget > 0) {
-            return Math.max(2, Math.min(16, tbbChunkWorkerBudget));
-        }
-        int phys = Math.max(4, CpuArchitecture.getPhysicalCores());
-        // Reserve 2 cores for Render/Server main threads; saturate remaining P+E cores via TBB work-stealing
-        return Math.max(4, Math.min(16, phys - 2));
+        return resolveBudget(tbbChunkWorkerBudget);
+    }
+
+    public int getEffectiveTbbWorldGenWorkers() {
+        return resolveBudget(tbbWorldGenWorkerBudget);
+    }
+
+    public int getEffectiveTbbDhWorkers() {
+        return resolveBudget(tbbDhWorkerBudget);
+    }
+
+    public int getEffectiveTbbPhysicsWorkers() {
+        return resolveBudget(tbbPhysicsWorkerBudget);
+    }
+
+    public int getEffectiveTbbIoStorageWorkers() {
+        return resolveBudget(tbbIoStorageWorkerBudget);
     }
 
     public int getEffectiveTlasWaveChunkThreshold() {
@@ -189,8 +240,14 @@ public final class JZWorkStrategyConfig {
     }
 
     public void applyToEngine() {
+        int maxLog = getMaxLogicalThreadBudget();
         strategyMode = (strategyMode == STRATEGY_TBBBIND_2_5) ? STRATEGY_TBBBIND_2_5 : STRATEGY_SOFT_OS_FOCUS;
-        tbbChunkWorkerBudget = Math.max(0, Math.min(16, tbbChunkWorkerBudget));
+        tbbGlobalMaxParallelism = Math.max(0, Math.min(maxLog, tbbGlobalMaxParallelism));
+        tbbChunkWorkerBudget = Math.max(0, Math.min(maxLog, tbbChunkWorkerBudget));
+        tbbWorldGenWorkerBudget = Math.max(0, Math.min(maxLog, tbbWorldGenWorkerBudget));
+        tbbDhWorkerBudget = Math.max(0, Math.min(maxLog, tbbDhWorkerBudget));
+        tbbPhysicsWorkerBudget = Math.max(0, Math.min(maxLog, tbbPhysicsWorkerBudget));
+        tbbIoStorageWorkerBudget = Math.max(0, Math.min(maxLog, tbbIoStorageWorkerBudget));
         blasBatchPolicy = (blasBatchPolicy == BLAS_BATCH_MANUAL) ? BLAS_BATCH_MANUAL : BLAS_BATCH_AUTO;
         blasManualBatchSize = Math.max(4, Math.min(64, blasManualBatchSize));
         tlasCommitWaveMode = Math.max(TLAS_WAVE_INSTANT, Math.min(TLAS_WAVE_CUSTOM, tlasCommitWaveMode));
@@ -198,6 +255,7 @@ public final class JZWorkStrategyConfig {
         tlasWaveMaxDelayMs = Math.max(50, Math.min(1000, tlasWaveMaxDelayMs));
         CpuThreadScheduler.setPreferTbbBindMode(strategyMode == STRATEGY_TBBBIND_2_5);
         TbbTaskArena.setPreferredWorkStrategy(strategyMode);
+        TbbThreadingBridge.applyGlobalMaxParallelism(getEffectiveGlobalParallelism());
     }
 
     public void copyFrom(JZWorkStrategyConfig other) {
@@ -205,8 +263,13 @@ public final class JZWorkStrategyConfig {
         this.strategyMode = other.strategyMode;
         this.adaptiveTickPriorityBoost = other.adaptiveTickPriorityBoost;
         this.hybridWorkStealing = other.hybridWorkStealing;
+        this.tbbGlobalMaxParallelism = other.tbbGlobalMaxParallelism;
         this.tbbParallelChunkLoading = other.tbbParallelChunkLoading;
         this.tbbChunkWorkerBudget = other.tbbChunkWorkerBudget;
+        this.tbbWorldGenWorkerBudget = other.tbbWorldGenWorkerBudget;
+        this.tbbDhWorkerBudget = other.tbbDhWorkerBudget;
+        this.tbbPhysicsWorkerBudget = other.tbbPhysicsWorkerBudget;
+        this.tbbIoStorageWorkerBudget = other.tbbIoStorageWorkerBudget;
         this.asyncComputeBlasEnabled = other.asyncComputeBlasEnabled;
         this.blasBatchPolicy = other.blasBatchPolicy;
         this.blasManualBatchSize = other.blasManualBatchSize;
@@ -225,8 +288,13 @@ public final class JZWorkStrategyConfig {
         this.strategyMode = STRATEGY_SOFT_OS_FOCUS;
         this.adaptiveTickPriorityBoost = true;
         this.hybridWorkStealing = true;
+        this.tbbGlobalMaxParallelism = 0;
         this.tbbParallelChunkLoading = true;
         this.tbbChunkWorkerBudget = 0;
+        this.tbbWorldGenWorkerBudget = 0;
+        this.tbbDhWorkerBudget = 0;
+        this.tbbPhysicsWorkerBudget = 0;
+        this.tbbIoStorageWorkerBudget = 0;
         this.asyncComputeBlasEnabled = true;
         this.blasBatchPolicy = BLAS_BATCH_AUTO;
         this.blasManualBatchSize = 16;
@@ -241,12 +309,18 @@ public final class JZWorkStrategyConfig {
             return;
         }
         Properties p = JZUnifiedXmlConfig.toProperties(entries);
+        int maxLog = getMaxLogicalThreadBudget();
         try {
             strategyMode = parseInt(p.getProperty("strategyMode"), STRATEGY_SOFT_OS_FOCUS, 0, 1);
             adaptiveTickPriorityBoost = parseBool(p.getProperty("adaptiveTickPriorityBoost"), true);
             hybridWorkStealing = parseBool(p.getProperty("hybridWorkStealing"), true);
+            tbbGlobalMaxParallelism = parseInt(p.getProperty("tbbGlobalMaxParallelism"), 0, 0, maxLog);
             tbbParallelChunkLoading = parseBool(p.getProperty("tbbParallelChunkLoading"), true);
-            tbbChunkWorkerBudget = parseInt(p.getProperty("tbbChunkWorkerBudget"), 0, 0, 16);
+            tbbChunkWorkerBudget = parseInt(p.getProperty("tbbChunkWorkerBudget"), 0, 0, maxLog);
+            tbbWorldGenWorkerBudget = parseInt(p.getProperty("tbbWorldGenWorkerBudget"), 0, 0, maxLog);
+            tbbDhWorkerBudget = parseInt(p.getProperty("tbbDhWorkerBudget"), 0, 0, maxLog);
+            tbbPhysicsWorkerBudget = parseInt(p.getProperty("tbbPhysicsWorkerBudget"), 0, 0, maxLog);
+            tbbIoStorageWorkerBudget = parseInt(p.getProperty("tbbIoStorageWorkerBudget"), 0, 0, maxLog);
             asyncComputeBlasEnabled = parseBool(p.getProperty("asyncComputeBlasEnabled"), true);
             blasBatchPolicy = parseInt(p.getProperty("blasBatchPolicy"), BLAS_BATCH_AUTO, 0, 1);
             blasManualBatchSize = parseInt(p.getProperty("blasManualBatchSize"), 16, 4, 64);
@@ -264,8 +338,13 @@ public final class JZWorkStrategyConfig {
             p.setProperty("strategyMode", Integer.toString(strategyMode));
             p.setProperty("adaptiveTickPriorityBoost", Boolean.toString(adaptiveTickPriorityBoost));
             p.setProperty("hybridWorkStealing", Boolean.toString(hybridWorkStealing));
+            p.setProperty("tbbGlobalMaxParallelism", Integer.toString(tbbGlobalMaxParallelism));
             p.setProperty("tbbParallelChunkLoading", Boolean.toString(tbbParallelChunkLoading));
             p.setProperty("tbbChunkWorkerBudget", Integer.toString(tbbChunkWorkerBudget));
+            p.setProperty("tbbWorldGenWorkerBudget", Integer.toString(tbbWorldGenWorkerBudget));
+            p.setProperty("tbbDhWorkerBudget", Integer.toString(tbbDhWorkerBudget));
+            p.setProperty("tbbPhysicsWorkerBudget", Integer.toString(tbbPhysicsWorkerBudget));
+            p.setProperty("tbbIoStorageWorkerBudget", Integer.toString(tbbIoStorageWorkerBudget));
             p.setProperty("asyncComputeBlasEnabled", Boolean.toString(asyncComputeBlasEnabled));
             p.setProperty("blasBatchPolicy", Integer.toString(blasBatchPolicy));
             p.setProperty("blasManualBatchSize", Integer.toString(blasManualBatchSize));

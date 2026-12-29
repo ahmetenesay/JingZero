@@ -448,7 +448,7 @@ public final class VulkanSwapchain {
             VkPresentInfoKHR.pImageIndices(presentInfo, pIndices);
             VkPresentInfoKHR.pResults(presentInfo, MemorySegment.NULL);
 
-            return Vulkan.vkQueuePresentKHR(queue, presentInfo);
+            return VulkanDlssUpscaler.getInstance().invokeInterposedQueuePresent(queue, presentInfo);
         }
     }
 

@@ -101,7 +101,9 @@ public final class BlockFractureManager {
     private static final int MAX_EXPLOSION_SHARD_BLOCKS_PER_BLAST = 72;
     private static final int MAX_SOUNDS_PER_TICK = 4;
     private static final int MAX_SECONDARY_BREAKS_PER_TICK = 6;
-    private static final float MAX_SHARD_SPEED = 42.0f;
+    private static final int MAX_STATIC_SYNCS_PER_STEP = 96;
+    private static final long MAX_BEPU_STEP_BUDGET_NANOS = 4_000_000L; // 4.0 ms/frame hard cap — NEVER freeze to 1 FPS!
+    private static final float MAX_SHARD_SPEED = 18.0f;
 
     private final Object simLock = new Object();
     // Exact 1:1 cached BEPU ConvexHull shapes per (prototypeSlot, sizeTier)
@@ -235,7 +237,7 @@ public final class BlockFractureManager {
                 bepuPool,
                 narrowCallbacks,
                 poseCallbacks,
-                new SolveDescription(6, 2)
+                new SolveDescription(3, 1)
         );
         this.sharedUnitCubeShape = simulation.Shapes.Add(new Box(1.0f, 1.0f, 1.0f));
     }
@@ -377,7 +379,8 @@ public final class BlockFractureManager {
 
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         int totalBlocks = toBlow.size();
-        int baseShardsPerBlock = Math.max(5, Math.min(18, Math.round(cfg.fractureShardsPerBlock * 0.65f)));
+        int baseShardsPerBlock = Math.max(6, Math.min(JZPhysicsConfig.MAX_SHARDS_PER_BLOCK,
+                Math.round(cfg.fractureShardsPerBlock * 0.75f)));
         int shardBudget = Math.min(cfg.fractureMaxActiveShards, MAX_EXPLOSION_SHARD_BLOCKS_PER_BLAST * baseShardsPerBlock);
         int spawnedForExplosion = 0;
 
@@ -584,8 +587,8 @@ public final class BlockFractureManager {
                 Vector3 localPos = new Vector3((float) (wx - originX), (float) (wy - originY), (float) (wz - originZ));
                 RigidPose pose = new RigidPose(localPos, initQ);
                 BodyVelocity vel = new BodyVelocity(new Vector3(vx, vy, vz), new Vector3(avx, avy, avz));
-                CollidableDescription collidable = new CollidableDescription(shapeIdx, 0.04f);
-                BodyActivityDescription activity = new BodyActivityDescription(0.08f, (byte) 20);
+                CollidableDescription collidable = new CollidableDescription(shapeIdx, 0.02f);
+                BodyActivityDescription activity = new BodyActivityDescription(0.18f, (byte) 12);
 
                 BodyHandle handle = simulation.Bodies.Add(
                         BodyDescription.CreateDynamic(pose, vel, scaledInertia, collidable, activity));
@@ -906,7 +909,12 @@ public final class BlockFractureManager {
         cachedWindX = windVel[0];
         cachedWindZ = windVel[2];
 
-        while (stepAccumulatorSec >= FIXED_DT && substeps < 3) {
+        long stepDeadlineNs = System.nanoTime() + MAX_BEPU_STEP_BUDGET_NANOS;
+        while (stepAccumulatorSec >= FIXED_DT && substeps < 2) {
+            if (substeps > 0 && System.nanoTime() > stepDeadlineNs) {
+                stepAccumulatorSec = 0.0f;
+                break;
+            }
             stepAccumulatorSec -= FIXED_DT;
             stepFixedBepu(level, FIXED_DT);
             substeps++;
@@ -930,7 +938,8 @@ public final class BlockFractureManager {
             simStepCounter++;
             maybeShiftOrigin(level);
 
-            // 1. Age shards, snapshot previous poses, and sync nearby terrain statics for moving shards
+            // 1. Age shards, snapshot previous poses, and sync nearby terrain statics ONLY when a shard enters a new block
+            int staticSyncBudget = MAX_STATIC_SYNCS_PER_STEP;
             var it = activeShards.iterator();
             while (it.hasNext()) {
                 ShardRigidBody b = it.next();
@@ -948,10 +957,19 @@ public final class BlockFractureManager {
                 b.prevQz = b.qz;
                 b.prevQw = b.qw;
 
-                if (level != null) {
+                if (level != null && staticSyncBudget > 0) {
                     BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
                     if (ref.Awake()) {
-                        ensureNeighborhoodStaticsAround(level, b.posX, b.posY, b.posZ, 1);
+                        int nbx = (int) Math.floor(b.posX);
+                        int nby = (int) Math.floor(b.posY);
+                        int nbz = (int) Math.floor(b.posZ);
+                        if (nbx != b.lastSyncBx || nby != b.lastSyncBy || nbz != b.lastSyncBz) {
+                            b.lastSyncBx = nbx;
+                            b.lastSyncBy = nby;
+                            b.lastSyncBz = nbz;
+                            ensureNeighborhoodStaticsAround(level, b.posX, b.posY, b.posZ, 1);
+                            staticSyncBudget--;
+                        }
                     }
                 }
             }
@@ -969,8 +987,25 @@ public final class BlockFractureManager {
                 ensureHeadlessFloorStatic();
             }
 
-            // 2. Step REAL BEPUphysics v2 Simulation (GJK/EPA ConvexHull manifolds + IslandSleeper + TBB Solver!)
-            simulation.Timestep(dt, null);
+            // 2. Step REAL BEPUphysics v2 Simulation (GJK/EPA ConvexHull manifolds + IslandSleeper + Intel oneTBB Solver!)
+            long frStepStart = System.nanoTime();
+            simulation.Timestep(dt, net.chiretallyn.bepu.utilities.TbbThreadDispatcher.getDefault());
+            long frStepNs = System.nanoTime() - frStepStart;
+            net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                    net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FRACTURE, frStepStart);
+            if (frStepNs > 25_000_000L) {
+                int awakeCount = 0;
+                for (ShardRigidBody sb : activeShards) {
+                    if (simulation.Bodies.BodyExists(sb.bodyHandle)
+                            && simulation.Bodies.GetBodyReference(sb.bodyHandle).Awake()) {
+                        awakeCount++;
+                    }
+                }
+                org.apache.logging.log4j.LogManager.getLogger("JingZero-Fracture").warn(
+                        "[BlockFractureManager] Slow BEPU step: {} ms (active={}, awake={}, statics={})",
+                        String.format(java.util.Locale.ROOT, "%.1f", frStepNs * 1e-6),
+                        activeShards.size(), awakeCount, worldStaticsByBlock.size());
+            }
 
             // 3. Read updated BEPU rigid-body poses back into world FP64 state
             for (ShardRigidBody b : activeShards) {
@@ -1088,6 +1123,7 @@ public final class BlockFractureManager {
         }
 
         float pt = Math.max(0.0f, Math.min(1.0f, partialTick));
+        long frSubStart = System.nanoTime();
         synchronized (simLock) {
             if (activeShards.isEmpty()) return;
 
@@ -1178,6 +1214,8 @@ public final class BlockFractureManager {
                 );
             }
         }
+        net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance().recordSpan(
+                net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_FRACTURE, frSubStart);
     }
 
     public int getActiveShardCount() {
@@ -1368,6 +1406,9 @@ public final class BlockFractureManager {
         public float ageSec = 0.0f;
         public float maxLifetimeSec;
         public volatile long lastSoundNanos = 0L;
+        public int lastSyncBx = Integer.MIN_VALUE;
+        public int lastSyncBy = Integer.MIN_VALUE;
+        public int lastSyncBz = Integer.MIN_VALUE;
 
         ShardRigidBody(
                 BodyHandle bodyHandle,
@@ -1559,6 +1600,9 @@ public final class BlockFractureManager {
             baseAngDamp = FloatVector.broadcast(BepuSimd.FLOAT_SPECIES, (float) Math.pow(0.66, dt));
         }
 
+        private static final int SIMD_LANES = BepuSimd.FLOAT_SPECIES.length();
+        private final ThreadLocal<float[][]> tlScratch = ThreadLocal.withInitial(() -> new float[5][SIMD_LANES]);
+
         @Override
         public void IntegrateVelocity(
                 IntVector bodyIndices,
@@ -1569,12 +1613,16 @@ public final class BlockFractureManager {
                 int workerIndex,
                 FloatVector dt,
                 BodyVelocityWide velocity) {
-            int lanes = BepuSimd.FLOAT_SPECIES.length();
-            float[] windAx = new float[lanes];
-            float[] windAz = new float[lanes];
-            float[] extraLiftY = new float[lanes];
-            float[] linDampArr = new float[lanes];
-            float[] angDampArr = new float[lanes];
+            int lanes = SIMD_LANES;
+            float[][] scratch = tlScratch.get();
+            float[] windAx = scratch[0];
+            float[] windAz = scratch[1];
+            float[] extraLiftY = scratch[2];
+            float[] linDampArr = scratch[3];
+            float[] angDampArr = scratch[4];
+            java.util.Arrays.fill(windAx, 0.0f);
+            java.util.Arrays.fill(windAz, 0.0f);
+            java.util.Arrays.fill(extraLiftY, 0.0f);
 
             var activeSet = (sim != null) ? sim.Bodies.ActiveSet() : null;
             float wX = cachedWindX;
