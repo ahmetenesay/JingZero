@@ -793,6 +793,7 @@ public final class VulkanBlasBatchManager {
         if (scratchCarriers[scratchSlot] == null || scratchCaps[scratchSlot] < targetScratch) {
             if (scratchCarriers[scratchSlot] != null) {
                 var old = scratchCarriers[scratchSlot];
+                ctx.unregisterBdaRange(scratchDeviceAddrs[scratchSlot], "BLAS_SCRATCH[" + scratchSlot + "]");
                 ctx.deferCleanup(old::close);
             }
             long allocSize = Math.max(targetScratch, scratchCaps[scratchSlot] * 2L);
@@ -801,6 +802,7 @@ public final class VulkanBlasBatchManager {
             scratchCarriers[scratchSlot] = ctx.createBufferCarrier(allocSize, 0x20 | 0x00020000 /* STORAGE | BDA */, 1 /* DEVICE_LOCAL */, true);
             scratchCaps[scratchSlot] = allocSize;
             scratchDeviceAddrs[scratchSlot] = ctx.getBufferDeviceAddress(scratchCarriers[scratchSlot].buffer());
+            ctx.registerBdaRange(scratchDeviceAddrs[scratchSlot], allocSize, "BLAS_SCRATCH[" + scratchSlot + "]");
         }
     }
 

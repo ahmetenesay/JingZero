@@ -3090,6 +3090,65 @@ public final class VulkanContext {
         }
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<Long, BdaEntry> LIVE_BDAS =
+            new java.util.concurrent.ConcurrentHashMap<>(1024);
+    private static final BdaEntry[] FREED_BDAS = new BdaEntry[256];
+    private static final java.util.concurrent.atomic.AtomicInteger FREED_BDA_CURSOR =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    public static String describeBdaAddress(long addr) {
+        if (addr == 0L) return "NULL";
+        BdaEntry nearest = null;
+        long nearestDelta = Long.MAX_VALUE;
+        for (BdaEntry e : LIVE_BDAS.values()) {
+            if (addr >= e.start() && addr < e.end()) {
+                return "LIVE:" + e.label() + "+0x" + Long.toHexString(addr - e.start()) + "/0x" + Long.toHexString(e.end() - e.start());
+            }
+            long d = (addr < e.start()) ? (e.start() - addr) : (addr - e.end());
+            if (d < nearestDelta) {
+                nearestDelta = d;
+                nearest = e;
+            }
+        }
+        BdaEntry nearestFreed = null;
+        long nearestFreedDelta = Long.MAX_VALUE;
+        for (BdaEntry e : FREED_BDAS) {
+            if (e == null) continue;
+            if (addr >= e.start() && addr < e.end()) {
+                return "FREED:" + e.label() + "+0x" + Long.toHexString(addr - e.start()) + "/0x" + Long.toHexString(e.end() - e.start());
+            }
+            long d = (addr < e.start()) ? (e.start() - addr) : (addr - Math.max(e.start(), e.end()));
+            if (d < nearestFreedDelta) {
+                nearestFreedDelta = d;
+                nearestFreed = e;
+            }
+        }
+        if (nearest != null && nearestDelta < (256L * 1024L * 1024L)) {
+            return "NEAR_LIVE:" + nearest.label() + "[0x" + Long.toHexString(nearest.start()) + "..0x" + Long.toHexString(nearest.end()) + "] delta=0x" + Long.toHexString(nearestDelta);
+        }
+        if (nearestFreed != null && nearestFreedDelta < (256L * 1024L * 1024L)) {
+            return "NEAR_FREED:" + nearestFreed.label() + "[0x" + Long.toHexString(nearestFreed.start()) + "..0x" + Long.toHexString(nearestFreed.end()) + "] delta=0x" + Long.toHexString(nearestFreedDelta);
+        }
+        return "UNKNOWN(no range within 256MB)";
+    }
+
+    public void registerBdaRange(long start, long sizeBytes, String label) {
+        if (start == 0L || sizeBytes <= 0L) return;
+        LIVE_BDAS.put(start, new BdaEntry(start, start + sizeBytes, label, currentFrameIndex.get()));
+    }
+
+    public void unregisterBdaRange(long start, String label) {
+        if (start == 0L) return;
+        BdaEntry removed = LIVE_BDAS.remove(start);
+        if (removed != null) {
+            int idx = Math.floorMod(FREED_BDA_CURSOR.getAndIncrement(), FREED_BDAS.length);
+            FREED_BDAS[idx] = new BdaEntry(removed.start(), removed.end(), removed.label() + "->FREED@" + currentFrameIndex.get(), removed.frame());
+        } else if (label != null) {
+            int idx = Math.floorMod(FREED_BDA_CURSOR.getAndIncrement(), FREED_BDAS.length);
+            FREED_BDAS[idx] = new BdaEntry(start, start, label + "->FREED@" + currentFrameIndex.get(), currentFrameIndex.get());
+        }
+    }
+
     private void dumpDeviceFaultInfoIfAvailable() {
         if (!deviceFaultEnabled || device == null || device.equals(MemorySegment.NULL)) {
             return;
@@ -3126,12 +3185,32 @@ public final class VulkanContext {
                     res2, desc, addrCount, vendorCount);
             for (int i = 0; i < addrCount; i++) {
                 MemorySegment a = VkDeviceFaultAddressInfoKHR.asSlice(addrArr, i);
-                LOGGER.error("[VK_EXT_device_fault] AddressFault[{}]: type={} reportedAddr=0x{} precision=0x{}",
+                long repAddr = VkDeviceFaultAddressInfoKHR.reportedAddress(a);
+                int addrType = VkDeviceFaultAddressInfoKHR.addressType(a);
+                LOGGER.error("[VK_EXT_device_fault] AddressFault[{}]: type={} reportedAddr=0x{} precision=0x{} -> {}",
                         i,
-                        VkDeviceFaultAddressInfoKHR.addressType(a),
-                        Long.toHexString(VkDeviceFaultAddressInfoKHR.reportedAddress(a)),
-                        Long.toHexString(VkDeviceFaultAddressInfoKHR.addressPrecision(a)));
+                        addrType,
+                        Long.toHexString(repAddr),
+                        Long.toHexString(VkDeviceFaultAddressInfoKHR.addressPrecision(a)),
+                        describeBdaAddress(repAddr));
+                if (addrType == 1 || addrType == 2 || addrType == 3) {
+                    ShaderSystem.getInstance().dumpLastFaultInstanceDiagnostics(repAddr);
+                }
             }
+            long liveMin = Long.MAX_VALUE, liveMax = Long.MIN_VALUE;
+            for (BdaEntry e : LIVE_BDAS.values()) {
+                if (e.start() < liveMin) liveMin = e.start();
+                if (e.end() > liveMax) liveMax = e.end();
+            }
+            var blasMgrF = net.chiretallyn.jing_zero.vulkan.rt.VulkanBlasBatchManager.getInstance();
+            LOGGER.error("[FaultForensics] frame={} slot={} liveBdas={} range=[0x{}..0x{}] static={} dyn={} pendingBlas={} asyncInFlight={} deferredQ={} dmaDone={}/{}",
+                    currentFrameIndex.get(), currentFrame, LIVE_BDAS.size(),
+                    liveMin == Long.MAX_VALUE ? "0" : Long.toHexString(liveMin),
+                    liveMax == Long.MIN_VALUE ? "0" : Long.toHexString(liveMax),
+                    frameTlas != null ? frameTlas.getStaticInstanceCount() : -1,
+                    frameTlas != null ? frameTlas.getDynamicInstanceCount() : -1,
+                    blasMgrF.getPendingBuildCount(), blasMgrF.getInFlightAsyncBatchCount(), deferredQueue.size(),
+                    dmaEngine.getCompletedTimelineValue(), dmaEngine.getSubmittedTimelineValue());
             for (int i = 0; i < vendorCount; i++) {
                 MemorySegment v = VkDeviceFaultVendorInfoKHR.asSlice(vendorArr, i);
                 LOGGER.error("[VK_EXT_device_fault] VendorFault[{}]: code=0x{} data=0x{} desc='{}'",
@@ -3143,6 +3222,9 @@ public final class VulkanContext {
         } catch (Throwable t) {
             LOGGER.error("[VK_EXT_device_fault] Failed querying device fault info: {}", t.toString());
         }
+    }
+
+    private record BdaEntry(long start, long end, String label, long frame) {
     }
     public long getSubmittedFrameCounter() { return currentFrameIndex.get(); }
     public boolean isTimelineSemaphoreEnabled() { return timelineSemaphoreEnabled; }

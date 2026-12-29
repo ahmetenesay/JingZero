@@ -633,6 +633,7 @@ public final class VulkanTLAS {
             gpuInstanceRebarBytes[slot] = alloc.reservedRebarBytes();
 
             mappedInstanceCarriers[slot] = gpuInstanceCarriers[slot].mapPersistent(device, newCap, arena);
+            ctx.registerBdaRange(ctx.getBufferDeviceAddress(gpuInstanceCarriers[slot].buffer()), newCap, "TLAS_INST[" + slot + "]");
         }
 
         // 2. Pack all 64-byte VkAccelerationStructureInstanceKHR structs via Vector API + TBB (zero map/unmap!)
@@ -751,6 +752,7 @@ public final class VulkanTLAS {
             slotDeviceAddresses[slot] = VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
                     device.address(), addrInfo.address());
             this.deviceAddress = slotDeviceAddresses[slot];
+            ctx.registerBdaRange(slotDeviceAddresses[slot], gpuTlasCaps[slot], "TLAS_AS[" + slot + "]");
         }
 
         long requiredScratch = scratchSize + 256L;
@@ -761,6 +763,7 @@ public final class VulkanTLAS {
             }
             gpuScratchCaps[slot] = Math.max(requiredScratch, 1024L * 1024L);
             gpuScratchCarriers[slot] = ctx.allocateBuffer(gpuScratchCaps[slot], 0x20 | 0x00020000, 1);
+            ctx.registerBdaRange(ctx.getBufferDeviceAddress(gpuScratchCarriers[slot].buffer()), gpuScratchCaps[slot], "TLAS_SCRATCH[" + slot + "]");
         }
 
         long alignedScratchAddr = (ctx.getBufferDeviceAddress(gpuScratchCarriers[slot].buffer()) + 255L) & ~255L;

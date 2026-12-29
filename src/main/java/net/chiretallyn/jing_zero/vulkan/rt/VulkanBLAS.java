@@ -628,6 +628,22 @@ public final class VulkanBLAS {
             MemorySegment hPhys = hostSharedPhysInt32.reinterpret((long) vertexCount * 4L);
             MemorySegment hFlags = hostPbrFlagsInt32.reinterpret((long) vertexCount * 4L);
             MemorySegment hIdx = hostIndices32.reinterpret(idxBytes);
+            int oobMacroIdx = 0;
+            for (int t = 0; t < triangleCount; t++) {
+                long to = (long) t * 12L;
+                int a0 = hIdx.get(ValueLayout.JAVA_INT, to);
+                int a1 = hIdx.get(ValueLayout.JAVA_INT, to + 4L);
+                int a2 = hIdx.get(ValueLayout.JAVA_INT, to + 8L);
+                if (a0 < 0 || a0 >= vertexCount || a1 < 0 || a1 >= vertexCount || a2 < 0 || a2 >= vertexCount) {
+                    hIdx.set(ValueLayout.JAVA_INT, to, 0);
+                    hIdx.set(ValueLayout.JAVA_INT, to + 4L, 0);
+                    hIdx.set(ValueLayout.JAVA_INT, to + 8L, 0);
+                    oobMacroIdx++;
+                }
+            }
+            if (oobMacroIdx > 0) {
+                LOGGER.error("[BLAS] Sanitized {} OOB triangle index(es) in macro column (vCount={}, triCount={})!", oobMacroIdx, vertexCount, triangleCount);
+            }
 
             MemorySegment mappedP;
             if (deviceLocalDma) {
@@ -940,6 +956,22 @@ public final class VulkanBLAS {
             MemorySegment hPos = hostPosFloat32.reinterpret(posBytes);
             MemorySegment hIdx = hostIndices32.reinterpret(idxBytes);
             MemorySegment hPack = hostPackedModel16.reinterpret(packedBytes);
+            int oobEntIdx = 0;
+            for (int t = 0; t < triangleCount; t++) {
+                long to = (long) t * 12L;
+                int a0 = hIdx.get(ValueLayout.JAVA_INT, to);
+                int a1 = hIdx.get(ValueLayout.JAVA_INT, to + 4L);
+                int a2 = hIdx.get(ValueLayout.JAVA_INT, to + 8L);
+                if (a0 < 0 || a0 >= vertexCount || a1 < 0 || a1 >= vertexCount || a2 < 0 || a2 >= vertexCount) {
+                    hIdx.set(ValueLayout.JAVA_INT, to, 0);
+                    hIdx.set(ValueLayout.JAVA_INT, to + 4L, 0);
+                    hIdx.set(ValueLayout.JAVA_INT, to + 8L, 0);
+                    oobEntIdx++;
+                }
+            }
+            if (oobEntIdx > 0) {
+                LOGGER.error("[BLAS] Sanitized {} OOB triangle index(es) in entity mesh (vCount={}, triCount={})!", oobEntIdx, vertexCount, triangleCount);
+            }
 
             if (deviceLocalDma) {
                 long dmaTicket = dma.enqueueDeferredCopies(ctx, java.util.List.of(
@@ -1079,6 +1111,11 @@ public final class VulkanBLAS {
         VkAccelerationStructureDeviceAddressInfoKHR.accelerationStructure(addrInfo, this.accelerationStructure);
         this.deviceAddress = net.chiretallyn.jing_zero.vulkan.VulkanFastCmd.getAccelerationStructureDeviceAddressKHR(
                 device.address(), addrInfo.address());
+        String bTag = profile.name();
+        ctx.registerBdaRange(this.deviceAddress, asSize, "BLAS_AS:" + bTag);
+        ctx.registerBdaRange(vGpuAddr, (long) vertexCount * vertexStride, "BLAS_V:" + bTag);
+        ctx.registerBdaRange(iGpuAddr, (long) triangleCount * 12L, "BLAS_I:" + bTag);
+        ctx.registerBdaRange(this.packedVertexBufferAddress, (long) vertexCount * (profile == BuildProfile.DYNAMIC_ENTITY ? 16L : 32L), "BLAS_P:" + bTag);
 
         // ZERO-STALL BATCHED BUILD: enqueue into VulkanBlasBatchManager so up to N BLASes build in ONE
         // vkCmdBuildAccelerationStructuresKHR on the frame command buffer using ONE shared scratch pool!
@@ -1208,6 +1245,8 @@ public final class VulkanBLAS {
         }
         MemorySegment oldAs = this.accelerationStructure;
         VulkanVramCleaner.VulkanBufferCarrier oldCarrier = this.gpuAsCarrier;
+        ctx.unregisterBdaRange(this.deviceAddress, "BLAS_AS_COMPACTED_OLD");
+        ctx.registerBdaRange(compactDeviceAddr, Math.max(1L, compactCarrier.sizeBytes()), "BLAS_AS_COMPACTED:" + buildProfile.name());
         this.accelerationStructure = compactAs;
         this.gpuAsCarrier = compactCarrier;
         this.deviceAddress = compactDeviceAddr;
@@ -1553,6 +1592,10 @@ public final class VulkanBLAS {
         this.destroyed = true;
         this.pendingGpuBuild = false;
         var ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
+        ctx.unregisterBdaRange(this.deviceAddress, "BLAS_AS");
+        ctx.unregisterBdaRange(this.vertexBufferAddress, "BLAS_V");
+        ctx.unregisterBdaRange(this.indexBufferAddress, "BLAS_I");
+        ctx.unregisterBdaRange(this.packedVertexBufferAddress, "BLAS_P");
         if (!built && accelerationStructure.equals(MemorySegment.NULL)) {
             if (!ommMicromap.equals(MemorySegment.NULL)) {
                 MemorySegment oldMm = ommMicromap;

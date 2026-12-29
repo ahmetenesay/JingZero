@@ -663,6 +663,10 @@ public final class ShaderSystem {
     private final MemorySegment[] mappedCameraUbo = new MemorySegment[FRAME_SLOTS];
     private final MemorySegment[] mappedInstanceSsbo = new MemorySegment[FRAME_SLOTS];
     private final long[] lastBoundTlasAddr = new long[FRAME_SLOTS];
+    private volatile int lastFaultSlot = 0;
+    private volatile int lastFaultInstanceCount = 0;
+    private volatile long lastFaultTlasAddr = 0L;
+    private volatile java.util.List<VulkanTLAS.TlasInstanceEntry> lastFaultInstances = java.util.Collections.emptyList();
     private long lastBoundRtCompositeViewAddr = 0L;
     private long lastBoundRtDepthViewAddr = 0L;
     private VulkanVramCleaner.VulkanBufferCarrier sbtBufferCarrier;
@@ -1600,6 +1604,7 @@ public final class ShaderSystem {
 
         MemorySegment mappedSbt = sbtBufferCarrier.mapPersistent(device, sbtAllocBytes, arena);
         long rawSbtAddr = ctx.getBufferDeviceAddress(sbtBufferCarrier.buffer());
+        ctx.registerBdaRange(rawSbtAddr, sbtAllocBytes, "SBT");
         long alignedSbtAddr = VulkanSBT.alignUp(rawSbtAddr, Math.max(64L, baseAlign));
         long sbtBaseOffset = alignedSbtAddr - rawSbtAddr;
         activeSBT.populate(rawHandles, mappedSbt.asSlice(sbtBaseOffset, sbtSize), alignedSbtAddr);
@@ -2059,7 +2064,7 @@ public final class ShaderSystem {
         boolean needGbuf = gPipe.isHybridGbufferReady()
                 && !gPipe.getGbufSampler().equals(MemorySegment.NULL)
                 && gPipe.getGbufGeneration() != lastBoundGbufGenPerSlot[slot];
-        boolean needSunSh = gPipe.isSunShadowReady()
+        boolean needSunSh = gPipe.isSunShadowPopulatedThisFrame()
                 && gPipe.getSunShadowGeneration() != lastBoundSunShadowGenPerSlot[slot];
         if (!needGbuf && !needSunSh) {
             return;
@@ -2100,6 +2105,62 @@ public final class ShaderSystem {
             lastBoundSunShadowGenPerSlot[slot] = gPipe.getSunShadowGeneration();
         }
         VulkanFastCmd.updateDescriptorSets(device.address(), idx, writes.address(), 0, 0L);
+    }
+
+    public void dumpLastFaultInstanceDiagnostics(long faultAddr) {
+        try {
+            int slot = this.lastFaultSlot;
+            int count = this.lastFaultInstanceCount;
+            List<VulkanTLAS.TlasInstanceEntry> insts = this.lastFaultInstances;
+            MemorySegment dst = (slot >= 0 && slot < FRAME_SLOTS) ? mappedInstanceSsbo[slot] : MemorySegment.NULL;
+            LOGGER.error("[FaultForensics] ShaderSystem lastSlot={} lastInstances={} lastTlasAddr=0x{} gbufReady={} sunShadowGen={} sunPop={} dlssFailBind={}",
+                    slot, count, Long.toHexString(this.lastFaultTlasAddr),
+                    net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridGbufferReady(),
+                    net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().getSunShadowGeneration(),
+                    net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isSunShadowPopulatedThisFrame(),
+                    net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().hasFailedBind());
+            if (dst == null || dst.equals(MemorySegment.NULL) || count <= 0) return;
+            int badCount = 0;
+            int nearCount = 0;
+            for (int i = 0; i < count; i++) {
+                long off = (long) i * 64L;
+                long vAddr = dst.get(ValueLayout.JAVA_LONG, off);
+                long iAddr = dst.get(ValueLayout.JAVA_LONG, off + 8L);
+                long bAddr = (i < insts.size() && insts.get(i).blas() != null) ? insts.get(i).blas().getDeviceAddress() : 0L;
+                boolean isBad = (vAddr == 0L || iAddr == 0L || bAddr == 0L || (vAddr & 3L) != 0L || (iAddr & 3L) != 0L);
+                if (i < insts.size() && insts.get(i).blas() != null && (insts.get(i).blas().isDestroyed() || insts.get(i).blas().isPendingGpuBuild())) {
+                    isBad = true;
+                }
+                boolean isNear = (faultAddr != 0L) && (
+                        Math.abs(vAddr - faultAddr) < (16L * 1024L * 1024L)
+                                || Math.abs(iAddr - faultAddr) < (16L * 1024L * 1024L)
+                                || Math.abs(bAddr - faultAddr) < (16L * 1024L * 1024L));
+                if ((isBad && badCount < 8) || (isNear && nearCount < 8)) {
+                    if (isBad) badCount++;
+                    if (isNear) nearCount++;
+                    String tag = (i < insts.size() && insts.get(i).entitySsboSlot() >= 0) ? "ENTITY" : "TERRAIN";
+                    int pbrF = dst.get(ValueLayout.JAVA_INT, off + 52L);
+                    boolean destr = (i < insts.size() && insts.get(i).blas() != null && insts.get(i).blas().isDestroyed());
+                    boolean pend = (i < insts.size() && insts.get(i).blas() != null && insts.get(i).blas().isPendingGpuBuild());
+                    LOGGER.error("[FaultForensics] Inst[{}] {} v=0x{} ({}) i=0x{} ({}) blas=0x{} ({}) pbr=0x{} destr={} pend={}",
+                            i, tag,
+                            Long.toHexString(vAddr), VulkanContext.describeBdaAddress(vAddr),
+                            Long.toHexString(iAddr), VulkanContext.describeBdaAddress(iAddr),
+                            Long.toHexString(bAddr), VulkanContext.describeBdaAddress(bAddr),
+                            Integer.toHexString(pbrF), destr, pend);
+                }
+            }
+            if (badCount == 0 && nearCount == 0) {
+                long v0 = dst.get(ValueLayout.JAVA_LONG, 0L);
+                long i0 = dst.get(ValueLayout.JAVA_LONG, 8L);
+                long b0 = (!insts.isEmpty() && insts.get(0).blas() != null) ? insts.get(0).blas().getDeviceAddress() : 0L;
+                LOGGER.error("[FaultForensics] All {} instances valid/far from 0x{}; Inst[0] v=0x{} i=0x{} blas=0x{}",
+                        count, Long.toHexString(faultAddr),
+                        Long.toHexString(v0), Long.toHexString(i0), Long.toHexString(b0));
+            }
+        } catch (Throwable t) {
+            LOGGER.error("[FaultForensics] Failed dumping instances: {}", t.toString());
+        }
     }
 
     public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
@@ -2186,6 +2247,10 @@ public final class ShaderSystem {
         // 3. Update slot-isolated Set 0 Binding 0 (topLevelAS)
         // 3. Bind TLAS to Set 0 Binding 0 ONLY when this frame slot's TLAS VkAccelerationStructureKHR handle changed
         long tlasHandleAddr = tlas.getHandle(slot).address();
+        this.lastFaultSlot = slot;
+        this.lastFaultInstanceCount = Math.min(instances.size(), MAX_SSBO_INSTANCES);
+        this.lastFaultTlasAddr = tlas.getDeviceAddress();
+        this.lastFaultInstances = instances;
         if (lastBoundTlasAddr[slot] != tlasHandleAddr) {
             MemorySegment pAs = arena.allocateFrom(ValueLayout.JAVA_LONG, tlasHandleAddr);
             MemorySegment asWrite = VkWriteDescriptorSetAccelerationStructureKHR.allocate(arena);

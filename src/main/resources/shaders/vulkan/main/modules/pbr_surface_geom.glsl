@@ -725,7 +725,7 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
             }
 
-            bool usePackedBc5AoEdge = (emissiveConfigs[int(physicsSlice)].header.z < -0.5);
+            bool usePackedBc5AoEdge = (emissiveConfigs[clamp(int(physicsSlice), 0, 1023)].header.z < -0.5);
             if (usePackedBc5AoEdge) {
                 vec2 aoEdge = textureGrad(ItemAoEdgeTextures, vec3(uv, physicsSlice), dUVdx, dUVdy).rg;
                 mat.ao = ((pbrFlags & PBR_FLAG_HAS_AO) != 0u) ? clamp(aoEdge.r, 0.0, 1.0) : 1.0;
