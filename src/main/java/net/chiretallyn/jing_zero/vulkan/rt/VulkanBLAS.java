@@ -889,7 +889,7 @@ public final class VulkanBLAS {
             return;
         }
         net.chiretallyn.jing_zero.vulkan.VulkanContext ctx = net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance();
-        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled() || ctx.isDeviceLost()) {
             this.packedVertexBufferAddress = hostPackedModel16.address();
             this.indexBufferAddress = hostIndices32.address();
             this.built = true;

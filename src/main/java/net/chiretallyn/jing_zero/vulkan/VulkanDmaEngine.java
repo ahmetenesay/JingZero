@@ -363,7 +363,10 @@ public final class VulkanDmaEngine {
         }
         DmaSlot slot = slots[slotCursor];
         slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
-        waitSlotFinished(slot);
+        if (!waitSlotFinished(slot)) {
+            LOGGER.warn("[VulkanDmaEngine] DMA slot {} still in-flight; keeping pending deferred copies queued safely.", slotCursor);
+            return 0L;
+        }
 
         long rStart = Math.max(0L, pendingDeferredRingStart);
         long rEnd = Math.max(rStart, pendingDeferredRingEnd);
@@ -402,14 +405,29 @@ public final class VulkanDmaEngine {
             }
             transientStaging.unmapIfNeeded(device);
 
+            boolean retired = false;
             synchronized (dmaLock) {
                 DmaSlot slot = slots[slotCursor];
                 slotCursor = (slotCursor + 1) % DMA_SLOT_COUNT;
-                waitSlotFinished(slot);
+                if (!waitSlotFinished(slot)) {
+                    LOGGER.warn("[VulkanDmaEngine] Oversized DMA batch skipped: slot still in-flight.");
+                    return 0L;
+                }
                 recordAndSubmitCopies(slot, transientStaging.buffer(), slices, srcOffsets, 0L, 0L, arena);
-                waitSlotFinished(slot);
-                return slot.signalValue;
+                retired = waitSlotFinished(slot);
+                if (!retired && !ctx.isDeviceLost()) {
+                    // Retry wait up to 3x 2s before ever letting try-with-resources close transientStaging!
+                    for (int retry = 0; retry < 3 && !retired && !ctx.isDeviceLost(); retry++) {
+                        retired = waitSlotFinished(slot);
+                    }
+                }
+                if (retired || ctx.isDeviceLost()) {
+                    return slot.signalValue;
+                }
             }
+            // Last-resort safety: leak rather than UAF-destroy an in-flight staging buffer!
+            LOGGER.error("[VulkanDmaEngine] Oversized staging copy did not retire after 8s; leaking transient staging to prevent VK_ERROR_DEVICE_LOST UAF.");
+            return 0L;
         }
     }
 
@@ -651,8 +669,8 @@ public final class VulkanDmaEngine {
         }
     }
 
-    private void waitSlotFinished(DmaSlot slot) {
-        if (slot.signalValue <= 0L) return;
+    private boolean waitSlotFinished(DmaSlot slot) {
+        if (slot.signalValue <= 0L) return true;
         boolean finished = true;
         if (timelineEnabled) {
             finished = waitTimeline(slot.signalValue);
@@ -674,6 +692,7 @@ public final class VulkanDmaEngine {
             slot.ringStart = 0L;
             slot.ringEnd = 0L;
         }
+        return finished;
     }
 
     /**

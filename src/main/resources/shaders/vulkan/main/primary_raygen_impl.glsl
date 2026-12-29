@@ -5,14 +5,23 @@ layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
 
 #ifdef JZ_ENABLE_SER
 #define JZ_TRACE_RADIANCE_MASK(rFlags, rMask, rOrigin, rTMin, rDir, rTMax) do { \
-    hitObjectNV jzHitObj; \
-    hitObjectTraceRayNV(jzHitObj, topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
-    reorderThreadNV(jzHitObj); \
-    hitObjectExecuteShaderNV(jzHitObj, 0); \
+    if (jzIsFiniteRay((rOrigin), (rDir))) { \
+        hitObjectNV jzHitObj; \
+        hitObjectTraceRayNV(jzHitObj, topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
+        reorderThreadNV(jzHitObj); \
+        hitObjectExecuteShaderNV(jzHitObj, 0); \
+ } else { \
+        prd.hitKind = 0u; prd.hitT = (rTMax); \
+ } \
 } while (false)
 #else
-#define JZ_TRACE_RADIANCE_MASK(rFlags, rMask, rOrigin, rTMin, rDir, rTMax) \
-    traceRayEXT(topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0)
+#define JZ_TRACE_RADIANCE_MASK(rFlags, rMask, rOrigin, rTMin, rDir, rTMax) do { \
+    if (jzIsFiniteRay((rOrigin), (rDir))) { \
+        traceRayEXT(topLevelAS, (rFlags), (rMask), 0, 2, 0, (rOrigin), (rTMin), (rDir), (rTMax), 0); \
+ } else { \
+        prd.hitKind = 0u; prd.hitT = (rTMax); \
+ } \
+ } while (false)
 #endif
 #define JZ_TRACE_RADIANCE(rFlags, rOrigin, rTMin, rDir, rTMax) \
     JZ_TRACE_RADIANCE_MASK((rFlags), 0xFF, (rOrigin), (rTMin), (rDir), (rTMax))
@@ -65,12 +74,19 @@ void main() {
     vec2 d = inUV * 2.0 - 1.0;
 
     vec4 origin = camera.viewInverse * vec4(0.0, 0.0, 0.0, 1.0);
+    if (!jzIsFiniteVec3(origin.xyz)) {
+        origin = vec4(0.0, 64.0, 0.0, 1.0);
+    }
 
     vec4 target = camera.projInverse * vec4(d.x, d.y, 1.0, 1.0);
-    vec4 direction = camera.viewInverse * vec4(normalize(target.xyz / target.w), 0.0);
+    float invTw = (abs(target.w) > 1e-6 && !isnan(target.w) && !isinf(target.w)) ? (1.0 / target.w) : 1.0;
+    vec3 localDir = jzSanitizeRayDir(target.xyz * invTw);
+    vec4 direction = vec4(jzSanitizeRayDir((camera.viewInverse * vec4(localDir, 0.0)).xyz), 0.0);
 
     vec4 unjitTarget = camera.projInverse * vec4(unjitteredD.x, unjitteredD.y, 1.0, 1.0);
-    vec4 unjitDir = camera.viewInverse * vec4(normalize(unjitTarget.xyz / unjitTarget.w), 0.0);
+    float invUtw = (abs(unjitTarget.w) > 1e-6 && !isnan(unjitTarget.w) && !isinf(unjitTarget.w)) ? (1.0 / unjitTarget.w) : 1.0;
+    vec3 localUnjitDir = jzSanitizeRayDir(unjitTarget.xyz * invUtw);
+    vec4 unjitDir = vec4(jzSanitizeRayDir((camera.viewInverse * vec4(localUnjitDir, 0.0)).xyz), 0.0);
 
     uint pixelIdx = uint(pixel.y) * max(1u, camera.screenDim.x) + uint(pixel.x);
     uint rngSeed = PCGHash(pixelIdx ^ PCGHash(frameIdx * 747796405u + 131071u));
@@ -863,8 +879,12 @@ void main() {
                             initHitPayload(prd, savedHitPos + probeDir * 14.0, 14.0, savedRough,
                                 rngSeed ^ (0x2F6E2B1u * uint(k + 1)), 1u, 4u, vec3(0.0));
 
+                            vec3 probeOrigin = savedHitPos + geomN * 0.012;
+                            if (!jzIsFiniteRay(probeOrigin, probeDir)) {
+                                continue;
+                            }
                             traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 2, 0,
-                                        savedHitPos + geomN * 0.012, 0.01, probeDir, 14.0, 0);
+                                probeOrigin, 0.01, probeDir, 14.0, 0);
 
                             vec3 armWater32 = vec3(prd.waterColor);
                             if (prd.hitKind != 0u && float(prd.emissiveMask) > 0.01
@@ -969,10 +989,15 @@ void main() {
                     if (resScore > 0.5 && doCheckerRestirSh) {
                         shadowPrd.visibility = float16_t(0.0);
                         shadowPrd.shadowColorTint = f16vec3(1.0);
-                        traceRayEXT(topLevelAS,
-                            gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
-                            0xFF, 1, 2, 1,
-                                    prd.worldPos + geomN * 0.015, 0.004, L_res, distL - 0.06, 1);
+                        vec3 rShOrigin = prd.worldPos + geomN * 0.015;
+                        if (jzIsFiniteRay(rShOrigin, L_res) && distL > 0.08) {
+                            traceRayEXT(topLevelAS,
+                                gl_RayFlagsSkipClosestHitShaderEXT | gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+                                0xFF, 1, 2, 1,
+                                rShOrigin, 0.004, L_res, distL - 0.06, 1);
+                        } else {
+                            shadowPrd.visibility = float16_t(1.0);
+                        }
                         float vis = float(shadowPrd.visibility);
                         if (vis > 0.02) {
                             float ndl = max(0.0, dot(shadingN, L_res));
@@ -1064,8 +1089,13 @@ void main() {
                         initHitPayload(prd, savedHitPosGi + probeDir * probeMaxDist, probeMaxDist, 1.0,
                             rngSeed ^ 0x3C6EF372u ^ (s * 0x85EBCA6Bu), 1u, 0u, vec3(1.0));
 
-                        traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 2, 0,
-                            savedHitPosGi + geomN * 0.010, 0.008, probeDir, probeMaxDist, 0);
+                        vec3 giOrigin = savedHitPosGi + geomN * 0.010;
+                        if (jzIsFiniteRay(giOrigin, probeDir)) {
+                            traceRayEXT(topLevelAS, gl_RayFlagsOpaqueEXT, 0xFF, 0, 2, 0,
+                                giOrigin, 0.008, probeDir, probeMaxDist, 0);
+                        } else {
+                            prd.hitKind = 0u;
+                        }
 
                         vec3 probeRad = vec3(prd.radiance);
                         vec3 probeWater32 = vec3(prd.waterColor);

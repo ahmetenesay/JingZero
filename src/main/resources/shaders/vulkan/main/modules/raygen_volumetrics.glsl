@@ -4,6 +4,10 @@
 // =============================================================================
 
 float traceVolumetricVisibilityDist(vec3 samplePos, vec3 celDir, float maxDist, bool fastOpaqueTerminate, out vec3 outTint) {
+    if (!jzIsFiniteRay(samplePos, celDir) || !(maxDist > 0.05) || isinf(maxDist)) {
+        outTint = vec3(1.0);
+        return 1.0;
+    }
     shadowPrd.visibility = float16_t(0.0);
     shadowPrd.shadowColorTint = f16vec3(1.0);
     uint sFlags = fastOpaqueTerminate

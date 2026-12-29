@@ -187,18 +187,7 @@ public final class ShaderSystem {
                 this.cfgDhRasterShadingOnly, this.cfgAdaptiveDistanceRasterShading);
     }
 
-    public void applyDhHorizonConfig(
-            boolean enabled,
-            int distanceBlocks,
-            int volumetricFlowMode,
-            boolean dhRasterShadingOnly,
-            boolean adaptiveDistanceRasterShading) {
-        this.cfgDhEnabled = enabled;
-        this.cfgDhDistanceBlocks = Math.max(256, Math.min(8192, distanceBlocks));
-        this.cfgDhVolumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
-        this.cfgDhRasterShadingOnly = dhRasterShadingOnly;
-        this.cfgAdaptiveDistanceRasterShading = adaptiveDistanceRasterShading;
-    }
+    private static boolean sanitizeMat4Warned = false;
 
     public void applyDynamicShaderPerfConfig(
             int volumetricSteps,
@@ -454,8 +443,8 @@ public final class ShaderSystem {
         return result;
     }
     private volatile boolean lastUpscalerRan = false;
-    private int lastBoundGbufGen = -1;
-    private int lastBoundSunShadowGen = -1;
+    private final int[] lastBoundGbufGenPerSlot = {-1, -1, -1};
+    private final int[] lastBoundSunShadowGenPerSlot = {-1, -1, -1};
     private int width = 1;
     private int height = 1;
     private int frameCounter = 0;
@@ -494,6 +483,34 @@ public final class ShaderSystem {
         m[5] = 1f;
         m[10] = 1f;
         m[15] = 1f;
+    }
+
+    private static void sanitizeMat4OrIdentity(float[] m, String label) {
+        if (m == null || m.length < 16) return;
+        for (int i = 0; i < 16; i++) {
+            float v = m[i];
+            if (!Float.isFinite(v)) {
+                if (!sanitizeMat4Warned) {
+                    sanitizeMat4Warned = true;
+                    LOGGER.warn("[ShaderSystem] Blocked non-finite camera matrix '{}' element[{}]={} — resetting to identity to prevent OpTraceRayKHR(NaN) TDR!", label, i, v);
+                }
+                setIdentityMat4(m);
+                return;
+            }
+        }
+    }
+
+    public void applyDhHorizonConfig(
+            boolean enabled,
+            int distanceBlocks,
+            int volumetricFlowMode,
+            boolean dhRasterShadingOnly,
+            boolean adaptiveDistanceRasterShading) {
+        this.cfgDhEnabled = enabled;
+        this.cfgDhDistanceBlocks = Math.max(256, Math.min(10048, distanceBlocks));
+        this.cfgDhVolumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
+        this.cfgDhRasterShadingOnly = dhRasterShadingOnly;
+        this.cfgAdaptiveDistanceRasterShading = adaptiveDistanceRasterShading;
     }
 
     private static void setMat4FromMat3AndPos(float[] m3Col, float tx, float ty, float tz, float[] out16) {
@@ -1281,8 +1298,8 @@ public final class ShaderSystem {
         // Invalidate cached bound views & TLAS handles so recycled VkImageView addresses always rebind descriptors
         lastBoundRtCompositeViewAddr = 0L;
         lastBoundRtDepthViewAddr = 0L;
-        lastBoundGbufGen = -1;
-        lastBoundSunShadowGen = -1;
+        java.util.Arrays.fill(lastBoundGbufGenPerSlot, -1);
+        java.util.Arrays.fill(lastBoundSunShadowGenPerSlot, -1);
         java.util.Arrays.fill(lastBoundTlasAddr, 0L);
         allocateGBuffers();
         try (Arena arena = TbbArena.ofConfined()) {
@@ -1861,12 +1878,12 @@ public final class ShaderSystem {
         MemorySegment[] gbufViews = hasGbuf
                 ? new MemorySegment[]{gPipe.getGbufAlbedoView(), gPipe.getGbufNormalRoughView(), gPipe.getGbufMotionMetalView(), gPipe.getGbufWorldPosView()}
                 : new MemorySegment[]{gbufFallback, gbufFallback, gbufFallback, gbufFallback};
-        this.lastBoundGbufGen = hasGbuf ? gPipe.getGbufGeneration() : -1;
+        java.util.Arrays.fill(this.lastBoundGbufGenPerSlot, hasGbuf ? gPipe.getGbufGeneration() : -1);
         boolean hasSunSh = gPipe.isSunShadowReady();
         MemorySegment sunShView = hasSunSh ? gPipe.getSunShadowView()
                 : (sunShadowDummyDepth != null ? sunShadowDummyDepth.imageView() : MemorySegment.NULL);
         MemorySegment sunShSamp = hasSunSh ? gPipe.getSunShadowSampler() : sunShadowDummySampler;
-        this.lastBoundSunShadowGen = hasSunSh ? gPipe.getSunShadowGeneration() : -1;
+        java.util.Arrays.fill(this.lastBoundSunShadowGenPerSlot, hasSunSh ? gPipe.getSunShadowGeneration() : -1);
 
         int wIdx = 0;
         int bIdx = 0;
@@ -2008,7 +2025,9 @@ public final class ShaderSystem {
             MemorySegment iiPyr = VkDescriptorImageInfo.asSlice(imgInfos, iIdx++);
             VkDescriptorImageInfo.sampler(iiPyr, !moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler);
             VkDescriptorImageInfo.imageView(iiPyr, pyramidView);
-            VkDescriptorImageInfo.imageLayout(iiPyr, 5 /* SHADER_READ_ONLY */);
+            // Must match VK_IMAGE_LAYOUT_GENERAL because A-Trous passes 0..4 hold imgDenoised mip 0 as a GENERAL storage image
+            // (VUID-vkCmdDispatch-imageLayout-00344).
+            VkDescriptorImageInfo.imageLayout(iiPyr, 1 /* GENERAL */);
             writeImg(VkWriteDescriptorSet.asSlice(writes, wIdx++), denoiserDescriptorSets[setIdx], 7, 1 /* COMBINED_IMAGE_SAMPLER */, iiPyr);
 
             for (int k = 0; k < 4; k++) {
@@ -2035,18 +2054,19 @@ public final class ShaderSystem {
         VulkanFastCmd.updateDescriptorSets(device.address(), wIdx, writes.address(), 0, 0L);
     }
 
-    private void syncHybridGbufferDescriptors(Arena arena) {
+    private void syncHybridGbufferDescriptors(int slot, Arena arena) {
         var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
         boolean needGbuf = gPipe.isHybridGbufferReady()
                 && !gPipe.getGbufSampler().equals(MemorySegment.NULL)
-                && gPipe.getGbufGeneration() != lastBoundGbufGen;
+                && gPipe.getGbufGeneration() != lastBoundGbufGenPerSlot[slot];
         boolean needSunSh = gPipe.isSunShadowReady()
-                && gPipe.getSunShadowGeneration() != lastBoundSunShadowGen;
+                && gPipe.getSunShadowGeneration() != lastBoundSunShadowGenPerSlot[slot];
         if (!needGbuf && !needSunSh) {
             return;
         }
-        int perSlot = (needGbuf ? 4 : 0) + (needSunSh ? 1 : 0);
-        int count = perSlot * FRAME_SLOTS;
+        // Only update set0DescriptorSets[slot] whose frame fence has already retired
+        // (avoids VUID-vkUpdateDescriptorSets-None-03047 on in-flight descriptor sets!).
+        int count = (needGbuf ? 4 : 0) + (needSunSh ? 1 : 0);
         MemorySegment writes = VkWriteDescriptorSet.allocateArray(count, arena);
         MemorySegment imgInfos = VkDescriptorImageInfo.allocateArray(count, arena);
         int idx = 0;
@@ -2058,30 +2078,26 @@ public final class ShaderSystem {
                     gPipe.getGbufMotionMetalView(),
                     gPipe.getGbufWorldPosView()
             };
-            for (int s = 0; s < FRAME_SLOTS; s++) {
-                for (int g = 0; g < 4; g++) {
-                    MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, idx);
-                    VkDescriptorImageInfo.sampler(ii, gbufSamp);
-                    VkDescriptorImageInfo.imageView(ii, gbufViews[g]);
-                    VkDescriptorImageInfo.imageLayout(ii, 5 /* SHADER_READ_ONLY */);
-                    writeImg(VkWriteDescriptorSet.asSlice(writes, idx), set0DescriptorSets[s], 17 + g, 1, ii);
-                    idx++;
-                }
+            for (int g = 0; g < 4; g++) {
+                MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, idx);
+                VkDescriptorImageInfo.sampler(ii, gbufSamp);
+                VkDescriptorImageInfo.imageView(ii, gbufViews[g]);
+                VkDescriptorImageInfo.imageLayout(ii, 5 /* SHADER_READ_ONLY */);
+                writeImg(VkWriteDescriptorSet.asSlice(writes, idx), set0DescriptorSets[slot], 17 + g, 1, ii);
+                idx++;
             }
-            lastBoundGbufGen = gPipe.getGbufGeneration();
+            lastBoundGbufGenPerSlot[slot] = gPipe.getGbufGeneration();
         }
         if (needSunSh) {
             MemorySegment shSamp = gPipe.getSunShadowSampler();
             MemorySegment shView = gPipe.getSunShadowView();
-            for (int s = 0; s < FRAME_SLOTS; s++) {
-                MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, idx);
-                VkDescriptorImageInfo.sampler(ii, shSamp);
-                VkDescriptorImageInfo.imageView(ii, shView);
-                VkDescriptorImageInfo.imageLayout(ii, 5 /* SHADER_READ_ONLY */);
-                writeImg(VkWriteDescriptorSet.asSlice(writes, idx), set0DescriptorSets[s], 23, 1, ii);
-                idx++;
-            }
-            lastBoundSunShadowGen = gPipe.getSunShadowGeneration();
+            MemorySegment ii = VkDescriptorImageInfo.asSlice(imgInfos, idx);
+            VkDescriptorImageInfo.sampler(ii, shSamp);
+            VkDescriptorImageInfo.imageView(ii, shView);
+            VkDescriptorImageInfo.imageLayout(ii, 5 /* SHADER_READ_ONLY */);
+            writeImg(VkWriteDescriptorSet.asSlice(writes, idx), set0DescriptorSets[slot], 23, 1, ii);
+            idx++;
+            lastBoundSunShadowGenPerSlot[slot] = gPipe.getSunShadowGeneration();
         }
         VulkanFastCmd.updateDescriptorSets(device.address(), idx, writes.address(), 0, 0L);
     }
@@ -2115,7 +2131,7 @@ public final class ShaderSystem {
 
         // 1.25 Sync Faz 2 Hybrid Meshlet Primary G-Buffer views & record OpenVKL 3D atmospheric density upload (zero-stall)
         var gpuProf = net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.getInstance();
-        syncHybridGbufferDescriptors(arena);
+        syncHybridGbufferDescriptors(slot, arena);
         var vklEngine = net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance();
         boolean vklHasUpload = vklEngine.hasPendingUpload();
         long tVkl = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "OpenVKL::AtmosphereUpload");
@@ -2296,6 +2312,15 @@ public final class ShaderSystem {
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr, 0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 0, 0L, 0, 0L, 7, seedBars.address());
                 batchSched.recordBarrierBatch(7);
                 historyNeedsSeed = false;
+            }
+
+            // Mip 0 is already in GENERAL from gbufBarriers (line 2213); transition mips 1..N-1 from UNDEFINED -> GENERAL
+            // so Binding 7 (inHdrMipPyramid) matches VK_IMAGE_LAYOUT_GENERAL across all mips (VUID-vkCmdDispatch-imageLayout-00344).
+            if (denoisedMipLevels > 1) {
+                transitionImageSingleMip(cmd, imgDenoised.image(), 0 /* UNDEFINED */, 1 /* GENERAL */,
+                        0, Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                        0x00000001 /* TOP_OF_PIPE */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                        1, denoisedMipLevels - 1, arena);
             }
 
             VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, denoiserPipeline.address());
@@ -2595,6 +2620,12 @@ public final class ShaderSystem {
                     0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
         }
 
+        // Ensure imgDenoised (all mips, sampled via Binding 7 inHdrMipPyramid) is in GENERAL to match descriptor layout
+        transitionImage(cmd, imgDenoised.image(), 5 /* SHADER_READ_ONLY */, 1 /* GENERAL */,
+                Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), denoisedMipLevels, arena);
+
         VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, denoiserPipeline.address());
         MemorySegment pSet = arena.allocateFrom(ValueLayout.JAVA_LONG, denoiserDescriptorSets[1].address());
         VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, denoiserPipelineLayout.address(), 0, 1, pSet.address(), 0, 0L);
@@ -2613,23 +2644,36 @@ public final class ShaderSystem {
         int groupY = (height + 15) / 16;
         VulkanFastCmd.cmdDispatch(cmdAddr, groupX, groupY, 1);
 
-        // Copy glare-composited HDR frame from imgRadiance -> imgDenoised mip 0 via ONE merged 2-image barrier
+        // Copy glare-composited HDR frame from imgRadiance -> imgDenoised mip 0 via ONE merged barrier,
+        // and transition remaining mips 1..N-1 back to SHADER_READ_ONLY_OPTIMAL cleanly.
         var batchSched = net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.getInstance();
         MemorySegment glareBars = batchSched.borrowImageBarrierArray(2);
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(glareBars, 0, imgRadiance.image().address(),
                 1 /* GENERAL */, 6 /* TRANSFER_SRC */,
                 Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), Vulkan.VK_ACCESS_TRANSFER_READ_BIT(), 1, 0, 1, 0, 1);
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(glareBars, 1, imgDenoised.image().address(),
-                5 /* SHADER_READ_ONLY */, 7 /* TRANSFER_DST */,
+                1 /* GENERAL */, 7 /* TRANSFER_DST */,
                 Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), 1, 0, 1, 0, 1);
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0x1000 /* TRANSFER */,
                 0, 0, 0L, 0, 0L, 2, glareBars.address());
         batchSched.recordBarrierBatch(2);
         copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
-        transitionImageSingleMip(cmd, imgDenoised.image(), 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */,
-                Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
-                0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+        net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(glareBars, 0, imgDenoised.image().address(),
+                7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */,
+                Vulkan.VK_ACCESS_TRANSFER_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 0, 1, 0, 1);
+        int postGlareBars = 1;
+        if (denoisedMipLevels > 1) {
+            net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(glareBars, 1, imgDenoised.image().address(),
+                    1 /* GENERAL */, 5 /* SHADER_READ_ONLY */,
+                    Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 1, 1, denoisedMipLevels - 1, 0, 1);
+            postGlareBars = 2;
+        }
+        VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                0x1000 /* TRANSFER */ | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                0, 0, 0L, 0, 0L, postGlareBars, glareBars.address());
+        batchSched.recordBarrierBatch(postGlareBars);
     }
 
     /**
@@ -2916,9 +2960,13 @@ public final class ShaderSystem {
             horB = Math.min(1.0f, zenB * 1.15f + 0.2f);
         }
 
+        sanitizeMat4OrIdentity(viewInv, "viewInv");
+        sanitizeMat4OrIdentity(projInv, "projInv");
         if (!MklMath.invert4x4(viewInv, scratchCurView)) setIdentityMat4(scratchCurView);
         if (!MklMath.invert4x4(projInv, scratchCurProj)) setIdentityMat4(scratchCurProj);
         GpuDataVectorAccelerator.multiplyMat4ColumnMajor(scratchCurProj, 0, scratchCurView, 0, scratchCurViewProj, 0);
+        sanitizeMat4OrIdentity(scratchCurViewProj, "curViewProj");
+        sanitizeMat4OrIdentity(prevViewProj, "prevViewProj");
 
         MemorySegment dst = mappedCameraUbo[slot];
         if (dst == null || dst.equals(MemorySegment.NULL)) return;
@@ -3541,8 +3589,8 @@ public final class ShaderSystem {
         }
         if (activeSBT != null) { activeSBT.destroy(); activeSBT = null; }
         if (sbtBufferCarrier != null) { sbtBufferCarrier.close(); sbtBufferCarrier = null; }
-        lastBoundGbufGen = -1;
-        lastBoundSunShadowGen = -1;
+        java.util.Arrays.fill(lastBoundGbufGenPerSlot, -1);
+        java.util.Arrays.fill(lastBoundSunShadowGenPerSlot, -1);
         lastXessRan = false;
         lastUpscalerRan = false;
         for (var entry : loadedShaderModules.entrySet()) {

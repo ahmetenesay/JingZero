@@ -61,7 +61,7 @@ public final class DhWorldSampler {
 
     public static final int CHUNK_SIDE = 16;
     public static final int MAX_CAPTURED_CHUNKS = 2048;
-    public static final int MAX_CACHED_MACRO_TILES = 1024;
+    public static final int MAX_CACHED_MACRO_TILES = 4096;
 
     // Column flags stored in ColumnSample / DhTile
     public static final byte FLAG_VALID = 1;
@@ -338,7 +338,7 @@ public final class DhWorldSampler {
         return (r << 16) | (g << 8) | b;
     }
 
-    private static int hashXZ(int x, int z) {
+    static int hashXZ(int x, int z) {
         int h = x * 374761393 ^ z * 668265263;
         h = (h ^ (h >>> 13)) * 1274126177;
         return h ^ (h >>> 16);

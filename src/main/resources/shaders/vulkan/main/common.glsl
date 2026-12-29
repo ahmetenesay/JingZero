@@ -98,6 +98,26 @@ layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Mod
     uint indices[];
 };
 
+// Hard finite-ray guards preventing VUID-RuntimeSpirv-OpTraceRayKHR-06355 & Ampere RT-core TDR on NaN/Inf rays
+bool jzIsFiniteVec3(vec3 v) {
+    return !(any(isnan(v)) || any(isinf(v)));
+}
+
+bool jzIsFiniteRay(vec3 o, vec3 d) {
+    return jzIsFiniteVec3(o) && jzIsFiniteVec3(d) && (dot(d, d) > 1e-12);
+}
+
+vec3 jzSanitizeRayDir(vec3 d) {
+    if (!jzIsFiniteVec3(d)) {
+        return vec3(0.0, 0.0, -1.0);
+    }
+    float lenSq = dot(d, d);
+    if (lenSq <= 1e-12) {
+        return vec3(0.0, 0.0, -1.0);
+    }
+    return d * inversesqrt(lenSq);
+}
+
 // Per-TLAS-Instance / Per-ModelPart / Per-Block Record (64 bytes, 16-byte aligned)
 // Supports all 6 cardinal face slices:
 //   _top (+Y), _bottom (-Y), _north (-Z), _south (+Z), _east (+X), _west (-X)

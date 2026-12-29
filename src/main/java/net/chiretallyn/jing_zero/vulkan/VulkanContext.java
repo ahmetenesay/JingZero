@@ -134,6 +134,8 @@ public final class VulkanContext {
     private boolean opticalFlowEnabled = false;
     private boolean calibratedTimestampsEnabled = false;
     private boolean robustness2Enabled = false;
+    private boolean deviceFaultEnabled = false;
+    private MemorySegment pfnGetDeviceFaultInfoExt = MemorySegment.NULL;
     private boolean videoDecodeH265Enabled = false;
     private MemorySegment videoDecodeQueue = MemorySegment.NULL;
     private int videoDecodeQueueFamily = -1;
@@ -678,9 +680,9 @@ public final class VulkanContext {
             if (hasPushDescExt) {
                 extNames.add(arena.allocateFrom("VK_KHR_push_descriptor"));
             }
-            // Streamline 2.x DLSS explicitly requests VK_EXT_buffer_device_address (safe alongside Vk12 BDA feature
-            // as long as VK_KHR_buffer_device_address extension name is not enabled simultaneously).
-            if (hasExtBda && !supportedExts.isEmpty()) {
+            // Only enable VK_EXT_buffer_device_address when Vulkan 1.2 core bufferDeviceAddress is NOT active
+            // (VUID-VkDeviceCreateInfo-pNext-04748 forbids enabling both simultaneously).
+            if (hasExtBda && !supportsVk12 && !supportedExts.isEmpty()) {
                 extNames.add(arena.allocateFrom("VK_EXT_buffer_device_address"));
             }
             if (hasLowLatency2Ext) {
@@ -725,6 +727,7 @@ public final class VulkanContext {
             boolean hasOpticalFlowExt = supportedExts.contains("VK_NV_optical_flow");
             boolean hasCalibTsExt = supportedExts.contains("VK_KHR_calibrated_timestamps");
             boolean hasRobust2Ext = supportedExts.contains("VK_EXT_robustness2");
+            boolean hasDeviceFaultExt = supportedExts.contains("VK_EXT_device_fault");
 
             if (hasMinLodExt) {
                 extNames.add(arena.allocateFrom("VK_EXT_image_view_min_lod"));
@@ -765,6 +768,9 @@ public final class VulkanContext {
             if (hasRobust2Ext) {
                 extNames.add(arena.allocateFrom("VK_EXT_robustness2"));
                 this.robustness2Enabled = true;
+            }
+            if (hasDeviceFaultExt) {
+                extNames.add(arena.allocateFrom("VK_EXT_device_fault"));
             }
             for (int m = 5; m <= 11; m++) {
                 String mName = "VK_KHR_maintenance" + m;
@@ -875,6 +881,14 @@ public final class VulkanContext {
                 VkPhysicalDeviceVulkan14Features.pNext(vk14Query, queryTail);
                 queryTail = vk14Query;
 
+                MemorySegment faultQuery = MemorySegment.NULL;
+                if (hasDeviceFaultExt) {
+                    faultQuery = VkPhysicalDeviceFaultFeaturesEXT.allocate(arena);
+                    VkPhysicalDeviceFaultFeaturesEXT.sType(faultQuery, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT());
+                    VkPhysicalDeviceFaultFeaturesEXT.pNext(faultQuery, queryTail);
+                    queryTail = faultQuery;
+                }
+
                 MemorySegment features2Query = VkPhysicalDeviceFeatures2.allocate(arena);
                 VkPhysicalDeviceFeatures2.sType(features2Query, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR());
                 VkPhysicalDeviceFeatures2.pNext(features2Query, queryTail);
@@ -968,6 +982,9 @@ public final class VulkanContext {
                     VkPhysicalDeviceVulkan13Features.maintenance4(vk13Features, Vulkan.VK_TRUE());
                     this.maintenance4Enabled = true;
                 }
+                if (VkPhysicalDeviceVulkan13Features.privateData(vk13Query) != 0) {
+                    VkPhysicalDeviceVulkan13Features.privateData(vk13Features, Vulkan.VK_TRUE());
+                }
                 enableTail = vk13Features;
 
                 MemorySegment vk14Features = VkPhysicalDeviceVulkan14Features.allocate(arena);
@@ -989,6 +1006,16 @@ public final class VulkanContext {
                     VkPhysicalDeviceVulkan14Features.pushDescriptor(vk14Features, Vulkan.VK_TRUE());
                 }
                 enableTail = vk14Features;
+
+                if (hasDeviceFaultExt && !faultQuery.equals(MemorySegment.NULL)
+                        && VkPhysicalDeviceFaultFeaturesEXT.deviceFault(faultQuery) != 0) {
+                    MemorySegment faultFeatures = VkPhysicalDeviceFaultFeaturesEXT.allocate(arena);
+                    VkPhysicalDeviceFaultFeaturesEXT.sType(faultFeatures, Vulkan.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT());
+                    VkPhysicalDeviceFaultFeaturesEXT.pNext(faultFeatures, enableTail);
+                    VkPhysicalDeviceFaultFeaturesEXT.deviceFault(faultFeatures, Vulkan.VK_TRUE());
+                    enableTail = faultFeatures;
+                    this.deviceFaultEnabled = true;
+                }
                 boolean driverSerSupported = hasSerExt && serQuery != null
                         && VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.rayTracingInvocationReorder(serQuery) != 0;
                 boolean driverOmmSupported = hasOmmExt && ommQuery != null
@@ -3059,6 +3086,62 @@ public final class VulkanContext {
         if (!deviceLost) {
             deviceLost = true;
             LOGGER.error("[VulkanContext] GPU Device Lost ({}); halting all Vulkan queues & allocations.", reason);
+            dumpDeviceFaultInfoIfAvailable();
+        }
+    }
+
+    private void dumpDeviceFaultInfoIfAvailable() {
+        if (!deviceFaultEnabled || device == null || device.equals(MemorySegment.NULL)) {
+            return;
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            if (pfnGetDeviceFaultInfoExt.equals(MemorySegment.NULL)) {
+                pfnGetDeviceFaultInfoExt = getDeviceProc("vkGetDeviceFaultInfoEXT");
+            }
+            if (pfnGetDeviceFaultInfoExt == null || pfnGetDeviceFaultInfoExt.equals(MemorySegment.NULL)) {
+                return;
+            }
+            MemorySegment counts = VkDeviceFaultCountsEXT.allocate(arena);
+            counts.fill((byte) 0);
+            VkDeviceFaultCountsEXT.sType(counts, Vulkan.VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT());
+            int res1 = PFN_vkGetDeviceFaultInfoEXT.invoke(pfnGetDeviceFaultInfoExt, device, counts, MemorySegment.NULL);
+            if (res1 != Vulkan.VK_SUCCESS() && res1 != Vulkan.VK_INCOMPLETE()) {
+                LOGGER.error("[VK_EXT_device_fault] vkGetDeviceFaultInfoEXT count query returned {}.", res1);
+                return;
+            }
+            int addrCount = VkDeviceFaultCountsEXT.addressInfoCount(counts);
+            int vendorCount = VkDeviceFaultCountsEXT.vendorInfoCount(counts);
+            MemorySegment info = VkDeviceFaultInfoEXT.allocate(arena);
+            info.fill((byte) 0);
+            VkDeviceFaultInfoEXT.sType(info, Vulkan.VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT());
+            MemorySegment addrArr = addrCount > 0 ? VkDeviceFaultAddressInfoKHR.allocateArray(addrCount, arena) : MemorySegment.NULL;
+            MemorySegment vendorArr = vendorCount > 0 ? VkDeviceFaultVendorInfoKHR.allocateArray(vendorCount, arena) : MemorySegment.NULL;
+            VkDeviceFaultInfoEXT.pAddressInfos(info, addrArr);
+            VkDeviceFaultInfoEXT.pVendorInfos(info, vendorArr);
+            VkDeviceFaultInfoEXT.pVendorBinaryData(info, MemorySegment.NULL);
+            VkDeviceFaultCountsEXT.vendorBinarySize(counts, 0L);
+            int res2 = PFN_vkGetDeviceFaultInfoEXT.invoke(pfnGetDeviceFaultInfoExt, device, counts, info);
+            String desc = VkDeviceFaultInfoEXT.description(info).getString(0L);
+            LOGGER.error("[VK_EXT_device_fault] res={} | description='{}' | addrFaults={} | vendorFaults={}",
+                    res2, desc, addrCount, vendorCount);
+            for (int i = 0; i < addrCount; i++) {
+                MemorySegment a = VkDeviceFaultAddressInfoKHR.asSlice(addrArr, i);
+                LOGGER.error("[VK_EXT_device_fault] AddressFault[{}]: type={} reportedAddr=0x{} precision=0x{}",
+                        i,
+                        VkDeviceFaultAddressInfoKHR.addressType(a),
+                        Long.toHexString(VkDeviceFaultAddressInfoKHR.reportedAddress(a)),
+                        Long.toHexString(VkDeviceFaultAddressInfoKHR.addressPrecision(a)));
+            }
+            for (int i = 0; i < vendorCount; i++) {
+                MemorySegment v = VkDeviceFaultVendorInfoKHR.asSlice(vendorArr, i);
+                LOGGER.error("[VK_EXT_device_fault] VendorFault[{}]: code=0x{} data=0x{} desc='{}'",
+                        i,
+                        Long.toHexString(VkDeviceFaultVendorInfoKHR.vendorFaultCode(v)),
+                        Long.toHexString(VkDeviceFaultVendorInfoKHR.vendorFaultData(v)),
+                        VkDeviceFaultVendorInfoKHR.description(v).getString(0L));
+            }
+        } catch (Throwable t) {
+            LOGGER.error("[VK_EXT_device_fault] Failed querying device fault info: {}", t.toString());
         }
     }
     public long getSubmittedFrameCounter() { return currentFrameIndex.get(); }
@@ -3305,9 +3388,12 @@ public final class VulkanContext {
 
     /**
      * Submits work to a queue and waits on a reusable fence (or falls back to vkQueueWaitIdle if fence is null).
+     * Returns {@code true} only when the GPU has actually retired the command buffer so callers NEVER reset
+     * an in-flight command buffer or free staging memory on transient GPU timeouts (prevents VK_ERROR_DEVICE_LOST).
      */
-    public void submitAndWaitFence(MemorySegment queue, MemorySegment submitInfo, MemorySegment fence, Arena arena) {
-        if (deviceLost || device.equals(MemorySegment.NULL) || queue == null || queue.equals(MemorySegment.NULL)) return;
+    public boolean submitAndWaitFence(MemorySegment queue, MemorySegment submitInfo, MemorySegment fence, Arena arena) {
+        if (deviceLost || device.equals(MemorySegment.NULL) || queue == null || queue.equals(MemorySegment.NULL))
+            return false;
         if (fence != null && !fence.equals(MemorySegment.NULL)) {
             MemorySegment pFence = arena.allocateFrom(ValueLayout.JAVA_LONG, fence.address());
             VulkanFastCmd.resetFences(device.address(), 1, pFence.address());
@@ -3317,27 +3403,41 @@ public final class VulkanContext {
             }
             if (submitRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
                 markDeviceLost("submitAndWaitFence vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
-            } else if (submitRes == Vulkan.VK_SUCCESS()) {
+                return false;
+            }
+            if (submitRes != Vulkan.VK_SUCCESS()) {
+                LOGGER.warn("[VulkanContext] submitAndWaitFence vkQueueSubmit failed (res={}).", submitRes);
+                return false;
+            }
+            // Retry up to 4x 2s (8s total) on transient heavy-burst VK_TIMEOUT before giving up cleanly.
+            for (int attempt = 1; attempt <= 4; attempt++) {
                 int wRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 2_000_000_000L);
+                if (wRes == Vulkan.VK_SUCCESS()) {
+                    return true;
+                }
                 if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
                     markDeviceLost("submitAndWaitFence vkWaitForFences returned VK_ERROR_DEVICE_LOST");
-                } else if (wRes != Vulkan.VK_SUCCESS()) {
-                    LOGGER.warn("[VulkanContext] submitAndWaitFence timed out/failed (res={}).", wRes);
+                    return false;
                 }
-            } else {
-                LOGGER.warn("[VulkanContext] submitAndWaitFence vkQueueSubmit failed (res={}).", submitRes);
+                LOGGER.warn("[VulkanContext] submitAndWaitFence waiting (attempt {}/4, res={}).", attempt, wRes);
             }
+            return false;
         } else {
             synchronized (QUEUE_LOCK) {
                 int sRes = Vulkan.vkQueueSubmit(queue, 1, submitInfo, MemorySegment.NULL);
                 if (sRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
                     markDeviceLost("submitAndWaitFence(null fence) vkQueueSubmit returned VK_ERROR_DEVICE_LOST");
-                    return;
+                    return false;
+                }
+                if (sRes != Vulkan.VK_SUCCESS()) {
+                    return false;
                 }
                 int wRes = Vulkan.vkQueueWaitIdle(queue);
                 if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
                     markDeviceLost("submitAndWaitFence vkQueueWaitIdle returned VK_ERROR_DEVICE_LOST");
+                    return false;
                 }
+                return wRes == Vulkan.VK_SUCCESS();
             }
         }
     }

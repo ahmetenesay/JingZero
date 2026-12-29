@@ -1008,9 +1008,13 @@ public final class VulkanVideoH265Decoder implements AutoCloseable {
     public void recordPresentFrame(MemorySegment gfxCmd, Arena a, MemorySegment swapchainImage, int winW, int winH) {
         long cmdAddr = gfxCmd.address();
 
-        // 1. Transition rgbaImage -> GENERAL for compute write
+        // 1. Transition rgbaImage -> GENERAL for compute write (guard previous frame's blit read!)
+        int prevSrcAccess = (rgbaLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) ? Vulkan.VK_ACCESS_TRANSFER_READ_BIT() : 0;
+        int prevSrcStage = (rgbaLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+                ? Vulkan.VK_PIPELINE_STAGE_TRANSFER_BIT()
+                : Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT();
         transitionImageLayout(gfxCmd, a, rgbaImage, rgbaLayout, VK_IMAGE_LAYOUT_GENERAL,
-                0, Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT());
+                prevSrcAccess, Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), prevSrcStage, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT());
 
         // 2. Dispatch 2D NV12->RGBA compute shader
         VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, computePipeline.address());

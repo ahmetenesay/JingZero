@@ -1482,10 +1482,29 @@ public final class VulkanTextureManager {
         return initialized;
     }
 
+    private volatile boolean transferCmdInFlight = false;
+
     private void executeSingleTimeCommands(Consumer<MemorySegment> recorder) {
         if (transferCommandBuffer.equals(MemorySegment.NULL)) return;
 
         synchronized (transferLock) {
+            VulkanContext ctx = VulkanContext.getInstance();
+            if (ctx.isDeviceLost()) return;
+            if (transferCmdInFlight) {
+                try (Arena waitArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+                    MemorySegment pFence = waitArena.allocateFrom(ValueLayout.JAVA_LONG, transferFence.address());
+                    int wRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 5_000_000_000L);
+                    if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                        ctx.markDeviceLost("VulkanTextureManager prior transfer fence returned VK_ERROR_DEVICE_LOST");
+                        return;
+                    }
+                    if (wRes != Vulkan.VK_SUCCESS()) {
+                        LOGGER.warn("[VulkanTextureManager] Prior transfer still in-flight (res={}); deferring upload safely.", wRes);
+                        return;
+                    }
+                    transferCmdInFlight = false;
+                }
+            }
             try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
                 long cmdAddr = transferCommandBuffer.address();
                 VulkanFastCmd.resetCommandBuffer(cmdAddr, 0);
@@ -1509,7 +1528,13 @@ public final class VulkanTextureManager {
                 pCmd.set(ValueLayout.JAVA_LONG, 0, cmdAddr);
                 VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
 
-                VulkanContext.getInstance().submitAndWaitFence(graphicsQueue, submitInfo, transferFence, arena);
+                boolean retired = VulkanContext.getInstance().submitAndWaitFence(graphicsQueue, submitInfo, transferFence, arena);
+                if (!retired && !VulkanContext.getInstance().isDeviceLost()) {
+                    transferCmdInFlight = true;
+                    LOGGER.warn("[VulkanTextureManager] Transfer fence still in-flight after wait; guarding command buffer from premature reset.");
+                } else {
+                    transferCmdInFlight = false;
+                }
             }
         }
     }

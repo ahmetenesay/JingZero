@@ -106,7 +106,7 @@ public final class JZVideoConfig {
     public int dhLodRadiusChunks = 32;      // Legacy compatibility alias
     public int dhLodLevels = 8;             // 1 .. 16 lineer LOD basamağı
     public int dhLodTransitionThreshold = 4; // 1 .. 16 DH makro-chunk (64x64 blok) geçiş eşiği
-    public int dhLodDistanceBlocks = 2048;  // 256 .. 8192 blok (64'er blok adım = 4..128 makro-chunk)
+    public int dhLodDistanceBlocks = 2048;  // 256 .. 10048 blok (64'er blok adım)
     public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
     public int dhLodGeometryMode = 1;       // 0=Voxel, 1=Gerçek Arazi Geometrisi (AAA Smooth)
     public int dhVolumetricFlowMode = 1;    // 0=Statik Örnekleme, 1=Kesintisiz / Dikişsiz Akış (Sıvı & Gaz)
@@ -334,11 +334,11 @@ public final class JZVideoConfig {
             dhLodTransitionThreshold = clampInt(p.getProperty("dhLodTransitionThreshold"), 1, 16, dhLodTransitionThreshold);
             String rawDhDist = p.getProperty("dhLodDistanceBlocks");
             if (rawDhDist != null && !rawDhDist.isBlank()) {
-                int clampedDist = clampInt(rawDhDist, 256, 8192, dhLodDistanceBlocks);
-                dhLodDistanceBlocks = Math.max(256, Math.min(8192, ((clampedDist + 32) / 64) * 64));
+                int clampedDist = clampInt(rawDhDist, 256, 10048, dhLodDistanceBlocks);
+                dhLodDistanceBlocks = Math.max(256, Math.min(10048, ((clampedDist + 32) / 64) * 64));
             } else if (p.getProperty("dhLodRadiusChunks") != null) {
                 int derived = ((Math.max(16, dhLodRadiusChunks) * 16 + 32) / 64) * 64;
-                dhLodDistanceBlocks = Math.max(256, Math.min(8192, derived));
+                dhLodDistanceBlocks = Math.max(256, Math.min(10048, derived));
             }
             dhLodTextureMode = clampInt(p.getProperty("dhLodTextureMode"), 0, 1, dhLodTextureMode);
             dhLodGeometryMode = clampInt(p.getProperty("dhLodGeometryMode"), 0, 1, dhLodGeometryMode);

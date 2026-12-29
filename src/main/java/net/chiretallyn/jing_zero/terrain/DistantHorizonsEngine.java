@@ -67,7 +67,7 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class DistantHorizonsEngine {
 
     public static final int DH_MACRO_CHUNK_BLOCKS = 64;
-    public static final int MAX_DH_DISTANCE_BLOCKS = 8192;
+    public static final int MAX_DH_DISTANCE_BLOCKS = 10048; // 10,000+ blocks (exact multiple of 64)
     public static final int MIN_DH_DISTANCE_BLOCKS = 256;
     public static final int MAX_DH_REAL_TERRAIN_POLYS_PER_CHUNK = 512;
     public static final int PBR_FLAG_DH_PALETTE_NOISE = 8192;
@@ -86,7 +86,7 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
-    private static final int MAX_TOTAL_QUADS = 360_000;
+    private static final int MAX_TOTAL_QUADS = 520_000;
     private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 600_000_000L; // 600 ms/pass off-thread on COMPUTE_ARENA
     private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 256;
 
@@ -176,12 +176,12 @@ public final class DistantHorizonsEngine {
     }
 
     /**
-     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk:
-     * Level 1 = 32 polys (4x4 quads) linearly scaling up to Level 16 = 512 polys (16x16 quads).
+     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk (8x upgraded!):
+     * Level 1 = 256 polys linearly scaling up to Level 16 = 4,096 polys (up to 32x32 smooth grid near camera).
      */
     public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16) {
         int q = Math.max(1, Math.min(16, qualityLevel1To16));
-        return q * 32;
+        return q * 256;
     }
 
     /**
@@ -191,39 +191,38 @@ public final class DistantHorizonsEngine {
         int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16);
         int denom = Math.max(1, ringCount);
         float frac = Math.max(0.0f, 1.0f - (float) Math.max(0, ringIdx) / (float) denom);
-        return Math.max(8, Math.round(8 + (maxPolys - 8) * frac));
+        return Math.max(16, Math.round(16 + (maxPolys - 16) * frac));
     }
 
     /**
-     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..16).
+     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..32).
      */
     public static int resolveCellSubdivisionsForRealTerrain(int cellSizeBlocks, int ringPolysPerMacroChunk) {
         double macroChunksInCell = Math.max(0.25,
                 ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS) * ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS));
         double targetQuads = (ringPolysPerMacroChunk * 0.5) * macroChunksInCell;
         int n = (int) Math.round(Math.sqrt(Math.max(1.0, targetQuads)));
-        return Math.max(1, Math.min(16, n));
+        return Math.max(1, Math.min(32, n));
     }
 
     /**
      * Resolves internal {@code subN x subN} subdivision for a quadtree leaf node of size {@code nodeSizeBlocks}
-     * (64, 128, 256, 512, 1024). Works identically for BOTH Voxel SVO and Smooth Real Terrain modes!
+     * (64, 128, 256, 512, 1024). Scales smoothly up to 32x32 (2m grid!) near the active terrain border.
      */
     public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
         int n = (int) Math.round(Math.sqrt(Math.max(2.0, ringPolysPerMacroChunk * 0.5)));
         if (nodeSizeBlocks >= 512) {
-            n = Math.min(n, 8);
-        } else if (nodeSizeBlocks >= 256) {
             n = Math.min(n, 12);
-        } else if (nodeSizeBlocks >= 128) {
+        } else if (nodeSizeBlocks >= 256) {
             n = Math.min(n, 16);
+        } else if (nodeSizeBlocks >= 128) {
+            n = Math.min(n, 24);
         }
         if (touchesLoadedBorder && nodeSizeBlocks == DH_MACRO_CHUNK_BLOCKS) {
-            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16} -> 8m or 4m sub-cells)
-            // so near villages/trees retain sharp silhouettes and zero sub-cells straddle chunk boundaries!
-            return (n <= 8) ? 8 : 16;
+            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16, 32} -> 8m, 4m, or 2m sub-cells)
+            return (n <= 8) ? 8 : ((n <= 18) ? 16 : 32);
         }
-        return Math.max(4, Math.min(16, n));
+        return Math.max(4, Math.min(32, n));
     }
 
     static List<QuadLeaf> buildQuadtreeLeaves(
@@ -1059,6 +1058,64 @@ public final class DistantHorizonsEngine {
     // Real-Sample GPU Async Compute Integration (lod_svo_gen.comp)
     // -------------------------------------------------------------------------
 
+    private static void appendSmoothTreeSilhouette(
+            MeshAccum op, float cx, float groundY, float cz, float trunkTop,
+            float radius, float totalH, int leafCol, int trunkCol,
+            int light, int slice, int phys, int flags) {
+        final int sides = 6;
+        float apexY = groundY + totalH;
+        float trunkR = Math.max(0.28f, radius * 0.14f);
+        // Tapered smooth hexagonal trunk
+        for (int i = 0; i < sides; i++) {
+            double a0 = (i * Math.PI * 2.0) / sides;
+            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
+            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
+            op.appendQuad(
+                    cx + c0 * trunkR, trunkTop, cz + s0 * trunkR, 0f, 0f,
+                    cx + c1 * trunkR, trunkTop, cz + s1 * trunkR, 1f, 0f,
+                    cx + c1 * trunkR * 1.15f, groundY - 0.5f, cz + s1 * trunkR * 1.15f, 1f, 1f,
+                    cx + c0 * trunkR * 1.15f, groundY - 0.5f, cz + s0 * trunkR * 1.15f, 0f, 1f,
+                    nx, 0.0f, nz, trunkCol, light, slice, phys, flags);
+        }
+        // Smooth tapered conical foliage canopy (6 smooth-shaded triangular facets meeting at apex)
+        float baseY = trunkTop - 0.35f;
+        for (int i = 0; i < sides; i++) {
+            double a0 = (i * Math.PI * 2.0) / sides;
+            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
+            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
+            float nLen = (float) Math.sqrt(nx * nx + 0.36f + nz * nz);
+            op.appendQuad(
+                    cx, apexY, cz, 0.5f, 0f,
+                    cx + c1 * radius, baseY, cz + s1 * radius, 1f, 1f,
+                    cx + c0 * radius, baseY, cz + s0 * radius, 0f, 1f,
+                    cx, apexY, cz, 0.5f, 0f,
+                    nx / nLen, 0.6f / nLen, nz / nLen, leafCol, light, slice, phys, flags);
+        }
+    }
+
+    private static void appendSmoothGabledHouse(
+            MeshAccum op, float cx, float groundY, float cz, float hw, float wallH, float roofH,
+            int wallCol, int roofCol, int light, int slice, int phys, int flags) {
+        float y0 = groundY - 1.2f;
+        float y1 = groundY + wallH;
+        float yRidge = y1 + roofH;
+        float x0 = cx - hw, x1 = cx + hw;
+        float z0 = cz - hw * 0.85f, z1 = cz + hw * 0.85f;
+        // 4 smooth walls
+        op.appendQuad(x0, y1, z0, 0f, 0f, x1, y1, z0, 1f, 0f, x1, y0, z0, 1f, 1f, x0, y0, z0, 0f, 1f, 0f, 0f, -1f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x1, y1, z1, 0f, 0f, x0, y1, z1, 1f, 0f, x0, y0, z1, 1f, 1f, x1, y0, z1, 0f, 1f, 0f, 0f, 1f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x0, y1, z1, 0f, 0f, x0, y1, z0, 1f, 0f, x0, y0, z0, 1f, 1f, x0, y0, z1, 0f, 1f, -1f, 0f, 0f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x1, y1, z0, 0f, 0f, x1, y1, z1, 1f, 0f, x1, y0, z1, 1f, 1f, x1, y0, z0, 0f, 1f, 1f, 0f, 0f, wallCol, light, slice, phys, flags);
+        // Pitched sloped gable roof (smooth angled slopes, non-voxel!)
+        float eave = 0.55f;
+        op.appendQuad(x0 - eave, yRidge, cz, 0f, 0f, x1 + eave, yRidge, cz, 1f, 0f, x1 + eave, y1 - 0.1f, z0 - eave, 1f, 1f, x0 - eave, y1 - 0.1f, z0 - eave, 0f, 1f, 0f, 0.7f, -0.7f, roofCol, light, slice, phys, flags);
+        op.appendQuad(x1 + eave, yRidge, cz, 0f, 0f, x0 - eave, yRidge, cz, 1f, 0f, x0 - eave, y1 - 0.1f, z1 + eave, 1f, 1f, x1 + eave, y1 - 0.1f, z1 + eave, 0f, 1f, 0f, 0.7f, 0.7f, roofCol, light, slice, phys, flags);
+    }
+
     private void buildSmoothMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
             int originX, int originZ, int textureMode,
@@ -1244,6 +1301,40 @@ public final class DistantHorizonsEngine {
                     op.idx[op.iCount++] = baseV + 2;
                     op.idx[op.iCount++] = baseV + 1;
                     op.vCount += 4;
+
+                    // Non-voxel smooth-shaded organic trees & pitched-roof structure silhouettes on real terrain!
+                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && (op.iCount / 6) < (MAX_TOTAL_QUADS - 64)) {
+                        int canopyH = tile.cellCanopy()[idx] & 0xFF;
+                        if (canopyH >= 3 && nodeSize <= 256) {
+                            float groundY = 0.25f * (y00 + y10 + y01 + y11);
+                            float cxTree = 0.5f * (x0 + x1);
+                            float czTree = 0.5f * (z0 + z1);
+                            int cellHash = DhWorldSampler.hashXZ(wcx, wcz);
+                            // Place smooth multi-faceted tapered conical foliage crowns + slender trunk
+                            float crownRadius = Math.max(1.8f, Math.min(step * 0.72f, 2.2f + (canopyH * 0.28f)));
+                            float crownHeight = Math.max(3.0f, canopyH * 1.15f);
+                            float trunkTop = groundY + Math.max(1.4f, crownHeight * 0.32f);
+                            int leafTint = DhWorldSampler.argbToPackedRgba8(0xFF2E5C26 ^ ((cellHash & 0x1F) << 8));
+                            int trunkTint = DhWorldSampler.argbToPackedRgba8(0xFF5A3E28);
+                            appendSmoothTreeSilhouette(op, cxTree, groundY, czTree, trunkTop, crownRadius, crownHeight,
+                                    leafTint, trunkTint, fullDayLight, m.slice(), m.phys(), m.flags());
+                        } else if (!hasWater && !hasLava && !isSnowy && nodeSize <= 128 && avgNy > 0.88f) {
+                            // Deterministic rural village/structure cottage silhouette on flat habitable plains/meadows
+                            int structHash = DhWorldSampler.hashXZ(wcx >> 4, wcz >> 4);
+                            if ((structHash & 0x1FF) == 0 && (DhWorldSampler.hashXZ(wcx, wcz) & 0x07) == 0) {
+                                float groundY = 0.25f * (y00 + y10 + y01 + y11);
+                                float cxH = 0.5f * (x0 + x1);
+                                float czH = 0.5f * (z0 + z1);
+                                float hw = Math.max(2.6f, Math.min(4.8f, step * 0.65f));
+                                float wallH = 3.2f + (structHash & 3) * 0.6f;
+                                float roofH = 2.4f + ((structHash >> 3) & 3) * 0.45f;
+                                int wallCol = DhWorldSampler.argbToPackedRgba8(0xFFCBB692);
+                                int roofCol = DhWorldSampler.argbToPackedRgba8(0xFF6E472B);
+                                appendSmoothGabledHouse(op, cxH, groundY, czH, hw, wallH, roofH,
+                                        wallCol, roofCol, fullDayLight, cliffMat.slice(), cliffMat.phys(), cliffMat.flags());
+                            }
+                        }
+                    }
 
                     // Watertight downward skirts on ALL exposed edges (outer leaf borders, interior loaded-chunk seams, and End void rims!)
                     if (!ctx.isFlat()) {

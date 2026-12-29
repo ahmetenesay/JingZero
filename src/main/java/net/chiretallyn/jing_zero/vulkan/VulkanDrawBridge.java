@@ -1184,7 +1184,8 @@ public final class VulkanDrawBridge {
                 if (depthImg != null && !depthImg.equals(MemorySegment.NULL)) {
                     VulkanBatchCallScheduler.writeImageBarrier(bars, barCount, depthImg.address(),
                             0 /* UNDEFINED */, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */,
-                            0, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(),
+                            Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(),
+                            Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(),
                             2 /* DEPTH */, 0, 1, 0, 1);
                     barCount++;
                 }
@@ -1199,7 +1200,9 @@ public final class VulkanDrawBridge {
                     dstStageMask |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
                 }
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                        Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT() | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                                | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                                | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
                         dstStageMask,
                         0, 0, 0L, 0, 0L, barCount, bars.address());
                 sched.recordBarrierBatch(barCount);

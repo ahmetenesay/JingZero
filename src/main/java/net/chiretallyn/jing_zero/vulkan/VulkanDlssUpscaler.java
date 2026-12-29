@@ -313,6 +313,7 @@ public final class VulkanDlssUpscaler {
         sl_Constants.cameraFOV(consts, fovYRad > 0.05f ? fovYRad : (float) Math.toRadians(70.0));
         sl_Constants.cameraAspectRatio(consts, (float) Math.max(1, outW) / (float) Math.max(1, outH));
         sl_Constants.motionVectorsInvalidValue(consts, 3.4e30f);
+        sl_Constants.minRelativeLinearDepthObjectSeparation(consts, 40.0f);
         sl_Constants.depthInverted(consts, DLSS.sl_Boolean_eFalse());
         sl_Constants.cameraMotionIncluded(consts, DLSS.sl_Boolean_eTrue());
         sl_Constants.motionVectors3D(consts, DLSS.sl_Boolean_eFalse());
@@ -1021,6 +1022,11 @@ public final class VulkanDlssUpscaler {
             MemorySegment inputs = arena.allocateFrom(ValueLayout.JAVA_LONG, vp.address());
             int evalRes = DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd);
             if (evalRes != SL_RESULT_OK) {
+                if (evalRes == 26 && !evalErrorLogged) {
+                    LOGGER.warn("[VulkanDlssUpscaler] eErrorMissingConstants diagnostic: feature={} frameIdx={} token=0x{} vpVal={} constRes={} tagRes={} render={}x{} out={}x{} mode={}",
+                            featureId, frameIndex, Long.toHexString(token.address()),
+                            sl_ViewportHandle.value(vp), constRes, tagRes, renderW, renderH, outW, outH, activeMode);
+                }
                 recordEvalFailure("slEvaluateFeature", featureId, evalRes);
                 return false;
             }

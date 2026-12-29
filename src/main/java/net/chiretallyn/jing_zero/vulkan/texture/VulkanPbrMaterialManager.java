@@ -2275,6 +2275,39 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
+    private volatile boolean transferCmdInFlight = false;
+
+    /**
+     * Binds a 2D texture view & sampler into Set 1 Binding 5 ({@code globalTextures[slot]})
+     * so {@code 04_terrain_pbr.rchit} procedural rehab PBR can sample live Minecraft atlases.
+     */
+    public synchronized void updateBindlessTexture(int slot, MemorySegment imageView, MemorySegment sampler) {
+        if (device.equals(MemorySegment.NULL) || set1DescriptorSet.equals(MemorySegment.NULL)
+                || imageView == null || imageView.equals(MemorySegment.NULL)
+                || slot < 0 || slot >= 4096) {
+            return;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment imgInfo = VkDescriptorImageInfo.allocate(arena);
+            VkDescriptorImageInfo.sampler(imgInfo, (sampler != null && !sampler.equals(MemorySegment.NULL)) ? sampler : this.pbrSampler);
+            VkDescriptorImageInfo.imageView(imgInfo, imageView);
+            VkDescriptorImageInfo.imageLayout(imgInfo, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
+
+            MemorySegment write = VkWriteDescriptorSet.allocate(arena);
+            VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+            VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
+            VkWriteDescriptorSet.dstSet(write, this.set1DescriptorSet);
+            VkWriteDescriptorSet.dstBinding(write, 5);
+            VkWriteDescriptorSet.dstArrayElement(write, slot);
+            VkWriteDescriptorSet.descriptorCount(write, 1);
+            VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
+            VkWriteDescriptorSet.pImageInfo(write, imgInfo);
+            VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
+            VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
+            VulkanFastCmd.updateDescriptorSets(device.address(), 1, write.address(), 0, 0L);
+        }
+    }
+
     private boolean uploadKtx2SliceInternal(String faceKey, PbrChannelRole role, byte[] ktx2Bytes, Path ktx2Path, boolean keepStaging) {
         if (role == PbrChannelRole.EDGE || role == PbrChannelRole.AO_EDGE) {
             return false;
@@ -2342,6 +2375,11 @@ public final class VulkanPbrMaterialManager {
                         continue;
                     }
 
+                    // BC7/BCn block-compressed formats require imageExtent width/height to be multiples of 4
+                    // unless offset + extent == subresource dimension (VUID-vkCmdCopyBufferToImage-dstImage-00207/00208).
+                    int copyW = Math.min(dstMaxDim, (mipW + 3) & ~3);
+                    int copyH = Math.min(dstMaxDim, (mipH + 3) & ~3);
+
                     // 16-byte align each BC7 mip offset in staging buffer (Vulkan optimalBufferCopyOffsetAlignment requirement)
                     long alignedCursor = (stagingCursor + 15L) & ~15L;
                     if (alignedCursor + byteLength > stagingCapacity) {
@@ -2350,8 +2388,8 @@ public final class VulkanPbrMaterialManager {
                     MemorySegment.copy(gpuData, byteOffset, mappedStaging, alignedCursor, byteLength);
                     batchBufOffsets[batchCount] = alignedCursor;
                     batchDstMips[batchCount]    = dstMip;
-                    batchWidths[batchCount]     = mipW;
-                    batchHeights[batchCount]    = mipH;
+                    batchWidths[batchCount] = copyW;
+                    batchHeights[batchCount] = copyH;
                     batchCount++;
                     stagingCursor = alignedCursor + byteLength;
                 }
@@ -2430,43 +2468,28 @@ public final class VulkanPbrMaterialManager {
         }
     }
 
-    /**
-     * Binds a 2D texture view & sampler into Set 1 Binding 5 ({@code globalTextures[slot]})
-     * so {@code 04_terrain_pbr.rchit} procedural rehab PBR can sample live Minecraft atlases.
-     */
-    public synchronized void updateBindlessTexture(int slot, MemorySegment imageView, MemorySegment sampler) {
-        if (device.equals(MemorySegment.NULL) || set1DescriptorSet.equals(MemorySegment.NULL)
-                || imageView == null || imageView.equals(MemorySegment.NULL)
-                || slot < 0 || slot >= 4096) {
-            return;
-        }
-        try (Arena arena = TbbArena.ofConfined()) {
-            MemorySegment imgInfo = VkDescriptorImageInfo.allocate(arena);
-            VkDescriptorImageInfo.sampler(imgInfo, (sampler != null && !sampler.equals(MemorySegment.NULL)) ? sampler : this.pbrSampler);
-            VkDescriptorImageInfo.imageView(imgInfo, imageView);
-            VkDescriptorImageInfo.imageLayout(imgInfo, 5 /* VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL */);
-
-            MemorySegment write = VkWriteDescriptorSet.allocate(arena);
-            VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-            VkWriteDescriptorSet.pNext(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.dstSet(write, this.set1DescriptorSet);
-            VkWriteDescriptorSet.dstBinding(write, 5);
-            VkWriteDescriptorSet.dstArrayElement(write, slot);
-            VkWriteDescriptorSet.descriptorCount(write, 1);
-            VkWriteDescriptorSet.descriptorType(write, Vulkan.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER());
-            VkWriteDescriptorSet.pImageInfo(write, imgInfo);
-            VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
-            VulkanFastCmd.updateDescriptorSets(device.address(), 1, write.address(), 0, 0L);
-        }
-    }
-
     private void executeTransfer(Consumer<MemorySegment> recorder) {
         if (device.equals(MemorySegment.NULL) || transferCommandBuffer.equals(MemorySegment.NULL)) return;
         VulkanContext ctx = VulkanContext.getInstance();
         if (ctx.getGraphicsQueue() == null || ctx.getGraphicsQueue().equals(MemorySegment.NULL)) return;
 
         synchronized (transferLock) {
+            if (ctx.isDeviceLost()) return;
+            if (transferCmdInFlight) {
+                try (Arena waitArena = TbbArena.ofConfined()) {
+                    MemorySegment pFence = waitArena.allocateFrom(ValueLayout.JAVA_LONG, transferFence.address());
+                    int wRes = Vulkan.vkWaitForFences(device, 1, pFence, Vulkan.VK_TRUE(), 5_000_000_000L);
+                    if (wRes == Vulkan.VK_ERROR_DEVICE_LOST()) {
+                        ctx.markDeviceLost("VulkanPbrMaterialManager prior transfer fence returned VK_ERROR_DEVICE_LOST");
+                        return;
+                    }
+                    if (wRes != Vulkan.VK_SUCCESS()) {
+                        LOGGER.warn("[VulkanPbrMaterialManager] Prior transfer still in-flight (res={}); deferring upload safely.", wRes);
+                        return;
+                    }
+                    transferCmdInFlight = false;
+                }
+            }
             try (Arena arena = TbbArena.ofConfined()) {
                 Vulkan.vkResetCommandBuffer(transferCommandBuffer, 0);
 
@@ -2489,7 +2512,14 @@ public final class VulkanPbrMaterialManager {
                 pCmd.set(ValueLayout.JAVA_LONG, 0, transferCommandBuffer.address());
                 VkSubmitInfo.pCommandBuffers(submitInfo, pCmd);
 
-                ctx.submitAndWaitFence(ctx.getGraphicsQueue(), submitInfo, transferFence, arena);
+                if (ctx.isDeviceLost() || transferFence.equals(MemorySegment.NULL)) return;
+                boolean retired = ctx.submitAndWaitFence(ctx.getGraphicsQueue(), submitInfo, transferFence, arena);
+                if (!retired && !ctx.isDeviceLost()) {
+                    LOGGER.warn("[VulkanPbrMaterialManager] Transfer fence still in-flight after wait; skipping command buffer reset next call until retired.");
+                    transferCmdInFlight = true;
+                } else {
+                    transferCmdInFlight = false;
+                }
             }
         }
     }

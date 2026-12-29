@@ -407,6 +407,10 @@ void evaluateScannedEmissive(
 }
 
 float traceVisibilityRayDist(vec3 origin, vec3 dir, float maxShadowDist, bool fastOpaqueTerminate, out vec3 outTint) {
+    if (!jzIsFiniteRay(origin, dir) || !(maxShadowDist > 0.004) || isinf(maxShadowDist)) {
+        outTint = vec3(1.0);
+        return 1.0;
+    }
     shadowPrd.visibility = float16_t(0.0);
     shadowPrd.shadowColorTint = f16vec3(1.0);
     uint shadowFlags = fastOpaqueTerminate
