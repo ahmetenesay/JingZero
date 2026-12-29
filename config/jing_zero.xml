@@ -11,6 +11,7 @@
     <endBlackHoleCycleSpeed>1.0</endBlackHoleCycleSpeed>
     <cloudThickness>76.0</cloudThickness>
     <liquidType>0</liquidType>
+      <oidnQualityMode>3</oidnQualityMode>
     <chunkZstdLevel>3</chunkZstdLevel>
     <postRetroPixelSize>3.0</postRetroPixelSize>
     <baseTextureMipLevel>0</baseTextureMipLevel>
@@ -38,6 +39,8 @@
     <anisotropyIndex>4</anisotropyIndex>
     <dlssFrameGenMode>1</dlssFrameGenMode>
     <autoExposureEnabled>true</autoExposureEnabled>
+      <oidnDeviceType>0</oidnDeviceType>
+      <oidnMaxMemoryMb>1024</oidnMaxMemoryMb>
     <upscalingType>1</upscalingType>
     <blockOutlineAlpha>0.78</blockOutlineAlpha>
     <postGrayscaleAmount>0.0</postGrayscaleAmount>
@@ -49,6 +52,7 @@
     <postVhsGlitch>0.0</postVhsGlitch>
     <postLetterboxAmount>0.0</postLetterboxAmount>
     <postInvertColors>0.0</postInvertColors>
+      <oidnCleanAux>true</oidnCleanAux>
     <dhLodEnabled>true</dhLodEnabled>
     <shadowSoftness>1</shadowSoftness>
     <cloudGenus>0</cloudGenus>
