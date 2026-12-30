@@ -411,11 +411,23 @@ public final class ZstdBitstreamCarver {
             return out;
         }
 
-        // First scan inside file for Zstd solid stream (standard offset is 24 after 6x int header)
+        // First scan inside file for Zstd solid stream (standard offset is 24 after 6x int header).
+        // Use outer header rawBundleLen if plausible (else 0 -> full MAX_SALVAGE_OUTPUT_BYTES) so high-ratio
+        // Zstd L22 --long=29 solid archives (10:1..30:1) are never prematurely truncated at 4x compressed size!
+        int expectedHint = 0;
+        if (packFileBytes.length >= 24) {
+            int hdrRawLen = ((packFileBytes[12] & 0xFF) << 24)
+                    | ((packFileBytes[13] & 0xFF) << 16)
+                    | ((packFileBytes[14] & 0xFF) << 8)
+                    | (packFileBytes[15] & 0xFF);
+            if (hdrRawLen > 0 && hdrRawLen <= MAX_SALVAGE_OUTPUT_BYTES) {
+                expectedHint = hdrRawLen;
+            }
+        }
         int startOff = (packFileBytes.length > 24 && hasZstdMagicAt(packFileBytes, 24)) ? 24 : 0;
         CarveResult carved = (startOff == 24)
-                ? decompressZstdStreamAdaptive(packFileBytes, 24, packFileBytes.length - 24, packFileBytes.length * 4)
-                : carveAndDecompress(packFileBytes, packFileBytes.length * 4);
+                ? decompressZstdStreamAdaptive(packFileBytes, 24, packFileBytes.length - 24, expectedHint)
+                : carveAndDecompress(packFileBytes, expectedHint);
         if (!carved.hasUsableData()) {
             return out;
         }
@@ -425,6 +437,7 @@ public final class ZstdBitstreamCarver {
             return out;
         }
 
+        boolean midStreamDesync = false;
         try (DataInputStream din = new DataInputStream(new ByteArrayInputStream(bundle))) {
             int innerMagic = din.readInt();
             int innerVer = din.readInt();
@@ -441,6 +454,7 @@ public final class ZstdBitstreamCarver {
                 int rawLen = din.readInt();
                 int expectedCrc = din.readInt();
                 if (rawLen < 0 || rawLen > MAX_SALVAGE_OUTPUT_BYTES || rawLen > din.available()) {
+                    midStreamDesync = true;
                     int remaining = Math.min(din.available(), MAX_SALVAGE_OUTPUT_BYTES);
                     if (remaining > 8) {
                         byte[] partial = din.readNBytes(remaining);
@@ -458,9 +472,23 @@ public final class ZstdBitstreamCarver {
                 boolean markerOk = !hasForensicFraming
                         || (headMarker == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.computeForensicHead(key)
                         && tailMarker == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.computeForensicTail(key, expectedCrc));
+                if (!markerOk) {
+                    midStreamDesync = true;
+                }
                 out.add(new SalvagedPackRecord(key, payload, expectedCrc, crcOk && markerOk));
             }
         } catch (IOException ignored) {
+            midStreamDesync = true;
+        }
+        // If a mid-stream record failed length or XOR Head/Tail integrity, run deterministic Option A XOR rescan
+        // to recover any intact records located AFTER the corrupted region!
+        if (midStreamDesync) {
+            List<SalvagedPackRecord> rescanned = rescanBundleForChunkRecords(bundle);
+            long validLinear = out.stream().filter(SalvagedPackRecord::crcValid).count();
+            long validRescan = rescanned.stream().filter(SalvagedPackRecord::crcValid).count();
+            if (validRescan > validLinear) {
+                return rescanned;
+            }
         }
         return out;
     }

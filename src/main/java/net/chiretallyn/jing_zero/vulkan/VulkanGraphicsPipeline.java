@@ -2883,6 +2883,10 @@ public final class VulkanGraphicsPipeline {
         try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
             long cmdAddr = cmd.address();
             var sched = VulkanBatchCallScheduler.getInstance();
+            // CRITICAL (VUID-vkCmdBindPipeline-commandBuffer-recording): sync binding 4 (Hi-Z) BEFORE binding
+            // meshletDescriptorSets[slot] in this shadow pass so flushQueuedMeshlets later in the SAME command
+            // buffer never calls vkUpdateDescriptorSets on an already-bound non-UPDATE_AFTER_BIND descriptor set!
+            syncMeshletHiZDescriptor(slot, arena);
 
             buildSunShadowViewProj(
                     lastMeshletCasterX, lastMeshletCasterY, lastMeshletCasterZ,

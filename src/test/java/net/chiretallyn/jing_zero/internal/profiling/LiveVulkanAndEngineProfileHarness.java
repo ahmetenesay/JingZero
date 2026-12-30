@@ -91,13 +91,18 @@ public final class LiveVulkanAndEngineProfileHarness {
             var gPipe = VulkanGraphicsPipeline.getInstance();
             System.out.println("[LiveHarness-Modes] GPU=" + ctx.getPhysicalDeviceInfo().name()
                     + " | HWRT=" + ctx.isHardwareRayTracingSupported()
+                    + " | RayQuery=" + ctx.isRayQueryEnabled()
                     + " | rtReady=" + ss.isRtReady()
                     + " | computePtReady=" + ss.isComputePtReady()
+                    + " | igpuHybridReady=" + ss.isIgpuHybridRayQueryReady()
                     + " | meshletReady=" + gPipe.isMeshletPipelineReady()
                     + " | hybridGbufReady=" + gPipe.isHybridMeshletGbufferPipelineReady());
 
             if (!ss.isComputePtReady()) {
                 throw new IllegalStateException("Compute PT pipeline failed to initialize (forceNonRt=" + forceNonRt + ")");
+            }
+            if (!forceNonRt && ctx.isRayQueryEnabled() && !ss.isIgpuHybridRayQueryReady()) {
+                throw new IllegalStateException("iGPU Hybrid RayQuery pipeline failed to initialize on RayQuery-capable GPU!");
             }
 
             // Build a real 3D synthetic terrain floor mesh (64 quads at y=-2, z=-14..-6)

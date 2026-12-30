@@ -137,6 +137,17 @@ public final class VideoModesEmbreeAndZstdLong29Test {
                 res1.interiorShadowHint() && coord.isInteriorSunShadowHint(),
                 "interiorShadow=" + res1.interiorShadowHint());
 
+        // Conservative 5-point bundle anti-popping check: a thin 0.5m tree trunk/pillar at z=[18..19]
+        // blocking ONLY the center ray MUST NOT falsely cull a 4m-wide chunk section behind it!
+        float[] thinPillar = {-0.25f, 60f, 18f, 0.25f, 68f, 19f};
+        float[] wideChunk = {-2f, 62f, 36f, 2f, 66f, 40f};
+        var resPillar = coord.runCoarsePrepass(
+                0f, 64f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                thinPillar, 1, wideChunk, new long[]{999L}, 1, false);
+        check("Mode 1 conservative 5-point bundle does NOT falsely cull chunk behind thin 0.5m pillar",
+                resPillar.executed() && resPillar.visibleMask()[0],
+                "visible=" + resPillar.visibleMask()[0]);
+
         // Mode 2: CPU-Weighted (Embree 4 + Raster/Compute)
         coord.setDeviceMode(2);
         var res2 = coord.runCoarsePrepass(
@@ -154,9 +165,18 @@ public final class VideoModesEmbreeAndZstdLong29Test {
     private static void testShaderModesAndCompiledSpirv() throws Exception {
         Path compPtSpv = Path.of("src", "main", "resources", "shaders", "vulkan", "compiled", "01_compute_pathtrace.spv");
         Path meshFragSpv = Path.of("src", "main", "resources", "shaders", "vulkan", "compiled", "09_terrain_meshlet_frag.spv");
+        Path igpuHybridSpv = Path.of("src", "main", "resources", "shaders", "vulkan", "compiled", "01_igpu_hybrid_rayquery.spv");
 
         check("01_compute_pathtrace.spv compiled and exists", Files.isRegularFile(compPtSpv), compPtSpv.toString());
         check("09_terrain_meshlet_frag.spv compiled and exists", Files.isRegularFile(meshFragSpv), meshFragSpv.toString());
+        check("igpu/01_igpu_hybrid_rayquery.spv compiled and exists", Files.isRegularFile(igpuHybridSpv), igpuHybridSpv.toString());
+
+        if (Files.isRegularFile(igpuHybridSpv)) {
+            byte[] b = Files.readAllBytes(igpuHybridSpv);
+            int magic = ByteBuffer.wrap(b, 0, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+            check("01_igpu_hybrid_rayquery.spv has valid SPIR-V magic (0x07230203)",
+                    magic == 0x07230203 && b.length > 512, "magic=0x" + Integer.toHexString(magic) + ", len=" + b.length);
+        }
 
         if (Files.isRegularFile(compPtSpv)) {
             byte[] b = Files.readAllBytes(compPtSpv);

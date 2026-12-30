@@ -110,7 +110,7 @@ void main() {
         alpha = diff.a;
         float maxC = max(inColor.r, max(inColor.g, inColor.b));
         float minC = min(inColor.r, min(inColor.g, inColor.b));
-        if ((pbrFlags & 16u) == 0u && (maxC - minC) > 0.06) {
+        if (((pbrFlags & 16u) != 0u && (maxC - minC) > 0.02) || (maxC - minC) > 0.06) {
             albedo *= jzSrgbToLinear(clamp(inColor.rgb / max(maxC, 0.01), vec3(0.0), vec3(1.0))) * mix(0.84, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {
             albedo *= mix(0.84, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));

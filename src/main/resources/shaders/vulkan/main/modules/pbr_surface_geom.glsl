@@ -806,8 +806,14 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     vec3 rawVertexTint = surf.vertexColor;
     vec3 biomeTint = rawVertexTint;
     if ((pbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
-        float vAo = clamp(max(biomeTint.r, max(biomeTint.g, biomeTint.b)), 0.0, 1.0);
-        biomeTint = vec3(mix(0.90, 1.0, sqrt(vAo)));
+        float vAo = clamp(max(rawVertexTint.r, max(rawVertexTint.g, rawVertexTint.b)), 0.0, 1.0);
+        float vMin = min(rawVertexTint.r, min(rawVertexTint.g, rawVertexTint.b));
+        if ((pbrFlags & PBR_FLAG_FOLIAGE_TINT) != 0u && (vAo - vMin) > 0.02) {
+            vec3 chroma = clamp(rawVertexTint / max(vAo, 0.01), vec3(0.0), vec3(1.0));
+            biomeTint = chroma * mix(0.90, 1.0, sqrt(vAo));
+        } else {
+            biomeTint = vec3(mix(0.90, 1.0, sqrt(vAo)));
+        }
     }
     uint packedTint = rec.materialInfo.w;
     if (packedTint != 0u && packedTint != 0xFFFFFFFFu) {

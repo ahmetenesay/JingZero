@@ -1370,7 +1370,7 @@ public final class VulkanDrawBridge {
             boolean rtActive = ss.didRtProduceFrame()
                     || (ss.hasValidRtCompositeForInWorld()
                     && inWorldNow
-                    && ctx.isRayTracingEnabled());
+                    && ss.isWorldCompositePipelineActive());
             boolean skiaActive = this.skiaOverlayActive;
             boolean meshletActive = pipe.hasQueuedMeshlets() && pipe.isMeshletPipelineReady();
             if (inWorldNow && ctx.isRayTracingEnabled() && !rtActive && canLogGlitchDiag()) {

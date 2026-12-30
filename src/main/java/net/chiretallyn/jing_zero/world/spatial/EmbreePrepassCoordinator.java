@@ -167,16 +167,19 @@ public final class EmbreePrepassCoordinator {
         float sz = sLen > 1e-5f ? (sunDirZ / sLen) : 0.35f;
 
         // 1. Fast coarse half-space frustum cone pre-cull (conservative cos(82 deg) = -0.14 margin)
-        int rayIdxCount = 0;
+        //    For surviving candidates, generate a conservative 5-point bundle (center + 4 spread corners at 65%
+        //    half-extents) so a single thin pillar/tree trunk can NEVER falsely pop out an entire 16x16x16 chunk!
+        final int raysPerCand = 5;
+        int rayCandCount = 0;
         int[] rayToCand = new int[n];
-        float[] ox = new float[n];
-        float[] oy = new float[n];
-        float[] oz = new float[n];
-        float[] dx = new float[n];
-        float[] dy = new float[n];
-        float[] dz = new float[n];
-        float[] tNear = new float[n];
-        float[] tFar = new float[n];
+        float[] ox = new float[n * raysPerCand];
+        float[] oy = new float[n * raysPerCand];
+        float[] oz = new float[n * raysPerCand];
+        float[] dx = new float[n * raysPerCand];
+        float[] dy = new float[n * raysPerCand];
+        float[] dz = new float[n * raysPerCand];
+        float[] tNear = new float[n * raysPerCand];
+        float[] tFar = new float[n * raysPerCand];
 
         int culled = 0;
         for (int i = 0; i < n; i++) {
@@ -207,32 +210,54 @@ public final class EmbreePrepassCoordinator {
             }
 
             if (occN > 0) {
-                float invD = 1.0f / dist;
-                ox[rayIdxCount] = camX;
-                oy[rayIdxCount] = camY;
-                oz[rayIdxCount] = camZ;
-                dx[rayIdxCount] = vx * invD;
-                dy[rayIdxCount] = vy * invD;
-                dz[rayIdxCount] = vz * invD;
-                tNear[rayIdxCount] = 0.25f;
-                // Stop ray strictly in front of the candidate's near bounding face so candidate never self-occludes
-                tFar[rayIdxCount] = Math.max(0.30f, dist - radius - 0.25f);
-                rayToCand[rayIdxCount] = i;
-                rayIdxCount++;
+                float sxOff = hx * 0.65f;
+                float syOff = hy * 0.65f;
+                float szOff = hz * 0.65f;
+                int baseR = rayCandCount * raysPerCand;
+                float[] ptx = {cx, cx - sxOff, cx + sxOff, cx - sxOff, cx + sxOff};
+                float[] pty = {cy, cy + syOff, cy + syOff, cy - syOff, cy - syOff};
+                float[] ptz = {cz, cz - szOff, cz + szOff, cz + szOff, cz - szOff};
+                for (int k = 0; k < raysPerCand; k++) {
+                    float rx = ptx[k] - camX;
+                    float ry = pty[k] - camY;
+                    float rz = ptz[k] - camZ;
+                    float rDist = (float) Math.sqrt(Math.max(rx * rx + ry * ry + rz * rz, 1e-6f));
+                    float invD = 1.0f / rDist;
+                    int rIdx = baseR + k;
+                    ox[rIdx] = camX;
+                    oy[rIdx] = camY;
+                    oz[rIdx] = camZ;
+                    dx[rIdx] = rx * invD;
+                    dy[rIdx] = ry * invD;
+                    dz[rIdx] = rz * invD;
+                    tNear[rIdx] = 0.25f;
+                    // Stop ray strictly in front of the candidate's near bounding face so candidate never self-occludes
+                    tFar[rIdx] = Math.max(0.30f, rDist - radius - 0.25f);
+                }
+                rayToCand[rayCandCount++] = i;
             }
         }
 
         // 2. Embree 4 Native SIMD Packet Occlusion Pre-Scan (8/16-wide rtcOccluded8/16) + Sun Shadow Probe
         boolean interiorShadow = false;
-        if (occN > 0 && (rayIdxCount > 0 || !isEntityPass)) {
+        if (occN > 0 && (rayCandCount > 0 || !isEntityPass)) {
             try (EmbreeWorldAccelerator.VoxelRayScene occScene =
                          new EmbreeWorldAccelerator.VoxelRayScene(occluderBounds6, occN)) {
-                if (rayIdxCount > 0) {
-                    boolean[] occOut = new boolean[rayIdxCount];
-                    occScene.occludedBatch(ox, oy, oz, dx, dy, dz, tNear, tFar, occOut, rayIdxCount);
-                    for (int r = 0; r < rayIdxCount; r++) {
-                        if (occOut[r]) {
-                            int cand = rayToCand[r];
+                if (rayCandCount > 0) {
+                    int totalRays = rayCandCount * raysPerCand;
+                    boolean[] occOut = new boolean[totalRays];
+                    occScene.occludedBatch(ox, oy, oz, dx, dy, dz, tNear, tFar, occOut, totalRays);
+                    for (int c = 0; c < rayCandCount; c++) {
+                        int baseR = c * raysPerCand;
+                        boolean allBlocked = true;
+                        for (int k = 0; k < raysPerCand; k++) {
+                            if (!occOut[baseR + k]) {
+                                allBlocked = false;
+                                break;
+                            }
+                        }
+                        if (allBlocked) {
+                            int cand = rayToCand[c];
                             if (visible[cand]) {
                                 visible[cand] = false;
                                 culled++;

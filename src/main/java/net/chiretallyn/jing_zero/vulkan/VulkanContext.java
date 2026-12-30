@@ -1463,6 +1463,7 @@ public final class VulkanContext {
                 MemorySegment ommQuery = MemorySegment.NULL;
                 MemorySegment meshQuery = MemorySegment.NULL;
                 MemorySegment dynRendQuery = MemorySegment.NULL;
+                MemorySegment rayQueryQuery = MemorySegment.NULL;
                 if (hasRT) {
                     rtQuery = VkPhysicalDeviceRayTracingPipelineFeaturesKHR.allocate(arena);
                     VkPhysicalDeviceRayTracingPipelineFeaturesKHR.sType(rtQuery, 1000347000 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR */);
@@ -1473,6 +1474,14 @@ public final class VulkanContext {
                     VkPhysicalDeviceAccelerationStructureFeaturesKHR.sType(asQuery, 1000150013 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR */);
                     VkPhysicalDeviceAccelerationStructureFeaturesKHR.pNext(asQuery, queryTail);
                     queryTail = asQuery;
+                }
+                if (hasRayQueryExt) {
+                    // VkPhysicalDeviceRayQueryFeaturesKHR: { VkStructureType sType (0), void* pNext (8), VkBool32 rayQuery (16) } = 24B
+                    rayQueryQuery = arena.allocate(24L, 8L);
+                    rayQueryQuery.fill((byte) 0);
+                    rayQueryQuery.set(ValueLayout.JAVA_INT, 0L, 1000348013 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR */);
+                    rayQueryQuery.set(ValueLayout.ADDRESS, 8L, queryTail);
+                    queryTail = rayQueryQuery;
                 }
                 if (hasSerExt) {
                     serQuery = VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV.allocate(arena);
@@ -1572,6 +1581,20 @@ public final class VulkanContext {
                         VkPhysicalDeviceAccelerationStructureFeaturesKHR.accelerationStructure(asFeatures, Vulkan.VK_TRUE());
                     }
                     enableTail = asFeatures;
+                }
+                if (hasRayQueryExt && !rayQueryQuery.equals(MemorySegment.NULL)) {
+                    boolean rqSupported = rayQueryQuery.get(ValueLayout.JAVA_INT, 16L) != 0;
+                    this.rayQueryEnabled = rqSupported;
+                    if (rqSupported) {
+                        MemorySegment rqFeatures = arena.allocate(24L, 8L);
+                        rqFeatures.fill((byte) 0);
+                        rqFeatures.set(ValueLayout.JAVA_INT, 0L, 1000348013 /* VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR */);
+                        rqFeatures.set(ValueLayout.ADDRESS, 8L, enableTail);
+                        rqFeatures.set(ValueLayout.JAVA_INT, 16L, Vulkan.VK_TRUE());
+                        enableTail = rqFeatures;
+                    }
+                } else {
+                    this.rayQueryEnabled = false;
                 }
 
                 MemorySegment vk11Features = VkPhysicalDeviceVulkan11Features.allocate(arena);

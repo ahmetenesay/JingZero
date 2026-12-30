@@ -181,11 +181,8 @@ void main() {
         // with Minecraft's fake 0.5/0.6 directional shading (0.6^2.2 = 0.32 crushed sunlit/shadowed stone!).
         float maxC = max(inColor.r, max(inColor.g, inColor.b));
         float minC = min(inColor.r, min(inColor.g, inColor.b));
-        if ((pbrFlags & 16u) != 0u) {
-            // 5ch foliage diffuse already contains base color; retain only gentle vertex AO
-            albedo *= mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
-        } else if ((maxC - minC) > 0.06) {
-            // Colored vertex tint (e.g. dyed/biome overlay): apply chromatic ratio + gentle AO
+        if (((pbrFlags & 16u) != 0u && (maxC - minC) > 0.02) || (maxC - minC) > 0.06) {
+            // Apply Minecraft biome/foliage/dyed vertex tint chroma + gentle AO
             vec3 chroma = jzSrgbToLinear(clamp(inColor.rgb / max(maxC, 0.01), vec3(0.0), vec3(1.0)));
             albedo *= chroma * mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {

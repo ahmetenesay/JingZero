@@ -80,11 +80,14 @@ public final class ShaderSystem {
     private volatile boolean hwRtSupported = false;
     private volatile boolean rtReady = false;
     private volatile boolean computePtReady = false;
+    private volatile boolean igpuHybridReady = false;
+    private volatile boolean integratedGpuHost = false;
     private volatile int cfgShaderCategory = 0; // 0=HWRT, 1=Compute Path Tracing, 2=Fast Meshlet Rasterization
     private volatile boolean rtProducedFrameThisFrame = false;
     private volatile boolean historyNeedsSeed = true;
     private boolean loggedRtDispatchOnce = false;
     private boolean loggedComputePtDispatchOnce = false;
+    private boolean loggedIgpuHybridDispatchOnce = false;
     private boolean loggedTlasFailOnce = false;
     private volatile boolean hasCapturedWorldCamera = false;
     private final float[] worldInvViewMat4 = identityMat4();
@@ -591,6 +594,7 @@ public final class ShaderSystem {
     private MemorySegment postEffectsPipeline = MemorySegment.NULL;
     private MemorySegment computePtPipelineLayout = MemorySegment.NULL;
     private MemorySegment computePtPipeline = MemorySegment.NULL;
+    private MemorySegment igpuHybridPipeline = MemorySegment.NULL;
     private volatile int cfgPostPresetMode = 0;
     private volatile float cfgPostRetroStrength = 0.0f;
     private volatile float cfgPostRetroPixelSize = 3.0f;
@@ -967,11 +971,12 @@ public final class ShaderSystem {
             }
             createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
 
-            // 6. Create Denoiser, Navier-Stokes Fluid, Post-Effects & Compute Path Tracing Pipelines
+            // 6. Create Denoiser, Navier-Stokes Fluid, Post-Effects, Compute PT & iGPU Hybrid RayQuery Pipelines
             createDenoiserPipeline(arena);
             createFluidPipeline(arena);
             createPostEffectsPipeline(arena);
             createComputePtPipeline(arena);
+            createIgpuHybridPipeline(arena);
 
             // 7. Update static descriptors
             updateStaticDescriptors(arena);
@@ -979,8 +984,9 @@ public final class ShaderSystem {
             this.pfnTraceRays = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkCmdTraceRaysKHR"));
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
             this.computePtReady = !computePtPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
-            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={}, ComputePT ready={} (HandleSize={}, Align={}, Base={}, shaderMode={}).",
-                    rtReady, computePtReady, handleSize, handleAlign, baseAlign, activeCompileMode == 1 ? "JIT" : "SPV");
+            this.igpuHybridReady = !igpuHybridPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
+            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={}, ComputePT ready={}, iGPU-HybridRQ ready={} (HandleSize={}, Align={}, Base={}, shaderMode={}).",
+                    rtReady, computePtReady, igpuHybridReady, handleSize, handleAlign, baseAlign, activeCompileMode == 1 ? "JIT" : "SPV");
         } catch (Throwable t) {
             LOGGER.error("[ShaderSystem] Failed initializing Hardware RT subsystem:", t);
             this.rtReady = false;
@@ -1176,7 +1182,9 @@ public final class ShaderSystem {
 
         try {
             this.hwRtSupported = rayTracingEnabled;
-            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox, HWRT & Non-RT Compute PT Pipeline (HWRT={})...", rayTracingEnabled);
+            this.integratedGpuHost = (physInfo != null && physInfo.deviceType() == 1 /* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU */);
+            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox, HWRT & Non-RT Compute PT Pipeline (HWRT={}, iGPU={})...",
+                    rayTracingEnabled, integratedGpuHost);
 
             VulkanPbrMaterialManager.getInstance().init(device);
             initSkyboxes();
@@ -1257,11 +1265,32 @@ public final class ShaderSystem {
     }
 
     public void setShaderCategory(int category) {
-        this.cfgShaderCategory = Math.max(0, Math.min(2, category));
+        int clamped = Math.max(0, Math.min(2, category));
+        if (this.cfgShaderCategory != clamped) {
+            this.cfgShaderCategory = clamped;
+            this.historyNeedsSeed = true;
+        }
     }
 
     public boolean isComputePtReady() {
         return computePtReady;
+    }
+
+    public boolean isIgpuHybridRayQueryReady() {
+        return igpuHybridReady;
+    }
+
+    /**
+     * Returns {@code true} when the dedicated modular iGPU Hybrid (Raster G-Buffer + {@code GL_EXT_ray_query} + Subgroup)
+     * shader ({@code shaders/vulkan/igpu/01_igpu_hybrid_rayquery.comp}) should run instead of full HWRT SBT trace:
+     * active on integrated GPUs (Intel Xe / AMD RDNA iGPU) with XeSS active or when explicitly requested via
+     * {@code -Djz.preferIgpuHybridShader=true}.
+     */
+    public boolean isIgpuHybridRayQueryPreferred() {
+        if (!igpuHybridReady || cfgShaderCategory != 0 || cfgRayTracingDevice == 2) {
+            return false;
+        }
+        return Boolean.getBoolean("jz.preferIgpuHybridShader") || (integratedGpuHost && (cfgXessEnabled || !rtReady));
     }
 
     public boolean isFastRasterizationMode() {
@@ -1463,7 +1492,9 @@ public final class ShaderSystem {
             VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
             VkDescriptorSetLayoutBinding.descriptorCount(b, 1);
             int stageMask = includeRtAsBinding
-                    ? (i == 0 ? rtStages : (rtStages | 0x00000020 /* COMPUTE */))
+                    ? (i == 0
+                    ? (rtStages | (VulkanContext.getInstance().isRayQueryEnabled() ? 0x00000020 /* COMPUTE ray_query */ : 0))
+                    : (rtStages | 0x00000020 /* COMPUTE */))
                     : 0x00000020 /* COMPUTE ONLY */;
             VkDescriptorSetLayoutBinding.stageFlags(b, stageMask);
             VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
@@ -2036,6 +2067,45 @@ public final class ShaderSystem {
             this.computePtPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
             this.computePtReady = true;
             LOGGER.info("[ShaderSystem] Mode 1 Vulkan Compute Path Tracing pipeline initialized (01_compute_pathtrace.spv).");
+        }
+    }
+
+    private void createIgpuHybridPipeline(Arena arena) {
+        if (!VulkanContext.getInstance().isRayQueryEnabled()
+                || computePtPipelineLayout == null || computePtPipelineLayout.equals(MemorySegment.NULL)) {
+            this.igpuHybridReady = false;
+            return;
+        }
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/compiled/01_igpu_hybrid_rayquery.spv");
+        if (compMod == null || compMod.equals(MemorySegment.NULL)) {
+            LOGGER.warn("[ShaderSystem] iGPU Hybrid RayQuery shader (01_igpu_hybrid_rayquery.spv) unavailable.");
+            return;
+        }
+        MemorySegment stage = VkPipelineShaderStageCreateInfo.allocate(arena);
+        VkPipelineShaderStageCreateInfo.sType(stage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+        VkPipelineShaderStageCreateInfo.pNext(stage, MemorySegment.NULL);
+        VkPipelineShaderStageCreateInfo.flags(stage, 0);
+        VkPipelineShaderStageCreateInfo.stage(stage, 0x00000020);
+        VkPipelineShaderStageCreateInfo.module(stage, compMod);
+        VkPipelineShaderStageCreateInfo.pName(stage, arena.allocateFrom("main"));
+        VkPipelineShaderStageCreateInfo.pSpecializationInfo(stage, MemorySegment.NULL);
+
+        MemorySegment compInfo = VkComputePipelineCreateInfo.allocate(arena);
+        VkComputePipelineCreateInfo.sType(compInfo, Vulkan.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO());
+        VkComputePipelineCreateInfo.pNext(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.flags(compInfo, 0);
+        VkComputePipelineCreateInfo.stage(compInfo, stage);
+        VkComputePipelineCreateInfo.layout(compInfo, computePtPipelineLayout);
+        VkComputePipelineCreateInfo.basePipelineHandle(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.basePipelineIndex(compInfo, -1);
+
+        MemorySegment pPipe = arena.allocate(Vulkan.C_POINTER);
+        MemorySegment pipeCache = net.chiretallyn.jing_zero.vulkan.VulkanPipelineCacheManager.getInstance().getOrCreateCache(device);
+        if (Vulkan.vkCreateComputePipelines(device, pipeCache, 1, compInfo, vkAlloc, pPipe) == Vulkan.VK_SUCCESS()) {
+            this.igpuHybridPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+            this.igpuHybridReady = true;
+            LOGGER.info("[ShaderSystem] Modular iGPU Hybrid RayQuery+Subgroup pipeline initialized (igpu/01_igpu_hybrid_rayquery.spv).");
         }
     }
 
@@ -2732,9 +2802,11 @@ public final class ShaderSystem {
 
     public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
         rtProducedFrameThisFrame = false;
-        boolean useComputePt = isComputePtActiveMode() || (!rtReady && computePtReady && cfgShaderCategory != 2);
-        if (!useComputePt && (!rtReady || tlas == null)) return false;
+        boolean useIgpuHybridRq = isIgpuHybridRayQueryPreferred() && tlas != null;
+        boolean useComputePt = !useIgpuHybridRq && (isComputePtActiveMode() || (!rtReady && computePtReady && cfgShaderCategory != 2));
+        if (!useComputePt && !useIgpuHybridRq && (!rtReady || tlas == null)) return false;
         if (useComputePt && !computePtReady) return false;
+        if (useIgpuHybridRq && !igpuHybridReady) return false;
         float desiredScale = cfgRtRenderScale;
         if (desiredScale < 0.99f && cfgDlssEnabled && !cfgXessEnabled
                 && net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().hasFailedBind()) {
@@ -2915,6 +2987,25 @@ public final class ShaderSystem {
                 gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
                 prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::ComputePathTrace");
             }
+        } else if (useIgpuHybridRq) {
+            if (!loggedIgpuHybridDispatchOnce) {
+                loggedIgpuHybridDispatchOnce = true;
+                LOGGER.info("[ShaderSystem] First iGPU Hybrid RayQuery+Subgroup frame dispatched cleanly ({}x{}, XeSS={}).",
+                        width, height, cfgXessEnabled);
+            }
+            VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* VK_PIPELINE_BIND_POINT_COMPUTE */, igpuHybridPipeline.address());
+            MemorySegment pSet0 = arena.allocateFrom(ValueLayout.JAVA_LONG, set0.address());
+            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, computePtPipelineLayout.address(), 0, 1, pSet0.address(), 0, 0L);
+            VulkanFastCmd.cmdPushConstants(cmdAddr, computePtPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 32, pc.address());
+
+            long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::IgpuHybridRayQuery");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+            try {
+                VulkanFastCmd.cmdDispatch(cmdAddr, (width + 7) / 8, (height + 7) / 8, 1);
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::IgpuHybridRayQuery");
+            }
         } else {
             VulkanFastCmd.cmdBindPipeline(cmdAddr, 1000165000 /* VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR */, rtPipeline.address());
             MemorySegment set1 = VulkanPbrMaterialManager.getInstance().getSet1DescriptorSet();
@@ -2941,8 +3032,8 @@ public final class ShaderSystem {
             }
         }
 
-        // 7. Barrier RT / Compute PT -> Compute Denoiser / Transfer
-        int traceProducerStage = useComputePt
+        // 7. Barrier RT / Compute PT / iGPU Hybrid RayQuery -> Compute Denoiser / Transfer
+        int traceProducerStage = (useComputePt || useIgpuHybridRq)
                 ? Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
                 : Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR();
         MemorySegment memBarrier = VkMemoryBarrier.allocate(arena);
@@ -3238,7 +3329,13 @@ public final class ShaderSystem {
     }
 
     private void updateCameraUbo(int slot, Arena arena) {
-        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+        net.minecraft.client.Minecraft mc = null;
+        try {
+            mc = net.minecraft.client.Minecraft.getInstance();
+        } catch (Throwable ignored) {
+        }
+        boolean hasLevel = (mc != null && mc.level != null);
+        boolean hasMainCam = (mc != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null);
         float[] viewInv = scratchViewInv;
         float[] projInv = scratchProjInv;
         setIdentityMat4(viewInv);
@@ -3247,9 +3344,9 @@ public final class ShaderSystem {
         float sunX = 0.35f, sunY = 0.85f, sunZ = 0.25f, sunInt = 1.0f;
         float zenR = 0.35f, zenG = 0.58f, zenB = 0.95f;
         float horR = 0.72f, horG = 0.84f, horB = 0.98f;
-        float framePartialTick = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.getFrameTime())) : 0.0f;
-        float time = (mc.level != null) ? ((mc.level.getGameTime() % 24000L) + framePartialTick) / 20.0f : 0f;
-        double worldSec = (mc.level != null) ? (mc.level.getGameTime() + (double) framePartialTick) / 20.0 : 0.0;
+        float framePartialTick = hasLevel ? Math.max(0.0f, Math.min(1.0f, mc.getFrameTime())) : 0.0f;
+        float time = hasLevel ? ((mc.level.getGameTime() % 24000L) + framePartialTick) / 20.0f : 0f;
+        double worldSec = hasLevel ? (mc.level.getGameTime() + (double) framePartialTick) / 20.0 : 0.0;
         if (Double.isNaN(blackHoleOrbitPhaseRad) || Double.isNaN(lastBlackHoleWorldSec)) {
             blackHoleOrbitPhaseRad = ((worldSec / 1200.0) * (2.0 * Math.PI) * cfgEndBlackHoleCycleSpeed + 0.56) % (2.0 * Math.PI);
         } else {
@@ -3279,10 +3376,10 @@ public final class ShaderSystem {
         pulsarOrbitPhaseRad = 0.0;
         if (pulsarSpinPhaseRad < 0.0) pulsarSpinPhaseRad += 2.0 * Math.PI;
         lastPulsarWorldSec = worldSec;
-        int moonPhase = (mc.level != null) ? (mc.level.getMoonPhase() & 7) : 0;
+        int moonPhase = hasLevel ? (mc.level.getMoonPhase() & 7) : 0;
 
         if (hasCapturedWorldCamera) {
-            if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+            if (hasMainCam) {
                 var pos = mc.gameRenderer.getMainCamera().getPosition();
                 camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
             }
@@ -3309,7 +3406,7 @@ public final class ShaderSystem {
             if (!MklMath.invert4x4(scratchProj, projInv)) {
                 setIdentityMat4(projInv);
             }
-        } else if (mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+        } else if (hasMainCam) {
             var cam = mc.gameRenderer.getMainCamera();
             var pos = cam.getPosition();
             camX = (float) pos.x; camY = (float) pos.y; camZ = (float) pos.z;
@@ -3326,7 +3423,7 @@ public final class ShaderSystem {
                 setIdentityMat4(projInv);
             }
         }
-        if (mc.level != null && mc.gameRenderer != null && mc.gameRenderer.getMainCamera() != null) {
+        if (hasLevel && hasMainCam) {
             var pos = mc.gameRenderer.getMainCamera().getPosition();
             float partialTick = mc.getFrameTime();
             float sunAngle = mc.level.getSunAngle(partialTick);
@@ -3530,25 +3627,25 @@ public final class ShaderSystem {
         fluidOriginWorldX = curTexX * FLUID_TEXEL_METERS;
         fluidOriginWorldZ = curTexZ * FLUID_TEXEL_METERS;
         lastFluidCamX = camX;
-        lastFluidCamY = (float) mc.gameRenderer.getMainCamera().getPosition().y;
+        lastFluidCamY = hasMainCam ? (float) mc.gameRenderer.getMainCamera().getPosition().y : camY;
         lastFluidCamZ = camZ;
-        if (mc != null && mc.level != null) {
+        if (hasLevel && hasMainCam) {
             net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().updateClient(
                     mc.level, lastFluidCamX, lastFluidCamY, lastFluidCamZ,
                     mc.gameRenderer.getMainCamera().getYRot(), framePartialTick);
         }
-        fluidRainStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getRainLevel(framePartialTick))) : 0.0f;
+        fluidRainStrength = hasLevel ? Math.max(0.0f, Math.min(1.0f, mc.level.getRainLevel(framePartialTick))) : 0.0f;
         var ws = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance();
         // Blend continuous Temperature+Humidity localized regional weather into clouds, storms & ground ambient!
         fluidRainStrength = Math.max(fluidRainStrength, ws.getRegionalStormStrength() * 0.65f);
-        float thunderStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getThunderLevel(framePartialTick))) : 0.0f;
+        float thunderStrength = hasLevel ? Math.max(0.0f, Math.min(1.0f, mc.level.getThunderLevel(framePartialTick))) : 0.0f;
         thunderStrength = Math.max(thunderStrength, ws.getThunderStrength());
         float weatherPacked = ws.packWeatherUboFloat();
         float regCloudMod = ws.getRegionalOvercast();
         float effCloudCoverage = (regCloudMod <= 0.08f)
                 ? (cfgCloudCoverage * 0.35f) // Clear / cloudless arid climate regions!
                 : Math.min(1.0f, cfgCloudCoverage * (0.65f + regCloudMod * 0.75f));
-        long rawDayTime = (mc.level != null) ? mc.level.getDayTime() : 0L;
+        long rawDayTime = hasLevel ? mc.level.getDayTime() : 0L;
         long wrappedDayTicks = Math.floorMod(rawDayTime, 192000L); // 8 full MC days monotonic span
         float cloudDayTimeSec = (float) ((wrappedDayTicks + (double) framePartialTick) / 20.0);
         long cycleTicks = Math.floorMod(rawDayTime, 24000L);
@@ -3730,9 +3827,11 @@ public final class ShaderSystem {
         VulkanFastCmd.cmdPushConstants(cmdAddr, fluidPipelineLayout.address(), 0x00000020, 0, 48, fpc.address());
         VulkanFastCmd.cmdDispatch(cmdAddr, groups, groups, 1);
 
+        int fluidDstStage = (hwRtSupported ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
+                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                fluidDstStage,
                 0, 1, barrier.address(), 0, 0L, 0, 0L);
     }
 
@@ -3887,11 +3986,16 @@ public final class ShaderSystem {
                 Vulkan.vkDestroyPipeline(device, computePtPipeline, vkAlloc);
                 computePtPipeline = MemorySegment.NULL;
             }
+            if (!igpuHybridPipeline.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyPipeline(device, igpuHybridPipeline, vkAlloc);
+                igpuHybridPipeline = MemorySegment.NULL;
+            }
             if (!computePtPipelineLayout.equals(MemorySegment.NULL)) {
                 Vulkan.vkDestroyPipelineLayout(device, computePtPipelineLayout, vkAlloc);
                 computePtPipelineLayout = MemorySegment.NULL;
             }
             this.computePtReady = false;
+            this.igpuHybridReady = false;
             for (MemorySegment mod : loadedShaderModules.values()) {
                 if (mod != null && !mod.equals(MemorySegment.NULL)) {
                     Vulkan.vkDestroyShaderModule(device, mod, MemorySegment.NULL);
@@ -3907,10 +4011,12 @@ public final class ShaderSystem {
             createFluidPipeline(arena);
             createPostEffectsPipeline(arena);
             createComputePtPipeline(arena);
+            createIgpuHybridPipeline(arena);
             this.activeCompileMode = compileMode;
             this.activeMacroSignature = currentMacroSig;
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
             this.computePtReady = !computePtPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
+            this.igpuHybridReady = !igpuHybridPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
             LOGGER.info("[ShaderSystem] Live-reloaded RT, Denoiser & DIBSS pipelines (mode={}, rtReady={}).",
                     compileMode == 1 ? "JIT" : "SPV", rtReady);
         } catch (Throwable t) {
@@ -3985,7 +4091,9 @@ public final class ShaderSystem {
     public boolean didRtProduceFrame() { return rtProducedFrameThisFrame; }
 
     public boolean hasValidRtCompositeForInWorld() {
-        return rtReady && loggedRtDispatchOnce && lastBoundRtCompositeViewAddr != 0L;
+        return isWorldCompositePipelineActive()
+                && (loggedRtDispatchOnce || loggedComputePtDispatchOnce || loggedIgpuHybridDispatchOnce)
+                && lastBoundRtCompositeViewAddr != 0L;
     }
     public void resetFrameFlag() { rtProducedFrameThisFrame = false; }
     public VulkanSBT getActiveSBT() { return activeSBT; }
@@ -4090,11 +4198,16 @@ public final class ShaderSystem {
             Vulkan.vkDestroyPipeline(device, computePtPipeline, vkAlloc);
             computePtPipeline = MemorySegment.NULL;
         }
+        if (!igpuHybridPipeline.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipeline(device, igpuHybridPipeline, vkAlloc);
+            igpuHybridPipeline = MemorySegment.NULL;
+        }
         if (!computePtPipelineLayout.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyPipelineLayout(device, computePtPipelineLayout, vkAlloc);
             computePtPipelineLayout = MemorySegment.NULL;
         }
         computePtReady = false;
+        igpuHybridReady = false;
         if (!descriptorPool.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc); descriptorPool = MemorySegment.NULL; }
         java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
         java.util.Arrays.fill(denoiserDescriptorSets, MemorySegment.NULL);
