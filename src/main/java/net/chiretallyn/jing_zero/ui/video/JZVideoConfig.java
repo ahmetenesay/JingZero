@@ -109,6 +109,7 @@ public final class JZVideoConfig {
     public boolean dhLodEnabled = true;
     public int dhLodRadiusChunks = 32;      // Legacy compatibility alias
     public int dhLodLevels = 8;             // 1 .. 16 lineer LOD basamağı
+    public int dhLodResolutionScale = 1;    // 1 .. 8 genel çözünürlük yoğunluk çarpanı (1=Standart, 8=8x Ultra)
     public int dhLodTransitionThreshold = 4; // 1 .. 16 DH makro-chunk (64x64 blok) geçiş eşiği
     public int dhLodDistanceBlocks = 2048;  // 256 .. 10048 blok (64'er blok adım)
     public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
@@ -340,6 +341,7 @@ public final class JZVideoConfig {
             dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
             dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 512, dhLodRadiusChunks);
             dhLodLevels = clampInt(p.getProperty("dhLodLevels"), 1, 16, dhLodLevels);
+            dhLodResolutionScale = clampInt(p.getProperty("dhLodResolutionScale"), 1, 8, dhLodResolutionScale);
             dhLodTransitionThreshold = clampInt(p.getProperty("dhLodTransitionThreshold"), 1, 16, dhLodTransitionThreshold);
             String rawDhDist = p.getProperty("dhLodDistanceBlocks");
             if (rawDhDist != null && !rawDhDist.isBlank()) {
@@ -644,7 +646,7 @@ public final class JZVideoConfig {
         ss.applyDhHorizonConfig(dhLodEnabled, dhLodDistanceBlocks, dhVolumetricFlowMode, dhRasterShadingOnly, adaptiveDistanceRasterShading);
         net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance()
                 .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
-                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode, dhRasterShadingOnly);
+                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode, dhRasterShadingOnly, dhLodResolutionScale);
     }
 
     private static int hsbToRgb(float hue, float saturation, float brightness) {
@@ -783,6 +785,7 @@ public final class JZVideoConfig {
         p.setProperty("dhLodEnabled", Boolean.toString(dhLodEnabled));
         p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
         p.setProperty("dhLodLevels", Integer.toString(dhLodLevels));
+        p.setProperty("dhLodResolutionScale", Integer.toString(dhLodResolutionScale));
         p.setProperty("dhLodTransitionThreshold", Integer.toString(dhLodTransitionThreshold));
         p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
         p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));

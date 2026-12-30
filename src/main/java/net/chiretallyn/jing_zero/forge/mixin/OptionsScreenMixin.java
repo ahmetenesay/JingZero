@@ -2,6 +2,7 @@ package net.chiretallyn.jing_zero.forge.mixin;
 
 import net.chiretallyn.jing_zero.ui.JZLocale;
 import net.chiretallyn.jing_zero.ui.physics.JZPhysicsSettingsScreen;
+import net.chiretallyn.jing_zero.ui.security.JZSecuritySettingsScreen;
 import net.chiretallyn.jing_zero.ui.work.JZWorkStrategySettingsScreen;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -167,10 +168,29 @@ public abstract class OptionsScreenMixin extends Screen {
         curY = placePairIfAny(packBtn, accessBtn, leftX, rightX, curY, rowStep);
         curY = placePairIfAny(telemetryBtn, creditsBtn, leftX, rightX, curY, rowStep);
 
+        Button securityBtn = Button.builder(
+                        Component.literal(JZLocale.tr("jz.options.security")),
+                        b -> {
+                            if (this.minecraft != null) {
+                                this.minecraft.setScreen(new JZSecuritySettingsScreen(this, this.options));
+                            }
+                        })
+                .bounds(leftX, curY, btnW, btnH)
+                .build();
+        this.addRenderableWidget(securityBtn);
+        extraWidgets.add(0, securityBtn);
+
         for (int i = 0; i < extraWidgets.size(); i += 2) {
             AbstractWidget l = extraWidgets.get(i);
             AbstractWidget r = (i + 1 < extraWidgets.size()) ? extraWidgets.get(i + 1) : null;
-            curY = placePairIfAny(l, r, leftX, rightX, curY, rowStep);
+            if (l != null && r == null) {
+                // Center single bottom-row Security button cleanly above Done
+                l.setX(this.width / 2 - l.getWidth() / 2);
+                l.setY(curY);
+                curY += rowStep;
+            } else {
+                curY = placePairIfAny(l, r, leftX, rightX, curY, rowStep);
+            }
         }
 
         if (doneBtn != null) {

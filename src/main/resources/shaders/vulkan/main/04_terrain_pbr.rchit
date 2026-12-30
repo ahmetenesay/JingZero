@@ -45,7 +45,7 @@ void main() {
 
     uint pbrFlags = (rec.materialInfo.y & 0xFFFFu) | surf16.ktx2PbrFlags;
     bool incomingSpecRefl = (prd.transKind == 4u);
-    bool isDhInstance = ((rec.materialInfo.y & PBR_FLAG_DH_RASTER_SHADED) != 0u)
+    bool isDhInstance = ((rec.materialInfo.y & (PBR_FLAG_DH_INSTANCE | PBR_FLAG_DH_RASTER_SHADED)) != 0u)
                      || ((pbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u);
     bool isEntityPart = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
     bool isFastSecondaryBounce = (prd.bounceIndex > 0u);

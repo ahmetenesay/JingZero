@@ -136,6 +136,32 @@ public final class VulkanContext {
     private boolean robustness2Enabled = false;
     private boolean descriptorUpdateAfterBindEnabled = false;
     private boolean deviceFaultEnabled = false;
+    // NVIDIA vendor extensions
+    private boolean nvDiagnosticCheckpointsEnabled = false;
+    private boolean nvDiagnosticsConfigEnabled = false;
+    private boolean nvMemoryDecompressionEnabled = false;
+    private boolean nvCooperativeVectorEnabled = false;
+    private boolean nvClusterAccelerationStructureEnabled = false;
+    private boolean nvPartitionedAccelerationStructureEnabled = false;
+    private boolean nvLinearSweptSpheresEnabled = false;
+    private boolean nvShaderSmBuiltinsEnabled = false;
+    private boolean nvShaderSubgroupPartitionedEnabled = false;
+    private boolean nvDedicatedAllocImageAliasingEnabled = false;
+    // AMD vendor extensions
+    private boolean amdShaderCorePropsEnabled = false;
+    private boolean amdShaderCoreProps2Enabled = false;
+    private boolean amdBufferMarkerEnabled = false;
+    private boolean amdDeviceCoherentMemoryEnabled = false;
+    private boolean amdMemoryOverallocationEnabled = false;
+    private boolean amdAntiLagEnabled = false;
+    private boolean amdEarlyLateFragmentTestsEnabled = false;
+    // Intel vendor extensions
+    private boolean intelPerformanceQueryEnabled = false;
+    private boolean intelShaderIntegerFunctions2Enabled = false;
+    // Additional cross-vendor KHR/EXT extensions
+    private boolean fragmentShaderBarycentricEnabled = false;
+    private boolean graphicsPipelineLibraryEnabled = false;
+    private boolean deviceGeneratedCommandsExtEnabled = false;
     private MemorySegment pfnGetDeviceFaultInfoExt = MemorySegment.NULL;
     private boolean videoDecodeH265Enabled = false;
     private MemorySegment videoDecodeQueue = MemorySegment.NULL;
@@ -1218,8 +1244,41 @@ public final class VulkanContext {
                 extNames.add(arena.allocateFrom("VK_KHR_present_wait"));
                 this.presentWaitEnabled = true;
             }
-            if (hasAmdShaderCoreProps) {
-                extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties2"));
+            if (supportedExts.contains("VK_AMD_shader_core_properties")) {
+                extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties"));
+                this.amdShaderCorePropsEnabled = true;
+                if (hasAmdShaderCoreProps) {
+                    extNames.add(arena.allocateFrom("VK_AMD_shader_core_properties2"));
+                    this.amdShaderCoreProps2Enabled = true;
+                }
+            }
+            if (supportedExts.contains("VK_AMD_buffer_marker")) {
+                extNames.add(arena.allocateFrom("VK_AMD_buffer_marker"));
+                this.amdBufferMarkerEnabled = true;
+            }
+            if (supportedExts.contains("VK_AMD_device_coherent_memory")) {
+                extNames.add(arena.allocateFrom("VK_AMD_device_coherent_memory"));
+                this.amdDeviceCoherentMemoryEnabled = true;
+            }
+            if (supportedExts.contains("VK_AMD_memory_overallocation_behavior")) {
+                extNames.add(arena.allocateFrom("VK_AMD_memory_overallocation_behavior"));
+                this.amdMemoryOverallocationEnabled = true;
+            }
+            if (supportedExts.contains("VK_AMD_anti_lag")) {
+                extNames.add(arena.allocateFrom("VK_AMD_anti_lag"));
+                this.amdAntiLagEnabled = true;
+            }
+            if (supportedExts.contains("VK_AMD_shader_early_and_late_fragment_tests")) {
+                extNames.add(arena.allocateFrom("VK_AMD_shader_early_and_late_fragment_tests"));
+                this.amdEarlyLateFragmentTestsEnabled = true;
+            }
+            if (supportedExts.contains("VK_INTEL_performance_query")) {
+                extNames.add(arena.allocateFrom("VK_INTEL_performance_query"));
+                this.intelPerformanceQueryEnabled = true;
+            }
+            if (supportedExts.contains("VK_INTEL_shader_integer_functions2")) {
+                extNames.add(arena.allocateFrom("VK_INTEL_shader_integer_functions2"));
+                this.intelShaderIntegerFunctions2Enabled = true;
             }
             boolean hasVideoDecodeH265 = vFamily >= 0
                     && supportedExts.contains("VK_KHR_video_queue")
@@ -1296,10 +1355,78 @@ public final class VulkanContext {
                     this.maxMaintenanceExtLevel = m;
                 }
             }
-            LOGGER.info("[VulkanContext] Extra extensions enabled: minLod={}, descBuf={}, rayQuery={}, dynLocalRead={}, memPrio={}, pageableVram={}, shaderObj={}, opticalFlow={}, calibTs={}, robust2={}, maxMaint={}",
+            // NVIDIA vendor extensions (strictly driver-probed & prerequisite-guarded)
+            if (supportedExts.contains("VK_NV_device_diagnostic_checkpoints")) {
+                extNames.add(arena.allocateFrom("VK_NV_device_diagnostic_checkpoints"));
+                this.nvDiagnosticCheckpointsEnabled = true;
+            }
+            if (supportedExts.contains("VK_NV_device_diagnostics_config")) {
+                extNames.add(arena.allocateFrom("VK_NV_device_diagnostics_config"));
+                this.nvDiagnosticsConfigEnabled = true;
+            }
+            if (supportsVk12 && supportedExts.contains("VK_NV_memory_decompression")) {
+                extNames.add(arena.allocateFrom("VK_NV_memory_decompression"));
+                this.nvMemoryDecompressionEnabled = true;
+            }
+            if (supportsVk12 && supportedExts.contains("VK_NV_cooperative_vector")) {
+                extNames.add(arena.allocateFrom("VK_NV_cooperative_vector"));
+                this.nvCooperativeVectorEnabled = true;
+            }
+            if (hasRT && supportedExts.contains("VK_NV_cluster_acceleration_structure")) {
+                extNames.add(arena.allocateFrom("VK_NV_cluster_acceleration_structure"));
+                this.nvClusterAccelerationStructureEnabled = true;
+            }
+            if (hasRT && supportedExts.contains("VK_NV_partitioned_acceleration_structure")) {
+                extNames.add(arena.allocateFrom("VK_NV_partitioned_acceleration_structure"));
+                this.nvPartitionedAccelerationStructureEnabled = true;
+            }
+            if (hasRT && supportedExts.contains("VK_NV_ray_tracing_linear_swept_spheres")) {
+                extNames.add(arena.allocateFrom("VK_NV_ray_tracing_linear_swept_spheres"));
+                this.nvLinearSweptSpheresEnabled = true;
+            }
+            if (supportedExts.contains("VK_NV_shader_sm_builtins")) {
+                extNames.add(arena.allocateFrom("VK_NV_shader_sm_builtins"));
+                this.nvShaderSmBuiltinsEnabled = true;
+            }
+            if (supportedExts.contains("VK_NV_shader_subgroup_partitioned")) {
+                extNames.add(arena.allocateFrom("VK_NV_shader_subgroup_partitioned"));
+                this.nvShaderSubgroupPartitionedEnabled = true;
+            }
+            if (supportedExts.contains("VK_NV_dedicated_allocation_image_aliasing")) {
+                extNames.add(arena.allocateFrom("VK_NV_dedicated_allocation_image_aliasing"));
+                this.nvDedicatedAllocImageAliasingEnabled = true;
+            }
+            // Cross-vendor KHR/EXT pipeline & indirect extensions
+            if (supportedExts.contains("VK_KHR_fragment_shader_barycentric")) {
+                extNames.add(arena.allocateFrom("VK_KHR_fragment_shader_barycentric"));
+                this.fragmentShaderBarycentricEnabled = true;
+            }
+            if (supportedExts.contains("VK_KHR_pipeline_library")) {
+                extNames.add(arena.allocateFrom("VK_KHR_pipeline_library"));
+                if (supportedExts.contains("VK_EXT_graphics_pipeline_library")) {
+                    extNames.add(arena.allocateFrom("VK_EXT_graphics_pipeline_library"));
+                    this.graphicsPipelineLibraryEnabled = true;
+                }
+            }
+            if (supportsVk12 && maxMaintenanceExtLevel >= 5 && supportedExts.contains("VK_EXT_device_generated_commands")) {
+                extNames.add(arena.allocateFrom("VK_EXT_device_generated_commands"));
+                this.deviceGeneratedCommandsExtEnabled = true;
+            }
+
+            LOGGER.info("[VulkanContext] Extra extensions enabled: minLod={}, descBuf={}, rayQuery={}, dynLocalRead={}, memPrio={}, pageableVram={}, shaderObj={}, opticalFlow={}, calibTs={}, robust2={}, bary={}, gpl={}, dgc={}, maxMaint={}",
                     imageViewMinLodEnabled, descriptorBufferEnabled, rayQueryEnabled, dynamicRenderingLocalReadEnabled,
                     memoryPriorityEnabled, pageableDeviceLocalMemoryEnabled, shaderObjectEnabled, opticalFlowEnabled,
-                    calibratedTimestampsEnabled, robustness2Enabled, maxMaintenanceExtLevel);
+                    calibratedTimestampsEnabled, robustness2Enabled, fragmentShaderBarycentricEnabled,
+                    graphicsPipelineLibraryEnabled, deviceGeneratedCommandsExtEnabled, maxMaintenanceExtLevel);
+            LOGGER.info("[VulkanContext] Vendor extensions enabled | NV(diagChk={}, diagCfg={}, memDecomp={}, coopVec={}, clas={}, ptlas={}, lss={}, smBuiltins={}, subPart={}, alias={}) | AMD(core1={}, core2={}, marker={}, cohMem={}, overAlloc={}, antiLag={}, earlyLate={}) | INTEL(perfQ={}, intFn2={})",
+                    nvDiagnosticCheckpointsEnabled, nvDiagnosticsConfigEnabled, nvMemoryDecompressionEnabled,
+                    nvCooperativeVectorEnabled, nvClusterAccelerationStructureEnabled, nvPartitionedAccelerationStructureEnabled,
+                    nvLinearSweptSpheresEnabled, nvShaderSmBuiltinsEnabled, nvShaderSubgroupPartitionedEnabled,
+                    nvDedicatedAllocImageAliasingEnabled,
+                    amdShaderCorePropsEnabled, amdShaderCoreProps2Enabled, amdBufferMarkerEnabled,
+                    amdDeviceCoherentMemoryEnabled, amdMemoryOverallocationEnabled, amdAntiLagEnabled,
+                    amdEarlyLateFragmentTestsEnabled,
+                    intelPerformanceQueryEnabled, intelShaderIntegerFunctions2Enabled);
 
             pExtensions = arena.allocate(MemoryLayout.sequenceLayout(extNames.size(), Vulkan.C_POINTER));
             for (int i = 0; i < extNames.size(); i++) {
@@ -1948,6 +2075,94 @@ public final class VulkanContext {
 
     public boolean isRobustness2Enabled() {
         return robustness2Enabled;
+    }
+
+    public boolean isNvDiagnosticCheckpointsEnabled() {
+        return nvDiagnosticCheckpointsEnabled;
+    }
+
+    public boolean isNvDiagnosticsConfigEnabled() {
+        return nvDiagnosticsConfigEnabled;
+    }
+
+    public boolean isNvMemoryDecompressionEnabled() {
+        return nvMemoryDecompressionEnabled;
+    }
+
+    public boolean isNvCooperativeVectorEnabled() {
+        return nvCooperativeVectorEnabled;
+    }
+
+    public boolean isNvClusterAccelerationStructureEnabled() {
+        return nvClusterAccelerationStructureEnabled;
+    }
+
+    public boolean isNvPartitionedAccelerationStructureEnabled() {
+        return nvPartitionedAccelerationStructureEnabled;
+    }
+
+    public boolean isNvLinearSweptSpheresEnabled() {
+        return nvLinearSweptSpheresEnabled;
+    }
+
+    public boolean isNvShaderSmBuiltinsEnabled() {
+        return nvShaderSmBuiltinsEnabled;
+    }
+
+    public boolean isNvShaderSubgroupPartitionedEnabled() {
+        return nvShaderSubgroupPartitionedEnabled;
+    }
+
+    public boolean isNvDedicatedAllocImageAliasingEnabled() {
+        return nvDedicatedAllocImageAliasingEnabled;
+    }
+
+    public boolean isAmdShaderCorePropsEnabled() {
+        return amdShaderCorePropsEnabled;
+    }
+
+    public boolean isAmdShaderCoreProps2Enabled() {
+        return amdShaderCoreProps2Enabled;
+    }
+
+    public boolean isAmdBufferMarkerEnabled() {
+        return amdBufferMarkerEnabled;
+    }
+
+    public boolean isAmdDeviceCoherentMemoryEnabled() {
+        return amdDeviceCoherentMemoryEnabled;
+    }
+
+    public boolean isAmdMemoryOverallocationEnabled() {
+        return amdMemoryOverallocationEnabled;
+    }
+
+    public boolean isAmdAntiLagEnabled() {
+        return amdAntiLagEnabled;
+    }
+
+    public boolean isAmdEarlyLateFragmentTestsEnabled() {
+        return amdEarlyLateFragmentTestsEnabled;
+    }
+
+    public boolean isIntelPerformanceQueryEnabled() {
+        return intelPerformanceQueryEnabled;
+    }
+
+    public boolean isIntelShaderIntegerFunctions2Enabled() {
+        return intelShaderIntegerFunctions2Enabled;
+    }
+
+    public boolean isFragmentShaderBarycentricEnabled() {
+        return fragmentShaderBarycentricEnabled;
+    }
+
+    public boolean isGraphicsPipelineLibraryEnabled() {
+        return graphicsPipelineLibraryEnabled;
+    }
+
+    public boolean isDeviceGeneratedCommandsExtEnabled() {
+        return deviceGeneratedCommandsExtEnabled;
     }
 
     private MemorySegment getOrQueryTraceRaysPfn(Arena arena) {

@@ -672,21 +672,27 @@ public abstract class GlStateManagerMixin {
      * @reason
      */
     @Overwrite
-    public static void _disableScissorTest() {}
+    public static void _disableScissorTest() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setScissorEnabled(false);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _enableScissorTest() {}
+    public static void _enableScissorTest() {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setScissorEnabled(true);
+    }
 
     /**
      * @author
      * @reason
      */
     @Overwrite
-    public static void _scissorBox(int x, int y, int width, int height) {}
+    public static void _scissorBox(int x, int y, int width, int height) {
+        net.chiretallyn.jing_zero.vulkan.VulkanDrawBridge.getInstance().setScissorBox(x, y, width, height);
+    }
 
     /**
      * @author

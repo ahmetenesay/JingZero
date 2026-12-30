@@ -773,6 +773,15 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.dhLodLevels = 1 + (int) Math.round(v * 15.0);
                                     cfg.applyToEngine();
                                 }),
+                        sliderOpt(x, w, "dh_resolution", (cfg.dhLodResolutionScale - 1.0) / 7.0,
+                                v -> {
+                                    int sc = 1 + (int) Math.round(v * 7.0);
+                                    return sc + "x / 8x" + (sc == 1 ? " (Std)" : (sc == 8 ? " (Ultra)" : ""));
+                                },
+                                v -> {
+                                    cfg.dhLodResolutionScale = 1 + (int) Math.round(v * 7.0);
+                                    cfg.applyToEngine();
+                                }),
                         sliderOpt(x, w, "dh_threshold", (cfg.dhLodTransitionThreshold - 1.0) / 15.0,
                                 v -> {
                                     int th = 1 + (int) Math.round(v * 15.0);

@@ -182,6 +182,11 @@ public final class VulkanSwapchain {
             if ((supportedUsage & 4 /* VK_IMAGE_USAGE_SAMPLED_BIT */) != 0) {
                 usage |= 4;
             }
+            // Enable STORAGE_BIT on UNORM swapchains when supported so post-tonemap LDR DeepDVC runs directly in-place!
+            if ((supportedUsage & 8 /* VK_IMAGE_USAGE_STORAGE_BIT */) != 0
+                    && (targetFormat == 44 /* B8G8R8A8_UNORM */ || targetFormat == 37 /* R8G8B8A8_UNORM */)) {
+                usage |= 8;
+            }
             VkSwapchainCreateInfoKHR.imageUsage(createInfo, usage);
 
             if (graphicsQueueFamily != presentQueueFamily) {

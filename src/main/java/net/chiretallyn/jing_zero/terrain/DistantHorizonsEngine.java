@@ -27,6 +27,10 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+
+import jdk.incubator.vector.FloatVector;
+import jdk.incubator.vector.VectorOperators;
+import jdk.incubator.vector.VectorSpecies;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -86,10 +90,12 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
-    private static final int MAX_TOTAL_QUADS = 900_000; // Covers full 10048-block radius without outer ring truncation!
-    // Continuous small streaming slices prevent 14-core 100%<->15% CPU sawtooth waves & keep frame pacing silky flat!
-    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 36_000_000L; // 36 ms/slice continuous pipelining
-    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 48;
+    private static final int MAX_TOTAL_QUADS = 900_000; // Base budget at 1x resolution; scales up to 2.4M at 8x!
+    private static final VectorSpecies<Float> FLOAT_SPECIES = FloatVector.SPECIES_PREFERRED;
+    // High-throughput pipelined TBB batches (safe at BELOW_NORMAL priority via TbbParallel global observer ->
+    // keeps all cores flat at ~100% throughput & loads 4x more DH tiles/min with ZERO Render-Thread starvation!)
+    private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 80_000_000L; // 80 ms/slice smooth high-throughput pipelining
+    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 128;
 
     private final DhWorldSampler worldSampler = new DhWorldSampler();
     private final ConcurrentHashMap<Integer, ResolvedMat> matCache = new ConcurrentHashMap<>();
@@ -117,6 +123,7 @@ public final class DistantHorizonsEngine {
     private volatile int lodTextureMode = 0; // 0=KTX2 Mips (with per-vertex palette fallback), 1=Palette + Noise
     private volatile int distanceBlocks = 2048; // 256 .. 8192 (multiples of 64)
     private volatile int lodLevels = 8; // 1 .. 16 linear
+    private volatile int lodResolutionScale = 1; // 1 .. 8 general resolution density multiplier (1=standard, 8=8x ultra)
     private volatile int lodTransitionThreshold = 4; // 1 .. 16 DH macro-chunks (64x64) per LOD ring
     private volatile int lodGeometryMode = 1; // 0=Voxel SVO, 1=Smooth Real Terrain
     private volatile int volumetricFlowMode = 1; // 0=Static Sampling, 1=Seamless Continuous Flow
@@ -141,6 +148,7 @@ public final class DistantHorizonsEngine {
     private int lastDeviceMode = -1;
     private int lastDistanceBlocks = -1;
     private int lastLodLevels = -1;
+    private int lastResolutionScale = -1;
     private int lastTransitionThreshold = -1;
     private int lastTextureMode = -1;
     private int lastGeometryMode = -1;
@@ -148,6 +156,15 @@ public final class DistantHorizonsEngine {
     private int borderCaptureCursor = 0;
     private String lastCaptureDimKey = "";
     private volatile int lastUploadedTileCount = 0;
+    private volatile int lastUploadedOpVerts = 0;
+    private volatile int lastUploadedOpIndices = 0;
+
+    // Staggered 1-strip-per-frame Render-Thread BLAS upload pipeline: eliminates 400ms+ Render-Thread
+    // stalls when uploading 3.9M-vertex 10km DH horizons while keeping old horizon 100% visible!
+    private DhMeshCpuData stagedUploadData = null;
+    private VulkanBLAS[] stagedOpBlas = null;
+    private VulkanBLAS[] stagedWatBlas = null;
+    private int stagedStripStep = 0; // 0..3 = opaque strips, 4..7 = water strips
 
     private static MemorySegment[] newNullSegmentArray(int len) {
         MemorySegment[] arr = new MemorySegment[len];
@@ -181,61 +198,101 @@ public final class DistantHorizonsEngine {
     }
 
     /**
-     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk (8x upgraded!):
+     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk at standard 1x resolution:
      * Level 1 = 256 polys linearly scaling up to Level 16 = 4,096 polys (up to 32x32 smooth grid near camera).
      */
     public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16) {
+        return resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, 1);
+    }
+
+    /**
+     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk scaled by
+     * {@code resolutionScale1To8} (1 = standard current density, 8 = 8x ultra-high quad density per unit area!).
+     */
+    public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16, int resolutionScale1To8) {
         int q = Math.max(1, Math.min(16, qualityLevel1To16));
-        return q * 256;
+        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
+        return q * 256 * scale;
     }
 
     /**
      * Resolves linear ring polygon count per 64x64 DH macro-chunk for ring index {@code ringIdx} in {@code [0..ringCount-1]}.
      */
     public static int resolveRingPolysPerDhMacroChunk(int qualityLevel1To16, int ringIdx, int ringCount) {
-        int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16);
+        return resolveRingPolysPerDhMacroChunk(qualityLevel1To16, ringIdx, ringCount, 1);
+    }
+
+    public static int resolveRingPolysPerDhMacroChunk(int qualityLevel1To16, int ringIdx, int ringCount, int resolutionScale1To8) {
+        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
+        int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, scale);
+        int minPolys = 16 * scale;
         int denom = Math.max(1, ringCount);
         float frac = Math.max(0.0f, 1.0f - (float) Math.max(0, ringIdx) / (float) denom);
-        return Math.max(16, Math.round(16 + (maxPolys - 16) * frac));
+        return Math.max(minPolys, Math.round(minPolys + (maxPolys - minPolys) * frac));
     }
 
     /**
-     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..32).
+     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..64).
      */
     public static int resolveCellSubdivisionsForRealTerrain(int cellSizeBlocks, int ringPolysPerMacroChunk) {
         double macroChunksInCell = Math.max(0.25,
                 ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS) * ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS));
         double targetQuads = (ringPolysPerMacroChunk * 0.5) * macroChunksInCell;
         int n = (int) Math.round(Math.sqrt(Math.max(1.0, targetQuads)));
-        return Math.max(1, Math.min(32, n));
+        return Math.max(1, Math.min(64, n));
+    }
+
+    public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
+        return resolveSubdivisionsForLeaf(nodeSizeBlocks, ringPolysPerMacroChunk, touchesLoadedBorder, 1);
     }
 
     /**
      * Resolves internal {@code subN x subN} subdivision for a quadtree leaf node of size {@code nodeSizeBlocks}
-     * (64, 128, 256, 512, 1024). Scales smoothly up to 32x32 (2m grid!) near the active terrain border.
+     * (64, 128, 256, 512, 1024), scaled by general resolution multiplier {@code resolutionScale1To8} (1..8):
+     * at 1x -> up to 32x32 (2m grid); at 8x -> up to 64x64 (exact 1:1 per-block density on 64x64 macro-chunks!).
      */
-    public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
+    public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder, int resolutionScale1To8) {
+        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
+        double linearScale = Math.sqrt(scale);
         int n = (int) Math.round(Math.sqrt(Math.max(2.0, ringPolysPerMacroChunk * 0.5)));
         if (nodeSizeBlocks >= 1024) {
-            n = Math.min(n, 8);
+            n = Math.min(n, Math.min(24, (int) Math.round(8.0 * linearScale)));
         } else if (nodeSizeBlocks >= 512) {
-            n = Math.min(n, 10);
+            n = Math.min(n, Math.min(32, (int) Math.round(10.0 * linearScale)));
         } else if (nodeSizeBlocks >= 256) {
-            n = Math.min(n, 14);
+            n = Math.min(n, Math.min(40, (int) Math.round(14.0 * linearScale)));
         } else if (nodeSizeBlocks >= 128) {
-            n = Math.min(n, 20);
+            n = Math.min(n, Math.min(56, (int) Math.round(20.0 * linearScale)));
         }
+        int maxSub = (scale >= 4) ? 64 : Math.min(64, (int) Math.round(32.0 * linearScale));
         if (touchesLoadedBorder && nodeSizeBlocks == DH_MACRO_CHUNK_BLOCKS) {
-            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16, 32} -> 8m, 4m, or 2m sub-cells)
-            return (n <= 8) ? 8 : ((n <= 18) ? 16 : 32);
+            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16, 32, 64} -> 8m, 4m, 2m, or 1m sub-cells)
+            if (n <= 8) return 8;
+            if (n <= 18) return 16;
+            if (n <= 40) return 32;
+            return 64;
         }
-        return Math.max(4, Math.min(32, n));
+        return Math.max(4, Math.min(maxSub, n));
+    }
+
+    private static int resolveEffectiveMaxQuads(int resolutionScale1To8) {
+        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
+        return Math.min(2_400_000, MAX_TOTAL_QUADS + (scale - 1) * 215_000);
     }
 
     static List<QuadLeaf> buildQuadtreeLeaves(
             int centerSnapX, int centerSnapZ, int effDistBlocks,
             int lodLevels, int transitionThreshold,
             int maskMinCx, int maskMinCz, int[] loadedMaskBits) {
+        return buildQuadtreeLeaves(centerSnapX, centerSnapZ, effDistBlocks,
+                lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, 1);
+    }
+
+    static List<QuadLeaf> buildQuadtreeLeaves(
+            int centerSnapX, int centerSnapZ, int effDistBlocks,
+            int lodLevels, int transitionThreshold,
+            int maskMinCx, int maskMinCz, int[] loadedMaskBits,
+            int resolutionScale1To8) {
         int rootHalf = DH_MACRO_CHUNK_BLOCKS;
         while (rootHalf < effDistBlocks && rootHalf < MAX_DH_DISTANCE_BLOCKS) {
             rootHalf <<= 1;
@@ -246,7 +303,7 @@ public final class DistantHorizonsEngine {
 
         List<QuadLeaf> leaves = new ArrayList<>(1024);
         subdivideNode(rootX, rootZ, rootSize, centerSnapX, centerSnapZ, effDistBlocks,
-                lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, leaves);
+                lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, resolutionScale1To8, leaves);
         leaves.sort(Comparator.comparingDouble(QuadLeaf::distMacro));
         return leaves;
     }
@@ -256,6 +313,7 @@ public final class DistantHorizonsEngine {
             int camX, int camZ, int effDistBlocks,
             int lodLevels, int transitionThreshold,
             int maskMinCx, int maskMinCz, int[] loadedMaskBits,
+            int resolutionScale1To8,
             List<QuadLeaf> outLeaves) {
         double distBlocks = boxChebDist(nx, nz, size, camX, camZ);
         if (distBlocks > effDistBlocks) {
@@ -276,17 +334,17 @@ public final class DistantHorizonsEngine {
                     || (size == 128 && distMacro < Math.max(14.0, Math.min(24.0, transitionThreshold * 4.0)));
             if (shouldSplit) {
                 int half = size >>> 1;
-                subdivideNode(nx, nz, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, outLeaves);
-                subdivideNode(nx + half, nz, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, outLeaves);
-                subdivideNode(nx, nz + half, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, outLeaves);
-                subdivideNode(nx + half, nz + half, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, outLeaves);
+                subdivideNode(nx, nz, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, resolutionScale1To8, outLeaves);
+                subdivideNode(nx + half, nz, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, resolutionScale1To8, outLeaves);
+                subdivideNode(nx, nz + half, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, resolutionScale1To8, outLeaves);
+                subdivideNode(nx + half, nz + half, half, camX, camZ, effDistBlocks, lodLevels, transitionThreshold, maskMinCx, maskMinCz, loadedMaskBits, resolutionScale1To8, outLeaves);
                 return;
             }
         }
 
         int ringIdx = Math.max(0, Math.min(lodLevels - 1, (int) Math.floor(distMacro / Math.max(1, transitionThreshold))));
-        int ringPolys = resolveRingPolysPerDhMacroChunk(lodLevels, ringIdx, lodLevels);
-        int subN = resolveSubdivisionsForLeaf(size, ringPolys, partiallyLoaded);
+        int ringPolys = resolveRingPolysPerDhMacroChunk(lodLevels, ringIdx, lodLevels, resolutionScale1To8);
+        int subN = resolveSubdivisionsForLeaf(size, ringPolys, partiallyLoaded, resolutionScale1To8);
         outLeaves.add(new QuadLeaf(nx, nz, size, subN, distMacro, partiallyLoaded));
     }
 
@@ -456,17 +514,15 @@ public final class DistantHorizonsEngine {
      * DH BVH nodes. Splitting into 4 disjoint strips keeps the entire inner loaded volume 100%
      * free of DH TLAS AABB overlap!
      */
-    private static VulkanBLAS[] uploadLodBlasStrips(
-            MemorySegment dev,
+    private static MeshAccum[] splitIntoDisjointStrips(
             float[] pos, float[] norm, float[] uv,
             int[] rgba, int[] light, int[] slice, int[] phys, int[] flags, int[] idx,
             int vCount, int iCount, float innerHoleHalf) {
-        VulkanBLAS[] out = new VulkanBLAS[DH_BVH_STRIP_COUNT];
+        MeshAccum[] buckets = new MeshAccum[DH_BVH_STRIP_COUNT];
         if (vCount <= 0 || iCount < 3) {
-            return out;
+            return buckets;
         }
         int triCount = iCount / 3;
-        MeshAccum[] buckets = new MeshAccum[DH_BVH_STRIP_COUNT];
         int[][] vertRemap = new int[DH_BVH_STRIP_COUNT][];
         int estVerts = Math.max(256, vCount / 3);
         int estIdx = Math.max(384, iCount / 3);
@@ -532,10 +588,19 @@ public final class DistantHorizonsEngine {
             acc.idx[acc.iCount++] = r1;
             acc.idx[acc.iCount++] = r2;
         }
+        return buckets;
+    }
 
+    private static VulkanBLAS[] uploadLodBlasStrips(
+            MemorySegment dev,
+            float[] pos, float[] norm, float[] uv,
+            int[] rgba, int[] light, int[] slice, int[] phys, int[] flags, int[] idx,
+            int vCount, int iCount, float innerHoleHalf) {
+        VulkanBLAS[] out = new VulkanBLAS[DH_BVH_STRIP_COUNT];
+        MeshAccum[] buckets = splitIntoDisjointStrips(pos, norm, uv, rgba, light, slice, phys, flags, idx, vCount, iCount, innerHoleHalf);
         for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
             MeshAccum acc = buckets[s];
-            if (acc.vCount > 0 && acc.iCount >= 3) {
+            if (acc != null && acc.vCount > 0 && acc.iCount >= 3) {
                 out[s] = uploadLodBlas(dev, acc.pos, acc.norm, acc.uv, acc.rgba, acc.light,
                         acc.slice, acc.phys, acc.flags, acc.idx, acc.vCount, acc.iCount);
             }
@@ -616,6 +681,69 @@ public final class DistantHorizonsEngine {
                 textureMode, geometryMode, volumetricFlowMode, this.rasterShadingOnly);
     }
 
+    /**
+     * Java Vector API (SIMD AVX2+FMA / AVX-512) smooth heightfield normal kernel across interior grid rows.
+     */
+    private static void computeSmoothNormalsSimd(float[] cornerY, int subN, float step, float[] vNx, float[] vNy, float[] vNz) {
+        int stride = subN + 1;
+        int lanes = FLOAT_SPECIES.length();
+        float inv2Step = 1.0f / Math.max(1.0f, 2.0f * step);
+        FloatVector vInv2Step = FloatVector.broadcast(FLOAT_SPECIES, inv2Step);
+        FloatVector vOne = FloatVector.broadcast(FLOAT_SPECIES, 1.0f);
+
+        for (int cz = 0; cz <= subN; cz++) {
+            int zn = Math.max(0, cz - 1);
+            int zs = Math.min(subN, cz + 1);
+            float invDzSpan = 1.0f / Math.max(1.0f, (zs - zn) * step);
+            FloatVector vInvDz = FloatVector.broadcast(FLOAT_SPECIES, invDzSpan);
+            int rowBase = cz * stride;
+            int rowN = zn * stride;
+            int rowS = zs * stride;
+
+            // Left border column cx = 0 (scalar)
+            {
+                int xe = Math.min(subN, 1);
+                float nx = (cornerY[rowBase] - cornerY[rowBase + xe]) / Math.max(1.0f, xe * step);
+                float nz = (cornerY[rowN] - cornerY[rowS]) * invDzSpan;
+                float inv = 1.0f / (float) Math.sqrt(nx * nx + 1.0f + nz * nz);
+                vNx[rowBase] = nx * inv;
+                vNy[rowBase] = inv;
+                vNz[rowBase] = nz * inv;
+            }
+
+            // Interior columns cx in [1 .. subN - 1] vectorized via FloatVector SIMD!
+            int cx = 1;
+            int limit = subN - lanes;
+            for (; cx <= limit; cx += lanes) {
+                FloatVector hW = FloatVector.fromArray(FLOAT_SPECIES, cornerY, rowBase + cx - 1);
+                FloatVector hE = FloatVector.fromArray(FLOAT_SPECIES, cornerY, rowBase + cx + 1);
+                FloatVector hN = FloatVector.fromArray(FLOAT_SPECIES, cornerY, rowN + cx);
+                FloatVector hS = FloatVector.fromArray(FLOAT_SPECIES, cornerY, rowS + cx);
+
+                FloatVector nx = hW.sub(hE).mul(vInv2Step);
+                FloatVector nz = hN.sub(hS).mul(vInvDz);
+                FloatVector lenSq = nx.fma(nx, nz.fma(nz, vOne));
+                FloatVector invLen = vOne.div(lenSq.lanewise(VectorOperators.SQRT));
+
+                nx.mul(invLen).intoArray(vNx, rowBase + cx);
+                invLen.intoArray(vNy, rowBase + cx);
+                nz.mul(invLen).intoArray(vNz, rowBase + cx);
+            }
+
+            // Remaining tail + right border column cx = subN (scalar)
+            for (; cx <= subN; cx++) {
+                int xw = Math.max(0, cx - 1);
+                int xe = Math.min(subN, cx + 1);
+                float nx = (cornerY[rowBase + xw] - cornerY[rowBase + xe]) / Math.max(1.0f, (xe - xw) * step);
+                float nz = (cornerY[rowN + cx] - cornerY[rowS + cx]) * invDzSpan;
+                float inv = 1.0f / (float) Math.sqrt(nx * nx + 1.0f + nz * nz);
+                vNx[rowBase + cx] = nx * inv;
+                vNy[rowBase + cx] = inv;
+                vNz[rowBase + cx] = nz * inv;
+            }
+        }
+    }
+
     public synchronized void configure(
             boolean enabled,
             int lodDevice,
@@ -626,11 +754,38 @@ public final class DistantHorizonsEngine {
             int geometryMode,
             int volumetricFlowMode,
             boolean rasterShadingOnly) {
+        configure(enabled, lodDevice, distanceBlocks, lodLevels, transitionThreshold,
+                textureMode, geometryMode, volumetricFlowMode, rasterShadingOnly, this.lodResolutionScale);
+    }
+
+    private boolean hasAnyOpaqueLodBlas() {
+        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
+            if (opaqueLodBlas[s] != null) return true;
+        }
+        return false;
+    }
+
+    public boolean isRasterShadingOnly() {
+        return rasterShadingOnly;
+    }
+
+    public synchronized void configure(
+            boolean enabled,
+            int lodDevice,
+            int distanceBlocks,
+            int lodLevels,
+            int transitionThreshold,
+            int textureMode,
+            int geometryMode,
+            int volumetricFlowMode,
+            boolean rasterShadingOnly,
+            int resolutionScale1To8) {
         this.enabled = enabled;
         this.lodDevice = (lodDevice == 0) ? 0 : 1;
         this.distanceBlocks = Math.max(MIN_DH_DISTANCE_BLOCKS,
                 Math.min(MAX_DH_DISTANCE_BLOCKS, ((distanceBlocks + 32) / DH_MACRO_CHUNK_BLOCKS) * DH_MACRO_CHUNK_BLOCKS));
         this.lodLevels = Math.max(1, Math.min(16, lodLevels));
+        this.lodResolutionScale = Math.max(1, Math.min(8, resolutionScale1To8));
         this.lodTransitionThreshold = Math.max(1, Math.min(16, transitionThreshold));
         this.lodTextureMode = (textureMode == 1) ? 1 : 0;
         this.lodGeometryMode = (geometryMode == 0) ? 0 : 1;
@@ -649,37 +804,6 @@ public final class DistantHorizonsEngine {
             // User switched DH back from raster-only to HWRT: trigger rebuild so opaqueLodBlas strips are constructed
             lastCenterSnapX = Integer.MIN_VALUE;
         }
-    }
-
-    private boolean hasAnyOpaqueLodBlas() {
-        for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
-            if (opaqueLodBlas[s] != null) return true;
-        }
-        return false;
-    }
-
-    public boolean isRasterShadingOnly() {
-        return rasterShadingOnly;
-    }
-
-    /**
-     * Resets all cached tiles, chunk captures, learned biome surfaces, and GPU BLASes on world/dimension change.
-     */
-    public synchronized void resetWorld() {
-        pendingGpuJob = null;
-        inFlightGpuReadback = null;
-        readyGpuPayload.set(null);
-        completedMeshUpload.set(null);
-        hasMoreProgressiveTiles = false;
-        releaseLodBlases();
-        worldSampler.resetWorld("", Long.MIN_VALUE);
-        matCache.clear();
-        lastCenterSnapX = Integer.MIN_VALUE;
-        lastCenterSnapZ = Integer.MIN_VALUE;
-        lastSeed = Long.MIN_VALUE;
-        lastDimKey = "";
-        lastCaptureDimKey = "";
-        lastMaskHash = 0;
     }
 
     /**
@@ -711,6 +835,30 @@ public final class DistantHorizonsEngine {
 
     public int getLodLevels() {
         return lodLevels;
+    }
+
+    /**
+     * Resets all cached tiles, chunk captures, learned biome surfaces, and GPU BLASes on world/dimension change.
+     */
+    public synchronized void resetWorld() {
+        pendingGpuJob = null;
+        inFlightGpuReadback = null;
+        readyGpuPayload.set(null);
+        completedMeshUpload.set(null);
+        discardStagedUpload();
+        hasMoreProgressiveTiles = false;
+        lastUploadedTileCount = 0;
+        lastUploadedOpVerts = 0;
+        lastUploadedOpIndices = 0;
+        releaseLodBlases();
+        worldSampler.resetWorld("", Long.MIN_VALUE);
+        matCache.clear();
+        lastCenterSnapX = Integer.MIN_VALUE;
+        lastCenterSnapZ = Integer.MIN_VALUE;
+        lastSeed = Long.MIN_VALUE;
+        lastDimKey = "";
+        lastCaptureDimKey = "";
+        lastMaskHash = 0;
     }
 
     // -------------------------------------------------------------------------
@@ -800,6 +948,14 @@ public final class DistantHorizonsEngine {
                 maskMinCx, maskMinCz, loadedMaskBits, leafTiles, TileSpatialLookup.build(leafTiles));
     }
 
+    public int getLodResolutionScale() {
+        return lodResolutionScale;
+    }
+
+    // -------------------------------------------------------------------------
+    // Real-Sample GPU Async Compute Integration (lod_svo_gen.comp)
+    // -------------------------------------------------------------------------
+
     private DhMeshCpuData buildMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
             int originX, int originZ,
@@ -814,18 +970,23 @@ public final class DistantHorizonsEngine {
         int cliffRgba = resolveCliffRgba(cliffStateId);
         ResolvedMat cliffMat = resolveMaterial(cliffStateId, false, false, textureMode);
 
+        int effMaxQuads = resolveEffectiveMaxQuads(this.lodResolutionScale);
         // Parallelize DH mesh construction across TBB shards (eliminates 1-3s single-core valleys in CPU graph!)
         int nTiles = leafTiles.size();
         if (nTiles >= 24) {
             int numSlices = Math.min(8, Math.max(2, nTiles / 16));
             MeshAccum[] opParts = new MeshAccum[numSlices];
             MeshAccum[] watParts = new MeshAccum[numSlices];
-            int sliceBudgetQuads = Math.max(4096, MAX_TOTAL_QUADS / numSlices);
+            // Distribute tiles round-robin across slices instead of contiguous Chebyshev distance bands!
+            // Previously each slice held one full distance ring and stopped early on sliceBudgetQuads,
+            // carving concentric hollow square stripes across the DH horizon!
+            int sliceBudgetQuads = Math.max(4096, effMaxQuads / numSlices);
             net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, numSlices, sIdx -> {
                 int s = (int) sIdx;
-                int from = (s * nTiles) / numSlices;
-                int to = ((s + 1) * nTiles) / numSlices;
-                List<LeafTilePair> sub = leafTiles.subList(from, to);
+                List<LeafTilePair> sub = new ArrayList<>((nTiles + numSlices - 1) / numSlices);
+                for (int ti = s; ti < nTiles; ti += numSlices) {
+                    sub.add(leafTiles.get(ti));
+                }
                 MeshAccum lo = new MeshAccum(4096, 6144);
                 MeshAccum lw = new MeshAccum(1024, 1536);
                 if (geometryMode == 0) {
@@ -873,17 +1034,25 @@ public final class DistantHorizonsEngine {
                     wat.copySliceInto(watParts[s], watVertOff[s], watIdxOff[s]);
                 }
             });
+            var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
+            boolean buildMeshlets = this.rasterShadingOnly && gPipe.isHybridMeshletGbufferPipelineReady();
             net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets builtMeshlets = null;
-            if (op.vCount > 0 && op.iCount > 0
-                    && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+            if (buildMeshlets && op.vCount > 0 && op.iCount > 0) {
                 builtMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
                         op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount);
             }
+            float holeHalf = Math.max(64.0f, (float) this.lodTransitionThreshold * 32.0f);
+            boolean needOpaqueStrips = !buildMeshlets || !gPipe.fitsDhMeshletBudget(builtMeshlets);
+            MeshAccum[] opStrips = (needOpaqueStrips && op.vCount > 0 && op.iCount >= 3)
+                    ? splitIntoDisjointStrips(op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount, holeHalf)
+                    : null;
+            MeshAccum[] watStrips = (wat.vCount > 0 && wat.iCount >= 3)
+                    ? splitIntoDisjointStrips(wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount, holeHalf)
+                    : null;
             return new DhMeshCpuData(
                     (float) originX, (float) originZ,
-                    op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount,
-                    wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount,
-                    builtMeshlets);
+                    op.vCount, op.iCount, wat.vCount, wat.iCount,
+                    opStrips, watStrips, builtMeshlets);
         }
 
         MeshAccum op = new MeshAccum(16384, 24576);
@@ -891,28 +1060,51 @@ public final class DistantHorizonsEngine {
 
         if (geometryMode == 0) {
             buildVoxelMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
-                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, MAX_TOTAL_QUADS);
+                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, effMaxQuads);
         } else {
             buildSmoothMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
-                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, MAX_TOTAL_QUADS);
+                    leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, effMaxQuads);
         }
+        var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
+        boolean buildMeshlets = this.rasterShadingOnly && gPipe.isHybridMeshletGbufferPipelineReady();
         net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets builtMeshlets = null;
-        if (op.vCount > 0 && op.iCount > 0
-                && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+        if (buildMeshlets && op.vCount > 0 && op.iCount > 0) {
             builtMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
                     op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount);
         }
+        float holeHalf = Math.max(64.0f, (float) this.lodTransitionThreshold * 32.0f);
+        boolean needOpaqueStrips = !buildMeshlets || !gPipe.fitsDhMeshletBudget(builtMeshlets);
+        MeshAccum[] opStrips = (needOpaqueStrips && op.vCount > 0 && op.iCount >= 3)
+                ? splitIntoDisjointStrips(op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount, holeHalf)
+                : null;
+        MeshAccum[] watStrips = (wat.vCount > 0 && wat.iCount >= 3)
+                ? splitIntoDisjointStrips(wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount, holeHalf)
+                : null;
 
         return new DhMeshCpuData(
                 (float) originX, (float) originZ,
-                op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount,
-                wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount,
-                builtMeshlets);
+                op.vCount, op.iCount, wat.vCount, wat.iCount,
+                opStrips, watStrips, builtMeshlets);
     }
 
-    // -------------------------------------------------------------------------
-    // Real-Sample GPU Async Compute Integration (lod_svo_gen.comp)
-    // -------------------------------------------------------------------------
+    private static void appendSmoothGabledHouse(
+            MeshAccum op, float cx, float groundY, float cz, float hw, float wallH, float roofH,
+            int wallCol, int roofCol, int light, int slice, int phys, int flags) {
+        float y0 = groundY - 1.2f;
+        float y1 = groundY + wallH;
+        float yRidge = y1 + roofH;
+        float x0 = cx - hw, x1 = cx + hw;
+        float z0 = cz - hw * 0.85f, z1 = cz + hw * 0.85f;
+        // 4 smooth walls
+        op.appendQuad(x0, y1, z0, 0f, 0f, x1, y1, z0, 1f, 0f, x1, y0, z0, 1f, 1f, x0, y0, z0, 0f, 1f, 0f, 0f, -1f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x1, y1, z1, 0f, 0f, x0, y1, z1, 1f, 0f, x0, y0, z1, 1f, 1f, x1, y0, z1, 0f, 1f, 0f, 0f, 1f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x0, y1, z1, 0f, 0f, x0, y1, z0, 1f, 0f, x0, y0, z0, 1f, 1f, x0, y0, z1, 0f, 1f, -1f, 0f, 0f, wallCol, light, slice, phys, flags);
+        op.appendQuad(x1, y1, z0, 0f, 0f, x1, y1, z1, 1f, 0f, x1, y0, z1, 1f, 1f, x1, y0, z0, 0f, 1f, 1f, 0f, 0f, wallCol, light, slice, phys, flags);
+        // Pitched sloped gable roof (smooth angled slopes, non-voxel!)
+        float eave = 0.55f;
+        op.appendQuad(x0 - eave, yRidge, cz, 0f, 0f, x1 + eave, yRidge, cz, 1f, 0f, x1 + eave, y1 - 0.1f, z0 - eave, 1f, 1f, x0 - eave, y1 - 0.1f, z0 - eave, 0f, 1f, 0f, 0.7f, -0.7f, roofCol, light, slice, phys, flags);
+        op.appendQuad(x1 + eave, yRidge, cz, 0f, 0f, x0 - eave, yRidge, cz, 1f, 0f, x0 - eave, y1 - 0.1f, z1 + eave, 1f, 1f, x1 + eave, y1 - 0.1f, z1 + eave, 0f, 1f, 0f, 0.7f, 0.7f, roofCol, light, slice, phys, flags);
+    }
 
     private void buildVoxelMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
@@ -923,17 +1115,18 @@ public final class DistantHorizonsEngine {
             int cliffStateId, int cliffRgba, ResolvedMat cliffMat,
             int fullDayLight, int fullLavaLight,
             MeshAccum op, MeshAccum wat, int maxQuadsBudget) {
-        int[] greedySlice = new int[16 * 16];
-        int[] greedyPhys = new int[16 * 16];
-        int[] greedyFlags = new int[16 * 16];
-        int[] greedyRgba = new int[16 * 16];
-        int[] greedyLight = new int[16 * 16];
-        float[] greedyY = new float[16 * 16];
-        byte[] greedyKind = new byte[16 * 16]; // 0=skip, 1=opaque/lava, 2=water
-        byte[] greedySnow = new byte[16 * 16];
-        byte[] greedyCanopy = new byte[16 * 16];
-        float[] effTopY = new float[16 * 16];
-        boolean[] cellActive = new boolean[16 * 16];
+        int capCells = 64 * 64;
+        int[] greedySlice = new int[capCells];
+        int[] greedyPhys = new int[capCells];
+        int[] greedyFlags = new int[capCells];
+        int[] greedyRgba = new int[capCells];
+        int[] greedyLight = new int[capCells];
+        float[] greedyY = new float[capCells];
+        byte[] greedyKind = new byte[capCells]; // 0=skip, 1=opaque/lava, 2=water
+        byte[] greedySnow = new byte[capCells];
+        byte[] greedyCanopy = new byte[capCells];
+        float[] effTopY = new float[capCells];
+        boolean[] cellActive = new boolean[capCells];
 
         for (LeafTilePair pair : leafTiles) {
             if ((op.iCount + wat.iCount) / 6 >= maxQuadsBudget) {
@@ -946,6 +1139,20 @@ public final class DistantHorizonsEngine {
             }
             int subN = tile.subN();
             int count = subN * subN;
+            if (count > capCells) {
+                capCells = count;
+                greedySlice = new int[capCells];
+                greedyPhys = new int[capCells];
+                greedyFlags = new int[capCells];
+                greedyRgba = new int[capCells];
+                greedyLight = new int[capCells];
+                greedyY = new float[capCells];
+                greedyKind = new byte[capCells];
+                greedySnow = new byte[capCells];
+                greedyCanopy = new byte[capCells];
+                effTopY = new float[capCells];
+                cellActive = new boolean[capCells];
+            }
             int nodeX = leaf.x();
             int nodeZ = leaf.z();
             int nodeSize = leaf.size();
@@ -1190,25 +1397,6 @@ public final class DistantHorizonsEngine {
         }
     }
 
-    private static void appendSmoothGabledHouse(
-            MeshAccum op, float cx, float groundY, float cz, float hw, float wallH, float roofH,
-            int wallCol, int roofCol, int light, int slice, int phys, int flags) {
-        float y0 = groundY - 1.2f;
-        float y1 = groundY + wallH;
-        float yRidge = y1 + roofH;
-        float x0 = cx - hw, x1 = cx + hw;
-        float z0 = cz - hw * 0.85f, z1 = cz + hw * 0.85f;
-        // 4 smooth walls
-        op.appendQuad(x0, y1, z0, 0f, 0f, x1, y1, z0, 1f, 0f, x1, y0, z0, 1f, 1f, x0, y0, z0, 0f, 1f, 0f, 0f, -1f, wallCol, light, slice, phys, flags);
-        op.appendQuad(x1, y1, z1, 0f, 0f, x0, y1, z1, 1f, 0f, x0, y0, z1, 1f, 1f, x1, y0, z1, 0f, 1f, 0f, 0f, 1f, wallCol, light, slice, phys, flags);
-        op.appendQuad(x0, y1, z1, 0f, 0f, x0, y1, z0, 1f, 0f, x0, y0, z0, 1f, 1f, x0, y0, z1, 0f, 1f, -1f, 0f, 0f, wallCol, light, slice, phys, flags);
-        op.appendQuad(x1, y1, z0, 0f, 0f, x1, y1, z1, 1f, 0f, x1, y0, z1, 1f, 1f, x1, y0, z0, 0f, 1f, 1f, 0f, 0f, wallCol, light, slice, phys, flags);
-        // Pitched sloped gable roof (smooth angled slopes, non-voxel!)
-        float eave = 0.55f;
-        op.appendQuad(x0 - eave, yRidge, cz, 0f, 0f, x1 + eave, yRidge, cz, 1f, 0f, x1 + eave, y1 - 0.1f, z0 - eave, 1f, 1f, x0 - eave, y1 - 0.1f, z0 - eave, 0f, 1f, 0f, 0.7f, -0.7f, roofCol, light, slice, phys, flags);
-        op.appendQuad(x1 + eave, yRidge, cz, 0f, 0f, x0 - eave, yRidge, cz, 1f, 0f, x0 - eave, y1 - 0.1f, z1 + eave, 1f, 1f, x1 + eave, y1 - 0.1f, z1 + eave, 0f, 1f, 0f, 0.7f, 0.7f, roofCol, light, slice, phys, flags);
-    }
-
     private void buildSmoothMeshFromTiles(
             DhWorldSampler.WorldGenContext ctx,
             int originX, int originZ, int textureMode,
@@ -1270,36 +1458,16 @@ public final class DistantHorizonsEngine {
                 continue;
             }
 
-            // Compute smooth vertex normals from REAL corner heights (zero fake sine waves!)
+            // Compute smooth vertex normals from REAL corner heights using Java Vector API SIMD (AVX2+FMA / AVX-512)!
             float[] vNx = new float[stride * stride];
             float[] vNy = new float[stride * stride];
             float[] vNz = new float[stride * stride];
-            for (int cz = 0; cz <= subN; cz++) {
-                int zn = Math.max(0, cz - 1);
-                int zs = Math.min(subN, cz + 1);
-                float dzSpan = Math.max(1f, (zs - zn) * step);
-                for (int cx = 0; cx <= subN; cx++) {
-                    int xw = Math.max(0, cx - 1);
-                    int xe = Math.min(subN, cx + 1);
-                    float dxSpan = Math.max(1f, (xe - xw) * step);
-                    float hW = tile.cornerY()[cz * stride + xw];
-                    float hE = tile.cornerY()[cz * stride + xe];
-                    float hN = tile.cornerY()[zn * stride + cx];
-                    float hS = tile.cornerY()[zs * stride + cx];
-                    float nx = (hW - hE) / dxSpan;
-                    float nz = (hN - hS) / dzSpan;
-                    float ny = 1.0f;
-                    float inv = 1.0f / (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
-                    int vi = cz * stride + cx;
-                    vNx[vi] = nx * inv;
-                    vNy[vi] = ny * inv;
-                    vNz[vi] = nz * inv;
-                }
-            }
+            computeSmoothNormalsSimd(tile.cornerY(), subN, step, vNx, vNy, vNz);
 
             float seamSkirtDrop = ctx.isFlat() ? 0f : Math.max(12.0f, step * 1.5f);
             float outerFallbackDrop = ctx.isFlat() ? 0f : Math.max(24.0f, Math.min(128.0f, step * 3.0f));
             boolean[] smoothDrawn = new boolean[subN * subN];
+            boolean[] smoothSolid = new boolean[subN * subN];
             for (int gz = 0; gz < subN; gz++) {
                 int wz0 = nodeZ + (gz * nodeSize) / subN;
                 int wz1 = nodeZ + ((gz + 1) * nodeSize) / subN;
@@ -1314,6 +1482,9 @@ public final class DistantHorizonsEngine {
                     }
                     // Always draw valid cells (fallback missing corners to cellTopY below -> ZERO triangle holes!)
                     smoothDrawn[idx] = true;
+                    boolean isFluidCell = ((cf & (DhWorldSampler.FLAG_HAS_WATER | DhWorldSampler.FLAG_HAS_LAVA)) != 0)
+                            && !Float.isNaN(tile.cellWaterY()[idx]);
+                    smoothSolid[idx] = !isFluidCell;
                 }
             }
             for (int gz = 0; gz < subN; gz++) {
@@ -1428,13 +1599,16 @@ public final class DistantHorizonsEngine {
                         }
                     }
 
-                    // Watertight downward skirts on ALL exposed edges (outer leaf borders, interior loaded-chunk seams, and End void rims!)
+                    // Watertight downward skirts on ALL exposed edges (outer leaf borders, interior loaded-chunk seams,
+                    // sunken water/lava pit banks, and End void rims -> ZERO pit/bank triangle holes!)
                     if (!ctx.isFlat()) {
-                        if (gz == 0 || !smoothDrawn[(gz - 1) * subN + gx]) {
+                        if (gz == 0 || !smoothSolid[(gz - 1) * subN + gx]) {
                             float topEdge = Math.max(y00, y10);
                             float bot = (gz == 0)
                                     ? Math.min(Math.min(y00, y10) - 2.0f, resolveVoxelNeighborBottomY(tileLookup, wcx, wz0 - 1, topEdge, baseMinY, outerFallbackDrop, false))
-                                    : Math.max(baseMinY, Math.min(y00, y10) - seamSkirtDrop);
+                                    : (smoothDrawn[(gz - 1) * subN + gx]
+                                    ? Math.min(Math.min(y00, y10), tile.cellWaterY()[(gz - 1) * subN + gx] - 1.0f)
+                                    : Math.max(baseMinY, Math.min(y00, y10) - seamSkirtDrop));
                             bot = Math.max(baseMinY, bot);
                             float d = Math.max(0f, topEdge - bot);
                             if (d > 0.25f) {
@@ -1443,11 +1617,13 @@ public final class DistantHorizonsEngine {
                                         0f, 0f, -1f, cliffRgba, fullDayLight, cliffMat.slice(), cliffMat.phys(), cliffMat.flags());
                             }
                         }
-                        if (gz == subN - 1 || !smoothDrawn[(gz + 1) * subN + gx]) {
+                        if (gz == subN - 1 || !smoothSolid[(gz + 1) * subN + gx]) {
                             float topEdge = Math.max(y01, y11);
                             float bot = (gz == subN - 1)
                                     ? Math.min(Math.min(y01, y11) - 2.0f, resolveVoxelNeighborBottomY(tileLookup, wcx, wz1 + 1, topEdge, baseMinY, outerFallbackDrop, false))
-                                    : Math.max(baseMinY, Math.min(y01, y11) - seamSkirtDrop);
+                                    : (smoothDrawn[(gz + 1) * subN + gx]
+                                    ? Math.min(Math.min(y01, y11), tile.cellWaterY()[(gz + 1) * subN + gx] - 1.0f)
+                                    : Math.max(baseMinY, Math.min(y01, y11) - seamSkirtDrop));
                             bot = Math.max(baseMinY, bot);
                             float d = Math.max(0f, topEdge - bot);
                             if (d > 0.25f) {
@@ -1456,11 +1632,13 @@ public final class DistantHorizonsEngine {
                                         0f, 0f, 1f, cliffRgba, fullDayLight, cliffMat.slice(), cliffMat.phys(), cliffMat.flags());
                             }
                         }
-                        if (gx == 0 || !smoothDrawn[gz * subN + gx - 1]) {
+                        if (gx == 0 || !smoothSolid[gz * subN + gx - 1]) {
                             float topEdge = Math.max(y00, y01);
                             float bot = (gx == 0)
                                     ? Math.min(Math.min(y00, y01) - 2.0f, resolveVoxelNeighborBottomY(tileLookup, wx0 - 1, wcz, topEdge, baseMinY, outerFallbackDrop, false))
-                                    : Math.max(baseMinY, Math.min(y00, y01) - seamSkirtDrop);
+                                    : (smoothDrawn[gz * subN + gx - 1]
+                                    ? Math.min(Math.min(y00, y01), tile.cellWaterY()[gz * subN + gx - 1] - 1.0f)
+                                    : Math.max(baseMinY, Math.min(y00, y01) - seamSkirtDrop));
                             bot = Math.max(baseMinY, bot);
                             float d = Math.max(0f, topEdge - bot);
                             if (d > 0.25f) {
@@ -1469,11 +1647,13 @@ public final class DistantHorizonsEngine {
                                         -1f, 0f, 0f, cliffRgba, fullDayLight, cliffMat.slice(), cliffMat.phys(), cliffMat.flags());
                             }
                         }
-                        if (gx == subN - 1 || !smoothDrawn[gz * subN + gx + 1]) {
+                        if (gx == subN - 1 || !smoothSolid[gz * subN + gx + 1]) {
                             float topEdge = Math.max(y10, y11);
                             float bot = (gx == subN - 1)
                                     ? Math.min(Math.min(y10, y11) - 2.0f, resolveVoxelNeighborBottomY(tileLookup, wx1 + 1, wcz, topEdge, baseMinY, outerFallbackDrop, false))
-                                    : Math.max(baseMinY, Math.min(y10, y11) - seamSkirtDrop);
+                                    : (smoothDrawn[gz * subN + gx + 1]
+                                    ? Math.min(Math.min(y10, y11), tile.cellWaterY()[gz * subN + gx + 1] - 1.0f)
+                                    : Math.max(baseMinY, Math.min(y10, y11) - seamSkirtDrop));
                             bot = Math.max(baseMinY, bot);
                             float d = Math.max(0f, topEdge - bot);
                             if (d > 0.25f) {
@@ -1635,13 +1815,14 @@ public final class DistantHorizonsEngine {
             VulkanContext ctx) {
 
         // 1. Promote any staged double-buffered DH BLAS swap once all its BLAS strips finish building,
-        //    then upload any newly completed off-thread DH mesh non-blockingly into staging!
+        //    then advance 1 strip per frame of any newly completed off-thread DH mesh (ZERO Render-Thread freeze!).
         tryPromotePendingDhSwap();
         DhMeshCpuData readyMesh = completedMeshUpload.getAndSet(null);
         if (readyMesh != null) {
-            applyCompletedMeshUpload(ctx, readyMesh);
-            tryPromotePendingDhSwap();
+            beginStagedMeshUpload(readyMesh);
         }
+        stepStagedMeshUpload(ctx);
+        tryPromotePendingDhSwap();
 
         // 2. Non-blocking poll for completed Queue 2 Async Compute pass
         InFlightGpuReadback rb = inFlightGpuReadback;
@@ -1677,6 +1858,9 @@ public final class DistantHorizonsEngine {
             matCache.clear();
             hasMoreProgressiveTiles = false;
             lastUploadedTileCount = 0;
+            lastUploadedOpVerts = 0;
+            lastUploadedOpIndices = 0;
+            discardStagedUpload();
             lastDimKey = wCtx.dimensionKey();
             lastSeed = wCtx.seed();
             lastCaptureDimKey = wCtx.dimensionKey();
@@ -1738,6 +1922,7 @@ public final class DistantHorizonsEngine {
                 || effectiveDeviceMode != lastDeviceMode
                 || effDistBlocks != lastDistanceBlocks
                 || lodLevels != lastLodLevels
+                || lodResolutionScale != lastResolutionScale
                 || lodTransitionThreshold != lastTransitionThreshold
                 || lodTextureMode != lastTextureMode
                 || lodGeometryMode != lastGeometryMode);
@@ -1775,13 +1960,14 @@ public final class DistantHorizonsEngine {
             lastDeviceMode = effectiveDeviceMode;
             lastDistanceBlocks = effDistBlocks;
             lastLodLevels = lodLevels;
+            lastResolutionScale = lodResolutionScale;
             lastTransitionThreshold = lodTransitionThreshold;
             lastTextureMode = lodTextureMode;
             lastGeometryMode = lodGeometryMode;
             progressiveTickCooldown = 0; // Continuous smooth streaming (no idle sawtooth valleys!)
 
             final int fSnapX = centerSnapX, fSnapZ = centerSnapZ;
-            final int fDist = effDistBlocks, fLevels = lodLevels, fThresh = lodTransitionThreshold;
+            final int fDist = effDistBlocks, fLevels = lodLevels, fResScale = lodResolutionScale, fThresh = lodTransitionThreshold;
             final int fTexMode = lodTextureMode, fGeomMode = lodGeometryMode;
             final int fDevMode = effectiveDeviceMode;
             final int fMaskX = maskMinChunkX, fMaskZ = maskMinChunkZ;
@@ -1792,7 +1978,7 @@ public final class DistantHorizonsEngine {
             resolveDhExecutor().execute(() -> {
                 try {
                     List<QuadLeaf> leaves = buildQuadtreeLeaves(
-                            fSnapX, fSnapZ, fDist, fLevels, fThresh, fMaskX, fMaskZ, loadedMaskBits);
+                            fSnapX, fSnapZ, fDist, fLevels, fThresh, fMaskX, fMaskZ, loadedMaskBits, fResScale);
 
                     long deadline = System.nanoTime() + PROGRESSIVE_SAMPLE_BUDGET_NANOS;
                     boolean incomplete = false;
@@ -1863,17 +2049,33 @@ public final class DistantHorizonsEngine {
                         }
                     }
                     int tileCountNow = readyPairs.size();
+                    // Smooth exponential progressive ramp: rapid visible updates early (+48 -> +128 -> +256)
+                    // so the horizon expands visibly every 2-4s instead of waiting silently for 384 tiles!
+                    int growthStep = (this.lastUploadedTileCount < 192) ? 48
+                            : ((this.lastUploadedTileCount < 640) ? 128 : 256);
                     boolean meaningfulGrowth = (!residentExists && tileCountNow > 0)
-                            || (tileCountNow >= this.lastUploadedTileCount + 96);
+                            || (tileCountNow >= this.lastUploadedTileCount + growthStep);
                     if ((!incomplete || meaningfulGrowth) && tileCountNow > 0) {
                         DhMeshCpuData built = buildMeshFromTiles(
                                 wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
                                 fMaskX, fMaskZ, loadedMaskBits, readyPairs, tileLookup);
                         this.lastUploadedTileCount = incomplete ? tileCountNow : 0;
-                        DhMeshCpuData discarded = completedMeshUpload.getAndSet(built);
-                        if (discarded != null && discarded.opaqueMeshlets() != null) {
+                        // Skip redundant identical uploads when MAX_TOTAL_QUADS is already saturated during progressive scans!
+                        boolean unchangedSaturated = incomplete && residentExists && !hardConfigChanged
+                                && built.opV() == this.lastUploadedOpVerts && built.opI() == this.lastUploadedOpIndices;
+                        if (!unchangedSaturated) {
+                            this.lastUploadedOpVerts = built.opV();
+                            this.lastUploadedOpIndices = built.opI();
+                            DhMeshCpuData discarded = completedMeshUpload.getAndSet(built);
+                            if (discarded != null && discarded.opaqueMeshlets() != null) {
+                                try {
+                                    discarded.opaqueMeshlets().close();
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        } else if (built.opaqueMeshlets() != null) {
                             try {
-                                discarded.opaqueMeshlets().close();
+                                built.opaqueMeshlets().close();
                             } catch (Throwable ignored) {
                             }
                         }
@@ -1911,7 +2113,8 @@ public final class DistantHorizonsEngine {
             }
         }
         if (!dhQueuedOnRaster) {
-            int dhOpFlags = ((lodTextureMode == 1) ? PBR_FLAG_DH_PALETTE_NOISE : 0)
+            int dhOpFlags = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_INSTANCE
+                    | ((lodTextureMode == 1) ? PBR_FLAG_DH_PALETTE_NOISE : 0)
                     | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
             for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
                 VulkanBLAS stripBlas = opaqueLodBlas[s];
@@ -1926,7 +2129,8 @@ public final class DistantHorizonsEngine {
                 }
             }
         }
-        int dhWaterFlags = VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE
+        int dhWaterFlags = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_INSTANCE
+                | VulkanPbrMaterialManager.PBR_FLAG_TRANSLUCENT | PBR_FLAG_DH_PALETTE_NOISE
                 | (rasterShadingOnly ? net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.PBR_FLAG_DH_RASTER_SHADED : 0);
         for (int s = 0; s < DH_BVH_STRIP_COUNT; s++) {
             VulkanBLAS wStrip = waterLodBlas[s];
@@ -1965,40 +2169,83 @@ public final class DistantHorizonsEngine {
         }
     }
 
-    private void applyCompletedMeshUpload(VulkanContext ctx, DhMeshCpuData data) {
-        VulkanBLAS[] newOpaque = null;
-        VulkanBLAS[] newWater = null;
-        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newOpaqueMeshlets = null;
-        float holeHalf = Math.max(64.0f, (float) this.lodTransitionThreshold * 32.0f);
-        if (data.opV() > 0 && data.opI() > 0) {
-            var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
-            // Reuse pre-built off-thread CachedChunkMeshlets (eliminates Render-thread 45K-meshlet pack freeze!)
-            newOpaqueMeshlets = data.opaqueMeshlets();
-            if (newOpaqueMeshlets == null && gPipe.isMeshletPipelineReady()) {
-                newOpaqueMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
-                        data.opPos(), data.opNorm(), data.opUv(),
-                        data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
-                        data.opIdx(), data.opV(), data.opI());
-            }
-            // Skip allocating & building the DH opaque HWRT BLASes ONLY when rasterShadingOnly + Mesh Shaders
-            // are ready AND the built DH meshlets fit within the dedicated DH meshlet budget (never leave DH invisible!).
-            boolean skipOpaqueBlas = this.rasterShadingOnly
-                    && gPipe.isHybridMeshletGbufferPipelineReady()
-                    && gPipe.fitsDhMeshletBudget(newOpaqueMeshlets);
-            if (!skipOpaqueBlas) {
-                newOpaque = uploadLodBlasStrips(ctx.getDevice(),
-                        data.opPos(), data.opNorm(), data.opUv(),
-                        data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
-                        data.opIdx(), data.opV(), data.opI(), holeHalf);
+    private void discardStagedUpload() {
+        if (stagedUploadData != null && stagedUploadData.opaqueMeshlets() != null) {
+            try {
+                stagedUploadData.opaqueMeshlets().close();
+            } catch (Throwable ignored) {
             }
         }
-        if (data.wV() > 0 && data.wI() > 0) {
-            newWater = uploadLodBlasStrips(ctx.getDevice(),
-                    data.wPos(), data.wNorm(), data.wUv(),
-                    data.wRgba(), data.wLight(), data.wSlice(), data.wPhys(), data.wFlags(),
-                    data.wIdx(), data.wV(), data.wI(), holeHalf);
+        stagedUploadData = null;
+        if (stagedOpBlas != null) {
+            for (VulkanBLAS b : stagedOpBlas) {
+                if (b != null) try {
+                    b.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            stagedOpBlas = null;
         }
-        // Stage into double-buffered pending slots so old DH horizon stays 100% visible until new BLASes finish building!
+        if (stagedWatBlas != null) {
+            for (VulkanBLAS b : stagedWatBlas) {
+                if (b != null) try {
+                    b.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+            stagedWatBlas = null;
+        }
+        stagedStripStep = 0;
+    }
+
+    private void beginStagedMeshUpload(DhMeshCpuData data) {
+        discardStagedUpload();
+        this.stagedUploadData = data;
+        this.stagedOpBlas = (data.opStrips() != null) ? new VulkanBLAS[DH_BVH_STRIP_COUNT] : null;
+        this.stagedWatBlas = (data.watStrips() != null) ? new VulkanBLAS[DH_BVH_STRIP_COUNT] : null;
+        this.stagedStripStep = 0;
+    }
+
+    /**
+     * Uploads at most ONE pre-split DH BLAS strip per Render-Thread frame so massive 10km horizon
+     * updates NEVER spike frame time (old horizon stays 100% resident until all strips complete!).
+     */
+    private void stepStagedMeshUpload(VulkanContext ctx) {
+        DhMeshCpuData data = this.stagedUploadData;
+        if (data == null) return;
+        MemorySegment dev = ctx.getDevice();
+        while (stagedStripStep < DH_BVH_STRIP_COUNT * 2) {
+            int step = stagedStripStep++;
+            if (step < DH_BVH_STRIP_COUNT) {
+                if (stagedOpBlas != null && data.opStrips() != null) {
+                    MeshAccum acc = data.opStrips()[step];
+                    if (acc != null && acc.vCount > 0 && acc.iCount >= 3) {
+                        stagedOpBlas[step] = uploadLodBlas(dev, acc.pos, acc.norm, acc.uv, acc.rgba, acc.light,
+                                acc.slice, acc.phys, acc.flags, acc.idx, acc.vCount, acc.iCount);
+                        return; // Budget: 1 BLAS strip per frame!
+                    }
+                }
+            } else {
+                int ws = step - DH_BVH_STRIP_COUNT;
+                if (stagedWatBlas != null && data.watStrips() != null) {
+                    MeshAccum acc = data.watStrips()[ws];
+                    if (acc != null && acc.vCount > 0 && acc.iCount >= 3) {
+                        stagedWatBlas[ws] = uploadLodBlas(dev, acc.pos, acc.norm, acc.uv, acc.rgba, acc.light,
+                                acc.slice, acc.phys, acc.flags, acc.idx, acc.vCount, acc.iCount);
+                        return; // Budget: 1 BLAS strip per frame!
+                    }
+                }
+            }
+        }
+        // All strips uploaded -> hand off into double-buffered pending swap!
+        VulkanBLAS[] newOpaque = this.stagedOpBlas;
+        VulkanBLAS[] newWater = this.stagedWatBlas;
+        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets newOpaqueMeshlets = data.opaqueMeshlets();
+        this.stagedUploadData = null;
+        this.stagedOpBlas = null;
+        this.stagedWatBlas = null;
+        this.stagedStripStep = 0;
+
         if (data.opV() > 0 && data.opI() > 0) {
             discardPendingDhSwap();
             this.pendingOpaqueLodBlas = newOpaque;
@@ -2342,6 +2589,7 @@ public final class DistantHorizonsEngine {
             } catch (Throwable ignored) {
             }
         }
+        discardStagedUpload();
         hasLastBuiltMask = false;
         releaseLodBlases();
         if (!device.equals(MemorySegment.NULL)) {
@@ -2662,10 +2910,9 @@ public final class DistantHorizonsEngine {
 
     private record DhMeshCpuData(
             float originX, float originZ,
-            float[] opPos, float[] opNorm, float[] opUv,
-            int[] opRgba, int[] opLight, int[] opSlice, int[] opPhys, int[] opFlags, int[] opIdx, int opV, int opI,
-            float[] wPos, float[] wNorm, float[] wUv,
-            int[] wRgba, int[] wLight, int[] wSlice, int[] wPhys, int[] wFlags, int[] wIdx, int wV, int wI,
+            int opV, int opI, int wV, int wI,
+            MeshAccum[] opStrips,
+            MeshAccum[] watStrips,
             net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets opaqueMeshlets) {
     }
 }

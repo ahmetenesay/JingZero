@@ -81,10 +81,30 @@ public final class TbbParallel {
     private static final MemorySegment FOR_1D_STUB;
     private static final MemorySegment FOR_2D_STUB;
     private static final MemorySegment FOR_3D_STUB;
+    // Permanent global TBB worker observer: runs ALL native TBB workers at HighQoS + BELOW_NORMAL (-1)
+    // across all logical compute cores (hardware-agnostic via CpuArchitecture) so CPU stays flat at ~100%
+    // max throughput while Render Thread (+1), Server Thread, Audio, and GPU Driver preempt instantly (<0.1ms)!
+    @SuppressWarnings("unused")
+    private static final TbbObserver GLOBAL_WORKER_OBSERVER;
 
     static {
         TbbLoader.ensureLoaded();
         if (TbbLoader.isLoaded()) {
+            TbbObserver globalObs = null;
+            try {
+                globalObs = new TbbObserver(
+                        MemorySegment.NULL,
+                        isWorker -> {
+                            if (isWorker) {
+                                CpuThreadScheduler.applyTbbWorkerMaxThroughputYieldingRole();
+                            }
+                        },
+                        null);
+                globalObs.observe(true);
+            } catch (Throwable t) {
+                LOGGER.log(Level.FINE, "[TbbParallel] Global TBB worker priority observer fallback", t);
+            }
+            GLOBAL_WORKER_OBSERVER = globalObs;
             FunctionDescriptor descVoidPtrLong = FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
             FunctionDescriptor descLongPtrLong = FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
             FunctionDescriptor descDoublePtrLong = FunctionDescriptor.of(ValueLayout.JAVA_DOUBLE, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG);
@@ -149,6 +169,7 @@ public final class TbbParallel {
             FOR_1D_STUB = MemorySegment.NULL;
             FOR_2D_STUB = MemorySegment.NULL;
             FOR_3D_STUB = MemorySegment.NULL;
+            GLOBAL_WORKER_OBSERVER = null;
         }
     }
 

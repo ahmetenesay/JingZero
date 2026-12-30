@@ -274,4 +274,90 @@ public final class JZSecurityConfig {
     public Set<String> getWhitelistedSha256() {
         return Collections.unmodifiableSet(whitelistedSha256);
     }
+
+    public void clearWhitelistedSha256() {
+        whitelistedSha256.clear();
+        save();
+    }
+
+    public void setAmsiEnabled(boolean v) {
+        this.amsiEnabled = v;
+    }
+
+    public void setModBytecodeScanEnabled(boolean v) {
+        this.modBytecodeScanEnabled = v;
+    }
+
+    public void setNativeExtractionGuardEnabled(boolean v) {
+        this.nativeExtractionGuardEnabled = v;
+    }
+
+    public void setServerThreatShieldEnabled(boolean v) {
+        this.serverThreatShieldEnabled = v;
+    }
+
+    public void setLibraryCveAuditEnabled(boolean v) {
+        this.libraryCveAuditEnabled = v;
+    }
+
+    public void setStrictAutoBlockAmsiDetections(boolean v) {
+        this.strictAutoBlockAmsiDetections = v;
+    }
+
+    public void setAllowLocalhostServerPacks(boolean v) {
+        this.allowLocalhostServerPacks = v;
+    }
+
+    public void setMaxServerPackUncompressedMb(int v) {
+        this.maxServerPackUncompressedMb = Math.max(16, Math.min(2048, v));
+    }
+
+    public void setMaxCustomPayloadKb(int v) {
+        this.maxCustomPayloadKb = Math.max(256, Math.min(65536, v));
+    }
+
+    public void setMaxNbtDepth(int v) {
+        this.maxNbtDepth = Math.max(64, Math.min(2048, v));
+    }
+
+    public void setMaxNbtTotalNodes(int v) {
+        this.maxNbtTotalNodes = Math.max(50_000, Math.min(20_000_000, v));
+    }
+
+    public Snapshot snapshot() {
+        return new Snapshot(
+                amsiEnabled, modBytecodeScanEnabled, nativeExtractionGuardEnabled,
+                serverThreatShieldEnabled, libraryCveAuditEnabled, strictAutoBlockAmsiDetections,
+                allowLocalhostServerPacks, maxServerPackUncompressedMb, maxCustomPayloadKb,
+                maxNbtDepth, maxNbtTotalNodes);
+    }
+
+    public void restoreSnapshot(Snapshot s) {
+        if (s == null) return;
+        this.amsiEnabled = s.amsiEnabled();
+        this.modBytecodeScanEnabled = s.modBytecodeScanEnabled();
+        this.nativeExtractionGuardEnabled = s.nativeExtractionGuardEnabled();
+        this.serverThreatShieldEnabled = s.serverThreatShieldEnabled();
+        this.libraryCveAuditEnabled = s.libraryCveAuditEnabled();
+        this.strictAutoBlockAmsiDetections = s.strictAutoBlockAmsiDetections();
+        this.allowLocalhostServerPacks = s.allowLocalhostServerPacks();
+        this.maxServerPackUncompressedMb = s.maxServerPackUncompressedMb();
+        this.maxCustomPayloadKb = s.maxCustomPayloadKb();
+        this.maxNbtDepth = s.maxNbtDepth();
+        this.maxNbtTotalNodes = s.maxNbtTotalNodes();
+    }
+
+    public record Snapshot(
+            boolean amsiEnabled,
+            boolean modBytecodeScanEnabled,
+            boolean nativeExtractionGuardEnabled,
+            boolean serverThreatShieldEnabled,
+            boolean libraryCveAuditEnabled,
+            boolean strictAutoBlockAmsiDetections,
+            boolean allowLocalhostServerPacks,
+            int maxServerPackUncompressedMb,
+            int maxCustomPayloadKb,
+            int maxNbtDepth,
+            int maxNbtTotalNodes) {
+    }
 }

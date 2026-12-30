@@ -55,6 +55,7 @@ public final class VulkanGraphicsPipeline {
     private MemorySegment pipeline = MemorySegment.NULL;
     private final Map<Integer, MemorySegment> pipelineVariants = new ConcurrentHashMap<>();
 
+    public static final int PBR_FLAG_DH_INSTANCE = 0x20000000;
     public static final int PBR_FLAG_DH_RASTER_SHADED = 0x40000000;
     private static final int MESHLET_MAX_MESHLETS = 131072;
     // Persistent GPU-Resident Meshlet Arena (sized for dense forests at RD 8-16 with zero dropped sections:

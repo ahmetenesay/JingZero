@@ -1,0 +1,440 @@
+package net.chiretallyn.jing_zero.ui.security;
+
+import net.chiretallyn.jing_zero.safety.security.JZSecurityConfig;
+import net.chiretallyn.jing_zero.ui.JZLocale;
+import net.chiretallyn.jing_zero.ui.Skia2DRenderer;
+import net.chiretallyn.jing_zero.ui.video.CyberCollapsibleGroupWidget;
+import net.chiretallyn.jing_zero.ui.video.CyberSliderWidget;
+import net.chiretallyn.jing_zero.ui.video.CyberSwitchWidget;
+import net.chiretallyn.jing_zero.ui.video.JZMenuChrome;
+import net.chiretallyn.jing_zero.ui.video.JZRichTooltipRenderer;
+import net.minecraft.client.Options;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.function.Function;
+
+/**
+ * JingZero Security Settings Screen configuring the AMSI &amp; Multi-Vector Security Shield:
+ * <ul>
+ *   <li>Category 0: Real-Time Protection Shields (AMSI, Bytecode, Native Extraction, Server Threat, CVE Audit)</li>
+ *   <li>Category 1: Server Packet / NBT Limits &amp; SHA-256 Allowlist</li>
+ * </ul>
+ */
+public class JZSecuritySettingsScreen extends Screen {
+
+    private static final int CATEGORY_COUNT = 2;
+    private static final int TREE_INDENT = 22;
+
+    private final Screen parent;
+    private final Options options;
+    private final JZSecurityConfig cfg = JZSecurityConfig.getInstance();
+    private final Map<String, Boolean> groupExpandedState = new HashMap<>();
+    private final List<AbstractWidget> rightWidgets = new ArrayList<>();
+    private final List<TreeGroupRecord> activeTreeGroups = new ArrayList<>();
+    private final JZRichTooltipRenderer.HoverTracker hoverTracker = new JZRichTooltipRenderer.HoverTracker();
+    private JZSecurityConfig.Snapshot initialSnapshot;
+    private int activeCategory = 0;
+    private int scrollOffset = 0;
+    private float visualScrollOffset = 0.0f;
+    private long lastLayoutAnimNanos = 0L;
+    private int maxScroll = 0;
+    private String actionToast = null;
+
+    public JZSecuritySettingsScreen(Screen parent, Options options) {
+        super(Component.literal(JZLocale.tr("jz.security.title")));
+        this.parent = parent;
+        this.options = options;
+        this.initialSnapshot = cfg.snapshot();
+    }
+
+    private static String tr(String key) {
+        return JZLocale.tr(key);
+    }
+
+    private static double norm(double val, double min, double max) {
+        return Math.max(0.0, Math.min(1.0, (val - min) / Math.max(1e-6, max - min)));
+    }
+
+    private static int denormIntStep(double t, int min, int max, int step) {
+        double raw = min + Math.max(0.0, Math.min(1.0, t)) * (max - min);
+        int snapped = min + (int) Math.round((raw - min) / step) * step;
+        return Math.max(min, Math.min(max, snapped));
+    }
+
+    private int computeLeftPanelWidth() {
+        return Math.max(150, Math.min(200, (int) (this.width * 0.25f)));
+    }
+
+    private String[] localizedActions() {
+        return new String[]{
+                tr("jz.menu.apply"),
+                tr("jz.menu.apply_exit"),
+                tr("jz.menu.undo"),
+                tr("jz.menu.exit")
+        };
+    }
+
+    private String[] localizedCategories() {
+        return new String[]{
+                tr("jz.security.cat.0"),
+                tr("jz.security.cat.1")
+        };
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        rebuildUI();
+    }
+
+    private boolean isGroupExpanded(String groupId, boolean defaultOpen) {
+        return groupExpandedState.getOrDefault(groupId, defaultOpen);
+    }
+
+    private void toggleGroup(String groupId, boolean defaultOpen) {
+        boolean next = !isGroupExpanded(groupId, defaultOpen);
+        groupExpandedState.put(groupId, next);
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            if (groupId.equals(grp.header().getGroupId())) {
+                grp.header().setExpanded(next);
+            }
+        }
+        updateScrolledWidgetPositions();
+    }
+
+    private void rebuildUI() {
+        clearWidgets();
+        rightWidgets.clear();
+        activeTreeGroups.clear();
+        hoverTracker.clear();
+
+        int leftWidth = computeLeftPanelWidth();
+        int btnPad = 8;
+        int btnH = 18;
+        int btnW = (leftWidth - (btnPad * 3)) / 2;
+        int btnY1 = this.height - (btnH * 2) - 14;
+        int btnY2 = this.height - btnH - 8;
+
+        String[] actions = localizedActions();
+        addRenderableWidget(new HitboxButton(btnPad, btnY1, btnW, btnH, actions[0], btn -> {
+            cfg.save();
+            initialSnapshot = cfg.snapshot();
+            if (options != null) options.save();
+            this.actionToast = tr("jz.security.saved_feedback");
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY1, btnW, btnH, actions[1], btn -> {
+            cfg.save();
+            initialSnapshot = cfg.snapshot();
+            if (options != null) options.save();
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
+        addRenderableWidget(new HitboxButton(btnPad, btnY2, btnW, btnH, actions[2], btn -> {
+            cfg.restoreSnapshot(initialSnapshot);
+            this.actionToast = null;
+            rebuildUI();
+        }));
+        addRenderableWidget(new HitboxButton(btnPad * 2 + btnW, btnY2, btnW, btnH, actions[3], btn -> {
+            cfg.restoreSnapshot(initialSnapshot);
+            if (minecraft != null) minecraft.setScreen(parent);
+        }));
+
+        String[] categories = localizedCategories();
+        for (int i = 0; i < CATEGORY_COUNT; i++) {
+            final int catIdx = i;
+            int[] rect = JZMenuChrome.computeCategoryBounds(i, categories.length, leftWidth);
+            addRenderableWidget(new HitboxButton(rect[0], rect[1], rect[2], rect[3], categories[i], btn -> {
+                if (this.activeCategory != catIdx) {
+                    this.activeCategory = catIdx;
+                    this.scrollOffset = 0;
+                    this.visualScrollOffset = 0.0f;
+                    this.actionToast = null;
+                    rebuildUI();
+                }
+            }));
+        }
+
+        int contentLeft = leftWidth + 24;
+        int contentWidth = Math.max(160, (this.width - leftWidth) - 48);
+        int childLeft = contentLeft + TREE_INDENT;
+        int childWidth = Math.max(130, contentWidth - TREE_INDENT);
+        int rowH = 24;
+        int[] cursorY = {48};
+
+        if (activeCategory == 0) {
+            buildShieldsGroup(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
+        } else {
+            buildNetworkAndAllowlistGroups(contentLeft, contentWidth, childLeft, childWidth, rowH, cursorY);
+        }
+
+        recalculateScrollBounds();
+    }
+
+    private void buildShieldsGroup(int cLeft, int cW, int x, int w, int rowH, int[] curY) {
+        addTreeGroup(
+                "sec_shields",
+                tr("jz.security.grp.shields"),
+                true,
+                tr("jz.security.grp.shields.desc"),
+                cLeft, cW, rowH, curY,
+                List.of(
+                        switchOpt(x, w, "amsi", cfg.isAmsiEnabled(), cfg::setAmsiEnabled),
+                        switchOpt(x, w, "strict_amsi", cfg.isStrictAutoBlockAmsiDetections(), cfg::setStrictAutoBlockAmsiDetections),
+                        switchOpt(x, w, "bytecode_scan", cfg.isModBytecodeScanEnabled(), cfg::setModBytecodeScanEnabled),
+                        switchOpt(x, w, "native_guard", cfg.isNativeExtractionGuardEnabled(), cfg::setNativeExtractionGuardEnabled),
+                        switchOpt(x, w, "cve_audit", cfg.isLibraryCveAuditEnabled(), cfg::setLibraryCveAuditEnabled)
+                )
+        );
+    }
+
+    private void buildNetworkAndAllowlistGroups(int cLeft, int cW, int x, int w, int rowH, int[] curY) {
+        addTreeGroup(
+                "sec_network",
+                tr("jz.security.grp.network"),
+                true,
+                tr("jz.security.grp.network.desc"),
+                cLeft, cW, rowH, curY,
+                List.of(
+                        switchOpt(x, w, "server_shield", cfg.isServerThreatShieldEnabled(), cfg::setServerThreatShieldEnabled),
+                        switchOpt(x, w, "localhost_packs", cfg.isAllowLocalhostServerPacks(), cfg::setAllowLocalhostServerPacks),
+                        sliderOpt(x, w, "max_pack_mb",
+                                norm(cfg.getMaxServerPackUncompressedMb(), 16, 2048),
+                                v -> denormIntStep(v, 16, 2048, 16) + " MB",
+                                v -> cfg.setMaxServerPackUncompressedMb(denormIntStep(v, 16, 2048, 16))),
+                        sliderOpt(x, w, "max_payload_kb",
+                                norm(cfg.getMaxCustomPayloadKb(), 256, 65536),
+                                v -> denormIntStep(v, 256, 65536, 256) + " KB",
+                                v -> cfg.setMaxCustomPayloadKb(denormIntStep(v, 256, 65536, 256))),
+                        sliderOpt(x, w, "max_nbt_depth",
+                                norm(cfg.getMaxNbtDepth(), 64, 2048),
+                                v -> String.valueOf(denormIntStep(v, 64, 2048, 32)),
+                                v -> cfg.setMaxNbtDepth(denormIntStep(v, 64, 2048, 32))),
+                        sliderOpt(x, w, "max_nbt_nodes",
+                                norm(cfg.getMaxNbtTotalNodes(), 50_000, 20_000_000),
+                                v -> String.format(Locale.ROOT, "%.2fM", denormIntStep(v, 50_000, 20_000_000, 50_000) / 1_000_000.0),
+                                v -> cfg.setMaxNbtTotalNodes(denormIntStep(v, 50_000, 20_000_000, 50_000))),
+                        y -> Button.builder(
+                                        Component.literal(tr("jz.security.opt.clear_whitelist") + " (" + cfg.getWhitelistedSha256().size() + ")"),
+                                        b -> {
+                                            cfg.clearWhitelistedSha256();
+                                            this.actionToast = tr("jz.security.whitelist_cleared");
+                                            rebuildUI();
+                                        })
+                                .bounds(x, y, w, 20)
+                                .build()
+                )
+        );
+    }
+
+    private void addTreeGroup(
+            String groupId, String title, boolean defaultOpen, String description,
+            int contentLeft, int contentWidth, int rowH, int[] cursorY,
+            List<WidgetAtYFactory> childFactories) {
+        boolean expanded = isGroupExpanded(groupId, defaultOpen);
+        CyberCollapsibleGroupWidget header = new CyberCollapsibleGroupWidget(
+                contentLeft, cursorY[0], contentWidth, 21,
+                groupId, title, childFactories.size(), expanded,
+                () -> toggleGroup(groupId, defaultOpen),
+                description, null
+        );
+        registerRightWidget(header);
+        cursorY[0] += 25;
+
+        List<AbstractWidget> children = new ArrayList<>(childFactories.size());
+        for (WidgetAtYFactory factory : childFactories) {
+            AbstractWidget child = factory.create(cursorY[0]);
+            registerRightWidget(child);
+            children.add(child);
+            if (expanded) {
+                cursorY[0] += rowH;
+            }
+        }
+        cursorY[0] += expanded ? 6 : 2;
+        activeTreeGroups.add(new TreeGroupRecord(header, children, rowH));
+    }
+
+    private WidgetAtYFactory switchOpt(int x, int w, String optKey, boolean initial, Consumer<Boolean> setter) {
+        return y -> new CyberSwitchWidget(
+                x, y, w, 20,
+                Component.literal(tr("jz.security.opt." + optKey)),
+                initial,
+                val -> {
+                    setter.accept(val);
+                    this.actionToast = null;
+                },
+                tr("jz.security.desc." + optKey),
+                null
+        );
+    }
+
+    private WidgetAtYFactory sliderOpt(
+            int x, int w, String optKey, double normalizedInitial,
+            Function<Double, String> labelFn, Consumer<Double> setter) {
+        return y -> new CyberSliderWidget(
+                x, y, w, 20,
+                tr("jz.security.opt." + optKey),
+                Math.max(0.0, Math.min(1.0, normalizedInitial)),
+                labelFn,
+                val -> {
+                    setter.accept(val);
+                    this.actionToast = null;
+                },
+                tr("jz.security.desc." + optKey),
+                null
+        );
+    }
+
+    private void registerRightWidget(AbstractWidget widget) {
+        addRenderableWidget(widget);
+        rightWidgets.add(widget);
+    }
+
+    private void recalculateScrollBounds() {
+        int curY = 48;
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            curY += 25;
+            if (grp.header().isExpanded()) {
+                curY += grp.children().size() * grp.rowH() + 6;
+            } else {
+                curY += 2;
+            }
+        }
+        int totalRowsH = Math.max(0, curY - 48);
+        int visibleRowsH = Math.max(24, (this.height - 16) - 48);
+        this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
+        this.scrollOffset = Math.max(0, Math.min(this.maxScroll, this.scrollOffset));
+        updateScrolledWidgetPositions();
+    }
+
+    @Override
+    public void onClose() {
+        cfg.restoreSnapshot(initialSnapshot);
+        if (minecraft != null) {
+            minecraft.setScreen(parent);
+        }
+    }
+
+    private void updateScrolledWidgetPositions() {
+        int curY = 48;
+        int minVisibleY = 44;
+        int maxVisibleY = this.height - 12;
+        int scrollY = Math.round(visualScrollOffset);
+
+        for (TreeGroupRecord grp : activeTreeGroups) {
+            CyberCollapsibleGroupWidget header = grp.header();
+            int hy = curY - scrollY;
+            header.setY(hy);
+            boolean hVisible = hy >= minVisibleY && hy + header.getHeight() <= maxVisibleY;
+            header.visible = hVisible;
+            header.active = hVisible;
+            curY += 25;
+
+            boolean expanded = grp.header().isExpanded();
+            for (AbstractWidget child : grp.children()) {
+                if (expanded) {
+                    int cy = curY - scrollY;
+                    child.setY(cy);
+                    boolean vis = cy >= minVisibleY && cy + child.getHeight() <= maxVisibleY;
+                    child.visible = vis;
+                    child.active = vis;
+                    curY += grp.rowH();
+                } else {
+                    child.visible = false;
+                    child.active = false;
+                }
+            }
+            curY += expanded ? 6 : 2;
+        }
+        int totalRowsH = Math.max(0, curY - 48);
+        int visibleRowsH = Math.max(24, (this.height - 16) - 48);
+        this.maxScroll = Math.max(0, totalRowsH - visibleRowsH);
+    }
+
+    @Override
+    public void render(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+        long now = System.nanoTime();
+        if (lastLayoutAnimNanos == 0L) lastLayoutAnimNanos = now;
+        float dt = Math.min(0.1f, Math.max(0.0f, (now - lastLayoutAnimNanos) * 1e-9f));
+        lastLayoutAnimNanos = now;
+        float diff = scrollOffset - visualScrollOffset;
+        if (Math.abs(diff) > 0.2f) {
+            visualScrollOffset += diff * Math.min(1.0f, dt * 18.0f);
+            updateScrolledWidgetPositions();
+        } else if (visualScrollOffset != scrollOffset) {
+            visualScrollOffset = scrollOffset;
+            updateScrolledWidgetPositions();
+        }
+
+        int leftWidth = computeLeftPanelWidth();
+        String[] categories = localizedCategories();
+        String[] actions = localizedActions();
+        String overview = tr("jz.security.cat_overview." + activeCategory);
+        String rightDetail = (actionToast != null)
+                ? actionToast
+                : String.format(Locale.ROOT, "AMSI=%s  ·  Whitelist=%d",
+                cfg.isAmsiEnabled() ? "ON" : "OFF", cfg.getWhitelistedSha256().size());
+
+        JZRichTooltipRenderer.updateHoverFromWidgets(
+                hoverTracker, rightWidgets, List.of(),
+                JZRichTooltipRenderer::defaultWidgetDescription, mouseX, mouseY);
+
+        Skia2DRenderer skia = Skia2DRenderer.getInstance();
+        if (skia.isVectorUiReady()) {
+            JZMenuChrome.renderSkiaChrome(
+                    skia, this.width, this.height, leftWidth,
+                    tr("jz.security.title"), tr("jz.menu.workspace"), rightDetail,
+                    categories, activeCategory, overview, actions, mouseX, mouseY);
+            super.render(guiGraphics, mouseX, mouseY, partialTick);
+            JZMenuChrome.renderScrollbarSkia(skia, this.width, this.height, Math.round(visualScrollOffset), maxScroll);
+            JZRichTooltipRenderer.renderOverlayIfReady(
+                    skia, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
+            return;
+        }
+
+        JZMenuChrome.renderFallbackChrome(
+                guiGraphics, this.font, this.width, this.height, leftWidth,
+                tr("jz.security.title"), tr("jz.menu.workspace"), rightDetail,
+                categories, activeCategory, overview, actions);
+        super.render(guiGraphics, mouseX, mouseY, partialTick);
+        JZRichTooltipRenderer.renderOverlayIfReady(
+                null, guiGraphics, this.font, hoverTracker, mouseX, mouseY, this.width, this.height);
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        if (mouseX > computeLeftPanelWidth() && maxScroll > 0) {
+            int next = (int) Math.round(scrollOffset - delta * 24.0);
+            scrollOffset = Math.max(0, Math.min(maxScroll, next));
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, delta);
+    }
+
+    @FunctionalInterface
+    private interface WidgetAtYFactory {
+        AbstractWidget create(int y);
+    }
+
+    private record TreeGroupRecord(CyberCollapsibleGroupWidget header, List<AbstractWidget> children, int rowH) {
+    }
+
+    private static final class HitboxButton extends Button {
+        HitboxButton(int x, int y, int w, int h, String label, OnPress onPress) {
+            super(x, y, w, h, Component.literal(label), onPress, DEFAULT_NARRATION);
+        }
+
+        @Override
+        protected void renderWidget(GuiGraphics guiGraphics, int mouseX, int mouseY, float partialTick) {
+            // Rendered via JZMenuChrome / Skia2DRenderer
+        }
+    }
+}

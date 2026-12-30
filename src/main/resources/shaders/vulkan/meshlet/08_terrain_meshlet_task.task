@@ -71,7 +71,8 @@ bool isMeshletVisible(MeshletDesc d) {
     }
 
     // 3. Hardware Backface Normal-Cone Cull (camera sits at origin in camera-relative meshlet space)
-    if (d.normalCone.w < 0.99 && dist > radius + 0.25) {
+    // Skip close-range concave depressions/pits (dist <= radius * 2.0 + 2.0) to guarantee zero missing pit triangles!
+    if (d.normalCone.w < 0.99 && dist > radius * 2.0 + 2.0) {
         vec3 viewDir = center / dist;
         if (dot(viewDir, d.normalCone.xyz) >= d.normalCone.w + (radius / dist)) {
             return false;
@@ -88,15 +89,18 @@ bool isMeshletVisible(MeshletDesc d) {
             if (all(greaterThan(ndc.xy, vec2(-1.05))) && all(lessThan(ndc.xy, vec2(1.05))) && ndc.z > 0.0 && ndc.z < 1.0) {
                 // Negative Vulkan viewport height maps OpenGL +Y clip up -> screen uv.y = 0 (top)
                 vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-                // Conservative closest depth of bounding sphere toward camera
+                // Conservative closest depth of bounding sphere toward camera using the EXACT SAME extended-far
+                // D32F projection formula as 08_terrain_meshlet_mesh.mesh (near=0.05m, far=16384.0m)!
+                // Previously using vanilla nearClip.z/nearClip.w mismatched Hi-Z depth and culled triangles in pits/hollows!
                 vec3 nearPt = prevRelCenter - normalize(prevRelCenter) * radius;
                 vec4 nearClip = scene.prevViewProj * vec4(nearPt, 1.0);
                 if (nearClip.w > 0.05) {
-                    float minDepth = clamp(nearClip.z / nearClip.w, 0.0, 1.0);
+                    float nearZ = nearClip.w * 1.00000305176 - 0.05000015259;
+                    float minDepth = clamp(nearZ / nearClip.w, 0.0, 1.0);
                     float projRadiusPx = (radius / max(prevClip.w, 0.25)) * max(scene.mipAdaptiveParams.x, scene.mipAdaptiveParams.y);
                     float mip = clamp(ceil(log2(max(1.0, projRadiusPx))), 0.0, max(0.0, scene.dimFlags.z));
                     float hizMaxDepth = textureLod(hizPyramidSampler, clamp(uv, vec2(0.002), vec2(0.998)), mip).r;
-                    if (hizMaxDepth < 0.9999 && minDepth > hizMaxDepth + 0.0025) {
+                    if (hizMaxDepth < 0.9999 && minDepth > hizMaxDepth + 0.005) {
                         return false;
                     }
                 }

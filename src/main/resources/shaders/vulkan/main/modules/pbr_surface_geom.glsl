@@ -117,8 +117,11 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             surf.uv16 = f16vec2(surf.uv32);
 
             // Compute exact world-space tangent basis directly from triangle positions & UVs (handles all faces & rotations)
-            // Skip FP16 dp1/dp2 derivation for Distant Horizons (>2km FP16 quantization can collapse dp1 -> NaN/flipped normals!)
-            bool isDhChunkVert = ((rec.materialInfo.y & (PBR_FLAG_DH_PALETTE_NOISE | PBR_FLAG_DH_RASTER_SHADED)) != 0u);
+            // Skip FP16 dp1/dp2 derivation for Distant Horizons (>2km FP16 quantization collapses dp1 -> NaN/flipped normals/neon edges!)
+            bool isDhChunkVert = ((rec.materialInfo.y & (PBR_FLAG_DH_INSTANCE | PBR_FLAG_DH_PALETTE_NOISE | PBR_FLAG_DH_RASTER_SHADED)) != 0u);
+            if (isDhChunkVert) {
+                surf.uvPerMeter = vec2(0.25);
+            }
             vec3 dp1 = vec3(v1.posAndUvU16.xyz) - vec3(v0.posAndUvU16.xyz);
             vec3 dp2 = vec3(v2.posAndUvU16.xyz) - vec3(v0.posAndUvU16.xyz);
             vec2 duv1 = v1.uv32 - v0.uv32;
@@ -168,7 +171,7 @@ DecodedSurface16 evaluateGeometryFP16(GeometryInstanceRecord rec, vec3 worldPos,
             surf.ktx2SharedPhys = uint(round(max(0.0, float(v0.normalAndUvV16.w))));
             surf.ktx2PbrFlags = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
             uint edgeTagByte = (v0.packedColor >> 24u) & 0xFFu;
-            surf.cornerEdgeMask = ((edgeTagByte & 0xF0u) == 0xA0u) ? (edgeTagByte & 0x0Fu) : 0u;
+            surf.cornerEdgeMask = (!isDhChunkVert && ((edgeTagByte & 0xF0u) == 0xA0u)) ? (edgeTagByte & 0x0Fu) : 0u;
         } else {
             ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
             PackedModelVertex16 v0 = vbuf.vertices[i0];
@@ -636,7 +639,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         : diffuseSlice;
 
         bool isEntityOrItem = ((rec.materialInfo.y & PBR_FLAG_IS_ENTITY_PART) != 0u);
-        bool canPom = !fastDiffuseOnly && (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
+        bool isDhTerrainInst = ((rec.materialInfo.y & (PBR_FLAG_DH_INSTANCE | PBR_FLAG_DH_RASTER_SHADED)) != 0u);
+        bool canPom = !fastDiffuseOnly && !isDhTerrainInst && (JZ_ENABLE_POM != 0) && !isEntityOrItem && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u) && ((pbrFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_ALPHA_CUTOUT)) == 0u);
         vec3 pomPatchNormalTS = vec3(0.0, 0.0, 1.0);
         bool hitPomWall = false;
         if (canPom && isPomEnabled() && prd.bounceIndex == 0u && hitDist < 10.0) {
@@ -777,6 +781,12 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
             if (isEntityCutout) {
                 mat.ao = max(mat.ao, 0.35);
             }
+            if (isDhTerrainInst && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u) {
+                // Prevent grazing-angle specular fireflies / chromatic neon quad outlines on distant DH terrain at night
+                mat.roughness = max(mat.roughness, 0.62);
+                mat.metalness = min(mat.metalness, 0.08);
+                mat.edge = 0.5;
+            }
         }
     } else {
         uint safeFaceTexId = min(faceSliceId, 4095u);
@@ -834,7 +844,8 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
         }
     }
 
-    if (!fastDiffuseOnly && !mat.isWater && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && isMaterializeEdgeOn()) {
+    bool isDhNoEdge = ((rec.materialInfo.y & (PBR_FLAG_DH_INSTANCE | PBR_FLAG_DH_PALETTE_NOISE | PBR_FLAG_DH_RASTER_SHADED)) != 0u);
+    if (!fastDiffuseOnly && !isDhNoEdge && !mat.isWater && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && isMaterializeEdgeOn()) {
         float edgePow = getMaterializeEdgePow();
         if (edgePow > 0.001) {
             mat.albedo = clamp(mat.albedo * ((mat.edge - 0.5) * edgePow + 1.0), vec3(0.0), vec3(1.0));

@@ -79,6 +79,11 @@ public final class VulkanDrawBridge {
     private volatile boolean stateDepthWrite = false;
     private volatile int stateDepthCompareOp = 3; // VK_COMPARE_OP_LESS_OR_EQUAL
     private volatile boolean statePolygonOffset = false;
+    private volatile boolean stateScissorEnabled = false;
+    private volatile int stateScissorX = 0;
+    private volatile int stateScissorY = 0;
+    private volatile int stateScissorW = 0;
+    private volatile int stateScissorH = 0;
     private volatile boolean worldRenderPhase = false;
     private static final byte BATCH_FLAG_FLUSH_MESHLETS = 4;
     private static final byte BATCH_FLAG_PRE_WORLD_DEPTH_CLEAR = 8;
@@ -109,6 +114,11 @@ public final class VulkanDrawBridge {
     private static final byte BATCH_FLAG_WORLD_OR_VIEWMODEL = 16;
     private byte[] batchFlags = new byte[batchCapacity]; // bit 0 = isDepthClear, bit 1 = isVertexBufferBatch, bit 2 = flushMeshlets, bit 3 = preWorldDepthClear
     private int[] batchOffscreenSeq = new int[batchCapacity];
+    private boolean[] batchScissorEnabled = new boolean[batchCapacity];
+    private int[] batchScissorX = new int[batchCapacity];
+    private int[] batchScissorY = new int[batchCapacity];
+    private int[] batchScissorW = new int[batchCapacity];
+    private int[] batchScissorH = new int[batchCapacity];
 
     private final float[] tempMvp = new float[16];
     private final float[] tempColorMod = new float[4];
@@ -219,6 +229,11 @@ public final class VulkanDrawBridge {
         batchFlags = java.util.Arrays.copyOf(batchFlags, newCap);
         batchTargetFboTexId = java.util.Arrays.copyOf(batchTargetFboTexId, newCap);
         batchOffscreenSeq = java.util.Arrays.copyOf(batchOffscreenSeq, newCap);
+        batchScissorEnabled = java.util.Arrays.copyOf(batchScissorEnabled, newCap);
+        batchScissorX = java.util.Arrays.copyOf(batchScissorX, newCap);
+        batchScissorY = java.util.Arrays.copyOf(batchScissorY, newCap);
+        batchScissorW = java.util.Arrays.copyOf(batchScissorW, newCap);
+        batchScissorH = java.util.Arrays.copyOf(batchScissorH, newCap);
         batchCapacity = newCap;
     }
 
@@ -267,6 +282,17 @@ public final class VulkanDrawBridge {
 
     public void setPolygonOffsetEnabled(boolean enabled) {
         this.statePolygonOffset = enabled;
+    }
+
+    public void setScissorEnabled(boolean enabled) {
+        this.stateScissorEnabled = enabled;
+    }
+
+    public void setScissorBox(int x, int y, int width, int height) {
+        this.stateScissorX = x;
+        this.stateScissorY = y;
+        this.stateScissorW = Math.max(0, width);
+        this.stateScissorH = Math.max(0, height);
     }
 
     public void setWorldRenderPhase(boolean active) {
@@ -494,6 +520,11 @@ public final class VulkanDrawBridge {
                                        float[] mvp16, float[] colorMod4, int textureId,
                                        int stateKey, int shaderMode, float alphaCutout, byte flags,
                                        int targetFboTexId) {
+        boolean scOn = this.stateScissorEnabled;
+        int scX = this.stateScissorX;
+        int scY = this.stateScissorY;
+        int scW = this.stateScissorW;
+        int scH = this.stateScissorH;
         if (batchCount > 0) {
             int prev = batchCount - 1;
             if ((batchFlags[prev] & (BATCH_FLAG_DEPTH_CLEAR | BATCH_FLAG_FLUSH_MESHLETS)) == 0
@@ -503,6 +534,9 @@ public final class VulkanDrawBridge {
                     && batchPipelineKey[prev] == stateKey
                     && batchShaderMode[prev] == shaderMode
                     && batchVertexOffset[prev] == vertexOffset
+                    && batchScissorEnabled[prev] == scOn
+                    && (!scOn || (batchScissorX[prev] == scX && batchScissorY[prev] == scY
+                    && batchScissorW[prev] == scW && batchScissorH[prev] == scH))
                     && Float.floatToRawIntBits(batchAlphaCutout[prev]) == Float.floatToRawIntBits(alphaCutout)
                     && (batchFirstIndex[prev] + batchIndexCount[prev] == firstIndex)
                     && arraysEqualRange(batchColorMod4, prev * 4, colorMod4, 0, 4)
@@ -525,6 +559,11 @@ public final class VulkanDrawBridge {
         batchFlags[idx] = flags;
         batchTargetFboTexId[idx] = targetFboTexId;
         batchOffscreenSeq[idx] = (targetFboTexId > 0) ? VulkanGlBridge.nextOffscreenOpSeq() : 0;
+        batchScissorEnabled[idx] = scOn;
+        batchScissorX[idx] = scX;
+        batchScissorY[idx] = scY;
+        batchScissorW[idx] = scW;
+        batchScissorH[idx] = scH;
     }
 
     private void selectSlot(int slot) {
@@ -1034,7 +1073,7 @@ public final class VulkanDrawBridge {
                 float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
                 float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
                 if ((maxU - minU) > 0.40f || (maxV - minV) > 0.40f) {
-                    if (canLogGlitchDiag()) {
+                    if ((worldRenderPhase || guiItemPbrActive) && canLogGlitchDiag()) {
                         String shName = "?";
                         try {
                             var sh = com.mojang.blaze3d.systems.RenderSystem.getShader();
@@ -1376,6 +1415,8 @@ public final class VulkanDrawBridge {
 
                 int lastPushIdx = -1;
                 int lastHasTex = -1;
+                boolean lastScissorOn = false;
+                int lastScX = 0, lastScY = 0, lastScW = width, lastScH = height;
                 int diagBlockAtlasId = texMgr.getBlockAtlasTextureId();
                 boolean inGuiScreen = (net.minecraft.client.Minecraft.getInstance().screen != null);
                 for (int b = 0; b < batchCount; b++) {
@@ -1510,8 +1551,46 @@ public final class VulkanDrawBridge {
                         lastHasTex = hasTex;
                     }
 
+                    // Apply per-batch scissor (OpenGL bottom-left origin -> Vulkan top-left origin, clamped to viewport)
+                    boolean scOn = batchScissorEnabled[b];
+                    int scX = 0, scY = 0, scW = width, scH = height;
+                    if (scOn) {
+                        int x0 = Math.max(0, Math.min(width, batchScissorX[b]));
+                        int y0 = Math.max(0, Math.min(height, height - (batchScissorY[b] + batchScissorH[b])));
+                        int x1 = Math.max(x0, Math.min(width, batchScissorX[b] + batchScissorW[b]));
+                        int y1 = Math.max(y0, Math.min(height, height - batchScissorY[b]));
+                        scX = x0;
+                        scY = y0;
+                        scW = x1 - x0;
+                        scH = y1 - y0;
+                        if (scW <= 0 || scH <= 0) {
+                            continue;
+                        }
+                    }
+                    if (scOn != lastScissorOn || scX != lastScX || scY != lastScY || scW != lastScW || scH != lastScH) {
+                        VkOffset2D.x(VkRect2D.offset(pScissor), scX);
+                        VkOffset2D.y(VkRect2D.offset(pScissor), scY);
+                        VkExtent2D.width(VkRect2D.extent(pScissor), scW);
+                        VkExtent2D.height(VkRect2D.extent(pScissor), scH);
+                        VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, pScissor.address());
+                        lastScissorOn = scOn;
+                        lastScX = scX;
+                        lastScY = scY;
+                        lastScW = scW;
+                        lastScH = scH;
+                    }
+
                     VulkanFastCmd.cmdDrawIndexed(cmdAddr, batchIndexCount[b], 1, batchFirstIndex[b], batchVertexOffset[b], 0);
                     emittedDrawCalls++;
+                }
+
+                // Restore full-viewport scissor before fullscreen offscreen / Skia overlay composites
+                if (lastScissorOn) {
+                    VkOffset2D.x(VkRect2D.offset(pScissor), 0);
+                    VkOffset2D.y(VkRect2D.offset(pScissor), 0);
+                    VkExtent2D.width(VkRect2D.extent(pScissor), width);
+                    VkExtent2D.height(VkRect2D.extent(pScissor), height);
+                    VulkanFastCmd.cmdSetScissor(cmdAddr, 0, 1, pScissor.address());
                 }
 
                 // Composite any offscreen RenderTarget / PostChain blits targeted to main backbuffer
@@ -1547,32 +1626,78 @@ public final class VulkanDrawBridge {
                     rawRecordedDrawsThisFrame, emittedDrawCalls,
                     currentVertexOffset * 36L + currentIndexOffset * 4L);
 
-            // 4. End Render Pass / Dynamic Rendering & ALWAYS transition swapchain directly to PRESENT_SRC_KHR
-            //    inside the main command buffer (ZERO post-submit vkWaitForFences / one-shot transition stalls!)
+            // 4. End Render Pass / Dynamic Rendering, run optional post-tonemap LDR DeepDVC, & ALWAYS transition
+            //    swapchain directly to PRESENT_SRC_KHR inside the main command buffer (ZERO post-submit stalls!)
+            var swapchainObj = ctx.getSwapchain();
+            boolean runPostTonemapDeepDvc = useDynamicRendering && rtActive && ss.isDeepDvcEnabled()
+                    && swapchainObj != null && (swapchainObj.getImageUsageFlags() & 8 /* STORAGE_BIT */) != 0
+                    && colorView != null && !colorView.equals(MemorySegment.NULL)
+                    && VulkanDlssUpscaler.getInstance().isReady()
+                    && !VulkanDlssUpscaler.getInstance().hasFailedBind();
             if (useDynamicRendering) {
                 pipe.endDynamicRendering(cmd);
                 VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
-                MemorySegment bars = sched.borrowImageBarrierArray(2);
-                VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
-                        2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
-                        Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 0,
-                        1 /* COLOR */, 0, 1, 0, 1);
-                int postCount = 1;
-                int srcStage = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
-                int dstStage = Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT();
-                if (hasGaneshOverlay) {
-                    VulkanBatchCallScheduler.writeImageBarrier(bars, 1, ganeshImgAddr,
-                            5 /* SHADER_READ_ONLY_OPTIMAL */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
-                            Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
+                if (runPostTonemapDeepDvc) {
+                    // Transition tonemapped LDR UNORM swapchain COLOR_ATTACHMENT_OPTIMAL -> GENERAL for DeepDVC
+                    MemorySegment preDvc = sched.borrowImageBarrierArray(1);
+                    VulkanBatchCallScheduler.writeImageBarrier(preDvc, 0, swapImage.address(),
+                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 1 /* GENERAL */,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
+                            Vulkan.VK_ACCESS_SHADER_READ_BIT() | Vulkan.VK_ACCESS_SHADER_WRITE_BIT(),
                             1 /* COLOR */, 0, 1, 0, 1);
-                    postCount = 2;
-                    srcStage |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
-                    dstStage |= Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT(),
+                            Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                            0, 0, 0L, 0, 0L, 1, preDvc.address());
+                    VulkanDlssUpscaler.getInstance().executeDeepDvc(
+                            cmd, swapImage, colorView, 0L,
+                            width, height, swapchainObj.getImageFormat(), swapchainObj.getImageUsageFlags(),
+                            0.0f, 0.0f, false, (float) Math.toRadians(70.0), ss.getFrameCounter());
+                    // Transition swapchain GENERAL -> PRESENT_SRC_KHR (and restore Ganesh overlay if active)
+                    MemorySegment bars = sched.borrowImageBarrierArray(2);
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
+                            1 /* GENERAL */, 1000001002 /* PRESENT_SRC_KHR */,
+                            Vulkan.VK_ACCESS_SHADER_WRITE_BIT(), 0,
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    int postCount = 1;
+                    int srcStage = Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+                    int dstStage = Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT();
+                    if (hasGaneshOverlay) {
+                        VulkanBatchCallScheduler.writeImageBarrier(bars, 1, ganeshImgAddr,
+                                5 /* SHADER_READ_ONLY_OPTIMAL */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                                Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
+                                1 /* COLOR */, 0, 1, 0, 1);
+                        postCount = 2;
+                        srcStage |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
+                        dstStage |= Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+                    }
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            srcStage, dstStage,
+                            0, 0, 0L, 0, 0L, postCount, bars.address());
+                    sched.recordBarrierBatch(postCount + 1);
+                } else {
+                    MemorySegment bars = sched.borrowImageBarrierArray(2);
+                    VulkanBatchCallScheduler.writeImageBarrier(bars, 0, swapImage.address(),
+                            2 /* COLOR_ATTACHMENT_OPTIMAL */, 1000001002 /* PRESENT_SRC_KHR */,
+                            Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 0,
+                            1 /* COLOR */, 0, 1, 0, 1);
+                    int postCount = 1;
+                    int srcStage = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+                    int dstStage = Vulkan.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT();
+                    if (hasGaneshOverlay) {
+                        VulkanBatchCallScheduler.writeImageBarrier(bars, 1, ganeshImgAddr,
+                                5 /* SHADER_READ_ONLY_OPTIMAL */, 2 /* COLOR_ATTACHMENT_OPTIMAL */,
+                                Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(),
+                                1 /* COLOR */, 0, 1, 0, 1);
+                        postCount = 2;
+                        srcStage |= Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT();
+                        dstStage |= Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT();
+                    }
+                    VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                            srcStage, dstStage,
+                            0, 0, 0L, 0, 0L, postCount, bars.address());
+                    sched.recordBarrierBatch(postCount);
                 }
-                VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                        srcStage, dstStage,
-                        0, 0, 0L, 0, 0L, postCount, bars.address());
-                sched.recordBarrierBatch(postCount);
                 this.leftSwapchainInColorAttachment = false;
             } else {
                 VulkanFastCmd.cmdEndRenderPass(cmdAddr);

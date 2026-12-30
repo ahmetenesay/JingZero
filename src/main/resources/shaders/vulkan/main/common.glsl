@@ -57,6 +57,7 @@ vec3 jzLinearToSrgbApprox(vec3 c) {
 #define PBR_FLAG_DH_PALETTE_NOISE 8192u // Distant Horizons 64x64 LOD palette-seeded procedural micro-noise mode
 #define PBR_FLAG_AAA_FOLIAGE_SSS 16384u // Thin-foliage backlit translucency BSDF (leaves, grass, flowers, paper)
 #define PBR_FLAG_CLEARCOAT       32768u // Dielectric clearcoat lacquer layer (glazed/polished/wet blocks)
+#define PBR_FLAG_DH_INSTANCE      0x20000000u // Always set on Distant Horizons TLAS instances (prevents FP16 dp1/dp2 corruption at >2km)
 #define PBR_FLAG_DH_RASTER_SHADED 0x40000000u // Distant Horizons instance shaded via fast rasterization path (zero RT bounces/shadows)
 
 #define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM)
@@ -2196,9 +2197,11 @@ float evaluateNavierStokesWaterFoam(vec3 worldPos, vec3 geomNormal, float timeSe
     if (isDhVolumetricFlowSeamless()) {
         float wDist = length(worldPos.xz - getFluidDomainOrigin());
         float farFade = smoothstep(22.0, 38.0, wDist);
-        float swellC = sin(dot(worldPos.xz, vec2(0.821, 0.571)) * 0.38 - timeSec * 0.80)
-        * cos(dot(worldPos.xz, vec2(-0.459, 0.888)) * 0.51 - timeSec * 0.65);
-        farCrest = smoothstep(0.58, 0.92, swellC) * farFade * 0.42;
+        // Organic non-periodic 2-octave noise swells (replaces sin*cos periodic polka-dot grid!)
+        vec2 swUv = worldPos.xz * 0.045 - vec2(timeSec * 0.16, -timeSec * 0.11);
+        float swellN = volValueNoise2D(swUv) * 0.65
+        + volValueNoise2D(swUv * 2.17 + vec2(11.3, 4.7)) * 0.35;
+        farCrest = smoothstep(0.68, 0.90, swellN) * farFade * 0.28;
     }
     float crest = smoothstep(0.05, 0.35, ns.a + steep * 0.45 + farCrest);
     float flowSlope = (abs(geomNormal.y) < 0.72) ? 0.55 : 0.0;

@@ -90,6 +90,7 @@
     <postHalftones>0.0</postHalftones>
     <liquidCausticsStrength>1.0</liquidCausticsStrength>
     <postCelOutline>0.0</postCelOutline>
+      <dhLodResolutionScale>1</dhLodResolutionScale>
     <normalStrength>1.0</normalStrength>
     <dhRasterShadingOnly>true</dhRasterShadingOnly>
     <enchantGlintResolution>1024</enchantGlintResolution>

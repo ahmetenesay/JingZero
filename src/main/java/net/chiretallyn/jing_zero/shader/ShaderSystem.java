@@ -1203,6 +1203,14 @@ public final class ShaderSystem {
         this.cfgDeepDvcEnabled = deepDvcEnabled;
     }
 
+    public boolean isDeepDvcEnabled() {
+        return cfgDeepDvcEnabled;
+    }
+
+    public int getFrameCounter() {
+        return frameCounter;
+    }
+
     public void setSoftwareComputePtMode(boolean enabled) {
         this.cfgSoftwareComputePtMode = enabled;
     }
@@ -2960,37 +2968,9 @@ public final class ShaderSystem {
                                     imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97, denoisedMipLevels,
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                         }
-                        if (cfgDeepDvcEnabled && !sl.hasFailedBind()) {
-                            if (dlssRan) {
-                                // Chain DeepDVC on the upscaled GENERAL target reusing the SAME Streamline frame token
-                                transitionImage(cmd, imgXessOutput.image(), 1, 1, shaderRwAccess, shaderRwAccess,
-                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
-                                boolean dvcOk = sl.executeDeepDvc(cmd,
-                                        imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(),
-                                        displayWidth, displayHeight, 97,
-                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0), frameCounter);
-                                if (frameCounter <= 2) {
-                                    LOGGER.info("[ShaderSystem] DeepDVC (chained) frame={} ok={}", frameCounter, dvcOk);
-                                }
-                            } else if (!xessReady) {
-                                // Standalone DeepDVC when DLSS/NIS/XeSS are OFF: run in-place on imgDenoised mip 0 (GENERAL)
-                                transitionImageSingleMip(cmd, imgDenoised.image(), 5 /* SHADER_READ_ONLY */, 1 /* GENERAL */,
-                                        shaderRAccess, shaderRwAccess,
-                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
-                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 0, 1, arena);
-                                boolean dvcOk = sl.executeDeepDvc(cmd,
-                                        imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(),
-                                        width, height, 97,
-                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0), frameCounter);
-                                if (frameCounter <= 2) {
-                                    LOGGER.info("[ShaderSystem] DeepDVC (standalone) frame={} ok={}", frameCounter, dvcOk);
-                                }
-                                transitionImageSingleMip(cmd, imgDenoised.image(), 1 /* GENERAL */, 5 /* SHADER_READ_ONLY */,
-                                        shaderRwAccess, shaderRAccess,
-                                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                                        Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
-                            }
-                        }
+                        // Note: DeepDVC is strictly a POST-TONEMAP display-referred LDR [0..1] filter (running it
+                        // here on pre-tonemap linear HDR RGBA16F [0..64] solarizes/inverts the sky & gamma!).
+                        // Post-tonemap LDR DeepDVC runs inside VulkanDrawBridge right after ACES tonemapping on the UNORM swapchain!
                     }
                     if (!dlssRan && xessReady) {
                         MemorySegment denoisedMip0 = !imgDenoisedMip0View.equals(MemorySegment.NULL) ? imgDenoisedMip0View : imgDenoised.imageView();
