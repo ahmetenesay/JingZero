@@ -76,3 +76,6 @@ modules/JZNativeJVMManipulator/dist/
 
 # Temporary raw/upscaled entity PNGs before KTX2 conversion
 src/main/resources/assets/jing_zero/textures/entity/*.png
+
+# Proprietary Vendor SDK Binaries (NVIDIA Streamline/DLSS — keep locally, do not redistribute DEVELOPMENT DLLs in public repo)
+src/main/resources/natives/dlss/**/*.dll

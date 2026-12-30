@@ -158,6 +158,12 @@ JingZero ships an audited matrix of **18 native library subsystems** validated a
 `:auditNativeMatrix`. Every `@NativeCapability` loader and `@FallbackProvider` group is verified against the bundled
 directories under `src/main/resources/natives/`:
 
+> [!NOTE]
+> **Proprietary Vendor SDK Binaries (`dlss`):** To comply with the **NVIDIA RTX SDKs License Agreement**
+(`DEVELOPMENT — DO NOT DISTRIBUTE` Streamline/DLSS binaries), `.dll` binaries under `src/main/resources/natives/dlss/`
+are excluded from Git tracking via `.gitignore`. Place your local NVIDIA Streamline SDK binaries from
+(`github.com/NVIDIAGameWorks/Streamline`) into `src/main/resources/natives/dlss/windows-x64/` before building.
+
 | Native Subsystem              | Binding Namespace                | Files | Bundled Platform Targets                                                               | Engine Responsibility                                                                              |
 |:------------------------------|:---------------------------------|------:|:---------------------------------------------------------------------------------------|:---------------------------------------------------------------------------------------------------|
 | **Vulkan Loader / API**       | `net.chiretallyn.vulkan`         | 7,708 | `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`, `macos-x64`, `macos-arm64` | Bare-metal Vulkan 1.4 rendering, HWRT, Mesh Shaders, Async DMA/Compute, Video Decode               |
