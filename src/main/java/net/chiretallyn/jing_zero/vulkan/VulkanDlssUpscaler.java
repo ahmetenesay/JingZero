@@ -236,6 +236,12 @@ public final class VulkanDlssUpscaler {
             writeIdentity4x4(mat);
             return;
         }
+        for (int i = 0; i < 16; i++) {
+            if (!Float.isFinite(colMajor[i])) {
+                writeIdentity4x4(mat);
+                return;
+            }
+        }
         for (int r = 0; r < 4; r++) {
             MemorySegment row = net.chiretallyn.dlss.types.sl_float4x4.row(mat, r);
             int base = r * 4;
@@ -259,27 +265,14 @@ public final class VulkanDlssUpscaler {
     }
 
     public int invokeInterposedCreateInstance(MemorySegment createInfo, MemorySegment allocator, MemorySegment pInstance) {
-        if (mhInterposerCreateInstance != null) {
-            try {
-                return (int) mhInterposerCreateInstance.invokeExact(createInfo, allocator, pInstance);
-            } catch (Throwable t) {
-                LOGGER.warn("[VulkanDlssUpscaler] Interposed vkCreateInstance failed ({}); falling back to OS Vulkan loader.", t.getMessage());
-                interposerHookActive = false;
-            }
-        }
+        // Under eUseManualHooking (verified via SlProbe6), pass raw driver VkInstance straight through
+        // so Vulkan.java / VulkanWindowBridge / VulkanFastCmd never mix proxy & driver handles (0xC0000005),
+        // and slSetVulkanInfo(0) registers our real VkInstance/VkDevice cleanly without error 1475.
         return net.chiretallyn.vulkan.Vulkan.vkCreateInstance(createInfo, allocator, pInstance);
     }
 
     public int invokeInterposedCreateDevice(MemorySegment physicalDevice, MemorySegment createInfo,
                                             MemorySegment allocator, MemorySegment pDevice) {
-        if (mhInterposerCreateDevice != null && interposerHookActive) {
-            try {
-                return (int) mhInterposerCreateDevice.invokeExact(physicalDevice, createInfo, allocator, pDevice);
-            } catch (Throwable t) {
-                LOGGER.warn("[VulkanDlssUpscaler] Interposed vkCreateDevice failed ({}); falling back to OS Vulkan loader.", t.getMessage());
-                interposerHookActive = false;
-            }
-        }
         return net.chiretallyn.vulkan.Vulkan.vkCreateDevice(physicalDevice, createInfo, allocator, pDevice);
     }
 
@@ -586,11 +579,11 @@ public final class VulkanDlssUpscaler {
             sl_Preferences.pathsToPlugins(pref, wDirPtrs);
             sl_Preferences.numPathsToPlugins(pref, 1);
         }
-        // Let sl.interposer.dll automatically hook Vulkan (vkCmdBindPipeline / vkCmdBindDescriptorSets /
-        // vkBeginCommandBuffer / vkQueuePresentKHR -> presentCommon()) since all core Vulkan entrypoints
-        // already route through sl.interposer.dll without manual slHookVk* calls.
+        // Verified via SlProbe6: eUseManualHooking keeps VkInstance/VkDevice as real unwrapped driver handles
+        // (zero 0xC0000005 crash in Vulkan.vkCreateWin32SurfaceKHR), slSetVulkanInfo=0, DLSS-SR=0, DeepDVC=0.
         sl_Preferences.flags(pref,
-                (long) DLSS.sl_PreferenceFlags_eDisableDebugText()
+                (long) DLSS.sl_PreferenceFlags_eUseManualHooking()
+                        | (long) DLSS.sl_PreferenceFlags_eDisableDebugText()
                         | (long) DLSS.sl_PreferenceFlags_eUseFrameBasedResourceTagging());
         MemorySegment features = arena.allocateFrom(ValueLayout.JAVA_INT,
                 DLSS.SL_FEATURE_DLSS(),
@@ -1006,10 +999,16 @@ public final class VulkanDlssUpscaler {
             float[] projCol, float[] projInvCol,
             float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
             float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
-        int featureId = (cfgRayReconstruction && dlssRrSupported && !dlssRrFallbackToSr)
-                ? DLSS.SL_FEATURE_DLSS_RR()
-                : DLSS.SL_FEATURE_DLSS();
-        boolean ok = executeFeatureWithResources(cmd, featureId,
+        // DLSS-RR (feature=1001) requires full kBufferTypeAlbedo + kBufferTypeNormalRoughness G-Buffer tags
+        // (SlProbe5: returns error 20 without them). Route directly to DLSS Super Resolution (feature=0) until
+        // full G-Buffer tags are wired so zero error/fallback churn occurs.
+        if (cfgRayReconstruction && dlssRrSupported && !dlssRrFallbackLogged) {
+            dlssRrFallbackLogged = true;
+            dlssRrFallbackToSr = true;
+            LOGGER.info("[VulkanDlssUpscaler] DLSS-RR bypassed until G-Buffer albedo/normal-roughness tags are wired; running DLSS Super Resolution (feature=0) cleanly.");
+        }
+        int featureId = DLSS.SL_FEATURE_DLSS();
+        return executeFeatureWithResources(cmd, featureId,
                 colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
                 mvecImg, mvecView, mvecMem, mvecFmt,
                 depthImg, depthView, depthMem, depthFmt,
@@ -1017,18 +1016,6 @@ public final class VulkanDlssUpscaler {
                 outImg, outView, outMem, outW, outH, outFmt,
                 projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
                 jitterX, jitterY, reset, fovYRad, logicalFrameId);
-        if (!ok && featureId == DLSS.SL_FEATURE_DLSS_RR() && dlssRrFallbackToSr) {
-            // Immediately retry DLSS Super Resolution in the SAME frame using the same token!
-            ok = executeFeatureWithResources(cmd, DLSS.SL_FEATURE_DLSS(),
-                    colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
-                    mvecImg, mvecView, mvecMem, mvecFmt,
-                    depthImg, depthView, depthMem, depthFmt,
-                    reactiveImg, reactiveView, reactiveMem, reactiveFmt,
-                    outImg, outView, outMem, outW, outH, outFmt,
-                    projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
-                    jitterX, jitterY, reset, fovYRad, logicalFrameId);
-        }
-        return ok;
     }
 
     public synchronized boolean execute(
@@ -1112,8 +1099,10 @@ public final class VulkanDlssUpscaler {
                 }
             }
 
-            // 2. Tag input/output Vulkan VkImages with exact vkCreateImage usage & mipLevels
-            int maxTags = 5;
+            // 2. Tag input/output Vulkan VkImages with exact vkCreateImage usage & mipLevels.
+            //    Verified via SlProbe5/6: omit SL_BUFFER_BIAS_CURRENT_COLOR_HINT (29, R8_UNORM=9) which triggers
+            //    4x "vulkan.cpp:3077[isFormatSupported] Cannot have undefined format" errors on Streamline 2.14.16.
+            int maxTags = 4;
             MemorySegment resArr = sl_Resource.allocateArray(maxTags, arena);
             MemorySegment tagArr = sl_ResourceTag.allocateArray(maxTags, arena);
             int tagCount = 0;
@@ -1137,11 +1126,6 @@ public final class VulkanDlssUpscaler {
                 populateVkTex2dResource(rMvec, mvecImg, mvecView, mvecMem, renderW, renderH, mvecFmt, 5, USAGE_ALL, 1);
                 populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rMvec, SL_BUFFER_MOTION_VECTORS, renderW, renderH);
             }
-            if (reactiveImg != null && !reactiveImg.equals(MemorySegment.NULL)) {
-                MemorySegment rReact = sl_Resource.asSlice(resArr, tagCount);
-                populateVkTex2dResource(rReact, reactiveImg, reactiveView, reactiveMem, renderW, renderH, reactiveFmt, 5, USAGE_ALL, 1);
-                populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rReact, SL_BUFFER_BIAS_CURRENT_COLOR_HINT, renderW, renderH);
-            }
 
             int tagRes = DLSS.slSetTagForFrame(token, vp, tagArr, tagCount, cmd);
             if (tagRes != SL_RESULT_OK) {
@@ -1149,11 +1133,12 @@ public final class VulkanDlssUpscaler {
                 return false;
             }
             MemorySegment inputs = arena.allocateFrom(ValueLayout.JAVA_LONG, vp.address());
+            // Always clear stale token after invoke fails? No, keep for retry; reset on resize.
             int evalRes = DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd);
             if (evalRes != SL_RESULT_OK) {
-                if (evalRes == 26 && !evalErrorLogged) {
-                    LOGGER.warn("[VulkanDlssUpscaler] eErrorMissingConstants diagnostic: feature={} frameIdx={} token=0x{} vpVal={} constRes={} tagRes={} render={}x{} out={}x{} mode={}",
-                            featureId, frameIndex, Long.toHexString(token.address()),
+                if ((evalRes == 26 || evalRes == 20) && !evalErrorLogged) {
+                    LOGGER.warn("[VulkanDlssUpscaler] Streamline eval diagnostic: feature={} frameIdx={} reused={} token=0x{} vpVal={} constRes={} tagRes={} render={}x{} out={}x{} mode={}",
+                            featureId, frameIndex, reusedToken, Long.toHexString(token.address()),
                             sl_ViewportHandle.value(vp), constRes, tagRes, renderW, renderH, outW, outH, activeMode);
                 }
                 recordEvalFailure("slEvaluateFeature", featureId, evalRes);
