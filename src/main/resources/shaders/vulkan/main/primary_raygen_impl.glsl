@@ -61,10 +61,14 @@ void main() {
     ? vec2(0.07 * parity, 0.0)
     : vec2(0.0, 0.07 * parity);
 
-    // Subtle subpixel jitter so 1K KTX2 textures remain razor-sharp and locked while stationary or moving
-    vec2 subJitter = fmcaa
+    // Lock primary subpixel jitter to (0, 0) when Hybrid Meshlet G-Buffer is active so foreground HWRT hits
+    // (entities, water, glass) align 1:1 with unjittered terrain meshlets and DLSS/XeSS jitterOffset=(0,0)!
+    bool hybridGbufOn = isHybridMeshletGbufferActive();
+    vec2 subJitter = hybridGbufOn
+    ? vec2(0.0)
+    : (fmcaa
     ? clamp((HaltonJitter(frameIdx) * 0.14 + rssaaShift * 0.45 + sosaaShift * 0.45) * fovaaScale, vec2(-0.18), vec2(0.18))
-    : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0));
+    : (isTaaEnabled() ? (HaltonJitter(frameIdx) * 0.18) : vec2(0.0)));
     if (any(isnan(subJitter)) || any(isinf(subJitter))) {
         subJitter = vec2(0.0);
     }
@@ -100,6 +104,7 @@ void main() {
     vec3 primaryWorldPos = origin.xyz + normalize(unjitDir.xyz) * 512.0;
     float primaryEmissiveMask = 0.0;
     bool primaryHitWasTranslucent = false;
+    bool primaryHitWasEntity = false;
     bool usedHybridGbufMotion = false;
     vec2 hybridGbufMotion = vec2(0.0);
     vec3 primarySpecularAccum = vec3(0.0);
@@ -487,6 +492,9 @@ void main() {
 
             if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u) {
                 recordedHwrtZ = true;
+                if (prd.transKind == 12u) {
+                    primaryHitWasEntity = true;
+                }
                 vec4 clipZ = camera.currViewProj * vec4(prd.worldPos, 1.0);
                 if (abs(clipZ.w) > 1e-5) {
                     hwrtDepthZ = clamp((clipZ.z / clipZ.w) * 0.5 + 0.5, 0.0, 1.0);
@@ -1293,7 +1301,7 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
             + primaryEmissiveMask * 0.28
             + metallicPeakReact * 0.26
             + clamp(motionMagPx * 0.024, 0.0, 0.38);
-    float reactiveMask = clamp(reactiveScore, 0.0, 0.62);
+float reactiveMask = primaryHitWasEntity ? max(clamp(reactiveScore, 0.0, 0.92), 0.92) : clamp(reactiveScore, 0.0, 0.62);
     vec3 finalSpec = primarySpecularAccum * push.exposure;
     if (any(isnan(finalSpec)) || any(isinf(finalSpec))) {
         finalSpec = vec3(0.0);

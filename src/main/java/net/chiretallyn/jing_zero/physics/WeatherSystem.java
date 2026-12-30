@@ -47,6 +47,9 @@ public final class WeatherSystem {
     private volatile float lightningFlashIntensity = 0.0f;
     private volatile float rainStrength = 0.0f;
     private volatile float thunderStrength = 0.0f;
+    private volatile float regionalOvercast = 0.0f;
+    private volatile float regionalStormStrength = 0.0f;
+    private volatile float ambientDimFactor = 1.0f;
     private volatile boolean cameraUnderRoof = false;
     private long lastUpdateNanos = 0L;
     private long nextCloudLightningNanos = 0L;
@@ -76,23 +79,50 @@ public final class WeatherSystem {
         this.rainStrength = rain;
         this.thunderStrength = thunder;
 
-        // 1. Classify Biome Microclimate (Rain vs Snow/Blizzard vs Desert Sandstorm)
+        // 1. Classify Biome Microclimate & continuous Temperature/Humidity Regional Weather Fronts
+        //    (Cool/humid climate zones hold long-duration brooding storms with true ground ambient dimming;
+        //     hot/arid zones remain clear and cloudless — independent of hard biome ID boundaries!)
         BlockPos camPos = BlockPos.containing(camX, camY, camZ);
         int climate = CLIMATE_RAIN;
         boolean underRoof = false;
+        float localTemp = 0.5f;
+        float localHumidity = 0.5f;
         try {
             Holder<Biome> biomeHolder = level.getBiome(camPos);
             Biome biome = biomeHolder.value();
+            localTemp = biome.getBaseTemperature();
+            localHumidity = biome.getModifiedClimateSettings().downfall();
             Biome.Precipitation precip = biome.getPrecipitationAt(camPos);
             if (precip == Biome.Precipitation.SNOW || biome.coldEnoughToSnow(camPos)) {
                 climate = CLIMATE_SNOW;
-            } else if (precip == Biome.Precipitation.NONE && biome.getBaseTemperature() >= 1.2f) {
+            } else if (precip == Biome.Precipitation.NONE && localTemp >= 1.2f) {
                 climate = CLIMATE_SANDSTORM;
             }
             int topMotionY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, camPos.getX(), camPos.getZ());
             underRoof = camY < (topMotionY - 0.5);
         } catch (Throwable ignored) {
         }
+        // Slow synoptic weather front noise (~1,600m cells drifting across hours of game time)
+        double dayHours = (level.getDayTime() + partialTick) / 1000.0;
+        double fx = camX * 0.00062 + dayHours * 0.045;
+        double fz = camZ * 0.00062 - dayHours * 0.028;
+        double frontWave = 0.5 + 0.30 * Math.sin(fx + 0.45 * Math.cos(fz * 1.3))
+                + 0.20 * Math.cos(fz * 1.7 - fx * 0.6);
+        float moistureBias = Math.max(0.0f, Math.min(1.0f, localHumidity * 0.95f + (0.65f - Math.min(0.65f, Math.max(-0.5f, localTemp))) * 0.35f));
+        float aridClearMask = Math.max(0.0f, Math.min(1.0f, (1.15f - localTemp) * 1.35f + localHumidity * 0.85f));
+        float regCloud = (float) Math.max(0.0, Math.min(1.0, (frontWave * 0.65 + moistureBias * 0.55 - 0.42) * 1.85)) * aridClearMask;
+        float regStorm = (float) Math.max(0.0, Math.min(1.0, (regCloud - 0.52) / 0.48)) * Math.max(0.0f, Math.min(1.0f, localHumidity * 1.25f));
+        this.regionalOvercast = regCloud;
+        this.regionalStormStrength = regStorm;
+        // Effective ambient light dimming on the ground (overcast storms darken skylight & ambient realistically!)
+        float combinedStorm = Math.max(thunder, Math.max(rain * 0.72f, regStorm * 0.88f));
+        float combinedOvercast = Math.max(rain * 0.65f, regCloud * 0.75f);
+        this.ambientDimFactor = Math.max(0.32f, 1.0f - combinedOvercast * 0.30f - combinedStorm * 0.38f);
+        // Blend localized storm front softly into effective rain/thunder for clouds, fog & audio
+        rain = Math.max(rain, regStorm * 0.65f);
+        thunder = Math.max(thunder, Math.max(0.0f, (regStorm - 0.55f) / 0.45f) * 0.75f);
+        this.rainStrength = rain;
+        this.thunderStrength = thunder;
         this.activeClimateMode = climate;
         this.cameraUnderRoof = underRoof;
 
@@ -235,6 +265,18 @@ public final class WeatherSystem {
         return thunderStrength;
     }
 
+    public float getRegionalOvercast() {
+        return regionalOvercast;
+    }
+
+    public float getRegionalStormStrength() {
+        return regionalStormStrength;
+    }
+
+    public float getAmbientDimFactor() {
+        return ambientDimFactor;
+    }
+
     public boolean isCameraUnderRoof() {
         return cameraUnderRoof;
     }
@@ -253,6 +295,9 @@ public final class WeatherSystem {
         lightningFlashIntensity = 0.0f;
         rainStrength = 0.0f;
         thunderStrength = 0.0f;
+        regionalOvercast = 0.0f;
+        regionalStormStrength = 0.0f;
+        ambientDimFactor = 1.0f;
         cameraUnderRoof = false;
         seenBoltIds.clear();
         pendingThunder.clear();

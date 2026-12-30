@@ -124,6 +124,7 @@ public final class DistantHorizonsEngine {
     private volatile int distanceBlocks = 2048; // 256 .. 8192 (multiples of 64)
     private volatile int lodLevels = 8; // 1 .. 16 linear
     private volatile int lodResolutionScale = 1; // 1 .. 8 general resolution density multiplier (1=standard, 8=8x ultra)
+    private volatile int lodGenAlgorithm = 0;    // 0=Parallel (TBB all cores), 1=Sequential (SIMD-lane capped smooth streaming)
     private volatile int lodTransitionThreshold = 4; // 1 .. 16 DH macro-chunks (64x64) per LOD ring
     private volatile int lodGeometryMode = 1; // 0=Voxel SVO, 1=Smooth Real Terrain
     private volatile int volumetricFlowMode = 1; // 0=Static Sampling, 1=Seamless Continuous Flow
@@ -149,6 +150,7 @@ public final class DistantHorizonsEngine {
     private int lastDistanceBlocks = -1;
     private int lastLodLevels = -1;
     private int lastResolutionScale = -1;
+    private int lastGenAlgorithm = -1;
     private int lastTransitionThreshold = -1;
     private int lastTextureMode = -1;
     private int lastGeometryMode = -1;
@@ -412,30 +414,30 @@ public final class DistantHorizonsEngine {
         if (sizeX <= 16 && sizeZ <= 16) {
             int cx = ((x0 + x1) >> 1) >> 4;
             int cz = ((z0 + z1) >> 1) >> 4;
-            return isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits);
+            // Require full 4-neighbor loaded ring so border cells never leave 1-chunk flickering gaps
+            return isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)
+                    && isChunkLoadedCpu(cx - 1, cz, minCx, minCz, maskBits)
+                    && isChunkLoadedCpu(cx + 1, cz, minCx, minCz, maskBits)
+                    && isChunkLoadedCpu(cx, cz - 1, minCx, minCz, maskBits)
+                    && isChunkLoadedCpu(cx, cz + 1, minCx, minCz, maskBits);
         }
-        // Only skip a coarse DH cell if its center is loaded OR >=75% of its footprint is already rendered
-        // on GPU (eliminates the giant void moat around the chunk frontier while D32F depth bias hides minor overlap!)
-        int centerCx = ((x0 + x1) >> 1) >> 4;
-        int centerCz = ((z0 + z1) >> 1) >> 4;
-        if (isChunkLoadedCpu(centerCx, centerCz, minCx, minCz, maskBits)) {
-            return true;
-        }
+        // Only skip a coarse DH cell when 100% of its covered chunks are already loaded!
+        // DH meshlets carry a backward D32F depth bias so real chunks always win cleanly with ZERO seam holes.
         int cMinX = Math.max(minCx, x0 >> 4);
         int cMaxX = Math.min(minCx + LOADED_MASK_SIDE_CHUNKS - 1, (x1 - 1) >> 4);
         int cMinZ = Math.max(minCz, z0 >> 4);
         int cMaxZ = Math.min(minCz + LOADED_MASK_SIDE_CHUNKS - 1, (z1 - 1) >> 4);
-        int total = 0;
-        int loaded = 0;
+        if (cMinX > cMaxX || cMinZ > cMaxZ) {
+            return false;
+        }
         for (int cz = cMinZ; cz <= cMaxZ; cz++) {
             for (int cx = cMinX; cx <= cMaxX; cx++) {
-                total++;
-                if (isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)) {
-                    loaded++;
+                if (!isChunkLoadedCpu(cx, cz, minCx, minCz, maskBits)) {
+                    return false;
                 }
             }
         }
-        return total > 0 && (loaded * 4 >= total * 3);
+        return true;
     }
 
     private static ResolvedMat computeMaterial(int stateId, boolean isWater, boolean isLava, int textureMode) {
@@ -755,7 +757,7 @@ public final class DistantHorizonsEngine {
             int volumetricFlowMode,
             boolean rasterShadingOnly) {
         configure(enabled, lodDevice, distanceBlocks, lodLevels, transitionThreshold,
-                textureMode, geometryMode, volumetricFlowMode, rasterShadingOnly, this.lodResolutionScale);
+                textureMode, geometryMode, volumetricFlowMode, rasterShadingOnly, this.lodResolutionScale, this.lodGenAlgorithm);
     }
 
     private boolean hasAnyOpaqueLodBlas() {
@@ -780,8 +782,25 @@ public final class DistantHorizonsEngine {
             int volumetricFlowMode,
             boolean rasterShadingOnly,
             int resolutionScale1To8) {
+        configure(enabled, lodDevice, distanceBlocks, lodLevels, transitionThreshold,
+                textureMode, geometryMode, volumetricFlowMode, rasterShadingOnly, resolutionScale1To8, this.lodGenAlgorithm);
+    }
+
+    public synchronized void configure(
+            boolean enabled,
+            int lodDevice,
+            int distanceBlocks,
+            int lodLevels,
+            int transitionThreshold,
+            int textureMode,
+            int geometryMode,
+            int volumetricFlowMode,
+            boolean rasterShadingOnly,
+            int resolutionScale1To8,
+            int genAlgorithm) {
         this.enabled = enabled;
-        this.lodDevice = (lodDevice == 0) ? 0 : 1;
+        this.lodDevice = Math.max(0, Math.min(2, lodDevice)); // 0=CPU, 1=dGPU Compute, 2=iGPU Compute (Auto fallback dGPU)
+        this.lodGenAlgorithm = (genAlgorithm == 1) ? 1 : 0;
         this.distanceBlocks = Math.max(MIN_DH_DISTANCE_BLOCKS,
                 Math.min(MAX_DH_DISTANCE_BLOCKS, ((distanceBlocks + 32) / DH_MACRO_CHUNK_BLOCKS) * DH_MACRO_CHUNK_BLOCKS));
         this.lodLevels = Math.max(1, Math.min(16, lodLevels));
@@ -1203,7 +1222,9 @@ public final class DistantHorizonsEngine {
                         greedyCanopy[i] = 0;
                     } else {
                         int canopy = tile.cellCanopy()[i] & 0xFF;
-                        float topY = tile.cellTopY()[i] + canopy;
+                        // Snap to exact integer block heights in Voxel Mode so greedy 2D merging collapses
+                        // flat plains cleanly and zero fractional slits appear between adjacent voxel faces!
+                        float topY = (float) Math.round(tile.cellTopY()[i]) + canopy;
                         ResolvedMat m = resolveMaterial(tile.cellSolidId()[i], false, false, textureMode);
                         greedyKind[i] = 1;
                         greedyY[i] = topY;
@@ -1319,7 +1340,7 @@ public final class DistantHorizonsEngine {
                     } else {
                         nS = resolveVoxelNeighborBottomY(tileLookup, wcx, wz1 + 1, topY, baseMinY, outerFallbackDrop, true);
                     }
-                    if (topY - nS > 0.25f) {
+                    if (topY - nS > 0.01f) {
                         float drop = topY - nS;
                         boolean useSelf = isCanopy || (isSnowTop && drop <= 3.5f) || drop <= 2.5f || (selfFlags & VulkanPbrMaterialManager.PBR_FLAG_LAVA) != 0;
                         int sCol = useSelf ? selfCol : cliffRgba;
@@ -1340,7 +1361,7 @@ public final class DistantHorizonsEngine {
                     } else {
                         nN = resolveVoxelNeighborBottomY(tileLookup, wcx, wz0 - 1, topY, baseMinY, outerFallbackDrop, true);
                     }
-                    if (topY - nN > 0.25f) {
+                    if (topY - nN > 0.01f) {
                         float drop = topY - nN;
                         boolean useSelf = isCanopy || (isSnowTop && drop <= 3.5f) || drop <= 2.5f || (selfFlags & VulkanPbrMaterialManager.PBR_FLAG_LAVA) != 0;
                         int sCol = useSelf ? selfCol : cliffRgba;
@@ -1361,7 +1382,7 @@ public final class DistantHorizonsEngine {
                     } else {
                         nE = resolveVoxelNeighborBottomY(tileLookup, wx1 + 1, wcz, topY, baseMinY, outerFallbackDrop, true);
                     }
-                    if (topY - nE > 0.25f) {
+                    if (topY - nE > 0.01f) {
                         float drop = topY - nE;
                         boolean useSelf = isCanopy || (isSnowTop && drop <= 3.5f) || drop <= 2.5f || (selfFlags & VulkanPbrMaterialManager.PBR_FLAG_LAVA) != 0;
                         int sCol = useSelf ? selfCol : cliffRgba;
@@ -1382,7 +1403,7 @@ public final class DistantHorizonsEngine {
                     } else {
                         nW = resolveVoxelNeighborBottomY(tileLookup, wx0 - 1, wcz, topY, baseMinY, outerFallbackDrop, true);
                     }
-                    if (topY - nW > 0.25f) {
+                    if (topY - nW > 0.01f) {
                         float drop = topY - nW;
                         boolean useSelf = isCanopy || (isSnowTop && drop <= 3.5f) || drop <= 2.5f || (selfFlags & VulkanPbrMaterialManager.PBR_FLAG_LAVA) != 0;
                         int sCol = useSelf ? selfCol : cliffRgba;
@@ -1408,10 +1429,9 @@ public final class DistantHorizonsEngine {
             MeshAccum op, MeshAccum wat, int maxQuadsBudget) {
         float baseMinY = ctx.minY();
 
-        for (LeafTilePair pair : leafTiles) {
-            if ((op.iCount + wat.iCount) / 6 >= maxQuadsBudget) {
-                break;
-            }
+        int totalLeafCount = leafTiles.size();
+        for (int tileIdx = 0; tileIdx < totalLeafCount; tileIdx++) {
+            LeafTilePair pair = leafTiles.get(tileIdx);
             QuadLeaf leaf = pair.leaf();
             DhWorldSampler.DhTile tile = pair.tile();
             if (tile == null || tile.validCells() <= 0) {
@@ -1423,6 +1443,27 @@ public final class DistantHorizonsEngine {
             int nodeZ = leaf.z();
             int nodeSize = leaf.size();
             float step = nodeSize / (float) subN;
+
+            // Adaptive outer-ring budget preservation: NEVER silently `break;` leaving giant empty voids!
+            // If remaining quad budget is tight for the remaining outer tiles, stride `cellStep` so 100%
+            // of rings all the way out to 10,048m are ALWAYS emitted completely.
+            long usedQuads = (long) (op.iCount + wat.iCount) / 6L;
+            long remQuads = Math.max(1L, (long) maxQuadsBudget - usedQuads);
+            long remTiles = Math.max(1L, totalLeafCount - tileIdx);
+            long budgetPerTile = Math.max(1L, remQuads / remTiles);
+            int cellStep = 1;
+            if (!tile.allFlatUniform()) {
+                while (cellStep < subN) {
+                    long cellsAtStep = ((long) (subN + cellStep - 1) / cellStep);
+                    if (cellsAtStep * cellsAtStep <= budgetPerTile * 2L || (usedQuads < (long) maxQuadsBudget * 7L / 10L && cellStep == 1)) {
+                        break;
+                    }
+                    cellStep <<= 1;
+                }
+            }
+            if (usedQuads >= (long) maxQuadsBudget + 128_000L && cellStep >= subN) {
+                cellStep = subN;
+            }
 
             // Fast-path: completely uniform flat tile (Superflat / open ocean) -> 1 single crisp quad!
             if (tile.allFlatUniform() && !leaf.touchesLoadedBorder()) {
@@ -1487,17 +1528,19 @@ public final class DistantHorizonsEngine {
                     smoothSolid[idx] = !isFluidCell;
                 }
             }
-            for (int gz = 0; gz < subN; gz++) {
+            for (int gz = 0; gz < subN; gz += cellStep) {
+                int gzEnd = Math.min(subN, gz + cellStep);
                 int wz0 = nodeZ + (gz * nodeSize) / subN;
-                int wz1 = nodeZ + ((gz + 1) * nodeSize) / subN;
+                int wz1 = nodeZ + (gzEnd * nodeSize) / subN;
                 int wcz = (wz0 + wz1) >> 1;
                 float z0 = wz0 - originZ;
                 float z1 = wz1 - originZ;
                 float vRep = (z1 - z0) * 0.25f;
 
-                for (int gx = 0; gx < subN; gx++) {
+                for (int gx = 0; gx < subN; gx += cellStep) {
+                    int gxEnd = Math.min(subN, gx + cellStep);
                     int wx0 = nodeX + (gx * nodeSize) / subN;
-                    int wx1 = nodeX + ((gx + 1) * nodeSize) / subN;
+                    int wx1 = nodeX + (gxEnd * nodeSize) / subN;
                     int wcx = (wx0 + wx1) >> 1;
                     int idx = gz * subN + gx;
                     if (!smoothDrawn[idx]) {
@@ -1505,9 +1548,9 @@ public final class DistantHorizonsEngine {
                     }
                     byte cf = tile.cellFlags()[idx];
                     int c00 = gz * stride + gx;
-                    int c10 = c00 + 1;
-                    int c01 = c00 + stride;
-                    int c11 = c01 + 1;
+                    int c10 = gz * stride + gxEnd;
+                    int c01 = gzEnd * stride + gx;
+                    int c11 = gzEnd * stride + gxEnd;
 
                     float x0 = wx0 - originX;
                     float x1 = wx1 - originX;
@@ -1571,7 +1614,7 @@ public final class DistantHorizonsEngine {
                     // Non-voxel smooth-shaded organic trees & pitched-roof structure silhouettes on real terrain!
                     // Strictly skip steep cliffs (avgNy <= 0.72) so stone-textured cones NEVER grow on rock walls,
                     // always use real surfaceMat (leaf) instead of cliffMat, and space trees organically with cell step!
-                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && !steepCliff && avgNy > 0.72f
+                    if (cellStep == 1 && !ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && !steepCliff && avgNy > 0.72f
                             && (op.iCount / 6) < (maxQuadsBudget - 64)) {
                         int canopyH = tile.cellCanopy()[idx] & 0xFF;
                         int cellHash = DhWorldSampler.hashXZ(wcx, wcz);
@@ -1932,6 +1975,7 @@ public final class DistantHorizonsEngine {
                 || effDistBlocks != lastDistanceBlocks
                 || lodLevels != lastLodLevels
                 || lodResolutionScale != lastResolutionScale
+                || lodGenAlgorithm != lastGenAlgorithm
                 || lodTransitionThreshold != lastTransitionThreshold
                 || lodTextureMode != lastTextureMode
                 || lodGeometryMode != lastGeometryMode);
@@ -1970,6 +2014,7 @@ public final class DistantHorizonsEngine {
             lastDistanceBlocks = effDistBlocks;
             lastLodLevels = lodLevels;
             lastResolutionScale = lodResolutionScale;
+            lastGenAlgorithm = lodGenAlgorithm;
             lastTransitionThreshold = lodTransitionThreshold;
             lastTextureMode = lodTextureMode;
             lastGeometryMode = lodGeometryMode;
@@ -1977,6 +2022,7 @@ public final class DistantHorizonsEngine {
 
             final int fSnapX = centerSnapX, fSnapZ = centerSnapZ;
             final int fDist = effDistBlocks, fLevels = lodLevels, fResScale = lodResolutionScale, fThresh = lodTransitionThreshold;
+            final int fGenAlgo = lodGenAlgorithm;
             final int fTexMode = lodTextureMode, fGeomMode = lodGeometryMode;
             final int fDevMode = effectiveDeviceMode;
             final int fMaskX = maskMinChunkX, fMaskZ = maskMinChunkZ;
@@ -2013,14 +2059,31 @@ public final class DistantHorizonsEngine {
                             incomplete = true;
                         }
                         DhWorldSampler.DhTile[] sampledBatch = new DhWorldSampler.DhTile[batchCap];
-                        net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, batchCap, idx -> {
-                            int i = (int) idx;
-                            if (!wCtx.isFlat() && i >= 12 && System.nanoTime() > deadline) {
-                                return;
+                        if (fGenAlgo == 1) {
+                            // Sequential / SIMD-lane-capped mode: avoids saturating all CPU cores when DH runs on CPU,
+                            // processing batches smoothly in lane-width chunks for zero stutter & crisp interactivity.
+                            int simdLaneChunk = Math.max(1, FLOAT_SPECIES.length());
+                            int seqCap = Math.min(batchCap, Math.max(32, simdLaneChunk * 8));
+                            for (int i = 0; i < seqCap; i++) {
+                                if (!wCtx.isFlat() && i >= simdLaneChunk && System.nanoTime() > deadline) {
+                                    break;
+                                }
+                                QuadLeaf leaf = uncachedLeaves.get(i);
+                                sampledBatch[i] = worldSampler.sampleOrGetTile(wCtx, leaf.x(), leaf.z(), leaf.size(), leaf.subN());
                             }
-                            QuadLeaf leaf = uncachedLeaves.get(i);
-                            sampledBatch[i] = worldSampler.sampleOrGetTile(wCtx, leaf.x(), leaf.z(), leaf.size(), leaf.subN());
-                        });
+                            if (seqCap < batchCap) {
+                                incomplete = true;
+                            }
+                        } else {
+                            net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, batchCap, idx -> {
+                                int i = (int) idx;
+                                if (!wCtx.isFlat() && i >= 12 && System.nanoTime() > deadline) {
+                                    return;
+                                }
+                                QuadLeaf leaf = uncachedLeaves.get(i);
+                                sampledBatch[i] = worldSampler.sampleOrGetTile(wCtx, leaf.x(), leaf.z(), leaf.size(), leaf.subN());
+                            });
+                        }
                         for (int i = 0; i < batchCap; i++) {
                             DhWorldSampler.DhTile t = sampledBatch[i];
                             if (t == null) {
@@ -2034,16 +2097,33 @@ public final class DistantHorizonsEngine {
                     hasMoreProgressiveTiles = incomplete;
                     TileSpatialLookup tileLookup = TileSpatialLookup.build(readyPairs);
 
-                    if (fDevMode == 1 && !wCtx.isVoidFlat() && (configChanged || !incomplete)) {
+                    if ((fDevMode == 1 || fDevMode == 2) && !wCtx.isVoidFlat() && (configChanged || !incomplete)) {
                         int gpuCell = Math.max(16, ((fDist * 2 + GPU_GRID_SIDE - 1) / GPU_GRID_SIDE + 15) & ~15);
                         int gpuHalf = (GPU_GRID_SIDE * gpuCell) / 2;
                         int gpuOrigX = fSnapX - gpuHalf;
                         int gpuOrigZ = fSnapZ - gpuHalf;
                         int[] realSamples = packRealGpuOverviewSamples(wCtx, gpuOrigX, gpuOrigZ, gpuCell, tileLookup);
-                        readyGpuPayload.set(new PendingGpuPayload(
-                                gpuOrigX, gpuOrigZ, gpuCell, wCtx.seed(), wCtx.seaLevel(), fDimFlags,
-                                wCtx.minY(), fCamX, fCamZ, fDist, fLevels, fThresh, fTexMode, fGeomMode,
-                                fMaskX, fMaskZ, loadedMaskBits, realSamples));
+                        boolean ranOnIgpu = false;
+                        if (fDevMode == 2) {
+                            long cellBytes = (long) GPU_GRID_SIDE * GPU_GRID_SIDE * 16L;
+                            var igpu = net.chiretallyn.jing_zero.vulkan.VulkanSecondaryIgpuCompute.getInstance();
+                            if (igpu.ensureInitialized(cellBytes, LOADED_MASK_BUFFER_BYTES)) {
+                                ranOnIgpu = igpu.dispatchDhLodCompute(
+                                        fMaskX, fMaskZ, LOADED_MASK_SIDE_CHUNKS,
+                                        (fTexMode & 1) | ((fGeomMode & 1) << 1), loadedMaskBits,
+                                        realSamples,
+                                        gpuOrigX, gpuOrigZ, gpuCell, GPU_GRID_SIDE,
+                                        wCtx.seed(), wCtx.seaLevel(), fDimFlags,
+                                        fCamX, fCamZ, (float) wCtx.minY(), (float) fDist,
+                                        fLevels, fThresh, fTexMode, fGeomMode);
+                            }
+                        }
+                        if (!ranOnIgpu) {
+                            readyGpuPayload.set(new PendingGpuPayload(
+                                    gpuOrigX, gpuOrigZ, gpuCell, wCtx.seed(), wCtx.seaLevel(), fDimFlags,
+                                    wCtx.minY(), fCamX, fCamZ, fDist, fLevels, fThresh, fTexMode, fGeomMode,
+                                    fMaskX, fMaskZ, loadedMaskBits, realSamples));
+                        }
                     }
 
                     // Upload full horizon immediately once complete, OR whenever progressive sampling adds >= 24 new tiles

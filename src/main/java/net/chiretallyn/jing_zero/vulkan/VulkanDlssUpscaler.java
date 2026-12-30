@@ -160,7 +160,7 @@ public final class VulkanDlssUpscaler {
             case 1, 2 -> 2;  // eBalanced
             case 3 -> 1;     // eMaxPerformance
             case 4 -> 4;     // eUltraPerformance
-            case 5 -> 5;     // eUltraQuality
+            case 5 -> 3;     // eMaxQuality (eUltraQuality returns 0xbad00010 on RTX 3060 / Streamline 2.14.16)
             default -> 6;    // eDLAA
         };
     }
@@ -293,8 +293,10 @@ public final class VulkanDlssUpscaler {
         sl_float2.x(jit, jitterX);
         sl_float2.y(jit, jitterY);
         MemorySegment mvScale = sl_Constants.mvecScale(consts);
-        sl_float2.x(mvScale, 1.0f);
-        sl_float2.y(mvScale, 1.0f);
+        // imgMotionVector stores (currUV - prevUV) to match 05_spatio_temporal_denoiser.comp;
+        // NVIDIA Streamline DLSS requires (prevUV - currUV), i.e. prevUV = currUV + mvec * mvecScale -> (-1, -1).
+        sl_float2.x(mvScale, -1.0f);
+        sl_float2.y(mvScale, -1.0f);
         if (viewInvCol != null && viewInvCol.length >= 16) {
             writeVec3(sl_Constants.cameraRight(consts), viewInvCol[0], viewInvCol[1], viewInvCol[2]);
             writeVec3(sl_Constants.cameraUp(consts), viewInvCol[4], viewInvCol[5], viewInvCol[6]);

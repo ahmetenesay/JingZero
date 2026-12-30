@@ -85,6 +85,7 @@ public final class VulkanGraphicsPipeline {
     private final float[] prevMeshletViewProj16 = new float[16];
     private final float[] prevMeshletCamPos = new float[3];
     private boolean hasPrevMeshletCamera = false;
+    private long lastCommittedMeshletFrameId = Long.MIN_VALUE;
     private boolean loggedVertArenaOverflow = false;
     private boolean loggedPrimArenaOverflow = false;
     private MemorySegment meshletDescriptorSetLayout = MemorySegment.NULL;
@@ -3111,6 +3112,13 @@ public final class VulkanGraphicsPipeline {
                 camX = (float) pos.x;
                 camY = (float) pos.y;
                 camZ = (float) pos.z;
+                var ssCam = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+                if (ssCam != null && ssCam.hasActiveWorldCam()) {
+                    // Use exact bobView-inclusive camera position synced with HWRT RayGen (zero walking chunk wobble!)
+                    camX = ssCam.getActiveCamX();
+                    camY = ssCam.getActiveCamY();
+                    camZ = ssCam.getActiveCamZ();
+                }
                 if (mc.level != null) {
                     float pt = mc.getFrameTime();
                     float sa = mc.level.getSunAngle(pt);
@@ -3190,11 +3198,15 @@ public final class VulkanGraphicsPipeline {
         bb.putFloat(deltaCamX).putFloat(deltaCamY).putFloat(deltaCamZ)
                 .putFloat(net.chiretallyn.jing_zero.physics.WindFieldSystem.getInstance().getWeatherWindStrength());
 
-        System.arraycopy(queuedMeshletViewProj16, 0, prevMeshletViewProj16, 0, 16);
-        prevMeshletCamPos[0] = camX;
-        prevMeshletCamPos[1] = camY;
-        prevMeshletCamPos[2] = camZ;
-        hasPrevMeshletCamera = true;
+        long curSubmittedFrame = VulkanContext.getInstance().getSubmittedFrameCounter();
+        if (curSubmittedFrame != lastCommittedMeshletFrameId) {
+            System.arraycopy(queuedMeshletViewProj16, 0, prevMeshletViewProj16, 0, 16);
+            prevMeshletCamPos[0] = camX;
+            prevMeshletCamPos[1] = camY;
+            prevMeshletCamPos[2] = camZ;
+            hasPrevMeshletCamera = true;
+            lastCommittedMeshletFrameId = curSubmittedFrame;
+        }
         lastMeshletCamX = camX;
         lastMeshletCamY = camY;
         lastMeshletCamZ = camZ;

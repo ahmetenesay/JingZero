@@ -1211,6 +1211,27 @@ public final class ShaderSystem {
         return frameCounter;
     }
 
+    private volatile float lastActiveCamX = 0.0f;
+    private volatile float lastActiveCamY = 64.0f;
+    private volatile float lastActiveCamZ = 0.0f;
+    private volatile boolean hasActiveWorldCam = false;
+
+    public boolean hasActiveWorldCam() {
+        return hasActiveWorldCam;
+    }
+
+    public float getActiveCamX() {
+        return lastActiveCamX;
+    }
+
+    public float getActiveCamY() {
+        return lastActiveCamY;
+    }
+
+    public float getActiveCamZ() {
+        return lastActiveCamZ;
+    }
+
     public void setSoftwareComputePtMode(boolean enabled) {
         this.cfgSoftwareComputePtMode = enabled;
     }
@@ -3120,7 +3141,24 @@ public final class ShaderSystem {
             horR = Math.min(1.0f, zenR * 1.25f + 0.15f);
             horG = Math.min(1.0f, zenG * 1.25f + 0.15f);
             horB = Math.min(1.0f, zenB * 1.15f + 0.2f);
+            // Localized Climate Storm Overcast Dimming: overcast/storm regions realistically darken sunlight & sky!
+            float stormDim = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().getAmbientDimFactor();
+            if (stormDim < 0.99f) {
+                sunInt *= (0.28f + 0.72f * stormDim);
+                float skyDim = 0.45f + 0.55f * stormDim;
+                zenR *= skyDim;
+                zenG *= skyDim;
+                zenB *= (skyDim * 1.06f);
+                horR *= skyDim;
+                horG *= skyDim;
+                horB *= (skyDim * 1.04f);
+            }
         }
+
+        this.lastActiveCamX = camX;
+        this.lastActiveCamY = camY;
+        this.lastActiveCamZ = camZ;
+        this.hasActiveWorldCam = hasCapturedWorldCamera;
 
         sanitizeMat4OrIdentity(viewInv, "viewInv");
         sanitizeMat4OrIdentity(projInv, "projInv");
@@ -3141,9 +3179,16 @@ public final class ShaderSystem {
         bb.putFloat(camX).putFloat(camY).putFloat(camZ).putFloat(time);
         bb.putFloat(sunX).putFloat(sunY).putFloat(sunZ).putFloat(sunInt);
         bb.putFloat(zenR).putFloat(zenG).putFloat(zenB).putFloat(cfgFogDensity);
-        bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(cfgAmbientLevel);
+        float effAmbientLevel = cfgAmbientLevel * (0.45f + 0.55f * net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().getAmbientDimFactor());
+        bb.putFloat(horR).putFloat(horG).putFloat(horB).putFloat(effAmbientLevel);
         int flags = (moonPhase << 1) | 1;
-        if (cfgTaaEnabled || cfgDlssEnabled || cfgXessEnabled) {
+        boolean hybridGbufActive = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridGbufferPopulatedThisFrame();
+        if (hybridGbufActive) {
+            // Hybrid Meshlet G-Buffer renders opaque terrain/DH unjittered; keep DLSS/XeSS jitterOffset
+            // strictly (0,0) so DLSS never violently un-jitters locked terrain edges or smears entities!
+            this.lastJitterX = 0.0f;
+            this.lastJitterY = 0.0f;
+        } else if (cfgTaaEnabled || cfgDlssEnabled || cfgXessEnabled) {
             flags |= (1 << 4);
             int jitterIdx = (frameCounter & 15) + 1;
             this.lastJitterX = haltonSequence(jitterIdx, 2) - 0.5f;
@@ -3278,9 +3323,16 @@ public final class ShaderSystem {
                     mc.gameRenderer.getMainCamera().getYRot(), framePartialTick);
         }
         fluidRainStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getRainLevel(framePartialTick))) : 0.0f;
-
+        var ws = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance();
+        // Blend continuous Temperature+Humidity localized regional weather into clouds, storms & ground ambient!
+        fluidRainStrength = Math.max(fluidRainStrength, ws.getRegionalStormStrength() * 0.65f);
         float thunderStrength = (mc.level != null) ? Math.max(0.0f, Math.min(1.0f, mc.level.getThunderLevel(framePartialTick))) : 0.0f;
-        float weatherPacked = net.chiretallyn.jing_zero.physics.WeatherSystem.getInstance().packWeatherUboFloat();
+        thunderStrength = Math.max(thunderStrength, ws.getThunderStrength());
+        float weatherPacked = ws.packWeatherUboFloat();
+        float regCloudMod = ws.getRegionalOvercast();
+        float effCloudCoverage = (regCloudMod <= 0.08f)
+                ? (cfgCloudCoverage * 0.35f) // Clear / cloudless arid climate regions!
+                : Math.min(1.0f, cfgCloudCoverage * (0.65f + regCloudMod * 0.75f));
         long rawDayTime = (mc.level != null) ? mc.level.getDayTime() : 0L;
         long wrappedDayTicks = Math.floorMod(rawDayTime, 192000L); // 8 full MC days monotonic span
         float cloudDayTimeSec = (float) ((wrappedDayTicks + (double) framePartialTick) / 20.0);
@@ -3290,7 +3342,7 @@ public final class ShaderSystem {
         // Live Multi-Genus WMO Cloud + Visual Navier-Stokes Liquid UBO Tail (bytes 400..479)
         bb.putFloat(cfgCloudAltitude)
                 .putFloat(cfgCloudThickness)
-                .putFloat(cfgCloudCoverage)
+                .putFloat(effCloudCoverage)
                 .putFloat(cfgCloudDensity);
         bb.putFloat(cfgCloudClustering)
                 .putFloat(cfgCloudScale)

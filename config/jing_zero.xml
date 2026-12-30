@@ -97,6 +97,7 @@
     <cloudAltitude>220.0</cloudAltitude>
     <bloomIntensity>1.0</bloomIntensity>
     <endPulsarSize>1.0</endPulsarSize>
+      <dhLodGenAlgorithm>0</dhLodGenAlgorithm>
     <enchantGlintHex>#A84CFF</enchantGlintHex>
     <autoExposureKey>0.24</autoExposureKey>
     <deepDvcIntensity>1.8</deepDvcIntensity>

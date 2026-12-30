@@ -449,7 +449,8 @@
   "jz.video.val.compile.0": "Önceden Derlenmiş Binary",
   "jz.video.val.compile.1": "Canlı Anlık Derleme",
   "jz.video.val.dh_dev.0": "CPU Arazi Üretici",
-  "jz.video.val.dh_dev.1": "GPU Compute Üretici",
+  "jz.video.val.dh_dev.1": "dGPU Compute Üretici",
+  "jz.video.val.dh_dev.2": "iGPU Compute (Sessiz Offload)",
   "jz.video.val.dh_tex.0": "Gerçek KTX2 Mipleri",
   "jz.video.val.dh_tex.1": "Biyom Paleti + Noise",
   "jz.video.val.dh_geo.0": "Voxel Bloklar",
@@ -975,5 +976,9 @@
   "jz.security.saved_feedback": "Güvenlik ayarları jing_zero.xml içine kaydedildi.",
   "jz.security.whitelist_cleared": "Güvenilen SHA-256 izin listesi temizlendi.",
   "jz.video.opt.streamline_watermark": "DLSS / Streamline Filigranı",
-  "jz.video.opt.streamline_watermark.desc": "NVIDIA Streamline / DLSS SDK ekran filigranını ve hata ayıklama durum metnini açar veya kapatır. (Değişiklik için yeniden başlatma gerekir)"
+  "jz.video.opt.streamline_watermark.desc": "NVIDIA Streamline / DLSS SDK ekran filigranını ve hata ayıklama durum metnini açar veya kapatır. (Değişiklik için yeniden başlatma gerekir)",
+  "jz.video.opt.dh_gen_algo": "DH Oluşturma Algoritması",
+  "jz.video.opt.dh_gen_algo.desc": "CPU tabanlı Distant Horizons yığın oluşturma yöntemini seçer.\n• Paralel (TBB): Tüm çekirdekleri aynı anda çalıştırarak en hızlı toplu yüklemeyi sağlar.\n• Ardışık (SIMD): Maks. vektör genişliği kadar akıcı ardışık işleme yaparak CPU takılmalarını önler.",
+  "jz.video.val.dh_gen_algo.0": "Paralel (TBB)",
+  "jz.video.val.dh_gen_algo.1": "Ardışık (SIMD)"
 }

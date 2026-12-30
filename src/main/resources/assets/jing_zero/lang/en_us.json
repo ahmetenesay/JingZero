@@ -449,7 +449,8 @@
   "jz.video.val.compile.0": "Precompiled Binary",
   "jz.video.val.compile.1": "Live Just-In-Time",
   "jz.video.val.dh_dev.0": "CPU Terrain Builder",
-  "jz.video.val.dh_dev.1": "GPU Compute Builder",
+  "jz.video.val.dh_dev.1": "dGPU Compute Builder",
+  "jz.video.val.dh_dev.2": "iGPU Compute (Silent Offload)",
   "jz.video.val.dh_tex.0": "True Texture Mips",
   "jz.video.val.dh_tex.1": "Biome Palette + Noise",
   "jz.video.val.dh_geo.0": "Voxel Blocks",
@@ -975,5 +976,9 @@
   "jz.security.saved_feedback": "Security settings saved to jing_zero.xml.",
   "jz.security.whitelist_cleared": "Trusted SHA-256 allowlist cleared.",
   "jz.video.opt.streamline_watermark": "DLSS / Streamline Watermark",
-  "jz.video.opt.streamline_watermark.desc": "Toggles the NVIDIA Streamline / DLSS SDK on-screen watermark and debug overlay text. (Requires restart)"
+  "jz.video.opt.streamline_watermark.desc": "Toggles the NVIDIA Streamline / DLSS SDK on-screen watermark and debug overlay text. (Requires restart)",
+  "jz.video.opt.dh_gen_algo": "DH Generation Algorithm",
+  "jz.video.opt.dh_gen_algo.desc": "Selects the CPU Distant Horizons generation strategy.\n• Parallel (TBB): Dispatches across all cores for maximum burst throughput.\n• Sequential (SIMD): Streams smoothly capped to max vector width to eliminate stutter.",
+  "jz.video.val.dh_gen_algo.0": "Parallel (TBB)",
+  "jz.video.val.dh_gen_algo.1": "Sequential (SIMD)"
 }

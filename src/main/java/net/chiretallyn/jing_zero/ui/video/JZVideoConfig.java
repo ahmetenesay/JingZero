@@ -105,11 +105,12 @@ public final class JZVideoConfig {
     public boolean oidnCleanAux = true;     // Yardımcı albedo/normal kanallarını temiz varsay / ön-filtrele
     public int oidnMaxMemoryMb = 1024;      // 0=Sınırsız, 256..4096 MB (GPU backend bellek limiti)
     public boolean cullingEnabled = true;   // DIBSS + Frustum + Hi-Z Görünürlük Eleme (Culling)
-    public int dhLodDevice = 1;             // 0=Embree/CPU, 1=Shader (Vulkan Async Compute 64x64 SVO LOD)
+    public int dhLodDevice = 1;             // 0=CPU, 1=dGPU Compute (Vulkan), 2=iGPU Compute (VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
     public boolean dhLodEnabled = true;
     public int dhLodRadiusChunks = 32;      // Legacy compatibility alias
     public int dhLodLevels = 8;             // 1 .. 16 lineer LOD basamağı
     public int dhLodResolutionScale = 1;    // 1 .. 8 genel çözünürlük yoğunluk çarpanı (1=Standart, 8=8x Ultra)
+    public int dhLodGenAlgorithm = 0;       // 0=Paralel (TBB Tüm Çekirdekler), 1=Ardışık (SIMD-Sınırlı Akıcı)
     public int dhLodTransitionThreshold = 4; // 1 .. 16 DH makro-chunk (64x64 blok) geçiş eşiği
     public int dhLodDistanceBlocks = 2048;  // 256 .. 10048 blok (64'er blok adım)
     public int dhLodTextureMode = 0;        // 0=Gerçek KTX2 Mipleri, 1=Palet Rengi + Noise
@@ -338,11 +339,12 @@ public final class JZVideoConfig {
             gpuSerMode = clampInt(p.getProperty("gpuSerMode"), 0, 2, gpuSerMode);
             gpuMeshShaderMode = clampInt(p.getProperty("gpuMeshShaderMode"), 0, 2, gpuMeshShaderMode);
             cullingEnabled = parseBool(p.getProperty("cullingEnabled"), cullingEnabled);
-            dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 1, dhLodDevice);
+            dhLodDevice = clampInt(p.getProperty("dhLodDevice"), 0, 2, dhLodDevice);
             dhLodEnabled = parseBool(p.getProperty("dhLodEnabled"), dhLodEnabled);
             dhLodRadiusChunks = clampInt(p.getProperty("dhLodRadiusChunks"), 8, 512, dhLodRadiusChunks);
             dhLodLevels = clampInt(p.getProperty("dhLodLevels"), 1, 16, dhLodLevels);
             dhLodResolutionScale = clampInt(p.getProperty("dhLodResolutionScale"), 1, 8, dhLodResolutionScale);
+            dhLodGenAlgorithm = clampInt(p.getProperty("dhLodGenAlgorithm"), 0, 1, dhLodGenAlgorithm);
             dhLodTransitionThreshold = clampInt(p.getProperty("dhLodTransitionThreshold"), 1, 16, dhLodTransitionThreshold);
             String rawDhDist = p.getProperty("dhLodDistanceBlocks");
             if (rawDhDist != null && !rawDhDist.isBlank()) {
@@ -648,7 +650,7 @@ public final class JZVideoConfig {
         ss.applyDhHorizonConfig(dhLodEnabled, dhLodDistanceBlocks, dhVolumetricFlowMode, dhRasterShadingOnly, adaptiveDistanceRasterShading);
         net.chiretallyn.jing_zero.terrain.DistantHorizonsEngine.getInstance()
                 .configure(dhLodEnabled, dhLodDevice, dhLodDistanceBlocks, dhLodLevels,
-                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode, dhRasterShadingOnly, dhLodResolutionScale);
+                        dhLodTransitionThreshold, dhLodTextureMode, dhLodGeometryMode, dhVolumetricFlowMode, dhRasterShadingOnly, dhLodResolutionScale, dhLodGenAlgorithm);
     }
 
     private static int hsbToRgb(float hue, float saturation, float brightness) {
@@ -788,6 +790,7 @@ public final class JZVideoConfig {
         p.setProperty("dhLodRadiusChunks", Integer.toString(dhLodDistanceBlocks / 16));
         p.setProperty("dhLodLevels", Integer.toString(dhLodLevels));
         p.setProperty("dhLodResolutionScale", Integer.toString(dhLodResolutionScale));
+        p.setProperty("dhLodGenAlgorithm", Integer.toString(dhLodGenAlgorithm));
         p.setProperty("dhLodTransitionThreshold", Integer.toString(dhLodTransitionThreshold));
         p.setProperty("dhLodDistanceBlocks", Integer.toString(dhLodDistanceBlocks));
         p.setProperty("dhLodTextureMode", Integer.toString(dhLodTextureMode));

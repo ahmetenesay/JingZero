@@ -657,6 +657,10 @@ void main() {
     prd.blockLight    = toFp16Unit(blockLightNorm);
     prd.emissiveMask  = toFp16Unit(emissiveMask);
     prd.sunVisibility = toFp16Unit(savedSunVis);
+    if (prd.bounceIndex == 0u && isEntityPart && prd.transKind == 0u) {
+        // Tag primary moving entity hits so RayGen boosts reactiveMask (eliminates DLSS/SVGF entity ghosting)
+        prd.transKind = 12u;
+    }
     prd.rngSeed       = seed;
     prd.radiance      = toFp16Hdr(sanitizeHdrRadiance(finalRadiance));
 }

@@ -767,7 +767,7 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.dhLodEnabled = val;
                                     cfg.applyToEngine();
                                 }),
-                        dropdownOpt(x, w, "dh_backend", trOptions("jz.video.val.dh_dev", 2), cfg.dhLodDevice,
+                        dropdownOpt(x, w, "dh_backend", trOptions("jz.video.val.dh_dev", 3), cfg.dhLodDevice,
                                 idx -> {
                                     cfg.dhLodDevice = idx;
                                     cfg.applyToEngine();
@@ -785,6 +785,11 @@ public class JZVideoSettingsScreen extends Screen {
                                 },
                                 v -> {
                                     cfg.dhLodResolutionScale = 1 + (int) Math.round(v * 7.0);
+                                    cfg.applyToEngine();
+                                }),
+                        dropdownOpt(x, w, "dh_gen_algo", trOptions("jz.video.val.dh_gen_algo", 2), cfg.dhLodGenAlgorithm,
+                                idx -> {
+                                    cfg.dhLodGenAlgorithm = idx;
                                     cfg.applyToEngine();
                                 }),
                         sliderOpt(x, w, "dh_threshold", (cfg.dhLodTransitionThreshold - 1.0) / 15.0,
