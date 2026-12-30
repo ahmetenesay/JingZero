@@ -1351,7 +1351,15 @@ public final class VulkanDlssUpscaler {
                     initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
                     if (deepDvcLoaded) {
                         try {
-                            DLSS.slFreeResources(DLSS.SL_FEATURE_DEEPDVC(), vp);
+                            MemorySegment dOpts = sl_DeepDVCOptions.allocate(arena);
+                            dOpts.fill((byte) 0);
+                            initBaseStructure(sl_DeepDVCOptions.base(dOpts), 0x23288aad, 0x7e7e, 0xbe2a, UUID_DEEPDVC_OPTS, 1L);
+                            sl_DeepDVCOptions.mode(dOpts, 0 /* eOff */);
+                            invokeFeatureSetOptions2(DLSS.SL_FEATURE_DEEPDVC(), "slDeepDVCSetOptions", vp, dOpts, arena);
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            DLSS.slSetFeatureLoaded(DLSS.SL_FEATURE_DEEPDVC(), false);
                         } catch (Throwable ignored) {
                         }
                     }
