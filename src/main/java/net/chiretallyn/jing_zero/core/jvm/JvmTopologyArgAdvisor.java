@@ -119,28 +119,28 @@ public final class JvmTopologyArgAdvisor {
         int vmaBudgetMb;
         if (ramGb >= 60) {
             xmsGb = 4;
-            xmxGb = 10;
+            xmxGb = 12;
             offHeapDirectGb = 8;
             shenandoahRegionMb = 16;
             tbbSoftLimitMb = 6144;
             vmaBudgetMb = 10240;
         } else if (ramGb >= 28) {
-            xmsGb = 2;
-            xmxGb = 6;
+            xmsGb = 4;
+            xmxGb = 8;
             offHeapDirectGb = 4;
             shenandoahRegionMb = 16;
             tbbSoftLimitMb = 4096;
             vmaBudgetMb = 8192;
         } else if (ramGb >= 15) {
-            xmsGb = 2;
-            xmxGb = 4;
+            xmsGb = 3;
+            xmxGb = 6;
             offHeapDirectGb = 3;
             shenandoahRegionMb = 8;
             tbbSoftLimitMb = 2560;
             vmaBudgetMb = 5120;
         } else {
             xmsGb = 2;
-            xmxGb = 3;
+            xmxGb = 4;
             offHeapDirectGb = 2;
             shenandoahRegionMb = 8;
             tbbSoftLimitMb = 1536;

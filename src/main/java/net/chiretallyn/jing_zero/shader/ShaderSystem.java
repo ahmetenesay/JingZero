@@ -77,6 +77,7 @@ public final class ShaderSystem {
 
     private final ConcurrentHashMap<String, MemorySegment> loadedShaderModules = new ConcurrentHashMap<>();
     private volatile boolean initialized = false;
+    private volatile boolean hwRtSupported = false;
     private volatile boolean rtReady = false;
     private volatile boolean computePtReady = false;
     private volatile int cfgShaderCategory = 0; // 0=HWRT, 1=Compute Path Tracing, 2=Fast Meshlet Rasterization
@@ -887,7 +888,8 @@ public final class ShaderSystem {
                         }
                         VulkanFastCmd.cmdCopyBufferToImage(cmd.address(), staging.buffer().address(), image.address(),
                                 7 /* TRANSFER_DST_OPTIMAL */, levels, regions.address());
-                        transitionImage(cmd, image, 7, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20, 0x1000, 0x00200000 /* RT */ | 0x80 /* FRAG */, levels, cmdArena);
+                        int skyDstStages = (hwRtSupported ? 0x00200000 /* RT */ : 0) | 0x00000800 /* COMPUTE */ | 0x80 /* FRAG */;
+                        transitionImage(cmd, image, 7, 5 /* SHADER_READ_ONLY */, 0x1000, 0x20, 0x1000, skyDstStages, levels, cmdArena);
                     });
                 }
 
@@ -1095,9 +1097,11 @@ public final class ShaderSystem {
         final boolean zeroBrick = createdBrickCache;
         final boolean initDummy = createdGbufDummy;
         final boolean initSunShadowDummy = createdSunShadowDummy;
+        final boolean rtStagesAvail = this.hwRtSupported;
         ctx.submitOneShotCommand((cmd, cmdArena) -> {
             int shaderRwAccess = Vulkan.VK_ACCESS_SHADER_READ_BIT() | Vulkan.VK_ACCESS_SHADER_WRITE_BIT();
-            int rtComputeStage = Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+            int rtComputeStage = (rtStagesAvail ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
+                    | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
             if (initSunShadowDummy && sunShadowDummyDepth != null) {
                 MemorySegment dBar = VkImageMemoryBarrier.allocate(cmdArena);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
@@ -1107,7 +1111,7 @@ public final class ShaderSystem {
                         2 /* DEPTH_BIT */, 0, 1, 0, 1);
                 VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
                         Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
-                        Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                        rtComputeStage,
                         0, 0, 0L, 0, 0L, 1, dBar.address());
             }
             transitionImage(cmd, imgHistory.image(), 0, 1 /* GENERAL */, 0, shaderRwAccess, 1, rtComputeStage, 1, cmdArena);
@@ -1171,19 +1175,24 @@ public final class ShaderSystem {
         this.appliedRtRenderScale = this.cfgRtRenderScale;
 
         try {
-            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox & HWRT Pipeline (RT={})...", rayTracingEnabled);
+            this.hwRtSupported = rayTracingEnabled;
+            LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox, HWRT & Non-RT Compute PT Pipeline (HWRT={})...", rayTracingEnabled);
 
             VulkanPbrMaterialManager.getInstance().init(device);
             initSkyboxes();
 
             if (rayTracingEnabled && physInfo != null) {
                 initRayTracingSubsystem(physInfo);
+            } else if (physInfo != null) {
+                // Non-RT GPU path (GTX 10/16, RX 500/5000, Intel Xe iGPU):
+                // Initializes Clean-Room SEUS-Style HRR Compute Path Tracing + A-SVGF Denoiser + Post without RT cores!
+                initComputePtOnlySubsystem(physInfo);
             }
 
             initialized = true;
             net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().applyToEngine();
             NativeAPIEventHandler.info(NativeAPIEventHandler.NativeAPI.VULKAN,
-                    "Vulkan 1.4 HWRT Shader System & KTX2 Skyboxes armed (RT=" + rtReady + ").");
+                    "Vulkan 1.4 Shader System & KTX2 Skyboxes armed (HWRT=" + rtReady + ", ComputePT=" + computePtReady + ").");
         } catch (Throwable t) {
             LOGGER.error("[ShaderSystem] Failed initializing ShaderSystem:", t);
             NativeAPIEventHandler.error(NativeAPIEventHandler.NativeAPI.VULKAN,
@@ -1312,7 +1321,7 @@ public final class ShaderSystem {
     }
 
     public synchronized void onResize(int newWidth, int newHeight) {
-        if (!initialized || !rtReady || newWidth <= 1 || newHeight <= 1) return;
+        if (!initialized || (!rtReady && !computePtReady) || newWidth <= 1 || newHeight <= 1) return;
         if (net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isDeviceLost()) return;
         this.displayWidth = Math.max(1, newWidth);
         this.displayHeight = Math.max(1, newHeight);
@@ -1389,13 +1398,47 @@ public final class ShaderSystem {
         }
     }
 
+    private void initComputePtOnlySubsystem(VulkanDeviceSelector.PhysicalDeviceInfo physInfo) {
+        try (Arena arena = TbbArena.ofConfined()) {
+            VulkanContext ctx = VulkanContext.getInstance();
+            for (int s = 0; s < FRAME_SLOTS; s++) {
+                this.cameraUboCarriers[s] = ctx.allocateBuffer(CAMERA_UBO_SIZE, 0x10 /* UNIFORM_BUFFER */, 2 | 4);
+                long ssboBytes = (long) Math.max(64, MAX_SSBO_INSTANCES) * 64L;
+                this.instanceSsboCarriers[s] = ctx.allocateBuffer(ssboBytes, 0x20 /* STORAGE_BUFFER */, 2 | 4);
+                this.mappedCameraUbo[s] = cameraUboCarriers[s].mapPersistent(device, CAMERA_UBO_SIZE, arena);
+                this.mappedInstanceSsbo[s] = instanceSsboCarriers[s].mapPersistent(device, ssboBytes, arena);
+                this.lastBoundTlasAddr[s] = 0L;
+            }
+            allocateGBuffers();
+            createDescriptorLayoutsAndPool(arena, false);
+            this.activeCompileMode = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().shaderCompileType;
+            this.activeMacroSignature = JingZeroShaderSources.getActiveMacroSignature();
+            createDenoiserPipeline(arena);
+            createFluidPipeline(arena);
+            createPostEffectsPipeline(arena);
+            createComputePtPipeline(arena);
+            updateStaticDescriptors(arena);
+            this.rtReady = false;
+            this.computePtReady = !computePtPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
+            LOGGER.info("[ShaderSystem] Non-RT GPU Clean-Room SEUS-Style HRR Compute Path Tracing armed (computePtReady={}, device={}).",
+                    computePtReady, physInfo.name());
+        } catch (Throwable t) {
+            LOGGER.warn("[ShaderSystem] Non-RT Compute Path Tracing subsystem skipped: {}", t.getMessage());
+            this.computePtReady = false;
+        }
+    }
+
     private void createDescriptorLayoutsAndPool(Arena arena) {
+        createDescriptorLayoutsAndPool(arena, true);
+    }
+
+    private void createDescriptorLayoutsAndPool(Arena arena, boolean includeRtAsBinding) {
         MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
         int rtStages = 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800; // RAYGEN | ANY_HIT | CLOSEST_HIT | MISS
 
-        // Set 0: 24 bindings (0..23 matching common.glsl: AS, CameraUBO, G-Buffer, Skyboxes, SSBO, Fluid, ReSTIR, Reactive/Spec, Hybrid G-Buffer, BrickCache, OpenVKL 3D, SunShadowMap)
+        // Set 0: bindings 0..23 on RT GPUs, or 1..23 (pure COMPUTE, zero AS descriptor) on non-RT GPUs!
         int[] types = {
-                1000150000, // 0: VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
+                1000150000, // 0: VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR (RT GPUs only)
                 6,          // 1: UNIFORM_BUFFER (CameraUBO)
                 3, 3, 3, 3, // 2..5: STORAGE_IMAGE (G-Buffer)
                 1, 1,       // 6..7: COMBINED_IMAGE_SAMPLER (Day/Night Skybox)
@@ -1411,21 +1454,25 @@ public final class ShaderSystem {
                 1,          // 22: COMBINED_IMAGE_SAMPLER (OpenVKL 3D Atmosphere Volume)
                 1           // 23: COMBINED_IMAGE_SAMPLER (Hardware Meshlet 2048x2048 D32F Sun Shadow Map PCF)
         };
-        MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(types.length, arena);
-        for (int i = 0; i < types.length; i++) {
-            MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(bindings, i);
+        int startIdx = includeRtAsBinding ? 0 : 1;
+        int bindCount = types.length - startIdx;
+        MemorySegment bindings = VkDescriptorSetLayoutBinding.allocateArray(bindCount, arena);
+        for (int i = startIdx; i < types.length; i++) {
+            MemorySegment b = VkDescriptorSetLayoutBinding.asSlice(bindings, i - startIdx);
             VkDescriptorSetLayoutBinding.binding(b, i);
             VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
             VkDescriptorSetLayoutBinding.descriptorCount(b, 1);
-            // Allow Compute Path Tracing (01_compute_pathtrace.comp) to share bindings 1..23 cleanly without touching TLAS binding 0
-            VkDescriptorSetLayoutBinding.stageFlags(b, i == 0 ? rtStages : (rtStages | 0x00000020 /* COMPUTE */));
+            int stageMask = includeRtAsBinding
+                    ? (i == 0 ? rtStages : (rtStages | 0x00000020 /* COMPUTE */))
+                    : 0x00000020 /* COMPUTE ONLY */;
+            VkDescriptorSetLayoutBinding.stageFlags(b, stageMask);
             VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
         }
         MemorySegment layoutInfo = VkDescriptorSetLayoutCreateInfo.allocate(arena);
         VkDescriptorSetLayoutCreateInfo.sType(layoutInfo, Vulkan.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO());
         VkDescriptorSetLayoutCreateInfo.pNext(layoutInfo, MemorySegment.NULL);
         VkDescriptorSetLayoutCreateInfo.flags(layoutInfo, 0);
-        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, types.length);
+        VkDescriptorSetLayoutCreateInfo.bindingCount(layoutInfo, bindCount);
         VkDescriptorSetLayoutCreateInfo.pBindings(layoutInfo, bindings);
         MemorySegment pLayout = arena.allocate(Vulkan.C_POINTER);
         Vulkan.vkCreateDescriptorSetLayout(device, layoutInfo, vkAlloc, pLayout);
@@ -1464,10 +1511,13 @@ public final class ShaderSystem {
         this.fluidSetLayout = MemorySegment.ofAddress(pLayout.get(ValueLayout.JAVA_LONG, 0));
 
         // Pool (double-buffered Set 0 + 2 Ping-Pong Denoiser sets + 2 Ping-Pong Fluid NS sets)
-        MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(5, arena);
-        int[] pTypes = {1000150000, 6, 3, 1, 7};
-        int[] pCounts = {FRAME_SLOTS, FRAME_SLOTS, 9 * FRAME_SLOTS + 26, 11 * FRAME_SLOTS + 2, 2 * FRAME_SLOTS};
-        for (int i = 0; i < 5; i++) {
+        int poolTypeCount = includeRtAsBinding ? 5 : 4;
+        MemorySegment poolSizes = VkDescriptorPoolSize.allocateArray(poolTypeCount, arena);
+        int[] pTypes = includeRtAsBinding ? new int[]{1000150000, 6, 3, 1, 7} : new int[]{6, 3, 1, 7};
+        int[] pCounts = includeRtAsBinding
+                ? new int[]{FRAME_SLOTS, FRAME_SLOTS, 9 * FRAME_SLOTS + 26, 11 * FRAME_SLOTS + 2, 2 * FRAME_SLOTS}
+                : new int[]{FRAME_SLOTS, 9 * FRAME_SLOTS + 26, 11 * FRAME_SLOTS + 2, 2 * FRAME_SLOTS};
+        for (int i = 0; i < poolTypeCount; i++) {
             MemorySegment s = VkDescriptorPoolSize.asSlice(poolSizes, i);
             VkDescriptorPoolSize.type(s, pTypes[i]);
             VkDescriptorPoolSize.descriptorCount(s, pCounts[i]);
@@ -1477,7 +1527,7 @@ public final class ShaderSystem {
         VkDescriptorPoolCreateInfo.pNext(poolInfo, MemorySegment.NULL);
         VkDescriptorPoolCreateInfo.flags(poolInfo, 0);
         VkDescriptorPoolCreateInfo.maxSets(poolInfo, FRAME_SLOTS + 4);
-        VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, 5);
+        VkDescriptorPoolCreateInfo.poolSizeCount(poolInfo, poolTypeCount);
         VkDescriptorPoolCreateInfo.pPoolSizes(poolInfo, poolSizes);
         MemorySegment pPool = arena.allocate(Vulkan.C_POINTER);
         Vulkan.vkCreateDescriptorPool(device, poolInfo, vkAlloc, pPool);
@@ -2827,11 +2877,13 @@ public final class ShaderSystem {
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(gbufBarriers, 7, imgRestirReservoirB.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(gbufBarriers, 8, imgReactiveMask.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(gbufBarriers, 9, imgCurrentSpecular.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
+        int rtComputeMask = (hwRtSupported ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
+                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                 0x00001000 /* TRANSFER_BIT (syncs prior Glare_And_Post vkCmdCopyImage read) */
-                        | 0x00200800 /* RT | COMPUTE */
+                        | rtComputeMask
                         | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
-                0x00200800 /* RT | COMPUTE */,
+                rtComputeMask,
                 0, 0, 0L, 0, 0L, 10, gbufBarriers.address());
         batchSched.recordBarrierBatch(10);
 
@@ -2918,7 +2970,7 @@ public final class ShaderSystem {
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(seedBars, 4, imgPrevNormalDepth.image().address(), 1, 7, shaderRwAccess, transferWAccess, 1, 0, 1, 0, 1);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(seedBars, 5, imgCurrentSpecular.image().address(), 1, 6, shaderWAccess, transferRAccess, 1, 0, 1, 0, 1);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(seedBars, 6, imgHistorySpecular.image().address(), 1, 7, shaderRwAccess, transferWAccess, 1, 0, 1, 0, 1);
-                VulkanFastCmd.cmdPipelineBarrier(cmdAddr, 0x00200800, 0x1000 /* TRANSFER */, 0, 0, 0L, 0, 0L, 7, seedBars.address());
+                VulkanFastCmd.cmdPipelineBarrier(cmdAddr, rtComputeMask, 0x1000 /* TRANSFER */, 0, 0, 0L, 0, 0L, 7, seedBars.address());
                 batchSched.recordBarrierBatch(7);
 
                 copyImage2D(cmdAddr, imgRadiance.image().address(), imgHistory.image().address(), width, height, arena);
@@ -3010,7 +3062,7 @@ public final class ShaderSystem {
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(postBars, 1, imgPrevNormalDepth.image().address(), 7, 1, transferWAccess, shaderRAccess, 1, 0, 1, 0, 1);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(postBars, 2, imgNormalDepth.image().address(), 6, 1, transferRAccess, shaderRAccess, 1, 0, 1, 0, 1);
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr, 0x1000 /* TRANSFER */,
-                        Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                        rtComputeMask,
                         0, 0, 0L, 0, 0L, 3, postBars.address());
                 batchSched.recordBarrierBatch(3);
             } else {
@@ -3024,7 +3076,7 @@ public final class ShaderSystem {
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(ndBars, 0, imgPrevNormalDepth.image().address(), 7, 1, transferWAccess, shaderRAccess, 1, 0, 1, 0, 1);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(ndBars, 1, imgNormalDepth.image().address(), 6, 1, transferRAccess, shaderRAccess, 1, 0, 1, 0, 1);
                 VulkanFastCmd.cmdPipelineBarrier(cmdAddr, 0x1000,
-                        Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                        rtComputeMask,
                         0, 0, 0L, 0, 0L, 2, ndBars.address());
                 batchSched.recordBarrierBatch(2);
             }
@@ -3049,8 +3101,7 @@ public final class ShaderSystem {
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(copyPreBars, 0, imgRadiance.image().address(), 1, 6 /* TRANSFER_SRC */, shaderWAccess, transferRAccess, 1, 0, 1, 0, 1);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(copyPreBars, 1, imgDenoised.image().address(), 0, 7 /* TRANSFER_DST */, 0, transferWAccess, 1, 0, 1, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
-                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                    rtComputeMask
                             | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                     0x1000 /* TRANSFER */, 0, 0, 0L, 0, 0L, 2, copyPreBars.address());
             batchSched.recordBarrierBatch(2);
@@ -3425,6 +3476,10 @@ public final class ShaderSystem {
         }
         if (embreePre.isInteriorSunShadowHint()) {
             perfFlags |= (1 << 22);
+        }
+        if (!hwRtSupported || isComputePtActiveMode()) {
+            // Bit 23: HRR (Half-Resolution Checkerboard) optimization for Non-RT GPUs in Compute Path Tracing
+            perfFlags |= (1 << 23);
         }
         float nightVisionStrength = 0.0f;
         try {

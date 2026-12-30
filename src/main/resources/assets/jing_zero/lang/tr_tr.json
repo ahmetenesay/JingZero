@@ -90,7 +90,7 @@
   "jz.video.opt.contrast": "Ton Eğrisi Kontrastı",
   "jz.video.opt.contrast.desc": "Gölge ve parlak bölgeler arasındaki kontrast dikliğini düzenler (%80 - %125).",
   "jz.video.opt.render_pipeline": "İşleme Mimarisi",
-  "jz.video.opt.render_pipeline.desc": "Temel ışık ve gölge hesaplama yöntemini seçer.\n```\n[Donanımsal Işın İzleme] ─\u003e Gerçek RT Hızlandırma\n[Yazılımsal Yol İzleme]  ─\u003e Compute Işın Taraması\n[Hızlı Rasterizasyon]    ─\u003e Yüksek FPS Klasik Hat\n```\n| Mod | Kalite | Performans |\n| :--- | :--- | ---: |\n| Donanımsal RT | Fiziksel Doğru | RTX / RDNA2+ |\n| Yol İzleme | Yazılımsal | Orta-Yüksek |\n| Rasterizasyon | Ekran Uzayı | En Yüksek FPS |",
+  "jz.video.opt.render_pipeline.desc": "Temel ışık ve gölge hesaplama yöntemini seçer.\n```\n[Donanımsal Işın İzleme] ─\u003e Gerçek RT Çekirdeği (RTX/RDNA2+/Arc)\n[Yazılımsal Yol İzleme]  ─\u003e RT Birimsiz Kartlara Özel HRR Compute PT\n[Hızlı Rasterizasyon]    ─\u003e Klasik Minecraft + Ekran Uzayı (En Yüksek FPS)\n```\n| Mod | Hedef Donanım | Özellik |\n| :--- | :--- | ---: |\n| Donanımsal RT | RT Çekirdekli GPU | Fiziksel Doğru HWRT |\n| Yol İzleme | RT Birimsiz GPU | SEUS Tarzı HRR Compute GI |\n| Rasterizasyon | Tüm GPU\u0027lar | Sıfır RT, Klasik Netlik + PCF |",
   "jz.video.opt.lighting_preset": "Atmosfer Stil Profili",
   "jz.video.opt.lighting_preset.desc": "Genel renk dengesi, gökyüzü saçılması ve ışık karakterini seçer (Minimal, Klasik, Canlı, Gerçekçi).",
   "jz.video.opt.gi": "Küresel Aydınlatma (GI)",

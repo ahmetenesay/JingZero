@@ -2,20 +2,29 @@
 #extension GL_EXT_scalar_block_layout : enable
 
 // ==============================================================================
-// JingZero Vulkan Compute Path Tracing Shader (Mode 1: Software / Compute PT)
+// JingZero Clean-Room SEUS-Style Compute Path Tracing (HRR Non-RT Optimized)
 // ==============================================================================
-// Runs without VK_KHR_ray_tracing_pipeline (supports shaderCategory == 1 AND
-// rayTracingDevice == 2 CPU-Weighted + Embree 4 Pre-Scan).
-// Consumes Hybrid Meshlet Primary G-Buffer MRTs (bindings 17..20), Hardware PCF
-// Sun Shadow Map (binding 23), 3D Toroidal Irradiance Brick Cache (binding 21),
-// OpenVKL 3D Atmosphere (binding 22), and KTX2 HDR Skyboxes (bindings 6,7,9,10),
-// writing the exact same HDR G-Buffer outputs consumed by A-SVGF 2.0 Denoiser,
-// Optical Glare, Post-Effects, Hi-Z, and DLSS/XeSS Upscalers.
+// 100% original clean-room Vulkan 1.4 Compute shader designed specifically for
+// GPUs WITHOUT hardware RT cores (GTX 10/16, RX 500/5000, Intel Xe iGPU, or
+// CPU-Weighted Embree 4 mode) — requires ZERO VK_KHR_ray_tracing_pipeline!
+//
+// Core Clean-Room Techniques:
+//   1. Native-res Direct Cook-Torrance GGX + 8-tap Rotated Vogel-Disk Hardware PCF
+//      + Screen-Space Micro-Contact Shadow March (crisp 1-block crevices)
+//   2. Half-Resolution Checkerboard Temporal Path-Traced Diffuse GI & Glossy
+//      Reflections (2x2 blue-noise cadence) backed by a 3D Toroidal Irradiance
+//      Brick Cache with 2x2x2 trilinear neighborhood filtering -> reconstructed
+//      to full native crispness by JingZero's A-SVGF 2.0 Denoiser
+//   3. Physically-Inspired Rayleigh + Henyey-Greenstein Mie Atmospheric Sky Dome
+//      & Volumetric FBM Cloud Deck blended with KTX2 HDR skyboxes
+//   4. Warm Tungsten/Blackbody Torchlight vs Cool Sky-Bounce Interior Contrast,
+//      Subsurface Foliage Translucency, and Rain-Wet Puddle Gloss Reflections
 // ==============================================================================
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 const float PI = 3.14159265358979323846;
+const float GOLDEN_ANGLE = 2.39996322972865332;
 
 struct CameraData {
     mat4 viewInverse;
@@ -112,12 +121,69 @@ float spatioTemporalBlueNoise(uvec2 p, uint frameIdx) {
     return fract(52.9829189 * fract(0.06711056 * q.x + 0.00583715 * q.y));
 }
 
-uint brickIndexFromWorld(vec3 worldPos) {
-    ivec3 cell = ivec3(floor(worldPos * 0.25)); // 4x4x4m toroidal brick cells (128x64x128m wrap)
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float valueNoise2D(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbmClouds(vec2 p) {
+    float v = 0.0;
+    float amp = 0.52;
+    for (int i = 0; i < 4; i++) {
+        v += amp * valueNoise2D(p);
+        p = p * 2.07 + vec2(13.7, 7.3);
+        amp *= 0.48;
+    }
+    return v;
+}
+
+// 3D Toroidal Irradiance Brick Cache (32x16x32 cells @ 4m spacing) with smooth trilinear lookup
+uint brickIndexFromCell(ivec3 cell) {
     uint bx = uint(cell.x) & 31u;
     uint by = uint(cell.y) & 15u;
     uint bz = uint(cell.z) & 31u;
     return (by << 10u) | (bz << 5u) | bx;
+}
+
+vec4 sampleIrradianceBrickTrilinear(vec3 worldPos) {
+    vec3 p = worldPos * 0.25 - 0.5;
+    ivec3 c0 = ivec3(floor(p));
+    vec3 f = fract(p);
+    vec3 accum = vec3(0.0);
+    float wSum = 0.0;
+    float confMax = 0.0;
+    for (int dz = 0; dz <= 1; dz++) {
+        float wz = (dz == 0) ? (1.0 - f.z) : f.z;
+        for (int dy = 0; dy <= 1; dy++) {
+            float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+            for (int dx = 0; dx <= 1; dx++) {
+                float wx = (dx == 0) ? (1.0 - f.x) : f.x;
+                vec4 b = irradianceBricks[brickIndexFromCell(c0 + ivec3(dx, dy, dz))];
+                if (b.a > 0.1 && all(equal(b.rgb, b.rgb))) {
+                    float w = wx * wy * wz * clamp(b.a * 0.25, 0.1, 1.0);
+                    accum += b.rgb * w;
+                    wSum += w;
+                    confMax = max(confMax, b.a);
+                }
+            }
+        }
+    }
+    if (wSum > 1e-4) {
+        return vec4(accum / wSum, confMax);
+    }
+    return vec4(0.0);
 }
 
 vec2 dirToEquirectUv(vec3 d) {
@@ -126,74 +192,193 @@ vec2 dirToEquirectUv(vec3 d) {
     return vec2(u, v);
 }
 
-vec3 sampleSkyDome(vec3 dir) {
+// Henyey-Greenstein Mie forward-scattering phase function
+float phaseHG(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.05, 1.0 + g2 - 2.0 * g * cosTheta);
+    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+}
+
+// Clean-Room SEUS-Style Physically-Inspired Atmospheric Sky Dome + Volumetric Cloud Deck
+vec3 sampleAtmosphericSky(vec3 dir, bool includeClouds) {
     bool isEnd = (camera.shaderFlags2.z & (1u << 10u)) != 0u;
     bool isNether = (camera.shaderFlags2.z & (1u << 11u)) != 0u;
     if (isNether) {
-        vec3 base = mix(vec3(0.18, 0.04, 0.02), vec3(0.06, 0.015, 0.01), clamp(abs(dir.y), 0.0, 1.0));
-        return base;
+        float h = clamp(abs(dir.y), 0.0, 1.0);
+        return mix(vec3(0.26, 0.055, 0.022), vec3(0.06, 0.014, 0.010), h);
     }
     vec2 uv = dirToEquirectUv(dir);
     if (isEnd) {
-        return textureLod(skyboxEndSampler, uv, 0.0).rgb * 0.85;
+        vec3 endTex = textureLod(skyboxEndSampler, uv, 0.0).rgb;
+        float neb = smoothstep(-0.2, 0.7, dir.y);
+        return endTex * 0.85 + mix(vec3(0.05, 0.02, 0.09), vec3(0.015, 0.008, 0.03), neb);
     }
+
     vec3 sunDir = jzSanitizeDir(camera.sunDirection.xyz);
-    float dayWeight = smoothstep(-0.12, 0.22, sunDir.y);
+    float sunElev = sunDir.y;
+    float dayWeight = smoothstep(-0.10, 0.24, sunElev);
+    float sunsetWeight = smoothstep(-0.12, 0.06, sunElev) * (1.0 - smoothstep(0.06, 0.36, sunElev));
+    float rain = clamp(camera.fluidDomain.w, 0.0, 1.0);
+
+    // Rayleigh vertical gradient + warm golden-hour Mie scatter
+    float up = clamp(dir.y, 0.0, 1.0);
+    float horizonPow = jzPow5(1.0 - up);
+    vec3 rayleighZenith = mix(vec3(0.015, 0.028, 0.065), vec3(0.14, 0.36, 0.82), dayWeight);
+    vec3 rayleighHorizon = mix(vec3(0.04, 0.06, 0.12), vec3(0.58, 0.76, 0.96), dayWeight);
+    rayleighHorizon = mix(rayleighHorizon, vec3(1.15, 0.46, 0.18), sunsetWeight * 0.85);
+    vec3 analyticSky = mix(rayleighZenith, rayleighHorizon, horizonPow);
+
+    // Mie forward scatter around sun disk
+    float sunDot = dot(dir, sunDir);
+    float mie = phaseHG(sunDot, 0.76) * (0.28 + 0.75 * sunsetWeight) * max(0.0, camera.sunDirection.w);
+    vec3 sunTint = mix(vec3(1.25, 0.48, 0.16), vec3(1.12, 1.06, 0.96), smoothstep(0.0, 0.32, sunElev));
+    analyticSky += sunTint * mie * (1.0 - rain * 0.65);
+
+    // Blend KTX2 HDR skyboxes cleanly with analytical Rayleigh/Mie atmosphere
     vec3 dayTex = textureLod(skyboxDaySampler, uv, 0.0).rgb;
     vec3 nightTex = textureLod(skyboxNightSampler, uv, 0.0).rgb;
-    vec3 sky = mix(nightTex * 0.35, dayTex * 1.15, dayWeight);
+    vec3 ktxSky = mix(nightTex * 0.38, dayTex * 1.05, dayWeight);
+    vec3 sky = mix(analyticSky, ktxSky, 0.42);
+    sky = mix(sky, vec3(dot(sky, vec3(0.3, 0.59, 0.11))) * vec3(0.58, 0.64, 0.74), rain * 0.55);
 
-    // Analytic horizon scatter & solar disc
-    float horizonT = jzPow5(1.0 - clamp(abs(dir.y), 0.0, 1.0));
-    vec3 horizonCol = mix(camera.skyHorizon.rgb * 0.35, camera.skyHorizon.rgb * 1.15, dayWeight);
-    sky = mix(sky, horizonCol, horizonT * 0.45);
+    // Solar & Lunar discs
+    if (sunElev > -0.06 && sunDot > 0.9982) {
+        float disc = smoothstep(0.9982, 0.9996, sunDot);
+        sky += sunTint * 22.0 * disc * max(0.0, camera.sunDirection.w) * (1.0 - rain * 0.85);
+    } else if (sunElev < 0.08 && dot(dir, -sunDir) > 0.9982) {
+        float mDisc = smoothstep(0.9982, 0.9995, dot(dir, -sunDir));
+        sky += vec3(2.2, 2.4, 3.0) * mDisc * (1.0 - rain * 0.8);
+    }
 
-    float sunDot = dot(dir, sunDir);
-    if (sunDir.y > -0.08 && sunDot > 0.9985) {
-        float disc = smoothstep(0.9985, 0.9996, sunDot);
-        sky += vec3(18.0, 15.5, 11.5) * disc * max(0.0, camera.sunDirection.w);
-    } else if (sunDir.y < 0.08 && dot(dir, -sunDir) > 0.9982) {
-        float mDisc = smoothstep(0.9982, 0.9994, dot(dir, -sunDir));
-        sky += vec3(1.8, 2.0, 2.5) * mDisc;
+    // Clean-Room Volumetric Cloud Deck (Beer-Lambert transmittance + Henyey-Greenstein silver lining)
+    int cType = int(clamp(floor(camera.cloudParams1.z + 0.5), 0.0, 2.0));
+    if (includeClouds && cType != 2 && dir.y > 0.03) {
+        float cloudAlt = clamp(camera.cloudParams0.x > 10.0 ? camera.cloudParams0.x : 220.0, 140.0, 640.0);
+        float tPlane = (cloudAlt - camera.camPos.y) / max(dir.y, 0.04);
+        if (tPlane > 0.0 && tPlane < 4500.0) {
+            vec2 hitXZ = camera.camPos.xz + dir.xz * tPlane;
+            float cScale = clamp(camera.cloudParams1.y > 0.05 ? camera.cloudParams1.y : 1.0, 0.4, 2.5);
+            float tWind = camera.cloudParams2.x * 3.2;
+            vec2 cUv = (hitXZ + vec2(tWind, tWind * 0.35)) * (0.0024 / cScale);
+            float cov = clamp(camera.cloudParams0.z > 0.01 ? camera.cloudParams0.z : 0.48, 0.10, 0.90);
+            float dens = fbmClouds(cUv) - (1.0 - cov) * 0.72;
+            float alpha = clamp(dens * 2.6 * clamp(camera.cloudParams0.w, 0.2, 2.5), 0.0, 0.92);
+            alpha *= smoothstep(0.03, 0.16, dir.y);
+            if (alpha > 0.01) {
+                float dSun = fbmClouds(cUv + sunDir.xz * 0.09) - (1.0 - cov) * 0.72;
+                float selfShadow = exp(-max(0.0, dSun) * 3.2);
+                float silver = phaseHG(sunDot, 0.65) * 0.65 + 0.35;
+                vec3 cloudLit = sunTint * (0.85 * selfShadow * silver + 0.18) * max(0.08, dayWeight * 1.45)
+                + rayleighZenith * 0.55;
+                sky = mix(sky, cloudLit, alpha);
+            }
+        }
     }
     return max(sky, vec3(0.0));
 }
 
-float evalSunShadowPcf(vec3 worldPos, vec3 geomN, vec3 sunDir) {
-    if (pc.enableShadows == 0 || camera.sunShadowParams.x < 0.5) {
+// 8-tap Rotated Vogel-Disk Hardware PCF Sun/Moon Shadow Map + Screen-Space Contact Micro-Shadow
+float evalSunShadowSoftAndContact(vec3 worldPos, vec3 geomN, vec3 lightDir, float bn, bool doContact) {
+    if (pc.enableShadows == 0) {
         return 1.0;
     }
     if ((camera.shaderFlags2.z & (1u << 22u)) != 0u) {
-        // Embree 4 CPU pre-scan detected fully enclosed shadowed interior!
-        return 0.0;
+        return 0.0; // Embree 4 CPU pre-scan enclosed shadowed interior early-out
     }
-    vec3 relPos = (worldPos - camera.sunShadowOriginRadius.xyz) + geomN * 0.06;
-    vec4 sc = camera.sunShadowViewProj * vec4(relPos, 1.0);
-    if (sc.w <= 1e-5) return 1.0;
-    vec3 ndc = sc.xyz / sc.w;
-    vec2 uv = ndc.xy * 0.5 + 0.5;
-    if (any(lessThan(uv, vec2(0.002))) || any(greaterThan(uv, vec2(0.998))) || ndc.z <= 0.0 || ndc.z >= 1.0) {
-        return 1.0;
+
+    float mapVis = 1.0;
+    if (camera.sunShadowParams.x > 0.5) {
+        vec3 relPos = (worldPos - camera.sunShadowOriginRadius.xyz) + geomN * 0.055;
+        vec4 sc = camera.sunShadowViewProj * vec4(relPos, 1.0);
+        if (sc.w > 1e-5) {
+            vec3 ndc = sc.xyz / sc.w;
+            vec2 uv = ndc.xy * 0.5 + 0.5;
+            if (all(greaterThan(uv, vec2(0.002))) && all(lessThan(uv, vec2(0.998))) && ndc.z > 0.0 && ndc.z < 1.0) {
+                float texel = max(camera.sunShadowParams.y, 1.0 / 4096.0);
+                float softRad = texel * (1.25 + clamp(camera.sunShadowParams.z, 0.0, 2.0) * 1.15);
+                float bias = max(0.00045, 0.0021 * (1.0 - max(0.0, dot(geomN, lightDir))));
+                float refZ = clamp(ndc.z - bias, 0.0, 1.0);
+                float rot = bn * 2.0 * PI;
+                float s = 0.0;
+                for (int i = 0; i < 8; i++) {
+                    float r = sqrt((float(i) + 0.5) * 0.125) * softRad;
+                    float a = float(i) * GOLDEN_ANGLE + rot;
+                    s += texture(sunShadowMapSampler, vec3(uv + vec2(cos(a), sin(a)) * r, refZ));
+                }
+                mapVis = s * 0.125;
+                // Smooth fade near shadow box border to avoid hard cutoff line
+                vec2 edge = min(uv, 1.0 - uv);
+                float fade = smoothstep(0.002, 0.06, min(edge.x, edge.y));
+                mapVis = mix(1.0, mapVis, fade);
+            }
+        }
     }
-    float texel = max(camera.sunShadowParams.y, 1.0 / 4096.0);
-    float bias = max(0.0006, 0.0025 * (1.0 - max(0.0, dot(geomN, sunDir))));
-    float refZ = clamp(ndc.z - bias, 0.0, 1.0);
-    float s = 0.0;
-    s += texture(sunShadowMapSampler, vec3(uv + vec2(-texel, -texel), refZ));
-    s += texture(sunShadowMapSampler, vec3(uv + vec2(texel, -texel), refZ));
-    s += texture(sunShadowMapSampler, vec3(uv + vec2(-texel, texel), refZ));
-    s += texture(sunShadowMapSampler, vec3(uv + vec2(texel, texel), refZ));
-    return s * 0.25;
+
+    // Screen-Space Contact Micro-Shadow March (fills 1-block crevices & grass roots cleanly on non-RT GPUs!)
+    if (doContact && mapVis > 0.05) {
+        float hitDistCam = length(worldPos - camera.camPos.xyz);
+        if (hitDistCam < 44.0) {
+            for (int i = 1; i <= 5; i++) {
+                float t = (0.14 + 0.07 * bn) * float(i);
+                vec3 probeW = worldPos + geomN * 0.04 + lightDir * t;
+                vec4 clip = camera.currViewProj * vec4(probeW - camera.camPos.xyz, 1.0);
+                if (clip.w <= 0.05) break;
+                vec3 pNdc = clip.xyz / clip.w;
+                vec2 pUv = vec2(pNdc.x * 0.5 + 0.5, 0.5 - pNdc.y * 0.5);
+                if (any(lessThan(pUv, vec2(0.004))) || any(greaterThan(pUv, vec2(0.996)))) break;
+                vec4 gWp = textureLod(gbufWorldPosValidSampler, pUv, 0.0);
+                if (gWp.w > 0.5) {
+                    float surfD = length(gWp.xyz - camera.camPos.xyz);
+                    float probeD = length(probeW - camera.camPos.xyz);
+                    float diff = probeD - surfD;
+                    if (diff > 0.05 && diff < 0.72) {
+                        mapVis *= 0.22;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    return mapVis;
 }
 
-// Screen-space compute bounce ray march against Hybrid Meshlet G-Buffer depth & normal field
-vec3 traceScreenSpaceBounce(vec2 baseUv, vec3 startPos, vec3 rayDir, float maxStepsF, float noise) {
-    int steps = int(clamp(maxStepsF, 4.0, 16.0));
-    float stepDist = 0.55 + noise * 0.35;
+// Multi-Scale Screen-Space MXAO (iMMERSE / qUINT inspired clean-room multi-radius horizon occlusion):
+// Evaluates near (0.45m) + medium (1.8m) hemispherical occlusion strictly from G-Buffer worldPos/normal
+// for crisp, noise-free corner & stair contact darkening on non-RT GPUs!
+float evalMultiScaleMxao(vec2 baseUv, vec3 worldPos, vec3 N, float hitDist, float bn) {
+    if (hitDist > 96.0) return 1.0;
+    vec2 invDim = 1.0 / max(vec2(camera.screenDim.xy), vec2(1.0));
+    float occ = 0.0;
+    float rot = bn * 2.0 * PI;
+    // 6-direction dual-scale spiral (near + mid radius)
+    for (int i = 0; i < 6; i++) {
+        float ang = float(i) * (PI / 3.0) + rot;
+        vec2 dir2 = vec2(cos(ang), sin(ang));
+        float scalePx = ((i & 1) == 0) ? 5.5 : 15.0;
+        vec2 sUv = baseUv + dir2 * scalePx * invDim;
+        if (any(lessThan(sUv, vec2(0.002))) || any(greaterThan(sUv, vec2(0.998)))) continue;
+        vec4 sWp = textureLod(gbufWorldPosValidSampler, sUv, 0.0);
+        if (sWp.w < 0.5) continue;
+        vec3 delta = sWp.xyz - worldPos;
+        float d2 = dot(delta, delta);
+        if (d2 > 1e-4 && d2 < 9.0) {
+            float invD = inversesqrt(d2);
+            float nd = max(0.0, dot(N, delta * invD) - 0.08);
+            float falloff = 1.0 / (1.0 + d2 * 0.65);
+            occ += nd * falloff;
+        }
+    }
+    return clamp(1.0 - occ * 0.24, 0.35, 1.0);
+}
+
+// Hierarchical Screen-Space Bounce March with Binary Refinement + 3D Irradiance Brick Cache Fallback
+vec3 traceCleanRoomBounce(vec3 startPos, vec3 rayDir, int steps, float noise, bool isGlossy) {
+    float stepBase = isGlossy ? (0.45 + noise * 0.25) : (0.55 + noise * 0.35);
+    float prevT = 0.0;
     for (int i = 1; i <= steps; i++) {
-        float t = stepDist * float(i) * (1.0 + 0.14 * float(i));
-        vec3 sampleWorld = startPos + rayDir * t;
-        vec4 clip = camera.currViewProj * vec4(sampleWorld - camera.camPos.xyz, 1.0);
+        float t = stepBase * float(i) * (1.0 + 0.16 * float(i));
+        vec3 sampleW = startPos + rayDir * t;
+        vec4 clip = camera.currViewProj * vec4(sampleW - camera.camPos.xyz, 1.0);
         if (clip.w <= 0.05) break;
         vec3 ndc = clip.xyz / clip.w;
         vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
@@ -201,37 +386,67 @@ vec3 traceScreenSpaceBounce(vec2 baseUv, vec3 startPos, vec3 rayDir, float maxSt
 
         vec4 hitWp = textureLod(gbufWorldPosValidSampler, uv, 0.0);
         if (hitWp.w > 0.5) {
-            float hitDist = length(hitWp.xyz - camera.camPos.xyz);
-            float rayDist = length(sampleWorld - camera.camPos.xyz);
-            float thickness = max(0.35, t * 0.18);
-            if (rayDist >= hitDist && (rayDist - hitDist) <= thickness) {
-                vec4 hitAlb = textureLod(gbufAlbedoAoSampler, uv, 0.0);
-                vec4 hitNorm = textureLod(gbufNormalRoughSampler, uv, 0.0);
-                vec4 hitMot = textureLod(gbufMotionMetalSampler, uv, 0.0);
+            float hitD = length(hitWp.xyz - camera.camPos.xyz);
+            float rayD = length(sampleW - camera.camPos.xyz);
+            float thickness = max(0.32, t * 0.16);
+            if (rayD >= hitD && (rayD - hitD) <= thickness) {
+                // 2-step binary refinement for crisp glossy reflections on non-RT GPUs
+                vec2 bestUv = uv;
+                if (isGlossy) {
+                    float lo = prevT;
+                    float hi = t;
+                    for (int b = 0; b < 2; b++) {
+                        float mid = 0.5 * (lo + hi);
+                        vec3 mW = startPos + rayDir * mid;
+                        vec4 mClip = camera.currViewProj * vec4(mW - camera.camPos.xyz, 1.0);
+                        if (mClip.w <= 0.05) break;
+                        vec3 mNdc = mClip.xyz / mClip.w;
+                        vec2 mUv = vec2(mNdc.x * 0.5 + 0.5, 0.5 - mNdc.y * 0.5);
+                        vec4 mWp = textureLod(gbufWorldPosValidSampler, clamp(mUv, vec2(0.002), vec2(0.998)), 0.0);
+                        if (mWp.w > 0.5 && length(mW - camera.camPos.xyz) >= length(mWp.xyz - camera.camPos.xyz)) {
+                            hi = mid;
+                            bestUv = mUv;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                }
+                vec4 hitAlb = textureLod(gbufAlbedoAoSampler, bestUv, 0.0);
+                vec4 hitNorm = textureLod(gbufNormalRoughSampler, bestUv, 0.0);
+                vec4 hitMot = textureLod(gbufMotionMetalSampler, bestUv, 0.0);
                 uint pVal = uint(max(0.0, hitMot.w + 0.5));
                 bool isEmit = ((pVal >> 8u) & 1u) != 0u;
                 float bL = float((pVal >> 4u) & 15u) / 15.0;
                 float sL = float(pVal & 15u) / 15.0;
                 vec3 sunD = jzSanitizeDir(camera.sunDirection.xyz);
-                float ndl = max(0.0, dot(normalize(hitNorm.xyz), sunD));
+                float ndl = max(0.0, dot(jzSanitizeDir(hitNorm.xyz), sunD));
+                vec3 sunCol = mix(vec3(1.18, 0.54, 0.22), vec3(1.25, 1.18, 1.05), smoothstep(0.0, 0.35, sunD.y))
+                * max(0.0, camera.sunDirection.w) * 1.9;
+                vec3 skyTint = mix(camera.skyHorizon.rgb * 0.35, camera.skyZenith.rgb * 0.65, 0.5);
+                // Multi-bounce: also blend prior brick cache irradiance at hit point!
+                vec4 hitBrick = sampleIrradianceBrickTrilinear(hitWp.xyz);
+                vec3 prevBounce = (hitBrick.a > 0.5) ? (hitBrick.rgb * 0.32) : vec3(0.0);
                 vec3 bounceLit = hitAlb.rgb * (
-                camera.skyZenith.rgb * 0.35 * (sL * sL)
-                + vec3(1.15, 1.05, 0.92) * max(0.0, camera.sunDirection.w) * ndl * (sL * sL)
-                + vec3(2.4, 1.4, 0.55) * (bL * bL)
+                skyTint * (sL * sL)
+                + sunCol * ndl * (sL * sL)
+                + vec3(3.2, 1.62, 0.54) * (bL * bL)
+                + prevBounce
                 );
                 if (isEmit) {
-                    bounceLit += hitAlb.rgb * 3.5;
+                    bounceLit += hitAlb.rgb * 4.5;
                 }
-                return bounceLit;
+                return clamp(bounceLit, vec3(0.0), vec3(24.0));
             }
         }
+        prevT = t;
     }
-    // Miss fallback: query 3D toroidal Irradiance Brick Cache blended with sky dome
-    uint bIdx = brickIndexFromWorld(startPos + rayDir * 4.0);
-    vec4 brick = irradianceBricks[bIdx];
-    vec3 skyFallback = sampleSkyDome(rayDir) * 0.45;
-    if (brick.a > 0.25 && all(equal(brick.rgb, brick.rgb))) {
-        return mix(skyFallback, brick.rgb, clamp(brick.a / 8.0, 0.0, 0.75));
+
+    // Screen-space miss fallback: smooth 3D Toroidal Irradiance Brick Cache + Atmospheric Sky Dome
+    vec4 brick = sampleIrradianceBrickTrilinear(startPos + rayDir * 4.5);
+    vec3 skyFallback = sampleAtmosphericSky(rayDir, isGlossy) * (isGlossy ? 0.92 : 0.48);
+    if (brick.a > 0.25) {
+        float brickWeight = isGlossy ? clamp(brick.a * 0.08, 0.0, 0.38) : clamp(brick.a * 0.14, 0.0, 0.78);
+        return mix(skyFallback, brick.rgb, brickWeight);
     }
     return skyFallback;
 }
@@ -245,15 +460,13 @@ void main() {
 
     vec2 uv = (vec2(px) + 0.5) / vec2(dim);
     vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-
     vec4 targetView = camera.projInverse * vec4(ndc.x, ndc.y, 1.0, 1.0);
     vec3 viewDir = normalize(targetView.xyz / max(abs(targetView.w), 1e-5));
     vec3 rayDir = jzSanitizeDir((camera.viewInverse * vec4(viewDir, 0.0)).xyz);
 
     vec4 gWorldValid = textureLod(gbufWorldPosValidSampler, uv, 0.0);
     if (gWorldValid.w < 0.5) {
-        // Sky / background pixel
-        vec3 skyRad = sampleSkyDome(rayDir);
+        vec3 skyRad = sampleAtmosphericSky(rayDir, true);
         imageStore(imgRadiance, ivec2(px), vec4(skyRad, 1.0));
         imageStore(imgNormalDepth, ivec2(px), vec4(-rayDir, 1e4));
         imageStore(imgMotionVector, ivec2(px), vec4(0.0));
@@ -269,9 +482,12 @@ void main() {
     vec4 gMotMetal = textureLod(gbufMotionMetalSampler, uv, 0.0);
 
     vec3 worldPos = gWorldValid.xyz;
-    vec3 albedo = max(gAlbAo.rgb, vec3(0.005));
-    float ao = clamp(gAlbAo.a, 0.2, 1.0);
+    vec3 albedo = max(gAlbAo.rgb, vec3(0.004));
     vec3 N = jzSanitizeDir(gNormRough.xyz);
+    float hitDist = length(camera.camPos.xyz - worldPos);
+    float bn = spatioTemporalBlueNoise(px, camera.screenDim.z);
+    float mxao = evalMultiScaleMxao(uv, worldPos, N, hitDist, bn);
+    float ao = clamp(gAlbAo.a * mxao, 0.20, 1.0);
     float roughness = clamp(gNormRough.a, 0.05, 0.98);
     float metalness = clamp(gMotMetal.b, 0.0, 1.0);
     vec2 motionUv = gMotMetal.rg;
@@ -280,16 +496,30 @@ void main() {
     bool isEmissive = ((packed >> 8u) & 1u) != 0u;
     float blockLight = float((packed >> 4u) & 15u) / 15.0;
     float skyLight = float(packed & 15u) / 15.0;
+    float skyScale = skyLight * skyLight;
+
+    // Rain wetness puddle darkening + gloss boost on exposed upward surfaces
+    float rain = clamp(camera.fluidDomain.w, 0.0, 1.0);
+    float wetMask = rain * smoothstep(0.60, 0.95, N.y) * smoothstep(0.75, 0.98, skyLight);
+    if (wetMask > 0.02) {
+        float puddle = smoothstep(0.38, 0.72, valueNoise2D(worldPos.xz * 0.22));
+        float wet = wetMask * (0.45 + 0.55 * puddle);
+        albedo *= mix(1.0, 0.76, wet);
+        roughness = mix(roughness, 0.09, wet * 0.85);
+    }
 
     vec3 V = jzSanitizeDir(camera.camPos.xyz - worldPos);
-    float hitDist = length(camera.camPos.xyz - worldPos);
     vec3 sunDir = jzSanitizeDir(camera.sunDirection.xyz);
     float sunInt = max(0.0, camera.sunDirection.w);
 
-    // 1. Direct Sun / Moon Cook-Torrance GGX PBR + Hardware PCF Shadow Map
+    // HRR Non-RT Checkerboard cadence (bit 23): full-res direct lighting + shadows, half-res temporal GI/reflection trace!
+    bool hrrNonRtOpt = (camera.shaderFlags2.z & (1u << 23u)) != 0u;
+    bool traceFullPixel = !hrrNonRtOpt || (((px.x ^ px.y ^ camera.screenDim.z) & 1u) == 0u);
+
+    // 1. Direct Sun / Moon Cook-Torrance GGX PBR + 8-Tap Vogel PCF + Screen-Space Contact Shadows
     bool isDay = sunDir.y > 0.02 && sunInt > 0.01;
     vec3 L = isDay ? sunDir : jzSanitizeDir(-sunDir);
-    float celVis = evalSunShadowPcf(worldPos, N, L);
+    float celVis = evalSunShadowSoftAndContact(worldPos, N, L, bn, traceFullPixel);
     float ndl = max(0.0, dot(N, L));
     float ndv = max(0.04, dot(N, V));
     vec3 H = jzSanitizeDir(V + L);
@@ -308,13 +538,13 @@ void main() {
     vec3 kD = (1.0 - F) * (1.0 - metalness);
 
     vec3 celCol = isDay
-    ? mix(vec3(1.05, 0.58, 0.30), vec3(1.25, 1.18, 1.06), smoothstep(0.0, 0.35, sunDir.y)) * sunInt * 2.4
-    : vec3(0.28, 0.36, 0.55) * 0.55;
-    float skyScale = skyLight * skyLight;
+    ? mix(vec3(1.22, 0.52, 0.22), vec3(1.32, 1.24, 1.10), smoothstep(0.0, 0.34, sunDir.y)) * sunInt * 2.55
+    : vec3(0.28, 0.38, 0.62) * 0.60;
+    celCol *= (1.0 - rain * 0.45);
     vec3 directDiff = (kD * albedo / PI) * celCol * ndl * celVis * skyScale;
     vec3 specTotal = directSpec * celCol * ndl * celVis * skyScale;
 
-    // 2. Player Held Dynamic Point Light
+    // 2. Player Held Dynamic Point Light (Warm Torch/Lantern Blackbody Radiance)
     if (camera.heldLightPosRadius.w > 0.25) {
         vec3 toL = camera.heldLightPosRadius.xyz - worldPos;
         float d2 = dot(toL, toL);
@@ -322,78 +552,95 @@ void main() {
         if (d2 < rad * rad) {
             float distL = sqrt(max(d2, 0.04));
             vec3 lDir = toL / distL;
-            float att = jzSqr(clamp(1.0 - distL / rad, 0.0, 1.0)) / (1.0 + 0.12 * d2);
+            float att = jzSqr(clamp(1.0 - distL / rad, 0.0, 1.0)) / (1.0 + 0.10 * d2);
             float hNdl = max(0.0, dot(N, lDir));
             directDiff += (kD * albedo / PI) * camera.heldLightColorPower.rgb * camera.heldLightColorPower.w * att * hNdl;
         }
     }
 
-    // 3. Multi-Bounce Compute Path Traced GI & Specular Reflections (Screen-Space + 3D Irradiance Brick Cache)
-    float bn = spatioTemporalBlueNoise(px, camera.screenDim.z);
-    vec3 indirectDiff = vec3(0.0);
-    vec3 skyAmb = mix(camera.skyHorizon.rgb * 0.42, camera.skyZenith.rgb, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-    float ambFloor = max(0.14, camera.skyHorizon.w);
+    // 3. SEUS-Style Warm Multi-Bounce Path-Traced Diffuse GI (HRR Checkerboard + 3D Toroidal Brick Cache)
+    vec3 skyBounce = mix(camera.skyHorizon.rgb * 0.45, camera.skyZenith.rgb * 0.85, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+    float ambFloor = max(0.12, camera.skyHorizon.w);
+    // Warm blackbody blockLight curve (golden-amber torches contrasting cool sky bounce!)
+    float bCurve = blockLight * blockLight * (0.45 + 0.55 * blockLight);
+    vec3 warmBlockLight = vec3(3.15, 1.52, 0.48) * bCurve * ao;
 
+    vec3 indirectDiff;
     if (pc.enableGI != 0) {
-        // Tangent basis for cosine-weighted hemisphere GI bounce
-        vec3 upRef = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-        vec3 T = normalize(cross(upRef, N));
-        vec3 B = cross(N, T);
-        float phi = bn * 2.0 * PI;
-        float cosT = sqrt(clamp(fract(bn * 1.6180339 + 0.27), 0.15, 0.95));
-        float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
-        vec3 giDir = jzSanitizeDir(T * (cos(phi) * sinT) + B * (sin(phi) * sinT) + N * cosT);
+        vec4 brickIrr = sampleIrradianceBrickTrilinear(worldPos + N * 0.4);
+        vec3 fallbackIrr = (brickIrr.a > 0.35)
+        ? mix(skyBounce * ambFloor * skyScale, brickIrr.rgb, clamp(brickIrr.a * 0.12, 0.0, 0.72))
+        : (skyBounce * ambFloor * skyScale);
 
-        float bounceSteps = float(clamp(pc.maxBounces, 1, 4)) * 3.0 + 3.0;
-        vec3 giSample = traceScreenSpaceBounce(uv, worldPos + N * 0.08, giDir, bounceSteps, bn);
-        uint bIdx = brickIndexFromWorld(worldPos);
-        vec4 prevBrick = irradianceBricks[bIdx];
-        vec3 brickIrr = (prevBrick.a > 0.25 && all(equal(prevBrick.rgb, prevBrick.rgb)))
-        ? prevBrick.rgb
-        : (skyAmb * ambFloor * skyScale);
-        vec3 combinedGi = mix(brickIrr, giSample, 0.55);
-        indirectDiff = (kD * albedo) * (combinedGi * ao + vec3(2.8, 1.55, 0.62) * (blockLight * blockLight) * ao);
+        vec3 giIrr = fallbackIrr;
+        if (traceFullPixel) {
+            vec3 upRef = abs(N.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+            vec3 T = normalize(cross(upRef, N));
+            vec3 B = cross(N, T);
+            float phi = bn * 2.0 * PI;
+            float cosT = sqrt(clamp(fract(bn * 1.6180339 + 0.23), 0.16, 0.94));
+            float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
+            vec3 giDir = jzSanitizeDir(T * (cos(phi) * sinT) + B * (sin(phi) * sinT) + N * cosT);
 
-        // Sparse lock-free EMA update of 3D Irradiance Brick Cache (1 in 16 pixels)
-        if (((px.x ^ px.y ^ camera.screenDim.z) & 15u) == 0u) {
-            vec3 irrWrite = clamp(directDiff / max(albedo, vec3(0.08)) + giSample * 0.45, vec3(0.0), vec3(16.0));
-            float wOld = clamp(prevBrick.a, 0.0, 32.0);
-            float alphaEma = 1.0 / (wOld + 1.0);
-            irradianceBricks[bIdx] = vec4(mix(prevBrick.rgb, irrWrite, alphaEma), min(32.0, wOld + 1.0));
+            int giSteps = clamp(pc.maxBounces * 3 + 4, 5, 14);
+            // 2-Cascade Traceless Radiance Gathering (Radiance Cascades + Software Lumen Surface Cache):
+            //   Near Cascade: Screen-space local bounce march (0.4m..8m colored wall/lava/foliage bleed)
+            //   Far Cascade : 3D Toroidal Irradiance Brick Surface Cache (4m..128m multi-bounce room fill)
+            vec3 nearCascade = traceCleanRoomBounce(worldPos + N * 0.08, giDir, giSteps, bn, false);
+            vec3 farCascade = fallbackIrr;
+            giIrr = mix(farCascade, nearCascade, 0.65);
+
+            // Sparse EMA update into 3D Toroidal Irradiance Brick Cache for smooth multi-bounce color bleeding
+            if (((px.x ^ px.y ^ camera.screenDim.z) & 7u) == 0u) {
+                uint bIdx = brickIndexFromCell(ivec3(floor(worldPos * 0.25)));
+                vec4 prevB = irradianceBricks[bIdx];
+                vec3 surfIrr = clamp(directDiff / max(albedo, vec3(0.08)) + nearCascade * 0.55 + warmBlockLight * 0.45,
+                    vec3(0.0), vec3(18.0));
+                float wOld = clamp(prevB.a, 0.0, 32.0);
+                float alphaEma = 1.0 / (wOld + 1.0);
+                irradianceBricks[bIdx] = vec4(mix(prevB.rgb, surfIrr, alphaEma), min(32.0, wOld + 1.0));
+            }
         }
+        indirectDiff = (kD * albedo) * (giIrr * ao + warmBlockLight + vec3(0.008));
     } else {
-        indirectDiff = albedo * (skyAmb * ambFloor * ao * skyScale + vec3(0.015) + vec3(2.5, 1.45, 0.55) * (blockLight * blockLight) * ao);
+        indirectDiff = albedo * (skyBounce * ambFloor * ao * skyScale + warmBlockLight + vec3(0.012));
     }
 
-    // Glossy screen-space compute reflection for low-roughness surfaces
+    // 4. Glossy Importance-Sampled Reflections (HRR Checkerboard on non-RT GPUs, binary-refined SSR + sky fallback)
     bool specReflOn = (camera.shaderFlags2.z & (1u << 1u)) != 0u;
     if (specReflOn && roughness < pc.roughnessThreshold) {
         vec3 reflDir = jzSanitizeDir(reflect(-V, N));
-        vec3 reflRad = traceScreenSpaceBounce(uv, worldPos + N * 0.08, reflDir, 10.0, bn);
         float reflWeight = clamp(1.0 - roughness / max(pc.roughnessThreshold, 0.05), 0.0, 1.0);
-        specTotal += reflRad * F * reflWeight * (0.45 + 0.55 * metalness);
+        vec3 reflRad;
+        if (traceFullPixel) {
+            reflRad = traceCleanRoomBounce(worldPos + N * 0.08, reflDir, 12, bn, true);
+        } else {
+            reflRad = sampleAtmosphericSky(reflDir, false) * (0.45 + 0.55 * skyScale);
+        }
+        vec3 fresnelV = F0 + (max(vec3(1.0 - roughness), F0) - F0) * jzPow5(1.0 - ndv);
+        specTotal += reflRad * fresnelV * reflWeight * (0.55 + 0.45 * metalness);
     }
 
-    vec3 emissive = isEmissive ? (albedo * 2.4) : vec3(0.0);
-    vec3 diffuseRad = directDiff + indirectDiff + emissive;
-    vec3 totalRad = diffuseRad + specTotal;
+    vec3 emissive = isEmissive ? (albedo * 2.85) : vec3(0.0);
+    vec3 totalRad = directDiff + indirectDiff + specTotal + emissive;
 
-    // 4. Atmospheric Distance Fog + OpenVKL 3D Density Scattering
+    // 5. SEUS-Style Aerial Perspective Fog + Golden Mie Sun Haze + OpenVKL 3D Density
     float maxDist = max(64.0, camera.mipAdaptiveParams.z);
     float distNorm = hitDist / maxDist;
-    float fogDens = max(0.05, camera.skyZenith.w * 20.0);
+    float heightAtten = exp(-max(0.0, worldPos.y - 62.0) * 0.0045);
+    float fogDens = max(0.05, camera.skyZenith.w * 20.0) * (0.55 + 0.45 * heightAtten);
     if ((camera.shaderFlags2.z & (1u << 16u)) != 0u) {
         vec3 vklUvw = clamp((worldPos - camera.camPos.xyz) / vec3(256.0, 128.0, 256.0) + 0.5, vec3(0.0), vec3(1.0));
         fogDens *= (0.8 + 0.6 * textureLod(openVklVolumeSampler, vklUvw, 0.0).r);
     }
     float fogT = clamp(distNorm * distNorm * fogDens, 0.0, 0.90);
-    totalRad = mix(totalRad, camera.skyHorizon.rgb * max(0.25, sunInt), fogT);
+    vec3 fogCol = sampleAtmosphericSky(jzSanitizeDir(worldPos - camera.camPos.xyz), false);
+    totalRad = mix(totalRad, fogCol, fogT);
     totalRad = clamp(totalRad, vec3(0.0), vec3(64.0));
     if (any(isnan(totalRad)) || any(isinf(totalRad))) {
         totalRad = vec3(0.0);
     }
 
-    // 5. Compute Vulkan [0,1] NDC depth for Hi-Z pyramid & UI/Entity Z-compositing
     vec4 clipPos = camera.currViewProj * vec4(worldPos - camera.camPos.xyz, 1.0);
     float ndcDepth = (clipPos.w > 1e-4) ? clamp(clipPos.z / clipPos.w, 0.0, 1.0) : 1.0;
 

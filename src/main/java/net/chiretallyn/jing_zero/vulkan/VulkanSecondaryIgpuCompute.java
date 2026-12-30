@@ -116,7 +116,19 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
             VkApplicationInfo.applicationVersion(appInfo, 1);
             VkApplicationInfo.pEngineName(appInfo, arena.allocateFrom("JingZero"));
             VkApplicationInfo.engineVersion(appInfo, 1);
-            VkApplicationInfo.apiVersion(appInfo, Vulkan.VK_API_VERSION_1_2());
+            int igpuApiVersion = Vulkan.VK_API_VERSION_1_3();
+            MemorySegment pLoaderApi = arena.allocate(Vulkan.C_INT);
+            if (Vulkan.vkEnumerateInstanceVersion(pLoaderApi) == Vulkan.VK_SUCCESS()) {
+                int loaderVer = pLoaderApi.get(ValueLayout.JAVA_INT, 0);
+                if (loaderVer >= Vulkan.VK_API_VERSION_1_4()) {
+                    igpuApiVersion = Vulkan.VK_API_VERSION_1_4();
+                } else if (loaderVer >= Vulkan.VK_API_VERSION_1_3()) {
+                    igpuApiVersion = Vulkan.VK_API_VERSION_1_3();
+                } else {
+                    igpuApiVersion = Vulkan.VK_API_VERSION_1_2();
+                }
+            }
+            VkApplicationInfo.apiVersion(appInfo, igpuApiVersion);
 
             MemorySegment instInfo = VkInstanceCreateInfo.allocate(arena);
             instInfo.fill((byte) 0);

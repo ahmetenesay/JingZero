@@ -90,7 +90,7 @@
   "jz.video.opt.contrast": "Tone Curve Contrast",
   "jz.video.opt.contrast.desc": "Shapes the shoulder and toe steepness of final color grading (80% - 125%).",
   "jz.video.opt.render_pipeline": "Rendering Pipeline",
-  "jz.video.opt.render_pipeline.desc": "Selects the core illumination architecture.\n```\n[Hardware Ray Tracing] ─\u003e True RT BVH\n[Path Tracing (SW)]   ─\u003e Compute Raymarch\n[Rasterization]       ─\u003e Classic Fast Pass\n```\n| Pipeline | Shadows \u0026 GI | Performance |\n| :--- | :--- | ---: |\n| Hardware RT | Physically Exact | RTX / RDNA2+ |\n| Path Tracing | Software Compute | Mid-High |\n| Rasterization | Screen-Space | Highest FPS |",
+  "jz.video.opt.render_pipeline.desc": "Selects the core illumination architecture.\n```\n[Hardware Ray Tracing] ─\u003e Dedicated RT Cores (RTX/RDNA2+/Arc)\n[Path Tracing (SW)]   ─\u003e Clean-Room HRR Compute PT for Non-RT GPUs\n[Rasterization]       ─\u003e Classic Minecraft Screen-Space (Peak FPS)\n```\n| Pipeline | Target GPU | Character |\n| :--- | :--- | ---: |\n| Hardware RT | RT-Core GPUs | Physically Exact HWRT |\n| Path Tracing | Non-RT GPUs | SEUS-Style HRR Compute GI |\n| Rasterization | All GPUs | Zero Tracing, Crisp PCF + PBR |",
   "jz.video.opt.lighting_preset": "Atmosphere Visual Style",
   "jz.video.opt.lighting_preset.desc": "Chooses overall color grading, sky scattering, and shadow contrast personality (Minimal, Classic, Vibrant, Realistic).",
   "jz.video.opt.gi": "Global Illumination (GI)",
